@@ -708,8 +708,8 @@ selectionExtension,
   // card's grid can no longer disagree.
 const isShared = isSharedProject ?? NOTHING_SHARED;
 // The card owner identity: avatar on the left, display name on the right. The
-// current user uses the SSO profile image; other members keep the deterministic
-// colour fallback until their directory exposes profile images.
+// current user uses the SSO profile image; other members use the durable
+// profile image returned by the workspace member directory when available.
   const resolveCreator = (project: Project): {
     name: string;
     initial: string;
@@ -725,9 +725,10 @@ const isShared = isSharedProject ?? NOTHING_SHARED;
       ?? projectOwnerMemberIds?.get(project.id)
       ?? null;
     const effectiveMemberId = resolveProjectMemberId(project);
+    const ownerMember = resolveTeamMember(ownerMemberId);
     const ownerDisplayName = project.ownerDisplayName?.trim()
       || projectOwnerDisplayNames?.get(project.id)?.trim()
-      || resolveTeamMember(ownerMemberId)?.displayName?.trim()
+      || ownerMember?.displayName?.trim()
       || null;
     const legacyPersonalSelf = Boolean(
       !operator
@@ -747,7 +748,9 @@ const isShared = isSharedProject ?? NOTHING_SHARED;
     return {
       name,
       initial,
-      avatarUrl: ownedBySelf ? workspaceContext?.avatarUrl?.trim() || null : null,
+      avatarUrl: ownedBySelf
+        ? workspaceContext?.avatarUrl?.trim() || ownerMember?.avatarUrl?.trim() || null
+        : ownerMember?.avatarUrl?.trim() || null,
       ownedBySelf,
       canMutate: ownedBySelf,
       canAdmin: !ownedBySelf && isAdmin,

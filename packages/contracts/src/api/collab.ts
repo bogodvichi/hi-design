@@ -843,8 +843,9 @@ export interface WorkspaceBillingCheckoutResponse {
 /**
  * One member's public directory entry: the id → {name, role} mapping the client
  * needs to render "琼羽 · Owner" on a comment card and "这是 麻薯 创建的共享项目"
- * on the shared-project banner. `avatarUrl` is only synthesized for the signed-in
- * user; roster entries for other members remain name-derived fallbacks.
+ * on the shared-project banner. `avatarUrl` is returned when HDW has a durable
+ * profile image for that member; callers keep the name-derived fallback when it
+ * is absent.
  */
 export interface CollabCloudMemberDirectoryEntry {
   memberId: string;

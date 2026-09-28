@@ -116,6 +116,33 @@ describe('RecentProjectsStrip owner directory fallback', () => {
     expect(owner?.getAttribute('title')).toBe('Ally Zhang');
   });
 
+  it('uses the durable directory avatar for another project owner', () => {
+    workspaceState.context = teamContext();
+    workspaceState.resolve.mockImplementation((memberId) =>
+      memberId === 'wm-owner'
+        ? {
+            memberId: 'wm-owner',
+            displayName: '翁文秀',
+            role: 'member',
+            avatarUrl: 'https://example.test/wengwenxiu.jpg',
+          }
+        : null,
+    );
+
+    const { container } = render(
+      <RecentProjectsStrip
+        projects={[project()]}
+        onOpen={() => {}}
+        space="team"
+      />,
+    );
+
+    expect(
+      container.querySelector<HTMLImageElement>('.recent-projects__card-owner-avatar img')
+        ?.getAttribute('src'),
+    ).toBe('https://example.test/wengwenxiu.jpg');
+  });
+
   it('keeps the same real owner name across recent and team spaces', () => {
     workspaceState.context = teamContext();
     workspaceState.resolve.mockReturnValue(null);
