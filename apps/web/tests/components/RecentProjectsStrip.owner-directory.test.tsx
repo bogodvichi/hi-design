@@ -165,12 +165,12 @@ describe('RecentProjectsStrip owner directory fallback', () => {
       />,
     );
 
-    const owners = container.querySelectorAll<HTMLElement>('.recent-projects__card-owner');
-    expect(owners).toHaveLength(2);
-    expect(owners[0]?.style.backgroundColor).toBe(owners[1]?.style.backgroundColor);
+    const avatars = container.querySelectorAll<HTMLElement>('.recent-projects__card-owner-avatar');
+    expect(avatars).toHaveLength(2);
+    expect(avatars[0]?.style.backgroundColor).toBe(avatars[1]?.style.backgroundColor);
   });
 
-  it('shows Me when the HDW owner id matches the deterministic current-user team member id', async () => {
+  it('shows the current user name when the HDW owner id matches the deterministic team member id', async () => {
     workspaceState.context = teamContext();
     workspaceState.resolve.mockReturnValue(null);
 
@@ -187,8 +187,8 @@ describe('RecentProjectsStrip owner directory fallback', () => {
 
     await waitFor(() => {
       const owner = container.querySelector<HTMLElement>('.recent-projects__card-owner');
-      expect(owner?.textContent).toBe('Me');
-      expect(owner?.style.backgroundColor).toBe('rgb(0, 0, 0)');
+      expect(owner?.querySelector('.recent-projects__card-owner-name')?.textContent).toBe('Viewer Name');
+      expect(owner?.classList.contains('recent-projects__card-owner--self')).toBe(true);
     });
   });
 
@@ -209,8 +209,9 @@ describe('RecentProjectsStrip owner directory fallback', () => {
 
     await waitFor(() => {
       const owner = container.querySelector<HTMLElement>('.recent-projects__card-owner');
-      expect(owner?.textContent).toBe('Viewer Name');
+      expect(owner?.querySelector('.recent-projects__card-owner-name')?.textContent).toBe('Viewer Name');
       expect(owner?.getAttribute('title')).toBe('Viewer Name');
+      expect(owner?.classList.contains('recent-projects__card-owner--self')).toBe(false);
     });
   });
 });

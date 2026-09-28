@@ -14,10 +14,12 @@ describe('GET /api/auth/avatar', () => {
   let dataDir = '';
   let baseUrl = '';
   const fetchUplusAvatar = vi.fn();
+  const syncCommunityAvatar = vi.fn(async () => true);
 
   beforeEach(async () => {
     dataDir = await mkdtemp(path.join(tmpdir(), 'od-uplus-avatar-'));
     fetchUplusAvatar.mockReset();
+    syncCommunityAvatar.mockClear();
     const app = express();
     app.use(express.json());
     registerAuthRoutes(app, {
@@ -26,6 +28,7 @@ describe('GET /api/auth/avatar', () => {
       sendApiError: (res, status, code, message) =>
         res.status(status).json({ error: { code, message } }),
       fetchUplusAvatar,
+      syncCommunityAvatar,
     });
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server!.once('listening', resolve));
@@ -44,6 +47,7 @@ describe('GET /api/auth/avatar', () => {
     const response = await fetch(`${baseUrl}/api/auth/avatar`);
     expect(response.status).toBe(401);
     expect(fetchUplusAvatar).not.toHaveBeenCalled();
+    expect(syncCommunityAvatar).not.toHaveBeenCalled();
   });
 
   it('returns only the avatar cached during OA login', async () => {
@@ -70,5 +74,13 @@ describe('GET /api/auth/avatar', () => {
       avatarUrl: 'https://assets.example/alice.jpg',
     });
     expect(fetchUplusAvatar).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(syncCommunityAvatar).toHaveBeenCalledTimes(1);
+    });
+    expect(syncCommunityAvatar).toHaveBeenCalledWith(
+      dataDir,
+      'alice',
+      'https://assets.example/alice.jpg',
+    );
   });
 });

@@ -707,9 +707,9 @@ selectionExtension,
   // 全部项目 / 草稿 partition reads the very same predicate, so the badge and the
   // card's grid can no longer disagree.
 const isShared = isSharedProject ?? NOTHING_SHARED;
-// The card owner avatar: first character of the owner display name with a
-// deterministic background colour. The HDW backend JOIN provides
-// ownerDisplayName directly; the UI shows "我" for self-owned projects.
+// The card owner identity: avatar on the left, display name on the right. The
+// current user uses the SSO profile image; other members keep the deterministic
+// colour fallback until their directory exposes profile images.
   const resolveCreator = (project: Project): {
     name: string;
     initial: string;
@@ -2424,26 +2424,26 @@ function requestDelete(project: Project) {
                 <div className="recent-projects__card-footer">
                   <div className="recent-projects__card-time">
                     <>
-                      {creator.ownedBySelf ? (
+                      <span
+                        className={`recent-projects__card-owner${creator.ownedBySelf ? ' recent-projects__card-owner--self' : ''}`}
+                        title={creator.name}
+                      >
                         <span
-                          className="recent-projects__card-owner"
-                          style={{ backgroundColor: '#000' }}
+                          className="recent-projects__card-owner-avatar"
+                          style={{ backgroundColor: avatarColorForDisplayName(creator.name) }}
                           aria-hidden
                         >
-                          {t('recentProjects.selfCreator')}
+                          {creator.initial}
+                          {creator.avatarUrl ? (
+                            <img
+                              src={creator.avatarUrl}
+                              alt=""
+                              onError={(event) => event.currentTarget.remove()}
+                            />
+                          ) : null}
                         </span>
-                      ) : (
-                        <span
-                          className="recent-projects__card-owner"
-                          title={creator.name}
-                          style={{
-                            backgroundColor: avatarColorForDisplayName(creator.name),
-                          }}
-                          aria-hidden
-                        >
-                          {creator.name}
-                        </span>
-                      )}
+                        <span className="recent-projects__card-owner-name">{creator.name}</span>
+                      </span>
                       <span className="recent-projects__card-sep" aria-hidden>·</span>
                     </>
                     {relativeTime(project.updatedAt, t)}

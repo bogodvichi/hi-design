@@ -23,7 +23,11 @@ import {
   uedroValidate,
   type UedroInfo,
 } from '../http/hik_logins/uedro.js';
-import { fetchAiResearchLaunch, fetchHiMindLaunch } from '../http/hdw.js';
+import {
+  fetchAiResearchLaunch,
+  fetchHiMindLaunch,
+  syncHdwCommunityAvatar,
+} from '../http/hdw.js';
 import {
   fetchUplusAvatarOnLogin,
   type UplusAvatarResult,
@@ -50,9 +54,11 @@ export interface RegisterAuthRoutesDeps {
   createHiMindLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createAiResearchLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   fetchUplusAvatar?: (username: string, password: string) => Promise<UplusAvatarResult>;
+  syncCommunityAvatar?: (dataDir: string, username: string, avatarUrl: string) => Promise<boolean>;
 }
 
 const UPLUS_AVATAR_TIMEOUT_MS = 15 * 1000;
+const COMMUNITY_AVATAR_SYNC_TIMEOUT_MS = 15 * 1000;
 
 function cachedAvatarUrl(session: SsoSession): string | null {
   const value = session.userInfo?.avatarUrl;
@@ -78,6 +84,29 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
   const expectedUsername = (env.OD_WEB_USERNAME ?? '').trim() || DEFAULT_WEB_USERNAME;
   const expectedPassword = env.OD_WEB_PASSWORD ?? DEFAULT_WEB_PASSWORD;
   const fetchUplusAvatar = deps.fetchUplusAvatar ?? fetchUplusAvatarOnLogin;
+  const syncCommunityAvatar = deps.syncCommunityAvatar ?? syncHdwCommunityAvatar;
+  let lastCommunityAvatarSyncKey = '';
+  let pendingCommunityAvatarSync: { key: string; promise: Promise<boolean> } | null = null;
+  const cachedCommunityAvatarSyncAttempts = new Set<string>();
+
+  async function trySyncCommunityAvatar(username: string, avatarUrl: string): Promise<boolean> {
+    const syncKey = `${username.trim().toLowerCase()}\0${avatarUrl.trim()}`;
+    if (lastCommunityAvatarSyncKey === syncKey) return true;
+    if (pendingCommunityAvatarSync?.key === syncKey) return pendingCommunityAvatarSync.promise;
+    const promise = withTimeout(
+      syncCommunityAvatar(dataDir, username, avatarUrl),
+      COMMUNITY_AVATAR_SYNC_TIMEOUT_MS,
+      false,
+    );
+    pendingCommunityAvatarSync = { key: syncKey, promise };
+    try {
+      const synced = await promise;
+      if (synced) lastCommunityAvatarSyncKey = syncKey;
+      return synced;
+    } finally {
+      if (pendingCommunityAvatarSync?.promise === promise) pendingCommunityAvatarSync = null;
+    }
+  }
 
   function getSsoCookie(): SsoSession {
     const session = readSsoConfigFile(dataDir);
@@ -166,6 +195,15 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
         result?.cookies,
         uedro
       );
+      if (uplusAvatar.ok && uplusAvatar.avatarUrl) {
+        const communityAvatarSynced = await trySyncCommunityAvatar(
+          result?.username || username,
+          uplusAvatar.avatarUrl,
+        );
+        if (!communityAvatarSynced) {
+          console.warn('HDW community avatar sync failed during OA login');
+        }
+      }
       const response: LoginResponse = {
         ok: true,
         username,
@@ -215,9 +253,19 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
       return sendApiError(res, 401, 'UNAUTHORIZED', 'OA login is required');
     }
 
+    const avatarUrl = cachedAvatarUrl(session);
+    if (avatarUrl) {
+      const syncKey = `${session.username.trim().toLowerCase()}\0${avatarUrl}`;
+      if (!cachedCommunityAvatarSyncAttempts.has(syncKey)) {
+        cachedCommunityAvatarSyncAttempts.add(syncKey);
+        void trySyncCommunityAvatar(session.username, avatarUrl).then((synced) => {
+          if (!synced) console.warn('HDW community avatar sync failed from cached OA session');
+        });
+      }
+    }
     const response: GetCurrentUserAvatarResponse = {
       ok: true,
-      avatarUrl: cachedAvatarUrl(session),
+      avatarUrl,
     };
     return res.json(response);
   });
