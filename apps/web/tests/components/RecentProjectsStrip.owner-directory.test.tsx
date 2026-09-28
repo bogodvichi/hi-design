@@ -10,6 +10,7 @@ import type { Project } from '../../src/types';
 
 const workspaceState = vi.hoisted(() => ({
   context: null as WorkspaceCollabContext | null,
+  members: [] as CollabCloudMemberDirectoryEntry[],
   resolve: vi.fn<
     (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null
   >(),
@@ -17,7 +18,10 @@ const workspaceState = vi.hoisted(() => ({
 
 vi.mock('../../src/collab/useTeamMembers', () => ({
   currentUserDirectoryEntry: () => null,
-  useTeamMembers: () => ({ resolve: workspaceState.resolve }),
+  useTeamMembers: () => ({
+    members: workspaceState.members,
+    resolve: workspaceState.resolve,
+  }),
 }));
 
 vi.mock('../../src/auth/auth', () => ({
@@ -88,6 +92,7 @@ function project(overrides: Partial<Project> = {}): Project {
 afterEach(() => {
   cleanup();
   workspaceState.context = null;
+  workspaceState.members = [];
   workspaceState.resolve.mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -134,6 +139,32 @@ describe('RecentProjectsStrip owner directory fallback', () => {
         projects={[project()]}
         onOpen={() => {}}
         space="team"
+      />,
+    );
+
+    expect(
+      container.querySelector<HTMLImageElement>('.recent-projects__card-owner-avatar img')
+        ?.getAttribute('src'),
+    ).toBe('https://example.test/wengwenxiu.jpg');
+  });
+
+  it('matches the persisted avatar by display name when workspace member ids differ', () => {
+    workspaceState.context = teamContext();
+    workspaceState.resolve.mockReturnValue(null);
+    workspaceState.members = [{
+      memberId: 'member-id-in-current-workspace',
+      displayName: '翁文秀',
+      role: 'member',
+      avatarUrl: 'https://example.test/wengwenxiu.jpg',
+    }];
+
+    const { container } = render(
+      <RecentProjectsStrip
+        projects={[project({
+          createdByWorkspaceMemberId: 'member-id-from-another-workspace',
+          ownerDisplayName: ' 翁文秀 ',
+        })]}
+        onOpen={() => {}}
       />,
     );
 

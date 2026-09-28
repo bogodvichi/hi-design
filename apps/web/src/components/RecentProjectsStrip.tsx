@@ -466,7 +466,7 @@ selectionExtension,
     context: workspaceContext,
     loading: workspaceContextLoading,
   } = useWorkspaceContext();
-  const { resolve: resolveTeamMember } = useTeamMembers(
+  const { members: teamMembers = [], resolve: resolveTeamMember } = useTeamMembers(
     currentUserDirectoryEntry(workspaceContext),
   );
   const sharedSpaceTeamId = useSharedSpaceTeamId();
@@ -725,11 +725,15 @@ const isShared = isSharedProject ?? NOTHING_SHARED;
       ?? projectOwnerMemberIds?.get(project.id)
       ?? null;
     const effectiveMemberId = resolveProjectMemberId(project);
-    const ownerMember = resolveTeamMember(ownerMemberId);
+    const ownerMemberById = resolveTeamMember(ownerMemberId);
     const ownerDisplayName = project.ownerDisplayName?.trim()
       || projectOwnerDisplayNames?.get(project.id)?.trim()
-      || ownerMember?.displayName?.trim()
+      || ownerMemberById?.displayName?.trim()
       || null;
+    const ownerMember = ownerMemberById
+      || (ownerDisplayName
+        ? teamMembers.find((member) => member.displayName.trim() === ownerDisplayName)
+        : null);
     const legacyPersonalSelf = Boolean(
       !operator
       && workspaceContext?.isDefaultTeam
@@ -775,6 +779,7 @@ const isShared = isSharedProject ?? NOTHING_SHARED;
     projectOwnerMemberIds,
     projectOwnerDisplayNames,
     resolveTeamMember,
+    teamMembers,
     resolvedLimit,
    selfMemberId,
    showOwnerFilter,
