@@ -1,6 +1,7 @@
 import type { Express } from 'express';
 import type {
   AiResearchLaunchResponse,
+  GetCurrentUserAvatarResponse,
   HiMindLaunchResponse,
   LoginRequest,
   LoginResponse,
@@ -23,6 +24,10 @@ import {
   type UedroInfo,
 } from '../http/hik_logins/uedro.js';
 import { fetchAiResearchLaunch, fetchHiMindLaunch } from '../http/hdw.js';
+import {
+  fetchUplusAvatarOnLogin,
+  type UplusAvatarResult,
+} from '../integrations/uplus-profile.js';
 
 /**
  * Web login gate endpoint.
@@ -44,12 +49,35 @@ export interface RegisterAuthRoutesDeps {
   FOR_DESIGNER_DIR?: string;
   createHiMindLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createAiResearchLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
+  fetchUplusAvatar?: (username: string, password: string) => Promise<UplusAvatarResult>;
+}
+
+const UPLUS_AVATAR_TIMEOUT_MS = 15 * 1000;
+
+function cachedAvatarUrl(session: SsoSession): string | null {
+  const value = session.userInfo?.avatarUrl;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): void {
   const { env, sendApiError, dataDir, FOR_DESIGNER_DIR } = deps;
   const expectedUsername = (env.OD_WEB_USERNAME ?? '').trim() || DEFAULT_WEB_USERNAME;
   const expectedPassword = env.OD_WEB_PASSWORD ?? DEFAULT_WEB_PASSWORD;
+  const fetchUplusAvatar = deps.fetchUplusAvatar ?? fetchUplusAvatarOnLogin;
 
   function getSsoCookie(): SsoSession {
     const session = readSsoConfigFile(dataDir);
@@ -115,10 +143,19 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
     }
     let uedro: any = await done_uedproLogin()
     if (result || uedro) {
+      const uplusAvatar = await withTimeout(
+        fetchUplusAvatar(username, password),
+        UPLUS_AVATAR_TIMEOUT_MS,
+        { ok: false } as UplusAvatarResult,
+      );
+      const baseUserInfo = result?.userInfo || uedro?.userInfo;
+      const userInfo = uplusAvatar.ok && uplusAvatar.avatarUrl
+        ? { ...(baseUserInfo ?? {}), avatarUrl: uplusAvatar.avatarUrl }
+        : baseUserInfo;
       // 将 SSO cookie 及羽点登录信息写入本地 session
       setSsoSession(
         result?.username || username,
-        result?.userInfo || uedro?.userInfo,
+        userInfo,
         result?.cookies,
         uedro
       );
@@ -126,7 +163,7 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
         ok: true,
         username,
         uedro,
-        userInfo: result?.userInfo||uedro?.userInfo
+        userInfo
       };
       res.json(response);
     } else {
@@ -163,6 +200,19 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
     } catch (err) {
       return sendApiError(res, 500, 'INTERNAL_ERROR', 'SSO logout failed');
     }
+  });
+
+  app.get('/api/auth/avatar', async (_req, res) => {
+    const session = getSsoCookie();
+    if (!session.username?.trim() || !session.cookies?.length) {
+      return sendApiError(res, 401, 'UNAUTHORIZED', 'OA login is required');
+    }
+
+    const response: GetCurrentUserAvatarResponse = {
+      ok: true,
+      avatarUrl: cachedAvatarUrl(session),
+    };
+    return res.json(response);
   });
 
   app.post('/api/auth/himind/launch', async (_req, res) => {
