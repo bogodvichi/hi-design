@@ -146,8 +146,15 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
       const uplusAvatar = await withTimeout(
         fetchUplusAvatar(username, password),
         UPLUS_AVATAR_TIMEOUT_MS,
-        { ok: false } as UplusAvatarResult,
+        { ok: false, reason: 'request_error' } as UplusAvatarResult,
       );
+      if (!uplusAvatar.ok) {
+        console.warn('UPlus avatar sync failed during OA login', {
+          reason: uplusAvatar.reason,
+          status: uplusAvatar.status,
+          businessCode: uplusAvatar.businessCode,
+        });
+      }
       const baseUserInfo = result?.userInfo || uedro?.userInfo;
       const userInfo = uplusAvatar.ok && uplusAvatar.avatarUrl
         ? { ...(baseUserInfo ?? {}), avatarUrl: uplusAvatar.avatarUrl }

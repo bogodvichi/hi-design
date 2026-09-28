@@ -8,7 +8,7 @@ import {
 describe('UPlus avatar enrichment during OA login', () => {
   it('matches the UPlus PBKDF2 and AES password protocol', () => {
     expect(encryptUplusPassword('example-password')).toBe(
-      'nAFTJ4tOAi9KGjO6NqQrxuCm765jEvWgYWKxYpDcQNI=',
+      'r+ZmB1C/UdBbFSzOOoVETSl+/uac22IjTLq+jV4LBIo=',
     );
   });
 
@@ -31,9 +31,12 @@ describe('UPlus avatar enrichment during OA login', () => {
 
     expect(request).toHaveBeenCalledTimes(1);
     const init = request.mock.calls[0]?.[1];
-    const body = new URLSearchParams(String(init?.body));
-    expect(body.get('username')).toBe('alice');
-    expect(body.get('password')).toBe(encryptUplusPassword('example-password'));
+    const body = JSON.parse(String(init?.body)) as { username?: string; password?: string };
+    expect(init?.headers).toMatchObject({
+      'Content-Type': 'application/json',
+    });
+    expect(body.username).toBe('alice');
+    expect(body.password).toBe(encryptUplusPassword('example-password'));
     expect(String(init?.body)).not.toContain('example-password');
   });
 
@@ -49,7 +52,55 @@ describe('UPlus avatar enrichment during OA login', () => {
     }), { status: 200 }));
 
     await expect(fetchUplusAvatarOnLogin('alice', 'example-password', { request }))
-      .resolves.toEqual({ ok: false });
+      .resolves.toEqual({ ok: false, reason: 'username_mismatch' });
+  });
+
+  it('keeps the UPlus business code for credential diagnostics', async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+      code: -1,
+      data: null,
+    }), { status: 200 }));
+
+    await expect(fetchUplusAvatarOnLogin('alice', 'example-password', { request }))
+      .resolves.toEqual({ ok: false, reason: 'business_error', businessCode: -1 });
+  });
+
+  it('uses the in-memory login token to fetch the complete profile when needed', async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: 1,
+        data: {
+          token: 'short-lived-uplus-token',
+          list: [{ user_name: 'alice', avatar_url: null }],
+        },
+      }), {
+        status: 200,
+        headers: {
+          'Set-Cookie': 'uplus_session=session-value; Path=/; HttpOnly',
+        },
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        code: 1,
+        data: {
+          list: [{
+            user_name: 'alice',
+            avatar_url: 'https://assets.example/alice-full.jpg',
+          }],
+        },
+      }), { status: 200 }));
+
+    await expect(fetchUplusAvatarOnLogin('alice', 'example-password', { request })).resolves.toEqual({
+      ok: true,
+      avatarUrl: 'https://assets.example/alice-full.jpg',
+    });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1]?.[0]).toBe('http://uplus.hikvision.com.cn/api/v2/a/auth/userInfo');
+    expect(request.mock.calls[1]?.[1]?.headers).toMatchObject({
+      auth: 'short-lived-uplus-token',
+      Cookie: 'uplus_session=session-value',
+      Referer: 'http://uplus.hikvision.com.cn/',
+    });
   });
 
   it('rejects non-http avatar schemes', async () => {
