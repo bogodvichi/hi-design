@@ -25,11 +25,11 @@ describe('test/app/controller/api/share_link_avatar.test.js', () => {
 
   it('limits public avatar lookup to members who appear in comments', () => {
     const html = `<script>
-      var COMMENTS_DATA = /*COMMENTS_DATA*/[{"id":"one","memberId":"member-weng"},{"id":"two","memberId":"member-weng"}];
+      var COMMENTS_DATA = /*COMMENTS_DATA*/[{"id":"one","memberId":"member-weng"},{"id":"two","authorMemberId":"member-weng"},{"id":"three","authorMemberId":"member-zhang"}];
       var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/{};
     </script>`;
 
-    assert.deepStrictEqual(controller()._commentMemberIds(html), [ 'member-weng' ]);
+    assert.deepStrictEqual(controller()._commentMemberIds(html), [ 'member-weng', 'member-zhang' ]);
   });
 
   it('hydrates avatars in existing share pages without regenerating the link', () => {
@@ -38,7 +38,8 @@ describe('test/app/controller/api/share_link_avatar.test.js', () => {
     });
 
     assert(rendered.includes('MutationObserver'));
-    assert(rendered.includes('memberAvatars[comment.memberId]'));
+    assert(rendered.includes('comment.memberId||comment.authorMemberId'));
+    assert(rendered.includes('memberAvatars[memberId(comment)]'));
     assert(rendered.includes('https://hdw.example.test/avatar.jpg'));
     assert(rendered.indexOf('<script>') < rendered.indexOf('</body>'));
   });

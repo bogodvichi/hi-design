@@ -263,8 +263,9 @@
      }
 
      function appendMemberAvatar(avatar, comment) {
-       var avatarUrl = comment && comment.memberId
-         ? MEMBER_AVATARS[String(comment.memberId)]
+       var memberId = comment && (comment.memberId || comment.authorMemberId);
+       var avatarUrl = memberId
+         ? MEMBER_AVATARS[String(memberId)]
          : '';
        if (!avatarUrl) return;
        var image = document.createElement('img');
