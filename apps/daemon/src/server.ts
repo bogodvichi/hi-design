@@ -13950,14 +13950,10 @@ const projectRouteResult = registerProjectRoutes(app, {
       if (promptFile) promptFile.cleanup().catch(() => {});
     };
 
-    // Codex CLI parses config.toml before processing any -c overrides. An
-    // invalid `service_tier` value (the Codex app has written "priority",
-    // "default", and other values the CLI rejects) causes an immediate parse
-    // error and exit-1 before any work starts. Normalize it in-place — any
-    // value outside {fast,flex} has its line removed so the CLI uses its
-    // built-in default — so the launch succeeds. Errors are silently swallowed
-    // — a missing or read-only config.toml is fine, and the Codex CLI still
-    // surfaces the original error if the write fails. See issue #4276 / #3408.
+    // Normalize known incompatible/ignored config fields before either exec or
+    // app-server loads the user's config. Recheck on every launch so CLI upgrades
+    // and externally rewritten configs receive the same compatibility repair.
+    // Write failures are logged and Codex retains its original diagnostics.
     if (def.id === 'codex') {
       const { normalizeCodexConfigFile } = await import('./codex-config-normalize.js');
       // Route through spawnEnvForAgent so resolveCodexConfigPath sees the same
