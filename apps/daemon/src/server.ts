@@ -259,7 +259,8 @@ import {
   resolveModelForServiceTier,
 } from './runtimes/models.js';
 import { loadMmdRouteLaunchEnv } from './runtimes/mmd-routes.js';
-import { preflightCodexDefaultModel } from './runtimes/codex-model-preflight.js';
+import { preflightCodexDefaultModel, resolveCodexDefaultCatalogConfig } from './runtimes/codex-model-preflight.js';
+import { CodexModelCatalog } from './runtimes/codex-model-catalog.js';
 import { preparePromptFileForAgent } from './runtimes/prompt-file.js';
 import { TerminalControlSequenceStripper } from './runtimes/terminal-control.js';
 import {
@@ -1325,6 +1326,7 @@ const SANDBOX_MODE_ENABLED = isSandboxModeEnabled(process.env);
 const RUNTIME_DATA_DIR = resolveDataDir(process.env.OD_DATA_DIR, PROJECT_ROOT, {
   requireExplicit: SANDBOX_MODE_ENABLED,
 });
+const codexModelCatalog = new CodexModelCatalog(RUNTIME_DATA_DIR);
 const SANDBOX_RUNTIME = resolveSandboxRuntimeConfig(SANDBOX_MODE_ENABLED, RUNTIME_DATA_DIR);
 ensureSandboxRuntimeDirs(SANDBOX_RUNTIME);
  setRuntimeDataDir(RUNTIME_DATA_DIR);
@@ -13946,6 +13948,7 @@ const projectRouteResult = registerProjectRoutes(app, {
         ? path.join(os.tmpdir(), `od-agy-${run.id}.log`)
         : undefined;
     const promptFile = await preparePromptFileForAgent(def, composed, run.id);
+    let codexModelCatalogPath: string | undefined;
     const cleanupPromptFile = () => {
       if (promptFile) promptFile.cleanup().catch(() => {});
     };
@@ -14106,6 +14109,23 @@ const projectRouteResult = registerProjectRoutes(app, {
         })
       : null;
     const useCodexAppServer = codexTransportDecision?.actual === 'app-server';
+    if (def.id === 'codex' && !useCodexAppServer) {
+      const catalogEnv = spawnEnvForAgent('codex', process.env, configuredAgentEnv);
+      const config = await resolveCodexDefaultCatalogConfig(catalogEnv, effectiveCwd);
+      if (config) {
+        const versions = await ensureDetectedRuntimeVersions('codex', configuredAgentEnv);
+        const catalog = await codexModelCatalog.prepare(
+          catalogEnv, versions?.agentCliVersion,
+          safeModel && safeModel !== 'default' ? safeModel : config.model,
+        );
+        if (catalog) codexModelCatalogPath = catalog;
+      }
+      if (run.cancelRequested || design.runs.isTerminal(run.status)) {
+        cleanupPromptFile();
+        cleanupOdNextRunInputProjection();
+        return;
+      }
+    }
     if (codexTransportDecision) {
       run.agentTransport = codexTransportDecision.actual;
       run.agentTransportFallbackReason = codexTransportDecision.fallbackReason;
@@ -14165,6 +14185,7 @@ const projectRouteResult = registerProjectRoutes(app, {
           agentOptions,
           {
             cwd: effectiveCwd,
+            codexModelCatalogPath,
             hasPriorAssistantTurn,
             agentLogFilePath,
             promptFilePath: promptFile?.path,
