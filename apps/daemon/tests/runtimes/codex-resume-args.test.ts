@@ -15,7 +15,8 @@ describe('codex buildArgs session resume', () => {
   it('places the full catalog override inside exec/resume, before the resume id', () => {
     for (const resumeSessionId of [undefined, THREAD]) {
       const args = codexAgentDef.buildArgs('prompt', [], [], {}, {
-        codexModelCatalogPath: '/data/full catalog.json', resumeSessionId,
+        codexModelCatalogPath: '/data/full catalog.json',
+        ...(resumeSessionId ? { resumeSessionId } : {}),
       });
       expect(args[0]).toBe('exec');
       const index = args.indexOf('model_catalog_json="/data/full catalog.json"');
