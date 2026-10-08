@@ -194,7 +194,6 @@ export type ToolPackConfig = {
    * runtime can forward it to the daemon as `OD_HDW_PATH_PREFIX`, where
    * `resolveHdwAddress` uses it instead of the hardcoded
    * `PROD_HDW_PATH_PREFIX` constant. Absent for builds that want the
-   * default `/hik-plugin/hidesign-web/hdw` prefix.
    */
   hdwPathPrefix?: string;
   posthogCliProjectId?: string;
