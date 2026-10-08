@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { useT } from '../i18n';
 import styles from './TeamSpaceView.module.css';
 
@@ -14,6 +14,7 @@ export function FolderCardMenu({
   renameLabel,
   onDelete,
   deleteLabel,
+  deleteIcon = 'trash',
   onShare,
   shareLabel,
   onMove,
@@ -23,6 +24,7 @@ export function FolderCardMenu({
   renameLabel?: string;
   onDelete?: () => void;
   deleteLabel?: string;
+  deleteIcon?: Extract<IconName, 'trash' | 'minus-circle'>;
   onShare?: () => void;
   shareLabel?: string;
   onMove?: () => void;
@@ -30,13 +32,32 @@ export function FolderCardMenu({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [contextPosition, setContextPosition] = useState<{ left: number; top: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const card = containerRef.current?.closest<HTMLElement>('[role="button"]');
+    if (!card) return;
+    const onContextMenu = (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const anchorRect = containerRef.current?.getBoundingClientRect();
+      setContextPosition({
+        left: event.clientX - (anchorRect?.left ?? 0),
+        top: event.clientY - (anchorRect?.top ?? 0),
+      });
+      setOpen(true);
+    };
+    card.addEventListener('contextmenu', onContextMenu);
+    return () => card.removeEventListener('contextmenu', onContextMenu);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
       if (target instanceof Node && containerRef.current?.contains(target)) return;
+      setContextPosition(null);
       setOpen(false);
     };
     document.addEventListener('pointerdown', onPointerDown, { capture: true });
@@ -51,23 +72,32 @@ export function FolderCardMenu({
         aria-label={t('designs.menuMore')}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+        onClick={(e) => {
+          e.stopPropagation();
+          setContextPosition(null);
+          setOpen((v) => !v);
+        }}
       >
         <Icon name="more-horizontal" size={14} />
       </button>
       {open ? (
         <div
           className={styles.folderCardMenu}
-        role="menu"
-        onClick={(e) => e.stopPropagation()}
-      >
+          role="menu"
+          style={contextPosition ? {
+            left: contextPosition.left,
+            top: contextPosition.top,
+            right: 'auto',
+          } : undefined}
+          onClick={(e) => e.stopPropagation()}
+        >
         {onShare ? (
           <button
             type="button"
             role="menuitem"
             onClick={(e) => { e.stopPropagation(); setOpen(false); onShare(); }}
           >
-            <Icon name="share" size={12} />
+            <Icon name="share" size={14} />
             <span>{shareLabel}</span>
           </button>
         ) : null}
@@ -80,7 +110,7 @@ export function FolderCardMenu({
             role="menuitem"
             onClick={(e) => { e.stopPropagation(); setOpen(false); onRename(); }}
           >
-            <Icon name="edit" size={12} />
+            <Icon name="edit" size={14} />
             <span>{renameLabel}</span>
           </button>
         ) : null}
@@ -90,7 +120,7 @@ export function FolderCardMenu({
             role="menuitem"
             onClick={(e) => { e.stopPropagation(); setOpen(false); onMove(); }}
           >
-            <Icon name="move" size={12} />
+            <Icon name="move" size={14} />
             <span>{moveLabel}</span>
           </button>
         ) : null}
@@ -100,7 +130,7 @@ export function FolderCardMenu({
             role="menuitem"
             onClick={(e) => { e.stopPropagation(); setOpen(false); onDelete(); }}
           >
-            <Icon name="trash" size={12} />
+            <Icon name={deleteIcon} size={14} />
             <span>{deleteLabel}</span>
           </button>
         ) : null}
