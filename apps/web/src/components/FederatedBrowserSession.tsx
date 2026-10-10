@@ -1,6 +1,4 @@
-import { Button } from '@open-design/components';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useT } from '../i18n';
 import { dispatchOpenWorkspaceTab } from './workspaceTabEvents';
 import styles from './FederatedBrowserSession.module.css';
 
@@ -41,7 +39,6 @@ function trustedCallback(raw: unknown, origin: string | undefined, callbackPath?
 
 /** Own requests in the persistent tool tab, not in the community card that navigates away. */
 export function FederatedBrowserSession(props: Props) {
-  const t = useT();
   const options = useRef(props);
   options.current = props;
   const [src, setSrc] = useState(props.canonicalUrl);
@@ -74,9 +71,20 @@ export function FederatedBrowserSession(props: Props) {
     if (timerRef.current !== null) clearTimeout(timerRef.current);
     timerRef.current = null;
   }, []);
-  const fail = useCallback(() => {
+  const fail = useCallback((returnToLogin = false) => {
+    const wasCallback = authRef.current === 'callback';
     cancel();
-    if (!manualSelected.current) changeAuth('failed');
+    if (manualSelected.current) return;
+    changeAuth('failed');
+    // Do not strand the user on a failed one-time callback. The destination's
+    // own login page is the fallback; never show a Hi Design authentication UI.
+    if (returnToLogin && wasCallback) {
+      callbackStarted.current = false;
+      pageLoadedRef.current = false;
+      setPageLoaded(false);
+      srcRef.current = options.current.canonicalUrl;
+      setSrc(options.current.canonicalUrl);
+    }
   }, [cancel, changeAuth]);
 
   const loadCallback = useCallback((url: string, timeoutMs = ATTEMPT_TIMEOUT_MS) => {
@@ -90,11 +98,16 @@ export function FederatedBrowserSession(props: Props) {
     const current = generation.current;
     timerRef.current = setTimeout(() => {
       if (generation.current !== current || !alive.current || manualSelected.current) return;
-      cancel();
-      // Loading a document is not proof of a session. Never report a timeout as authenticated.
-      changeAuth('unconfirmed');
+      if (!pageLoadedRef.current) {
+        fail(true);
+      } else {
+        // A loaded page can be a successful destination without an SSO signal.
+        // Leave the platform page alone rather than interrupting user activity.
+        cancel();
+        changeAuth('unconfirmed');
+      }
     }, timeoutMs);
-  }, [cancel, changeAuth]);
+  }, [cancel, changeAuth, fail]);
 
   const begin = useCallback(async () => {
     cancel();
@@ -149,21 +162,13 @@ export function FederatedBrowserSession(props: Props) {
     loadCallback(url);
   }, [props.bootstrapUrl, props.canonicalUrl, props.callbackPath, cancel, fail, loadCallback]);
 
-  const chooseManual = useCallback(() => {
-    const wasNavigating = authRef.current === 'callback' && !pageLoadedRef.current;
+  const onUserFocus = useCallback(() => {
+    // Focusing the embedded login form is the silent manual-login choice.
+    // Do not interrupt a form the user has started using with a late SSO ticket.
+    if (!pageLoadedRef.current || (authRef.current !== 'requesting' && authRef.current !== 'callback')) return;
     manualSelected.current = true;
     cancel();
     changeAuth('manual');
-    if (wasNavigating) {
-      let current: URL | null = null;
-      try { current = parsedUrl(webviewRef.current?.getURL?.()); } catch { /* guest not attached */ }
-      // Do not reload a login form that is already usable; cancel only the in-flight callback.
-      if (!current || current.pathname === options.current.callbackPath) {
-        try { webviewRef.current?.stop?.(); } catch { /* guest may be closing */ }
-        srcRef.current = options.current.canonicalUrl;
-        setSrc(options.current.canonicalUrl);
-      }
-    }
   }, [cancel, changeAuth]);
 
   const observeNavigation = useCallback((raw: string | undefined) => {
@@ -174,11 +179,22 @@ export function FederatedBrowserSession(props: Props) {
       callbackStarted.current = true;
       return;
     }
-    if (callbackStarted.current && (current.searchParams.has('err')
-      || current.pathname === '/login' || current.pathname === '/login/')) {
-      fail();
+    if (callbackStarted.current && current.searchParams.has('err')) {
+      // The platform rejected the ticket. Open its ordinary login page without
+      // exposing the failed SSO flow or retrying automatically.
+      fail(true);
+      return;
     }
-  }, [fail]);
+    if (callbackStarted.current && (current.pathname === '/login' || current.pathname === '/login/')) {
+      fail();
+      return;
+    }
+    if (callbackStarted.current && current.pathname !== options.current.callbackPath) {
+      callbackStarted.current = false;
+      cancel();
+      changeAuth('unconfirmed');
+    }
+  }, [cancel, changeAuth, fail]);
 
   const onLoaded = useCallback(() => {
     pageLoadedRef.current = true;
@@ -201,7 +217,7 @@ export function FederatedBrowserSession(props: Props) {
     const onFailure = (event: Event) => {
       const details = event as NavigationEvent;
       if (details.isMainFrame === false || details.errorCode === -3 || manualSelected.current) return;
-      fail();
+      fail(authRef.current === 'callback');
     };
     guest.addEventListener('did-finish-load', onLoaded);
     guest.addEventListener('did-start-navigation', onNavigation);
@@ -244,11 +260,6 @@ export function FederatedBrowserSession(props: Props) {
   }, [begin, cancel, changeAuth]);
 
   const { active, desktopWebview, title, testIdPrefix } = props;
-  const statusKey = auth === 'requesting' || auth === 'callback' ? 'federated.connecting'
-    : auth === 'failed' ? 'federated.unavailable'
-    : auth === 'manual' ? 'federated.manual'
-    : 'federated.unconfirmed';
-  const pending = auth === 'requesting' || auth === 'callback';
   const frameStyle = {
     position: 'absolute' as const, inset: 0, width: '100%', height: '100%', border: 'none',
     display: active ? (desktopWebview ? 'flex' : 'block') : 'none',
@@ -257,24 +268,15 @@ export function FederatedBrowserSession(props: Props) {
   return (
     <div className={styles.shell} data-testid={`${testIdPrefix}-frame-shell`}
       data-auth-state={auth} data-page-loaded={pageLoaded} style={{ display: active ? 'flex' : 'none' }}>
-      {auth !== 'authenticated' ? (
-        <div className={styles.statusBar}>
-          <span role="status" aria-live="polite" className={styles.statusText}>{t(statusKey)}</span>
-          {!pageLoaded && pending ? <span data-testid={`${testIdPrefix}-loading`} className={styles.loading}>{t('common.loading')}</span> : null}
-          <div className={styles.actions}>
-            {auth !== 'manual' ? <Button variant="ghost" onClick={chooseManual}>{t('federated.manualAction')}</Button> : null}
-            {!pending ? <Button variant="ghost" onClick={() => { void begin(); }}>{t('federated.retryAction')}</Button> : null}
-          </div>
-        </div>
-      ) : null}
       <div className={styles.browser}>
         {desktopWebview ? (
           <webview ref={(node) => { webviewRef.current = node as WebviewElement | null; }}
             src={src} title={title} partition={FEDERATED_TOOLS_PARTITION} className="external-tab-iframe"
+            onFocus={onUserFocus}
             data-testid={`${testIdPrefix}-frame`} aria-hidden={active ? undefined : true}
             tabIndex={active ? undefined : -1} style={frameStyle} />
         ) : (
-          <iframe ref={frameRef} src={src} title={title} onLoad={onLoaded}
+          <iframe ref={frameRef} src={src} title={title} onLoad={onLoaded} onFocus={onUserFocus}
             className="external-tab-iframe" data-testid={`${testIdPrefix}-frame`}
             aria-hidden={active ? undefined : true} tabIndex={active ? undefined : -1} style={frameStyle}
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox" />

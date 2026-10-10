@@ -15,17 +15,19 @@ function navigation(element: HTMLElement, type: string, url: string, isMainFrame
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('AI research webview SSO navigation', () => {
-  it('retains the login page after sso_invalid and never retries automatically', async () => {
+  it('silently reopens the ordinary login page after sso_invalid and never retries SSO', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => fakeResponse());
-    const { getByTestId, getByText } = render(<AiResearchWorkspaceFrame route={route} />);
+    const { getByTestId, queryByRole } = render(<AiResearchWorkspaceFrame route={route} />);
     const guest = getByTestId('ai-research-workspace-frame');
     await waitFor(() => expect(guest.getAttribute('src')).toBe(ticket));
     navigation(guest, 'did-start-navigation', ticket);
     navigation(guest, 'did-redirect-navigation', 'https://drw.hikvision.com/login?err=sso_invalid');
+    expect(guest.getAttribute('src')).toBe(route.url);
     fireEvent(guest, new Event('did-finish-load'));
-    expect(getByText('federated.unavailable')).toBeTruthy();
     expect(guest.style.visibility).toBe('visible');
     expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('failed');
+    expect(queryByRole('status')).toBeNull();
+    expect(queryByRole('button')).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -40,45 +42,43 @@ describe('AI research webview SSO navigation', () => {
     expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('callback');
   });
 
-  it('manual selection interrupts a callback but later navigation events cannot re-enable SSO', async () => {
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => fakeResponse());
-    const { getByTestId, getByRole } = render(<AiResearchWorkspaceFrame route={route} />);
+  it('focus inside the native login page silently cancels a pending SSO request', () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise(() => {}));
+    const { getByTestId, queryByRole } = render(<AiResearchWorkspaceFrame route={route} />);
     const guest = getByTestId('ai-research-workspace-frame');
-    const stop = vi.fn();
-    Object.assign(guest, { getURL: () => ticket, stop });
-    await waitFor(() => expect(guest.getAttribute('src')).toBe(ticket));
-    fireEvent.click(getByRole('button', { name: 'federated.manualAction' }));
-    expect(stop).toHaveBeenCalledTimes(1);
+    const signal = fetch.mock.calls[0]![1]!.signal as AbortSignal;
+    fireEvent(guest, new Event('did-finish-load'));
+    fireEvent.focus(guest);
+    expect(signal.aborted).toBe(true);
     expect(guest.getAttribute('src')).toBe(route.url);
-    navigation(guest, 'did-start-navigation', ticket);
-    navigation(guest, 'did-navigate', 'https://drw.hikvision.com/login?err=sso_invalid');
     expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('manual');
+    expect(queryByRole('status')).toBeNull();
   });
 
-  it('does not reload a manual login form that already finished loading', async () => {
+  it('does not reload a login form after focus when a callback already loaded', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => fakeResponse());
-    const { getByTestId, getByRole } = render(<AiResearchWorkspaceFrame route={route} />);
+    const { getByTestId } = render(<AiResearchWorkspaceFrame route={route} />);
     const guest = getByTestId('ai-research-workspace-frame');
-    const stop = vi.fn();
-    Object.assign(guest, { getURL: () => 'https://drw.hikvision.com/login', stop });
+    Object.assign(guest, { getURL: () => 'https://drw.hikvision.com/login' });
     await waitFor(() => expect(guest.getAttribute('src')).toBe(ticket));
     fireEvent(guest, new Event('did-finish-load'));
     const assigned = guest.getAttribute('src');
-    fireEvent.click(getByRole('button', { name: 'federated.manualAction' }));
-    expect(stop).not.toHaveBeenCalled();
+    fireEvent.focus(guest);
     expect(guest.getAttribute('src')).toBe(assigned);
+    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('manual');
   });
 
-  it('callback confirmation timeout is bounded and is not falsely reported as authenticated', async () => {
+  it('a stalled SSO callback silently falls back to the native login page', async () => {
     vi.useFakeTimers();
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => fakeResponse());
-    const { getByTestId, queryByTestId } = render(<AiResearchWorkspaceFrame route={route} />);
+    const { getByTestId, queryByRole } = render(<AiResearchWorkspaceFrame route={route} />);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const guest = getByTestId('ai-research-workspace-frame');
     expect(guest.getAttribute('src')).toBe(ticket);
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
-    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('unconfirmed');
-    expect(queryByTestId('ai-research-workspace-loading')).toBeNull();
+    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('failed');
+    expect(guest.getAttribute('src')).toBe(route.url);
+    expect(queryByRole('status')).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(guest.style.visibility).toBe('visible');
   });
