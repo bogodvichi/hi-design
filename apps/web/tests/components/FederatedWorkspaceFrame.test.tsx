@@ -31,11 +31,12 @@ describe.each(cases)('$key open-first federated login', ({ Component, key, prefi
     expect(queryByRole('button')).toBeNull();
   });
 
-  it('opens the ordinary page while ticket issuance is pending; reactivating does not restart it', () => {
+  it('opens the ordinary page while ticket issuance is pending; reactivating does not restart it', async () => {
     const pending = deferred<Response>();
     const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValue(pending.promise);
     const { getByTestId, rerender } = render(<Component route={route} />);
     const frame = getByTestId(prefix + '-frame');
+    await act(async () => {});
     expect(frame.getAttribute('src')).toBe(url);
     expect(frame.style.visibility).not.toBe('hidden');
     expect(fetch).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: 'POST', signal: expect.any(AbortSignal) }));
@@ -56,20 +57,19 @@ describe.each(cases)('$key open-first federated login', ({ Component, key, prefi
     expect(queryByRole('button')).toBeNull();
   });
 
-  it('manual login aborts and ignores a late successful launch response', async () => {
+  it('autofocus never aborts a delayed launch; the SSO callback still navigates', async () => {
     const pending = deferred<Response>();
     const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValue(pending.promise);
     const { getByTestId } = render(<Component route={route} />);
     const frame = getByTestId(prefix + '-frame');
+    await act(async () => {});
     const signal = fetch.mock.calls[0]![1]!.signal as AbortSignal;
     fireEvent(frame, new Event(key === 'himind' ? 'load' : 'did-finish-load'));
     fireEvent.focus(frame);
-    expect(signal.aborted).toBe(true);
+    expect(signal.aborted).toBe(false);
     await act(async () => { pending.resolve(response(ticketUrl)); await pending.promise; });
-    expect(getByTestId(prefix + '-frame').getAttribute('src')).toBe(url);
-    expect(getByTestId(prefix + '-frame-shell').getAttribute('data-auth-state')).toBe('manual');
-    act(() => dispatchOpenWorkspaceTab({ ...route, bootstrapUrl: ticketUrl }));
-    expect(getByTestId(prefix + '-frame').getAttribute('src')).toBe(url);
+    expect(getByTestId(prefix + '-frame').getAttribute('src')).toBe(ticketUrl);
+    expect(getByTestId(prefix + '-frame-shell').getAttribute('data-auth-state')).toBe('callback');
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -77,6 +77,7 @@ describe.each(cases)('$key open-first federated login', ({ Component, key, prefi
     const pending = deferred<Response>();
     const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValue(pending.promise);
     const { queryByTestId } = render(<Component route={route} />);
+    await act(async () => {});
     const signal = fetch.mock.calls[0]![1]!.signal as AbortSignal;
     act(() => dispatchCloseWorkspaceExternalTab(route));
     expect(signal.aborted).toBe(true);
@@ -84,9 +85,10 @@ describe.each(cases)('$key open-first federated login', ({ Component, key, prefi
     expect(queryByTestId(prefix + '-frame')).toBeNull();
   });
 
-  it('unmounting on identity change aborts the old request', () => {
+  it('unmounting on identity change aborts the old request', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise(() => {}));
     const { unmount } = render(<Component route={route} />);
+    await act(async () => {});
     const signal = fetch.mock.calls[0]![1]!.signal as AbortSignal;
     unmount();
     expect(signal.aborted).toBe(true);
@@ -131,15 +133,18 @@ describe.each(cases)('$key open-first federated login', ({ Component, key, prefi
     expect(getByTestId(prefix + '-frame').getAttribute('src')).toBe(url);
   });
 
-  it('manual form focus stops SSO and survives tab reactivation silently', () => {
+  it('autofocus and tab reactivation do not cancel or duplicate a pending SSO request', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise(() => {}));
     const { getByTestId, queryByRole } = render(<Component route={route} />);
     const frame = getByTestId(prefix + '-frame');
+    await act(async () => {});
+    const signal = fetch.mock.calls[0]![1]!.signal as AbortSignal;
     fireEvent(frame, new Event(key === 'himind' ? 'load' : 'did-finish-load'));
     fireEvent.focus(frame);
     act(() => dispatchOpenWorkspaceTab(route));
     act(() => dispatchOpenWorkspaceTab(route));
-    expect(getByTestId(prefix + '-frame-shell').getAttribute('data-auth-state')).toBe('manual');
+    expect(signal.aborted).toBe(false);
+    expect(getByTestId(prefix + '-frame-shell').getAttribute('data-auth-state')).toBe('requesting');
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(queryByRole('status')).toBeNull();
   });
@@ -148,6 +153,7 @@ describe.each(cases)('$key open-first federated login', ({ Component, key, prefi
     const old = deferred<Response>();
     const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(old.promise).mockResolvedValueOnce(response(ticketUrl));
     const first = render(<Component route={route} />);
+    await act(async () => {});
     const frame = first.getByTestId(prefix + '-frame');
     fireEvent(frame, new Event(key === 'himind' ? 'load' : 'did-finish-load'));
     fireEvent.focus(frame);

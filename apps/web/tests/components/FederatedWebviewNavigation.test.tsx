@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AiResearchWorkspaceFrame } from '../../src/components/AiResearchWorkspaceFrame';
 import type { Route } from '../../src/router';
@@ -42,20 +43,39 @@ describe('AI research webview SSO navigation', () => {
     expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('callback');
   });
 
-  it('focus inside the native login page silently cancels a pending SSO request', () => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValue(new Promise(() => {}));
-    const { getByTestId, queryByRole } = render(<AiResearchWorkspaceFrame route={route} />);
+  it('autofocus does not cancel a pending SSO ticket or block its callback', async () => {
+    let resolveLaunch!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { resolveLaunch = resolve; });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockReturnValue(pending);
+    const { getByTestId } = render(<AiResearchWorkspaceFrame route={route} />);
     const guest = getByTestId('ai-research-workspace-frame');
-    const signal = fetch.mock.calls[0]![1]!.signal as AbortSignal;
+    await act(async () => {});
+    const signal = fetchMock.mock.calls[0]![1]!.signal as AbortSignal;
+
+    // The real AI research login page has an autofocus username input.
+    // A guest focus event is not proof that the user chose manual sign-in.
     fireEvent(guest, new Event('did-finish-load'));
     fireEvent.focus(guest);
-    expect(signal.aborted).toBe(true);
-    expect(guest.getAttribute('src')).toBe(route.url);
-    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('manual');
-    expect(queryByRole('status')).toBeNull();
+
+    expect(signal.aborted).toBe(false);
+    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('requesting');
+    await act(async () => { resolveLaunch(fakeResponse()); await pending; });
+    expect(guest.getAttribute('src')).toBe(ticket);
+    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('callback');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('does not reload a login form after focus when a callback already loaded', async () => {
+  it('ERR_ABORTED from replacing an old webview load is not an SSO failure', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(fakeResponse());
+    const { getByTestId } = render(<AiResearchWorkspaceFrame route={route} />);
+    const guest = getByTestId('ai-research-workspace-frame');
+    await waitFor(() => expect(guest.getAttribute('src')).toBe(ticket));
+    fireEvent(guest, Object.assign(new Event('did-fail-load'), { errorCode: -3, isMainFrame: true }));
+    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('callback');
+    expect(guest.getAttribute('src')).toBe(ticket);
+  });
+
+  it('guest autofocus during a callback does not reset the current navigation', async () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => fakeResponse());
     const { getByTestId } = render(<AiResearchWorkspaceFrame route={route} />);
     const guest = getByTestId('ai-research-workspace-frame');
@@ -65,7 +85,24 @@ describe('AI research webview SSO navigation', () => {
     const assigned = guest.getAttribute('src');
     fireEvent.focus(guest);
     expect(guest.getAttribute('src')).toBe(assigned);
-    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('manual');
+    expect(getByTestId('ai-research-workspace-frame-shell').getAttribute('data-auth-state')).toBe('callback');
+  });
+
+  it('React StrictMode sends one launch request despite the duplicate development-only effect', async () => {
+    let resolveLaunch!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { resolveLaunch = resolve; });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockReturnValue(pending);
+    const { getByTestId } = render(<StrictMode><AiResearchWorkspaceFrame route={route} /></StrictMode>);
+    await act(async () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const signal = fetchMock.mock.calls[0]![1]!.signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+    const guest = getByTestId('ai-research-workspace-frame');
+    fireEvent(guest, new Event('did-finish-load'));
+    fireEvent.focus(guest);
+    expect(signal.aborted).toBe(false);
+    await act(async () => { resolveLaunch(fakeResponse()); await pending; });
+    expect(guest.getAttribute('src')).toBe(ticket);
   });
 
   it('a stalled SSO callback silently falls back to the native login page', async () => {
