@@ -760,6 +760,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // Lexical owns the caret, so the mention/slash trigger state only carries
     // the typed query — no cursor offset.
     const [mention, setMention] = useState<{ q: string } | null>(null);
+    const mentionOpen = mention !== null;
     // Active-row index for the @-popover's visible union (files → tabs →
     // plugins → skills → mcp → connectors). Resets to 0 whenever the query
     // identity or tab changes; drives the visual highlight + Enter/Tab target.
@@ -1250,6 +1251,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const handleSkillTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
       void onSkillsRefresh?.(true);
     }, [onSkillsRefresh]);
+
+    useEffect(() => {
+      if (mentionOpen) void onSkillsRefresh?.(true);
+    }, [mentionOpen, onSkillsRefresh]);
 
    // Re-fetch MCP servers and team cloud templates when the user switches
    // the MCP scope tab in ComposerPlusMenu.

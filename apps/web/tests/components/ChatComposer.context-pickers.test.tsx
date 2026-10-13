@@ -459,6 +459,27 @@ describe('ChatComposer context pickers', () => {
     expect(meta?.context?.workspaceItems).toEqual([browserContext]);
   });
 
+  it('refreshes all Skills when project @ opens and reopens without refreshing on query edits', async () => {
+    const extra = makeSkill({ id: 'audit-helper', name: 'Audit Helper' });
+    const onSkillsRefresh = vi.fn(async () => {
+      view.rerender(composerElement({ skills: [SKILL, extra], onSkillsRefresh }));
+    });
+    const view = renderComposer({ onSkillsRefresh });
+    await flushMounts();
+    expect(onSkillsRefresh).not.toHaveBeenCalled();
+    await typeAndSettle('@');
+    expect(await screen.findByRole('option', { name: /Audit Helper/ })).toBeTruthy();
+    expect(onSkillsRefresh).toHaveBeenCalledWith(true);
+    expect(onSkillsRefresh).toHaveBeenCalledTimes(1);
+
+    await typeAndSettle('@audit');
+    expect(screen.getByRole('option', { name: /Audit Helper/ })).toBeTruthy();
+    expect(onSkillsRefresh).toHaveBeenCalledTimes(1);
+    await typeAndSettle('');
+    await typeAndSettle('@');
+    await waitFor(() => expect(onSkillsRefresh).toHaveBeenCalledTimes(2));
+  });
+
   it('opens the @ panel even when every source is empty', async () => {
     plugins = [];
     skills = [];

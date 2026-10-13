@@ -2709,11 +2709,11 @@ function AppInner() {
     workspaceContextState.identityChangePending,
   ]);
 
-  const refreshSkills = useCallback(async (scoped?: boolean) => {
+  const refreshSkills = useCallback(async (scoped = true) => {
     // The workspace-keyed effect and composer scope tabs both need the
     // workspace identity so the daemon can discover `.team-workspaces`
-    // materializations and attach owner/workspace bindings. Internal mutation
-    // catch-up callers may omit it to preserve the legacy full-catalog read.
+    // materializations and attach owner/workspace bindings. Mutation and
+    // focus catch-up reads must keep that complete catalogue too.
     if (workspaceContextStateRef.current.identityChangePending) return;
     const issuedAccountGeneration = currentWorkspaceAccountGeneration();
     const read = beginWorkspaceScopedRead(workspaceContextRef.current);

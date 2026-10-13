@@ -196,6 +196,35 @@ describe('HomeView context picker', () => {
     await waitFor(() => expect(onSkillsRefresh).toHaveBeenCalledTimes(2));
   });
 
+  it('refreshes all Skills when home @ opens and reopens without refreshing on query edits', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const onSkillsRefresh = vi.fn(async () => {
+      view.rerender(home([SKILL, DECK_SKILL]));
+    });
+    const home = (skills: SkillSummary[]) => (
+      <HomeView projects={[]} skills={skills} onSkillsRefresh={onSkillsRefresh}
+        onSubmit={() => undefined} onOpenProject={() => undefined} onViewAllProjects={() => undefined} />
+    );
+    const view = render(home([SKILL]));
+    await screen.findByTestId('home-hero-input');
+    expect(onSkillsRefresh).not.toHaveBeenCalled();
+    setHomeHeroPrompt('@');
+    await settle();
+    expect(await screen.findByRole('option', { name: /Deck Lab/ })).toBeTruthy();
+    expect(onSkillsRefresh).toHaveBeenCalledWith(true);
+    expect(onSkillsRefresh).toHaveBeenCalledTimes(1);
+
+    setHomeHeroPrompt('@deck');
+    await settle();
+    expect(screen.getByRole('option', { name: /Deck Lab/ })).toBeTruthy();
+    expect(onSkillsRefresh).toHaveBeenCalledTimes(1);
+    setHomeHeroPrompt('');
+    await settle();
+    setHomeHeroPrompt('@');
+    await settle();
+    await waitFor(() => expect(onSkillsRefresh).toHaveBeenCalledTimes(2));
+  });
+
   it('labels the home @ tab and section as Skill in Chinese', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     render(
