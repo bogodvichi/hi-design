@@ -474,15 +474,14 @@ describe('ChatComposer context pickers', () => {
       'Design files',
       'Skills',
       'MCP',
-      'Connectors',
     ]);
     expect(screen.queryByRole('tab', { name: 'Plugins' })).toBeNull();
     expect(screen.getByRole('tab', { name: 'Skills' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'MCP' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: 'Connectors' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: 'Connectors' })).toBeNull();
     expect(screen.getByRole('tab', { name: 'Design files' })).toBeTruthy();
     expect(screen.queryByRole('tab', { name: 'Tabs' })).toBeNull();
-    expect(screen.getByText('Search: Design files · Skills · MCP · Connectors')).toBeTruthy();
+    expect(screen.getByText('Search: Design files · Skills · MCP')).toBeTruthy();
   });
 
   it('localizes @ panel tabs and empty states in Chinese mode', async () => {
@@ -498,17 +497,16 @@ describe('ChatComposer context pickers', () => {
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       '全部',
       '设计文件',
-      '技能',
+      'Skill',
       'MCP',
-      '连接器',
     ]);
     expect(screen.queryByRole('tab', { name: '插件' })).toBeNull();
-    expect(screen.getByRole('tab', { name: '技能' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Skill' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'MCP' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '连接器' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: '连接器' })).toBeNull();
     expect(screen.getByRole('tab', { name: '设计文件' })).toBeTruthy();
     expect(screen.queryByRole('tab', { name: '标签页' })).toBeNull();
-    expect(screen.getByText('搜索: 设计文件 · 技能 · MCP · 连接器')).toBeTruthy();
+    expect(screen.getByText('搜索: 设计文件 · Skill · MCP')).toBeTruthy();
 
     await typeAndSettle('@missing');
 
@@ -566,7 +564,7 @@ describe('ChatComposer context pickers', () => {
     expect(within(picker).getByRole('tab', { name: 'Design files1' })).toBeTruthy();
     expect(within(picker).getByRole('tab', { name: 'Skills1' })).toBeTruthy();
     expect(within(picker).getByRole('tab', { name: 'MCP1' })).toBeTruthy();
-    expect(within(picker).getByRole('tab', { name: 'Connectors' })).toBeTruthy();
+    expect(within(picker).queryByRole('tab', { name: 'Connectors' })).toBeNull();
     expect(
       within(picker).getByRole('tab', { name: 'All3' }).querySelector('.mention-tab-count')?.textContent,
     ).toBe('3');
@@ -582,6 +580,38 @@ describe('ChatComposer context pickers', () => {
     await waitFor(() => expect(composerText()).toBe('@designs/landing.html '));
     expect(screen.getByTestId('staged-contexts').textContent).toContain('landing.html');
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/apply'))).toBe(false);
+  });
+
+  it('excludes connected connectors from @ results, counts, and keyboard selection', async () => {
+    const fetchOriginal = fetchMock.getMockImplementation()! as (url: string, init?: RequestInit) => Promise<Response>;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/connectors') {
+        return new Response(JSON.stringify({ connectors: [{
+          id: 'notion', name: 'Notion', provider: 'Composio',
+          category: 'Productivity', status: 'connected', tools: [],
+        }] }), { status: 200 });
+      }
+      return fetchOriginal(url, init);
+    });
+    const onSend = vi.fn();
+    renderComposer({ onSend });
+    await flushMounts();
+    await typeAndSettle('@');
+    const picker = await screen.findByTestId('mention-popover');
+    expect(within(picker).getByRole('tab', { name: 'All2' })).toBeTruthy();
+    expect(within(picker).queryByRole('tab', { name: 'Connectors' })).toBeNull();
+    expect(within(picker).queryByText('Notion')).toBeNull();
+
+    await typeAndSettle('@notion');
+    expect(await screen.findByText('No results for “notion”.')).toBeTruthy();
+    expect(within(picker).queryByRole('option')).toBeNull();
+    await typeAndSettle('@');
+    fireEvent.keyDown(getComposerEditor().getRootElement()!, { key: 'ArrowUp' });
+    pressEnter();
+    await waitFor(() => expect(composerText()).toBe('@Slack MCP '));
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(onSend.mock.calls[0]?.[3]?.context).toEqual({ mcpServerIds: ['slack'] });
   });
 
   it('does not surface workspace tabs or plugins in the project @ picker', async () => {
