@@ -1352,6 +1352,7 @@ export const zhCN: Dict = {
   "homeWorkingDir.hint": "让 Agent 可读取该本地目录（不会导入到 Design Files）",
   "homeWorkingDir.missing": "该工作目录已不存在，请重新选择",
   "homeWorkingDir.applyFailed": "无法设置工作目录，该文件夹可能已不存在",
+  'composer.skillApplyFailed': '无法添加此 Skill，请刷新 Skill 列表后重试。',
   "workingDirPicker.title": "目录",
   "workingDirPicker.homeTitle": "默认存在本地存储，点击可选择文件夹",
   "workingDirPicker.processing": "处理中…",

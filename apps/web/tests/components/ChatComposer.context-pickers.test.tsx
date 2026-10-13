@@ -314,6 +314,51 @@ afterEach(() => {
 });
 
 describe('ChatComposer context pickers', () => {
+  it.each(['@', '+'])('preserves uploaded Skill provenance when selected through %s in an old project', async (entry) => {
+    const selected = { ...SKILL, id: 'design-review', name: 'design-review',
+      workspaceId: 'uploaded-workspace', ownerMemberId: 'uploader' };
+    skills = [selected];
+    renderComposer({ projectMetadata: { kind: 'prototype', linkedDirs: ['/old-project'] } });
+    await flushMounts();
+    if (entry === '@') {
+      await typeAndSettle('@design-review');
+      fireEvent.click(await screen.findByText('design-review'));
+    } else {
+      fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+      fireEvent.click(await screen.findByTestId('composer-plus-skills'));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'design-review' }));
+    }
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url, init]) => url === '/api/projects/project-1' && init?.method === 'PATCH');
+      expect(call).toBeTruthy();
+      expect(JSON.parse(String(call![1]?.body))).toEqual({ skillId: 'design-review',
+        skillCatalogScope: { workspaceId: 'uploaded-workspace', workspaceMemberId: 'uploader' } });
+    });
+    if (entry === '@') {
+      await waitFor(() => expect(composerText()).toBe('@design-review '));
+    } else {
+      await waitFor(() => expect(screen.getByTestId('staged-outside-contexts').textContent).toContain('design-review'));
+    }
+  });
+
+  it.each(['@', '+'])('reports failed Skill selection through %s without staging it', async (entry) => {
+    rejectNextProjectPatch = true;
+    const onShowToast = vi.fn();
+    renderComposer({ onShowToast });
+    await flushMounts();
+    if (entry === '@') {
+      await typeAndSettle('@deck');
+      fireEvent.click(await screen.findByText('Deck Builder'));
+    } else {
+      fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+      fireEvent.click(await screen.findByTestId('composer-plus-skills'));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Deck Builder' }));
+    }
+    await waitFor(() => expect(onShowToast).toHaveBeenCalledWith('Could not add this Skill. Refresh the Skill list and try again.'));
+    expect(screen.getByTestId('chat-composer-input').querySelector('[data-mention-kind="skill"]')).toBeNull();
+    expect(screen.queryByTestId('staged-outside-contexts')?.textContent ?? '').not.toContain('Deck Builder');
+  });
+
 
   it('reserves plus positions before upload and Skill application finish', async () => {
     const baseFetch = globalThis.fetch;

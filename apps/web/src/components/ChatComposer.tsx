@@ -3106,9 +3106,22 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
 
     async function applyProjectSkill(skill: SkillSummary): Promise<boolean> {
       if (!projectId) return false;
-      const result = await patchProject(projectId, { skillId: skill.id }, workspaceContext);
-      if (!result) return false;
+      const workspaceId = skill.workspaceId ?? workspaceContext?.workspaceId;
+      const workspaceMemberId = (workspaceId === workspaceContext?.workspaceId
+        ? workspaceContext?.workspaceMemberId
+        : null) ?? skill.ownerMemberId ?? workspaceContext?.workspaceMemberId;
+      const result = await patchProject(projectId, {
+        skillId: skill.id,
+        ...(workspaceId && workspaceMemberId
+          ? { skillCatalogScope: { workspaceId, workspaceMemberId } }
+          : {}),
+      }, workspaceContext);
+      if (!result) {
+        onShowToast?.(t('composer.skillApplyFailed'));
+        return false;
+      }
       onProjectSkillChange?.(result.skillId ?? skill.id);
+      onProjectMetadataChange?.(result);
       return true;
     }
 
