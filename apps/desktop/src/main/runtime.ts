@@ -2508,23 +2508,31 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     // late to recover its name. Snapshot the identity when navigation starts.
     rememberPreviewFrameName(details.frame);
   });
+  // Load events can arrive during teardown, after either native object is gone.
+  // Check the window first: accessing its webContents can itself throw then.
+  const isMainWindowUnavailable = () =>
+    stopped || window.isDestroyed() || window.webContents.isDestroyed();
   window.on("page-title-updated", (event) => {
     event.preventDefault();
+    if (isMainWindowUnavailable()) return;
     window.setTitle(windowTitle);
   });
   window.webContents.on("did-start-loading", () => {
+    if (isMainWindowUnavailable()) return;
     console.info("[open-design desktop] main window did-start-loading", {
       pendingUrl,
       url: window.webContents.getURL(),
     });
   });
   window.webContents.on("dom-ready", () => {
+    if (isMainWindowUnavailable()) return;
     console.info("[open-design desktop] main window dom-ready", {
       title: window.getTitle(),
       url: window.webContents.getURL(),
     });
   });
   window.webContents.on("did-finish-load", () => {
+    if (isMainWindowUnavailable()) return;
     console.info("[open-design desktop] main window did-finish-load", {
       title: window.getTitle(),
       url: window.webContents.getURL(),
@@ -2539,6 +2547,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     frameProcessId,
     frameRoutingId,
   ) => {
+    if (isMainWindowUnavailable()) return;
     const failedFrame = isMainFrame
       ? undefined
       : webFrameMain.fromId(frameProcessId, frameRoutingId);
@@ -2568,12 +2577,14 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     if (failure) window.webContents.send(PREVIEW_NAVIGATION_FAILURE_IPC_CHANNEL, failure);
   });
   window.on("unresponsive", () => {
+    if (isMainWindowUnavailable()) return;
     console.error("[open-design desktop] main window unresponsive", {
       pendingUrl,
       url: window.webContents.getURL(),
     });
   });
   window.on("responsive", () => {
+    if (isMainWindowUnavailable()) return;
     console.info("[open-design desktop] main window responsive", {
       pendingUrl,
       url: window.webContents.getURL(),
