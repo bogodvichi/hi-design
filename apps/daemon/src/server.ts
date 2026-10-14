@@ -3478,7 +3478,7 @@ export async function startServer({
   // directories. Best-effort: errors are logged, never thrown, so the
   // daemon always starts. Idempotent: projects already imported are skipped.
   try {
-    const importResult = await autoImportInstalledProjects(db, RUNTIME_DATA_DIR);
+    const importResult = await autoImportInstalledProjects(db, RUNTIME_DATA_DIR, PROJECTS_DIR);
     if (importResult.imported > 0) {
       console.log(
         `[od] Auto-imported ${importResult.imported} project(s) from ${importResult.scanned} installed product data dir(s)` +

@@ -1438,6 +1438,7 @@ function createRendererCrashHtml(ctx: RendererCrashScreenContext): string {
  */
 export type SplashBootStage =
   | "starting"
+  | "migration"
   | "engine"
   | "engineReady"
   | "interface"
@@ -1454,6 +1455,7 @@ export type SplashBootStage =
  */
 const SPLASH_STAGE_SEQUENCE: readonly SplashBootStage[] = [
   "starting",
+  "migration",
   "engine",
   "engineReady",
   "interface",
@@ -1464,6 +1466,7 @@ const SPLASH_STAGE_SEQUENCE: readonly SplashBootStage[] = [
 
 const SPLASH_STAGE_LABELS: Record<SplashBootStage, string> = {
   starting: "Starting HiDesign",
+  migration: "Migrating data from Hi Design",
   engine: "Starting the local engine",
   engineReady: "Local engine ready",
   interface: "Preparing the interface",
@@ -3014,6 +3017,11 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     splashStartedAt = created.startedAt;
   }
 
+  // The daemon runs auto-import of legacy Hi Design projects inside
+  // startServer() before app.listen(), so discoverUrl() stays null until
+  // migration completes. Show a dedicated splash stage for that wait.
+  setSplashStage(splash, "migration");
+
   let pendingUpdateDialogRequest: OpenDesignHostUpdaterOpenDialogRequest | null = null;
   let revealed = false;
   let revealing = false;
@@ -3162,6 +3170,11 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
         }
       }
       const url = await options.discoverUrl();
+      // First successful discovery means the daemon is online and any startup
+      // data migration has completed. Advance the splash past "migration".
+      if (url != null && currentUrl == null) {
+        setSplashStage(splash, "engine");
+      }
       // Reload when the discovered URL changes, OR when the renderer is in a
       // failed/blank state (URL unchanged but the page died), so a window
       // restored from the background recovers instead of staying blank.

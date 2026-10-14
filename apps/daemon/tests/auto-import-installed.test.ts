@@ -319,7 +319,7 @@ describe('autoImportInstalledProjects', () => {
     const prev = process.env.OD_DISABLE_AUTO_IMPORT;
     process.env.OD_DISABLE_AUTO_IMPORT = '1';
     try {
-      const result = await autoImportInstalledProjects(db, daemonDataDir);
+      const result = await autoImportInstalledProjects(db, daemonDataDir, path.join(daemonDataDir, "projects"));
       expect(result.scanned).toBe(0);
       expect(result.imported).toBe(0);
     } finally {
@@ -329,7 +329,7 @@ describe('autoImportInstalledProjects', () => {
   });
 
   it('returns a well-formed no-op result when no installed product is found', async () => {
-    const result = await autoImportInstalledProjects(db, daemonDataDir);
+    const result = await autoImportInstalledProjects(db, daemonDataDir, path.join(daemonDataDir, "projects"));
     expect(result.imported).toBeGreaterThanOrEqual(0);
     expect(result.errors.length).toBe(0);
   });
@@ -337,8 +337,8 @@ describe('autoImportInstalledProjects', () => {
   it('is idempotent: running twice does not duplicate projects', async () => {
     // On a machine with real Hi Design installs, this may find and import
     // real projects. The key assertion is that a second run imports 0.
-    const first = await autoImportInstalledProjects(db, daemonDataDir);
-    const second = await autoImportInstalledProjects(db, daemonDataDir);
+    const first = await autoImportInstalledProjects(db, daemonDataDir, path.join(daemonDataDir, "projects"));
+    const second = await autoImportInstalledProjects(db, daemonDataDir, path.join(daemonDataDir, "projects"));
     expect(second.imported).toBe(0);
     expect(second.skipped).toBeGreaterThanOrEqual(first.imported);
   });

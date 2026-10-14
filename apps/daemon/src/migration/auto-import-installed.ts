@@ -27,6 +27,8 @@
 import fsp from 'node:fs/promises';
 import fs from 'node:fs';
 import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 
 import type { SqliteDb } from '../db.js';
@@ -486,12 +488,37 @@ export function migrateProjectFromSourceDb(
 }
 
 /**
+ * Copy a project directory from source to destination using the fastest available
+ * system-level copy command. On Windows this is `robocopy`; on macOS/Linux it
+ * is `cp -r`. The destination parent is created if needed.
+ *
+ * Robocopy exit codes 0-7 are success (0 = nothing to copy, 1 = files
+ * copied, 2 = extras, 4 = mismatches). Exit code 8+ indicates a real
+ * failure. See https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/robocopy
+ */
+const execFileAsync = promisify(execFile);
+
+async function copyProjectDir(src: string, dst: string): Promise<void> {
+  if (process.platform === 'win32') {
+    try {
+      await execFileAsync('robocopy', [src, dst, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'], { windowsHide: true });
+    } catch (err: unknown) {
+      const code = (err as { status?: number })?.status ?? 0;
+      if (code >= 8) throw err;
+    }
+  } else {
+    await execFileAsync('cp', ['-r', src, dst]);
+  }
+}
+
+/**
  * Scan a legacy product's data directory for project folders and migrate
  * any that are not already tracked by the current daemon.
  */
 async function migrateFromDataDir(
   db: SqliteDb,
   dataDir: string,
+  targetProjectsDir: string,
   knownIds: Set<string>,
   knownBaseDirs: Set<string>,
 ): Promise<{
@@ -524,19 +551,41 @@ async function migrateFromDataDir(
       continue;
     }
 
+    // Copy the project directory into the daemon's managed projects
+    // directory so files survive an uninstall of the legacy product.
+    const targetDir = path.join(targetProjectsDir, entry);
+    let projectDir = entryPath;
+    try {
+      await fsp.access(targetDir);
+      // Target already exists (e.g. from a previous import attempt) —
+      // use it as-is, no copy needed.
+      projectDir = targetDir;
+    } catch {
+      // Target does not exist — copy from the legacy directory.
+      try {
+        await copyProjectDir(entryPath, targetDir);
+        projectDir = targetDir;
+      } catch (copyErr) {
+        errors.push(
+          `${entry}: directory copy failed: ${copyErr instanceof Error ? copyErr.message : String(copyErr)}`,
+        );
+        continue;
+      }
+    }
+
     try {
       const result = migrateProjectFromSourceDb(
         db,
         sourceDbPath,
         entry,
-        entryPath,
+        projectDir,
         knownIds,
         knownBaseDirs,
         workspaceBinding,
       );
       if (result.status === 'imported') {
         imported += 1;
-        importedProjects.push({ projectId: entry, projectDir: entryPath, entryFile: result.entryFile });
+        importedProjects.push({ projectId: entry, projectDir, entryFile: result.entryFile });
       } else {
         skipped += 1;
       }
@@ -562,6 +611,7 @@ async function migrateFromDataDir(
 export async function autoImportInstalledProjects(
   db: SqliteDb,
   currentDataDir: string,
+  targetProjectsDir: string,
 ): Promise<AutoImportResult> {
   if (
     process.env.OD_DISABLE_AUTO_IMPORT === '1' ||
@@ -584,7 +634,7 @@ export async function autoImportInstalledProjects(
 
   for (const dataDir of dataDirs) {
     try {
-      const result = await migrateFromDataDir(db, dataDir, ids, baseDirs);
+      const result = await migrateFromDataDir(db, dataDir, targetProjectsDir, ids, baseDirs);
       totalImported += result.imported;
       totalSkipped += result.skipped;
       allErrors.push(...result.errors);
