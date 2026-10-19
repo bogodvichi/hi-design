@@ -58,6 +58,7 @@ const residualSkippedDirectories = new Set([
   "out",
   "hidesign-web",
   "ybvichi.github.io"
+  "public"
 ]);
 
 const residualAllowedExactPaths = new Set([
