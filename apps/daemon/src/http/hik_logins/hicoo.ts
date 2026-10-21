@@ -40,6 +40,15 @@ export interface SsoSession {
     basicInfo?: any;
     loginAt?: number | undefined;
   } | any;
+  /** 海客 Hikke tokens/profile acquired during the same login. */
+  hikke?: {
+    hikkeToken?: string;
+    testToken?: string;
+    userInfo?: Record<string, unknown>;
+    loginAt?: number;
+   /** Cookies acquired during Hikke login (testToken session et al.). Used by hikke demand routes. */
+   cookies?: Cookie[];
+  };
 }
 
 export interface SsoLoginResult {
