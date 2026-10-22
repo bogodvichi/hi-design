@@ -134,14 +134,73 @@ const REVIEW_TYPE_LABEL: Record<string, string> = {
   '11': 'Pixso Handoff',
 };
 
+export const UEDRO_WEB_ORIGIN = 'https://uedro.hikvision.com.cn';
+export const UEDRO_HOME_URL = `${UEDRO_WEB_ORIGIN}/uedro/home`;
+const UEDRO_PAGE_QUERY_POLICY = {
+  '/uedro/home': { required: [], optional: [] },
+  '/uedro/ux': { required: ['id'], optional: [] },
+  '/uedro/ua': { required: ['id'], optional: [] },
+  '/uedro/pdf-js': {
+    required: ['id'],
+    optional: ['projectid', 'projName', 'projManager'],
+  },
+  '/uedro/xlsx': {
+    required: ['id'],
+    optional: ['projectid', 'projName', 'projManager'],
+  },
+} as const satisfies Record<string, { required: readonly string[]; optional: readonly string[] }>;
+
+export const UEDRO_ALLOWED_PAGE_PATHS = new Set(Object.keys(UEDRO_PAGE_QUERY_POLICY));
+
+function hasAllowedUedroPageQuery(url: URL): boolean {
+  const policy = UEDRO_PAGE_QUERY_POLICY[
+    url.pathname as keyof typeof UEDRO_PAGE_QUERY_POLICY
+  ];
+  if (!policy) return false;
+  const allowed = new Set<string>([...policy.required, ...policy.optional]);
+  for (const key of url.searchParams.keys()) {
+    if (!allowed.has(key)) return false;
+  }
+  for (const key of allowed) {
+    if (url.searchParams.getAll(key).length > 1) return false;
+  }
+  for (const key of policy.required) {
+    const value = url.searchParams.get(key);
+    if (value === null || !value.trim()) return false;
+  }
+  return true;
+}
+
+/** Parse a browser target only when it belongs to an official UEDRO page. */
+export function parseAllowedUedroPageUrl(value: unknown): URL | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  try {
+    const url = new URL(value.trim());
+    if (
+      url.protocol !== 'https:'
+      || url.origin !== UEDRO_WEB_ORIGIN
+      || url.username
+      || url.password
+      || url.hash
+      || !UEDRO_ALLOWED_PAGE_PATHS.has(url.pathname)
+      || !hasAllowedUedroPageQuery(url)
+    ) {
+      return null;
+    }
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+/** Build an official UEDRO URL instead of routing the browser through localhost. */
+export function buildUedroWebUrl(path: string): string | null {
+  if (!path.startsWith('/')) return null;
+  return parseAllowedUedroPageUrl(`${UEDRO_WEB_ORIGIN}${path}`)?.toString() ?? null;
+}
+
 /**
  * 按评审类型构造羽点稿件预览页 URL（点击卡片时新开页查看稿件内容）。
- *
- * 返回根相对路径（`/uedro/ux?id=…`），由 daemon 的根路径反向代理透传到羽点
- * 上游——直接访问 `https://uedro.hikvision.com.cn/…` 需要登录，浏览器跨源也
- * 带不上 uedro 会话 cookie；走本地代理则始终同源，daemon 注入本地 SSO session
- * 里的 uedro cookie。详见 `apps/daemon/src/routes/hik/_routes/uedro.ts` 的
- * `/uedro` / `/portal` 反向代理。
  *
  * manuscriptId 取自 `manuscriptDtos[0].manuscriptId`；不同 reviewType 走羽点
  * 不同的预览前端路由（对齐原站卡片点击行为）：
@@ -158,13 +217,13 @@ export function buildManuscriptPreviewUrl(reviewType: unknown, manuscriptId: unk
   const t = reviewType === undefined || reviewType === null ? '' : String(reviewType);
   switch (t) {
     case '1':
-      return `http://127.0.0.1:9529/uedro/ux?id=${id}`;
+      return buildUedroWebUrl(`/uedro/ux?id=${id}`);
     case '2':
-      return `http://127.0.0.1:9529/uedro/ua?id=${id}`;
+      return buildUedroWebUrl(`/uedro/ua?id=${id}`);
     case '3':
-      return `http://127.0.0.1:9529/uedro/pdf-js?id=${id}&projectid=null&projName=&projManager=null`;
+      return buildUedroWebUrl(`/uedro/pdf-js?id=${id}&projectid=null&projName=&projManager=null`);
     case '4':
-      return `http://127.0.0.1:9529/uedro/xlsx?id=${id}&projectid=null&projName=&projManager=null`;
+      return buildUedroWebUrl(`/uedro/xlsx?id=${id}&projectid=null&projName=&projManager=null`);
     default:
       return null;
   }
