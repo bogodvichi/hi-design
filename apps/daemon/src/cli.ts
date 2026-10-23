@@ -18,7 +18,7 @@ import { splitResearchSubcommand } from './research/cli-args.js';
 import { resolveDaemonUrl } from './daemon-url.js';
 import { requestJsonIpc } from '@open-design/sidecar';
 import { SIDECAR_ENV, SIDECAR_MESSAGES } from '@open-design/sidecar-proto';
-import { EXPORT_FORMATS, EXPORT_IMAGE_FORMATS } from '@open-design/contracts';
+import { EXPORT_FORMATS, EXPORT_IMAGE_FORMATS, isSkillCategory } from '@open-design/contracts';
 import { HDW_BASE } from './http/hdw.js';
 import type { ArtifactLintFinding, LintArtifactCliResultEnvelope, LintArtifactResponse, LintFailOn } from '@open-design/contracts';
 import { buildExportCliRequestBody, buildExportCliResultEnvelope, resolveExportCliDeckMode } from './export-cli-request.js';
@@ -2452,6 +2452,7 @@ files folder so the FileViewer can preview them immediately.`);
 // ---------------------------------------------------------------------------
 
 async function runMcp(args) {
+  if (args[0] === 'publish' || args[0] === 'cloud') return runMcpCloud(args);
   if (args[0] === 'install') {
     return runMcpInstall(args.slice(1));
   }
@@ -2489,6 +2490,10 @@ async function runMcp(args) {
 
 function printMcpHelp() {
   console.log(`Usage: od mcp [--daemon-url <url>]
+
+  od mcp cloud list [--mine] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
+  od mcp publish <cloud-resource-id> --workspace <id> --workspace-member <id> [--description <text>] [--logo <key>] [--json]
 
 Run a stdio MCP (Model Context Protocol) server that proxies project
 tool calls to a running HiDesign daemon. Wire it into a coding agent
@@ -2594,6 +2599,48 @@ function emitInstallResult(useJson, result) {
   } else {
     console.error(`✗ ${result.message}`);
   }
+}
+
+async function runMcpCloud(args) {
+  if (args[0] === 'cloud' && args[1] === 'delete') return runCloudResourceDelete('mcp', args.slice(2));
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo']);
+  const flags = parseFlags(args.slice(1), { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
+  const positionals = positionalArgs(args.slice(1), stringFlags);
+  if (flags.help || flags.h) return printMcpHelp();
+  const publish = args[0] === 'publish';
+  if ((!publish && positionals[0] !== 'list') || (publish && !positionals[0])) {
+    printMcpHelp(); process.exit(2);
+  }
+  const headers = workspaceHeadersFromExplicitFlags(flags, true);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const params = new URLSearchParams({ scope: 'public' });
+  if (flags.mine) params.set('owner_member_id', flags['workspace-member']);
+  const path = publish ? `/api/workspace/mcp/cloud/${encodeURIComponent(positionals[0])}/publish` : `/api/workspace/mcp/cloud?${params}`;
+  const resp = await fetch(base + path, { method: publish ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    ...(publish ? { body: JSON.stringify({ ...(flags.description !== undefined ? { description: flags.description } : {}), ...(flags.logo ? { logoKey: flags.logo } : {}) }) } : {}),
+  });
+  if (!resp.ok) return structuredHttpFailure(resp);
+  const data = await resp.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+  if (publish) console.log(`Published ${positionals[0]}`);
+  else for (const template of data.templates ?? []) console.log(`${template.resourceId}\t${template.label}`);
+}
+
+async function runCloudResourceDelete(kind, rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, LIBRARY_STRING_FLAGS)[0];
+  if (!id) {
+    console.error(`Usage: od ${kind === 'skills' ? 'skill' : 'mcp cloud'} delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]`);
+    process.exit(2);
+  }
+  const headers = workspaceHeadersFromExplicitFlags(flags, true);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const resp = await fetch(`${base}/api/workspace/${kind}/cloud/${encodeURIComponent(id)}`, { method: 'DELETE', headers });
+  if (!resp.ok) return structuredHttpFailure(resp);
+  const data = await resp.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+  console.log(`Deleted ${id}`);
 }
 
 async function runMcpInstall(args) {
@@ -7578,16 +7625,19 @@ async function postImportFolderToDaemon(base, body, baseDir, workspaceHeaders = 
 // /api/shared-space/* and /api/workspace/projects/shared-with-me routes.
 // The CLI form is the embeddability contract: external agents can list
 // shared projects, share, and unshare without going through the web UI.
-const SHARED_SPACE_STRING_FLAGS = new Set([
-  'daemon-url', 'project', 'workspace', 'recipient', 'name',
-]);
-const SHARED_SPACE_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
-
 async function runSharedSpace(args) {
+  const SHARED_SPACE_STRING_FLAGS = new Set([
+    'daemon-url', 'project', 'workspace', 'recipient', 'name', 'kind',
+  ]);
+  const SHARED_SPACE_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
   if (args.length === 0 || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
   od shared-space list [--json]
                         List projects shared TO you in the shared space.
+  od shared-space list --kind <skill|mcp> [--json]
+                        List resources shared TO you.
+  od shared-space remove-resource <shareId> --kind <skill|mcp> [--json]
+                        Remove only your shared resource reference.
   od shared-space share --project <id> --workspace <home-workspace-id>
                         --recipient <username> [--recipient <username> ...]
                         [--name "<display name>"] [--json]
@@ -7609,6 +7659,25 @@ Common options:
     boolean: SHARED_SPACE_BOOLEAN_FLAGS,
   });
   const base = (await cliDaemonBaseUrl(flags)).replace(/\/$/, '');
+
+  if ((sub === 'list' && flags.kind !== undefined) || sub === 'remove-resource') {
+    const kind = flags.kind;
+    const shareId = positionalArgs(rest, SHARED_SPACE_STRING_FLAGS)[0];
+    if (!['skill', 'mcp'].includes(kind) || (sub === 'remove-resource' && !shareId)) {
+      console.error('Usage: od shared-space list --kind <skill|mcp> or remove-resource <shareId> --kind <skill|mcp> [--json]');
+      process.exit(2);
+    }
+    const suffix = sub === 'list' ? '' : `/${encodeURIComponent(shareId)}`;
+    const response = await fetch(`${base}/api/resource-share/shared-with-me${suffix}?kind=${kind}`, {
+      method: sub === 'list' ? 'GET' : 'DELETE',
+    });
+    if (!response.ok) return structuredHttpFailure(response);
+    const data = await response.json();
+    if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+    if (sub === 'remove-resource') console.log('Removed from Shared with me.');
+    else for (const resource of data.resources ?? []) console.log(`${resource.shareId}\t${resource.metadata?.title ?? resource.metadata?.label ?? resource.resourceId}`);
+    return;
+  }
 
   if (sub === 'list') {
     let resp;
@@ -10240,6 +10309,9 @@ async function runLibraryList(name, args) {
       });
       if (!resp.ok) return structuredHttpFailure(resp);
       const data = await resp.json();
+      if (name === 'skills' && Array.isArray(data.skills)) {
+        data.skills = data.skills.filter((skill) => !skill.parentSkillId);
+      }
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       const rows = data?.[name === 'design-systems' ? 'designSystems' : name] ?? [];
       for (const row of rows) {
@@ -10279,9 +10351,11 @@ async function runSkills(args) {
   if (!args[0] || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
   od skill install <https://github.com/owner/repo|github:owner/repo|https://…tar.gz|https://…tgz> [--json]
-  od skill hub list [--query <text>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub list [--source hdw|all|maas-skillhub] [--mine] [--query <text>] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]
+  od skill publish <cloud-resource-id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
+  od skill delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od skill list
   od skill show <id>
   od skill uninstall <id>
@@ -10290,18 +10364,42 @@ async function runSkills(args) {
     process.exit(args[0] ? 0 : 2);
   }
   if (args[0] === 'hub') return runSkillHub(args.slice(1));
+  if (args[0] === 'publish') return runSkillPublish(args.slice(1));
+  if (args[0] === 'delete') return runCloudResourceDelete('skills', args.slice(1));
   if (args[0] === 'install' || args[0] === 'add') return runSkillInstall(args.slice(1));
   if (args[0] === 'uninstall' || args[0] === 'remove') return runSkillUninstall(args.slice(1));
   return runLibraryList('skills', args);
 }
 
+async function runSkillPublish(rest) {
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'category', 'logo']);
+  const flags = parseFlags(rest, { string: stringFlags, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, stringFlags)[0];
+  if (!id || !isSkillCategory(flags.category)) {
+    console.error('Usage: od skill publish <cloud-resource-id> --category <development_tools|content_creation|data_analysis|productivity|other> --workspace <id> --workspace-member <id> [--logo <key>] [--json]');
+    process.exit(2);
+  }
+  const headers = workspaceHeadersFromExplicitFlags(flags, true);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const resp = await fetch(`${base}/api/workspace/skills/${encodeURIComponent(id)}/share?scope=public`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({ category: flags.category, ...(flags.logo ? { logoKey: flags.logo } : {}) }),
+  });
+  if (!resp.ok) return structuredHttpFailure(resp);
+  const data = await resp.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+  console.log(`Published ${id}`);
+}
+
 async function runSkillHub(rest) {
-  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
-  const positional = positionalArgs(rest, LIBRARY_STRING_FLAGS);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'source']);
+  const flags = parseFlags(rest, { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
+  const positional = positionalArgs(rest, stringFlags);
   const action = positional[0];
   if (!action || action === 'help' || flags.help || flags.h) {
     console.log(`Usage:
-  od skill hub list [--query <text>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub list [--source hdw|all|maas-skillhub] [--mine] [--query <text>] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]`);
     process.exit(action ? 0 : 2);
@@ -10309,7 +10407,13 @@ async function runSkillHub(rest) {
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
   const workspaceHeaders = workspaceHeadersFromExplicitFlags(flags, true);
   if (action === 'list') {
-    const params = new URLSearchParams({ source: 'maas-skillhub', scope: 'public' });
+    const source = flags.source ?? (flags.mine ? 'hdw' : 'maas-skillhub');
+    if (!['hdw', 'all', 'maas-skillhub'].includes(source) || (flags.mine && source !== 'hdw')) {
+      console.error('Skill source must be hdw, all, or maas-skillhub; --mine requires hdw.');
+      process.exit(2);
+    }
+    const params = new URLSearchParams({ source, scope: 'public' });
+    if (flags.mine) params.set('owner_member_id', flags['workspace-member']);
     if (typeof flags.query === 'string' && flags.query.trim()) params.set('q', flags.query.trim());
     const resp = await fetch(`${base}/api/workspace/skills/cloud?${params}`, {
       headers: workspaceHeaders,

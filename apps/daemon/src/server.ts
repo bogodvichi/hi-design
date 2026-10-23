@@ -329,6 +329,7 @@ import {
   splitDerivedSkillId,
 } from './skills.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
+import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
 import {
   prepareSkillFromZip,
   prepareSkillFromFiles,
@@ -7693,9 +7694,20 @@ const designSystemBackingProjects = new Map<string, string>();
       return res.json(finalizeSkillList(maasSkills));
    }
    try {
-     const resources = await hdwCloudClient.listResources(workspaceId, 'skill', ownerMemberId, resourceScope || undefined);
+     const resources = await listCloudResourceRecords({
+       kind: 'skill',
+       client: hdwCloudClient,
+       workspace: { workspaceId, workspaceMemberId: scope.principal.memberId, workspaceType: 'team' },
+       ownerMemberId,
+       scope: resourceScope || undefined,
+       readDirectory: fetchWorkspaceDirectoryForAccountSurface,
+     });
        const skills = resources.map((r) => ({
         resourceId: r.id,
+        homeWorkspaceId: r.homeWorkspaceId,
+        homeWorkspaceMemberId: r.homeWorkspaceMemberId,
+        homeWorkspaceType: r.homeWorkspaceType,
+        canManage: r.canManage,
         localId: (r.metadata as any)?.localId ?? r.id,
         title: (r.metadata as any)?.title ?? r.id,
         description: (r.metadata as any)?.description ?? null,
@@ -7714,7 +7726,7 @@ const designSystemBackingProjects = new Map<string, string>();
        })).filter((skill) => communitySkillMatchesQuery(skill, searchQuery));
       res.json(finalizeSkillList([...maasSkills, ...skills]));
     } catch (err: any) {
-      if (maasSkillhubResolved) return res.json(finalizeSkillList(maasSkills));
+      if (maasSkillhubResolved && resourceScope !== 'public') return res.json(finalizeSkillList(maasSkills));
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill list failed' });
     }
   });
@@ -8016,6 +8028,7 @@ const designSystemBackingProjects = new Map<string, string>();
        return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only delete resources you own' });
      }
     await hdwCloudClient.removeResource(workspaceId, resourceId);
+    skillsTeamList.invalidate(scope);
     res.json({ ok: true });
   } catch (err: any) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill delete failed' });
@@ -9222,6 +9235,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
    paths: pathDeps,
    mcp: { pendingAuth: mcpPendingAuth, daemonUrlRef },
    hdwClient: hdwCloudClient,
+   cloudResourceAccess: { readDirectory: fetchWorkspaceDirectoryForAccountSurface, resolveScope: resolveTeamResourceScope },
  });
  registerXaiRoutes(app, {
    http: httpDeps,
@@ -17994,6 +18008,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     research: researchDeps,
     mcp: { pendingAuth: mcpPendingAuth, daemonUrlRef },
     hdwClient: hdwCloudClient,
+    cloudResourceAccess: { readDirectory: fetchWorkspaceDirectoryForAccountSurface, resolveScope: resolveTeamResourceScope },
     plugins: {
      connectorService,
       detectSkillPluginCandidateOnRunSuccess: detectSkillPluginCandidateForRun,

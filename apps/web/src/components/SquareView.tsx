@@ -1,3 +1,4 @@
+import { CardActionMenu } from './CardActionMenu';
 import { PageEmptyState } from './PageEmptyState';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 // Hi广场 — community plaza surface.
@@ -28,6 +29,7 @@ import { Toast } from './Toast';
 import { communityOriginProjectId, communityOriginProjectName, projectFallbackVisual } from './project-cover';
 import type { MarketplacePluginEntry, ProjectPublishCommunityResponse } from '@open-design/contracts';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
+import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { Icon, type IconName } from './Icon';
 import { CenteredLoader } from './Loading';
 import { useI18n, useT } from '../i18n';
@@ -177,72 +179,12 @@ function ProjectCardMenu({ publicationStatus, onPublish, onUnpublish, onDelete, 
   busy?: string | null;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (event.target instanceof Node && containerRef.current?.contains(event.target)) return;
-      setOpen(false);
-    };
-    document.addEventListener('pointerdown', closeOutside, { capture: true });
-    return () => document.removeEventListener('pointerdown', closeOutside, { capture: true });
-  }, [open]);
-
-  return (
-    <div className="recent-projects__card-menu-anchor" ref={containerRef}
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && open) {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-          triggerRef.current?.focus();
-        }
-        if (open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-          event.preventDefault();
-          const items = Array.from(containerRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
-          const index = items.indexOf(document.activeElement as HTMLButtonElement);
-          const next = event.key === 'ArrowDown' ? index + 1 : index < 0 ? items.length - 1 : index - 1;
-          items[(next + items.length) % items.length]?.focus();
-        }
-      }}>
-      <button type="button" className="recent-projects__card-more" ref={triggerRef}
-        aria-label={t('designs.menuMore')} aria-haspopup="menu" aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}>
-        <Icon name="more-horizontal" size={14} aria-hidden />
-      </button>
-      {open ? (
-        <div className="recent-projects__card-menu" role="menu">
-          {publicationStatus === 'unpublished' ? (
-            <>
-              <button type="button" role="menuitem" disabled={!!busy} onClick={() => { setOpen(false); onPublish?.(); }}>
-                <Icon name="arrow-up" size={12} aria-hidden /><span>{t('pluginCard.publish')}</span>
-              </button>
-              <button type="button" role="menuitem" disabled={!!busy} onClick={() => { setOpen(false); onDelete?.(); }}>
-                <Icon name="close" size={12} aria-hidden /><span>{t('common.delete')}</span>
-              </button>
-            </>
-          ) : (
-            <>
-              {publicationStatus === 'published' ? (
-                <>
-                  <button type="button" role="menuitem" disabled={!!busy} onClick={() => { setOpen(false); onUnpublish?.(); }}>
-                    <Icon name="eye-off" size={12} aria-hidden /><span>{t('squareScope.unpublish')}</span>
-                  </button>
-                  <button type="button" role="menuitem" disabled={!!busy} onClick={() => { setOpen(false); onDelete?.(); }}>
-                    <Icon name="close" size={12} aria-hidden /><span>{t('common.delete')}</span>
-                  </button>
-                </>
-              ) : null}
-            </>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
+  return <CardActionMenu triggerLabel={t('designs.menuMore')} items={[
+    ...(publicationStatus === 'unpublished' ? [{ id: 'publish' as const, label: t('pluginCard.publish'), disabled: !!busy, onClick: () => onPublish?.() }] : []),
+    ...(publicationStatus === 'published' ? [{ id: 'unpublish' as const, label: t('squareScope.unpublish'), disabled: !!busy, onClick: () => onUnpublish?.() }] : []),
+    ...(publicationStatus === 'published' || publicationStatus === 'unpublished'
+      ? [{ id: 'delete' as const, label: t('common.delete'), disabled: !!busy, onClick: () => onDelete?.() }] : []),
+  ]} />;
 }
 
 // Reuse the project type selector's visual contract for publication status.
@@ -1200,6 +1142,14 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                   if (!response.ok) throw await publishResponseError(response, 'Tool publish failed');
                   window.dispatchEvent(new CustomEvent('personal:tool-refresh'));
                   } else if ('config' in selection) {
+                    if (selection.resourceId && selection.workspaceContext) {
+                      const response = await fetch('/api/workspace/mcp/cloud/' + encodeURIComponent(selection.resourceId) + '/publish', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', ...workspaceProjectHeaders(selection.workspaceContext) },
+                        body: JSON.stringify({ description: selection.description, ...(selection.logoKey ? { logoKey: selection.logoKey } : {}) }),
+                      });
+                      if (!response.ok) throw await publishResponseError(response, 'MCP publish failed');
+                    } else {
                     const checkRes = await fetch(
                       `/api/workspace/mcp/cloud/check?label=${encodeURIComponent(selection.label)}`,
                       { cache: 'no-store', headers },
@@ -1230,6 +1180,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                       body: JSON.stringify({ template, scope: 'public' }),
                     });
                     if (!response.ok) throw await publishResponseError(response, 'MCP publish failed');
+                    }
                     window.dispatchEvent(new CustomEvent('personal:mcp-refresh'));
                 } else if ('body' in selection) {
                    if (selection.upload) {
