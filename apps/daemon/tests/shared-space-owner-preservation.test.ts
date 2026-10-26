@@ -20,6 +20,13 @@ const hdwMocks = vi.hoisted(() => ({
   createHdwFolders: vi.fn(),
   createHdwFolderShares: vi.fn(),
   shareFolderProjectsToSharedSpace: vi.fn(),
+  ssoConfig: {
+    value: {
+      username: 'project-owner',
+      cookies: [] as string[],
+      userInfo: { displayName: '项目所有者' },
+    },
+  },
 }));
 
 vi.mock('../src/http/hdw.js', async (importOriginal) => ({
@@ -33,12 +40,8 @@ vi.mock('../src/http/hdw.js', async (importOriginal) => ({
 }));
 
 vi.mock('../src/http/hik_logins/hicoo.js', () => ({
-  readSsoConfigFile: () => ({
-    username: 'project-owner',
-    cookies: [],
-    userInfo: { displayName: '项目所有者' },
-  }),
-  readSsoUsername: () => 'project-owner',
+  readSsoConfigFile: () => hdwMocks.ssoConfig.value,
+  readSsoUsername: () => hdwMocks.ssoConfig.value.username,
 }));
 
 const localFetch = globalThis.fetch;
@@ -81,18 +84,28 @@ beforeEach(async () => {
   vi.clearAllMocks();
   hdwMocks.shareToSharedSpace.mockReset();
   hdwMocks.shareToSharedSpace.mockResolvedValue({ shared: 1, skipped: 0 });
+  hdwMocks.fetchSharedSpaceInfo.mockReset();
   hdwMocks.fetchSharedSpaceInfo.mockResolvedValue({
     workspace_id: getSharedSpaceTeamId(),
     workspace_member_id: getSharedSpaceMemberId('project-owner'),
   });
+  hdwMocks.fetchHdwTeams.mockReset();
   hdwMocks.fetchHdwTeams.mockResolvedValue([{
     workspace_id: 'team-1',
     workspace_member_id: getTeamMemberId('team-1', 'project-owner'),
     role: 'owner',
   }]);
+  hdwMocks.createHdwFolders.mockReset();
   hdwMocks.createHdwFolders.mockResolvedValue({ created: 1, skipped: 0 });
+  hdwMocks.createHdwFolderShares.mockReset();
   hdwMocks.createHdwFolderShares.mockResolvedValue({ created: 1, skipped: 0 });
+  hdwMocks.shareFolderProjectsToSharedSpace.mockReset();
   hdwMocks.shareFolderProjectsToSharedSpace.mockResolvedValue({ shared: 1, skipped: 0 });
+  hdwMocks.ssoConfig.value = {
+    username: 'project-owner',
+    cookies: [],
+    userInfo: { displayName: '项目所有者' },
+  };
 });
 
 afterEach(async () => {
@@ -220,5 +233,88 @@ describe('shared-space project owner preservation', () => {
       createdByUsername: 'project-owner',
       recipients: [{ username: 'recipient', displayname: '接收人' }],
     }));
+  });
+
+  it('rejects cross-workspace rebinding when attempting to share a personal project', async () => {
+    const now = Date.now();
+    const creatorMemberId = 'member-from-personal-workspace';
+    insertProject(db, {
+      id: 'project-1',
+      name: 'Personal project',
+      createdAt: now,
+      updatedAt: now,
+    });
+    ensureWorkspaceProject(db, {
+      projectId: 'project-1',
+      workspaceId: 'personal-workspace',
+      visibility: 'personal',
+      resourceState: 'active',
+      createdByWorkspaceMemberId: creatorMemberId,
+      updatedByWorkspaceMemberId: creatorMemberId,
+      syncState: 'local_only',
+      createdAt: now,
+      updatedAt: now,
+    });
+    const original = getWorkspaceProjectByProjectId(db, 'project-1');
+    const requestTeamShare = vi.fn(async () => ({ version: 1 }));
+    await startRoutes(requestTeamShare);
+
+    const response = await share({ project_id: 'project-1', home_workspace_id: 'team-1' });
+    expect(response.status).toBe(409);
+    expect(getWorkspaceProjectByProjectId(db, 'project-1')).toEqual(original);
+    expect(requestTeamShare).not.toHaveBeenCalled();
+    expect(hdwMocks.shareToSharedSpace).not.toHaveBeenCalled();
+  });
+
+  it('uses the authoritative shared-space member ID for cloud and local ownership', async () => {
+    const sharedSpaceId = getSharedSpaceTeamId();
+    const sharedSpaceMemberId = 'h5d46096xof2r0vh22ei5rd57';
+    expect(sharedSpaceId).toBe('kt7pwus8k23k0sy2x52avt7xv');
+    expect(getSharedSpaceMemberId('yebo')).toBe(sharedSpaceMemberId);
+
+    hdwMocks.ssoConfig.value = {
+      username: 'yebo',
+      cookies: [],
+      userInfo: { displayName: 'yebo' },
+    };
+    hdwMocks.fetchSharedSpaceInfo.mockResolvedValue({
+      workspace_id: sharedSpaceId,
+      workspace_name: '共享空间',
+      workspace_type: 'team',
+      workspace_member_id: sharedSpaceMemberId,
+      collaborator_member_id: 'collaborator-member',
+      role: 'owner',
+    });
+
+    seedProject(sharedSpaceId, sharedSpaceMemberId);
+    const requestTeamShare = vi.fn(async () => ({ version: 1 }));
+    await startRoutes(requestTeamShare);
+
+    const response = await localFetch(`${origin}/api/shared-space/share`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project_id: 'project-1',
+        home_workspace_id: sharedSpaceId,
+        recipients: [{ username: 'recipient', displayname: '接收人' }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(requestTeamShare).toHaveBeenCalledWith(
+      'project-1',
+      expect.objectContaining({
+        memberId: sharedSpaceMemberId,
+        teamId: sharedSpaceId,
+      }),
+      null,
+    );
+    expect(getWorkspaceProjectByProjectId(db, 'project-1')).toMatchObject({
+      workspaceId: sharedSpaceId,
+      visibility: 'team',
+      createdByWorkspaceMemberId: sharedSpaceMemberId,
+      updatedByWorkspaceMemberId: sharedSpaceMemberId,
+      syncState: 'pending_upload',
+    });
   });
 });

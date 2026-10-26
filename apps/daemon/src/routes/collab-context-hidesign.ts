@@ -173,6 +173,57 @@ function normalizeWorkspaceRole(role: string | undefined): CollabMemberRole {
   return 'member';
 }
 
+/**
+ * Resolve the signed-in user's member ID in the workspace receiving a share.
+ * Shared Space and regular teams use different cloud identity conventions, so
+ * prefer the authoritative directory value and only fall back to the legacy
+ * deterministic derivation when that directory is temporarily unavailable.
+ */
+async function resolveWorkspaceShareMemberId(
+  dataDir: string | undefined,
+  workspaceId: string,
+  username: string,
+): Promise<string> {
+  const normalizedWorkspaceId = workspaceId.trim();
+  const normalizedUsername = username.trim();
+  if (normalizedWorkspaceId === getSharedSpaceTeamId()) {
+    try {
+      const sharedSpace = await fetchSharedSpaceInfo(dataDir);
+      if (
+        sharedSpace?.workspace_id === normalizedWorkspaceId
+        && sharedSpace.workspace_member_id
+      ) {
+        return sharedSpace.workspace_member_id;
+      }
+    } catch {
+      // Sharing can still proceed with the deterministic Shared Space ID.
+    }
+    return getSharedSpaceMemberId(normalizedUsername);
+  }
+
+  try {
+    const teams = await fetchHdwTeams(dataDir);
+    const team = teams.find((item) => item.workspace_id === normalizedWorkspaceId);
+    if (team?.workspace_member_id) return team.workspace_member_id;
+  } catch {
+    // A directory outage must not block the share request.
+  }
+  return getTeamMemberId(normalizedWorkspaceId, normalizedUsername);
+}
+
+function workspaceProjectCreatorForShare(
+  db: SqliteDb | null | undefined,
+  projectId: string,
+  workspaceId: string,
+  fallbackMemberId: string,
+): string {
+  const existing = db ? getWorkspaceProjectByProjectId(db, projectId) : null;
+  const existingCreator = existing?.createdByWorkspaceMemberId ?? null;
+  return existing?.workspaceId === workspaceId && existingCreator
+    ? existingCreator
+    : fallbackMemberId;
+}
+
 function makeBilling(workspaceId: string, workspaceMemberId: string) {
   return {
     summary: {
@@ -647,6 +698,11 @@ export function registerCollabContextHideSignRoutes(
       res.status(401).json({ error: 'not_authenticated', message: 'SSO session is required to share' });
       return;
     }
+    const ownerMemberId = await resolveWorkspaceShareMemberId(
+      deps.dataDir,
+      homeWorkspaceId,
+      createdByUsername,
+    );
 
     // Publishing and subsequent ownership checks must use the same
     // authenticated Workspace identity. Shared Space member IDs in particular
@@ -714,6 +770,13 @@ export function registerCollabContextHideSignRoutes(
         rebindWorkspaceProject(deps.db, projectId, {
           visibility: 'team',
           resourceState: 'active',
+          createdByWorkspaceMemberId: workspaceProjectCreatorForShare(
+            deps.db,
+            projectId,
+            homeWorkspaceId,
+            ownerMemberId,
+          ),
+          updatedByWorkspaceMemberId: ownerMemberId,
           cloudTombstonedAt: null,
           syncState: 'pending_upload',
         });
@@ -827,6 +890,11 @@ export function registerCollabContextHideSignRoutes(
       res.status(401).json({ error: 'not_authenticated', message: 'SSO session is required to share' });
       return;
     }
+    const ownerMemberId = await resolveWorkspaceShareMemberId(
+      deps.dataDir,
+      homeWorkspaceId,
+      createdByUsername,
+    );
 
     // Team folders may be shared by owner/admin/member, but never by guests.
     // Personal/default-workspace folders keep their existing sharing behavior.
@@ -994,6 +1062,13 @@ export function registerCollabContextHideSignRoutes(
           rebindWorkspaceProject(deps.db, item.project_id, {
             visibility: 'team',
             resourceState: 'active',
+            createdByWorkspaceMemberId: workspaceProjectCreatorForShare(
+              deps.db,
+              item.project_id,
+              homeWorkspaceId,
+              ownerMemberId,
+            ),
+            updatedByWorkspaceMemberId: ownerMemberId,
             cloudTombstonedAt: null,
             syncState: 'pending_upload',
           });
