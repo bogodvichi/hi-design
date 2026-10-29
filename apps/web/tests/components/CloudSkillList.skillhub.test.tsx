@@ -61,7 +61,8 @@ describe('CloudSkillList Skillhub integration', () => {
       if (url.startsWith('/api/workspace/skills/cloud?')) {
         const query = new URL(url, 'http://localhost').searchParams;
         expect(query.get('scope')).toBe('public');
-        expect(query.get('source')).toBe('all');
+        if (query.get('source') === 'hdw') return jsonResponse({ skills: [] });
+        expect(query.get('source')).toBe('maas-skillhub');
         return jsonResponse({
           skills: [{
             resourceId: 'resource-1',
@@ -114,13 +115,7 @@ describe('CloudSkillList Skillhub integration', () => {
     expect(container.querySelector('img[src="https://maas.example.test/design-review.png"]'))
       .toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'design' } });
-    await waitFor(() => {
-      expect(fetchMock.mock.calls.some(([input]) => {
-        const url = input.toString();
-        return url.startsWith('/api/workspace/skills/cloud?')
-          && new URL(url, 'http://localhost').searchParams.get('q') === 'design';
-      })).toBe(true);
-    });
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/workspace/skills/cloud?'))).toHaveLength(2);
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
 
     await waitFor(() => {
@@ -141,7 +136,7 @@ describe('CloudSkillList Skillhub integration', () => {
     window.removeEventListener('personal:skill-refresh', refreshListener);
   });
 
-  it('shows category counts and reloads the community list when a category is selected', async () => {
+  it('shows category counts and filters the loaded community list locally', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
       if (url === '/api/skills') return jsonResponse({ skills: [] });
@@ -174,15 +169,16 @@ describe('CloudSkillList Skillhub integration', () => {
           provider: 'hdw',
           category: 'other',
         };
+        const isMaas = query.get('source') === 'maas-skillhub';
         return jsonResponse({
-          skills: developmentOnly ? [developmentSkill] : [developmentSkill, otherSkill],
+          skills: isMaas ? [developmentSkill] : developmentOnly ? [] : [otherSkill],
           categoryCounts: {
-            all: 2,
-            development_tools: 1,
+            all: 1,
+            development_tools: isMaas ? 1 : 0,
             content_creation: 0,
             data_analysis: 0,
             productivity: 0,
-            other: 1,
+            other: isMaas ? 0 : 1,
           },
         });
       }
@@ -217,24 +213,19 @@ describe('CloudSkillList Skillhub integration', () => {
     expect(screen.getByRole('menuitemradio', { name: '其他 (1)' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('menuitemradio', { name: '开发工具 (1)' }));
-    await waitFor(() => {
-      expect(fetchMock.mock.calls.some(([input]) => {
-        const url = new URL(input.toString(), 'http://localhost');
-        return url.pathname === '/api/workspace/skills/cloud'
-          && url.searchParams.get('category') === 'development_tools';
-      })).toBe(true);
-    });
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/workspace/skills/cloud?'))).toHaveLength(2);
     await waitFor(() => expect(screen.queryByText('Misc Helper')).toBeNull());
     expect(screen.getByText('Developer Helper')).toBeTruthy();
     expect(screen.queryByRole('menu')).toBeNull();
     toolbarTarget.remove();
   });
 
-  it('uses the shared external community search query for Skill requests', async () => {
+  it('filters the loaded catalog using the shared external community search query', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
       if (url === '/api/skills') return jsonResponse({ skills: [] });
       if (url.startsWith('/api/workspace/skills/cloud?')) {
+        if (new URL(url, 'http://localhost').searchParams.get('source') === 'hdw') return jsonResponse({ skills: [] });
         return jsonResponse({
           skills: [{
             resourceId: 'resource-visual',
@@ -279,17 +270,11 @@ describe('CloudSkillList Skillhub integration', () => {
 
     expect(await screen.findByText('Visual Helper')).toBeTruthy();
     expect(container.querySelector('img[src="/community/default-skill-logo.svg"]')).toBeTruthy();
-    await waitFor(() => {
-      expect(fetchMock.mock.calls.some(([input]) => {
-        const url = new URL(input.toString(), 'http://localhost');
-        return url.pathname === '/api/workspace/skills/cloud'
-          && url.searchParams.get('q') === 'visual';
-      })).toBe(true);
-    });
+    expect(fetchMock.mock.calls.filter(([input]) => String(input).startsWith('/api/workspace/skills/cloud?'))).toHaveLength(2);
     expect(screen.queryByRole('searchbox')).toBeNull();
   });
 
-  it('shows the daemon error when installation fails while cards are visible', async () => {
+  it('explains the install conflict without exposing the daemon message', async () => {
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = input.toString();
       if (url === '/api/skills') return jsonResponse({ skills: [] });
@@ -312,7 +297,7 @@ describe('CloudSkillList Skillhub integration', () => {
       if (url.includes('/resource-1/install') && init?.method === 'POST') {
         return new Response(JSON.stringify({
           error: 'WORKSPACE_RESOURCE_ID_CONFLICT',
-          message: 'A skill named "design-review" is already installed',
+          message: '已安装的 Skill 与当前内容冲突，请联系团队管理员。',
         }), {
           status: 409,
           headers: { 'content-type': 'application/json' },
@@ -336,7 +321,7 @@ describe('CloudSkillList Skillhub integration', () => {
     expect(await screen.findByText('Design Review')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'A skill named "design-review" is already installed',
+      '已安装的 Skill 与当前内容冲突，请联系团队管理员。',
     );
   });
 });

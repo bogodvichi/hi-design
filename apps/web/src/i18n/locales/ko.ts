@@ -1,6 +1,8 @@
+import { feedbackEn } from '../feedback-copy';
 import type { Dict } from '../types';
 
 export const ko: Dict = {
+  ...feedbackEn,
   'composer.skillApplyFailed': "이 Skill을 추가할 수 없습니다. Skill 목록을 새로 고친 후 다시 시도하세요.",
   'projectDrag.movedTo': 'Moved to “{path}”',
   'projectDrag.permissionDenied': 'Move failed: no permission',
@@ -817,7 +819,7 @@ export const ko: Dict = {
   'personalScope.skillTabUpload': "Upload local file",
   'personalScope.skillTabUrl': "External link",
   'personalScope.skillTabCommunity': "Community",
-  'personalScope.addSkillSubtitle': "Add from community, local files, or external links to your personal project.",
+  'personalScope.addSkillSubtitle': "Add from local files or external links.",
   'personalScope.skillUploadZoneFolder': "Select folder",
   'personalScope.skillUploadZoneFolderHint': "Choose a folder containing SKILL.md",
   'personalScope.skillUploadZoneFile': "Select SKILL.md",
@@ -828,7 +830,7 @@ export const ko: Dict = {
   'personalScope.skillDropZoneSubhint': "Supports folders and .zip archives containing SKILL.md",
   'personalScope.skillSelectZip': "Select zip file",
   'personalScope.mcpConfirmAdd': "Confirm",
-  'personalScope.addMcpSubtitle': "Add from community or via JSON configuration to your personal project.",
+  'personalScope.addMcpSubtitle': "Add via JSON configuration.",
   'personalScope.mcpTabCommunity': "Community",
   'personalScope.mcpTabJson': "JSON config",
   "personalScope.addMcp": "Add MCP",

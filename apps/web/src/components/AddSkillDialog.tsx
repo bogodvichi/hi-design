@@ -1,3 +1,4 @@
+import { userFacingError } from '../utils/userFacingError';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
@@ -30,7 +31,7 @@ interface Props {
 
 type BusyState = 'import' | 'upload' | 'sharing' | null;
 
-type SkillSource = 'community' | 'upload' | 'url';
+type SkillSource = 'upload' | 'url';
 
 type CollectedFile = { file: File; path: string };
 type UploadSource =
@@ -48,6 +49,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
   const [url, setUrl] = useState('');
   const [uploadSource, setUploadSource] = useState<UploadSource | null>(null);
   const [busy, setBusy] = useState<BusyState>(null);
+  const isBusy = busy !== null;
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -55,9 +57,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
   const canConfirm =
     activeTab === 'upload'
       ? uploadSource !== null
-      : activeTab === 'url'
-        ? url.trim().length > 0
-        : false;
+      : url.trim().length > 0;
 
   useEffect(() => {
     if (!toast) return;
@@ -75,7 +75,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
   }, [open]);
 
   function closeDialog() {
-    if (busy) return;
+    if (isBusy) return;
     onClose();
   }
 
@@ -129,7 +129,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
     try {
       const result = await installSkill({ source: trimmed }, workspaceContext);
       if ('error' in result) {
-        setToast({ message: result.error.message || t('pluginsView.importFailed'), tone: 'error' });
+        setToast({ message: userFacingError(result.error, t, 'feedback.saveFailed', t('feedback.objectSkill')), tone: 'error' });
         return;
       }
       if (await checkCloudSkillDuplicate(result.skill.name)) {
@@ -174,7 +174,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
       const uploadInput = buildCloudUploadInput(uploadSource);
       const result = await uploadSkillToCloud(uploadInput, workspaceContext);
       if ('error' in result) {
-        setToast({ message: result.error.message || t('pluginsView.importFailed'), tone: 'error' });
+        setToast({ message: userFacingError(result.error, t, 'feedback.saveFailed', t('feedback.objectSkill')), tone: 'error' });
         return;
       }
       // A Personal Skill must be usable immediately after being added.
@@ -182,7 +182,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
       // locally under the authenticated Personal Workspace.
       if (!result.resourceId || !workspaceContext) {
         window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
-        setToast({ message: 'Skill 已保存，但无法自动添加；请在个人所有列表中手动添加。', tone: 'error' });
+        setToast({ message: t('feedback.skillSavedInstallFailed'), tone: 'error' });
         return;
       }
       const installRes = await fetch(
@@ -193,7 +193,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
       window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
       if (!installRes.ok || installBody.installed !== true) {
         setToast({
-          message: `Skill 已保存，但自动添加失败：${installBody.message || installBody.error || '请在个人所有列表中手动添加'}`,
+          message: t('feedback.skillSavedInstallFailed'),
           tone: 'error',
         });
         return;
@@ -368,7 +368,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
             className={styles.closeBtn}
             aria-label={t('pluginsView.createClose')}
             onClick={closeDialog}
-            disabled={busy !== null}
+            disabled={isBusy}
           >
             <Icon name="close" size={17} aria-hidden />
           </button>
@@ -378,20 +378,10 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'community'}
-              className={activeTab === 'community' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn}
-              onClick={() => setActiveTab('community')}
-              disabled={busy !== null}
-            >
-              {t('personalScope.skillTabCommunity')}
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={activeTab === 'upload'}
               className={activeTab === 'upload' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn}
               onClick={() => setActiveTab('upload')}
-              disabled={busy !== null}
+              disabled={isBusy}
             >
               {t('personalScope.skillTabUpload')}
             </button>
@@ -401,17 +391,13 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
               aria-selected={activeTab === 'url'}
               className={activeTab === 'url' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn}
               onClick={() => setActiveTab('url')}
-              disabled={busy !== null}
+              disabled={isBusy}
             >
               {t('personalScope.skillTabUrl')}
             </button>
           </div>
 
-          {activeTab === 'community' ? (
-            <div className={styles.section}>
-              <p className={styles.sectionBody}>{t('squareScope.emptyNote')}</p>
-            </div>
-          ) : activeTab === 'upload' ? (
+          {activeTab === 'upload' ? (
             <div className={styles.section}>
               <input
                 ref={folderInputRef}
@@ -503,7 +489,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
             type="button"
             className={styles.cancelBtn}
             onClick={closeDialog}
-            disabled={busy !== null}
+            disabled={isBusy}
           >
             {t('common.cancel')}
           </button>

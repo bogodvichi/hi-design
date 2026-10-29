@@ -1,3 +1,5 @@
+import { userFacingError } from '../utils/userFacingError';
+import { useT } from '../i18n';
 ﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import styles from './ReviewManuscriptUpdateModal.module.css';
@@ -5,6 +7,7 @@ import { exportProjectAsAxureZip } from '../runtime/axure-export';
 import { exportProjectAsHtmlReviewZip } from '../runtime/uedro-html-review-export';
 import { getProject } from '../state/projects';
 import { HTML_REVIEW_TYPE } from './reviewMeta';
+import { DEFAULT_HTML_REVIEW_H5_SIZE, HTML_REVIEW_H5_SIZES, appendHtmlReviewUploadFields, type HtmlReviewCarrierType } from './uedroHtmlUpload';
 
 /**
  * 更新评审稿 Modal：重新上传当前评审的评审稿。
@@ -51,6 +54,8 @@ export function ReviewManuscriptUpdateModal({
   reviewName,
   projectId,
   manuscriptId,
+  initialCarrierType,
+  initialH5Size,
 }: {
   open: boolean;
   onClose: () => void;
@@ -64,8 +69,13 @@ export function ReviewManuscriptUpdateModal({
   projectId?: string;
   /** 当前评审稿的已有稿件 ID（reUpload 必填字段）。 */
   manuscriptId: string;
+  initialCarrierType?: string;
+  initialH5Size?: string;
 }) {
+  const t = useT();
   const [reUploadInfo, setReUploadInfo] = useState<ReUploadInfo | null>(null);
+  const [carrierType, setCarrierType] = useState<HtmlReviewCarrierType>('web');
+  const [h5Size, setH5Size] = useState(DEFAULT_HTML_REVIEW_H5_SIZE);
   const [uploading, setUploading] = useState(false);
   const [description, setDescription] = useState('');
   // 评审稿来源：'upload' 手动上传 / 'project' 来自当前项目（导出 Axure 包）
@@ -92,15 +102,15 @@ export function ReviewManuscriptUpdateModal({
     });
   }
 
-  /** 计算"来自当前项目"时导出 Axure 包的文件名（与 axure-export.ts 逻辑一致）。 */
+  /** 当前项目评审稿 ZIP 文件名（HTML 资源包或 Axure 交互稿）。 */
   const projectZipName = useMemo(() => {
-    const raw = odProjectName.trim() || 'axure-prototype';
+    const raw = odProjectName.trim() || (String(category) === HTML_REVIEW_TYPE ? 'html-review' : 'axure-prototype');
     const name = raw
       .replace(/[/\\:*?"<>|]/g, '')
       .replace(/\s+/g, ' ')
       .trim() || 'axure-prototype';
     return `${name}.zip`;
-  }, [odProjectName]);
+  }, [odProjectName, category]);
 
   // 拉取当前 open-design 项目名称（用于"来自当前项目"显示 zip 文件名）。
   useEffect(() => {
@@ -133,6 +143,15 @@ export function ReviewManuscriptUpdateModal({
     }
   }, [open]);
 
+  // Populate the HTML carrier from the existing review where UEDRO supplies it.
+  useEffect(() => {
+    if (!open) return;
+    setCarrierType(initialCarrierType === 'h5' ? 'h5' : 'web');
+    setH5Size(HTML_REVIEW_H5_SIZES.some((size) => size.value === initialH5Size)
+      ? initialH5Size!
+      : DEFAULT_HTML_REVIEW_H5_SIZE);
+  }, [open, reviewId, initialCarrierType, initialH5Size]);
+
   // Esc 关闭。
   useEffect(() => {
     if (!open) return;
@@ -163,11 +182,12 @@ export function ReviewManuscriptUpdateModal({
       fd.append('file', file);
       fd.append('manuscriptId', manuscriptId);
       fd.append('excelJson', '');
+        appendHtmlReviewUploadFields(fd, String(category), carrierType, h5Size);
       const resp = await fetch('/api/hik/uedro/reUploadManuscript', { method: 'POST', body: fd });
       const j = await resp.json().catch(() => null);
       if (!aliveRef.current) return;
       if (!resp.ok || !j?.ok) {
-        setError(j?.error?.message || j?.msg || `上传失败 HTTP ${resp.status}`);
+        setError(userFacingError(j?.error ?? j?.msg, t, 'feedback.uploadReviewFailed'));
         setReUploadInfo(null);
         return;
       }
@@ -175,7 +195,7 @@ export function ReviewManuscriptUpdateModal({
       clearFieldError('upload');
     } catch (err: any) {
       if (!aliveRef.current) return;
-      setError('评审稿上传失败: ' + (err?.message || String(err)));
+      setError(userFacingError(err, t, 'feedback.uploadReviewFailed'));
     } finally {
       if (aliveRef.current) setUploading(false);
     }
@@ -226,8 +246,8 @@ export function ReviewManuscriptUpdateModal({
           ? await exportProjectAsHtmlReviewZip({ projectId, projectName: odProjectName })
           : await exportProjectAsAxureZip({ projectId, projectName: odProjectName, returnBlob: true });
         if (!result.ok) {
-          setError(result.error);
-          setFieldErrors({ upload: result.error });
+          setError(userFacingError(result.error, t, 'feedback.uploadReviewFailed'));
+          setFieldErrors({ upload: userFacingError(result.error, t, 'feedback.uploadReviewFailed') });
           setSubmitting(false);
           return;
         }
@@ -244,11 +264,12 @@ export function ReviewManuscriptUpdateModal({
         fd.append('file', file);
         fd.append('manuscriptId', manuscriptId);
         fd.append('excelJson', '');
+        appendHtmlReviewUploadFields(fd, String(category), carrierType, h5Size);
         const upResp = await fetch('/api/hik/uedro/reUploadManuscript', { method: 'POST', body: fd });
         const upJson = await upResp.json().catch(() => null);
         if (!aliveRef.current) return;
         if (!upResp.ok || !upJson?.ok) {
-          const msg = upJson?.error?.message || upJson?.msg || `上传失败 HTTP ${upResp.status}`;
+          const msg = userFacingError(upJson?.error ?? upJson?.msg, t, 'feedback.uploadReviewFailed');
           setError(msg);
           setFieldErrors({ upload: msg });
           setSubmitting(false);
@@ -263,7 +284,7 @@ export function ReviewManuscriptUpdateModal({
         finalManuscriptId = upJson.data.manuscriptId || manuscriptId;
       } catch (err: any) {
         if (!aliveRef.current) return;
-        const msg = '生成评审稿 ZIP 失败: ' + (err?.message || String(err));
+        const msg = userFacingError(err, t, 'feedback.uploadReviewFailed');
         setError(msg);
         setFieldErrors({ upload: msg });
         setSubmitting(false);
@@ -272,7 +293,7 @@ export function ReviewManuscriptUpdateModal({
         if (aliveRef.current) setExporting(false);
       }
       if (!middleManuscriptId) {
-        setFieldErrors({ upload: '上传后未获得中间稿件 ID' });
+        setFieldErrors({ upload: t('feedback.reviewUploadResultFailed') });
         setSubmitting(false);
         return;
       }
@@ -297,7 +318,7 @@ export function ReviewManuscriptUpdateModal({
       const j = await resp.json().catch(() => null);
       if (!aliveRef.current) return;
       if (!resp.ok || !j?.ok) {
-        setError(j?.error?.message || j?.msg || `更新评审稿失败 HTTP ${resp.status}`);
+        setError(userFacingError(j?.error ?? j?.msg, t, 'feedback.updateReviewFailed'));
         return;
       }
       setOkMsg('更新成功');
@@ -307,7 +328,7 @@ export function ReviewManuscriptUpdateModal({
       }, 1200);
     } catch (err: any) {
       if (!aliveRef.current) return;
-      setError('更新评审稿失败: ' + (err?.message || String(err)));
+      setError(userFacingError(err, t, 'feedback.updateReviewFailed'));
     } finally {
       if (aliveRef.current) setSubmitting(false);
     }
@@ -394,6 +415,37 @@ export function ReviewManuscriptUpdateModal({
               <span className={styles.itemError}>{fieldErrors.upload || ''}</span>
             </div>
           </div>
+
+          {String(category) === HTML_REVIEW_TYPE ? (
+            <div className={styles.item}>
+              <label className={styles.itemLabel}>评审稿类型</label>
+              <div className={styles.itemControl}>
+                <div className={styles.carrierRow}>
+                  <label className={styles.carrierOption}>
+                    <input type="radio" name="html-review-update-carrier" checked={carrierType === 'web'}
+                      onChange={() => { setCarrierType('web'); setReUploadInfo(null); clearFieldError('upload'); }}
+                    />
+                    Web
+                  </label>
+                  <label className={styles.carrierOption}>
+                    <input type="radio" name="html-review-update-carrier" checked={carrierType === 'h5'}
+                      onChange={() => { setCarrierType('h5'); setReUploadInfo(null); clearFieldError('upload'); }}
+                    />
+                    H5
+                  </label>
+                </div>
+                {carrierType === 'h5' ? (
+                  <select aria-label="H5尺寸" className={styles.carrierSelect} value={h5Size}
+                    onChange={(e) => { setH5Size(e.target.value); setReUploadInfo(null); clearFieldError('upload'); }}
+                  >
+                    {HTML_REVIEW_H5_SIZES.map((size) => (
+                      <option key={size.value} value={size.value}>{size.label}</option>
+                    ))}
+                  </select>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
 
           {/* 备注：多行文本，可空。 */}
           <div className={styles.item}>

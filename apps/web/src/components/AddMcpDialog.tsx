@@ -1,3 +1,4 @@
+import { responseError, userFacingError } from '../utils/userFacingError';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
@@ -31,7 +32,6 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
   const [canConfirm, setCanConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
-  const [activeTab, setActiveTab] = useState<'community' | 'json'>('json');
 
   useEffect(() => {
     if (!toast) return;
@@ -44,7 +44,6 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
       setBusy(false);
       setToast(null);
       setCanConfirm(false);
-      setActiveTab('json');
     }
   }, [open]);
 
@@ -141,10 +140,7 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
       });
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null);
-        throw new Error(res.status === 409 && body?.error === 'RESOURCE_NAME_CONFLICT'
-          ? t('personalScope.mcpDuplicateLabel')
-          : body?.message ?? body?.error ?? 'Create failed');
+        throw await responseError(res);
       }
 
        const data = await res.json().catch(() => null) as {
@@ -175,7 +171,7 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
        onClose();
     } catch (err: any) {
       setToast({
-        message: err?.message ?? String(err),
+        message: userFacingError(err, t, 'feedback.saveFailed', t('feedback.objectMcp')),
         tone: 'error',
       });
     } finally {
@@ -212,40 +208,11 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
           </button>
         </header>
        <div className={styles.dialogBody}>
-          <div className={styles.tabBar} role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'community'}
-              className={activeTab === 'community' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn}
-              onClick={() => setActiveTab('community')}
-              disabled={busy}
-            >
-              {t('personalScope.mcpTabCommunity')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'json'}
-              className={activeTab === 'json' ? `${styles.tabBtn} ${styles.tabBtnActive}` : styles.tabBtn}
-              onClick={() => setActiveTab('json')}
-              disabled={busy}
-            >
-              {t('personalScope.mcpTabJson')}
-            </button>
-          </div>
-
-          {activeTab === 'community' ? (
-            <div className={styles.section}>
-              <p className={styles.sectionBody}>{t('squareScope.emptyNote')}</p>
-            </div>
-          ) : (
-            <McpConfigForm
-              confirmRef={confirmRef}
-              onCanConfirmChange={setCanConfirm}
-              onSubmit={(selection) => void handleSubmit(selection)}
-            />
-          )}
+          <McpConfigForm
+            confirmRef={confirmRef}
+            onCanConfirmChange={setCanConfirm}
+            onSubmit={(selection) => void handleSubmit(selection)}
+          />
         </div>
         <footer className={styles.dialogFooter}>
           <button
