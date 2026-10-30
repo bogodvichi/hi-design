@@ -1,3 +1,4 @@
+import { notifyToast } from './toast-context';
 import { PageEmptyState } from './PageEmptyState';
 // Horizontal "Recent projects" rail for the Home view.
 //
@@ -55,7 +56,6 @@ import {
   WorkspaceProjectMoveError,
 } from '../state/projects';
 import { userFacingError } from '../utils/userFacingError';
-import { navigate } from '../router';
 import {
   workspaceContextHasTeamIdentity,
   type WorkspaceCollabContext,
@@ -712,7 +712,8 @@ selectionExtension,
   const [copyToPersonalTarget, setCopyToPersonalTarget] = useState<Project | null>(null);
   const [copyPendingId, setCopyPendingId] = useState<string | null>(null);
   const [copyToast, setCopyToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
-  const [moveToast, setMoveToast] = useState<{ message: string; tone: 'error' | 'success'; details?: string; destination?: TeamTreeSelection } | null>(null);
+  const [moveToast, setMoveToast] = useState<{ message: string; tone: 'error' | 'success'; details?: string } | null>(null);
+  const moveToastKey = useId();
   const [draggingProjectId, setDraggingProjectId] = useState<string | null>(null);
   const [dragSelectionProjectId, setDragSelectionProjectId] = useState<string | null>(null);
   const [locationTargetId, setLocationTargetId] = useState<string | null>(null);
@@ -816,12 +817,9 @@ selectionExtension,
       document.removeEventListener('click', handleProjectSelectionClick);
     };
   }, [dragSelectionProjectId, locationTargetId]);
-  // recvqbh189zBY6: commitDelete used to await onDelete and drop the result on
-  // the floor either way — a 403/network failure closed the dialog exactly
-  // like a success, leaving the project right where it was with no signal
-  // that anything went wrong. Track failure so the dialog can stay open and
-  // say so instead of silently doing nothing.
-  const [deleteFailed, setDeleteFailed] = useState(false);
+  // Keep the confirmation open after a failed delete so users can retry;
+  // the global toast reports the outcome above the dialog.
+
   const [deletePending, setDeletePending] = useState(false);
   // Project → team-space sharing (the project card entry). The daemon gates on
   // `canShareProjects` (403 off-team / no rights), so we only badge on success.
@@ -945,9 +943,12 @@ const [bulkMoveToTeamOpen, setBulkMoveToTeamOpen] = useState(false);
 const [bulkMovePending, setBulkMovePending] = useState(false);
 const bulkMovePendingRef = useRef(false);
 const singleMovePendingRef = useRef(false);
+const personalMoveRecoveryRef = useRef(new Map<string, { project: WorkspaceProjectSummary; source: Project }>());
 const personalCollection = space === 'drafts'
   && (workspaceContext?.workspaceType === 'personal' || workspaceContext?.isDefaultTeam === true);
-const isTeamProjectHome = (project: Project) => project.workspaceVisibility === 'team' || !personalCollection;
+// Personal cloud publications also carry visibility='team'; ownership follows the home workspace.
+const isTeamProjectHome = (project: Project) => !personalCollection
+  || Boolean(project.workspaceId && project.workspaceId !== workspaceContext?.workspaceId);
 // Disabled tree-node keys for the move-to dialog. When moving within the
 // same workspace (personal-folders mode), the current folder/root is
 // disabled so a project cannot be moved into its own current location.
@@ -972,8 +973,13 @@ const disabledKeys = useMemo(() => {
    if (!project || singleMovePendingRef.current) return;
    const projectWorkspaceId = project.workspaceId?.trim() || currentWorkspaceId || workspaceContext?.workspaceId;
    const personalTransfer = !isTeamProjectHome(project) && resolveCreator(project).ownedBySelf && !selection.isDefaultTeam;
-   if (!projectWorkspaceId || (selection.workspaceId !== projectWorkspaceId && !personalTransfer)
-     || (isTeamProjectHome(project) && selection.isDefaultTeam)) {
+   const transferToPersonal = selection.isDefaultTeam && resolveCreator(project).ownedBySelf;
+   if (personalMoveRecoveryRef.current.has(project.id) && !selection.isDefaultTeam) {
+     setMoveToast({ message: t('recentProjects.moveFolderPending'), tone: 'error' });
+     return;
+   }
+   if (!projectWorkspaceId || (selection.workspaceId !== projectWorkspaceId && !personalTransfer && !transferToPersonal)
+     || (isTeamProjectHome(project) && selection.isDefaultTeam && !transferToPersonal)) {
      setMoveToast({ message: '不允许跨团队移动项目，请选择当前团队内的文件夹。', tone: 'error' });
      return;
    }
@@ -984,7 +990,7 @@ const disabledKeys = useMemo(() => {
        : await handleShareToTeam(project, { targetWorkspaceId: selection.workspaceId, targetFolderId: selection.folderId });
      if (succeeded) {
        setMoveToTeamTarget(null);
-       setMoveToast({ message: t('projectDrag.movedTo', { path: [selection.workspaceName, selection.folderName].filter(Boolean).join(' / ') }), tone: 'success', destination: selection });
+       setMoveToast({ message: t('projectDrag.movedTo', { path: [selection.workspaceName, selection.folderName].filter(Boolean).join(' / ') }), tone: 'success' });
      }
    } finally {
      singleMovePendingRef.current = false;
@@ -997,8 +1003,10 @@ const disabledKeys = useMemo(() => {
    if (extensionSelectedCount > 0) selectedWorkspaces.push(currentWorkspaceId || workspaceContext?.workspaceId);
    const personalTransfer = personalCollection && !selection.isDefaultTeam
      && selectedProjects.every(({ project, creator }) => !isTeamProjectHome(project) && creator.ownedBySelf);
-   if (!selectedWorkspaces.length || selectedWorkspaces.some((source) => !source || (source !== selection.workspaceId && !personalTransfer))
-     || (!personalCollection && selection.isDefaultTeam)) {
+   const transferToPersonal = selection.isDefaultTeam && selectedProjects.every(({ creator }) => creator.ownedBySelf)
+     && (extensionSelectedCount === 0 || (personalCollection && selectionExtension?.canMoveToPersonal === true));
+   if (!selectedWorkspaces.length || selectedWorkspaces.some((source) => !source || (source !== selection.workspaceId && !personalTransfer && !transferToPersonal))
+     || (!personalCollection && selection.isDefaultTeam && !transferToPersonal)) {
      setMoveToast({ message: '不允许跨团队移动项目，请选择当前团队内的文件夹。', tone: 'error' });
      return;
    }
@@ -1009,8 +1017,8 @@ const disabledKeys = useMemo(() => {
    });
    if (succeeded) {
      setBulkMoveToTeamOpen(false);
-     setMoveToast({ message: t('projectDrag.movedTo', { path: [selection.workspaceName, selection.folderName].filter(Boolean).join(' / ') }), tone: 'success', destination: selection });
-   } else setMoveToast((current) => current ? { ...current, destination: { ...selection, folderId: null, folderName: null } } : current);
+     setMoveToast({ message: t('projectDrag.movedTo', { path: [selection.workspaceName, selection.folderName].filter(Boolean).join(' / ') }), tone: 'success' });
+   }
  }
  const isSharedWithMeCollection = badgeOverride === 'shared';
  const isRecentCollection = space === 'recent';
@@ -1039,6 +1047,11 @@ const disabledKeys = useMemo(() => {
   // an action the per-card ⋯ menu already offers (move in/out of the team
   // space, delete); nothing new is exposed here that a single card cannot do.
   const selectedProjects = visibleProjects.filter(({ project }) => selectedProjectIds.has(project.id));
+  for (const [id, pending] of personalMoveRecoveryRef.current) {
+    if (selectedProjectIds.has(id) && !selectedProjects.some(({ project }) => project.id === id)) {
+      selectedProjects.push({ project: pending.source, creator: resolveCreator(pending.source) });
+    }
+  }
   const extensionSelectedCount = selectionExtension?.selectedCount ?? 0;
   const selectedCount = selectedProjectIds.size + extensionSelectedCount;
   // Team managers may organize/delete another creator's project but cannot
@@ -1075,7 +1088,7 @@ const disabledKeys = useMemo(() => {
     setSelectedProjectIds((current) => {
       if (current.size === 0) return current;
       const visibleIds = new Set(visibleProjects.map(({ project }) => project.id));
-      const next = new Set([...current].filter((id) => visibleIds.has(id)));
+      const next = new Set([...current].filter((id) => visibleIds.has(id) || personalMoveRecoveryRef.current.has(id)));
       return next.size === current.size ? current : next;
     });
   }, [visibleProjects]);
@@ -1501,7 +1514,7 @@ function requestDelete(project: Project) {
      project_relation: 'self',
    });
    setMenuOpenId(null);
-   setDeleteFailed(false);
+
    setConfirmTarget(project);
  }
 
@@ -1607,13 +1620,19 @@ function requestDelete(project: Project) {
     setMenuOpenId(project.id);
     setUnsharingId(project.id);
     try {
+      const pending = personalMoveRecoveryRef.current.get(project.id)?.project;
+      const sourceWorkspaceId = pending?.workspaceId ?? project.workspaceId;
+      const sourceContext = sourceWorkspaceId && sourceWorkspaceId !== workspaceContext?.workspaceId
+        ? await resolveBoundProjectWorkspaceContext(sourceWorkspaceId, { fresh: true })
+        : workspaceContext;
       await moveWorkspaceProject({
         projectId: project.id,
         visibility: 'personal',
-        workspaceContext,
+        workspaceContext: sourceContext,
         targetWorkspaceId: options?.targetWorkspaceId,
         targetFolderId: options?.targetFolderId ?? null,
       });
+     personalMoveRecoveryRef.current.delete(project.id);
      onProjectUnshared?.(project.id);
      notifyTeamProjectsChanged();
      window.dispatchEvent(new CustomEvent('personal:folders-updated'));
@@ -1641,8 +1660,14 @@ function requestDelete(project: Project) {
       });
       return true;
     } catch (err) {
+      if (err instanceof WorkspaceProjectMoveError && err.movedProject) {
+        personalMoveRecoveryRef.current.set(project.id, { project: err.movedProject, source: project });
+        notifyTeamProjectsChanged();
+        window.dispatchEvent(new CustomEvent('personal:folders-updated'));
+      }
       console.warn('[RecentProjectsStrip] unshare project from team failed:', err);
-      setMoveToast({ message: userFacingError(err, t, 'recentProjects.moveFailed'), tone: 'error' });
+      setMoveToast({ message: err instanceof WorkspaceProjectMoveError && err.movedProject
+        ? t('recentProjects.moveFolderPending') : userFacingError(err, t, 'recentProjects.moveFailed'), tone: 'error' });
       setMenuOpenId(null);
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
@@ -1674,6 +1699,7 @@ function requestDelete(project: Project) {
     setCopyToast(null);
     const startedAt = performance.now();
     void Promise.resolve(onDuplicate(project.id)).then(() => {
+      notifyToast({ message: t('feedback.copiedProject'), tone: 'success' });
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
         area: 'project_collection',
@@ -1687,7 +1713,7 @@ function requestDelete(project: Project) {
       });
     }).catch((err) => {
       console.warn('[RecentProjectsStrip] duplicate project failed:', err);
-      setCopyToast({ message: t('recentProjects.copyToPersonalFailed'), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, 'recentProjects.copyToPersonalFailed'), tone: 'error' });
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
         area: 'project_collection',
@@ -1732,7 +1758,7 @@ function requestDelete(project: Project) {
       notifyTeamProjectsChanged();
       window.dispatchEvent(new CustomEvent('personal:folders-updated'));
       window.dispatchEvent(new CustomEvent('shared:projects-refresh'));
-      setCopyToast({ message: t('recentProjects.copyToPersonalSuccess'), tone: 'success' });
+      notifyToast({ message: t('recentProjects.copyToPersonalSuccess'), tone: 'success', details: [selection.workspaceName, selection.folderName].filter(Boolean).join(' / ') });
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
         area: 'project_collection',
@@ -1746,7 +1772,7 @@ function requestDelete(project: Project) {
       });
     } catch (err) {
       console.warn('[RecentProjectsStrip] copy project to personal failed:', err);
-      setCopyToast({ message: t('recentProjects.copyToPersonalFailed'), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, 'recentProjects.copyToPersonalFailed'), tone: 'error' });
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
         area: 'project_collection',
@@ -1768,7 +1794,7 @@ function requestDelete(project: Project) {
     if (!confirmTarget || !onDelete || deletePending) return;
     const target = confirmTarget;
     const startedAt = performance.now();
-    setDeleteFailed(false);
+
     setDeletePending(true);
     try {
       const result = await onDelete(target.id);
@@ -1789,9 +1815,11 @@ function requestDelete(project: Project) {
           error_code: 'request_failed',
           ...workspaceDimensions,
         });
-        setDeleteFailed(true);
+        notifyToast({ message: t('feedback.deleteFailed'), tone: 'error' });
+
         return;
       }
+      notifyToast({ message: t('feedback.deleted'), tone: 'success' });
       setConfirmTarget(null);
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
@@ -1806,7 +1834,8 @@ function requestDelete(project: Project) {
       });
     } catch (err) {
       console.warn('[RecentProjectsStrip] delete project failed:', err);
-      setDeleteFailed(true);
+      notifyToast({ message: userFacingError(err, t, 'feedback.deleteFailed'), tone: 'error' });
+
       trackWorkspaceProjectActionResult(analytics.track, {
         page_name: analyticsPage,
         area: 'project_collection',
@@ -1878,6 +1907,8 @@ function requestDelete(project: Project) {
    const moved = await Promise.all(
      ids.map(async (id) => {
        try {
+         const pendingPersonalMove = personalMoveRecoveryRef.current.get(id)?.project;
+         if (pendingPersonalMove && action !== 'to-personal') throw new Error(t('recentProjects.moveFolderPending'));
          if (teamManagerProjectIds.has(id) && action === 'to-team') {
            const source = selectedProjects.find(({ project }) => project.id === id)?.project;
            const sourceWorkspaceId = source?.workspaceId ?? workspaceContext?.workspaceId;
@@ -1894,10 +1925,13 @@ function requestDelete(project: Project) {
          const project = await moveWorkspaceProject({
            projectId: id,
            visibility,
-           workspaceContext,
+           workspaceContext: pendingPersonalMove
+             ? await resolveBoundProjectWorkspaceContext(pendingPersonalMove.workspaceId, { fresh: true })
+             : workspaceContext,
            targetWorkspaceId: options?.targetWorkspaceId,
            targetFolderId: options?.targetFolderId ?? null,
          });
+         personalMoveRecoveryRef.current.delete(id);
          return { id, project };
         } catch (err) {
           const source = selectedProjects.find(({ project }) => project.id === id)?.project;
@@ -1905,7 +1939,8 @@ function requestDelete(project: Project) {
             ? t('recentProjects.moveFolderPending') : userFacingError(err, t, 'recentProjects.moveFailed')}`);
           if (err instanceof WorkspaceProjectMoveError && err.movedProject) {
             committedTransfers++;
-            onProjectShared?.(err.movedProject);
+            if (action === 'to-personal' && source) personalMoveRecoveryRef.current.set(id, { project: err.movedProject, source });
+            else onProjectShared?.(err.movedProject);
           }
           else if (action === 'to-team') onProjectShareFailed?.(id);
           console.warn('[RecentProjectsStrip] bulk move project failed:', err);
@@ -1948,9 +1983,7 @@ function requestDelete(project: Project) {
    const requestedCount = ids.length + extensionCount;
    const succeededCount = succeeded.length + extensionSucceededCount;
    const failedCount = requestedCount - succeededCount;
-   if (failedCount > 0) {
-     setMoveToast({ message: t('recentProjects.moveSummary', { succeeded: succeededCount, failed: failedCount }), details: failureDetails.join('\n'), tone: 'error' });
-   }
+   setMoveToast({ message: failedCount ? t('recentProjects.moveSummary', { succeeded: succeededCount, failed: failedCount }) : t('feedback.moved', { count: succeededCount }), details: failureDetails.join('\n'), tone: failedCount ? 'error' : 'success' });
    bulkMovePendingRef.current = false;
    setBulkMovePending(false);
    if (failedCount === 0) exitSelectionMode();
@@ -2007,9 +2040,7 @@ function requestDelete(project: Project) {
     const requestedCount = ids.length + extensionCount;
     const succeededCount = deleted.filter((id): id is string => id !== null).length + extensionSucceededCount;
     const failedCount = requestedCount - succeededCount;
-    if (failedCount > 0) {
-      setMoveToast({ message: `已删除 ${succeededCount}/${requestedCount} 项，${failedCount} 项未删除，请刷新后重试。`, tone: 'error' });
-    }
+    notifyToast({ message: t('feedback.deleteSummary', { succeeded: succeededCount, failed: failedCount }), tone: failedCount ? 'error' : 'success' });
     trackWorkspaceProjectActionResult(analytics.track, {
       page_name: analyticsPage,
       area: 'project_collection',
@@ -2994,7 +3025,7 @@ function requestDelete(project: Project) {
           onClose={() => {
             if (deletePending) return;
             setConfirmTarget(null);
-            setDeleteFailed(false);
+
           }}
           closeOnBackdrop={!deletePending}
           ariaLabelledBy={confirmTitleId}
@@ -3003,18 +3034,13 @@ function requestDelete(project: Project) {
           <DialogDescription>
             {t('designs.deleteConfirm', { name: confirmTarget.name })}
           </DialogDescription>
-          {deleteFailed ? (
-            <p className="recent-projects__card-menu-error" role="alert">
-              {t('ds.actionFailed')}
-            </p>
-          ) : null}
           <DialogFooter className="row">
             <button
               type="button"
               disabled={deletePending}
               onClick={() => {
                 setConfirmTarget(null);
-                setDeleteFailed(false);
+
               }}
             >
               {t('designs.renameCancel')}
@@ -3040,7 +3066,7 @@ function requestDelete(project: Project) {
        currentFolderId={currentFolderId ?? null}
        disabledKeys={disabledKeys}
        restrictToWorkspaceId={isTeamProjectHome(moveToTeamTarget) ? moveToTeamTarget.workspaceId ?? currentWorkspaceId ?? workspaceContext?.workspaceId : undefined}
-      canMoveToPersonal={!isTeamProjectHome(moveToTeamTarget)}
+      canMoveToPersonal={resolveCreator(moveToTeamTarget).ownedBySelf}
      />
   ) : null}
   {bulkMoveToTeamOpen ? (
@@ -3054,7 +3080,8 @@ function requestDelete(project: Project) {
        restrictToWorkspaceId={personalCollection ? undefined : currentWorkspaceId ?? workspaceContext?.workspaceId ?? undefined}
        disabledSubtreeKeys={extensionSelectedCount > 0 ? selectionExtension?.disabledMoveKeys : undefined}
        disabledKeys={disabledKeys}
-      canMoveToPersonal={personalCollection && !selectedProjects.some(({ project }) => isTeamProjectHome(project))}
+      canMoveToPersonal={selectedProjects.every(({ creator }) => creator.ownedBySelf)
+        && (extensionSelectedCount === 0 || (personalCollection && selectionExtension?.canMoveToPersonal === true))}
        titleLabel={selectionExtension?.moveDialogTitle}
        treeDescription={selectionExtension?.moveTreeDescription}
        rootSelectedLabel={selectionExtension?.moveRootSelectedLabel}
@@ -3099,28 +3126,20 @@ function requestDelete(project: Project) {
           message={copyToast.message}
           tone={copyToast.tone}
           placement="top"
-          role="alert"
-          ttlMs={3000}
+          role={copyToast.tone === 'error' ? 'alert' : 'status'}
+          ttlMs={4000}
           onDismiss={() => setCopyToast(null)}
         />
       ) : null}
       {moveToast ? (
         <Toast
+          toastKey={moveToastKey}
           message={moveToast.message}
           details={moveToast.details}
           tone={moveToast.tone}
           placement="top"
           role={moveToast.tone === 'error' ? 'alert' : 'status'}
           ttlMs={moveToast.tone === 'error' ? 0 : 6000}
-          actionLabel={moveToast.destination ? t('recentProjects.openLocation') : undefined}
-          onAction={moveToast.destination ? () => {
-            const destination = moveToast.destination!;
-            navigate({ kind: 'home', view: destination.isDefaultTeam
-              ? destination.folderId ? 'personal-folder' : 'personal-all'
-              : destination.folderId ? 'team-folder' : 'team-space',
-              teamId: destination.isDefaultTeam ? undefined : destination.workspaceId,
-              folderId: destination.folderId ?? undefined });
-          } : undefined}
           onDismiss={() => setMoveToast(null)}
         />
       ) : null}
