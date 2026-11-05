@@ -289,7 +289,8 @@ import {
   readPluginLockfile,
   readVerifiedProjectExampleBinding,
   registerBuiltInAtomWorkers,
-  registerBundledPlugins,
+  configureLazyBundledPlugins,
+  pluginVisibleFromWorkspace,
   registryRootsForDataDir,
   resolveLocalPluginBySource,
   restoreProjectSnapshotLink,
@@ -3146,23 +3147,19 @@ export async function startServer({
   }
 
   let bundledMarketplaceEntries = [];
-  // Plan §3.I3 / spec §23.3.5 — register every plugin under
-  // <resourceRoot>/plugins/_official/** in packaged runs, or
-  // <projectRoot>/plugins/_official/** in workspace runs, as bundled plugins. The walker
-  // is idempotent (upserts on every boot) so a daemon upgrade rotates
-  // the bundled set in lockstep with the code. ENOENT is silent —
-  // running the daemon outside the dev tree just skips this step.
-  try {
-    const result = await registerBundledPlugins({
-      db,
-      bundledRoot: BUNDLED_PLUGINS_DIR,
-      marketplaceProvenance: {
-        sourceMarketplaceId: OFFICIAL_MARKETPLACE_ID,
-        marketplaceTrust:    'official',
-        entryNamePrefix:     'open-design',
-      },
-    });
-    bundledMarketplaceEntries = result.registered.map((plugin) => ({
+  configureLazyBundledPlugins({
+    db,
+    bundledRoot: BUNDLED_PLUGINS_DIR,
+    marketplaceProvenance: {
+      sourceMarketplaceId: OFFICIAL_MARKETPLACE_ID,
+      marketplaceTrust: 'official',
+      entryNamePrefix: 'open-design',
+    },
+  });
+  let bundledMarketplaceReady: Promise<void> | undefined;
+  const seedBundledMarketplaces = async () => {
+    const bundled = listInstalledPlugins(db).filter((plugin) => plugin.sourceKind === 'bundled');
+    bundledMarketplaceEntries = bundled.map((plugin) => ({
       name:        `open-design/${plugin.id}`,
       title:       plugin.title,
       title_i18n:  plugin.manifest.title_i18n,
@@ -3178,43 +3175,38 @@ export async function startServer({
         ? plugin.manifest.od.capabilities
         : undefined,
     }));
-    if (result.registered.length > 0) {
-      console.log(`[plugins] registered ${result.registered.length} bundled plugin(s)`);
-    }
-    if (result.warnings.length > 0) {
-      for (const w of result.warnings) console.warn(`[plugins] bundled warn: ${w}`);
-    }
-  } catch (err) {
-    console.warn(`[plugins] bundled registration failed: ${(err)?.message ?? err}`);
-  }
-
-  try {
-    const seedDirs = await fs.promises.readdir(PLUGIN_REGISTRY_DIR, { withFileTypes: true }).catch((err) => {
-      if (err?.code === 'ENOENT') return [];
-      throw err;
-    });
-    const { ensureMarketplaceManifest } = await import('./plugins/marketplaces.js');
-    for (const dirent of seedDirs) {
-      if (!dirent.isDirectory()) continue;
-      const id = dirent.name;
-      const manifestText = await marketplaceSeedManifestText(id, bundledMarketplaceEntries);
-      if (!manifestText) continue;
-      const configured = defaultMarketplaceSeedConfig(id);
-      const result = ensureMarketplaceManifest(db, {
-        id,
-        url: configured.url,
-        trust: configured.trust,
-        manifestText,
+    try {
+      const seedDirs = await fs.promises.readdir(PLUGIN_REGISTRY_DIR, { withFileTypes: true }).catch((err) => {
+        if (err?.code === 'ENOENT') return [];
+        throw err;
       });
-      if (result.ok) {
-        console.log(`[plugins] seeded ${id} registry source (${result.row.manifest.plugins.length} plugin(s))`);
-      } else {
-        console.warn(`[plugins] ${id} registry seed failed: ${result.message}`);
+      const { ensureMarketplaceManifest } = await import('./plugins/marketplaces.js');
+      for (const dirent of seedDirs) {
+        if (!dirent.isDirectory()) continue;
+        const id = dirent.name;
+        const manifestText = await marketplaceSeedManifestText(id, bundledMarketplaceEntries);
+        if (!manifestText) continue;
+        const configured = defaultMarketplaceSeedConfig(id);
+        const result = ensureMarketplaceManifest(db, {
+          id,
+          url: configured.url,
+          trust: configured.trust,
+          manifestText,
+        });
+        if (result.ok) {
+          console.log(`[plugins] seeded ${id} registry source (${result.row.manifest.plugins.length} plugin(s))`);
+        } else {
+          console.warn(`[plugins] ${id} registry seed failed: ${result.message}`);
+        }
       }
+    } catch (err) {
+      console.warn(`[plugins] registry seed failed: ${(err)?.message ?? err}`);
     }
- } catch (err) {
-   console.warn(`[plugins] registry seed failed: ${(err)?.message ?? err}`);
- }
+  };
+  app.use('/api/marketplaces', (_req, _res, next) => {
+    bundledMarketplaceReady ??= seedBundledMarketplaces();
+    void bundledMarketplaceReady.then(() => next(), next);
+  });
 
   // Refresh the optional community catalog after listening, so an unavailable
   // HDW backend cannot delay local APIs or the login screen.
@@ -9751,9 +9743,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const team = await readWorkspaceTeamPlugin(exactWorkspaceId, id);
       if (team) return team;
     }
-    return listInstalledPlugins(dbHandle, workspaceId, workspaceMemberId).find(
-      (plugin) => plugin.id === id,
-    ) ?? null;
+    const plugin = getInstalledPlugin(dbHandle, id);
+    return plugin && pluginVisibleFromWorkspace(dbHandle, plugin, workspaceId, workspaceMemberId)
+      ? plugin
+      : null;
   };
   const getLocalPluginBySource = async (
     dbHandle,
@@ -9814,7 +9807,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
   registerPluginMarketplaceRoutes(app, {
     awaitCommunityCatalog: () => communityCatalogReady,
     db,
-    bundledMarketplaceEntries,
+    get bundledMarketplaceEntries() { return bundledMarketplaceEntries; },
     createMarketplaceFetcher,
     marketplaceRegistryIdFromUrl,
     dataDir: RUNTIME_DATA_DIR,

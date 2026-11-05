@@ -1947,7 +1947,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
                  // prompt for review, then open it on the copied entry file.
                  // Templates without a duplicable artifact fall back to the
                  // old prompt-only project.
-                 void (async () => {
+                 return (async () => {
                    const name =
                      summarizeProjectNameFromPrompt(prompt) || t('common.untitled');
                    try {

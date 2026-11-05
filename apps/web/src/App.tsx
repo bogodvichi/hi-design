@@ -5439,7 +5439,7 @@ if (fetchedProject) {
           // copied entry file (keep in sync with the EntryShell-embedded
           // community tab). Templates without a duplicable artifact fall
           // back to the old prompt-only project.
-          void (async () => {
+          return (async () => {
             const name = summarizeProjectNameFromPrompt(prompt) || t('common.untitled');
             try {
               // One resolved authority for BOTH requests: the create binds the

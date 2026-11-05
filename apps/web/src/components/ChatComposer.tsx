@@ -1,6 +1,6 @@
-import { parseCompactCommand } from '@open-design/contracts';
 'use client';
 
+import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
 import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, LibraryAsset, LibraryElementMeta, PluginSourceKind, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
