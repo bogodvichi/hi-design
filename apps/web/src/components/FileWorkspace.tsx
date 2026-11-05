@@ -530,7 +530,6 @@ function pageText(en: string, zhCN?: string, zhTW?: string): LocalizedText {
   return {
     en,
     'zh-CN': zhCN ?? en,
-    'zh-TW': zhTW ?? zhCN ?? en,
   };
 }
 
@@ -4030,9 +4029,7 @@ export function FileWorkspace({
                   <span>
                     {locale === 'zh-CN'
                       ? '展开对话栏'
-                      : locale === 'zh-TW'
-                        ? '展開對話欄'
-                        : t('workspace.showChat')}
+                      : t('workspace.showChat')}
                   </span>
                 </button>
               </div>

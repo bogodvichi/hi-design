@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import { AnimatePresence, motion, MotionConfig } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
-import { LoginGate, useAuth } from './auth/LoginGate';
+import { useAuth } from './auth/LoginGate';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
 import { useAnalytics } from './analytics/provider';
@@ -954,21 +954,12 @@ export async function hydrateReadyTeamProject(
 }
 
 export function App() {
-  // `reducedMotion="user"` makes every motion/react component honor the OS
-  // `prefers-reduced-motion` setting: transform/layout animations are zeroed
-  // out while opacity-only changes are kept. The CSS `@media (prefers-reduced-
-  // motion: reduce)` block covers the CSS-keyframe surfaces, but the dialogs,
-  // toasts and popovers that moved to motion/react need this gate too — without
-  // it they keep springing/sliding for users who asked us not to animate.
+  // AppEntry loads the workbench only after LoginGate confirms authentication.
   return (
-    <MotionConfig reducedMotion="user">
-      <IframeKeepAliveProvider>
-        <LoginGate>
-          <WorkspaceMemberDirectoryPreloader />
-          <AppInner />
-        </LoginGate>
-      </IframeKeepAliveProvider>
-    </MotionConfig>
+    <IframeKeepAliveProvider>
+      <WorkspaceMemberDirectoryPreloader />
+      <AppInner />
+    </IframeKeepAliveProvider>
   );
 }
 

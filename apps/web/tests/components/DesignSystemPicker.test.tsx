@@ -152,14 +152,14 @@ describe('DesignSystemPicker', () => {
   });
 
   it('uses localized picker copy', async () => {
-    renderPicker({}, 'fr');
+    renderPicker({}, 'zh-CN');
 
     fireEvent.click(screen.getByTestId('project-ds-picker-trigger'));
 
     // Category chips were removed from the list/preview per design; only the
     // surrounding picker copy needs to localize.
-    expect(screen.getByPlaceholderText('Rechercher des systèmes de design')).toBeTruthy();
-    expect(screen.getByText('Aucun système de design')).toBeTruthy();
+    expect(screen.getByPlaceholderText('搜索设计系统')).toBeTruthy();
+    expect(screen.getByText('不指定设计系统')).toBeTruthy();
   });
 
   it('places team systems between personal systems and official presets', async () => {

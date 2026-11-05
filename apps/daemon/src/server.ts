@@ -3411,37 +3411,38 @@ export async function startServer({
    console.warn(`[plugins] registry seed failed: ${(err)?.message ?? err}`);
  }
 
-  // HDW community marketplace auto-seed. Fetches the manifest from the
-  // HDW backend and upserts it as a trusted marketplace row. SSO cookies
-  // are attached when available but not required. Silent no-op when HDW
-  // is unreachable (e.g. dev without VPN) — the SquareView "项目" tab
-  // just stays empty.
-  try {
-    const {
-      HDW_MARKETPLACE_ID,
-      HDW_MARKETPLACE_URL,
-      fetchHdwMarketplaceManifestText,
-    } = await import('./http/hdw.js');
-    const { ensureMarketplaceManifest } = await import('./plugins/marketplaces.js');
-    const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, RUNTIME_DATA_DIR);
-    if (manifestText) {
-      const result = ensureMarketplaceManifest(db, {
-        id: HDW_MARKETPLACE_ID,
-        url: HDW_MARKETPLACE_URL,
-        trust: 'trusted',
-        manifestText,
-      });
-      if (result.ok) {
-        console.log(`[plugins] seeded HDW community marketplace (${result.row.manifest.plugins.length} plugin(s))`);
+  // Refresh the optional community catalog after listening, so an unavailable
+  // HDW backend cannot delay local APIs or the login screen.
+  let communityCatalogReady = Promise.resolve();
+  const seedHdwCommunityMarketplace = async () => {
+    try {
+      const {
+        HDW_MARKETPLACE_ID,
+        HDW_MARKETPLACE_URL,
+        fetchHdwMarketplaceManifestText,
+      } = await import('./http/hdw.js');
+      const { ensureMarketplaceManifest } = await import('./plugins/marketplaces.js');
+      const manifestText = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, RUNTIME_DATA_DIR);
+      if (daemonShuttingDown) return;
+      if (manifestText) {
+        const result = ensureMarketplaceManifest(db, {
+          id: HDW_MARKETPLACE_ID,
+          url: HDW_MARKETPLACE_URL,
+          trust: 'trusted',
+          manifestText,
+        });
+        if (result.ok) {
+          console.log(`[plugins] seeded HDW community marketplace (${result.row.manifest.plugins.length} plugin(s))`);
+        } else {
+          console.warn(`[plugins] HDW community marketplace seed failed: ${result.message}`);
+        }
       } else {
-        console.warn(`[plugins] HDW community marketplace seed failed: ${result.message}`);
+        console.log('[plugins] HDW community marketplace not available (fetch failed or HDW unreachable)');
       }
-    } else {
-      console.log('[plugins] HDW community marketplace not available (fetch failed or HDW unreachable)');
+    } catch (err) {
+      console.warn(`[plugins] HDW community marketplace seed failed: ${(err as Error)?.message ?? err}`);
     }
-  } catch (err) {
-    console.warn(`[plugins] HDW community marketplace seed failed: ${(err as Error)?.message ?? err}`);
-  }
+  };
 
   // Plan §3.A5 / spec §16 Phase 5 / PB2: periodic snapshot GC. Disabled
   // when OD_SNAPSHOT_GC_INTERVAL_MS is 0; otherwise one-time bootstrap
@@ -10594,6 +10595,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     resources: { FIRST_PARTY_ATOMS },
   });
   registerPluginMarketplaceRoutes(app, {
+    awaitCommunityCatalog: () => communityCatalogReady,
     db,
     bundledMarketplaceEntries,
     createMarketplaceFetcher,
@@ -18224,6 +18226,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           shutdown: shutdownDaemonRuns,
           routeInventory: getRouteRegistrationInventory(app),
         } : url);
+        communityCatalogReady = seedHdwCommunityMarketplace();
       });
     } catch (error) {
       cleanupDaemonBackgroundWork();

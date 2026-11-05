@@ -37,6 +37,7 @@ interface MarketplaceMutationResult {
 type MarketplaceFetcher = (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
 
 export interface RegisterPluginMarketplaceRoutesDeps {
+  awaitCommunityCatalog?: () => Promise<void>;
   db: SqliteDbLike;
   bundledMarketplaceEntries: unknown;
   createMarketplaceFetcher: (seedId: string | null, bundled: unknown) => MarketplaceFetcher;
@@ -182,6 +183,12 @@ export function registerPluginMarketplaceRoutes(app: Express, deps: RegisterPlug
  const { db, bundledMarketplaceEntries, createMarketplaceFetcher, marketplaceRegistryIdFromUrl } = deps;
  const dataDir = deps.dataDir;
  const projectsDir = path.join(dataDir, 'projects');
+
+  // Only community requests wait for the initial download; login stays usable.
+  app.use('/api/marketplaces/hdw-community', async (_req, _res, next) => {
+    await deps.awaitCommunityCatalog?.();
+    next();
+  });
 
   // Augment marketplace plugin entries with prompt from locally installed
   // plugins SKILL.md files. The HDW backend may not return prompt in the
