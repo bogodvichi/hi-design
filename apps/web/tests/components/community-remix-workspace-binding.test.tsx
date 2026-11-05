@@ -102,14 +102,6 @@ vi.mock('../../src/components/ProjectView', () => ({
   ProjectView: () => <div data-testid="project-view" />,
 }));
 
-vi.mock('../../src/components/pet/PetOverlay', () => ({
-  PetOverlay: () => null,
-}));
-
-vi.mock('../../src/components/pet/pets', () => ({
-  migrateCustomPetAtlas: vi.fn().mockResolvedValue(null),
-}));
-
 vi.mock('../../src/components/SettingsDialog', () => ({
   SettingsDialog: () => null,
 }));

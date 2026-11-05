@@ -108,6 +108,20 @@ describe('project file request limits', () => {
 });
 
 describe('server route inventory', () => {
+  it('does not register retired pet endpoints', () => {
+    expect(routeInventory.some((route) => route.path.includes('/codex-pets'))).toBe(false);
+  });
+
+  it.each([
+    ['GET', '/api/codex-pets'],
+    ['POST', '/api/codex-pets/sync'],
+    ['GET', '/api/codex-pets/example/spritesheet'],
+  ])('returns 404 for retired %s %s', async (method, route) => {
+    const response = await fetch(`${baseUrl}${route}`, { method });
+    expect(response.status).toBe(404);
+    await response.arrayBuffer();
+  });
+
   it('records bootstrap and migrated domain routes in registration order', () => {
     const routeKeys = routeInventory.map((route) => `${route.method} ${route.path}`);
     const fallbackIndex = routeKeys.indexOf('GET /*splat');
@@ -296,7 +310,6 @@ describe('server route inventory', () => {
       'GET /api/version',
       'GET /api/daemon/status',
       'GET /api/skills',
-      'GET /api/codex-pets',
       'GET /api/prompt-templates',
       'GET /*splat',
     ]));
