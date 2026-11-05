@@ -1844,15 +1844,6 @@ export function EntryNavRail({
               </NavButton>
             ) : null}
             <NavButton
-              active={view === 'design-systems'}
-              ariaLabel={t('entry.navDesignSystems')}
-              label={t('entry.navDesignSystems')}
-              onClick={() => selectView('design-systems')}
-              testId="entry-nav-design-systems"
-            >
-              <Icon name="palette" size={16} />
-            </NavButton>
-            <NavButton
               active={view === 'plugins'}
               ariaLabel={t('entry.navPlugins')}
               label={t('entry.navPlugins')}
@@ -1894,15 +1885,6 @@ export function EntryNavRail({
           </div>
         ) : true?null:(
           <>
-            <NavButton
-              active={view === 'design-systems'}
-              ariaLabel={t('entry.navDesignSystems')}
-              label={t('entry.navDesignSystems')}
-              onClick={() => selectView('design-systems')}
-              testId="entry-nav-design-systems"
-            >
-              <Icon name="palette" size={16} />
-            </NavButton>
             <NavButton
               active={view === 'plugins'}
               ariaLabel={t('entry.navPlugins')}

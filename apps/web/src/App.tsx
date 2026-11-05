@@ -11,7 +11,6 @@ import {
   trackProjectCreateResult,
 } from './analytics/events';
 import { deriveUploadCohort } from './analytics/upload-tracking';
-import { setPendingDesignSystemCreateEntry } from './analytics/ds-create-entry';
 import { detectClientType } from './analytics/identity';
 import {
   stashOnboardingEntryForProject,
@@ -35,7 +34,6 @@ import type {
   ProjectScenarioTaskProfile,
   WorkspaceProjectSummary,
   WorkspaceActiveResponse,
-  WorkspaceDirectoryItem,
 } from '@open-design/contracts';
 import { EntryView } from './components/EntryView';
 import type { ProjectMutationSource, ProjectTitleHint } from './components/EntryShell';
@@ -80,10 +78,6 @@ import {
 import { WorkspaceTopRightAccountCluster } from './components/EntryNavRail';
 import { ProjectWorkspaceRecoveryTip } from './components/ProjectWorkspaceRecoveryTip';
 import {
-  DesignSystemCreationFlow,
-  DesignSystemDetailView,
-} from './components/DesignSystemFlow';
-import {
   IframeKeepAliveProvider,
   useIframeKeepAlivePool,
 } from './components/IframeKeepAlivePool';
@@ -99,7 +93,6 @@ import {
   daemonIsLive,
   fetchAppVersionInfo,
   fetchAgentsStream,
-  fetchDesignSystems,
   fetchDesignTemplates,
   invalidateProjectFilesCache,
   fetchPromptTemplates,
@@ -159,7 +152,7 @@ import {
   createPluginUseHandoff,
   stashHomePromptHandoff,
 } from './components/home-hero/plugin-authoring';
-import { goBack, navigate, useRoute, type Route } from './router';
+import { navigate, useRoute, type Route } from './router';
 import {
   fetchDaemonConfig,
   DEFAULT_CONFIG,
@@ -200,7 +193,6 @@ import { installFontRecovery } from './runtime/font-recovery';
 import {
   bootstrapFirstOpenTeamProjectRoute,
   bootstrapProjectRoute,
-  createDesignSystemProjectFromProject,
   createProject,
   createPluginShareProject,
   deleteProject as deleteProjectApi,
@@ -229,13 +221,8 @@ import {
   touchRecentlyOpenedProject,
   updateRecentlyOpenedProjectOwner,
   RECENTLY_OPENED_PROJECTS_CHANGED_EVENT,
+  updateRecentlyOpenedProjectCover,
 } from './lib/recently-opened-projects';
-import { updateRecentlyOpenedProjectCover } from './lib/recently-opened-projects';
-import type {
-  PluginShareAction,
-  PluginShareProjectOutcome,
-  WorkspaceProjectListView,
-} from './state/projects';
 import {
   markProjectDisplaySnapshotsDirty,
   patchProjectDisplaySnapshots,
@@ -247,22 +234,9 @@ import {
 import { getOpenDesignHost, type OpenDesignHostProjectImportSuccess } from '@open-design/host';
 import { useI18n } from './i18n';
 import { liveArtifactTabId } from './types';
-import type {
-  AgentInfo,
-  AgentModelChoice,
-  ApiProtocol,
-  AppConfig,
-  AppVersionInfo,
-  ChatAttachment,
-  DesignSystemGenerationJob,
-  DesignSystemSummary,
-  Project,
-  ProjectMetadata,
-  ProjectTemplate,
-  ProviderModelOption,
-  PromptTemplateSummary,
-  SkillSummary,
-} from './types';
+import type { WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { PluginShareAction, PluginShareProjectOutcome, WorkspaceProjectListView } from './state/projects';
+import type { AgentInfo, AgentModelChoice, ApiProtocol, AppConfig, AppVersionInfo, ChatAttachment, DesignSystemGenerationJob, DesignSystemSummary, Project, ProjectMetadata, ProjectTemplate, ProviderModelOption, PromptTemplateSummary, SkillSummary } from './types';
 
 type AppCreateProjectInput = Omit<CreateInput, 'metadata'> & {
   metadata?: CreateInput['metadata'];
@@ -1151,27 +1125,13 @@ function AppInner() {
   // audio templates) — sourced from /api/design-templates and shown in the
   // EntryView Templates tab. See specs/current/skills-and-design-templates.md.
   const [designTemplates, setDesignTemplates] = useState<SkillSummary[]>([]);
-  const [workspaceDesignSystems, setWorkspaceDesignSystems] = useState<{
-    identity: string;
-    items: DesignSystemSummary[];
-  }>(() => ({
-    identity: currentWorkspaceCatalogIdentity,
-    items: [],
-  }));
   // Like skills and projects, a design-system catalog belongs to one exact
   // Workspace membership. Effects refresh after React commits, so merely
   // guarding late responses is not enough: without this render-time identity
   // check, switching A -> B paints A's systems under B until B's request
   // finishes. Fail closed during that gap; opening the picker still reuses the
   // already-loaded list instantly when the identity has not changed.
-  const designSystems = workspaceDesignSystems.identity === currentWorkspaceCatalogIdentity
-    ? workspaceDesignSystems.items
-    : [];
   const skillsRequestGenerationRef = useRef<Map<string, number>>(new Map());
-  const designSystemsRequestGenerationRef = useRef<Map<string, number>>(new Map());
-  const [pendingDesignSystemRevisionJobs, setPendingDesignSystemRevisionJobs] = useState<
-    Record<string, DesignSystemGenerationJob>
-  >({});
   const [projects, setProjects] = useState<Project[]>([]);
   const [pendingProjectCreation, setPendingProjectCreation] =
     useState<PendingProjectCreation | null>(null);
@@ -1193,7 +1153,6 @@ function AppInner() {
         previous
         && (
           previous.skillId !== project.skillId
-          || previous.designSystemId !== project.designSystemId
           || previous.customInstructions !== project.customInstructions
         )
       ) {
@@ -1288,7 +1247,6 @@ function AppInner() {
   const refreshProjectCatalogRef = useRef<() => void>(() => {});
   const teamResourceRefreshRefs = useRef<{
     skill: (resourceId?: string) => void;
-    designSystem: (resourceId?: string) => void;
     plugin: (
       context: WorkspaceCollabContext | null,
       accountGeneration: number,
@@ -1296,7 +1254,6 @@ function AppInner() {
     catchUp: () => void;
   }>({
     skill: () => {},
-    designSystem: () => {},
     plugin: () => {},
     catchUp: () => {},
   });
@@ -1324,10 +1281,7 @@ function AppInner() {
         teamResourceRefreshRefs.current.skill(payload.resourceId);
         return;
       }
-      if (payload.resourceKind === 'design_system') {
-        teamResourceRefreshRefs.current.designSystem(payload.resourceId);
-        return;
-      }
+      if (payload.resourceKind === 'design_system') return;
       teamResourceRefreshRefs.current.plugin(
         invalidationWorkspaceContext,
         invalidationAccountGeneration,
@@ -1413,7 +1367,6 @@ function AppInner() {
     const { functional, templates } = skillRegistriesReadyRef.current;
     if (functional && templates) setSkillsLoading(false);
   }, []);
-  const [dsLoading, setDsLoading] = useState(true);
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [promptTemplatesLoading, setPromptTemplatesLoading] = useState(true);
   // Goes true once the daemon-persisted config (agentId/designSystemId/etc.)
@@ -2268,7 +2221,6 @@ function AppInner() {
         // instead of the entry view sitting on indefinite spinners.
         setAgentsLoading(false);
         setSkillsLoading(false);
-        setDsLoading(false);
         setProjectsLoading(false);
         setPromptTemplatesLoading(false);
         setDaemonConfigLoaded(true);
@@ -2336,42 +2288,6 @@ function AppInner() {
         setDesignTemplates(list);
         markSkillRegistryReady('templates');
       });
-
-      const designSystemsContext = workspaceContextRef.current;
-      // A cached Team identity already has an SSE lifecycle owner below. Do
-      // not race an eager bootstrap snapshot against its first onActive; the
-      // 250ms fallback covers shells where the stream never opens.
-      if (designSystemsContext?.workspaceType !== 'team') {
-        const designSystemsWorkspaceIdentity = workspaceIdentityCacheKey(designSystemsContext);
-        const designSystemsAccountGeneration = currentWorkspaceAccountGeneration();
-        const designSystemsCatalogIdentity = JSON.stringify([
-          'workspace-account',
-          designSystemsAccountGeneration,
-          designSystemsWorkspaceIdentity,
-        ]);
-        const designSystemsRequestGeneration =
-          (designSystemsRequestGenerationRef.current.get(designSystemsCatalogIdentity) ?? 0) + 1;
-        designSystemsRequestGenerationRef.current.set(
-          designSystemsCatalogIdentity,
-          designSystemsRequestGeneration,
-        );
-        void fetchDesignSystems(designSystemsContext).then((list) => {
-          if (
-            cancelled ||
-            workspaceContextStateRef.current.identityChangePending ||
-            designSystemsRequestGenerationRef.current.get(designSystemsCatalogIdentity)
-              !== designSystemsRequestGeneration ||
-            currentWorkspaceAccountGeneration() !== designSystemsAccountGeneration ||
-            workspaceIdentityCacheKey(workspaceContextRef.current)
-              !== designSystemsWorkspaceIdentity
-          ) return;
-          setWorkspaceDesignSystems({
-            identity: designSystemsCatalogIdentity,
-            items: list,
-          });
-          setDsLoading(false);
-        });
-      }
 
       const request = beginProjectListRequest(workspaceProjectViewRef.current);
       void listCurrentWorkspaceProjects({
@@ -2684,55 +2600,9 @@ function AppInner() {
     reconcileFetchedProjects,
   ]);
 
-  const refreshDesignSystems = useCallback(async (options?: {
-    forceTeamMaterialization?: boolean;
-    materializedTeamIds?: readonly string[];
-  }) => {
-    // Carry the captured Workspace/member identity on the request. The daemon
-    // verifies that exact membership instead of consulting mutable ambient
-    // Workspace state, and the same identity key prevents an A response from
-    // committing after the UI has moved to B.
-    if (workspaceContextStateRef.current.identityChangePending) return;
-    const issuedContext = workspaceContextRef.current;
-    const issuedIdentity = workspaceIdentityCacheKey(issuedContext);
-    const issuedAccountGeneration = currentWorkspaceAccountGeneration();
-    const issuedCatalogIdentity = JSON.stringify([
-      'workspace-account',
-      issuedAccountGeneration,
-      issuedIdentity,
-    ]);
-    const requestGeneration =
-      (designSystemsRequestGenerationRef.current.get(issuedCatalogIdentity) ?? 0) + 1;
-    designSystemsRequestGenerationRef.current.set(issuedCatalogIdentity, requestGeneration);
-    const list = await fetchDesignSystems(issuedContext, options);
-    if (
-      workspaceContextStateRef.current.identityChangePending
-      || designSystemsRequestGenerationRef.current.get(issuedCatalogIdentity)
-        !== requestGeneration
-      || currentWorkspaceAccountGeneration() !== issuedAccountGeneration
-      || workspaceIdentityCacheKey(workspaceContextRef.current) !== issuedIdentity
-    ) return;
-    setWorkspaceDesignSystems({ identity: issuedCatalogIdentity, items: list });
-    // Bootstrap and this workspace-scoped refresh can overlap on launch.
-    // Either response is a complete catalog for the active daemon identity,
-    // so do not leave a successful refresh hidden behind bootstrap's loader
-    // when that duplicate request is cancelled or stalls.
-    setDsLoading(false);
-  }, []);
-
   // The design-system catalog is verified against the exact Workspace/member
   // identity. Re-read whenever either half changes; a role replacement can
   // reuse the Workspace id while changing the authoritative membership.
-  useEffect(() => {
-    if (workspaceContextState.identityChangePending) return;
-    if (workspaceContext?.workspaceType === 'team') return;
-    void refreshDesignSystems();
-  }, [
-    currentWorkspaceCatalogIdentity,
-    refreshDesignSystems,
-    workspaceContext?.workspaceType,
-    workspaceContextState.identityChangePending,
-  ]);
 
   const refreshSkills = useCallback(async (scoped = true) => {
     // The workspace-keyed effect and composer scope tabs both need the
@@ -2992,20 +2862,6 @@ function AppInner() {
     [],
   );
 
-  const handleChangeDefaultDesignSystem = useCallback(
-    (designSystemId: string | null) => {
-      const next = {
-        ...latestPersistedConfigRef.current,
-        designSystemId,
-      };
-      latestPersistedConfigRef.current = next;
-      saveConfig(next);
-      void syncConfigToDaemon(next);
-      setConfig(next);
-    },
-    [],
-  );
-
   const refreshAgents = useCallback(
     async (options?: { throwOnError?: boolean; agentCliEnv?: AppConfig['agentCliEnv'] }) => {
       if (options && Object.prototype.hasOwnProperty.call(options, 'agentCliEnv')) {
@@ -3107,10 +2963,6 @@ function AppInner() {
     async (
       input: AppCreateProjectInput,
     ): Promise<boolean> => {
-      // Honor an explicit `null` design system — the create panel defaults
-      // to "None" for every kind now, and the user expects that to land
-      // as a no-design-system project rather than silently inheriting the
-      // workspace default.
       const derivedPendingPrompt =
       input.pendingPrompt ??
       (input.metadata?.promptTemplate?.prompt?.trim() || undefined);
@@ -3539,47 +3391,6 @@ function AppInner() {
     }
     return resolved;
   }, [projects]);
-
-  const handleCreateDesignSystemFromProject = useCallback(
-    async (
-      sourceProjectId: string,
-      input: { name?: string; pendingPrompt?: string },
-    ) => {
-      const sourceWorkspaceContext =
-        await resolveSourceProjectWorkspaceContext(sourceProjectId);
-      const result = await createDesignSystemProjectFromProject(
-        sourceProjectId,
-        input,
-        sourceWorkspaceContext,
-      );
-      try {
-        window.sessionStorage.setItem(`od:auto-send-first:${result.project.id}`, '1');
-        const pendingPrompt = input.pendingPrompt ?? result.project.pendingPrompt;
-        if (pendingPrompt !== undefined) {
-          window.sessionStorage.setItem(
-            `od:auto-send-prompt:${result.project.id}`,
-            pendingPrompt,
-          );
-        }
-      } catch {
-        // If sessionStorage is unavailable, the project still opens with the
-        // pending prompt ready for the user to send manually.
-      }
-      rememberLocalProject(result.project.id);
-      setProjects((curr) => [
-        result.project,
-        ...curr.filter((p) => p.id !== result.project.id),
-      ]);
-      void refreshDesignSystems();
-      navigate({
-        kind: 'project',
-        projectId: result.project.id,
-        conversationId: result.conversationId,
-        fileName: null,
-      });
-    },
-    [refreshDesignSystems, rememberLocalProject, resolveSourceProjectWorkspaceContext],
-  );
 
   const handleDuplicateProject = useCallback(
     async (
@@ -4785,24 +4596,6 @@ if (fetchedProject) {
     [iframeKeepAlivePool, refreshSkills],
   );
 
-  const handleDesignSystemsChanged = useCallback(
-    (affectedDesignSystemId?: string) => {
-      void refreshDesignSystems({ forceTeamMaterialization: true });
-      iframeKeepAlivePool.evictMatching(
-        (entry) => {
-          const proj = projectsRef.current.find((p) => p.id === entry.projectId);
-          if (!proj) return false;
-          if (affectedDesignSystemId) {
-            return proj.designSystemId === affectedDesignSystemId;
-          }
-          return proj.designSystemId != null;
-        },
-        { includeActive: true },
-      );
-    },
-    [iframeKeepAlivePool, refreshDesignSystems],
-  );
-
   const handlePluginsChanged = useCallback((
     context: WorkspaceCollabContext | null,
     accountGeneration: number,
@@ -4812,13 +4605,11 @@ if (fetchedProject) {
   }, []);
 
  teamResourceRefreshRefs.current.skill = handleSkillsChanged;
- teamResourceRefreshRefs.current.designSystem = handleDesignSystemsChanged;
  teamResourceRefreshRefs.current.plugin = handlePluginsChanged;
  teamResourceRefreshRefs.current.catchUp = () => {
    // Focus/reconnect is snapshot catch-up, not a mutation. Keep project
    // previews intact and never fan out the plugin mutation CustomEvent.
    void refreshSkills();
-   void refreshDesignSystems({ forceTeamMaterialization: true });
  };
   // The AddSkillDialog dispatches `personal:skill-refresh` after a successful
   // install. App owns the global skills catalog, so listen here to refresh it
@@ -4831,23 +4622,6 @@ if (fetchedProject) {
     window.addEventListener('personal:skill-refresh', handleSkillRefresh);
     return () => window.removeEventListener('personal:skill-refresh', handleSkillRefresh);
   }, [refreshSkills]);
- const handleDesignSystemImportRebuildJob = useCallback(
-    (designSystemId: string, job: DesignSystemGenerationJob) => {
-      setPendingDesignSystemRevisionJobs((current) => ({
-        ...current,
-        [designSystemId]: job,
-      }));
-    },
-    [],
-  );
-  const handleDesignSystemRevisionJobConsumed = useCallback((designSystemId: string, jobId: string) => {
-    setPendingDesignSystemRevisionJobs((current) => {
-      if (current[designSystemId]?.id !== jobId) return current;
-      const next = { ...current };
-      delete next[designSystemId];
-      return next;
-    });
-  }, []);
 
   // The project list belongs to the shell's ambient Workspace and is cleared
   // immediately when the navigation rail switches A -> B. An already-open
@@ -5415,13 +5189,6 @@ if (fetchedProject) {
       ),
     [designTemplates, config.disabledSkills],
   );
-  const enabledDS = useMemo(
-    () =>
-      designSystems.filter(
-        (d) => !(config.disabledDesignSystems ?? []).includes(d.id),
-      ),
-    [designSystems, config.disabledDesignSystems],
-  );
 
   const handleCloseSettings = () => {
     // Closing Settings is still the canonical "I'm done" gesture now that
@@ -5498,8 +5265,6 @@ if (fetchedProject) {
       onReloadMediaProviders={reloadMediaProvidersFromDaemon}
       onProjectsRefresh={refreshProjects}
       onSkillsChanged={handleSkillsChanged}
-      onDesignSystemsChanged={handleDesignSystemsChanged}
-      onDesignSystemImportRebuildJob={handleDesignSystemImportRebuildJob}
       providerModelsCache={providerModelsCache}
       onProviderModelsCacheChange={setProviderModelsCache}
     />
@@ -5541,12 +5306,10 @@ if (fetchedProject) {
       active={entrySurfaceActive}
       skills={enabledFunctionalSkills}
       designTemplates={enabledDesignTemplates}
-      designSystems={enabledDS}
       projects={projects}
       templates={templates}
       onDeleteTemplate={handleDeleteTemplate}
       promptTemplates={promptTemplates}
-      defaultDesignSystemId={config.designSystemId}
       agents={agents}
       agentsLoading={agentsLoading}
       amrLoggedIn={amrLoginStatus?.loggedIn ?? null}
@@ -5575,9 +5338,6 @@ if (fetchedProject) {
       skillsLoading={
         workspaceSkills.identity !== currentWorkspaceCatalogIdentity || skillsLoading
       }
-      designSystemsLoading={
-        workspaceDesignSystems.identity !== currentWorkspaceCatalogIdentity || dsLoading
-      }
       projectsLoading={projectsLoading}
       promptTemplatesLoading={promptTemplatesLoading}
       onCreateProject={handleCreateProject}
@@ -5594,13 +5354,6 @@ if (fetchedProject) {
       onCopyProject={handleCopyProject}
       onCopySharedProject={handleCopySharedProject}
       onTeamProjectContentReady={handleTeamProjectContentReady}
-      onChangeDefaultDesignSystem={handleChangeDefaultDesignSystem}
-      onCreateDesignSystem={() => {
-        setPendingDesignSystemCreateEntry('design_systems_page');
-        navigate({ kind: 'design-system-create' });
-      }}
-      onOpenDesignSystem={(id: string) => navigate({ kind: 'design-system-detail', designSystemId: id })}
-      onDesignSystemsRefresh={refreshDesignSystems}
       onPersistComposioKey={handleConfigPersistComposioKey}
       onOpenSettings={openSettings}
       onCompleteOnboarding={handleCompleteOnboarding}
@@ -5751,49 +5504,6 @@ if (fetchedProject) {
         }}
       />
     );
-  } else if (route.kind === 'design-system-create') {
-    appMain = (
-      <DesignSystemCreationFlow
-        onBack={() => navigate({ kind: 'home', view: 'design-systems' })}
-        designSystems={enabledDS}
-        onCreated={(projectId, project, conversationId) => {
-          if (project) {
-            setProjects((curr) => [
-              project,
-              ...curr.filter((p) => p.id !== project.id),
-            ]);
-          }
-          navigate({ kind: 'project', projectId, conversationId: conversationId ?? null, fileName: null });
-        }}
-        onProjectPrepared={(project) => {
-          setProjects((curr) => [
-            project,
-            ...curr.filter((p) => p.id !== project.id),
-          ]);
-        }}
-        onSystemsRefresh={refreshDesignSystems}
-        config={config}
-        onOpenConnectorsTab={() => openSettings('composio')}
-      />
-    );
-  } else if (route.kind === 'design-system-detail') {
-    appMain = (
-      <DesignSystemDetailView
-        id={route.designSystemId}
-        selectedId={config.designSystemId}
-        config={config}
-        agents={agents}
-        onBack={() => navigate({ kind: 'home', view: 'design-systems' })}
-        onOpenProject={(projectId) => void handleOpenProject(projectId)}
-        onSetDefault={handleChangeDefaultDesignSystem}
-        onSystemsRefresh={refreshDesignSystems}
-        onProjectsRefresh={refreshProjects}
-        initialRevisionJob={pendingDesignSystemRevisionJobs[route.designSystemId] ?? null}
-        onInitialRevisionJobConsumed={(jobId) =>
-          handleDesignSystemRevisionJobConsumed(route.designSystemId, jobId)
-        }
-      />
-    );
   } else if (route.kind === 'home' && route.view === 'settings') {
     appMain = renderSettingsSurface('page');
   } else if (route.kind === 'project') {
@@ -5894,6 +5604,7 @@ if (fetchedProject) {
       appMain = (
         <div className="app">
         <ProjectView
+            designSystems={[]}
          key={projectViewMountKey(
            activeProject.id,
             activeProject.workspaceId,
@@ -5944,7 +5655,6 @@ if (fetchedProject) {
          skills={enabledFunctionalSkills}
           onSkillsRefresh={refreshSkills}
          designTemplates={designTemplates}
-          designSystems={designSystems}
           daemonLive={daemonLive}
           onModeChange={handleModeChange}
           onAgentChange={handleAgentChange}
@@ -5969,9 +5679,6 @@ if (fetchedProject) {
           onProjectRenameSettled={handleProjectRenameSettled}
           onProjectsRefresh={refreshProjects}
           onDeleteProject={handleDeleteProject}
-          onChangeDefaultDesignSystem={handleChangeDefaultDesignSystem}
-         onDesignSystemsRefresh={refreshDesignSystems}
-         onCreateDesignSystemFromProject={handleCreateDesignSystemFromProject}
           onDuplicateProject={handleDuplicateProject}
           onRunActivityChange={handleProjectRunActivityChange}
         />

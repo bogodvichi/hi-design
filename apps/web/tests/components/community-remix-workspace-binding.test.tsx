@@ -354,11 +354,9 @@ function renderEntryShellCommunity(
       <EntryShell
         skills={[]}
         designTemplates={[]}
-        designSystems={[]}
         projects={[]}
         templates={[]}
         promptTemplates={[]}
-        defaultDesignSystemId={null}
         connectors={[]}
         connectorsLoading={false}
         config={baseConfig()}
@@ -378,7 +376,6 @@ function renderEntryShellCommunity(
         onOpenLiveArtifact={vi.fn()}
         onDeleteProject={vi.fn()}
         onRenameProject={vi.fn()}
-        onChangeDefaultDesignSystem={vi.fn()}
         onPersistComposioKey={vi.fn()}
         onOpenSettings={vi.fn()}
         onCompleteOnboarding={vi.fn()}

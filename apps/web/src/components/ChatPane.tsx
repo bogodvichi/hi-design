@@ -2453,7 +2453,6 @@ export function ChatPane({
     <>
     <ChatComposer
       ref={composerRef}
-      designSystemPicker={designSystemPicker}
       projectId={projectId}
       projectFiles={projectFiles}
       onProjectFilesChange={onProjectFilesChange}
@@ -2543,8 +2542,6 @@ export function ChatPane({
       pinnedPluginId={activePluginSnapshot?.pluginId ?? null}
       footerAccessory={composerFooterAccessory}
       leadingAccessory={composerLeadingAccessory}
-      currentDesignSystemId={currentDesignSystemId}
-      onActiveDesignSystemChange={onActiveDesignSystemChange}
       onShowToast={onShowToast}
     />
     </>

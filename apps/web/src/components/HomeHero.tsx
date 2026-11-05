@@ -34,7 +34,6 @@ import type {
   WorkspaceCollabContext,
   WorkspaceContextItem,
 } from '@open-design/contracts';
-import { DesignSystemPicker } from './DesignSystemPicker';
 import type { SkillSummary } from '../types';
 import { Icon, type IconName } from './Icon';
 import { Spinner } from './Loading';
@@ -1176,17 +1175,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     });
   }
 
-  function openDesignSystemPicker() {
-    const trigger = homeHeroRef.current?.querySelector<HTMLButtonElement>(
-      '[data-testid="home-hero-design-system-trigger"]',
-    );
-    if (!trigger || trigger.disabled) return;
-    window.requestAnimationFrame(() => {
-      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
-      trigger.focus({ preventScroll: true });
-    });
-  }
-
   // Lexical reports the active @-trigger derived from the caret. HomeHero
   // has no slash surface, so only the mention branch is wired.
   function handleTrigger({
@@ -1877,14 +1865,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 setFigmaHelpOpen(true);
               }}
-              onOpenDesignSystems={onDesignSystemChange ? () => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'design_system_open',
-                });
-                openDesignSystemPicker();
-              } : undefined}
             />
             {libraryPickerOpen ? (
               <LibraryPicker
@@ -1970,15 +1950,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
 
       {onDesignSystemChange || onPickWorkingDir ? (
         <div className="home-hero__workdir-row">
-          {/* {onDesignSystemChange ? (
-            <DesignSystemPicker
-              variant="home"
-              designSystems={designSystems}
-              selectedId={selectedDesignSystemId}
-              onChange={onDesignSystemChange}
-            />
-          ) : null} */}
-          
+
           {onPickWorkingDir ? (
             <WorkingDirPicker
               className="home-hero__working-dir-picker"
@@ -2611,30 +2583,7 @@ function FooterInputOption({
       </button>
     );
   }
-  if (field.name === 'designSystem') {
-    // The composer binds its design-system choice as a TITLE string in the
-    // plugin input (used by the apply query template). The shared picker is
-    // id-based, so adapt: "不指定 / No design system" (or an unset value) maps
-    // to a null id; otherwise resolve the title to its system id.
-    const noneTitle = t('designSystemPicker.noneTitle');
-    const currentTitle = value === undefined || value === null ? '' : String(value).trim();
-    const selectedId =
-      currentTitle && currentTitle !== noneTitle && currentTitle !== 'the active project design system'
-        ? designSystems.find((system) => system.title === currentTitle)?.id ?? null
-        : null;
-    return (
-      // <DesignSystemPicker
-      //   variant="footer"
-      //   label={label}
-      //   designSystems={designSystems}
-      //   selectedId={selectedId}
-      //   onChange={(id) =>
-      //     onChange(id == null ? noneTitle : designSystems.find((system) => system.id === id)?.title ?? noneTitle)
-      //   }
-      // />
-      <></>
-    );
-  }
+
   if (field.type === 'select' && Array.isArray(field.options)) {
     return (
       <FooterSelectOption

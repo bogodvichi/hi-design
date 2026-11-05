@@ -288,6 +288,7 @@ describe("copyBundledResourceTrees", () => {
       await writeFile(communityRegistryPath, "{\"plugins\":[]}\n", "utf8");
 
       await copyBundledResourceTrees({ workspaceRoot, resourceRoot });
+      await expect(access(join(resourceRoot, "design-systems"))).rejects.toThrow();
 
       await expect(
         readFile(join(resourceRoot, "skills", "web-clone", "SKILL.md"), "utf8"),

@@ -1,16 +1,14 @@
+import { parseCompactCommand } from '@open-design/contracts';
 'use client';
 
 import { userFacingError } from '../utils/userFacingError';
-
-import { parseCompactCommand } from '@open-design/contracts';
-
+import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, LibraryAsset, LibraryElementMeta, PluginSourceKind, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
   Fragment,
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,30 +40,15 @@ import type {
 } from '@open-design/contracts/analytics';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
-import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists, applyLibraryAsset, fetchLibraryAssetElementHtml } from "../providers/registry";
-import { fetchSkill } from "../providers/registry";
+import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists, applyLibraryAsset, fetchLibraryAssetElementHtml, fetchSkill } from "../providers/registry";
 import {
   duplicatePluginAsProject,
   patchProject,
+  listPlugins,
 } from "../state/projects";
 import { navigate } from '../router';
 import { fetchMcpServers, saveMcpServers } from "../state/mcp";
-import type { McpServerConfig, McpTemplate } from "../state/mcp";
-import { listPlugins } from "../state/projects";
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, ProjectFile, ProjectMetadata, SkillSummary } from "../types";
-import type {
-  ContextItem,
-  AppliedPluginSnapshot,
-  ChatAnalyticsEntryFrom,
-  ChatSessionMode,
-  ConnectorDetail,
-  InstalledPluginRecord,
-  PluginSourceKind,
-  ResearchOptions,
-  RunContextSelection,
-  WorkspaceCollabContext,
-  WorkspaceContextItem,
-} from '@open-design/contracts';
 import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../comments';
 import { Icon, type IconName } from "./Icon";
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND, type PlusMenuSubmenu } from './ComposerPlusMenu';
@@ -78,7 +61,6 @@ import {
 } from './ProjectReferenceModal';
 import { assetTitle, elementMetaOf } from './LibraryAssetMeta';
 import { WorkingDirPicker } from './WorkingDirPicker';
-import type { LibraryAsset, LibraryElementMeta } from '@open-design/contracts';
 import {
   DESIGN_TOOLBOX_ACTIONS,
   designToolboxActionBadge,
@@ -113,7 +95,6 @@ import {
   type LexicalComposerInputHandle,
   type CaretRect,
 } from './composer/LexicalComposerInput';
-import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { CaretFloatingLayer } from './composer/CaretFloatingLayer';
 import {
   ComposerSurface,
@@ -132,6 +113,12 @@ import {
 } from './composer/ComposerContextChips';
 import { createComposerResourceOrder } from './composer/resource-order';
 import { ANNOTATION_EVENT, type AnnotationEventDetail } from "./PreviewDrawOverlay";
+import { listenForConnectorsChanged } from './connectors-events';
+import { fetchConnectorCatalogSnapshot } from './connectors-state';
+import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
+import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
+import type { McpServerConfig, McpTemplate } from "../state/mcp";
+import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 
 /**
  * Window event for staging attachments that are ALREADY uploaded to the
@@ -144,11 +131,6 @@ export const STAGE_ATTACHMENT_EVENT = 'HiDesign:stage-attachment';
 export interface StageAttachmentEventDetail {
   attachments: ChatAttachment[];
 }
-import { DesignSystemSwitchPicker } from "./DesignSystemSwitchPicker";
-import { listenForConnectorsChanged } from './connectors-events';
-import { fetchConnectorCatalogSnapshot } from './connectors-state';
-import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
-import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
@@ -357,17 +339,14 @@ interface Props {
   // Design-system picker slot rendered at the top of the composer (above
   // the textarea). The former standalone chrome header row was removed;
   // ProjectView owns the project record so it renders the picker as a slot.
-  designSystemPicker?: ReactNode;
   // Project's current `designSystemId`. The mid-chat design-system picker
   // uses this to surface a "current" indicator and to no-op a redundant
   // switch. Optional so test/screenshot harnesses can omit it.
-  currentDesignSystemId?: string | null;
   // Fires after a successful `PATCH /api/projects/:id` from the mid-chat
   // design-system picker. Receives the full patched `Project` straight
   // from the PATCH response so the parent replaces its mirror wholesale —
   // rebuilding from a stale `project` prop would drop server-owned fields
   // the daemon refreshes on every PATCH (e.g. `updatedAt`).
-  onActiveDesignSystemChange?: (project: Project) => void;
   // Optional transient banner sink. The composer emits one short message
   // here when a mid-chat design-system switch lands (or fails) so the user
   // has explicit confirmation without re-opening the picker.
@@ -581,7 +560,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       pinnedPluginId = null,
       footerAccessory,
       leadingAccessory,
-      designSystemPicker,
       onShowToast,
     },
     ref
@@ -3361,17 +3339,6 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       t,
     };
 
-    const openDesignSystemPicker = () => {
-      const trigger = composerRootRef.current?.querySelector<HTMLButtonElement>(
-        '[data-testid="project-ds-picker-trigger"]',
-      );
-      if (!trigger || trigger.disabled) return;
-      window.requestAnimationFrame(() => {
-        if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
-        trigger.focus({ preventScroll: true });
-      });
-    };
-
     return (
       <div
         className={[
@@ -3820,14 +3787,9 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
                 });
                 setFigmaHelpOpen(true);
               }}
-              onOpenDesignSystems={projectId && designSystemPicker ? () => {
-                trackComposerBar({ element: 'design_system_open' });
-                openDesignSystemPicker();
-              } : undefined}
             />
             {/* #5517: the design-system picker sits inline in the composer's
                 icon row (palette icon) instead of the staged-context bar. */}
-            {designSystemPicker}
             {leadingAccessory}
             <span className="composer-spacer" />
             {footerAccessory}
@@ -4206,7 +4168,6 @@ function projectFileMentionDescription(file: ProjectFile, fallback: string): str
 
 function StagedRunContexts({
   testId = 'staged-contexts',
-  designSystemPicker,
   resourceItems,
   workspaceItems,
   currentWorkspaceContextId,
@@ -4223,7 +4184,6 @@ function StagedRunContexts({
   t,
 }: {
   testId?: string;
-  designSystemPicker?: ReactNode;
   resourceItems: ComposerContextChipItem[];
   workspaceItems: WorkspaceContextItem[];
   currentWorkspaceContextId: string | null;
@@ -4299,11 +4259,6 @@ function StagedRunContexts({
       className="staged-row staged-context-row"
       data-testid={testId}
     >
-      {designSystemPicker ? (
-        <div className="staged-context-picker staged-context-picker--design-system">
-          {designSystemPicker}
-        </div>
-      ) : null}
       <ComposerOutsideContextList
         resources={resourceItems}
         attachments={attachmentItems}
@@ -5807,34 +5762,15 @@ function mcpTemplateMatchesQuery(tpl: McpTemplate, query: string): boolean {
 function ToolsImportPanel({
   t,
   onLinkFolder,
-  currentDesignSystemId,
-  onSwitchDesignSystem,
 }: {
   t: TranslateFn;
   onLinkFolder: () => Promise<void> | void;
-  currentDesignSystemId?: string | null;
   // When omitted (no active project) the design-system import row stays
   // disabled with the existing "Coming soon" affordance so users aren't
   // routed into a picker that has nothing to PATCH. Returns true on a
   // successful PATCH so the picker can close itself; false leaves the
   // picker open so the user can retry.
-  onSwitchDesignSystem?: (
-    designSystemId: string | null,
-    title: string | null,
-  ) => Promise<boolean>;
 }) {
-  const [view, setView] = useState<'root' | 'designSystems'>('root');
-
-  if (view === 'designSystems' && onSwitchDesignSystem) {
-    return (
-      <DesignSystemSwitchPicker
-        t={t}
-        currentDesignSystemId={currentDesignSystemId}
-        onSelect={onSwitchDesignSystem}
-        onBack={() => setView('root')}
-      />
-    );
-  }
 
   return (
     <div className="composer-tools-list">
@@ -5846,14 +5782,6 @@ function ToolsImportPanel({
         t={t}
         enabled
         onClick={() => void onLinkFolder()}
-      />
-      <ImportItem
-        icon="sparkles"
-        label={t('chat.importSkills')}
-        t={t}
-        enabled={!!onSwitchDesignSystem}
-        onClick={() => setView('designSystems')}
-        testId="composer-import-design-systems"
       />
       <ImportItem icon="file" label={t('chat.importProject')} t={t} />
     </div>

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/LoginGate';
 import { applyLanzAccountConfig, isLanzBaseUrl } from '../state/lanz-account';
-import type { CSSProperties, Dispatch, SetStateAction } from 'react';
 import { Button, VisuallyHidden } from '@open-design/components';
 import styles from './SettingsDialog.module.css';
 import type {
@@ -38,11 +37,9 @@ import {
   trackSettingsExecutionModeTabClick,
   trackSettingsMediaProvidersClick,
   trackSettingsNotificationsClick,
-  trackSettingsPrivacyClick,
   trackSettingsView,
 } from '../analytics/events';
 import { LOCALE_LABEL, LOCALES, useI18n } from '../i18n';
-import type { Locale } from '../i18n';
 import type { Dict } from '../i18n/types';
 import { AgentIcon } from './AgentIcon';
 import { AgentDiagnosticRow } from './AgentDiagnosticRow';
@@ -84,13 +81,10 @@ import {
   isStoredMediaProviderEntryEmpty,
   isStoredMediaProviderEntryPresent,
   KNOWN_PROVIDERS,
-  hasAnyConfiguredProvider,
   mergeDaemonMediaProviders,
-  syncComposioConfigToDaemon,
   syncConfigToDaemon,
   syncMediaProvidersToDaemon,
 } from '../state/config';
-import type { KnownProvider } from '../state/config';
 import { navigate as navigateRoute, useRoute } from '../router';
 import {
   API_PROTOCOL_TABS,
@@ -105,10 +99,6 @@ import {
   providerModelsCacheKey,
   type ProviderModelsCache,
 } from './providerModelsCache';
-export {
-  mergeProviderModelOptions,
-  providerModelsCacheKey,
-} from './providerModelsCache';
 import {
   MAX_MAX_TOKENS,
   MIN_MAX_TOKENS,
@@ -122,8 +112,6 @@ import type {
   AppConfig,
   AppVersionInfo,
   ConnectionTestResponse,
-  DesignSystemGenerationJob,
-  OrbitRunSummary,
   OrbitStatusResponse,
   ExecMode,
   ProviderModelOption,
@@ -146,7 +134,6 @@ import { useByokImageModelOptions, useByokVideoModelOptions, useByokSpeechModelO
 import { isVisualStabilityMode } from '../utils/visualStability';
 import { byokProviderRequiresApiKey } from '../utils/byokProvider';
 import { XaiOAuthControl } from './XaiOAuthControl';
-import type { MediaProvider } from '../media/models';
 import { Toast } from './Toast';
 import {
   checkForUpdaterUpdate,
@@ -165,7 +152,6 @@ import {
 } from '../lib/updater';
 import { PetSettings } from './pet/PetSettings';
 import { McpClientSection } from './McpClientSection';
-import { DesignSystemsSection } from './DesignSystemsSection';
 import { PrivacySection } from './PrivacySection';
 import { ProjectLocationsSection } from './ProjectLocationsSection';
 import { RoutinesSection } from './RoutinesSection';
@@ -220,6 +206,15 @@ import {
   requestNotificationPermission,
   showCompletionNotification,
 } from '../utils/notifications';
+import type { CSSProperties, Dispatch, SetStateAction } from 'react';
+import type { Locale } from '../i18n';
+import type { KnownProvider } from '../state/config';
+import type { DesignSystemGenerationJob, OrbitRunSummary } from '../types';
+import type { MediaProvider } from '../media/models';
+export {
+mergeProviderModelOptions,
+providerModelsCacheKey
+} from './providerModelsCache';
 
 export type SettingsSection =
   | 'general'
@@ -234,10 +229,10 @@ export type SettingsSection =
   | 'mcpClient'
   | 'language'
   | 'appearance'
+  | 'designSystems'
   | 'critiqueTheater'
   | 'notifications'
   | 'pet'
-  | 'designSystems'
   | 'projectLocations'
   | 'memory'
   | 'privacy'
@@ -269,6 +264,7 @@ function normalizeSettingsSection(section: SettingsSection): SettingsSection {
   switch (section) {
     case 'language':
     case 'appearance':
+    case 'designSystems':
     case 'notifications':
     case 'pet':
     case 'projectLocations':
@@ -506,8 +502,6 @@ interface Props {
   /** Same channel for skill registry mutations. */
   onSkillsChanged?: (affectedSkillId?: string) => void;
   /** Same channel for design-system registry mutations. */
-  onDesignSystemsChanged?: (affectedDesignSystemId?: string) => void;
-  onDesignSystemImportRebuildJob?: (designSystemId: string, job: DesignSystemGenerationJob) => void;
   onProviderModelsCacheChange?: Dispatch<SetStateAction<ProviderModelsCache>>;
 }
 
@@ -1492,8 +1486,6 @@ export function SettingsDialog({
   mediaProvidersNotice,
   onReloadMediaProviders,
   onProjectsRefresh,
-  onDesignSystemsChanged,
-  onDesignSystemImportRebuildJob,
   providerModelsCache: sharedProviderModelsCache,
   onProviderModelsCacheChange,
   onDraftChange,
@@ -3755,10 +3747,7 @@ export function SettingsDialog({
     notifications: { title: t('settings.notifications'), subtitle: t('settings.notificationsHint') },
     privacy: { title: t('settings.privacy'), subtitle: t('settings.privacyHint') },
     pet: { title: t('pet.title'), subtitle: t('pet.subtitle') },
-    designSystems: {
-      title: t('settings.designSystems'),
-      subtitle: t('settings.designSystemsHint'),
-    },
+    designSystems: { title: t('settings.general'), subtitle: t('settings.generalHint') },
     projectLocations: {
       title: t('settings.projectLocations'),
       subtitle: t('settings.projectLocationsHint'),
@@ -5814,15 +5803,6 @@ export function SettingsDialog({
                 />
               </div>
             </section>
-          ) : null}
-
-          {activeSection === 'designSystems' ? (
-            <DesignSystemsSection
-              cfg={cfg}
-              setCfg={setCfg}
-              onDesignSystemsChanged={onDesignSystemsChanged}
-              onDesignSystemImportRebuildJob={onDesignSystemImportRebuildJob}
-            />
           ) : null}
 
           {activeSection === 'instructions' ? (
