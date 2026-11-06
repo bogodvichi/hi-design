@@ -35,6 +35,7 @@ import {
   type Ref,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { WORKSPACE_ACCOUNT_CLUSTER_EVENT } from './workspaceTabsDock';
 import {
   workspaceSeatCapacityState,
   type GetCurrentUserAvatarResponse,
@@ -610,6 +611,7 @@ export function EntryTopRightCluster({
     };
 
     syncTabsSafeArea();
+    window.dispatchEvent(new Event(WORKSPACE_ACCOUNT_CLUSTER_EVENT));
     const resizeObserver =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncTabsSafeArea);
     resizeObserver?.observe(cluster);
@@ -623,6 +625,7 @@ export function EntryTopRightCluster({
         root.style.removeProperty('--workspace-tabs-right-safe-area');
       }
       tabsSafeAreaOwnerRef.current = null;
+      window.dispatchEvent(new Event(WORKSPACE_ACCOUNT_CLUSTER_EVENT));
     };
   }, [clusterVisible]);
 

@@ -77,13 +77,8 @@ import {
   IframeKeepAliveProvider,
   useIframeKeepAlivePool,
 } from './components/IframeKeepAlivePool';
-import {
-  SettingsDialog,
-  switchApiProtocolConfig,
-  updateCurrentApiProtocolConfig,
-  type SettingsSection,
-  type SettingsHighlight,
-} from './components/SettingsDialog';
+import type { SettingsSection, SettingsHighlight } from './components/SettingsDialog';
+import { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from './state/apiProtocolConfig';
 import { PrivacyConsentModal } from './components/PrivacyConsentModal';
 import {
   daemonIsLive,
@@ -264,6 +259,7 @@ interface PendingProjectCreation {
   prompt: string;
 }
 
+const SettingsDialog = lazy(() => import('./components/SettingsDialog').then(module => ({ default: module.SettingsDialog })));
 const ProjectView = lazy(() => import('./components/ProjectView').then((module) => ({ default: module.ProjectView })));
 
 const APP_CONFIG_CHANGED_EVENT = 'open-design:app-config-changed';
@@ -5110,6 +5106,7 @@ if (fetchedProject) {
   }, []);
 
   const renderSettingsSurface = (presentation: 'modal' | 'page') => (
+    <Suspense fallback={<CenteredLoader label={t('common.loading')} />}>
     <SettingsDialog
       presentation={presentation}
       initial={config}
@@ -5142,6 +5139,7 @@ if (fetchedProject) {
       providerModelsCache={providerModelsCache}
       onProviderModelsCacheChange={setProviderModelsCache}
     />
+    </Suspense>
   );
 
   // Phase 2B / spec §11.6 — marketplace deep UI dispatch. The

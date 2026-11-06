@@ -150,7 +150,7 @@ workspaceBillingBalanceUsd,
 workspaceBillingSummaryForContext,
 useSharedSpaceTeamId,
 } from '../collab/useWorkspaceContext';
-import { fetchTeamProjectCatalogEntry } from '../collab/team-projects-catalog';
+import { fetchTeamProjectsCatalog } from '../collab/team-projects-catalog';
 import { useWorkspaceInvalidation } from '../collab/workspace-events';
 import { resolvePlanLabelTier } from '../collab/team-plan';
 import { resolveDeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4-flash';
@@ -793,29 +793,30 @@ const amrAuthRequired =
    );
    if (missingOwners.length === 0) return;
 
-   void Promise.all(missingOwners.map(async (entry) => {
-     const workspaceId = entry.workspaceId?.trim();
-     if (!workspaceId) return false;
+   const byWorkspace = new Map<string, typeof missingOwners>();
+   for (const entry of missingOwners) {
+     const workspaceId = entry.workspaceId!.trim();
+     const entries = byWorkspace.get(workspaceId) ?? [];
+     entries.push(entry);
+     byWorkspace.set(workspaceId, entries);
+   }
+   void Promise.all([...byWorkspace].map(async ([workspaceId, entries]) => {
      try {
        const context = workspaceContext?.workspaceId === workspaceId
          ? workspaceContext
          : await resolveBoundProjectWorkspaceContext(workspaceId);
        if (!context || cancelled) return false;
-       const catalogProject = await fetchTeamProjectCatalogEntry({
-         context,
-         projectId: entry.id,
-       });
-       if (
-         cancelled
-         || currentWorkspaceAccountGeneration() !== accountGeneration
-         || !catalogProject
-       ) {
-         return false;
+       const catalog = await fetchTeamProjectsCatalog({ context });
+       if (cancelled || currentWorkspaceAccountGeneration() !== accountGeneration) return false;
+       let changed = false;
+       for (const entry of entries) {
+         const project = catalog.find((row) => row.projectId === entry.id);
+         if (project) changed = updateRecentlyOpenedProjectOwner(entry.id, {
+           ownerDisplayName: project.ownerDisplayName,
+           createdByWorkspaceMemberId: project.ownerMemberId,
+         }) || changed;
        }
-       return updateRecentlyOpenedProjectOwner(entry.id, {
-         ownerDisplayName: catalogProject.ownerDisplayName,
-         createdByWorkspaceMemberId: catalogProject.ownerMemberId,
-       });
+       return changed;
      } catch {
        return false;
      }

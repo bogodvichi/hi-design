@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import {
   getWorkspaceTabsDock,
   subscribeWorkspaceTabsDock,
+  WORKSPACE_ACCOUNT_CLUSTER_EVENT,
 } from './workspaceTabsDock';
 import { useT } from '../i18n';
 import {
@@ -1664,7 +1665,6 @@ export function WorkspaceTabsBar({
     if (!stripElement) return;
     let frame = 0;
     let clusterResizeObserver: ResizeObserver | null = null;
-    let bodyMutationObserver: MutationObserver | null = null;
     const observedClusters = new Set<HTMLElement>();
 
     const measure = () => {
@@ -1711,26 +1711,13 @@ export function WorkspaceTabsBar({
     if (typeof ResizeObserver !== 'undefined') {
       clusterResizeObserver = new ResizeObserver(requestMeasure);
     }
-    if (typeof MutationObserver !== 'undefined') {
-      bodyMutationObserver = new MutationObserver((records) => {
-        if (records.some((record) => [...record.addedNodes, ...record.removedNodes].some(
-          (node) => node instanceof Element && (
-            node.matches('.entry-top-right-cluster')
-            || node.querySelector('.entry-top-right-cluster')
-          ),
-        ))) requestMeasure();
-      });
-      bodyMutationObserver.observe(document.body, {
-        childList: true,
-        subtree: true,
-      });
-    }
+    window.addEventListener(WORKSPACE_ACCOUNT_CLUSTER_EVENT, requestMeasure);
     window.addEventListener('resize', requestMeasure);
     return () => {
       if (frame) window.cancelAnimationFrame(frame);
       resizeObserver?.disconnect();
       clusterResizeObserver?.disconnect();
-      bodyMutationObserver?.disconnect();
+      window.removeEventListener(WORKSPACE_ACCOUNT_CLUSTER_EVENT, requestMeasure);
       window.removeEventListener('resize', requestMeasure);
     };
   }, [stripElement, tabsDockEl, state.tabs.length]);

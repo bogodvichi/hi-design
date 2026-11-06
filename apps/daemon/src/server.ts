@@ -1,4 +1,7 @@
 // @ts-nocheck
+import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
+import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
+import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
 import { configureHdwSession, hdwSessionIdentity } from './http/hdw-session.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
 import { activeClaudeCompactions } from './runtimes/claude-compact.js';
@@ -3370,6 +3373,10 @@ export async function startServer({
   const workspaceExactAuthorityCache = createWorkspaceExactAuthorityCache({
     identity: () => workspaceAccountIdentity(),
   });
+  const teamResourcePollBackoff = createTeamResourcePollBackoff();
+  const publishMembershipKeys = new Map<string, { memberId: string; authority: string }>();
+  let publishDirectoryIdentity = '';
+  let invalidatePublishAuthority = () => {};
   const workspaceDirectoryAuthority = createWorkspaceDirectoryAuthorityBroker({
     fetchDirectory: async () => {
       // In dev/hidesign mode (no vela), build the directory from HDW teams
@@ -3433,12 +3440,30 @@ export async function startServer({
       mode: workspaceAuthorityCacheMode,
       ...input,
     }),
-    onInvalidation: (input) => recordWorkspaceAuthorityInvalidation({
-      mode: workspaceAuthorityCacheMode,
-      ...input,
-    }),
-    onAcceptedResult: (result, identity) =>
-      workspaceExactAuthorityCache.observe(identity, result.items),
+    onInvalidation: (input) => {
+      recordWorkspaceAuthorityInvalidation({ mode: workspaceAuthorityCacheMode, ...input });
+      teamResourcePollBackoff.reset();
+      invalidatePublishAuthority();
+    },
+    onAcceptedResult: (result, identity) => {
+      workspaceExactAuthorityCache.observe(identity, result.items);
+      const nextKeys = new Map(result.items.map((item) => [item.workspaceId, {
+        memberId: item.workspaceMemberId,
+        authority: JSON.stringify([
+          item.workspaceMemberId, item.workspaceType, item.role, item.memberStatus, item.lifecycleState,
+        ]),
+      }]));
+      const changed = identity !== publishDirectoryIdentity
+        || nextKeys.size !== publishMembershipKeys.size
+        || [...nextKeys].some(([id, key]) => publishMembershipKeys.get(id)?.authority !== key.authority);
+      publishDirectoryIdentity = identity;
+      publishMembershipKeys.clear();
+      for (const [id, key] of nextKeys) publishMembershipKeys.set(id, key);
+      if (changed) {
+        teamResourcePollBackoff.reset();
+        invalidatePublishAuthority();
+      }
+    },
   });
   const fetchWorkspaceDirectory = workspaceDirectoryAuthority.read;
   const fetchFreshMutationWorkspaceDirectory =
@@ -3645,6 +3670,8 @@ export async function startServer({
   let workspaceHubAccountIdentity = workspaceAccountIdentity();
   const resetWorkspaceIdentityCaches = (): void => {
     workspaceDirectoryAuthority.resetIdentity();
+    teamResourcePollBackoff.reset();
+    invalidatePublishAuthority();
     workspaceExactAuthorityCache.resetIdentity();
     workspaceExactContextCache.resetIdentity();
   };
@@ -4556,6 +4583,10 @@ export async function startServer({
   // pulled copy is never watched, so an inbound pull can't loop into a publish and
   // a member can't publish edits to someone else's project.
   const collabPublishWatcher = createCollabPublishWatcher({
+    identityKey: (projectId) => {
+      const workspaceId = findTeamWorkspaceIdForProject(db, projectId)?.trim() ?? '';
+      return JSON.stringify([workspaceAccountIdentity(), workspaceId, publishMembershipKeys.get(workspaceId)?.memberId ?? null]);
+    },
     notifyChanged: (projectId, principal) =>
       collab.scheduler.notifyChanged(projectId, 'file-change', principal),
     listProjectIds: () => listProjects(db).map((project: { id: string }) => project.id),
@@ -4563,11 +4594,8 @@ export async function startServer({
       if (projectIsUnmaterializedSharedPlaceholder(projectId)) return false;
       const workspaceId = findTeamWorkspaceIdForProject(db, projectId)?.trim();
       if (!workspaceId) return false;
-      const directory = await fetchWorkspaceDirectory().catch(() => ({
-        ok: false as const,
-        items: [],
-      }));
-      if (!directory.ok) return false;
+      const directory = await fetchWorkspaceDirectory();
+      if (!directory.ok) throw new Error('workspace membership authority is temporarily unavailable');
       const scope = teamResourceRequestScopeForWorkspaceId(
         directory.items,
         workspaceId,
@@ -4590,6 +4618,7 @@ export async function startServer({
     },
     onError: (error) => console.warn('[od] collab publish watcher error:', error),
   });
+  invalidatePublishAuthority = () => collabPublishWatcher.invalidate();
   collabPublishWatcher.start();
   const sharedProjectPullProfiling =
     sharedProjectPullProfileEnabled(process.env);
@@ -6365,13 +6394,7 @@ export async function startServer({
     resource: TeamResourceShareRecord,
     scope: TeamResourceRequestScope,
   ): Promise<boolean> => {
-    const { runVelaResourceCommand } = await import(
-      './collab/vela-cli-resource-adapter.js'
-    );
-    const stdout = await runVelaResourceCommand(
-      ['shared', '--json'],
-      scope.principal.teamId,
-    );
+    const stdout = await readSharedTeamResourceListing(scope.principal.teamId, hdwCloudClient);
     const idPrefix = kind === 'design_system' ? 'ds' : kind;
     const sanitizeResourceSegment = (value: string) =>
       value.replace(/[^a-zA-Z0-9_-]/g, '-');
@@ -6390,6 +6413,28 @@ export async function startServer({
       if (candidate.kind !== kind || candidate.deletedAt != null) return false;
       return candidate.id === expectedHubId;
     });
+  };
+  const pullSharedTeamResource = async (
+    workspaceId: string,
+    kind: 'plugin' | 'skill',
+    resourceId: string,
+    dir: string,
+    scope: TeamResourceRequestScope,
+  ): Promise<void> => {
+    if (!shouldUseHdwHttpResourceTransport()) {
+      await teamResourcePullBatcher.pull({ workspaceId, kind, resourceId, dir, ref: 'published' });
+      return;
+    }
+    if (!hdwCloudClient) throw new Error('HDW resource transport is unavailable');
+    const adapter = createHdwHttpResourceAdapter({
+      client: hdwCloudClient,
+      kind,
+      resolveProjectDir: () => dir,
+      resourceIdFor: () => resourceId,
+      hasTeamIdentity: () => true,
+    });
+    const pulled = await adapter.pull?.({ projectId: resourceId, principal: scope.principal });
+    if (!pulled) throw new Error('shared resource is unavailable');
   };
   async function syncSharedTeamPlugin(
     resource: TeamResourceShareRecord,
@@ -6482,13 +6527,7 @@ export async function startServer({
           hubResourceId,
         },
         pullInto: (stagedFolder) =>
-          teamResourcePullBatcher.pull({
-            workspaceId,
-            kind: 'plugin',
-            resourceId: hubResourceId,
-            dir: stagedFolder,
-            ref: 'published',
-          }),
+          pullSharedTeamResource(workspaceId, 'plugin', hubResourceId, stagedFolder, scope),
         verifyWorkspaceScope: () => teamResourceScopeStillAuthorized(scope),
         verifyStillShared: () => teamResourceStillShared('plugin', resource, scope),
       });
@@ -6678,13 +6717,7 @@ export async function startServer({
               }
             }
           : (stagedFolder) =>
-              teamResourcePullBatcher.pull({
-                workspaceId,
-                kind: 'skill',
-                resourceId: hubResourceId,
-                dir: stagedFolder,
-                ref: 'published',
-              }),
+              pullSharedTeamResource(workspaceId, 'skill', hubResourceId, stagedFolder, scope),
         verifyWorkspaceScope: () => teamResourceScopeStillAuthorized(scope),
         verifyStillShared: stillShared,
       });
@@ -6754,10 +6787,9 @@ export async function startServer({
       if (!command) {
         command = createSwrCache(
           async () => {
-            const { runVelaResourceCommand } = await import('./collab/vela-cli-resource-adapter.js');
-            return runVelaResourceCommand(['shared', '--json'], key);
+            return readSharedTeamResourceListing(key, hdwCloudClient);
           },
-          () => key,
+          () => JSON.stringify([workspaceAccountIdentity(), key]),
           3000,
         );
         sharedTeamResourcesCommands.set(key, command);
@@ -6804,8 +6836,7 @@ export async function startServer({
     if (args.length === 2 && args[0] === 'shared' && args[1] === '--json') {
       if (!workspaceId?.trim()) throw new Error('explicit workspace scope is required');
       if (readOptions?.authoritative) {
-        const { runVelaResourceCommand } = await import('./collab/vela-cli-resource-adapter.js');
-        return runVelaResourceCommand(args, workspaceId);
+        return readSharedTeamResourceListing(workspaceId, hdwCloudClient);
       }
       return sharedTeamResourcesCommand(workspaceId);
     }
@@ -7870,15 +7901,15 @@ const teamResourceListByKind = {
     reason: WorkspaceTeamResourceRefreshReason = 'poll',
     resourceId?: string,
     rememberedLease?: RememberedTeamResourceScopeLease,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const requestedWorkspaceId = workspaceId?.trim();
-    if (!requestedWorkspaceId || resourceKind === 'design_system') return;
+    if (!requestedWorkspaceId || resourceKind === 'design_system') return true;
     // Background events carry only a Workspace id, not an HTTP request. Resolve
     // that exact membership from the directory at execution time rather than
     // relying on whichever resource request happened to run first in this
     // process (or on the daemon's mutable active context).
     const scope = await resolveTeamResourceScopeForWorkspaceId(requestedWorkspaceId);
-    if (!scope) return;
+    if (!scope) return true;
     // The authority read above may finish after an offscreen compatibility
     // lease expired or was LRU-evicted. Do not let that late completion keep
     // prewarming the scope. Subscribed and persisted workspace polls do not
@@ -7886,11 +7917,11 @@ const teamResourceListByKind = {
     if (
       rememberedLease &&
       !rememberedTeamResourceScopes.isLeaseCurrent(rememberedLease)
-    ) return;
+    ) return true;
     const kinds = resourceKind
       ? RECONCILED_TEAM_RESOURCE_KINDS.filter((kind) => kind === resourceKind)
       : RECONCILED_TEAM_RESOURCE_KINDS;
-    if (kinds.length === 0) return;
+    if (kinds.length === 0) return true;
     // A Team listing has two SWR layers: the per-kind parsed/materialized
     // response and the raw shared command underneath it. Drop both before the
     // authoritative reconciliation pass so the next UI read cannot keep
@@ -7902,19 +7933,24 @@ const teamResourceListByKind = {
       invalidateSharedCommand: (exactWorkspaceId) =>
         sharedTeamResourcesCommand.invalidate(exactWorkspaceId),
     });
-    for (const kind of kinds) await teamResourceEventCoordinator.refresh({
-      workspaceId: requestedWorkspaceId,
-      scope,
-      resourceKind: kind,
-      ...(resourceId ? { resourceId } : {}),
-      reason,
-      ...(rememberedLease
-        ? {
-            isRefreshCurrent: () =>
-              rememberedTeamResourceScopes.isLeaseCurrent(rememberedLease),
-          }
-        : {}),
-    });
+    let succeeded = true;
+    for (const kind of kinds) {
+      const result = await teamResourceEventCoordinator.refresh({
+        workspaceId: requestedWorkspaceId,
+        scope,
+        resourceKind: kind,
+        ...(resourceId ? { resourceId } : {}),
+        reason,
+        ...(rememberedLease
+          ? {
+              isRefreshCurrent: () =>
+                rememberedTeamResourceScopes.isLeaseCurrent(rememberedLease),
+            }
+          : {}),
+      });
+      if (result.failedKinds.length > 0) succeeded = false;
+    }
+    return succeeded;
   };
   const persistentTeamResourceBackgroundWorkspaceIds = (): string[] => {
     const ids = new Set<string>();
@@ -7956,20 +7992,18 @@ const teamResourceListByKind = {
     );
     const persistentWorkspaceIds = persistentTeamResourceBackgroundWorkspaceIds();
     const persistentWorkspaceIdSet = new Set(persistentWorkspaceIds);
-    for (const workspaceId of teamResourceBackgroundWorkspaceIds(
-      rememberedLeases,
-      persistentWorkspaceIds,
-    )) {
+    const workspaceIds = teamResourceBackgroundWorkspaceIds(rememberedLeases, persistentWorkspaceIds);
+    const pollKey = (workspaceId: string) => JSON.stringify([
+      workspaceAccountIdentity(), workspaceId, publishMembershipKeys.get(workspaceId) ?? null,
+    ]);
+    teamResourcePollBackoff.retain(new Set(workspaceIds.map(pollKey)));
+    for (const workspaceId of workspaceIds) {
       const rememberedLease = persistentWorkspaceIdSet.has(workspaceId)
         ? undefined
         : rememberedLeasesByWorkspace.get(workspaceId);
-      void reconcileTeamResourcesFromRemote(
-        undefined,
-        workspaceId,
-        'poll',
-        undefined,
-        rememberedLease,
-      ).catch((error) =>
+      void teamResourcePollBackoff.run(pollKey(workspaceId), () => reconcileTeamResourcesFromRemote(
+        undefined, workspaceId, 'poll', undefined, rememberedLease,
+      )).catch((error) =>
         console.warn(
           `[od] workspace ${workspaceId} resources poll error:`,
           error,
@@ -17177,6 +17211,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       orbitService.stop();
       routineService?.stop();
       clearInterval(teamResourcesPollTimer);
+      collabPublishWatcher.dispose();
       workspaceHubSubscriptions?.dispose();
       hubEventRefreshes.dispose();
       workspaceDirectoryRefreshes.dispose();

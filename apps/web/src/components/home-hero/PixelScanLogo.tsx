@@ -1,20 +1,18 @@
-import { useEffect, useRef } from 'react';
-import { PixelScanField, drawStaticLogo } from './pixel-scan/engine';
+import { useEffect, useRef, useState } from 'react';
+import type { PixelScanField } from './pixel-scan/engine';
+import styles from './PixelScanLogo.module.css';
 
 interface Props {
   active?: boolean;
+  animate?: boolean;
   className?: string;
   /** Accessible label for the wordmark (the canvas itself is decorative). */
   label?: string;
 }
 
-// Mounts the pixel-scan shader wordmark onto a sized, position:relative host.
-// `three` is lazy-imported so the WebGL runtime stays out of the main bundle;
-// reduced motion (or a failed import / missing WebGL) falls back to the same
-// word drawn statically. A ResizeObserver keeps the canvas in sync as the hero
-// column reflows. The engine listens on the HOST (the canvas itself is
-// pointer-events:none via .home-hero__logo--tiles > canvas).
-export function PixelScanLogo({ active = true, className, label = 'HiDesign' }: Props) {
+// Keep the static wordmark visible until interaction requests the WebGL engine.
+export function PixelScanLogo({ active = true, animate = false, className, label = 'HiDesign' }: Props) {
+  const [ready, setReady] = useState(false);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fieldRef = useRef<PixelScanField | null>(null);
@@ -24,10 +22,9 @@ export function PixelScanLogo({ active = true, className, label = 'HiDesign' }: 
   useEffect(() => {
     const host = hostRef.current;
     const canvas = canvasRef.current;
-    if (!host || !canvas) return undefined;
+    if (!animate || !host || !canvas) return undefined;
 
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      drawStaticLogo(canvas, host);
       return undefined;
     }
 
@@ -45,11 +42,12 @@ export function PixelScanLogo({ active = true, className, label = 'HiDesign' }: 
     };
     document.addEventListener('visibilitychange', syncVisibility);
 
-    void import('three')
-      .then((THREE) => {
+    void Promise.all([import('three'), import('./pixel-scan/engine')])
+      .then(([THREE, { PixelScanField }]) => {
         if (disposed) return;
         field = new PixelScanField(host, canvas, THREE);
         fieldRef.current = field;
+        setReady(true);
         syncVisibility();
         ro = new ResizeObserver(() => {
           if (!activeRef.current || document.hidden) return;
@@ -65,7 +63,7 @@ export function PixelScanLogo({ active = true, className, label = 'HiDesign' }: 
       .catch((err: unknown) => {
         // Surface the underlying failure — the static fallback must not mask it.
         console.error('[pixel-scan] falling back to static logo:', err);
-        if (!disposed) drawStaticLogo(canvas, host);
+        if (!disposed) setReady(false);
       });
 
     return () => {
@@ -76,7 +74,7 @@ export function PixelScanLogo({ active = true, className, label = 'HiDesign' }: 
       fieldRef.current = null;
       document.removeEventListener('visibilitychange', syncVisibility);
     };
-  }, []);
+  }, [animate]);
 
   useEffect(() => {
     if (active && !document.hidden) {
@@ -89,7 +87,8 @@ export function PixelScanLogo({ active = true, className, label = 'HiDesign' }: 
 
   return (
     <div ref={hostRef} className={className} role="img" aria-label={label}>
-      <canvas ref={canvasRef} />
+      {!ready ? <img className={styles.poster} src="/logo-scan.svg" alt="" /> : null}
+      <canvas ref={canvasRef} style={{ visibility: ready ? 'visible' : 'hidden' }} />
     </div>
   );
 }

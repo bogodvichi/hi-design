@@ -480,6 +480,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const homeHeroRef = useRef<HTMLElement | null>(null);
+  const [animationsRequested, setAnimationsRequested] = useState(false);
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
@@ -1347,14 +1348,20 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
  let optionRenderIndex = 0;
 
   return (
-    <section ref={homeHeroRef} className="home-hero" data-testid="home-hero">
+    <section ref={homeHeroRef} className="home-hero" data-testid="home-hero"
+      onPointerMove={(event) => {
+        if (active && !animationsRequested && (event.movementX || event.movementY)) setAnimationsRequested(true);
+      }}
+      onPointerDownCapture={() => { if (active && !animationsRequested) setAnimationsRequested(true); }}
+      onKeyDownCapture={() => { if (active && !animationsRequested) setAnimationsRequested(true); }}
+    >
       {/* #5517 hero header: the HiDesign logotype replaces the small
           brand-mark + name pair, and the tagline subtitle is dropped. The
           static wordmark is now a WebGL pixel-scan effect (round 7) — the
           title heading below it is dropped too, since the animated wordmark
           alone carries the brand moment. */}
       <span className="home-hero__logo-wrap">
-        <PixelScanLogo active={active} className="home-hero__logo home-hero__logo--tiles" />
+        <PixelScanLogo active={active} animate={animationsRequested} className="home-hero__logo home-hero__logo--tiles" />
       </span>
 
       {/* Capsule type row: the 10 top-level create-scenario types as pill chips above
@@ -1371,7 +1378,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       {/* #5517 wraps the input card + workdir row into one visible composer
           card so they read as a single surface. */}
       <ComposerSurface variant="home">
-      <ComposerLottieBadge active={active} />
+      <ComposerLottieBadge active={active} animate={animationsRequested} />
       {/* All plus-menu resources share the gray tray above the editor. */}
       {hasOutsideContext ? (
         <ComposerSurfaceOutside data-testid="home-hero-outside-contexts">
