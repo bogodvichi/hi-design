@@ -3180,8 +3180,8 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       || staged.length > 0
       || liveCommentAttachments.length > 0
       || Boolean(currentRunContextMeta());
-    const showStopButton = streaming && !hasComposerPayload;
-    const showSendButton = !streaming || hasComposerPayload;
+    const showStopButton = streaming;
+    const showSendButton = !streaming;
     const resourceContextItems = composerChipsOutsidePrompt([
       ...stagedSkills.filter((skill) => contextOnlySkillIdsRef.current.has(skill.id)).map((skill) => ({
         key: `skill-${skill.id}`,
