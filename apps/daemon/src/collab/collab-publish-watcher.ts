@@ -61,12 +61,16 @@ export function createCollabPublishWatcher(deps: CollabPublishWatcherDeps): Coll
   >();
   let timer: ReturnType<typeof setInterval> | null = null;
   let reconciling = false;
+  const retries = new Map<string, { attempts: number; retryAt: number }>();
 
   async function reconcile(): Promise<void> {
     if (reconciling) return;
     reconciling = true;
     try {
       const ids = new Set(deps.listProjectIds());
+      for (const projectId of retries.keys()) {
+        if (!ids.has(projectId)) retries.delete(projectId);
+      }
       // Drop watchers for projects that no longer exist locally.
       for (const [projectId, watched] of subs) {
         if (!ids.has(projectId)) {
@@ -77,13 +81,21 @@ export function createCollabPublishWatcher(deps: CollabPublishWatcherDeps): Coll
       // Add watchers for owned + team-shared projects not yet watched.
       for (const projectId of ids) {
         if (subs.has(projectId)) continue;
+        const retry = retries.get(projectId);
+        if (retry && Date.now() < retry.retryAt) continue;
         let publishScope: boolean | ResourceHubPrincipal = false;
         try {
           publishScope = await deps.shouldPublish(projectId);
         } catch (error) {
+          const attempts = Math.min((retry?.attempts ?? 0) + 1, 6);
+          retries.set(projectId, {
+            attempts,
+            retryAt: Date.now() + Math.min(60_000, reconcileMs * 2 ** (attempts - 1)),
+          });
           deps.onError?.(error);
           continue;
         }
+        retries.delete(projectId);
         if (!publishScope) continue;
         const principal =
           typeof publishScope === 'object' ? publishScope : undefined;
@@ -123,6 +135,7 @@ export function createCollabPublishWatcher(deps: CollabPublishWatcherDeps): Coll
       timer.unref?.();
     },
     dispose() {
+      retries.clear();
       if (timer) {
         clearInterval(timer);
         timer = null;

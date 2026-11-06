@@ -1665,19 +1665,16 @@ export function WorkspaceTabsBar({
     let frame = 0;
     let clusterResizeObserver: ResizeObserver | null = null;
     let bodyMutationObserver: MutationObserver | null = null;
-
-    const visibleClusterElements = () =>
-      Array.from(document.querySelectorAll<HTMLElement>('.entry-top-right-cluster')).filter(
-        (element) => {
-          const rect = element.getBoundingClientRect();
-          return rect.width > 0 && rect.height > 0;
-        },
-      );
+    const observedClusters = new Set<HTMLElement>();
 
     const measure = () => {
       frame = 0;
       const stripRect = stripElement.getBoundingClientRect();
-      const clusters = visibleClusterElements();
+      const allClusters = Array.from(document.querySelectorAll<HTMLElement>('.entry-top-right-cluster'));
+      const clusters = allClusters.filter((element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
       const measured = workspaceTabMeasuredAvailableWidth(
         stripRect.left,
         stripElement.clientWidth,
@@ -1688,12 +1685,21 @@ export function WorkspaceTabsBar({
       );
 
       if (clusterResizeObserver) {
-        clusterResizeObserver.disconnect();
-        clusters.forEach((element) => clusterResizeObserver?.observe(element));
+        for (const element of observedClusters) {
+          if (!allClusters.includes(element)) {
+            clusterResizeObserver.unobserve(element);
+            observedClusters.delete(element);
+          }
+        }
+        for (const element of allClusters) {
+          if (observedClusters.has(element)) continue;
+          observedClusters.add(element);
+          clusterResizeObserver.observe(element);
+        }
       }
     };
     const requestMeasure = () => {
-      if (frame) window.cancelAnimationFrame(frame);
+      if (frame) return;
       frame = window.requestAnimationFrame(measure);
     };
     requestMeasure();
@@ -1704,10 +1710,16 @@ export function WorkspaceTabsBar({
     }
     if (typeof ResizeObserver !== 'undefined') {
       clusterResizeObserver = new ResizeObserver(requestMeasure);
-      visibleClusterElements().forEach((element) => clusterResizeObserver?.observe(element));
     }
     if (typeof MutationObserver !== 'undefined') {
-      bodyMutationObserver = new MutationObserver(requestMeasure);
+      bodyMutationObserver = new MutationObserver((records) => {
+        if (records.some((record) => [...record.addedNodes, ...record.removedNodes].some(
+          (node) => node instanceof Element && (
+            node.matches('.entry-top-right-cluster')
+            || node.querySelector('.entry-top-right-cluster')
+          ),
+        ))) requestMeasure();
+      });
       bodyMutationObserver.observe(document.body, {
         childList: true,
         subtree: true,

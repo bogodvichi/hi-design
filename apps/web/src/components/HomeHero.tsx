@@ -1354,7 +1354,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           title heading below it is dropped too, since the animated wordmark
           alone carries the brand moment. */}
       <span className="home-hero__logo-wrap">
-        <PixelScanLogo className="home-hero__logo home-hero__logo--tiles" />
+        <PixelScanLogo active={active} className="home-hero__logo home-hero__logo--tiles" />
       </span>
 
       {/* Capsule type row: the 10 top-level create-scenario types as pill chips above
@@ -1371,7 +1371,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       {/* #5517 wraps the input card + workdir row into one visible composer
           card so they read as a single surface. */}
       <ComposerSurface variant="home">
-      <ComposerLottieBadge />
+      <ComposerLottieBadge active={active} />
       {/* All plus-menu resources share the gray tray above the editor. */}
       {hasOutsideContext ? (
         <ComposerSurfaceOutside data-testid="home-hero-outside-contexts">

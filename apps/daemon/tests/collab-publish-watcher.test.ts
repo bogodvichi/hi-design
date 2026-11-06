@@ -3,6 +3,40 @@ import { createCollabPublishWatcher } from '../src/collab/collab-publish-watcher
 import type { ResourceHubPrincipal } from '../src/collab/resource-principal.js';
 
 describe('collab publish watcher', () => {
+  it('backs off repeated failures and rechecks authority before publishing after recovery', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const denied = Object.assign(new Error('denied'), { status: 403 });
+    const shouldPublish = vi.fn().mockRejectedValue(denied);
+    const notifyChanged = vi.fn();
+    const watcher = createCollabPublishWatcher({
+      notifyChanged,
+      listProjectIds: () => ['p1'],
+      shouldPublish,
+      subscribeFiles: () => ({ unsubscribe: () => {} }),
+    });
+    try {
+      await watcher.reconcile();
+      await watcher.reconcile();
+      expect(shouldPublish).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(10_000);
+      await watcher.reconcile();
+      expect(shouldPublish).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(20_000);
+      await watcher.reconcile();
+      expect(shouldPublish).toHaveBeenCalledTimes(2);
+      expect(notifyChanged).not.toHaveBeenCalled();
+      shouldPublish.mockResolvedValue(true);
+      vi.setSystemTime(30_000);
+      await watcher.reconcile();
+      expect(shouldPublish).toHaveBeenCalledTimes(3);
+      expect(notifyChanged).toHaveBeenCalledTimes(1);
+    } finally {
+      watcher.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('publishes current content once when it first watches an owned+shared project', async () => {
     const notifyChanged = vi.fn();
     const onChangeHandlers = new Map<string, () => void>();

@@ -1,4 +1,4 @@
-import { memo, Suspense, lazy } from 'react';
+import { memo, Suspense, lazy, useEffect, useState } from 'react';
 import powerRobotAnimation from '../../assets/lottie/power-robot.json';
 
 /**
@@ -12,14 +12,23 @@ import powerRobotAnimation from '../../assets/lottie/power-robot.json';
 const LottiePlayer = lazy(async () => {
   const mod = await import('lottie-react');
   return {
-    default: ({ src }: { src: string | object }) => {
+    default: function BadgePlayer({ src }: { src: string | object }) {
       const Lottie = mod.Lottie;
-      return <Lottie src={src} loop autoplay />;
+      return <Lottie src={src} renderer="canvas" loop autoplay lottieRef={(handle) => {
+        // Keep the artwork's 30 fps instead of interpolating SVGs at display Hz.
+        handle?.animationItem?.setSubframe(false);
+      }} />;
     },
   };
 });
 
-export const ComposerLottieBadge = memo(function ComposerLottieBadge() {
+export const ComposerLottieBadge = memo(function ComposerLottieBadge({ active = true }: { active?: boolean }) {
+  const [visible, setVisible] = useState(() => typeof document !== 'undefined' && !document.hidden);
+  useEffect(() => {
+    const onVisibility = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
   // jsdom defines window but lacks a real canvas context; lottie-web crashes
   // on import there. Defer to a lazy chunk that only loads in a browser.
   if (typeof window === 'undefined') {
@@ -33,7 +42,7 @@ export const ComposerLottieBadge = memo(function ComposerLottieBadge() {
   return (
     <div className="composer-lottie-badge" aria-hidden>
       <Suspense fallback={null}>
-        <LottiePlayer src={powerRobotAnimation} />
+        {active && visible ? <LottiePlayer src={powerRobotAnimation} /> : null}
       </Suspense>
     </div>
   );

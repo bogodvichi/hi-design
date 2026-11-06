@@ -286,6 +286,39 @@ describe('WorkspaceTabsBar navigation semantics', () => {
     });
   });
 
+  it('does not re-observe an unchanged account cluster on every measurement', async () => {
+    const cluster = document.createElement('div');
+    cluster.className = 'entry-top-right-cluster';
+    mockTabRect(cluster, 900, 200);
+    document.body.appendChild(cluster);
+    const observers: Array<{ callback: ResizeObserverCallback; observe: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      callback: ResizeObserverCallback;
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+    });
+    try {
+      render(<WorkspaceTabsBar route={homeRoute} projects={[]} />);
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+      const accountObserver = observers.find((observer) =>
+        observer.observe.mock.calls.some(([element]) => element === cluster),
+      )!;
+      const before = accountObserver.observe.mock.calls.length;
+      act(() => accountObserver.callback([], accountObserver as unknown as ResizeObserver));
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); });
+      expect(accountObserver.observe.mock.calls.length).toBe(before);
+    } finally {
+      cleanup();
+      cluster.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('restores the remembered Community entry state after visiting HiMind', async () => {
     const communityRoute: Route = { kind: 'home', view: 'community' };
     const { rerender } = render(

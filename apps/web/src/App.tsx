@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
@@ -49,10 +49,9 @@ import { Toast } from './components/Toast';
 import { notifyToast } from './components/toast-context';
 import { userFacingError } from './utils/userFacingError';
 import { CenteredLoader } from './components/Loading';
-import {
-  ProjectView,
-  type ProjectRenameFenceToken,
-  type ProjectNameAuthorityResolution,
+import type {
+  ProjectRenameFenceToken,
+  ProjectNameAuthorityResolution,
 } from './components/ProjectView';
 import { ProjectCreationPendingView } from './components/ProjectCreationPendingView';
 import { AmrArtifactUpgradeGate } from './components/AmrArtifactUpgradeGate';
@@ -264,6 +263,8 @@ interface PendingProjectCreation {
   projectId: string;
   prompt: string;
 }
+
+const ProjectView = lazy(() => import('./components/ProjectView').then((module) => ({ default: module.ProjectView })));
 
 const APP_CONFIG_CHANGED_EVENT = 'open-design:app-config-changed';
 const AMR_AGENT_ID = 'amr';
@@ -5476,6 +5477,7 @@ if (fetchedProject) {
     } else if (activeProject) {
       appMain = (
         <div className="app">
+        <Suspense fallback={<CenteredLoader label={t('entry.loadingWorkspace')} />}>
         <ProjectView
             designSystems={[]}
          key={projectViewMountKey(
@@ -5552,6 +5554,7 @@ if (fetchedProject) {
           onDuplicateProject={handleDuplicateProject}
           onRunActivityChange={handleProjectRunActivityChange}
         />
+        </Suspense>
         </div>
       );
     }
