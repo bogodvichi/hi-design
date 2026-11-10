@@ -112,6 +112,11 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
     await screen.findByText('wrapper');
+    const summary = screen.getByRole('group', { name: '已选择的 Skill' });
+    expect(summary).toHaveTextContent('wrapper');
+    expect(summary).toHaveTextContent('3 个文件');
+    expect(summary).toHaveTextContent(/\d+ B/);
+    expect(summary).toContainElement(screen.getByRole('button', { name: '删除已导入 Skill' }));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publish).not.toBeDisabled());

@@ -47,6 +47,12 @@ test('[P1] publishing a local Skill locks removal and restores editing after fai
     await Promise.all(Array.from({ length: 600 }, (_, i) => writeFile(join(skillRoot, `reference-${i}.md`), `Reference ${i}`)));
     await dialog.locator('input[type=file][multiple]').setInputFiles(folder);
     await expect(limits).toHaveCount(0);
+    const summary = dialog.getByRole('group', {name: '已选择的 Skill'});
+    await expect(summary).toContainText('skill-folder');
+    await expect(summary).toContainText('602 个文件');
+    await expect(summary).toContainText(/\d+(?:\.\d+)? (?:B|KB|MB)/);
+    await expect(summary.getByRole('button', {name: '删除已导入 Skill'})).toBeVisible();
+    await page.screenshot({path: testInfo.outputPath('community-skill-selected.png')});
     await dialog.getByRole('radio', { name: /Developer tools|开发工具/i }).click();
     const confirm = dialog.getByRole('button', { name: /^Publish$|确认发布/i });
     await expect(confirm).toBeEnabled();

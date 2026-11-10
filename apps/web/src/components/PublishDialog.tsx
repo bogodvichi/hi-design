@@ -1,3 +1,5 @@
+import { SkillUploadSummary } from './SkillUploadSummary';
+import { skillUploadErrorMessage } from '../utils/skill-upload-error';
 // Publish dialog for the Square (Hi广场) community surface. Project, Skill,
 // and MCP publishing start from resources already owned by the user, with a
 // secondary local-import/manual-entry path when the resource is not installed.
@@ -241,54 +243,14 @@ function toPublishDialogMessage(
   const detail = error && typeof error === 'object' ? error as { code?: string; status?: number } : {};
   const lower = `${detail.code ?? ''} ${text}`.toLowerCase();
 
-  if (/skill_upload_too_large|payload_too_large|skill upload exceeds \d+ mb/.test(lower)) {
-    return localeText(locale, `文件太大（超过${SKILL_UPLOAD_MAX_MB}MB）`, `File too large (over ${SKILL_UPLOAD_MAX_MB} MB).`);
-  }
-  if (/skill_md_not_found|skill\.md not found|no files uploaded|no files provided/.test(lower)) {
-    return localeText(locale, '未找到skill.md文件', 'SKILL.md was not found.');
-  }
-  if (/multiple_skills|select either one folder/.test(lower)) {
-    return localeText(locale, '无法上传多个skill，请单独上传', 'Multiple Skills cannot be uploaded together. Upload each Skill separately.');
-  }
-  if (detail.status === 401 || /authentication_required|unauthorized|session_expired/.test(lower)) {
-    return localeText(locale, '登录已失效，请重新登录后上传。', 'Your session has expired. Sign in again to upload.');
-  }
-  if (detail.status === 403) {
-    return localeText(locale, '没有发布权限，请切换账号或工作空间后重试。', 'You do not have permission to publish. Check your account or workspace.');
-  }
-  if (/resource_name_registry_not_ready/.test(lower)) {
-    return localeText(locale, '发布服务尚未就绪，请联系管理员后重试。', 'The publishing service is not ready. Contact your administrator.');
-  }
-  if (detail.status === 503) {
-    return localeText(locale, '发布服务暂不可用，请稍后重试。', 'The publishing service is unavailable. Try again later.');
-  }
-  if (/encrypted zip/.test(lower)) {
-    return localeText(locale, '不支持加密的 ZIP 包，请解密后重新上传。', 'Encrypted ZIP archives are not supported. Decrypt the archive and try again.');
-  }
-  if (/unsupported zip compression/.test(lower)) {
-    return localeText(locale, 'ZIP 压缩格式不支持，请重新压缩后上传。', 'This ZIP compression format is not supported. Recompress the archive and try again.');
-  }
-  if (/\benospc\b|no space left/.test(lower)) {
-    return localeText(locale, '设备空间不足，请清理磁盘后重试。', 'There is not enough disk space. Free up space and try again.');
-  }
-  if (/\beacces\b|\beperm\b|permission denied/.test(lower)) {
-    return localeText(locale, '文件读取失败，请检查访问权限后重新选择。', 'The files could not be read. Check access permissions and choose them again.');
-  }
-  if (/\benoent\b|no such file/.test(lower)) {
-    return localeText(locale, '文件读取失败，请重新选择后上传。', 'The files could not be read. Choose them again and retry the upload.');
-  }
+  const uploadMessage = skillUploadErrorMessage(error, locale);
+  if (uploadMessage) return uploadMessage;
 
-  if (/resource_name_conflict|platform resource with the same name/.test(lower)) {
-    return localeText(locale, '平台中已有相同 Skill，请重新命名。', 'A Skill with the same name already exists on the platform. Rename it.');
-  }
   if (/resource_already_published|already published/.test(lower)) {
     return localeText(locale, '该资源已发布，请先取消原有发布。', 'This resource is already published. Unpublish it first.');
   }
   if (/expected a .zip file|select a project folder or .zip file/.test(lower)) {
     return localeText(locale, '文件格式不支持，请选择项目文件夹或 ZIP 压缩包。', 'Unsupported file type. Choose a project folder or ZIP archive.');
-  }
-  if (/invalid zip|end-of-central-directory|zip.*read|unable to read.*zip|zip entry exceeds|unexpected end|out of bounds/.test(lower)) {
-    return localeText(locale, 'ZIP 包无法读取，请确认文件未损坏后重新选择。', 'The ZIP archive could not be read. Check that it is not corrupted and choose it again.');
   }
   if (/zip does not contain project files|project files required/.test(lower)) {
     return localeText(locale, '未找到可发布的项目文件，请重新选择包含项目内容的文件夹或 ZIP 包。', 'No project files were found. Choose a folder or ZIP that contains project content.');
@@ -298,9 +260,6 @@ function toPublishDialogMessage(
   }
   if (/100 mb|exceeds 100|expands beyond 100/.test(lower)) {
     return localeText(locale, '文件总大小超过 100 MB，请精简后重新选择。', 'The total file size exceeds 100 MB. Reduce the content and choose it again.');
-  }
-  if (/unsafe file path|path escapes|absolute zip paths|invalid file name|reserved project path/.test(lower)) {
-    return localeText(locale, '文件路径不符合安全要求，请重新整理或打包后再试。', 'The file paths are not safe. Reorganize or repackage the files and try again.');
   }
   if (/workspace directory load failed|workspace projects load failed/.test(lower)) {
     return localeText(locale, '项目列表加载失败，请稍后重试。', 'The project list could not be loaded. Please try again.');
@@ -322,9 +281,6 @@ function toPublishDialogMessage(
   }
   if (/failed to import project zip|failed to import project files/.test(lower)) {
     return localeText(locale, '项目导入失败，请检查文件内容后重试。', 'Project import failed. Check the files and try again.');
-  }
-  if (/network_error|failed to fetch|networkerror|network request failed/.test(lower)) {
-    return localeText(locale, '网络连接失败，请检查网络后重试。', 'Network request failed. Check your connection and try again.');
   }
   if (!text) return localeText(locale, fallbackZh, fallbackEn);
   if (/^[a-z0-9 _./:()-]+$/i.test(text) && !/[一-鿿]/.test(text)) {
@@ -1865,12 +1821,11 @@ function SkillTab({
       if (items && items.length > 0) {
         const entries = await readDragEntries(items);
         if (entries && entries.length > 0) {
-          const skillFile = entries.find((f) => /(^|\/)SKILL\.md$/i.test(f.path));
-          if (entries.length === 1 && !skillFile && /\.(zip)$/i.test(entries[0]!.file.name)) {
+          if (entries.length === 1 && /\.(zip)$/i.test(entries[0]!.file.name)) {
             await stageSkillUploadSource({ kind: 'zip', file: entries[0]!.file });
             return;
           }
-          if (entries.length === 1 && (skillFile || !entries[0]!.path.includes('/'))) {
+          if (entries.length === 1 && !entries[0]!.path.includes('/')) {
             await stageSkillUploadSource({ kind: 'file', file: entries[0]!.file });
             return;
           }
@@ -1900,29 +1855,6 @@ function SkillTab({
       setValidatedSkillName(null);
     }
   }, [busy, locale]);
-
-  function renderUploadLabel(): string {
-    if (!uploadSource) {
-      return locale.startsWith('zh') ? '选择文件夹 / ZIP 包' : 'Choose folder / ZIP';
-    }
-    if (uploadSource.kind === 'zip') {
-      return uploadSource.file.name;
-    }
-    if (uploadSource.kind === 'file') {
-      return uploadSource.file.name;
-    }
-    if (uploadSource.kind === 'files') {
-      if (uploadSource.files.length === 1) {
-        return uploadSource.files[0]?.file.name ?? 'SKILL.md';
-      }
-      return localeText(locale, '已选择 ' + uploadSource.files.length + ' 个文件', uploadSource.files.length + ' files selected');
-    }
-    if (uploadSource.files.length === 1 && /(^|\/)SKILL\.md$/i.test(uploadSource.files[0]!.path)) {
-      return uploadSource.files[0]!.file.name;
-    }
-    if (uploadSource.folderName) return uploadSource.folderName;
-    return t('pluginsView.filesSelected', { count: uploadSource.files.length });
-  }
 
   async function handleConfirm() {
     if (busy || workspaceContextLoading) return;
@@ -2071,10 +2003,9 @@ function SkillTab({
             onChange={(event) => {
               const files = Array.from(event.currentTarget.files ?? []);
               if (files.length === 0) return;
-              const skillFile = files.find((file) => /(^|\/)SKILL\.md$/i.test(file.webkitRelativePath || file.name));
               if (files.length === 1 && !files[0]!.webkitRelativePath && /\.zip$/i.test(files[0]!.name)) {
                 void stageSkillUploadSource({ kind: 'zip', file: files[0]! });
-              } else if (files.length === 1 && (skillFile || !files[0]!.webkitRelativePath)) {
+              } else if (files.length === 1 && !files[0]!.webkitRelativePath) {
                 void stageSkillUploadSource({ kind: 'file', file: files[0]! });
               } else if (files.every(file => !file.webkitRelativePath)) {
                 void stageSkillUploadSource({ kind: 'files', files: files.map(file => ({ file, path: file.name })) });
@@ -2089,25 +2020,19 @@ function SkillTab({
             }}
           />
           {uploadSource ? (
-            <div className={styles.externalPath}>
-              <Icon name={uploadSource.kind === 'folder' ? 'folder' : 'file'} size={15} />
-              <span style={{ flex: '1 1 auto', minWidth: 0 }}>{renderUploadLabel()}</span>
-              <button
-                type="button"
-                className={styles.externalPathClear}
-                onClick={() => {
-                  skillValidationSeqRef.current += 1;
-                  setUploadSource(null);
-                  setUploadError(null);
-                  setValidatedSkillName(null);
-                  setValidatingUpload(false);
-
-                }}
-                aria-label={locale.startsWith('zh') ? '删除已导入 Skill' : 'Remove imported Skill'}
-              >
-                <Icon name="trash" size={15} />
-              </button>
-            </div>
+            <SkillUploadSummary
+              source={uploadSource}
+              locale={locale}
+              disabled={busy}
+              onRemove={() => {
+                skillValidationSeqRef.current += 1;
+                setUploadSource(null);
+                setUploadError(null);
+                setValidatedSkillName(null);
+                setValidatingUpload(false);
+                if (folderInputRef.current) folderInputRef.current.value = '';
+              }}
+            />
           ) : (
             <button
               type="button"
