@@ -10,6 +10,7 @@ import {
 } from '@open-design/sidecar-proto';
 import express from 'express';
 import multer from 'multer';
+import { createSkillCloudUpload } from './skills/cloud-upload-middleware.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -7559,15 +7560,8 @@ export async function startServer({
  // (field name "files", with a "paths" JSON array giving each file's
  // relative path inside the skill folder). The daemon writes/extracts
  // to a temp directory, publishes via the HDW adapter, then cleans up.
- const skillCloudUpload = multer({
-   storage: multer.memoryStorage(),
-   limits: {
-     fileSize: 50 * 1024 * 1024,
-     files: 500,
-     fieldSize: 2 * 1024 * 1024,
-   },
- });
-  app.post('/api/workspace/skills/cloud/upload', skillCloudUpload.any(), async (req: any, res: any) => {
+ const skillCloudUpload = createSkillCloudUpload(RUNTIME_DATA_DIR);
+  app.post('/api/workspace/skills/cloud/upload', skillCloudUpload, async (req: any, res: any) => {
    const resolution = await resolveTeamResourceScope(req);
    if (!resolution.ok) {
      return res.status(resolution.status).json({ error: resolution.code, message: resolution.message });
@@ -7596,13 +7590,13 @@ export async function startServer({
    }
 
    // Temp directory under the daemon data root so it is cleaned on restart.
-   const tempRoot = path.join(RUNTIME_DATA_DIR, 'tmp', 'skill-upload', `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+   const tempRoot = path.join(req.skillUploadTempRoot, 'prepared');
    let prepared;
    try {
      await fs.promises.mkdir(tempRoot, { recursive: true });
      const zipFile = uploadedFiles.find((f) => f.fieldname === 'zip' || /\.zip$/i.test(f.originalname));
      if (zipFile) {
-       prepared = await prepareSkillFromZip(zipFile.buffer, tempRoot);
+       prepared = await prepareSkillFromZip(zipFile.path, tempRoot);
      } else {
        // Individual files with relative paths.
        let paths: string[] = [];
@@ -7614,14 +7608,15 @@ export async function startServer({
        }
        const fileEntries = uploadedFiles.map((f, i) => ({
          path: paths[i] ?? f.originalname,
-         body: f.buffer,
+         sourcePath: f.path,
        }));
        prepared = await prepareSkillFromFiles(fileEntries, tempRoot);
      }
    } catch (err: any) {
      await cleanupSkillTempDir(tempRoot).catch(() => {});
      const message = err instanceof Error ? err.message : 'skill preparation failed';
-     const status = /not found|no files|SKILL\.md/i.test(message) ? 400 : 500;
+     const status = /^Skill upload exceeds /i.test(message) ? 413
+       : /not found|no files|SKILL\.md|SKILL_MD_NOT_FOUND|MULTIPLE_SKILLS|invalid zip|encrypted zip|unsupported zip|zip entry exceeds|absolute zip|unsafe|path escapes|invalid file name|reserved project path/i.test(message) ? 400 : 500;
      return res.status(status).json({ error: message });
    }
 

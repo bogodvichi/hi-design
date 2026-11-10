@@ -78,6 +78,18 @@
   padding: 20px 22px;
 }
 
+.formFields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.formFields:disabled button {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 /* --- Category tabs --- */
 .categoryTabs {
   display: flex;

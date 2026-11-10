@@ -1230,7 +1230,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                        selection.logoKey,
                      );
                      if ('error' in result) {
-                       throw new Error(result.error.message || 'Skill publish failed');
+                       throw Object.assign(new Error(result.error.message || 'Skill publish failed'), result.error);
                      }
                    }
                   window.dispatchEvent(new CustomEvent('personal:skill-refresh'));

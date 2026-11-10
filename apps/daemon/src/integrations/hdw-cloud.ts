@@ -257,7 +257,9 @@ export function createHdwCloudClient(options: HdwCloudClientOptions = {}) {
     /** Upload a single blob by digest (raw body). */
     async uploadBlob(workspaceId: string, digest: string, data: Buffer): Promise<void> {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      // Large blobs get one extra second per MiB; explicit caller timeouts stay authoritative.
+      const uploadTimeoutMs = options.timeoutMs ?? timeoutMs + Math.ceil(data.byteLength / (1024 * 1024)) * 1000;
+      const timeout = setTimeout(() => controller.abort(), uploadTimeoutMs);
       try {
       const response = await fetchImpl(
         new URL(

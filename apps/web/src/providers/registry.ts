@@ -517,14 +517,16 @@ export async function uploadSkillToCloud(
     });
     if (!resp.ok) {
       const payload = (await resp.json().catch(() => null)) as
-        | { error?: string; message?: string }
+        | { error?: string | { code?: string; message?: string }; message?: string }
         | null;
       return {
         error: {
-          code: 'upload_error',
+          code: payload?.error && typeof payload.error === 'object' ? payload.error.code ?? 'upload_error'
+            : typeof payload?.error === 'string' && /^[A-Z][A-Z0-9_]+$/.test(payload.error) ? payload.error : 'upload_error',
+          status: resp.status,
           message: resp.status === 409 && payload?.error === 'RESOURCE_NAME_CONFLICT'
             ? '平台中已有相同 Skill，请重新命名。'
-            : payload?.message ?? payload?.error ?? `Upload failed (${resp.status}).`,
+            : payload?.message ?? (typeof payload?.error === 'string' ? payload.error : payload?.error?.message) ?? `Upload failed (${resp.status}).`,
         },
       };
     }

@@ -18,6 +18,7 @@
 //   3. Write files to the local pull directory based on the manifest.
 
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import type { HdwCloudClient, HdwManifest, HdwManifestEntry } from '../integrations/hdw-cloud.js';
@@ -25,6 +26,7 @@ import type { ResourcePublishAdapter } from './publish-scheduler.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
+import { ConcurrencyGate } from './concurrency-gate.js';
 
 const PUBLISHED_REF = 'published';
 const PROJECT_KIND = 'project';
@@ -94,8 +96,9 @@ async function collectManifestEntries(
     if (!entry.isFile()) continue;
     if (shouldSkipEntry(entry.name, false)) continue;
     try {
-      const data = await readFile(full);
-      const digest = createHash('sha256').update(data).digest('hex');
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(full)) hash.update(chunk);
+      const digest = hash.digest('hex');
       const st = await stat(full);
       out.push({ path: rel, digest, size: st.size, mode: st.mode & 0o777 });
     } catch (err) {
@@ -303,12 +306,16 @@ async function uploadMissingBlobs(
   for (const entry of entries) {
     digestToPath.set(entry.digest, entry.path);
   }
-  await Promise.all(
-    missingDigests.map(async (digest) => {
+  const gate = new ConcurrencyGate(8);
+  const transfers = await Promise.allSettled(
+    missingDigests.map((digest) => gate.run(async () => {
       const relPath = digestToPath.get(digest);
       if (!relPath) return; // server asked for a blob we don't have
       const data = await readFile(join(dir, relPath));
       await client.uploadBlob(workspaceId, digest, data);
-    }),
+    })),
   );
+  // Let in-flight/queued reads finish before the caller removes its temp directory.
+  const failed = transfers.find((transfer) => transfer.status === 'rejected');
+  if (failed?.status === 'rejected') throw failed.reason;
 }
