@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '../../src/i18n';
+import * as auth from '../../src/auth/auth';
 import { PublishDialog } from '../../src/components/PublishDialog';
 import { buildZip } from '../../src/runtime/zip';
 
@@ -118,6 +119,7 @@ describe('PublishDialog Skill category', () => {
     expect(summary).toHaveTextContent(/\d+ B/);
     expect(summary).toContainElement(screen.getByRole('button', { name: '删除已导入 Skill' }));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publish).not.toBeDisabled());
     fireEvent.click(publish);
@@ -138,6 +140,7 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, { target: { files: [file] } });
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     if (error) {
       expect(await screen.findByRole('alert')).toHaveTextContent(error);
@@ -199,6 +202,7 @@ describe('PublishDialog Skill category', () => {
     Object.defineProperty(file, 'text', { value: async () => '---\nname: retry-skill\n---' });
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, { target: { files: [file] } });
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publish).not.toBeDisabled());
     fireEvent.click(publish);
@@ -216,6 +220,7 @@ describe('PublishDialog Skill category', () => {
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, { target: { files: [file] } });
     expect(await screen.findByRole('alert')).toHaveTextContent('文件太大（超过500MB）');
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
     expect(onPublish).not.toHaveBeenCalled();
   });
@@ -235,6 +240,7 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
     await screen.findByText('SKILL.md');
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publish).not.toBeDisabled());
     const remove = screen.getByRole('button', { name: '删除已导入 Skill' });
@@ -273,6 +279,7 @@ describe('PublishDialog Skill category', () => {
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="mcp" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
     fireEvent.click(await screen.findByRole('button', { name: /技术平台部/ }));
     fireEvent.click(await screen.findByText('Team MCP'));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
     await waitFor(() => expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'mcp-team',
       workspaceContext: expect.objectContaining({ workspaceId: 'team', workspaceMemberId: 'team-member' }) })));
@@ -297,6 +304,7 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(await screen.findByRole('button', { name: /技术平台部/ }));
     fireEvent.click(await screen.findByText('Requirement analysis'));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/workspace/skills/skill-team-a-requirement-analysis/share?scope=public',
       expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'x-od-workspace-id': 'team-a', 'x-od-workspace-member-id': 'member-a' }) })));
@@ -355,6 +363,35 @@ describe('PublishDialog Skill category', () => {
     vi.restoreAllMocks();
   });
 
+  it('requires visibility and blocks department publication before the owned Skill can share', async () => {
+    vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue({
+      department: '技术平台部', departmentCode: 'gxrj.xt',
+      departmentPath: '软件产品研发中心/技术平台部/构架开发部/设计体系管理组',
+    });
+    const onPublish = vi.fn();
+    const fetchMock = vi.mocked(fetch);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => String(input) === '/api/workspace/skills/cloud?owner_member_id=member-1'
+      ? Promise.resolve(jsonResponse({ skills: [{ resourceId: 'skill-owned', localId: 'owned-skill', title: 'Owned Skill', category: 'development_tools' }] }))
+      : originalFetch(input, init));
+    render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill"
+      onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
+    fireEvent.click(await screen.findByText('Owned Skill'));
+    fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    const confirm = screen.getByRole('button', { name: '确认发布' });
+    expect(confirm).toBeDisabled();
+    expect(Array.from(screen.getByRole('radiogroup', { name: '公开范围' }).querySelectorAll('input')).every((radio) => !radio.checked)).toBe(true);
+    expect(screen.queryByRole('radio', { name: /构架开发部|设计体系管理组/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: /^技术平台部/ }));
+    expect(screen.getByRole('status')).toHaveTextContent('部门发布暂不可用');
+    fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(onPublish).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+  });
+
   it('requires a category and sends the canonical category with community publishing', async () => {
     const onPublish = vi.fn();
     render(
@@ -394,6 +431,7 @@ describe('PublishDialog Skill category', () => {
     expect(publishButton).toBeDisabled();
 
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     await waitFor(() => expect(publishButton).not.toBeDisabled());
     fireEvent.click(publishButton);
 
@@ -454,6 +492,7 @@ describe('PublishDialog Skill category', () => {
         fireEvent.drop(uploadButton, { dataTransfer: { files: [file], items } });
       }
       fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+      fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
       const publishButton = screen.getByRole('button', { name: '确认发布' });
       await waitFor(() => expect(publishButton).not.toBeDisabled());
       expect(screen.getByText(file.name)).toBeTruthy();
@@ -501,6 +540,7 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent(error);
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
     expect(onPublish).not.toHaveBeenCalled();
@@ -518,6 +558,7 @@ describe('PublishDialog Skill category', () => {
     const input = document.querySelector<HTMLInputElement>('input[type="file"][multiple]');
     fireEvent.change(input!, { target: { files: [file] } });
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: '确认发布' })).not.toBeDisabled());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });

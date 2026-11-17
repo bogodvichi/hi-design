@@ -1,3 +1,4 @@
+import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort } from '@open-design/contracts';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
@@ -87,6 +88,7 @@ export function CloudMcpList({
  memberRole,
  scope,
  searchQuery = '',
+  sort = null,
  picker = false,
  onBusyChange,
 }: {
@@ -98,6 +100,7 @@ export function CloudMcpList({
  memberRole?: 'owner' | 'admin' | 'member' | 'guest';
  scope?: string;
  searchQuery?: string;
+  sort?: CommunitySkillSort | null;
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
@@ -461,7 +464,7 @@ export function CloudMcpList({
     }
   }
 
-  const visibleTemplates = searchQuery.trim()
+  const searchedTemplates = searchQuery.trim()
     ? templates.filter((tpl) => communityTextMatchesQuery([
         tpl.label,
         tpl.id,
@@ -475,6 +478,7 @@ export function CloudMcpList({
         tpl.publisherName,
       ], searchQuery))
     : templates;
+  const visibleTemplates = sort ? sortCommunityResources(searchedTemplates, sort) : searchedTemplates;
 
   if (loading) {
     return (

@@ -1,3 +1,4 @@
+import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort } from '@open-design/contracts';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
@@ -117,6 +118,7 @@ export function CloudToolList({
   mode = 'personal',
   scope,
   searchQuery = '',
+  sort = null,
 }: {
   workspaceId: string | null;
   workspaceMemberId: string | null;
@@ -125,6 +127,7 @@ export function CloudToolList({
   mode?: 'personal' | 'shared' | 'square';
   scope?: string;
   searchQuery?: string;
+  sort?: CommunitySkillSort | null;
 }) {
   const t = useT();
   const { locale } = useI18n();
@@ -272,7 +275,7 @@ export function CloudToolList({
     await recordUse();
   }
 
-  const visibleTools = searchQuery.trim()
+  const searchedTools = searchQuery.trim()
     ? tools.filter((tool) => {
         const isHiMind = isHiMindTool(tool);
         const isAiResearch = isAiResearchTool(tool);
@@ -292,6 +295,7 @@ export function CloudToolList({
         ], searchQuery);
       })
     : tools;
+  const visibleTools = sort ? sortCommunityResources(searchedTools, sort) : searchedTools;
 
   if (loading) {
     return (

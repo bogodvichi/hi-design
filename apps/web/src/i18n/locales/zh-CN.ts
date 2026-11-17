@@ -2,6 +2,17 @@ import { feedbackZhCN } from '../feedback-copy';
 import type { Dict } from "../types";
 
 export const zhCN: Dict = {
+  'communityScope.label': "公开范围",
+  'communityScope.public': "全部成员",
+  'communityScope.publicHint': "社区全部成员可见。",
+  'communityScope.departmentHint': "仅所选部门成员可见。",
+  'communityScope.departmentUnavailable': "未获取到部门信息，请重新登录后重试。",
+  'communityScope.departmentPublishUnavailable': "部门发布暂不可用，请稍后重试。",
+  'communityScope.range': "范围",
+  'communityScope.all': "全部",
+  'communityScope.defaultSort': "默认",
+  'communityScope.contentUnavailable': "部门内容暂不可用",
+  'communityScope.contentUnavailableHint': "请稍后重试，或切换范围查看全员公开的内容。",
   'recentProjects.transferNotice': "所选项目及文件夹内的全部内容将移出个人空间，转为团队项目。团队成员可查看和评论，创建者可编辑，管理员可管理。",
   'recentProjects.moveFailed': "移动失败，请检查目标位置后重试。",
   'recentProjects.moveSummary': "已完成 {succeeded} 项，{failed} 项未完成。可重试剩余项。",

@@ -42,6 +42,9 @@ import {
   type SkillLogoKey,
 } from './SkillLogo';
 import styles from './PublishDialog.module.css';
+import { getStoredUserInfo } from '../auth/auth';
+import { PublicationScopeField } from './community/PublicationScopeField';
+import { publicationDepartmentFromUserInfo, type PublicationScope } from '../utils/community-publication-scope';
 import {
   HtmlProjectCoverFrame,
   projectCoverUrl,
@@ -2121,6 +2124,11 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
   const [activeCategory, setActiveCategory] = useState<PublishCategory>(initialCategory ?? 'projects');
   const [canConfirm, setCanConfirm] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [publicationScope, setPublicationScope] = useState<PublicationScope | null>(null);
+  const department = publicationDepartmentFromUserInfo(getStoredUserInfo());
+  const needsScope = activeCategory === 'skill' || activeCategory === 'mcp';
+  // Department publication must never fall through to the existing public endpoints.
+  const scopeReady = !needsScope || publicationScope === 'public';
 
   const dialogId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -2133,19 +2141,21 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
   // re-establish it via the onCanConfirmChange callback.
   useEffect(() => {
     setCanConfirm(false);
+    setPublicationScope(null);
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
   }, [activeCategory]);
 
   const activeTab = CATEGORY_TABS.find((tab) => tab.id === activeCategory)!;
 
   function handleConfirm() {
-    if (!confirmRef.current.canConfirm || publishing) return;
+    if (!confirmRef.current.canConfirm || !scopeReady || publishing) return;
     confirmRef.current.onConfirm();
   }
 
   async function handlePublishSelection(
     selection: PublishProjectSelection | PublishToolSelection | PublishMcpSelection | PublishSkillSelection,
   ) {
+    if (!scopeReady) return;
     setPublishing(true);
 
     try {
@@ -2254,6 +2264,9 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
               <span className={styles.placeholderText}>{t('publishDialog.comingSoon')}</span>
             </div>
           )}
+          {needsScope ? (
+            <PublicationScopeField department={department} value={publicationScope} onChange={setPublicationScope} />
+          ) : null}
         </fieldset>
       </DialogBody>
 
@@ -2270,6 +2283,7 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
               activeCategory !== 'mcp' &&
               activeCategory !== 'skill') ||
             !canConfirm ||
+            !scopeReady ||
             publishing
           }
           onClick={handleConfirm}
