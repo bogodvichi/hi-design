@@ -10,7 +10,7 @@ export function installNativeScrollbars(root: HTMLElement): () => void {
   stylesheet.textContent = `
 :where([data-od-native-scrollbars], [data-od-native-scrollbars] *) {
   scrollbar-width: thin;
-  scrollbar-color: var(--od-native-scrollbar-thumb, light-dark(rgb(0 0 0 / 18%), rgb(255 255 255 / 18%))) transparent;
+  scrollbar-color: var(--od-native-scrollbar-thumb, light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 10%))) transparent;
 }
 @media (forced-colors: active) {
   :where([data-od-native-scrollbars], [data-od-native-scrollbars] *) {

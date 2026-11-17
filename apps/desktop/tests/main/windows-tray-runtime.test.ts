@@ -7,6 +7,7 @@ const windows: MockWindow[] = [];
 const ipc = Object.assign(new EventEmitter(), { handle: vi.fn(), removeHandler: vi.fn() });
 const tray = Object.assign(new EventEmitter(), { setToolTip: vi.fn(), setContextMenu: vi.fn(), destroy: vi.fn() });
 let menu: MenuItemConstructorOptions[] = [];
+vi.mock("../../src/main/windows-native-frame.js", () => ({ installWindowsNativeFrame: vi.fn(() => vi.fn()) }));
 
 class MockWindow extends EventEmitter {
   destroyed = false;
@@ -91,7 +92,8 @@ test("startup reveals the main window; close hides it; tray restores input and o
     windowTitle: "Hi Design Team",
   });
   const main = windows[0]; // Main window; no auxiliary companion.
-  expect(main.options).toMatchObject({ titleBarStyle: "hidden", titleBarOverlay: false });
+  expect(main.options).toMatchObject({ frame: false, thickFrame: false, hasShadow: true,
+    titleBarStyle: "hidden", titleBarOverlay: false });
   await vi.advanceTimersByTimeAsync(2000);
   expect(runtime.status().windowVisible).toBe(true);
   expect(main.hide).not.toHaveBeenCalled();

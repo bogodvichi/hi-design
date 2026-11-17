@@ -853,7 +853,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  --od-native-scrollbar-thumb: rgb(255 255 255 / 18%);
+  --od-native-scrollbar-thumb: rgb(255 255 255 / 10%);
   padding: 12px 12px 16px;
   display: grid;
   align-content: start;

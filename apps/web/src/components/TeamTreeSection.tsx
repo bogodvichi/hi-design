@@ -21,14 +21,13 @@ import { useT } from '../i18n';
 import type { FolderDropProps } from './useProjectFolderDrop';
 import styles from './TeamTreeSection.module.css';
 
-/** Distinct palette for team icons — each workspace gets a deterministic pick. */
+/** Material Design 2014, shade 500: https://m1.material.io/style/color.html
+ * Each workspace keeps a stable palette color across list reorders/reloads. */
 const TEAM_ICON_COLORS = [
-  '#8AB4FF', '#A78BFA', '#6EE7B7', '#FCA5A5',
-  '#FDBA74', '#67E8F9', '#A5B4FC', '#F9A8D4',
-  '#86EFAC', '#FCD34D', '#7DD3FC', '#C4B5FD',
+  '#2196F3', '#9C27B0', '#009688', '#F44336',
+  '#FF9800', '#00BCD4', '#3F51B5', '#E91E63',
+  '#4CAF50', '#FFC107', '#03A9F4', '#673AB7',
 ];
-const colorCache = new Map<string, string>();
-const claimedPaletteSlots = new Set<number>();
 
 /** localStorage key for a team's expanded/collapsed state. */
 const TEAM_EXPANDED_KEY = (workspaceId: string) => `open-design:team-expanded:${workspaceId}`;
@@ -50,29 +49,11 @@ function saveExpanded(workspaceId: string, expanded: boolean): void {
 }
 
 function teamIconColor(workspaceId: string): string {
-  const cached = colorCache.get(workspaceId);
-  if (cached) return cached;
   let hash = 0;
   for (let i = 0; i < workspaceId.length; i++) {
     hash = ((hash << 5) - hash + workspaceId.charCodeAt(i)) | 0;
   }
-  const absHash = Math.abs(hash);
-  const paletteIndex = absHash % TEAM_ICON_COLORS.length;
-  let color: string;
-  if (!claimedPaletteSlots.has(paletteIndex)) {
-    // Claim a curated palette slot for this workspace.
-    claimedPaletteSlots.add(paletteIndex);
-    color = TEAM_ICON_COLORS[paletteIndex] ?? '#8AB4FF';
-  } else {
-    // All palette slots are taken — generate a random HSL color
-    // so every team beyond the 12th still gets a distinct shade.
-    const hue = absHash % 360;
-    const sat = 45 + (absHash % 15);
-    const light = 68 + (absHash % 10);
-    color = `hsl(${hue}, ${sat}%, ${light}%)`;
-  }
-  colorCache.set(workspaceId, color);
-  return color;
+  return TEAM_ICON_COLORS[Math.abs(hash) % TEAM_ICON_COLORS.length] ?? '#2196F3';
 }
 
 /** Team avatar icon — a person silhouette in a rounded square, tinted per workspace. */

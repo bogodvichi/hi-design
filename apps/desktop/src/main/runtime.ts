@@ -42,6 +42,7 @@ import { installForceReload } from "./force-reload.js";
 import { SPLASH_VIDEO_DATA_URL } from "./splash-video.js";
 import { RendererCrashLoopBreaker } from "./renderer-crash-loop.js";
 import { installWindowsTray } from "./windows-tray.js";
+import { installWindowsNativeFrame } from "./windows-native-frame.js";
 import {
   WINDOW_CONTROLS_ARGUMENT,
   installWindowsWindowControls,
@@ -2450,6 +2451,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     width: 1280,
   });
   const disposeDeveloperTools = installDeveloperTools(window, ipcMain);
+  const disposeWindowsNativeFrame = installWindowsNativeFrame(window, process.platform, runtimeMode);
   const disposeForceReload = installForceReload(window, ipcMain);
   const disposeWindowsWindowControls = process.platform === "win32" && runtimeMode === "production"
     ? installWindowsWindowControls(window, ipcMain)
@@ -3249,6 +3251,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
       }
       unsubscribeUpdater();
       disposeWindowsWindowControls();
+      disposeWindowsNativeFrame();
       disposeDeveloperTools();
       disposeForceReload();
       ipcMain.removeAllListeners("od:appearance:set-theme");

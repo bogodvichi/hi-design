@@ -92,6 +92,7 @@ import { COMMUNITY_UI_VISIBLE } from '../features/communityUi';
 import { navigate, type EntryHomeView } from '../router';
 import { TeamTreeSection } from './TeamTreeSection';
 import { PersonalFuncSection } from './PersonalFuncSection';
+import { isMacPlatform } from '../utils/platform';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import type {
   AccountMenuClickProps,
@@ -1691,7 +1692,7 @@ export function EntryNavRail({
           >
             <Icon name="search" size={14} />
             <span className="entry-nav-rail__search-placeholder">{t('common.search')}</span>
-            <span className="entry-nav-rail__search-kbd" aria-hidden>⌘K</span>
+            <span className="entry-nav-rail__search-kbd" aria-hidden>{isMacPlatform() ? '⌘K' : 'Ctrl+K'}</span>
           </button>
           <button
             type="button"
