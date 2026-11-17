@@ -2028,8 +2028,10 @@ export type ProjectNameAuthorityResolution =
  * timestamp-only selection can make it look newer than the catalog row whose
  * real title the user already saw. Detail still owns newer project fields, but
  * it must never replace a meaningful catalog title with that transport
- * placeholder. The project-id check also keeps a late response from a previous
- * route out of the next project.
+ * placeholder. An equal-timestamp detail must preserve the route snapshot:
+ * opening a card can supply a newer display name without changing the local
+ * record's timestamp. The project-id check also keeps a late response from a
+ * previous route out of the next project.
  */
 export function reconcileProjectDetail(
   project: Project,
@@ -2040,7 +2042,7 @@ export function reconcileProjectDetail(
   const routedProject = authoritativeName
     ? { ...project, name: authoritativeName }
     : project;
-  if (!detail || detail.id !== project.id || detail.updatedAt < project.updatedAt) {
+  if (!detail || detail.id !== project.id || detail.updatedAt <= project.updatedAt) {
     return routedProject;
   }
   const projectName = routedProject.name.trim();
