@@ -4,9 +4,9 @@ import {
   type OpenDesignHostBridge,
   type OpenDesignHostGlobalScope,
   type OpenDesignHostUpdaterStatusSnapshot,
-} from "./index.js";
+} from "./index.ts";
 
-export type MockOpenDesignHost = Partial<Omit<OpenDesignHostBridge, "capture" | "client" | "pdf" | "pet" | "preview" | "project" | "shell" | "updater">> & {
+export type MockOpenDesignHost = Partial<Omit<OpenDesignHostBridge, "browser" | "capture" | "client" | "pdf" | "pet" | "preview" | "project" | "shell" | "updater">> & {
   browser?: Partial<OpenDesignHostBridge["browser"]>;
   capture?: Partial<OpenDesignHostBridge["capture"]>;
   client?: Partial<OpenDesignHostBridge["client"]>;

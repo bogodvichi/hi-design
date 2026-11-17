@@ -371,6 +371,15 @@ const shell = {
 };
 
 const browser = {
+  ...(process.isMainFrame ? {
+    forceReload: async (): Promise<OpenDesignHostActionResult> => {
+      try {
+        return await ipcRenderer.invoke('od:browser:force-reload');
+      } catch (error) {
+        return actionFailure(reasonFromError(error));
+      }
+    },
+  } : {}),
   clearData: async (options?: OpenDesignHostBrowserClearDataOptions): Promise<OpenDesignHostActionResult> => {
     try {
       return await ipcRenderer.invoke('browser:clear-data', options ?? null);
@@ -490,6 +499,17 @@ ipcRenderer.on(APP_CONFIG_CHANGED_IPC_CHANNEL, () => {
 });
 
 const hostBridge = {
+  ...(process.isMainFrame ? {
+    developerTools: {
+      open: async (): Promise<OpenDesignHostActionResult> => {
+        try {
+          return await ipcRenderer.invoke('od:developer-tools:open');
+        } catch (error) {
+          return actionFailure(reasonFromError(error));
+        }
+      },
+    },
+  } : {}),
   ...(process.platform === 'win32' ? {
     tray: {
       setRecentProjects: (projects: OpenDesignHostRecentProject[]): void =>
