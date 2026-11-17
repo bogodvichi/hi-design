@@ -5,7 +5,7 @@ import { skillUploadErrorMessage } from '../utils/skill-upload-error';
 // secondary local-import/manual-entry path when the resource is not installed.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { MutableRefObject } from 'react';
+import type { MutableRefObject, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Dialog,
@@ -1221,10 +1221,12 @@ function McpTab({
   confirmRef,
   onPublish,
   onCanConfirmChange,
+  publicationScopeField,
 }: {
   onPublish: (selection: PublishMcpSelection) => void;
   confirmRef: MutableRefObject<{ canConfirm: boolean; onConfirm: () => void }>;
   onCanConfirmChange?: (canConfirm: boolean) => void;
+  publicationScopeField: ReactNode;
 }) {
   const { locale } = useI18n();
   const [source, setSource] = useState<FileSource>('internal');
@@ -1292,6 +1294,7 @@ function McpTab({
             {locale.startsWith('zh') ? '手动输入' : 'Enter manually'}
           </button>
         </div>
+        {publicationScopeField}
         <McpConfigForm
           confirmRef={confirmRef}
           onCanConfirmChange={onCanConfirmChange}
@@ -1371,6 +1374,7 @@ function McpTab({
           </div>
         </div>
       </section>
+      {publicationScopeField}
       <DefaultLogoPicker value={logoKey} onChange={setLogoKey} locale={locale} />
       {selected ? (
         <>
@@ -1444,10 +1448,12 @@ function SkillTab({
   onPublish,
   confirmRef,
   onCanConfirmChange,
+  publicationScopeField,
 }: {
   onPublish: (selection: PublishSkillSelection) => void;
   confirmRef: MutableRefObject<{ canConfirm: boolean; onConfirm: () => void }>;
   onCanConfirmChange?: (canConfirm: boolean) => void;
+  publicationScopeField: ReactNode;
 }) {
   const t = useT();
   const { context: workspaceContext, loading: workspaceContextLoading } = useWorkspaceContext();
@@ -2039,6 +2045,7 @@ function SkillTab({
           </>
         )}
       </section>
+      {publicationScopeField}
       <SkillCategoryPicker value={category} onChange={setCategory} locale={locale} disabled={busy} />
       <SkillLogoPicker value={logoKey} onChange={setLogoKey} locale={locale} />
 
@@ -2242,6 +2249,7 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
             />
           ) : activeCategory === 'mcp' ? (
             <McpTab
+              publicationScopeField={<PublicationScopeField department={department} value={publicationScope} onChange={setPublicationScope} />}
               confirmRef={confirmRef}
               onCanConfirmChange={setCanConfirm}
               onPublish={(selection) => {
@@ -2250,6 +2258,7 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
             />
           ) : activeCategory === 'skill' ? (
             <SkillTab
+              publicationScopeField={<PublicationScopeField department={department} value={publicationScope} onChange={setPublicationScope} />}
               confirmRef={confirmRef}
               onCanConfirmChange={setCanConfirm}
               onPublish={(selection) => {
@@ -2264,9 +2273,6 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
               <span className={styles.placeholderText}>{t('publishDialog.comingSoon')}</span>
             </div>
           )}
-          {needsScope ? (
-            <PublicationScopeField department={department} value={publicationScope} onChange={setPublicationScope} />
-          ) : null}
         </fieldset>
       </DialogBody>
 

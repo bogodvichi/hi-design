@@ -4,8 +4,6 @@ import type { Dict } from '../types';
 export const en: Dict = {
   'communityScope.label': "Visibility",
   'communityScope.public': "All members",
-  'communityScope.publicHint': "Visible to all community members.",
-  'communityScope.departmentHint': "Visible to the selected department.",
   'communityScope.departmentUnavailable': "Department information is unavailable. Please sign in again.",
   'communityScope.departmentPublishUnavailable': "Department publishing is not available yet. Please try again later.",
   'communityScope.range': "Scope",

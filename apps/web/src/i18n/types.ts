@@ -16,8 +16,6 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'communityScope.label': string;
   'communityScope.public': string;
-  'communityScope.publicHint': string;
-  'communityScope.departmentHint': string;
   'communityScope.departmentUnavailable': string;
   'communityScope.departmentPublishUnavailable': string;
   'communityScope.range': string;

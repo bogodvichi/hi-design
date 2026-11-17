@@ -36,53 +36,33 @@ button.filterControl:global(.recent-projects__select-toggle) {
   text-align: left;
 }
 
-.scopeField {
-  margin-top: 24px;
+.scopeChoice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
 }
 
-.scopeChoices {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.choice {
-  display: flex;
-  align-items: flex-start;
-  flex: 1 1 180px;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.choice:has(input:checked) {
-  border-color: var(--text);
-}
-
-.choice input[type='radio'] {
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
+.scopeChoice input[type='radio'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   min-height: 0;
   padding: 0;
-  margin: 2px 0 0;
-  accent-color: var(--text);
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
 }
 
-.choice > span {
-  flex: 1;
-  min-width: 0;
-  text-align: left;
+.scopeChoice:has(input:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
 }
 
-.choice small {
-  display: block;
-  margin-top: 4px;
-  color: var(--text-muted);
-  font-size: 12px;
+.scopeChoice:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .hint {

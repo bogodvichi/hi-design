@@ -380,6 +380,8 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
     const confirm = screen.getByRole('button', { name: '确认发布' });
     expect(confirm).toBeDisabled();
+    expect(screen.getByText('公开范围', { selector: 'legend' })).toHaveTextContent(/^公开范围$/);
+    expect(screen.getByRole('radiogroup', { name: '公开范围' })).toHaveAttribute('aria-required', 'true');
     expect(Array.from(screen.getByRole('radiogroup', { name: '公开范围' }).querySelectorAll('input')).every((radio) => !radio.checked)).toBe(true);
     expect(screen.queryByRole('radio', { name: /构架开发部|设计体系管理组/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: /^技术平台部/ }));

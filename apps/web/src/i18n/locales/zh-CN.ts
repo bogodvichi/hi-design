@@ -4,8 +4,6 @@ import type { Dict } from "../types";
 export const zhCN: Dict = {
   'communityScope.label': "公开范围",
   'communityScope.public': "全部成员",
-  'communityScope.publicHint': "社区全部成员可见。",
-  'communityScope.departmentHint': "仅所选部门成员可见。",
   'communityScope.departmentUnavailable': "未获取到部门信息，请重新登录后重试。",
   'communityScope.departmentPublishUnavailable': "部门发布暂不可用，请稍后重试。",
   'communityScope.range': "范围",
