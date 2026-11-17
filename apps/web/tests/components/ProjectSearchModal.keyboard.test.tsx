@@ -4,7 +4,7 @@
 // highlight and Enter must open the highlighted project — all without moving
 // focus off the search input, which would stall typing.
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -73,6 +73,27 @@ function activeName(): string | undefined {
 }
 
 describe('ProjectSearchModal keyboard navigation', () => {
+  it.each(['close button', 'Escape'])('dismisses with %s and restores the opener focus', async (method) => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+    try {
+      const { onClose, onOpenProject } = renderPalette();
+      const input = screen.getByTestId('project-search-input');
+      await waitFor(() => expect(document.activeElement).toBe(input));
+      if (method === 'close button') {
+        fireEvent.click(screen.getByRole('button', { name: /close|关闭/i }));
+      } else {
+        fireEvent.keyDown(input, { key: 'Escape' });
+      }
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onOpenProject).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(opener);
+    } finally {
+      opener.remove();
+    }
+  });
+
   it('searches personal drafts together with shared workspace projects', () => {
     const personalProject = project('personal-white-shoes', '白色慢跑鞋棚拍商品图', 4_000);
     const sharedProject = project('shared-blue-shoes', '共享蓝色跑鞋', 3_000);
