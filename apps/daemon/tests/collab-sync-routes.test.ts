@@ -877,6 +877,29 @@ describe('collab sync routes', () => {
     expect((await api.json('/api/projects/revoked-share/collab/status')).status).toBe(403);
   });
 
+  it('revalidates the exact shared project without borrowing another project grant', async () => {
+    const shareScope = {
+      workspaceId: 'home-team', resourceTeamId: 'home-team',
+      viewerMemberId: 'recipient', ownerMemberId: 'owner',
+    };
+    const checkShare = vi.fn(async (_scope: TeamMirrorPullScope, projectId: string) =>
+      projectId === 'shared-exact');
+    const adapterPull = vi.fn(async () => ({ version: 5 }));
+    const api = await startSyncServer({ current: async () => null }, {
+      resolveShareAccess: async () => shareScope,
+      isShareAuthorizedScope: checkShare,
+      projectStore: fakeProjectStore(),
+      resolvePullDir: (id) => `/does/not/exist/${id}`,
+    }, { adapter: { publish: vi.fn(), pull: adapterPull } });
+    const result = await api.json('/api/projects/shared-exact/collab/pull', { method: 'POST' });
+    expect(result.status).toBe(200);
+    expect(result.body.version).toBe(5);
+    expect(checkShare).toHaveBeenCalledWith(shareScope, 'shared-exact');
+    const denied = await api.json('/api/projects/another-project/collab/pull', { method: 'POST' });
+    expect(denied.status).toBe(502);
+    expect(adapterPull).toHaveBeenCalledTimes(1);
+  });
+
   it('publishes on request and advances the published version monotonically', async () => {
     const context = teamContext('workspace-publish', 'member-publish');
     const api = await startSyncServer({ current: async () => context });

@@ -169,3 +169,14 @@ describe('community Skill/MCP copy isolation', () => {
     expect(client.request).not.toHaveBeenCalled();
   });
 });
+
+it('updates an existing publication after its creator-owned source moves to their personal workspace', async () => {
+  const { updateCommunityPublication } = await import('../../src/collab/community-resource-copy.js');
+  const request = vi.fn(async () => ({ payload: { code: 0 } }));
+  const client = { request, getResource: vi.fn(async (_workspace: string, id: string) => id === 'published'
+    ? { id, kind: 'mcp', ownerMemberId: 'owner', scope: 'public', metadata: { communitySourceResourceId: 'source', communitySourceWorkspaceId: 'personal' } }
+    : { id, kind: 'mcp', ownerMemberId: 'new-personal-owner', scope: 'department:platform', previousHomeWorkspaceId: 'personal', previousOwnerMemberId: 'owner', metadata: { label: 'Updated source' } }),
+  } as unknown as HdwCloudClient;
+  await updateCommunityPublication(client, 'published', scope);
+  expect(request).toHaveBeenCalledWith('PUT', '/api/workspaces/personal/resources/published', expect.objectContaining({ metadata: expect.objectContaining({ label: 'Updated source' }) }), expect.anything());
+});

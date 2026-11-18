@@ -1,3 +1,4 @@
+import type { RegisterCommunityResourceMigrationRoutesDeps } from './routes/community-resource-migration.js';
 import type { ServerContext } from './server-context.js';
 import type { RegisterLanzAccountRoutesDeps } from './routes/auth-lanz.js';
 import type { RegisterActiveContextRoutesDeps } from './routes/active-context.js';
@@ -22,6 +23,7 @@ import type { RegisterVelaRoutesDeps } from './routes/vela.js';
 import type { RegisterXaiRoutesDeps } from './routes/xai.js';
 
 type AllRegisteredRouteDeps =
+  & RegisterCommunityResourceMigrationRoutesDeps
   & RegisterLanzAccountRoutesDeps
   & RegisterActiveContextRoutesDeps
   & RegisterAutomationRoutesDeps

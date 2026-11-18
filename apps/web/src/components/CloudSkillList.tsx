@@ -118,6 +118,7 @@ export function CloudSkillList({
  scope,
  controlsPortalTarget,
  externalSearchQuery,
+ communityRange = 'all',
  picker = false,
  onBusyChange,
 }: {
@@ -131,6 +132,7 @@ export function CloudSkillList({
  scope?: string;
  controlsPortalTarget?: HTMLElement | null;
  externalSearchQuery?: string;
+ communityRange?: 'all' | 'department';
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
@@ -161,7 +163,7 @@ export function CloudSkillList({
  const [shareItem, setShareItem] = useState<CloudSkill | null>(null);
  const [removeShareId, setRemoveShareId] = useState<string | null>(null);
  const showCommunityControls = mode === 'square' && (sourceProvider === 'all' || !!ownerMemberId);
- const useCommunityCatalog = mode === 'square' && scope === 'public' && !ownerMemberId
+ const useCommunityCatalog = mode === 'square' && (scope === 'public' || scope === 'community') && !ownerMemberId
    && (sourceProvider === 'all' || sourceProvider === 'maas-skillhub' || sourceProvider === 'hdw');
  const catalogSearch = useCommunityCatalog ? '' : debouncedSearch;
  const catalogCategory = useCommunityCatalog ? 'all' : activeCategory;
@@ -319,12 +321,13 @@ export function CloudSkillList({
       const ownerFilter = ownerMemberId ?? null;
       if (ownerFilter) params.set('owner_member_id', ownerFilter);
       if (scope) params.set('scope', scope);
+      if (scope === 'community') params.set('range', communityRange);
       if (sourceProvider) params.set('source', sourceProvider);
       if (catalogSearch) params.set('q', catalogSearch);
       if (showCommunityControls && catalogCategory !== 'all') params.set('category', catalogCategory);
       const headers = workspaceHeaders(workspaceId, workspaceMemberId, workspaceType);
       if (useCommunityCatalog) {
-        const sources = sourceProvider === 'all' ? ['maas-skillhub', 'hdw'] : [sourceProvider!];
+        const sources = sourceProvider === 'all' ? communityRange === 'department' ? ['hdw'] : ['maas-skillhub', 'hdw'] : [sourceProvider!];
         const reads = sources.map((source) => {
           const sourceParams = new URLSearchParams(params);
           sourceParams.set('source', source);
@@ -381,7 +384,7 @@ export function CloudSkillList({
    } finally {
      if (isCurrent()) setLoading(false);
    }
- }, [workspaceId, workspaceMemberId, workspaceType, ownerMemberId, mode, scope, sourceProvider, catalogSearch, showCommunityControls, catalogCategory, useCommunityCatalog, countCategories, t]);
+ }, [workspaceId, workspaceMemberId, workspaceType, ownerMemberId, mode, scope, sourceProvider, catalogSearch, showCommunityControls, catalogCategory, communityRange, useCommunityCatalog, countCategories, t]);
 
 useEffect(() => {
   const timer = window.setTimeout(() => setDebouncedSearch(effectiveSearchQuery.trim()), 250);
@@ -494,7 +497,7 @@ useEffect(() => {
           ? { ...item, localId: installedLocalId, installed: true }
           : item
       )));
-      if (mode === 'square' && scope === 'public') {
+      if (mode === 'square' && (scope === 'public' || scope === 'community')) {
         const statResourceId = skill.provider === 'maas-skillhub'
           ? `maas-skillhub:${skill.resourceId}`
           : skill.resourceId;

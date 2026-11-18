@@ -51,3 +51,23 @@ describe('public MCP catalog', () => {
       expect.objectContaining({ method: 'POST' })));
   });
 });
+
+it('ignores a slower All response after switching to the department range', async () => {
+  let finishAll!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.startsWith('/api/workspace/mcp/cloud?')) {
+      if (url.includes('range=department')) return Response.json({ templates: [{ id: 'dept', resourceId: 'dept', label: 'Department MCP', transport: 'http' }] });
+      return new Promise<Response>(resolve => { finishAll = resolve; });
+    }
+    return Response.json({ servers: [] });
+  }));
+  const props = { workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', mode: 'square', scope: 'community' } as const;
+  const { rerender } = render(<I18nProvider initial="zh-CN"><CloudMcpList {...props} communityRange="all" /></I18nProvider>);
+  await waitFor(() => expect(finishAll).toBeTypeOf('function'));
+  rerender(<I18nProvider initial="zh-CN"><CloudMcpList {...props} communityRange="department" /></I18nProvider>);
+  await screen.findByText('Department MCP');
+  finishAll(Response.json({ templates: [{ id: 'all', resourceId: 'all', label: 'All MCP', transport: 'http' }] }));
+  await waitFor(() => expect(screen.queryByText('All MCP')).toBeNull());
+  expect(screen.getByText('Department MCP')).toBeTruthy();
+});

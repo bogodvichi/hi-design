@@ -100,9 +100,3 @@ button.filterControl:global(.recent-projects__select-toggle) {
 .controls .search {
   margin-left: auto;
 }
-
-.unavailableHint {
-  text-align: center;
-  color: var(--text-muted);
-  font-size: 13px;
-}

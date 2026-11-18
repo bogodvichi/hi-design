@@ -230,6 +230,7 @@ import {
   resolveSkillId,
 } from './skills.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
+import { registerCommunityResourceMigrationRoutes } from './routes/community-resource-migration.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
 import { canInstallCloudResource, unpublishCommunityResource, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
 import {
@@ -3625,7 +3626,8 @@ export async function startServer({
   const hdwCloudClient = createHdwCloudClientFromEnv(process.env, RUNTIME_DATA_DIR);
   const maasSkillhubClient = createMaasSkillhubClient(RUNTIME_DATA_DIR);
   const hdwTeamProjectCatalog = hdwCloudClient
-    ? createHdwHttpTeamProjectCatalogFromEnv(hdwCloudClient)
+    ? createHdwHttpTeamProjectCatalogFromEnv(hdwCloudClient, async () =>
+        (await import('./http/hdw.js')).fetchSharedWithMe(RUNTIME_DATA_DIR))
     : null;
   const hdwWorkspaceTeamProjectCatalog = hdwCloudClient
     ? createHdwHttpTeamProjectCatalogClientFromEnv(hdwCloudClient)
@@ -5079,7 +5081,7 @@ export async function startServer({
      return null;
    }
  },
- isShareAuthorizedScope: async (scope) => {
+ isShareAuthorizedScope: async (scope, projectId) => {
    // A scope is share-authorized when a share record exists for the
    // project and the scope's ownerMemberId matches the share's owner.
    // The viewerMemberId is a Shared Space member ID (not a home workspace
@@ -5091,12 +5093,15 @@ export async function startServer({
      // fetchSharedWithMe already filters by the current user's
      // recipient_member_id, so every share returned is for this user.
      // Match on home workspace + owner to confirm the scope is valid.
-     const share = shares.find(
-       (s) => s.homeWorkspaceId === scope.workspaceId,
-     );
-     if (!share || !share.ownerMemberId || !share.homeWorkspaceId) return false;
-     return share.ownerMemberId === scope.ownerMemberId
-       && share.homeWorkspaceId === scope.workspaceId;
+     const { getSharedSpaceMemberId } = await import('./ids.js');
+     const { readSsoUsername } = await import('./http/hik_logins/hicoo.js');
+     const viewerMemberId = getSharedSpaceMemberId(readSsoUsername(RUNTIME_DATA_DIR));
+     return scope.viewerMemberId === viewerMemberId && shares.some((share) =>
+       share.projectId === projectId
+       && share.ownerMemberId === scope.ownerMemberId
+       && share.homeWorkspaceId === scope.workspaceId
+       && share.homeWorkspaceId === scope.resourceTeamId
+       && share.access.canView && !share.access.frozen);
    } catch {
      return false;
    }
@@ -7054,7 +7059,7 @@ export async function startServer({
             versionId: hdwMatch.versionId ?? undefined,
             version: hdwMatch.version ?? undefined,
           };
-          await syncSharedTeamSkill(record, scope, true, workspaceId, hdwMatch.scope === 'public');
+          await syncSharedTeamSkill(record, scope, true, workspaceId, hdwMatch.scope === 'public' || hdwMatch.scope?.startsWith('department:'));
           return res.json({ installed: true, localId });
         }
       }
@@ -7126,7 +7131,7 @@ export async function startServer({
        categoryCounts: counts,
      };
    };
-   const includeMaasSkillhub = sourceProvider === MAAS_SKILLHUB_PROVIDER || sourceProvider === 'all';
+   const includeMaasSkillhub = req.query.range !== 'department' && (sourceProvider === MAAS_SKILLHUB_PROVIDER || sourceProvider === 'all');
    let maasSkills: any[] = [];
    let maasSkillhubResolved = false;
    if (includeMaasSkillhub) {
@@ -7192,6 +7197,7 @@ export async function startServer({
        workspace: { workspaceId, workspaceMemberId: scope.principal.memberId, workspaceType: 'team' },
        ownerMemberId,
        scope: resourceScope || undefined,
+       range: req.query.range === 'department' ? 'department' : 'all',
        readDirectory: fetchWorkspaceDirectoryForAccountSurface,
      });
        const skills = resources.map((r) => ({
@@ -7220,7 +7226,7 @@ export async function startServer({
        })).filter((skill) => communitySkillMatchesQuery(skill, searchQuery));
       res.json(finalizeSkillList([...maasSkills, ...skills]));
     } catch (err: any) {
-      if (maasSkillhubResolved && resourceScope !== 'public') return res.json(finalizeSkillList(maasSkills));
+      if (maasSkillhubResolved && resourceScope !== 'public' && resourceScope !== 'community') return res.json(finalizeSkillList(maasSkills));
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill list failed' });
     }
   });
@@ -7356,7 +7362,7 @@ export async function startServer({
       versionId: cloudResource.versionId ?? undefined,
       version: cloudResource.version ?? undefined,
     };
-   await syncSharedTeamSkill(record, scope, true, lookupWsId, cloudResource.scope === 'public');
+   await syncSharedTeamSkill(record, scope, true, lookupWsId, cloudResource.scope === 'public' || cloudResource.scope?.startsWith('department:'));
    res.json({ installed: true, localId });
   } catch (err: any) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill install failed' });
@@ -8635,6 +8641,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   };
 
  // External services
+ registerCommunityResourceMigrationRoutes(app, { http: httpDeps, hdwClient: hdwCloudClient });
  registerMcpRoutes(app, {
    http: httpDeps,
    paths: pathDeps,

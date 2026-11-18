@@ -14,6 +14,27 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // flat (not deeply nested) so missing-key TS errors point straight at the
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
+  'communityMigration.refresh': string;
+  'communityMigration.title': string;
+  'communityMigration.summary': string;
+  'communityMigration.preview': string;
+  'communityMigration.description': string;
+  'communityMigration.resource': string;
+  'communityMigration.creator': string;
+  'communityMigration.department': string;
+  'communityMigration.status': string;
+  'communityMigration.ready': string;
+  'communityMigration.apply': string;
+  'communityMigration.busy': string;
+  'communityMigration.unavailable': string;
+  'communityMigration.failed': string;
+  'communityMigration.changed': string;
+  'communityMigration.success': string;
+  'communityMigration.CREATOR_NOT_FOUND': string;
+  'communityMigration.CREATOR_ORGANIZATION_UNAVAILABLE': string;
+  'communityMigration.TARGET_OWNER_UNAVAILABLE': string;
+  'communityMigration.UPLOAD_IN_PROGRESS': string;
+  'communityMigration.SKILL_SNAPSHOT_INCOMPLETE': string;
   'communityScope.label': string;
   'communityScope.public': string;
   'communityScope.departmentUnavailable': string;
@@ -21,8 +42,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'communityScope.range': string;
   'communityScope.all': string;
   'communityScope.defaultSort': string;
-  'communityScope.contentUnavailable': string;
-  'communityScope.contentUnavailableHint': string;
   'manualEdit.autosave.pending': string;
   'manualEdit.autosave.saving': string;
   'manualEdit.autosave.saved': string;
@@ -4022,6 +4041,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspace.readonlyNotice': string;
   'workspace.readonlyNoticeBy': string;
   'workspace.fileSyncDownloading': string;
+  'workspace.fileSyncFailed': string;
   'workspace.fileSyncUploading': string;
   'workspace.deleteSelectedFilesConfirm': string;
   'workspace.deleteSelectedFilesPartial': string;

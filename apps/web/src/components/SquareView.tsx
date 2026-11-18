@@ -24,6 +24,7 @@ import type { PublishToolSelection } from './PublishDialog';
 import type { PublishMcpSelection } from './PublishDialog';
 import type { PublishSkillSelection } from './PublishDialog';
 import { CloudSkillList } from './CloudSkillList';
+import { CommunityResourceMigration } from './CommunityResourceMigration';
 import { CloudMcpList } from './CloudMcpList';
 import { CloudToolList } from './CloudToolList';
 import { CommunityResourceStats } from './CommunityResourceStats';
@@ -1319,9 +1320,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                 <CommunityRangeFilter department={department} value={resourceRange} onChange={setResourceRange} />
               ) : null}
               {activeTab === 'skill' ? (
-                <fieldset disabled={isDepartmentRange} style={{ display: 'contents' }}>
-                  <span ref={setSkillCategoryControlsEl} style={{ display: 'contents' }} />
-                </fieldset>
+                <span ref={setSkillCategoryControlsEl} style={{ display: 'contents' }} />
               ) : null}
               {activeTab !== 'skill' ? <CommunitySortFilter value={resourceSort} onChange={setResourceSort} /> : null}
             </div>
@@ -1348,14 +1347,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           </div>
       </div>
 
+      {(activeTab === 'skill' || activeTab === 'mcp') && <CommunityResourceMigration />}
       <div className={styles.content} role="tabpanel">
-      {isDepartmentRange && (activeTab === 'skill' || activeTab === 'mcp') ? (
-        <div role="status">
-          <PageEmptyState title={t('communityScope.contentUnavailable')} />
-          <p className={communityStyles.unavailableHint}>{t('communityScope.contentUnavailableHint')}</p>
-        </div>
-      ) : null}
-      <div style={isDepartmentRange && (activeTab === 'skill' || activeTab === 'mcp') ? { display: 'none' } : undefined}>
       {activeTab === 'projects' ? (
         <ProjectsPanel
           isMyPublishes={isMyPublishes}
@@ -1381,12 +1374,13 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             ownerMemberId={isMyPublishes ? workspaceMemberId : null}
             sourceProvider={isMyPublishes ? null : COMMUNITY_SKILL_PROVIDERS}
             mode="square"
-            scope="public"
+            scope="community"
+            communityRange={isDepartmentRange ? 'department' : 'all'}
             controlsPortalTarget={skillCategoryControlsEl}
             externalSearchQuery={communitySearchQuery}
           />
      ) : activeTab === 'mcp' ? (
-         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={communitySearchQuery} sort={resourceSort} />
+         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="community" communityRange={isDepartmentRange ? 'department' : 'all'} searchQuery={communitySearchQuery} sort={resourceSort} />
      ) : activeTab === 'tool' ? (
        workspaceLoading ? (
          <div className={styles.folderEmpty}>
@@ -1402,7 +1396,6 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             note={t('squareScope.emptyNote')}
           />
       )}
-      </div>
       </div>
 
     </section>

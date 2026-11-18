@@ -376,7 +376,7 @@ export interface RegisterCollabSyncRoutesDeps {
    * it. This callback lets `capturedScopeIsStillAuthorized` bypass the
    * directory check for share-verified scopes.
    */
-  isShareAuthorizedScope?: (scope: TeamMirrorPullScope) => Promise<boolean>;
+  isShareAuthorizedScope?: (scope: TeamMirrorPullScope, projectId: string) => Promise<boolean>;
 }
 
 /** Result of one shared-project content pull — the same flow whether it was
@@ -1006,13 +1006,13 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     return { ok: true, principal };
   }
 
- async function capturedScopeIsStillAuthorized(scope: TeamMirrorPullScope): Promise<boolean> {
+ async function capturedScopeIsStillAuthorized(scope: TeamMirrorPullScope, projectId: string): Promise<boolean> {
    try {
      // Share-verified scopes use a Shared Space member ID that won't appear
      // in the home workspace's directory. If the share record still exists,
      // bypass the directory check — the HDW cloud client uses a shared token
      // and does not check per-user team membership.
-     if (isShareAuthorizedScope && await isShareAuthorizedScope(scope)) {
+     if (isShareAuthorizedScope && await isShareAuthorizedScope(scope, projectId)) {
        return true;
      }
      return await deps.verifyWorkspaceScope?.(scope) ?? false;
@@ -1940,7 +1940,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
               () => ({ ok: false as const }),
             )
         : null;
-      if (scope && !(await capturedScopeIsStillAuthorized(scope))) {
+      if (scope && !(await capturedScopeIsStillAuthorized(scope, projectId))) {
         return complete({ status: 'register_failed' });
       }
       // Revocation gate: a project may only be pulled while it is still shared
@@ -1955,7 +1955,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
          // differs from scope.ownerMemberId (shared space).
          // If the share record still exists, skip owner comparison.
          const shareAuthorized = !!(scope && isShareAuthorizedScope &&
-           await isShareAuthorizedScope(scope));
+           await isShareAuthorizedScope(scope, projectId));
          stillShared = authoritativeSharedProject != null &&
            (!scope || shareAuthorized ||
              authoritativeSharedProject.ownerMemberId === scope.ownerMemberId);
@@ -1963,7 +1963,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
           if (scope) return complete({ status: 'register_failed' });
           stillShared = true;
         }
-        if (scope && !(await capturedScopeIsStillAuthorized(scope))) {
+        if (scope && !(await capturedScopeIsStillAuthorized(scope, projectId))) {
           return complete({ status: 'register_failed' });
         }
         if (!stillShared) {
@@ -2038,7 +2038,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         // differs from scope.ownerMemberId (shared space).
         // If the share record still exists, skip owner comparison.
         const shareAuthorizedPostTransport = !!(isShareAuthorizedScope &&
-          await isShareAuthorizedScope(scope));
+          await isShareAuthorizedScope(scope, projectId));
         if (!shareAuthorizedPostTransport &&
           authoritativeSharedProject.ownerMemberId !== scope.ownerMemberId) {
           return complete({ status: 'register_failed' });
@@ -2052,7 +2052,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         // Keep this check adjacent to the synchronous SQLite transaction.
         // Nothing below may await before materializeTeamMirror revalidates the
         // binding and commits it.
-        if (!(await capturedScopeIsStillAuthorized(scope))) {
+        if (!(await capturedScopeIsStillAuthorized(scope, projectId))) {
           return complete({ status: 'register_failed' });
         }
         reportPullTiming({

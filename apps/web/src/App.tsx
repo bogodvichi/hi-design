@@ -5682,9 +5682,19 @@ if (fetchedProject) {
           // Supply only that route-owned row to chrome; never insert it into
           // the ambient Home catalogue.
           projects={
-            activeProject && !projects.some((project) => project.id === activeProject.id)
+            (activeProject && !projects.some((project) => project.id === activeProject.id)
               ? [...projects, activeProject]
-              : projects
+              : projects).map((project) => {
+              const context = project.id === activeProject?.id
+                ? activeProjectWorkspaceContext
+                : workspaceContext;
+              const name = context && project.workspaceId === context.workspaceId
+                ? authoritativeProjectNames[projectViewAuthorizationLifetimeKey(project.id, context)]
+                : undefined;
+              // Local list/snapshot refreshes may lag a verified catalog rename.
+              // Chrome must use the same scoped title authority as ProjectView.
+              return name ? { ...project, name } : project;
+            })
           }
           activeProjectWorkspaceId={
             route.kind === 'project' && activeProject

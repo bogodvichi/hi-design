@@ -194,6 +194,8 @@ export type McpOAuthPostMessage =
 /** A cloud-stored MCP template. Same shape as `McpTemplate` plus
  *  cloud metadata (resourceId, owner, version, timestamps). */
 export interface CloudMcpTemplate extends McpTemplate, Partial<CloudResourceWorkspaceContext> {
+  /** Server-verified source alias retained after a team-to-community migration. */
+  previousHomeWorkspaceId?: string;
   /** HDW resource id. Used for install/uninstall/delete operations. */
   resourceId: string;
   /** Workspace member id of the owner. */

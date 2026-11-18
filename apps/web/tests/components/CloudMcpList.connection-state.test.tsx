@@ -211,3 +211,23 @@ describe('MCP connection state without page refresh', () => {
     expect(screen.getByRole('button', { name: '连接' })).toBeTruthy();
   });
 });
+
+it('keeps a migrated MCP connected and disconnects the exact legacy installation', async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input) === '/api/mcp/servers') return Response.json({ servers: [{
+      id: 'legacy', cloudResourceId: 'moved-mcp', cloudHomeWorkspaceId: 'old-team', workspaceId: 'personal', ownerMemberId: 'member',
+    }] });
+    if (String(input).startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: [{
+      ...catalogItem, resourceId: 'moved-mcp', homeWorkspaceId: 'personal', previousHomeWorkspaceId: 'old-team',
+    }] });
+    return Response.json({ ok: true });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<I18nProvider initial="zh-CN"><ToastProvider>
+    <CloudMcpList workspaceId="personal" workspaceMemberId="member" workspaceType="team" mode="square" scope="community" />
+  </ToastProvider></I18nProvider>);
+  fireEvent.mouseEnter(await screen.findByRole('button', { name: '已连接' }));
+  fireEvent.click(screen.getByRole('button', { name: '断开' }));
+  await screen.findByRole('button', { name: '连接' });
+  expect(fetcher).toHaveBeenCalledWith('/api/workspace/mcp/cloud/moved-mcp/uninstall?home_workspace_id=old-team', expect.objectContaining({ method: 'DELETE' }));
+});

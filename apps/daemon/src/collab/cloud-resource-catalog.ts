@@ -4,12 +4,23 @@ import { isCommunityPublicationCopy } from './community-resource-copy.js';
 
 export async function listCloudResourceRecords(input: {
   kind: 'skill' | 'mcp';
-  client: Pick<HdwCloudClient, 'listResources'>;
+  client: Pick<HdwCloudClient, 'listResources'> & Partial<Pick<HdwCloudClient, 'request'>>;
   workspace: Pick<WorkspaceCollabContext, 'workspaceId' | 'workspaceMemberId' | 'workspaceType'>;
   ownerMemberId?: string;
   scope?: string;
+  range?: 'all' | 'department';
   readDirectory: () => Promise<{ ok: boolean; items: WorkspaceDirectoryItem[] }>;
 }): Promise<Array<HdwResourceRecord & CloudResourceWorkspaceContext>> {
+  if (input.scope === 'community') {
+    if (!input.client.request) throw new Error('community catalog unavailable');
+    const params = new URLSearchParams({ kind: input.kind, range: input.range ?? 'all' });
+    if (input.ownerMemberId) params.set('mine', 'true');
+    const { payload } = await input.client.request<{ code: number; error?: string; data?: { resources: Array<HdwResourceRecord & CloudResourceWorkspaceContext> } }>(
+      'GET', '/api/community/resources?' + params,
+    );
+    if (payload.code !== 0 || !payload.data) throw new Error(payload.error || 'community catalog unavailable');
+    return payload.data.resources;
+  }
   const mine = input.ownerMemberId === input.workspace.workspaceMemberId;
   let workspaces = [input.workspace];
   if (input.scope === 'public' && (!input.ownerMemberId || mine)) {

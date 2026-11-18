@@ -11882,6 +11882,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
           mutationBlocked={projectMutationReadOnly}
           materializationPending={projectCollab.materializationPending}
           readonlyNotice={readonlyNoticeText}
+          downloadFailed={projectCollab.downloadFailed}
+          onRetryDownload={projectCollab.retryDownload}
           fileSyncBadge={fileSyncBadge}
           projectKind={projectKindFromMetadataToTracking(currentProject.metadata) ?? 'prototype'}
           rootDirName={(() => {

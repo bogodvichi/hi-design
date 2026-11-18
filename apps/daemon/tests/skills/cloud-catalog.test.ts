@@ -58,3 +58,20 @@ describe('cloud Skill catalog workspace aggregation', () => {
     await expect(listCloudResourceRecords({ ...f.input, scope: 'public', readDirectory: async () => ({ ok: false, items: [] }) })).rejects.toThrow();
   });
 });
+
+describe('account-authorized department catalog', () => {
+  it('lets HDW resolve the logged-in department and mine filter instead of accepting a client organization ID', async () => {
+    const f = fixture();
+    const request = vi.fn(async () => ({ payload: { code: 0, data: { resources: [{ id: 'moved', homeWorkspaceId: 'personal', canManage: true }] } } }));
+    const result = await listCloudResourceRecords({ ...f.input, client: { ...f.input.client, request: request as any }, scope: 'community', range: 'department', ownerMemberId: 'personal-member' });
+    expect(request).toHaveBeenCalledWith('GET', '/api/community/resources?kind=skill&range=department&mine=true');
+    expect(f.listResources).not.toHaveBeenCalled();
+    expect(result[0]).toMatchObject({ id: 'moved', canManage: true });
+  });
+  it('does not substitute a public catalog when the department service is unavailable', async () => {
+    const f = fixture();
+    const request = vi.fn(async () => ({ payload: { code: -1, error: 'ORGANIZATION_UNAVAILABLE' } }));
+    await expect(listCloudResourceRecords({ ...f.input, client: { ...f.input.client, request: request as any }, scope: 'community', range: 'department' })).rejects.toThrow('ORGANIZATION_UNAVAILABLE');
+    expect(f.listResources).not.toHaveBeenCalled();
+  });
+});

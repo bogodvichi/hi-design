@@ -34,9 +34,9 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
   const getOwnerMemberId = (req: any) =>
     (req.headers['x-od-workspace-member-id'] as string) || '';
 
-  function matchesCloudInstall(server: McpServerConfig, tpl: McpTemplate, resourceId: string, home: string, workspace: string, member: string) {
+  function matchesCloudInstall(server: McpServerConfig, tpl: McpTemplate, resourceId: string, home: string, workspace: string, member: string, previousHome?: string) {
     if (server.workspaceId !== workspace || server.ownerMemberId !== member) return false;
-    if (server.cloudResourceId) return server.cloudResourceId === resourceId && server.cloudHomeWorkspaceId === home;
+    if (server.cloudResourceId) return server.cloudResourceId === resourceId && (server.cloudHomeWorkspaceId === home || (!!previousHome && server.cloudHomeWorkspaceId === previousHome));
     // Preserve credentials/IDs of unambiguous legacy installations. Equal
     // display slugs alone never establish resource identity.
     return home === workspace && server.templateId === tpl.id && server.transport === tpl.transport
@@ -522,6 +522,7 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
        workspace: { workspaceId: authority.scope.principal.teamId, workspaceMemberId: authority.scope.principal.memberId, workspaceType: 'team' },
        ...(ownerMemberId ? { ownerMemberId } : {}),
        ...(scope ? { scope } : {}),
+       range: req.query.range === 'department' ? 'department' : 'all',
        readDirectory: ctx.cloudResourceAccess.readDirectory,
      });
      const raw = { resources: records };
@@ -544,6 +545,7 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
           homeWorkspaceMemberId: r.homeWorkspaceMemberId,
           homeWorkspaceType: r.homeWorkspaceType,
           canManage: r.canManage,
+          previousHomeWorkspaceId: r.previousHomeWorkspaceId,
           publisherName:
             (typeof meta.publisherName === 'string' && meta.publisherName.trim())
               ? meta.publisherName.trim()
@@ -814,7 +816,7 @@ app.post('/api/workspace/mcp/cloud/:resourceId/install', async (req, res) => {
         updatedAt: record.updatedAt,
       } as McpTemplate & { resourceId: string; ownerMemberId: string; createdAt: string; updatedAt: string };
      const cfg = await readMcpConfig(RUNTIME_DATA_DIR);
-     const existing = cfg.servers.find((s) => matchesCloudInstall(s, cloudTpl, resourceId, lookupWsId, workspaceId, authority.scope.principal.memberId));
+     const existing = cfg.servers.find((s) => matchesCloudInstall(s, cloudTpl, resourceId, lookupWsId, workspaceId, authority.scope.principal.memberId, record.previousHomeWorkspaceId));
      const taken = new Set(cfg.servers.filter((s) => s !== existing).map((s) => s.id));
     const installId = existing?.id ?? `cloud-${createHash('sha256').update(JSON.stringify([lookupWsId, resourceId, workspaceId, authority.scope.principal.memberId])).digest('hex').slice(0, 24)}`;
     const server = templateToServer({ ...cloudTpl, id: installId }, taken);

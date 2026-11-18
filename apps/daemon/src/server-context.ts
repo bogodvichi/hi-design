@@ -295,6 +295,7 @@ export interface ServerContext {
    */
   isShareAuthorizedScope?: (
      scope: { workspaceId: string; resourceTeamId: string; viewerMemberId: string; ownerMemberId: string },
+     projectId: string,
    ) => Promise<boolean>;
 };
  lifecycle: {

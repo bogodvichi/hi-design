@@ -541,6 +541,8 @@ export interface HdwPullResult {
 }
 
 export interface HdwResourceRecord {
+  previousHomeWorkspaceId?: string;
+  previousOwnerMemberId?: string;
   id: string;
   kind: string;
   ownerMemberId: string;

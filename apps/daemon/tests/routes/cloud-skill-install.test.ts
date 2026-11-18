@@ -63,10 +63,15 @@ async function install() {
   return fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install`, { method: 'POST', headers });
 }
 
-it.each(['test-personal', 'test-team'])('keeps a community Skill added in %s after team reconciliation', async (workspaceId) => {
+it.each([
+  ['test-personal', 'public'],
+  ['test-team', 'public'],
+  ['test-personal', 'department:test-department'],
+  ['test-team', 'department:test-department'],
+])('keeps a community Skill added in %s with scope %s after team reconciliation', async (workspaceId, resourceScope) => {
   headers['x-od-workspace-id'] = workspaceId;
   remote.getResource.mockResolvedValue({ id: skillId, kind: 'skill', ownerMemberId: 'publisher',
-    scope: 'public', metadata: { localId: 'hui-design-demo', publicationSourceType: 'local_import' },
+    scope: resourceScope, metadata: { localId: 'hui-design-demo' },
     version: 1, versionId: 'same-version' });
   remote.downloadBlob.mockResolvedValue(Buffer.from('---\nname: hui-design-demo\n---\nCommunity contents'));
   const response = await fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install?source=hdw&home_workspace_id=publisher-workspace`, {

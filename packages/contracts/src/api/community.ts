@@ -233,3 +233,31 @@ export function emptySkillCategoryCounts(): SkillCategoryCounts {
     other: 0,
   };
 }
+
+/** Department grouping is authoritative only after verification by the account service. */
+export interface CommunityDepartment { id: string; name: string }
+export interface CommunityResourceMigrationItem {
+  resourceId: string;
+  kind: 'skill' | 'mcp';
+  title: string;
+  sourceWorkspaceId: string;
+  sourceOwnerMemberId: string;
+  ownerUsername: string | null;
+  targetWorkspaceId: string;
+  targetOwnerMemberId: string | null;
+  department: CommunityDepartment | null;
+  updatedAt: string;
+  status: 'ready' | 'blocked';
+  reason: 'CREATOR_NOT_FOUND' | 'CREATOR_ORGANIZATION_UNAVAILABLE' | 'TARGET_OWNER_UNAVAILABLE' | 'UPLOAD_IN_PROGRESS' | 'SKILL_SNAPSHOT_INCOMPLETE' | null;
+}
+export interface CommunityResourceMigrationPlan {
+  planId: string;
+  items: CommunityResourceMigrationItem[];
+  readyCount: number;
+  blockedCount: number;
+}
+export interface CommunityResourceMigrationResult {
+  migratedCount: number;
+  blockedCount?: number;
+  alreadyApplied: boolean;
+}

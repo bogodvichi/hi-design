@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SquareView } from '../../src/components/SquareView';
 import { I18nProvider } from '../../src/i18n';
@@ -23,6 +23,7 @@ it('resolves the actual second-level department and does not invent one without 
 it.each(['community', 'my-publishes'] as const)('keeps resource tabs and ordered filters in the existing %s page', async (mode) => {
   vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue(organization);
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input) === '/api/community/resource-migrations') return Response.json({ planId: 'a'.repeat(64), items: [], readyCount: 0, blockedCount: 0 });
     if (String(input) === '/api/workspace/directory') return Response.json({ items: [{ workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true }] });
     return Response.json({ skills: [], servers: [] });
   }));
@@ -41,8 +42,8 @@ it.each(['community', 'my-publishes'] as const)('keeps resource tabs and ordered
   fireEvent.click(range);
   expect(screen.getAllByRole('menuitemradio').map((option) => option.textContent)).toEqual(['全部', '技术平台部']);
   fireEvent.click(screen.getByRole('menuitemradio', { name: '技术平台部' }));
-  expect(screen.getByRole('status')).toHaveTextContent('部门内容暂不可用');
-  expect(category).toBeDisabled();
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('scope=community') && String(input).includes('range=department'))).toBe(true));
+  expect(category).not.toBeDisabled();
   fireEvent.click(range);
   fireEvent.click(screen.getByRole('menuitemradio', { name: '全部' }));
   expect(screen.queryByText('部门内容暂不可用')).not.toBeInTheDocument();
@@ -61,6 +62,7 @@ it.each([
   vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue(organization);
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === '/api/community/resource-migrations') return Response.json({ planId: 'a'.repeat(64), items: [], readyCount: 0, blockedCount: 0 });
     if (url === '/api/workspace/directory') return Response.json({ items: [
       { workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true },
     ] });

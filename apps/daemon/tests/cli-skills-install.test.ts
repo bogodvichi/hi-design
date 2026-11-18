@@ -145,7 +145,8 @@ describe('od skill install CLI', () => {
       '--workspace', 'personal', '--workspace-member', 'personal-member', '--daemon-url', baseUrl, '--json']);
     expect(result.code).toBe(0);
     const query = new URL(requests[0]!.url, baseUrl).searchParams;
-    expect(query.get('scope')).toBe('public');
+    expect(query.get('scope')).toBe('community');
+    expect(query.get('range')).toBe('all');
     expect(query.get('source')).toBe('hdw');
     expect(query.get('owner_member_id')).toBe(mine ? 'personal-member' : null);
   });
@@ -269,7 +270,7 @@ describe('od skill install CLI', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
       method: 'GET',
-      url: '/api/workspace/skills/cloud?source=maas-skillhub&scope=public&q=design',
+      url: '/api/workspace/skills/cloud?source=maas-skillhub&scope=community&range=all&q=design',
     });
     expect(requests[0]?.headers).toMatchObject({
       'x-od-workspace-id': 'workspace-a',

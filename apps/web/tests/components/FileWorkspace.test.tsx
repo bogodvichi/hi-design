@@ -3629,6 +3629,27 @@ describe('projectSplitClassName', () => {
     });
   });
 
+  it('shows a retry action for a failed shared-project download', async () => {
+    const retry = vi.fn();
+    await act(async () => renderWorkspace(<FileWorkspace
+      projectId="project-1"
+      projectKind="prototype"
+      files={[]}
+      liveArtifacts={[]}
+      onRefreshFiles={vi.fn()}
+      isDeck={false}
+      tabsState={{ tabs: [], active: null }}
+      onTabsStateChange={vi.fn()}
+      viewerOnly
+      downloadFailed
+      onRetryDownload={retry}
+    />));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Shared project download failed.');
+    fireEvent.click(within(alert).getByRole('button'));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it('does not render the shared-project banner from a fail-closed viewerOnly state alone', () => {
     const baseProps: React.ComponentProps<typeof FileWorkspace> = {
       projectId: 'project-1',

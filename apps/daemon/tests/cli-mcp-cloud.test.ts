@@ -39,7 +39,8 @@ describe('cloud MCP CLI', () => {
     const result = await cli(['cloud', 'list', ...(mine ? ['--mine'] : [])]);
     expect(JSON.parse(result.stdout)).toMatchObject({ templates: [{ resourceId: 'mcp-team' }] });
     const params = new URL(requests[0]!.url!, base).searchParams;
-    expect(params.get('scope')).toBe('public');
+    expect(params.get('scope')).toBe('community');
+    expect(params.get('range')).toBe('all');
     expect(params.get('owner_member_id')).toBe(mine ? 'team-member' : null);
   });
   it('publishes the existing resource with the exact source workspace identity', async () => {

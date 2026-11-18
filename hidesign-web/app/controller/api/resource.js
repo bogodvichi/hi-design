@@ -610,6 +610,7 @@ class ResourceController extends Controller {
         kind: row.kind,
         ownerMemberId: row.owner_member_id,
         ownerDisplayName: row.owner_displayname || null,
+        ...(ctx.state?.communityResourceMigration ? { previousHomeWorkspaceId: ctx.state.communityResourceMigration.source_workspace_id, previousOwnerMemberId: ctx.state.communityResourceMigration.source_owner_member_id } : {}),
         ...(row.scope ? { scope: row.scope } : {}),
         metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
         version: row.version || null,
