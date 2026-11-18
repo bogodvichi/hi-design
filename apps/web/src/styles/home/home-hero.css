@@ -499,24 +499,6 @@
   border-radius: 20px;
 }
 
-/* Lottie badge pinned to the top-right corner of the home composer card.
-   Home-only: the badge is rendered exclusively inside composer-surface--home. */
-.composer-lottie-badge {
-    position: absolute;
-    top: -130px;
-    right: 0px;
-    z-index: 3;
-    width: 172px;
-    height: 172px;
-    pointer-events: none;
-    opacity: 0.92;
-}
-
-.composer-lottie-badge svg,
-.composer-lottie-badge canvas {
-  width: 100%;
-  height: 100%;
-}
 /* Keep the approved tray color stable while the inner frame carries focus. */
 .home-hero__composer-card:focus-within {
   /* Focus is expressed by the inner selected stroke; the tray color stays

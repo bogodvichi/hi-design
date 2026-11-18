@@ -116,7 +116,6 @@ import {
   ComposerSurfaceInput,
   ComposerSurfaceOutside,
 } from './composer/ComposerSurface';
-import { ComposerLottieBadge } from './composer/ComposerLottieBadge';
 import {
   composerChipsOutsidePrompt,
   ComposerOutsideContextList,
@@ -1374,7 +1373,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       {/* #5517 wraps the input card + workdir row into one visible composer
           card so they read as a single surface. */}
       <ComposerSurface variant="home">
-      <ComposerLottieBadge active={active} animate={animationsRequested} />
       {/* All plus-menu resources share the gray tray above the editor. */}
       {hasOutsideContext ? (
         <ComposerSurfaceOutside data-testid="home-hero-outside-contexts">
