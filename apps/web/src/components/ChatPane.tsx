@@ -1632,7 +1632,7 @@ export function ChatPane({
   // this no longer the last assistant — keep their pill so the error survives.
   const errorCardOwnerId =
     retryAssistant && failedRunErrorEvent ? retryAssistant.id : null;
-  // AMR promotion card payload (only the non-AMR model/auth/quota case).
+  // AMR promotion card payload for eligible non-AMR failures.
   const amrSwitchPayload =
     runFailureUi?.showSwitchCard
     && failedRunErrorEvent?.code !== 'UPSTREAM_UNAVAILABLE'
@@ -1648,9 +1648,9 @@ export function ChatPane({
         }
       : null;
   // A `primaryAction: 'none'` failure (e.g. a hard quota where retrying is
-  // futile) contributes no button of its own — it relies on the AMR switch card
-  // below. Only claim the actions row when a real control will render, so a
-  // no-action card doesn't leave an empty flex row (and a dangling column gap).
+  // futile) contributes no button of its own. Only claim the actions row when
+  // a real control will render, so a no-action card doesn't leave an empty flex
+  // row (and a dangling column gap).
   const runFailureHasAction = Boolean(
     retryAssistant &&
       onRetry &&

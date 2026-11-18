@@ -357,6 +357,11 @@ process.exit(0);
         expect(body).toContain('"type":"tool_result"');
         expect(body).toContain('AGENT_EXECUTION_FAILED');
         expect(body).toContain('Agent completed without producing any output');
+        expect(body).toContain('Check the agent logs, then retry.');
+        expect(body).not.toContain('checking quota');
+        expect(body).toContain('"failureCategory":"empty_output"');
+        expect(body).toContain('"failureDetail":"empty_output"');
+        expect(body).not.toContain('"failureDetail":"hard_quota"');
         expect(body).toContain('"status":"failed"');
         expect(body).not.toContain('"status":"succeeded"');
 

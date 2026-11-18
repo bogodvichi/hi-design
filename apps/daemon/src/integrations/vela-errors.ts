@@ -65,7 +65,8 @@ function containsInsufficientBalanceSignal(value: string): boolean {
   ) {
     return true;
   }
-  return value.includes('quota') && /\b(wallet|balance|credit|billing|funds?)\b/.test(value);
+  return /\b(?:insufficient[ _-]?quota|quota[ _-]+(?:exceeded|exhausted|reached)|exceeded your current quota)\b/.test(value)
+    && /\b(wallet|balance|credits?|billing|funds?)\b/.test(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

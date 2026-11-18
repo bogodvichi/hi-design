@@ -381,10 +381,9 @@ const AGENT_AGNOSTIC_FAILURE_UI: Record<string, RunFailureUi> = {
   ),
 };
 
-// Same "switch to the hosted alternative" shape for causes where retrying with
-// the current provider is futile (hard quota / exhausted credits): no plain
-// Retry button, just guidance copy + the AMR promotion card below.
-function switchToAlternative(
+// Hard quota / exhausted credits require choosing another LanzAPI model
+// before retrying. Show guidance without a hosted-service switch shortcut.
+function quotaExhaustedGuidance(
   titleKey: RunFailureTitleKey,
   messageKey: RunFailureMessageKey,
 ): RunFailureUi {
@@ -393,7 +392,7 @@ function switchToAlternative(
     titleKey,
     messageKey,
     secondaryRetry: false,
-    showSwitchCard: true,
+    showSwitchCard: false,
   };
 }
 
@@ -404,13 +403,13 @@ function switchToAlternative(
 // Applied after AMR/Antigravity agent-specific handling (which own their own
 // quota/auth flows) and before the generic code branches.
 const DETAIL_FAILURE_UI: Record<string, RunFailureUi> = {
-  // Provider quota / billing hard-stop: retrying reproduces the failure, so
-  // drop Retry and steer to the hosted-AMR switch card.
-  hard_quota: switchToAlternative(
+  // Provider quota / billing hard-stop: retrying the same model reproduces
+  // the failure, so guide model selection instead of offering Retry.
+  hard_quota: quotaExhaustedGuidance(
     'chat.runError.title.quotaExhausted',
     'chat.runError.quotaExhaustedMessage',
   ),
-  workspace_credits_exhausted: switchToAlternative(
+  workspace_credits_exhausted: quotaExhaustedGuidance(
     'chat.runError.title.quotaExhausted',
     'chat.runError.workspaceCreditsMessage',
   ),
@@ -629,17 +628,15 @@ export function resolveRunFailureUi(
       showSwitchCard: true,
     };
   }
-  // Non-antigravity rate limit / upstream outage: name the type and explain the
-  // recovery (wait & retry / switch service), and still promote AMR as the
-  // steadier hosted alternative. Antigravity's own RATE_LIMITED was handled
-  // above (per-model quota → switch model in terminal).
+  // Non-antigravity rate limits offer wait/retry or LanzAPI model selection.
+  // Antigravity's terminal switch-model flow was handled above.
   if (code === 'RATE_LIMITED') {
     return {
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.rateLimited',
       messageKey: 'chat.runError.rateLimitedMessage',
       secondaryRetry: false,
-      showSwitchCard: true,
+      showSwitchCard: false,
     };
   }
   if (code === 'UPSTREAM_UNAVAILABLE') {

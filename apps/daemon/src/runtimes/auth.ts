@@ -304,8 +304,9 @@ const AGENT_AUTH_FAILURE_RE = new RegExp(
 );
 
 // Quota / rate limit / billing balance — the wall the hosted gateway avoids.
+// A quota mention alone (for example, "checking quota") is not an error.
 const AGENT_RATE_FAILURE_RE = new RegExp(
-  `(\\b(rate[ _-]?limit|too many requests|quota|insufficient[ _-]?(?:quota|balance|credit|funds)|credit balance is too low|exceeded your current quota|usage limit|session limit|limit reached|billing (?:hard )?limit)\\b|${STATUS_CTX}429\\b)`,
+  `(\\b(rate[ _-]?limit|too many requests|quota[ _-]+(?:exceeded|exhausted|reached)|insufficient[ _-]?(?:quota|balance|credit|funds)|credit balance is too low|exceeded your current quota|usage limit|session limit|limit reached|billing (?:hard )?limit)\\b|${STATUS_CTX}429\\b)`,
   'i',
 );
 

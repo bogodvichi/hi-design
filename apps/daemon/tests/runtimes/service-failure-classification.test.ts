@@ -1,7 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { classifyAgentServiceFailure } from '../../src/runtimes/auth.js';
+import { classifyRunFailure } from '../../src/run-failure-classification.js';
+
+const EMPTY_OUTPUT_WITH_QUOTA_GUIDANCE =
+  'Agent completed without producing any output. The model or provider may have returned an empty response. Check the agent logs for upstream errors, then try re-authenticating the agent, checking quota, or switching models.';
 
 describe('classifyAgentServiceFailure', () => {
+  it.each([
+    EMPTY_OUTPUT_WITH_QUOTA_GUIDANCE,
+    'Check your quota before retrying.',
+    'quota',
+  ])('does not infer a service failure from quota advice: %s', (text) => {
+    expect(classifyAgentServiceFailure(text)).toBeNull();
+  });
+
+  it.each(['quota exceeded', 'quota exhausted', 'quota_exceeded', 'quota_exhausted', 'Individual quota reached'])(
+    'recognizes explicit quota exhaustion: %s', (text) => {
+      expect(classifyAgentServiceFailure(text)).toBe('RATE_LIMITED');
+    },
+  );
+
   it('classifies the official DeepSeek Harness missing-credential failure', () => {
     expect(
       classifyAgentServiceFailure(
@@ -97,5 +115,40 @@ describe('classifyAgentServiceFailure', () => {
     ]) {
       expect(classifyAgentServiceFailure(text)).toBeNull();
     }
+  });
+});
+
+describe('empty-output failure evidence', () => {
+  it.each([
+    { upstream: '', detail: 'empty_output', retryable: true },
+    { upstream: 'insufficient_quota: You exceeded your current quota', detail: 'hard_quota', retryable: false },
+    { upstream: 'quota exhausted', detail: 'hard_quota', retryable: false },
+    { upstream: 'HTTP 429: Too many requests', detail: 'rate_limit_429', retryable: true },
+    {
+      upstream: 'You have reached the 5-hour usage limit for Kimi K2.6. Try again after 2026-08-12T06:34:47Z. This request was not charged to Wallet Credits.',
+      detail: 'model_window_limit', retryable: true,
+    },
+  ])('uses upstream evidence rather than empty-output advice: $detail / $upstream', ({ upstream, detail, retryable }) => {
+    const result = classifyRunFailure({
+      result: 'failed',
+      status: {
+        status: 'failed', error: EMPTY_OUTPUT_WITH_QUOTA_GUIDANCE,
+        errorCode: 'AGENT_EXECUTION_FAILED', exitCode: 0, signal: null,
+      },
+      agentId: 'byok-opencode',
+      events: [
+        { event: 'agent', data: { type: 'tool_use', id: 'call-1', name: 'bash', input: {} } },
+        { event: 'agent', data: { type: 'tool_result', toolUseId: 'call-1', content: 'The user rejected permission to use this specific tool call.', isError: true } },
+        { event: 'stderr', data: { chunk: upstream } },
+        { event: 'error', data: { code: 'AGENT_EXECUTION_FAILED', message: EMPTY_OUTPUT_WITH_QUOTA_GUIDANCE, retryable: true } },
+      ],
+    });
+    expect(result).toMatchObject({
+      failure_category: detail === 'empty_output' ? 'empty_output' : 'rate_limit',
+      failure_detail: detail,
+      retryable,
+      user_action: retryable ? 'retry' : 'none',
+    });
+    if (!upstream) expect(result?.failure_stage).toBe('post_tool_resume');
   });
 });
