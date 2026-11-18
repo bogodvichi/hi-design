@@ -26,7 +26,8 @@
     "@open-design/platform": "workspace:*",
     "@open-design/release": "workspace:*",
     "@open-design/sidecar": "workspace:*",
-    "@open-design/sidecar-proto": "workspace:*"
+    "@open-design/sidecar-proto": "workspace:*",
+    "koffi": "3.3.8"
   },
   "devDependencies": {
     "@types/node": "24.12.2",

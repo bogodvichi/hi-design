@@ -13,19 +13,20 @@ export const WIN_DAEMON_PREBUNDLE_ESM_REQUIRE_BANNER =
   'import { createRequire as __odCreateRequire } from "node:module"; const require = __odCreateRequire(import.meta.url);';
 export const WIN_PREBUNDLE_ENTRYPOINTS_DIR_NAME = "prebundle-entrypoints";
 
-// Runtime externals the prebundled daemon loads from node_modules at boot
-// (see the `externals` in WIN_PREBUNDLE_POLICIES below). Their pinned versions
-// MUST stay in lockstep with apps/daemon/package.json / the pnpm lockfile: the
+// Runtime externals the prebundled daemon and desktop load from node_modules
+// (see the `externals` below and the desktop's createRequire native bridge).
+// Their pins MUST match the owning app package.json / pnpm lockfile: the
 // app is assembled with these as its declared deps (win/app.ts), and
 // electron-builder 26's pnpm node_modules collector DROPS a dependency whose
 // pin doesn't semver-satisfy the version resolvable on disk — silently
 // shipping an app whose daemon dies at boot with `ERR_MODULE_NOT_FOUND`
 // (issue #4638). A stale `12.9.0` pin here vs `12.10.0` on disk did exactly
-// that. Keep every entry equal to the daemon's corresponding exact pin.
+// that. Keep every entry equal to its owning app's corresponding exact pin.
 export const WIN_PREBUNDLE_RUNTIME_DEPENDENCIES = {
   "better-sqlite3": "12.10.0",
   "blake3-wasm": "2.1.5",
   "hyperframes": "0.8.1",
+  "koffi": "3.3.8",
   "node-pty": "1.1.0",
   "sharp": "0.35.3",
 } as const;

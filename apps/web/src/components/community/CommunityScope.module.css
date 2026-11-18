@@ -1,0 +1,108 @@
+button.filterControl:global(.recent-projects__select-toggle) {
+  flex: 0 0 120px;
+  width: 120px;
+  min-width: 120px;
+  max-width: 120px;
+  height: 32px;
+  min-height: 32px;
+  gap: var(--spacing-6);
+  padding: 0 var(--spacing-12);
+  border-radius: var(--radius-pill);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--font-size-13);
+  font-weight: 500;
+  line-height: 1;
+}
+
+.filterControl > svg {
+  flex-shrink: 0;
+}
+
+.filterLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filterMenu:global(.recent-projects__filter-menu) {
+  left: 0;
+  right: auto;
+}
+
+.filterMenu button {
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.scopeChoice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+}
+
+.scopeChoice input[type='radio'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.scopeChoice:has(input:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.scopeChoice:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.hint {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.toolbar .tabs {
+  margin-bottom: 0;
+}
+
+.toolbar .controls {
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  margin-left: 0;
+}
+
+.filterChoices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-8);
+}
+
+.controls .search {
+  margin-left: auto;
+}
+
+.unavailableHint {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}

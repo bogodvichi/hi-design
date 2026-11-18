@@ -2,6 +2,15 @@ import { feedbackEn } from '../feedback-copy';
 import type { Dict } from '../types';
 
 export const en: Dict = {
+  'communityScope.label': "Visibility",
+  'communityScope.public': "All members",
+  'communityScope.departmentUnavailable': "Department information is unavailable. Please sign in again.",
+  'communityScope.departmentPublishUnavailable': "Department publishing is not available yet. Please try again later.",
+  'communityScope.range': "Scope",
+  'communityScope.all': "All",
+  'communityScope.defaultSort': "Default",
+  'communityScope.contentUnavailable': "Department content is not available yet",
+  'communityScope.contentUnavailableHint': "Please try again later, or switch scope to browse public content.",
   'recentProjects.transferNotice': "Selected items and all folder contents will leave Personal and become team projects. Members can view and comment, creators can edit, and admins can manage.",
   'recentProjects.moveFailed': "Could not move. Check the destination and try again.",
   'recentProjects.moveSummary': "Moved: {succeeded}; incomplete: {failed}. Retry the remaining items.",

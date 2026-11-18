@@ -225,6 +225,77 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
   }
 });
 
+test('[P1] short team lists do not overflow when the last row is hovered or selected', async ({ page }, testInfo) => {
+  const teams = [TEAM_OWNER, ...Array.from({ length: 5 }, (_, i) => ({
+    ...TEAM_OWNER, workspaceId: `fit-team-${i}`, workspaceName: `Fit Team ${i}`,
+    workspaceMemberId: `fit-member-${i}`,
+  }))];
+  await wireWorkspaceMocks(page, TEAM_OWNER, [PERSONAL, ...teams]);
+  await pinWindowWorkspace(page, TEAM_OWNER);
+  await page.route('**/api/hdw/api/folder/list?**', route => route.fulfill({ json: { code: 0, data: {
+    folders: new URL(route.request().url()).searchParams.get('workspace_id') === 'fit-team-4'
+      ? [{ id: 'fit-last-folder', name: 'Last folder', projectCount: 0, subfolderCount: 0 }] : [],
+  } } }));
+  await page.route('**/api/hdw/api/team/**/member/*', route => route.fulfill({ json: { code: 0, data: {
+    workspace_member_id: TEAM_OWNER.workspaceMemberId, role: 'owner',
+  } } }));
+  await page.setViewportSize({ width: 1100, height: 900 });
+  await page.goto('/');
+  await ensureRailOpen(page);
+  const section = page.getByTestId('team-tree-section');
+  const tree = section.locator('> div').filter({ has: page.getByText('Fit Team 4', { exact: true }) });
+  const last = tree.getByText('Fit Team 4', { exact: true }).locator('..');
+  await expect(last).toBeVisible();
+  const measurements = () => tree.evaluate(element => {
+    const group = element.closest('.entry-nav-rail__group')!;
+    const panel = element.closest('.entry-nav-rail__panel')!;
+    const node = element.lastElementChild!;
+    const row = node.querySelector('[role=group]')?.lastElementChild ?? node.firstElementChild!;
+    const bounds = row.getBoundingClientRect();
+    const panelBounds = panel.getBoundingClientRect();
+    return { treeOverflow: element.scrollHeight - element.clientHeight,
+      groupOverflow: group.scrollHeight - group.clientHeight,
+      contentHeight: element.scrollHeight, treeHeight: element.getBoundingClientRect().height,
+      sectionHeight: element.parentElement!.getBoundingClientRect().height,
+      leftInset: bounds.left - panelBounds.left - panel.clientLeft,
+      rightInset: panelBounds.right - panel.clientLeft - bounds.right,
+      bottomInset: element.nextElementSibling!.getBoundingClientRect().top - bounds.bottom };
+  });
+  const fits = async () => {
+    const result = await measurements();
+    await testInfo.attach('team-list-layout', { body: JSON.stringify(result), contentType: 'application/json' });
+    expect(result.treeOverflow, JSON.stringify(result)).toBe(0);
+    expect(result.groupOverflow, JSON.stringify(result)).toBe(0);
+    expect(result.bottomInset, JSON.stringify(result)).toBeCloseTo(result.leftInset, 1);
+    expect(result.rightInset, JSON.stringify(result)).toBeCloseTo(result.leftInset, 1);
+  };
+  await fits();
+  await last.hover();
+  await fits();
+  expect(await last.locator('..').evaluate(row => {
+    const bounds = row.getBoundingClientRect();
+    return [...row.querySelectorAll('button')].filter(button => button.getClientRects().length)
+      .every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+      });
+  })).toBe(true);
+  await last.click();
+  await expect(last.locator('..')).toHaveClass(/isActiveRow/);
+  await fits();
+  await last.focus();
+  await fits();
+  await last.hover();
+  await last.getByRole('button', { name: /expand/i }).click();
+  await expect(tree.getByText('Last folder', { exact: true })).toBeVisible();
+  await fits();
+  await tree.getByText('Last folder', { exact: true }).click();
+  await fits();
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await fits();
+  await page.screenshot({ path: testInfo.outputPath('short-team-list.png') });
+});
+
 for (const workspaceFixture of [PERSONAL, TEAM_OWNER]) {
   test(`[P1] ${workspaceFixture.workspaceType} Skill upload shares Community validation and locks selection`, async ({page}, testInfo) => {
     test.setTimeout(T.xlong);

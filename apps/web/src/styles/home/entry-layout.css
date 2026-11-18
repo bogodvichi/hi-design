@@ -108,13 +108,9 @@
      matches its 16px left/right inset. */
   padding: 10px 0 5px;
   position: relative;
-  /* Craft-style milky frost (material.css thin tier): soft white surface over
-     the wash/wallpaper with a saturated blur, instead of fully clear glass. */
-  /* White frost: pure-white base at 65% alpha, so the card reads white but
-     keeps the frosted-glass translucency (the panel's material-thin backdrop
-     blur below does the frosting). */
+  /* Keep the search surface separate from the solid sidebar background. */
   --rail-surface: rgba(255, 255, 255, 0.65);
-  background: #f5f5f5;
+  background: #fcfcfc;
   -webkit-backdrop-filter: var(--material-thin-backdrop);
   backdrop-filter: var(--material-thin-backdrop);
   /* Shared light outline for the home rail, chat rail and settings card. */
@@ -122,12 +118,10 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-surface);
 }
-/* Material spec fallbacks: drop the translucency to a solid per-theme surface
-   when the user reduces transparency or the browser lacks backdrop-filter. */
+/* Fall back to a solid search surface while preserving the sidebar color. */
 @media (prefers-reduced-transparency: reduce) {
   .entry-nav-rail__panel {
     --rail-surface: var(--bg);
-    background: var(--rail-surface);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -135,7 +129,6 @@
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .entry-nav-rail__panel {
     --rail-surface: var(--bg);
-    background: var(--rail-surface);
   }
 }
 .entry-nav-rail.is-open {
@@ -811,10 +804,8 @@
      anchors; the UA underline breaks the uniform nav-item look (#5517 rail
      items are plain). */
   text-decoration: none;
-  /* Unselected: label matches the icon's muted tone (one uniform color); hover
-     steps up to --text-strong, selection goes near-black on light gray.
-     68% lands the blend on the --text-soft step (52% read too faint). */
-  color: color-mix(in srgb, var(--text) 68%, transparent);
+  /* Use solid text tones so available entries do not read as disabled. */
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -831,8 +822,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 18px;
-  /* Tracks the unselected label tone above. */
-  color: color-mix(in srgb, var(--text) 68%, transparent);
+  color: inherit;
 }
 /* Unread marker on a rail item's icon — same 6px red dot as the account
    menu's `__menu-item-dot`, pinned to the glyph's top-right corner. */
@@ -863,7 +853,7 @@
   text-overflow: ellipsis;
 }
 .entry-nav-rail__btn.is-active .entry-nav-rail__btn-icon {
-  color: var(--selected);
+  color: inherit;
 }
 .entry-nav-rail__btn.is-active .entry-nav-rail__btn-label {
   font-weight: 400;
@@ -890,12 +880,13 @@
   gap: 7px;
   height: 34px;
   margin: 4px 0 10px;
-  padding: 0 10px;
+  /* Match the shortcut's 4px inner top/bottom clearance on its right edge. */
+  padding: 0 4px 0 10px;
   /* White to match the rail surface; a border keeps the input visible on it. */
   border: 1px solid var(--border);
   border-radius: var(--radius-large, 8px);
   background: var(--rail-surface, #fff);
-  color: var(--text-soft);
+  color: var(--text);
   transition:
     background-color var(--duration-ultra-fast) var(--curve-easy-ease),
     border-color var(--duration-ultra-fast) var(--curve-easy-ease),
@@ -940,7 +931,7 @@
   border: 0;
   border-radius: var(--radius-large, 8px);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text);
 }
 .entry-nav-rail__collapse:hover {
   background: var(--bg-fill-secondary);
@@ -959,10 +950,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 13px;
 }
-/* ⌘K shortcut hint pinned to the right of the search box. Taller (24px in the
+/* Platform shortcut hint pinned to the right of the search box. Taller (24px in the
    34px box) so it hugs closer to the top/bottom edges instead of floating. */
 .entry-nav-rail__search-kbd {
   flex: 0 0 auto;
@@ -1082,10 +1073,9 @@
   border-color: transparent;
 }
 .entry-nav-rail__btn.is-active {
-  /* Selected = one step above the lightest surface gray (--bg-subtle #ededed)
-     under the spec's selection color (--selected #353535) for label + icon. */
+  /* Strong text and matching neutral icons on the selected gray surface. */
   background: var(--bg-subtle);
-  color: var(--selected);
+  color: var(--text-strong);
   border-color: transparent;
 }
 .entry-nav-rail__btn.is-active:hover {
@@ -1155,15 +1145,15 @@
    position + z-index that used to live on the badge itself. Must clear
    .workspace-tabs-chrome (z-index: 120).
 
-   `top` vertically centers the cluster's 26px pills in the 44px tabs-chrome
-   row — (44 − 26) / 2 = 9 — so their centerline matches the pinned Home
-   tab's (32px, strip-centered). The chrome height is a hard 44px in shell.css; its
-   --workspace-tabs-chrome-height var is scoped to .workspace-shell and
-   unreadable from this body-level portal. */
+   A 32px flex row centered in the effective 52px tabs chrome keeps its
+   differently sized pills/icons on the same centerline as the tabs and
+   desktop caption buttons. The chrome height variable is scoped to
+   .workspace-shell and unreadable from this body-level portal. */
 .entry-top-right-cluster {
   position: fixed;
   z-index: 150;
-  top: 9px;
+  top: 10px;
+  height: 32px;
   right: calc(22px + var(--window-controls-right-inset, 0px));
   display: flex;
   align-items: center;
@@ -1230,7 +1220,7 @@
 }
 
 @media (max-width: 760px) {
-  /* Tighter right inset only — the vertical centering against the 44px
+  /* Tighter right inset only — the vertical centering against the 52px
      chrome row is the same at every width. */
   .entry-top-right-cluster {
     right: calc(12px + var(--window-controls-right-inset, 0px));

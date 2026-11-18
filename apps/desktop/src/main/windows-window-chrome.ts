@@ -6,12 +6,16 @@ export const WINDOW_CONTROLS_ARGUMENT = "--od-window-controls=production";
 export function windowsWindowChrome(
   platform: string,
   mode: DesktopRuntimeMode,
-): Pick<BrowserWindowConstructorOptions, "titleBarStyle" | "titleBarOverlay"> {
+): Pick<BrowserWindowConstructorOptions,
+  "frame" | "thickFrame" | "hasShadow" | "titleBarStyle" | "titleBarOverlay"> {
   // Production supplies compact controls, including on startup/recovery pages.
   // Development keeps the native caption so Alt can reveal the app menu and
   // View -> Toggle Developer Tools remains reachable.
   if (mode !== "production" || platform !== "win32") return {};
-  return { titleBarStyle: "hidden", titleBarOverlay: false };
+  // Native sizing styles and the DWM shadow are restored by windows-native-frame
+  // without Electron's external frame insets, including on Windows 10.
+  return { frame: false, thickFrame: false, hasShadow: true,
+    titleBarStyle: "hidden", titleBarOverlay: false };
 }
 
 export function installWindowsWindowControls(

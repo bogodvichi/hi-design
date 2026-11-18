@@ -966,6 +966,25 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
     }).name).toBe('Q3 Marketing Site');
   });
 
+  it('keeps the opened card name when local detail has the same timestamp', () => {
+    const openedProject = { ...project, name: '共享给一只猪23' };
+    const localDetail = { ...project, name: '共享给一只猪' };
+
+    expect(reconcileProjectDetail(openedProject, localDetail).name)
+      .toBe(openedProject.name);
+  });
+
+  it('still accepts a newer detail name after opening a named card', () => {
+    const openedProject = { ...project, name: '共享给一只猪23' };
+    const freshDetail = {
+      ...openedProject,
+      name: '共享给一只猪24',
+      updatedAt: openedProject.updatedAt + 1,
+    };
+
+    expect(reconcileProjectDetail(openedProject, freshDetail)).toBe(freshDetail);
+  });
+
   it('does not let a newer local placeholder cover the catalog title', () => {
     const catalogProject = {
       ...project,

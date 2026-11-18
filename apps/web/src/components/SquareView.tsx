@@ -28,7 +28,7 @@ import { CloudMcpList } from './CloudMcpList';
 import { CloudToolList } from './CloudToolList';
 import { CommunityResourceStats } from './CommunityResourceStats';
 import { communityOriginProjectId, communityOriginProjectName, projectFallbackVisual } from './project-cover';
-import type { MarketplacePluginEntry, ProjectPublishCommunityResponse } from '@open-design/contracts';
+import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort, type MarketplacePluginEntry, type ProjectPublishCommunityResponse } from '@open-design/contracts';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { readWorkspaceDirectoryForCurrentGeneration } from '../collab/useWorkspaceContext';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
@@ -56,6 +56,10 @@ import {
 } from './home-hero/plugin-authoring';
 import styles from './TeamSpaceView.module.css';
 import publishStyles from './MyPublishes.module.css';
+import { CommunityRangeFilter } from './community/CommunityRangeFilter';
+import { CommunitySortFilter } from './community/CommunitySortFilter';
+import communityStyles from './community/CommunityScope.module.css';
+import { publicationDepartmentFromUserInfo } from '../utils/community-publication-scope';
 
 export type ProjectPublicationStatus = 'published' | 'unpublished';
 /** Frontend view model; the owner-list adapter will supply unpublished records. */
@@ -270,7 +274,7 @@ function PublicationStatusFilter({ value, onChange }: {
   );
 }
 
-function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publicationFilter, projectItems, workspaceMemberId, statsWorkspaceId, statsWorkspaceMemberId, statsWorkspaceType, searchQuery = '', pendingPublishedProject, onPendingPublishedProjectVisible }: {
+function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publicationFilter, projectItems, workspaceMemberId, statsWorkspaceId, statsWorkspaceMemberId, statsWorkspaceType, searchQuery = '', sort = null, pendingPublishedProject, onPendingPublishedProjectVisible }: {
   refreshKey: number;
   onRefresh: () => void;
   username?: string | null;
@@ -282,6 +286,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
   statsWorkspaceMemberId?: string | null;
   statsWorkspaceType?: string | null;
   searchQuery?: string;
+  sort?: CommunitySkillSort | null;
   pendingPublishedProject?: PendingPublishedProject | null;
   onPendingPublishedProjectVisible?: (project: PendingPublishedProject) => void;
 }) {
@@ -560,14 +565,21 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
       ], searchQuery))
     : visibleItems;
 
-  if (searchedItems.length === 0) {
+  const sortedItems = sort ? sortCommunityResources(searchedItems.map((item) => ({
+    ...item,
+    peopleCount: marketplaceMetric(item.entry, 'previewUserCount'),
+    actionCount: marketplaceMetric(item.entry, 'reuseCount', 'remixCount', 'actionCount'),
+    updatedAt: marketplaceUpdatedAt(item.entry),
+  })), sort) : searchedItems;
+
+  if (sortedItems.length === 0) {
     return <PageEmptyState />;
   }
 
   return (
     <>
       <div className="recent-projects__row recent-projects__row--grid" data-testid="square-projects-grid">
-      {searchedItems.map(({ entry, publicationStatus }) => {
+      {sortedItems.map(({ entry, publicationStatus }) => {
         const title = entry.title ?? entry.name;
         const rawPublisherDisplayName = entry.publisher?.displayName;
         const publisherName = typeof rawPublisherDisplayName === 'string'
@@ -1064,6 +1076,10 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
   const [publishOpen, setPublishOpen] = useState(false);
   const [publicationFilter, setPublicationFilter] = useState<PublicationFilter>('all');
   const [communitySearchQuery, setCommunitySearchQuery] = useState('');
+  const [resourceRange, setResourceRange] = useState('all');
+  const [resourceSort, setResourceSort] = useState<CommunitySkillSort | null>(null);
+  const department = publicationDepartmentFromUserInfo(getStoredUserInfo());
+  const isDepartmentRange = resourceRange.startsWith('department:');
   const [skillCategoryControlsEl, setSkillCategoryControlsEl] = useState<HTMLElement | null>(null);
 
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
@@ -1272,8 +1288,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
         </div>
       </header>
 
-      <div className={isMyPublishes ? publishStyles.toolbar : undefined}>
-      <div className={`${styles.typeTabs} ${isMyPublishes ? publishStyles.tabs : ''}`} role="tablist">
+      <div className={communityStyles.toolbar}>
+      <div className={`${styles.typeTabs} ${communityStyles.tabs}`} role="tablist">
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -1293,9 +1309,23 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             <span>{t(tab.labelKey)}</span>
           </button>
         ))}
-        {!isMyPublishes ? (
-          <div className="recent-projects__controls">
-            <div className="recent-projects__search">
+      </div>
+          <div className={`recent-projects__controls ${communityStyles.controls}`} data-testid="community-resource-filters">
+            <div className={communityStyles.filterChoices}>
+              {isMyPublishes && activeTab === 'projects' ? (
+                <PublicationStatusFilter value={publicationFilter} onChange={setPublicationFilter} />
+              ) : null}
+              {activeTab === 'skill' || activeTab === 'mcp' ? (
+                <CommunityRangeFilter department={department} value={resourceRange} onChange={setResourceRange} />
+              ) : null}
+              {activeTab === 'skill' ? (
+                <fieldset disabled={isDepartmentRange} style={{ display: 'contents' }}>
+                  <span ref={setSkillCategoryControlsEl} style={{ display: 'contents' }} />
+                </fieldset>
+              ) : null}
+              {activeTab !== 'skill' ? <CommunitySortFilter value={resourceSort} onChange={setResourceSort} /> : null}
+            </div>
+            <div className={`recent-projects__search ${communityStyles.search}`}>
               <Icon name="search" size={14} aria-hidden />
               <input
                 type="search"
@@ -1315,19 +1345,17 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                 </button>
               ) : null}
             </div>
-            {activeTab === 'skill' ? (
-              <span ref={setSkillCategoryControlsEl} style={{ display: 'contents' }} />
-            ) : null}
           </div>
-        ) : null}
-      </div>
-
-      {isMyPublishes && activeTab === 'projects' ? (
-        <PublicationStatusFilter value={publicationFilter} onChange={setPublicationFilter} />
-      ) : null}
       </div>
 
       <div className={styles.content} role="tabpanel">
+      {isDepartmentRange && (activeTab === 'skill' || activeTab === 'mcp') ? (
+        <div role="status">
+          <PageEmptyState title={t('communityScope.contentUnavailable')} />
+          <p className={communityStyles.unavailableHint}>{t('communityScope.contentUnavailableHint')}</p>
+        </div>
+      ) : null}
+      <div style={isDepartmentRange && (activeTab === 'skill' || activeTab === 'mcp') ? { display: 'none' } : undefined}>
       {activeTab === 'projects' ? (
         <ProjectsPanel
           isMyPublishes={isMyPublishes}
@@ -1340,7 +1368,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           statsWorkspaceId={workspaceId}
           statsWorkspaceMemberId={workspaceMemberId}
           statsWorkspaceType={workspaceType}
-          searchQuery={!isMyPublishes ? communitySearchQuery : ''}
+          searchQuery={communitySearchQuery}
+          sort={resourceSort}
           pendingPublishedProject={pendingPublishedProject}
           onPendingPublishedProjectVisible={handlePendingPublishedProjectVisible}
         />
@@ -1353,18 +1382,18 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             sourceProvider={isMyPublishes ? null : COMMUNITY_SKILL_PROVIDERS}
             mode="square"
             scope="public"
-            controlsPortalTarget={!isMyPublishes ? skillCategoryControlsEl : null}
-            externalSearchQuery={!isMyPublishes ? communitySearchQuery : undefined}
+            controlsPortalTarget={skillCategoryControlsEl}
+            externalSearchQuery={communitySearchQuery}
           />
      ) : activeTab === 'mcp' ? (
-         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={!isMyPublishes ? communitySearchQuery : ''} />
+         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={communitySearchQuery} sort={resourceSort} />
      ) : activeTab === 'tool' ? (
        workspaceLoading ? (
          <div className={styles.folderEmpty}>
            <CenteredLoader label={t('personalScope.cloudToolLoading')} />
          </div>
        ) : (
-         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={!isMyPublishes ? communitySearchQuery : ''} />
+         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={communitySearchQuery} sort={resourceSort} />
        )
      ) : (
           <PlaceholderPanel
@@ -1373,6 +1402,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             note={t('squareScope.emptyNote')}
           />
       )}
+      </div>
       </div>
 
     </section>

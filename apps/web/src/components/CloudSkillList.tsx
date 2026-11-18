@@ -20,6 +20,7 @@ import { ResourceCard } from './ResourceCard';
 import { RemoveSharedResourceDialog } from './RemoveSharedResourceDialog';
 import { CommunityResourceStats } from './CommunityResourceStats';
 import styles from './CloudSkillList.module.css';
+import communityStyles from './community/CommunityScope.module.css';
 import {
   type TeamSkillCatalogResponse,
   SKILL_CATEGORIES,
@@ -159,7 +160,7 @@ export function CloudSkillList({
  const [confirmAction, setConfirmAction] = useState<{ type: 'unpublish' | 'delete'; item: CloudSkill } | null>(null);
  const [shareItem, setShareItem] = useState<CloudSkill | null>(null);
  const [removeShareId, setRemoveShareId] = useState<string | null>(null);
- const showCommunityControls = mode === 'square' && sourceProvider === 'all';
+ const showCommunityControls = mode === 'square' && (sourceProvider === 'all' || !!ownerMemberId);
  const useCommunityCatalog = mode === 'square' && scope === 'public' && !ownerMemberId
    && (sourceProvider === 'all' || sourceProvider === 'maas-skillhub' || sourceProvider === 'hdw');
  const catalogSearch = useCommunityCatalog ? '' : debouncedSearch;
@@ -651,6 +652,7 @@ useEffect(() => {
     : searchedSkills;
   const visibleSkills = showCommunityControls && sort ? sortCommunitySkills(filteredSkills, sort) : filteredSkills;
   const sortOptions = [
+    { value: null, label: t('communityScope.defaultSort') },
     { value: 'popular', label: t('communitySkills.sortPopular') },
     { value: 'updated', label: t('communitySkills.sortUpdated') },
   ] as const;
@@ -683,18 +685,19 @@ useEffect(() => {
     <div ref={categoryMenuRef} className="recent-projects__controls">
       <div className="recent-projects__filter-wrap">
         <Button
-          className={`${styles.filterToggle} recent-projects__select-toggle${activeCategory !== 'all' || openMenu === 'category' ? ' is-active' : ''}`}
+          className={`${styles.filterToggle} ${communityStyles.filterControl} recent-projects__select-toggle${activeCategory !== 'all' || openMenu === 'category' ? ' is-active' : ''}`}
+          aria-label={activeCategory === 'all' ? skillCategoryButtonLabel(locale) : skillCategoryLabel(activeCategory, locale)}
           aria-haspopup="menu"
           aria-expanded={openMenu === 'category'}
           onClick={() => setOpenMenu((open) => open === 'category' ? null : 'category')}
         >
-          {activeCategory === 'all' ? skillCategoryButtonLabel(locale) : skillCategoryLabel(activeCategory, locale)}
+          <span className={communityStyles.filterLabel} title={`${skillCategoryButtonLabel(locale)}${locale.startsWith('zh') ? '：' : ': '}${skillCategoryLabel(activeCategory, locale)}`}>{skillCategoryButtonLabel(locale)}{locale.startsWith('zh') ? '：' : ': '}{skillCategoryLabel(activeCategory, locale)}</span>
           <Icon name="chevron-down" size={13} />
         </Button>
         {openMenu === 'category' ? (
           <div
             ref={categoryMenuPanelRef}
-            className={`recent-projects__filter-menu is-align-${categoryMenuAlign}`}
+            className={`recent-projects__filter-menu is-align-${categoryMenuAlign} ${communityStyles.filterMenu}`}
             role="menu"
             aria-label={skillCategorySelectLabel(locale)}
           >
@@ -718,25 +721,25 @@ useEffect(() => {
       </div>
       <div className="recent-projects__filter-wrap">
         <Button
-          className={`${styles.filterToggle} recent-projects__select-toggle${sort || openMenu === 'sort' ? ' is-active' : ''}`}
+          className={`${styles.filterToggle} ${communityStyles.filterControl} recent-projects__select-toggle${sort || openMenu === 'sort' ? ' is-active' : ''}`}
           aria-label={t('communitySkills.sortAria')}
           aria-haspopup="menu"
           aria-expanded={openMenu === 'sort'}
           onClick={() => setOpenMenu((open) => open === 'sort' ? null : 'sort')}
         >
-          {sortOptions.find((option) => option.value === sort)?.label ?? t('communitySkills.sortAria')}
+          <span className={communityStyles.filterLabel} title={`${t('communitySkills.sortAria')}${locale.startsWith('zh') ? '：' : ': '}${sortOptions.find((option) => option.value === sort)?.label}`}>{t('communitySkills.sortAria')}{locale.startsWith('zh') ? '：' : ': '}{sortOptions.find((option) => option.value === sort)?.label}</span>
           <Icon name="chevron-down" size={13} />
         </Button>
         {openMenu === 'sort' ? (
           <div
             ref={categoryMenuPanelRef}
-            className={`recent-projects__filter-menu is-align-${categoryMenuAlign}`}
+            className={`recent-projects__filter-menu is-align-${categoryMenuAlign} ${communityStyles.filterMenu}`}
             role="menu"
             aria-label={t('communitySkills.sortAria')}
           >
             {sortOptions.map((option) => (
               <Button
-                key={option.value}
+                key={option.value ?? 'default'}
                 role="menuitemradio"
                 aria-checked={sort === option.value}
                 className={sort === option.value ? 'is-active' : undefined}

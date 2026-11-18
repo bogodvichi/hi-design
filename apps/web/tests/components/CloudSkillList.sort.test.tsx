@@ -34,8 +34,13 @@ it('sorts the merged catalog after Category, combines search and category withou
   const category = screen.getByRole('button', { name: '分类' });
   const sort = screen.getByRole('button', { name: '排序' });
   expect(category.compareDocumentPosition(sort) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(category).toHaveTextContent('分类：全部');
+  expect(sort).toHaveTextContent('排序：默认');
   chooseSort('最受欢迎');
   expect(titles()).toEqual(['Middle review', 'Popular review', 'Recent review']);
+  expect(sort).toHaveTextContent('排序：最受欢迎');
+  chooseSort('默认');
+  expect(titles()).toEqual(original);
   chooseSort('最近更新');
   expect(titles()).toEqual(['Recent review', 'Middle review', 'Popular review']);
   fireEvent.click(category);
