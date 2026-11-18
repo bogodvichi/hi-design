@@ -201,6 +201,11 @@ export interface RegisterCollabContextRoutesDeps {
    */
   fetchWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
   /**
+   * Fresh directory read for user-initiated activation. The new workspace can
+   * be committed upstream after the shared display lease was settled.
+   */
+  fetchFreshWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
+  /**
    * Force-refresh the membership authority after an invite continuation is
    * consumed. The consume mutates B before the daemon's settled directory
    * lease expires; refreshing here prevents the accepted Workspace from being
@@ -367,6 +372,8 @@ export function registerCollabContextRoutes(app: Express, deps: RegisterCollabCo
       ok: true,
       items: await listWorkspaceDirectory(),
     }));
+  const fetchFreshWorkspaceDirectory =
+    deps.fetchFreshWorkspaceDirectory ?? fetchWorkspaceDirectory;
   const sendWorkspaceVerificationFailure = (
     res: Response,
     verified: Exclude<
@@ -595,7 +602,7 @@ export function registerCollabContextRoutes(app: Express, deps: RegisterCollabCo
       return res.status(400).json({ error: 'missing_workspace_member_id' });
     }
 
-    const directoryResult = await fetchWorkspaceDirectory().catch(
+    const directoryResult = await fetchFreshWorkspaceDirectory().catch(
       (): WorkspaceDirectoryFetchResult => ({ ok: false, items: [] }),
     );
     if (!directoryResult.ok) {

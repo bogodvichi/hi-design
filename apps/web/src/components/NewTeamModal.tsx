@@ -1,19 +1,10 @@
-import { userFacingError } from '../utils/userFacingError';
-// Local "New team" creation form — calls the HDW create-team API.
-//
-// Replaces the old `teamConsoleUrl('create-team')` external link with an
-// in-client modal so the user can create a team workspace without leaving
-// the app. The form collects name, description, and invitees, then POSTs
-// to the HDW backend via the daemon proxy at `/api/hdw/api/team/add`.
-// The HDW API expects `workspace_name`, `owner_username`, `owner_displayname`,
-// `owner_email`, and `members[]` (each `{ username, displayname, email }`).
-
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { modalOverlay, modalContent } from '../motion';
 import { useT } from '../i18n';
 import { getStoredUsername, getStoredUserInfo } from '../auth/auth';
+import { userFacingError } from '../utils/userFacingError';
 import { Icon } from './Icon';
 import { PersonPicker, type Person } from './PersonPicker';
 import styles from './NewTeamModal.module.css';
@@ -29,13 +20,33 @@ export interface NewTeamCreatedResult {
   workspace_name: string;
   workspace_member_id: string;
   member_count: number;
+  irdms_project_id?: string | null;
+  workspace_kind?: 'irdms' | 'normal';
+}
+
+interface IrdmsProject {
+  projId?: string;
+  projNum?: string;
+  projName?: string;
+  [key: string]: unknown;
+}
+
+type ProjectTab = 'irdms' | 'other';
+
+function selectedIrdmsProjectRef(project: IrdmsProject): string {
+  return project.projNum?.trim() || project.projId?.trim() || '';
 }
 
 interface Props {
   open: boolean;
   onClose: () => void;
-  /** Called after the team is successfully created on the HDW backend. */
-  onCreated?: (result: NewTeamCreatedResult) => void;
+  onCreated?: (result: NewTeamCreatedResult) => void | Promise<void>;
+}
+
+function formatIrdmsProject(project: IrdmsProject): string {
+  const name = project.projName?.trim() || '';
+  const num = project.projNum?.trim() || '';
+  return num ? `（${num}）${name}` : name;
 }
 
 export function NewTeamModal({ open, onClose, onCreated }: Props) {
@@ -46,38 +57,84 @@ export function NewTeamModal({ open, onClose, onCreated }: Props) {
   );
 }
 
-function NewTeamModalBody({
-  onClose,
-  onCreated,
-}: Omit<Props, 'open'>) {
+function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
   const t = useT();
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const [activeTab, setActiveTab] = useState<ProjectTab>('irdms');
+  const [irdmsProject, setIrdmsProject] = useState<IrdmsProject | null>(null);
   const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [members, setMembers] = useState<Person[]>([]);
+  const [descriptions, setDescriptions] = useState<Record<ProjectTab, string>>({
+    irdms: '',
+    other: '',
+  });
+  const [membersByTab, setMembersByTab] = useState<Record<ProjectTab, Person[]>>({
+    irdms: [],
+    other: [],
+  });
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const trimmedName = name.trim();
+  const description = descriptions[activeTab];
+  const members = membersByTab[activeTab];
+  const projectName = activeTab === 'irdms' ? (irdmsProject?.projName ?? '') : name;
+  const trimmedName = projectName.trim();
   const canSubmit = trimmedName.length > 0 && !submitting;
 
-  // Focus the name input on mount; lock body scroll; close on Esc.
   useEffect(() => {
-    nameRef.current?.focus();
+    const requestNo = ++irdmsProjectInfoRequestNo;
+    if (activeTab !== 'irdms' || !irdmsProject) return;
+    const projectRef = selectedIrdmsProjectRef(irdmsProject);
+    if (!projectRef) return;
+
+    async function loadDescription() {
+      try {
+        const resp = await fetch('/api/hik/irdms/projectInfo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ irdmsProjectId: projectRef }),
+        });
+        const payload = await resp.json().catch(() => null) as {
+          ok?: boolean;
+          data?: { introDuction?: unknown };
+        } | null;
+        if (!payload?.ok) return;
+        const introduction = payload.data?.introDuction;
+        if (requestNo === irdmsProjectInfoRequestNo) {
+          setDescriptions((current) => ({
+            ...current,
+            irdms: typeof introduction === 'string' ? introduction.trim() : '',
+          }));
+        }
+      } catch {
+        // Description is supplementary; leave the current value intact.
+      }
+    }
+
+    void loadDescription();
+  }, [irdmsProject]);
+
+  useEffect(() => {
+    if (!irdmsProject) {
+      setDescriptions((current) => ({ ...current, irdms: '' }));
+    }
+  }, [irdmsProject]);
+
+  useEffect(() => {
+    if (activeTab === 'other') nameRef.current?.focus();
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [onClose]);
+  }, [activeTab, onClose]);
 
-  async function handleSubmit(e: FormEvent) {
-    e.preventDefault();
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
     if (!canSubmit) return;
 
     const ownerUsername = getStoredUsername();
@@ -102,30 +159,39 @@ function NewTeamModalBody({
           owner_username: ownerUsername,
           owner_displayname: ownerDisplayname,
           owner_email: ownerEmail,
-          members: members
-            .filter((p) => p.name !== ownerDisplayname)
-            .map((p) => ({
-              username: p.email ? p.email.split('@')[0] : p.name,
-              displayname: p.name,
-              email: p.email || null,
+          irdms_project_id:
+            activeTab === 'irdms' && irdmsProject?.projId?.trim()
+              ? irdmsProject.projId.trim()
+              : null,
+          irdms_project_num:
+            activeTab === 'irdms' && irdmsProject?.projNum?.trim()
+              ? irdmsProject.projNum.trim()
+              : null,
+          description: descriptions[activeTab].trim(),
+          members: membersByTab[activeTab]
+            .filter((person) => person.name !== ownerDisplayname)
+            .map((person) => ({
+              username: person.email ? person.email.split('@')[0] : person.name,
+              displayname: person.name,
+              email: person.email || null,
             })),
         }),
       });
 
       const data = await resp.json().catch(() => null);
-
       if (!resp.ok || data?.code !== 0) {
-        const msg = data?.error || data?.msg || `HTTP ${resp.status}`;
-        setError(msg);
+        setError(data?.error || data?.msg || `HTTP ${resp.status}`);
         return;
       }
 
+      await onCreated?.(data?.data ?? {});
+
+      setIrdmsProject(null);
       setName('');
-      setDescription('');
-      setMembers([]);
-      onCreated?.(data?.data ?? {});
+      setDescriptions({ irdms: '', other: '' });
+      setMembersByTab({ irdms: [], other: [] });
       onClose();
-    } catch (err: any) {
+    } catch (err) {
       setError(userFacingError(err, t, 'feedback.saveFailed'));
     } finally {
       setSubmitting(false);
@@ -133,7 +199,8 @@ function NewTeamModalBody({
   }
 
   return (
-    <motion.div data-dialog-backdrop=""
+    <motion.div
+      data-dialog-backdrop=""
       className={styles.backdrop}
       variants={modalOverlay}
       initial="hidden"
@@ -152,63 +219,134 @@ function NewTeamModalBody({
         aria-labelledby="new-team-title"
       >
         <header data-dialog-part="header" className={styles.head}>
-          <div className={styles.headLeft}>
+          <div className={styles.headTop}>
             <h2 data-dialog-part="title" id="new-team-title" className={styles.title}>
               {t('newTeam.title')}
             </h2>
+            <button
+              data-dialog-part="close"
+              type="button"
+              className={styles.close}
+              onClick={onClose}
+              disabled={submitting}
+              aria-label={t('newTeam.close')}
+            >
+              <Icon name="close" size={16} />
+            </button>
           </div>
-          <button
-            data-dialog-part="close"
-            type="button"
-            className={styles.close}
-            onClick={onClose}
-            disabled={submitting}
-            aria-label={t('newTeam.close')}
-          >
-            <Icon name="close" size={16} />
-          </button>
+          <div className={styles.tabs} role="tablist" aria-label={t('newTeam.tabsLabel')}>
+            <button
+              type="button"
+              className={activeTab === 'irdms' ? styles.tabActive : styles.tab}
+              role="tab"
+              aria-selected={activeTab === 'irdms'}
+              disabled={submitting}
+              onClick={() => setActiveTab('irdms')}
+            >
+              {t('newTeam.tabIrdms')}
+            </button>
+            <button
+              type="button"
+              className={activeTab === 'other' ? styles.tabActive : styles.tab}
+              role="tab"
+              aria-selected={activeTab === 'other'}
+              disabled={submitting}
+              onClick={() => setActiveTab('other')}
+            >
+              {t('newTeam.tabOther')}
+            </button>
+          </div>
         </header>
 
         <form data-dialog-part="form" onSubmit={handleSubmit}>
           <div data-dialog-part="body" className={styles.body}>
-            <label data-dialog-field="" className={styles.field}>
-              <span className={styles.label}>
-                {t('newTeam.nameLabel')}
-                <span className={styles.required}>*</span>
-              </span>
-              <input
-                data-dialog-control=""
-                ref={nameRef}
-                type="text"
-                className={styles.input}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={t('newTeam.namePlaceholder')}
-                maxLength={64}
-                autoComplete="off"
-                disabled={submitting}
-              />
-            </label>
-            <label data-dialog-field="" className={styles.field}>
-              <span className={styles.label}>{t('newTeam.descriptionLabel')}</span>
+            {activeTab === 'irdms' ? (
+              <div data-dialog-field="" className={styles.field}>
+                <label className={styles.label} htmlFor="new-team-irdms-project">
+                  {t('newTeam.nameLabel')}
+                  <span className={styles.required}>*</span>
+                </label>
+                <IrdmsProjectPicker
+                  value={irdmsProject}
+                  onChange={setIrdmsProject}
+                  disabled={submitting}
+                  onCreateOtherProject={() => setActiveTab('other')}
+                />
+              </div>
+            ) : (
+              <div data-dialog-field="" className={styles.field}>
+                <label className={styles.label} htmlFor="new-team-project-name">
+                  {t('newTeam.nameLabel')}
+                  <span className={styles.required}>*</span>
+                </label>
+                <div className={`${styles.inputWrap} ${name ? styles.inputWrapWithAction : ''}`}>
+                  <input
+                    data-dialog-control=""
+                    ref={nameRef}
+                    id="new-team-project-name"
+                    type="text"
+                    className={styles.input}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
+                    placeholder={t('newTeam.namePlaceholder')}
+                    maxLength={64}
+                    autoComplete="off"
+                    disabled={submitting}
+                  />
+                  {name ? (
+                    <button
+                      type="button"
+                      className={styles.inputIconButton}
+                      onClick={() => {
+                        setName('');
+                        nameRef.current?.focus();
+                      }}
+                      aria-label={t('newTeam.clearInput')}
+                      disabled={submitting}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )}
+
+            <div data-dialog-field="" className={styles.field}>
+              <label className={styles.label} htmlFor="new-team-description">
+                {t('newTeam.descriptionLabel')}
+              </label>
               <textarea
                 data-dialog-control=""
+                id="new-team-description"
                 className={styles.textarea}
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(event) => {
+                  if (activeTab === 'irdms' && irdmsProject) return;
+                  setDescriptions((current) => ({ ...current, [activeTab]: event.target.value }));
+                }}
                 placeholder={t('newTeam.descriptionPlaceholder')}
                 maxLength={280}
                 rows={3}
                 disabled={submitting}
+                readOnly={activeTab === 'irdms' && irdmsProject != null}
               />
-            </label>
+            </div>
+
             <div data-dialog-field="" className={styles.field}>
               <span className={styles.label}>{t('newTeam.inviteLabel')}</span>
-              <PersonPicker selected={members} onChange={setMembers} multiple />
+              <PersonPicker
+                selected={members}
+                onChange={(nextMembers) => {
+                  setMembersByTab((current) => ({ ...current, [activeTab]: nextMembers }));
+                }}
+                multiple
+              />
               <p className={styles.hint}>{t('newTeam.inviteHint')}</p>
             </div>
+
             {error ? <p className={styles.error}>{error}</p> : null}
           </div>
+
           <div data-dialog-part="footer" className={styles.foot}>
             <span className={styles.ownerHint}>{t('newTeam.ownerHint')}</span>
             <div data-dialog-part="actions" className={styles.actions}>
@@ -223,5 +361,230 @@ function NewTeamModalBody({
         </form>
       </motion.div>
     </motion.div>
+  );
+}
+
+let irdmsProjectRequestNo = 0;
+let irdmsProjectInfoRequestNo = 0;
+
+function IrdmsProjectPicker({
+  value,
+  onChange,
+  disabled,
+  onCreateOtherProject,
+}: {
+  value: IrdmsProject | null;
+  onChange: (project: IrdmsProject | null) => void;
+  disabled: boolean;
+  onCreateOtherProject: () => void;
+}) {
+  const t = useT();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [query, setQuery] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [focused, setFocused] = useState(false);
+  const [results, setResults] = useState<IrdmsProject[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
+  const shouldFocusInputRef = useRef(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(query.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [query]);
+
+  useEffect(() => {
+    if (disabled || (!focused && !debounced)) return;
+
+    const requestNo = ++irdmsProjectRequestNo;
+    setLoading(true);
+    setLoadFailed(false);
+    fetch('/api/hik/irdms/projectList', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ searchText: debounced, page: 1, rows: 6 }),
+    })
+      .then(async (resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.json() as Promise<{ ok?: boolean; data?: { rows?: unknown } }>;
+      })
+      .then((payload) => {
+        if (requestNo !== irdmsProjectRequestNo) return;
+        if (!payload.ok || !Array.isArray(payload.data?.rows)) {
+          throw new Error(payload.ok === false ? 'IRDMS_ERROR' : 'INVALID_RESPONSE');
+        }
+        setResults((payload.data.rows as IrdmsProject[]).slice(0, 6));
+        setActiveIdx(0);
+        setOpen(true);
+      })
+      .catch(() => {
+        if (requestNo !== irdmsProjectRequestNo) return;
+        setResults([]);
+        setLoadFailed(true);
+        setOpen(true);
+      })
+      .finally(() => {
+        if (requestNo === irdmsProjectRequestNo) setLoading(false);
+      });
+  }, [debounced, disabled, focused]);
+
+  useEffect(() => {
+    if (!value && shouldFocusInputRef.current) {
+      shouldFocusInputRef.current = false;
+      inputRef.current?.focus();
+    }
+  }, [value]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  function handleSelect(project: IrdmsProject) {
+    onChange(project);
+    setQuery('');
+    setDebounced('');
+    setResults([]);
+    setOpen(false);
+    setFocused(false);
+    inputRef.current?.blur();
+  }
+
+  function clearSelection() {
+    shouldFocusInputRef.current = true;
+    onChange(null);
+    setQuery('');
+    setDebounced('');
+    setResults([]);
+    setFocused(true);
+    setOpen(true);
+  }
+
+  const showDropdown = open && focused;
+  const showEmpty = showDropdown && !loading && !loadFailed && results.length === 0;
+
+  return (
+    <div className={styles.picker} ref={wrapRef}>
+      {value ? (
+        <div className={styles.selectedProject}>
+          <span className={styles.selectedProjectName}>{formatIrdmsProject(value)}</span>
+          <button
+            type="button"
+            className={styles.inputIconButtonStatic}
+            onClick={clearSelection}
+            aria-label={t('newTeam.clearSelection')}
+            disabled={disabled}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      ) : (
+        <div className={`${styles.inputWrap} ${query ? styles.inputWrapWithAction : ''}`}>
+          <input
+            ref={inputRef}
+            id="new-team-irdms-project"
+            type="text"
+            className={styles.input}
+            value={query}
+            placeholder={t('newTeam.irdmsProjectNamePlaceholder')}
+            maxLength={120}
+            autoComplete="off"
+            disabled={disabled}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              if (value) onChange(null);
+            }}
+            onFocus={() => {
+              setFocused(true);
+              setOpen(true);
+            }}
+            onBlur={() => setFocused(false)}
+            onKeyDown={(event) => {
+              if (!open || !results.length) return;
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setActiveIdx((index) => Math.min(index + 1, results.length - 1));
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setActiveIdx((index) => Math.max(index - 1, 0));
+              } else if (event.key === 'Enter') {
+                event.preventDefault();
+                const project = results[activeIdx];
+                if (project) handleSelect(project);
+              } else if (event.key === 'Escape') {
+                setOpen(false);
+              }
+            }}
+          />
+          {query ? (
+            <button
+              type="button"
+              className={styles.inputIconButton}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setQuery('');
+                setDebounced('');
+                inputRef.current?.focus();
+              }}
+              aria-label={t('newTeam.clearInput')}
+              disabled={disabled}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          ) : null}
+          <span className={styles.inputSuffixIcon} aria-hidden>
+            <Icon name="search" size={14} />
+          </span>
+          {showDropdown ? (
+            <div
+              className={styles.pickerDropdown}
+              role="listbox"
+              aria-label={t('newTeam.irdmsProjectNameLabel')}
+            >
+              {loading ? <div className={styles.pickerEmpty}>{t('newTeam.irdmsLoading')}</div> : null}
+              {!loading && loadFailed ? (
+                <div className={styles.pickerEmpty}>{t('newTeam.irdmsLoadFailed')}</div>
+              ) : null}
+              {showEmpty ? (
+                <div className={styles.pickerEmpty}>
+                  {t('newTeam.irdmsEmptyPrefix')}
+                  <button
+                    type="button"
+                    className={styles.linkButton}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={onCreateOtherProject}
+                  >
+                    {t('newTeam.irdmsEmptyAction')}
+                  </button>
+                </div>
+              ) : null}
+              {!loading && !loadFailed && results.map((project, index) => (
+                <button
+                  key={project.projNum || `${project.projName}-${index}`}
+                  type="button"
+                  role="option"
+                  aria-selected={index === activeIdx}
+                  className={`${styles.pickerItem} ${index === activeIdx ? styles.pickerItemActive : ''}`}
+                  onMouseEnter={() => setActiveIdx(index)}
+                  onMouseDown={(event) => {
+                    event.preventDefault();
+                    handleSelect(project);
+                  }}
+                >
+                  <span className={styles.pickerItemName}>{formatIrdmsProject(project)}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
   );
 }

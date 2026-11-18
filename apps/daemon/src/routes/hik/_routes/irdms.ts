@@ -22,6 +22,9 @@ export interface RegisterHikIrdmsRoutesDeps {
 /** 项目列表查询接口。 */
 const IRDMS_PROJECT_LIST_URL = `${IRDMS_BASE}/webApi/irdms-view-pm/view/projectList/getProjectList`;
 
+/** 项目详情查询接口，上游要求项目编号放在 `projnum` query 参数里。 */
+const IRDMS_PROJECT_INFO_URL = `${IRDMS_BASE}/webApi/projectoverview/tIpdPmProject/getProjectInfoByNum`;
+
 /** 项目列表查询默认参数，对齐 IRDMS 前端「项目列表」页请求体。 */
 const IRDMS_PROJECT_LIST_DEFAULTS: Record<string, unknown> = {
   belongTo: 'pm_proList',
@@ -88,6 +91,17 @@ export function buildIrdmsProjectListPayload(body: unknown): Record<string, unkn
     payload.time = `${now.getFullYear()}-${isoWeekNumber(now)}`;
   }
   return payload;
+}
+
+function readIrdmsProjectId(req: any): string | null {
+  const bodyValue = req.body && typeof req.body === 'object' ? req.body.irdmsProjectId : undefined;
+  const queryValue = req.query.irdmsProjectId;
+  const value = typeof bodyValue === 'string'
+    ? bodyValue
+    : Array.isArray(queryValue)
+      ? queryValue[0]
+      : queryValue;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
 export function registerHikIrdmsRoutes(app: Express, deps: RegisterHikIrdmsRoutesDeps): void {
@@ -157,6 +171,45 @@ export function registerHikIrdmsRoutes(app: Express, deps: RegisterHikIrdmsRoute
         return sendApiError(res, 401, 'UNAUTHORIZED', err.message);
       }
       return sendApiError(res, 502, 'BAD_GATEWAY', 'irdms projectList failed: ' + (err?.message || String(err)));
+    }
+  });
+
+  /**
+   * POST /api/hik/irdms/projectInfo — IRDMS 项目详情查询。
+   *
+   * 调用方统一传 `irdmsProjectId`；转发前映射为上游要求的 `projnum`
+   * query 参数。返回上游 `{ code, data, msg }` 的归一化结果。
+   */
+  app.post('/api/hik/irdms/projectInfo', async (req, res) => {
+    const irdmsProjectId = readIrdmsProjectId(req);
+    if (!irdmsProjectId) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'irdmsProjectId is required');
+    }
+
+    const url = new URL(IRDMS_PROJECT_INFO_URL);
+    url.searchParams.set('projnum', irdmsProjectId);
+
+    try {
+      const result = await irdmsPost(dataDir, url.toString());
+      let upstream: any;
+      try {
+        upstream = JSON.parse(result.body);
+      } catch {
+        return sendApiError(res, 502, 'BAD_GATEWAY', 'irdms projectInfo bad response');
+      }
+
+      const code = upstream?.code;
+      return res.json({
+        ok: upstream?.success === true || code === 0 || code === '0' || code === 200 || code === '200',
+        msg: upstream?.msg ?? upstream?.message ?? '',
+        data: upstream?.data,
+        status: result.status,
+      });
+    } catch (err: any) {
+      if (err instanceof IrdmsUnauthorizedError) {
+        return sendApiError(res, 401, 'UNAUTHORIZED', err.message);
+      }
+      return sendApiError(res, 502, 'BAD_GATEWAY', 'irdms projectInfo failed: ' + (err?.message || String(err)));
     }
   });
 }

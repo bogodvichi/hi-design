@@ -29,10 +29,12 @@ export interface RegisterHdwRoutesDeps {
   db?: SqliteDb;
   /** Environment override used by tests and embedded launchers. */
   env?: NodeJS.ProcessEnv;
+  /** Called after a successful upstream HDW workspace mutation. */
+  onWorkspaceMutation?: (result: unknown) => Promise<void> | void;
 }
 
 export function registerHdwRoutes(app: Express, deps: RegisterHdwRoutesDeps): void {
-  const { sendApiError, dataDir, db, env } = deps;
+  const { sendApiError, dataDir, db, env, onWorkspaceMutation } = deps;
   app.get('/api/hdw/runtime-config', (_req, res) => {
     const body: HdwRuntimeConfigResponse = {
       sharePublicBase: resolveHdwSharePublicBase(env),
@@ -40,7 +42,19 @@ export function registerHdwRoutes(app: Express, deps: RegisterHdwRoutesDeps): vo
     res.setHeader('Cache-Control', 'no-store');
     res.json(body);
   });
-  app.use('/api/hdw/api', createHdwProxyHandler(sendApiError, dataDir, undefined, db));
+  app.use('/api/hdw/api', createHdwProxyHandler(
+    sendApiError,
+    dataDir,
+    undefined,
+    db,
+    onWorkspaceMutation
+      ? {
+          path: '/api/team/add',
+          method: 'POST',
+          onMutation: onWorkspaceMutation,
+        }
+      : undefined,
+  ));
   // Public share-link viewer: /api/hdw/share/:token -> HDW /hdw/share/:token
   app.use('/api/hdw/share', createHdwProxyHandler(sendApiError, dataDir, '/share'));
 }
@@ -63,6 +77,11 @@ function createHdwProxyHandler(
   dataDir?: string,
   pathSuffix?: string,
   db?: SqliteDb,
+  workspaceMutation?: {
+    path: string;
+    method: string;
+    onMutation?: (result: unknown) => Promise<void> | void;
+  },
 ) {
  return (req: any, res: any) => {
    // Express app.use('/api/hdw/api', ...) 剥掉 mount 前缀后，req.url 形如
@@ -80,7 +99,7 @@ function createHdwProxyHandler(
       injectCommentsAndProxy(req, res, targetUrl, sendApiError, dataDir, db);
       return;
     }
-    proxyToUpstream(req, res, targetUrl, sendApiError, dataDir);
+    proxyToUpstream(req, res, targetUrl, sendApiError, dataDir, workspaceMutation);
   };
 }
 /**
@@ -124,6 +143,11 @@ function proxyToUpstream(
   targetUrl: URL,
   sendApiError: (...args: any[]) => any,
   dataDir?: string,
+  workspaceMutation?: {
+    path: string;
+    method: string;
+    onMutation?: (result: unknown) => Promise<void> | void;
+  },
 ): void {
   const doReq = (u: URL, redirects: number) => {
     if (u.origin !== targetUrl.origin) {
@@ -186,8 +210,25 @@ function proxyToUpstream(
       if (isText) {
         const chunks: Buffer[] = [];
         resp.on('data', (c: Buffer) => chunks.push(c));
-        resp.on('end', () => {
+        resp.on('end', async () => {
           const body = Buffer.concat(chunks).toString('utf8');
+          const isWorkspaceMutation =
+            workspaceMutation?.onMutation
+            && method === workspaceMutation.method
+            && targetUrl.pathname.replace(/\/+$/, '').endsWith(workspaceMutation.path);
+          if (isWorkspaceMutation && workspaceMutation?.onMutation) {
+            try {
+              const payload = JSON.parse(body) as {
+                code?: number;
+                data?: unknown;
+              } | null;
+              if (status >= 200 && status < 300 && payload?.code === 0) {
+                await workspaceMutation.onMutation?.(payload.data);
+              }
+            } catch (error) {
+              console.warn('HDW workspace mutation refresh failed:', error);
+            }
+          }
           if (!res.headersSent) {
             copyResponseHeaders(resp, res);
             res.status(status);

@@ -120,6 +120,12 @@ export function ProjectSearchModal({
     <div data-dialog-backdrop=""
       className="project-search-backdrop"
       role="presentation"
+      onMouseDown={(event) => {
+        // Close only when the press lands on the scrim itself. Mousedown (not
+        // click) pairs with the card's stopPropagation below, so a drag that
+        // starts inside the card and releases on the mask won't dismiss it.
+        if (event.target === event.currentTarget) onClose();
+      }}
     >
       <div
         data-dialog-surface="standard"

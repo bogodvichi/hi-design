@@ -754,7 +754,7 @@ export function TeamTreeSection({
           <span className="entry-nav-rail__btn-icon" aria-hidden>
             <Icon name="plus" size={18} />
           </span>
-          <span className="entry-nav-rail__btn-label">{t('workspaceSwitcher.createTeam')}</span>
+          <span className="entry-nav-rail__btn-label">{t('workspaceSwitcher.createProject')}</span>
         </button>
       </div>
     </div>

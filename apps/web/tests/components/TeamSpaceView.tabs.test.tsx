@@ -1,15 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
 import { useRoute } from '../../src/router';
 
-vi.mock('../../src/components/CloudSkillList', () => ({ CloudSkillList: () => <div>Skill content</div> }));
-vi.mock('../../src/components/CloudMcpList', () => ({ CloudMcpList: () => <div>MCP content</div> }));
-vi.mock('../../src/components/AddSkillDialog', () => ({ AddSkillDialog: () => null }));
-vi.mock('../../src/components/AddMcpDialog', () => ({ AddMcpDialog: () => null }));
 vi.mock('../../src/auth/auth', async (original) => ({ ...await original<typeof import('../../src/auth/auth')>(), getStoredUsername: () => 'teammate' }));
 vi.mock('../../src/utils/deterministicId', async (original) => ({ ...await original<typeof import('../../src/utils/deterministicId')>(), getTeamMemberId: async () => 'member-1' }));
 
@@ -26,11 +22,11 @@ beforeEach(() => {
     if (url === '/api/workspace/directory') {
       return Response.json({ items: [{
         workspaceId: 'team-1', workspaceName: 'Design Team', workspaceType: 'team',
-        workspaceMemberId: 'member-1', role: 'member', memberStatus: 'active',
+        workspaceMemberId: 'member-1', role: 'owner', memberStatus: 'active',
         lifecycleState: 'active', isDefaultTeam: false,
       }] });
     }
-    if (url === '/api/hdw/api/team/team-1/member/member-1') return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'member' } });
+    if (url === '/api/hdw/api/team/team-1/member/member-1') return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'owner' } });
     if (url === '/api/workspace/members') {
       return Response.json({ members: [{
         memberId: 'member-1', displayName: 'Design teammate', role: 'member',
@@ -55,11 +51,12 @@ afterEach(() => {
 });
 
 describe('team space tab navigation', () => {
-  it.each(['skill', 'mcp'])('keeps Members selected after switching from %s', async (tab) => {
+  it.each(['library', 'deliverables'])('keeps Members selected after switching from %s', async (tab) => {
     window.history.replaceState(null, '', `/team/team-1/${tab}`);
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
 
-    const resourceTab = await screen.findByRole('tab', { name: tab.toUpperCase() });
+    const tabLabel = tab === 'library' ? 'Library' : 'Deliverables preview';
+    const resourceTab = await screen.findByRole('tab', { name: tabLabel });
     expect(resourceTab.getAttribute('aria-selected')).toBe('true');
     await act(async () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
@@ -67,8 +64,65 @@ describe('team space tab navigation', () => {
 
     expect(window.location.pathname).toBe('/team/team-1/members');
     expect(screen.getByRole('tab', { name: 'Members' }).getAttribute('aria-selected')).toBe('true');
-    expect(screen.getByRole('tab', { name: 'Projects' }).getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByRole('tab', { name: 'Tasks' }).getAttribute('aria-selected')).toBe('false');
     expect(await screen.findByText('Design teammate')).toBeTruthy();
+  });
+
+  it('opens the reserved tabs directly from their routes', async () => {
+    window.history.replaceState(null, '', '/team/team-1/library');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+
+    expect(await screen.findByTestId('library-panel-placeholder')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Library' }).getAttribute('aria-selected')).toBe('true');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Deliverables preview' }));
+    });
+
+    expect(window.location.pathname).toBe('/team/team-1/deliverables');
+    expect(screen.getByTestId('deliverables-panel-placeholder')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Deliverables preview' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('shows tab-specific header actions for managers', async () => {
+    window.history.replaceState(null, '', '/team/team-1');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+
+    await screen.findByRole('button', { name: 'New task' });
+    expect(screen.getByRole('button', { name: 'New group' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Project settings' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Invite member' })).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+    });
+
+    expect(screen.getByRole('button', { name: 'Invite member' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Project settings' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
+  });
+
+  it('shows a fullscreen action for deliverables and exits on Escape', async () => {
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+
+    const panel = await screen.findByTestId('deliverables-panel-placeholder');
+    const surface = panel.parentElement as HTMLDivElement;
+    Object.defineProperty(surface, 'requestFullscreen', {
+      configurable: true,
+      value: vi.fn(() => Promise.resolve()),
+    });
+    const fullscreenButton = screen.getByRole('button', { name: 'Fullscreen' });
+    fireEvent.click(fullscreenButton);
+    expect(surface.className).toContain('deliverablesSurfaceFullscreen');
+    expect(within(surface).getByRole('button', { name: 'Exit fullscreen' })).toBeTruthy();
+    expect(screen.getByText('Press Esc to exit fullscreen')).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(surface.className).not.toContain('deliverablesSurfaceFullscreen');
+    expect(screen.getByRole('button', { name: 'Fullscreen' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).toBeNull();
+    expect(screen.queryByText('Press Esc to exit fullscreen')).toBeNull();
   });
 
   it('lets a member enter and exit project multiselect without management permissions', async () => {

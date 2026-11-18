@@ -245,4 +245,38 @@ describe('IRDMS routes use the shared CAS-backed session', () => {
     expect(mocks.rawRequest).not.toHaveBeenCalled();
     expect(mocks.writeSession).not.toHaveBeenCalled();
   });
+
+  it('maps irdmsProjectId to the upstream projnum query for projectInfo', async () => {
+    mocks.readSession.mockReturnValue(ssoSession([ssoCookie], [irdmsCookie]));
+    mocks.rawRequest.mockResolvedValueOnce(upstreamResult(JSON.stringify({
+      message: '',
+      code: '200',
+      data: { projNum: 'PJ03TD20261009299', projName: 'AI套件V1.3.0' },
+      count: 0,
+      msg: '',
+    })));
+
+    const response = await fetch(`${base}/api/hik/irdms/projectInfo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ irdmsProjectId: 'PJ03TD20261009299' }),
+    });
+    const payload = await response.json() as any;
+
+    expect(response.status).toBe(200);
+    expect(payload.ok).toBe(true);
+    expect(payload.msg).toBe('');
+    expect(payload.data).toEqual({
+      projNum: 'PJ03TD20261009299',
+      projName: 'AI套件V1.3.0',
+    });
+    expect(mocks.rawRequest).toHaveBeenCalledTimes(1);
+    expect(mocks.rawRequest.mock.calls[0]![0]).toBe('POST');
+    expect(mocks.rawRequest.mock.calls[0]![1]).toBe(
+      'https://irdmspro.hikvision.com.cn/webApi/projectoverview/tIpdPmProject/getProjectInfoByNum?projnum=PJ03TD20261009299',
+    );
+    expect(mocks.rawRequest.mock.calls[0]![3]!.extraHeaders).toEqual(
+      expect.objectContaining({ Cookie: 'linkserver_session=session-1' }),
+    );
+  });
 });

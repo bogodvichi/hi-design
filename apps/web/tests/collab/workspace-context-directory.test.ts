@@ -21,11 +21,13 @@ describe('workspaceContextFromDirectoryItem', () => {
       role: 'admin',
       memberStatus: 'active',
       lifecycleState: 'active',
+      workspaceKind: 'irdms',
       displayName: 'Current User',
       avatarUrl: 'https://example.test/current-user.jpg',
     });
     expect(context.isDefaultTeam).toBe(true);
     expect(context.isSharedSpace).toBe(true);
+    expect(context.workspaceKind).toBe('irdms');
     expect(context.displayName).toBe('Current User');
     expect(context.avatarUrl).toBe('https://example.test/current-user.jpg');
   });
@@ -52,11 +54,13 @@ describe('workspaceDirectoryItemFromContext', () => {
       workspaceName: '共享空间',
       isDefaultTeam: true,
       isSharedSpace: true,
+      workspaceKind: 'irdms',
       displayName: 'Current User',
       avatarUrl: 'https://example.test/current-user.jpg',
     });
     expect(item.isDefaultTeam).toBe(true);
     expect(item.isSharedSpace).toBe(true);
+    expect(item.workspaceKind).toBe('irdms');
     expect(item.displayName).toBe('Current User');
     expect(item.avatarUrl).toBe('https://example.test/current-user.jpg');
   });

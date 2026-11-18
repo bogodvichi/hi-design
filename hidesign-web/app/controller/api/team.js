@@ -10,6 +10,13 @@ const Controller = require('egg').Controller;
 const ALLOWED_ROLES = ['admin', 'member', 'guest'];
 const DEFAULT_ROLE = 'member';
 
+function normalizeIrdmsProjectRef(value) {
+  if (typeof value === 'string') return value.trim() || null;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (typeof value === 'bigint') return value.toString();
+  return null;
+}
+
 class TeamController extends Controller {
   getKnex() {
     if (!this._knex) {
@@ -43,12 +50,17 @@ class TeamController extends Controller {
   async add() {
     const { ctx } = this;
     const {
-      workspace_name: workspaceName,
-      owner_username: ownerUsername,
+      workspace_name: workspaceNameRaw,
+      owner_username: ownerUsernameRaw,
       owner_displayname: ownerDisplayname,
       owner_email: ownerEmail,
       members = [],
+      irdms_project_id: irdmsProjectIdRaw,
+      irdms_project_num: irdmsProjectNumRaw,
+      description,
     } = ctx.request.body;
+    const workspaceName = typeof workspaceNameRaw === 'string' ? workspaceNameRaw.trim() : workspaceNameRaw;
+    const ownerUsername = typeof ownerUsernameRaw === 'string' ? ownerUsernameRaw.trim() : ownerUsernameRaw;
 
     if (!workspaceName || !ownerUsername) {
       ctx.body = { code: -1, msg: 'FAIL', error: '缺少必要参数 workspace_name 或 owner_username' };
@@ -57,15 +69,27 @@ class TeamController extends Controller {
 
     const workspaceId = createTeamId();
     const now = new Date();
+    const irdmsProjectId = normalizeIrdmsProjectRef(irdmsProjectIdRaw)
+      || normalizeIrdmsProjectRef(irdmsProjectNumRaw);
+    const irdmsDescription = typeof description === 'string' ? description.trim() : '';
 
     try {
       const result = await this.getKnex().transaction(async trx => {
+        const duplicate = await trx('workspaces')
+          .where({
+            owner_username: ownerUsername,
+            workspace_name: workspaceName,
+          })
+          .first();
+        if (duplicate) return { duplicate: true };
+
         // 1. 写入团队主表
         await trx('workspaces').insert({
           workspace_id: workspaceId,
           workspace_name: workspaceName,
           owner_username: ownerUsername,
           owner_displayname: ownerDisplayname || null,
+          description: irdmsProjectId ? null : (irdmsDescription || null),
           created_at: now,
           updated_at: now,
         });
@@ -101,8 +125,22 @@ class TeamController extends Controller {
         }
 
         await trx('workspace_members').insert(memberRows);
+        if (irdmsProjectId) {
+          await trx('workspace_irdms_refs').insert({
+            workspace_id: workspaceId,
+            irdms_project_id: irdmsProjectId,
+            description: irdmsDescription || null,
+            created_at: now,
+            updated_at: now,
+          });
+        }
         return memberRows.length;
       });
+
+      if (result?.duplicate) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '同一用户下项目名称已存在' };
+        return;
+      }
 
       ctx.body = {
         code: 0,
@@ -112,6 +150,8 @@ class TeamController extends Controller {
           workspace_name: workspaceName,
           workspace_member_id: getTeamMemberId(workspaceId, ownerUsername),
           member_count: result,
+          irdms_project_id: irdmsProjectId,
+          workspace_kind: irdmsProjectId ? 'irdms' : 'normal',
         },
       };
     } catch (err) {
@@ -291,8 +331,9 @@ class TeamController extends Controller {
 
     try {
       const k = this.getKnex();
-      const teams = await k('workspaces as w')
+      const teams = (await k('workspaces as w')
         .join('workspace_members as m', 'w.workspace_id', 'm.workspace_id')
+        .leftJoin('workspace_irdms_refs as ir', 'ir.workspace_id', 'w.workspace_id')
         .select(
           'w.workspace_id',
           'w.workspace_name',
@@ -301,11 +342,16 @@ class TeamController extends Controller {
           'w.created_at',
           'm.workspace_member_id',
           'm.role',
-          'm.created_at as joined_at'
+          'm.created_at as joined_at',
+          'ir.irdms_project_id'
         )
         .where('m.username', username)
         .whereNot('w.workspace_id', getSharedSpaceTeamId())
-        .orderBy('w.created_at', 'asc');
+        .orderBy('w.created_at', 'asc'))
+        .map(team => ({
+          ...team,
+          workspace_kind: team.irdms_project_id ? 'irdms' : 'normal',
+        }));
 
       ctx.body = {
         code: 0,

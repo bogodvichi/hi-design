@@ -17,10 +17,13 @@ CREATE TABLE IF NOT EXISTS workspaces (
     workspace_name      VARCHAR(255) NOT NULL,
     owner_username      VARCHAR(128) NOT NULL,
     owner_displayname   VARCHAR(128),
+    description         TEXT,
     owner_email         VARCHAR(255),
+    description         TEXT,
     created_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (workspace_id)
+    PRIMARY KEY (workspace_id),
+    UNIQUE (owner_username, workspace_name)
 );
 DROP TRIGGER IF EXISTS trg_workspaces_updated ON workspaces;
 CREATE TRIGGER trg_workspaces_updated BEFORE UPDATE ON workspaces

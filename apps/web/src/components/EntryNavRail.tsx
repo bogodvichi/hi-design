@@ -62,7 +62,7 @@ import { PlanWordmark, planBadgeTierForWorkspace } from './PlanWordmark';
 import { RemixIcon } from './RemixIcon';
 import { InviteDialog } from './InviteDialog';
 import { MessageCenter } from './MessageCenter';
-import { NewTeamModal } from './NewTeamModal';
+import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
 import { Toast } from './Toast';
 import type { EntrySettingsSection } from './EntrySettingsMenu';
 import { useI18n } from '../i18n';
@@ -1409,6 +1409,7 @@ export function EntryNavRail({
   const setInviteOpen = onInviteOpenChange ?? setInternalInviteOpen;
  const [newTeamOpen, setNewTeamOpen] = useState(false);
  const [teamCreatedToast, setTeamCreatedToast] = useState(false);
+  const [teamCreatedError, setTeamCreatedError] = useState(false);
  const inviteTarget = resolveWorkspaceInviteTarget(context);
   // The invite dialog's seat-gate upgrade entry uses the same public Pricing
   // destination as the credits chip's twin decision in EntryTopRightCluster.
@@ -1586,6 +1587,56 @@ export function EntryNavRail({
       // Keep the menu open; the next open/focus refresh can retry the directory.
     } finally {
       setWorkspaceSwitchingId(null);
+    }
+  }
+
+  async function activateCreatedWorkspace(result: NewTeamCreatedResult) {
+    const workspaceId = result.workspace_id;
+    const workspaceMemberId = result.workspace_member_id;
+    if (!workspaceId || !workspaceMemberId) {
+      setTeamCreatedError(true);
+      return;
+    }
+
+    try {
+      const response = await fetch('/api/workspace/active', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId, workspaceMemberId }),
+      });
+      if (!response.ok) throw new Error(`workspace-active ${response.status}`);
+      const body = (await response.json()) as WorkspaceActiveResponse;
+
+      setWorkspaceItems((prev) => [
+        ...prev.filter((item) => item.workspaceId !== workspaceId),
+        {
+          workspaceId,
+          workspaceName: result.workspace_name,
+          workspaceType: 'team',
+          workspaceMemberId,
+          workspaceKind: result.workspace_kind ?? (
+            result.irdms_project_id ? 'irdms' : 'normal'
+          ),
+          role: 'owner',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        } satisfies WorkspaceDirectoryItem,
+      ]);
+      notifyWorkspaceContextRefresh(
+        body?.context ? { context: body.context } : null,
+      );
+      notifyWorkspaceBillingRefresh();
+      notifyTeamProjectsChanged();
+      invalidateWorkspaceDirectory();
+      await loadWorkspaceDirectory({ force: true });
+
+      setNewTeamOpen(false);
+      navigate({ kind: 'home', view: 'team-space', teamId: workspaceId });
+      setTeamCreatedToast(true);
+    } catch {
+      invalidateWorkspaceDirectory();
+      void loadWorkspaceDirectory({ force: true });
+      setTeamCreatedError(true);
     }
   }
 
@@ -2088,29 +2139,20 @@ export function EntryNavRail({
       <NewTeamModal
         open={newTeamOpen}
         onClose={() => setNewTeamOpen(false)}
-        onCreated={(result) => {
-          setWorkspaceItems((prev) => [
-            ...prev,
-            {
-              workspaceId: result.workspace_id,
-              workspaceName: result.workspace_name,
-              workspaceType: 'team',
-              workspaceMemberId: result.workspace_member_id,
-              role: 'owner',
-              memberStatus: 'active',
-              lifecycleState: 'active',
-            } satisfies WorkspaceDirectoryItem,
-          ]);
-          setNewTeamOpen(false);
-          navigate({ kind: 'home', view: 'team-space', teamId: result.workspace_id });
-          setTeamCreatedToast(true);
-        }}
+        onCreated={activateCreatedWorkspace}
       />
       {teamCreatedToast ? (
         <Toast
           message={t('newTeam.createSuccess')}
           tone="success"
           onDismiss={() => setTeamCreatedToast(false)}
+        />
+      ) : null}
+      {teamCreatedError ? (
+        <Toast
+          message={t('newTeam.createError')}
+          tone="error"
+          onDismiss={() => setTeamCreatedError(false)}
         />
       ) : null}
      {/* Top-right floating cluster: campaign badge (slot) + credits pill +

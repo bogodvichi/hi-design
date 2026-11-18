@@ -900,6 +900,8 @@ export interface HdwTeam {
   workspace_member_id: string;
   owner_username: string;
   owner_displayname: string;
+  irdms_project_id?: string | null;
+  workspace_kind?: 'irdms' | 'normal';
   created_at: string;
   role: string;
   joined_at: string;
