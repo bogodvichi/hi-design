@@ -11,12 +11,13 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { CaretRect } from './LexicalComposerInput';
+import { measureMentionPanel } from './measureMentionPanel';
 
 const GAP = 8; // gap between caret and popover edge
 const MARGIN = 8; // viewport edge margin
 const HARD_MAX_H = 460; // never taller than this
 const MIN_W = 320;
-const PREF_W = 420;
+const PREF_W = 360;
 
 interface PopoverPos {
   left: number;
@@ -26,13 +27,16 @@ interface PopoverPos {
   placement: 'above' | 'below';
 }
 
-// Default ABOVE the caret (composer sits at panel bottom → above never
-// occludes the input line); flip BELOW only when above lacks room. Clamp
-// horizontally into the viewport. Cap height; the list scrolls internally.
+// Default ABOVE for task chat; home prefers BELOW. Flip only when the
+// preferred side lacks room. Clamp horizontally into the viewport and cap
+// height; the list scrolls internally.
 function computePopoverPos(
   caret: CaretRect,
   size: { width: number; height: number } | null,
   boundary: DOMRect | null,
+  preferredWidth: number,
+  placementPreference: 'above' | 'below',
+  contentSized: boolean,
 ): PopoverPos {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
@@ -44,18 +48,21 @@ function computePopoverPos(
     240,
     Math.min(viewportAvailableWidth, boundaryAvailableWidth),
   );
-  const width = Math.min(PREF_W, availableWidth);
+  const width = Math.min(preferredWidth, availableWidth);
 
   const spaceAbove = caret.top - GAP - MARGIN;
   const spaceBelow = vh - caret.bottom - GAP - MARGIN;
 
   const wantedH = size?.height ?? HARD_MAX_H;
-  const aboveFits = spaceAbove >= Math.min(wantedH, 160);
-  const placement: 'above' | 'below' =
-    aboveFits || spaceAbove >= spaceBelow ? 'above' : 'below';
+  const preferredSpace = placementPreference === 'above' ? spaceAbove : spaceBelow;
+  const otherSpace = placementPreference === 'above' ? spaceBelow : spaceAbove;
+  const preferredFits = preferredSpace >= Math.min(wantedH, 160);
+  const placement = preferredFits || preferredSpace >= otherSpace
+    ? placementPreference
+    : placementPreference === 'above' ? 'below' : 'above';
 
   const space = placement === 'above' ? spaceAbove : spaceBelow;
-  const maxHeight = Math.max(120, Math.min(HARD_MAX_H, space));
+  const maxHeight = Math.max(contentSized ? 0 : 120, Math.min(HARD_MAX_H, space));
 
   let top: number;
   if (placement === 'above') {
@@ -81,11 +88,15 @@ export function CaretFloatingLayer({
   caret,
   open,
   boundaryRef,
+  preferredWidth = PREF_W,
+  placementPreference = 'above',
   children,
 }: {
   caret: CaretRect | null;
   open: boolean;
   boundaryRef?: RefObject<HTMLElement | null>;
+  preferredWidth?: number;
+  placementPreference?: 'above' | 'below';
   children: ReactNode;
 }) {
   const layerRef = useRef<HTMLDivElement | null>(null);
@@ -94,10 +105,18 @@ export function CaretFloatingLayer({
   const reposition = useCallback(() => {
     if (!caret) return;
     const el = layerRef.current;
-    const size = el ? { width: el.offsetWidth, height: el.scrollHeight } : null;
+    const panel = el?.querySelector<HTMLElement>('.mention-popover');
+    const contentHeight = panel ? measureMentionPanel(panel) : null;
+    if (panel && contentHeight !== null) {
+      panel.style.setProperty('--mention-content-height', `${contentHeight}px`);
+    }
+    const size = el ? { width: el.offsetWidth, height: contentHeight ?? el.scrollHeight } : null;
     const boundary = boundaryRef?.current?.getBoundingClientRect() ?? null;
-    setPos(computePopoverPos(caret, size, boundary));
-  }, [boundaryRef, caret]);
+    const next = computePopoverPos(caret, size, boundary, preferredWidth, placementPreference, Boolean(panel));
+    setPos((previous) => previous && Object.keys(next).every(
+      (key) => previous[key as keyof PopoverPos] === next[key as keyof PopoverPos],
+    ) ? previous : next);
+  }, [boundaryRef, caret, preferredWidth, placementPreference]);
 
   // Measured pass on open + every caret change. useLayoutEffect avoids a
   // wrong-coordinate flash before paint.
@@ -120,10 +139,21 @@ export function CaretFloatingLayer({
     };
     window.addEventListener('resize', onMove);
     window.addEventListener('scroll', onMove, true);
+    const mutationObserver = new MutationObserver(onMove);
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onMove);
+    if (layerRef.current) {
+      mutationObserver.observe(layerRef.current, {
+        childList: true, subtree: true, characterData: true,
+        attributes: true, attributeFilter: ['hidden'],
+      });
+      resizeObserver?.observe(layerRef.current);
+    }
     return () => {
       if (raf) cancelAnimationFrame(raf);
       window.removeEventListener('resize', onMove);
       window.removeEventListener('scroll', onMove, true);
+      mutationObserver.disconnect();
+      resizeObserver?.disconnect();
     };
   }, [open, reposition]);
 
@@ -133,7 +163,7 @@ export function CaretFloatingLayer({
     <div
       ref={layerRef}
       className="caret-floating-layer"
-      data-placement={pos?.placement ?? 'above'}
+      data-placement={pos?.placement ?? placementPreference}
       style={
         pos
           ? {
@@ -148,7 +178,7 @@ export function CaretFloatingLayer({
               position: 'fixed',
               left: '-9999px',
               top: '0px',
-              width: `${PREF_W}px`,
+              width: `${preferredWidth}px`,
               visibility: 'hidden',
             }
       }

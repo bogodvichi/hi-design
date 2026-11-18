@@ -2,6 +2,8 @@
 // and live artifact refreshers. The daemon still stores these as routines;
 // the UI presents them as scheduled agent conversations.
 
+
+import { FilterChip, FilterChipCount } from '@open-design/components';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AutomationEvolutionProposal,
@@ -967,7 +969,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
             const count = filterTemplates(templates, filter.id).length;
             const isActive = templateFilter === filter.id;
             return (
-              <button
+              <FilterChip selected={isActive}
                 key={filter.id}
                 type="button"
                 role="tab"
@@ -979,8 +981,8 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
                 }}
               >
                 <span className="automations-template-tab__label">{filter.label}</span>
-                <span className="automations-template-tab__count">{count}</span>
-              </button>
+                <FilterChipCount>{count}</FilterChipCount>
+              </FilterChip>
             );
           })}
         </div>

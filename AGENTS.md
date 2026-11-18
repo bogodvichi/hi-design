@@ -5,6 +5,8 @@ This file is the single source of truth for agents entering this repository. Rea
 ## Core documentation index
 
 - Reusable product UI standards and component recipes: `standards/README.md` (dialogs, visual choices, global scrollbars).
+- Before adding or changing category filters, content-type switches, or navigation Tabs, read `standards/tabs.md` for scenario selection and follow its linked component recipes.
+- Before changing chat composer panel styles, read `standards/composer-panels.md`; equivalent panels in home chat and task chat must be updated together.
 - Product and onboarding: `README.md`, `docs/i18n/README.zh-CN.md`, `QUICKSTART.md`.
 - Contribution and environment: `CONTRIBUTING.md`, `docs/i18n/CONTRIBUTING.zh-CN.md`.
 - Architecture and protocols: `docs/architecture.md`, `docs/skills-protocol.md`, `docs/agent-adapters.md`, `docs/modes.md`.

@@ -14,7 +14,7 @@
 // override live in `./plugins-home/usePluginFacets.ts`. This file
 // owns layout only.
 
-import { Button, Input } from '@open-design/components';
+import { FilterChip, FilterChipCount, Button, Input } from '@open-design/components';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   InstalledPluginRecord,
@@ -342,7 +342,7 @@ function CategoryRow({
         aria-label={t('pluginsHome.categoryFilterAria')}
       >
         {showSaved ? (
-          <button
+          <FilterChip selected={savedActive}
             type="button"
             className={[
               'plugins-home__chip',
@@ -357,8 +357,8 @@ function CategoryRow({
           >
             <Icon name="star" size={14} />
             <span>{t('pluginsHome.featured')}</span>
-            <span className="plugins-home__chip-count">{savedCount}</span>
-          </button>
+            <FilterChipCount>{savedCount}</FilterChipCount>
+          </FilterChip>
         ) : null}
         {showAll ? (
           <CategoryPill
@@ -367,7 +367,6 @@ function CategoryRow({
             count={totalVisible}
             active={selectedSlug === null}
             onPick={onPick}
-            variant="all"
           />
         ) : null}
         {options.map((opt) => (
@@ -415,7 +414,6 @@ function SubcategoryRow({ parent, options, selectedSlug, onPick }: SubcategoryRo
           count={parent.count}
           active={selectedSlug === null}
           onPick={onPick}
-          variant="sub-all"
           testId={`plugins-home-pill-subcategory-${parent.slug}-all`}
         />
         {options.map((opt) => (
@@ -439,24 +437,21 @@ interface CategoryPillProps {
   label: string;
   count: number;
   active: boolean;
-  variant?: 'all' | 'sub-all';
   testId?: string;
   onPick: (slug: string | null) => void;
 }
 
-function CategoryPill({ slug, label, count, active, variant, testId, onPick }: CategoryPillProps) {
+function CategoryPill({ slug, label, count, active, testId, onPick }: CategoryPillProps) {
   const t = useT();
   const displayLabel = slug ? pluginFacetLabel(slug, label, t) : label;
   return (
-    <button
+    <FilterChip selected={active}
       type="button"
       role="tab"
       aria-selected={active}
       className={[
         'plugins-home__pill',
         active ? 'is-active' : '',
-        variant === 'all' ? 'plugins-home__pill--all' : '',
-        variant === 'sub-all' ? 'plugins-home__pill--sub-all' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -465,12 +460,12 @@ function CategoryPill({ slug, label, count, active, variant, testId, onPick }: C
       // has examples for each scene. The `data-empty` flag gives
       // those zero-count buckets a lighter treatment without adding
       // placeholder cards to the starter grid.
-      data-empty={count === 0 ? 'true' : 'false'}
+      data-empty={count === 0 && slug !== null ? 'true' : 'false'}
       data-testid={testId ?? `plugins-home-pill-category-${slug ?? 'all'}`}
     >
       <span>{displayLabel}</span>
-      <span className="plugins-home__pill-count">{count}</span>
-    </button>
+      <FilterChipCount>{count}</FilterChipCount>
+    </FilterChip>
   );
 }
 

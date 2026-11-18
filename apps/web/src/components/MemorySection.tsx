@@ -7,7 +7,7 @@ import {
   type CSSProperties,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Button } from '@open-design/components';
+import { FilterChip, FilterChipCount, Button } from '@open-design/components';
 import { Icon, type IconName } from './Icon';
 import { ConnectorLogo, useResolvedTheme } from './ConnectorLogo';
 import { useT } from '../i18n';
@@ -1639,7 +1639,7 @@ export function MemorySection({
                   <button
                     key={id}
                     type="button"
-                    className="filter-pill"
+                    className="memory-reference-chip"
                     onClick={() => openPreview(id)}
                     title={id}
                   >
@@ -1934,7 +1934,7 @@ export function MemorySection({
                             <button
                               key={starter.nameKey}
                               type="button"
-                              className="filter-pill"
+                              className="memory-reference-chip"
                               onClick={() =>
                                 setEditing({
                                   id: editing.id,
@@ -2395,29 +2395,29 @@ export function MemorySection({
 
           <div className="library-toolbar is-row">
             <div className="library-filters">
-              <button
+              <FilterChip selected={filter === 'all'}
                 type="button"
                 className={`filter-pill${filter === 'all' ? ' active' : ''}`}
                 onClick={() => setFilter('all')}
               >
                 {t('settings.memoryAll')}
-                <span className="filter-pill-count">
+                <FilterChipCount>
                   {entries.length + visibleExtractions.length}
-                </span>
-              </button>
+                </FilterChipCount>
+              </FilterChip>
               {TYPES.map((type) => {
                 const count = entries.filter((e) => e.type === type).length;
                 if (count === 0 && filter !== type) return null;
                 return (
-                  <button
+                  <FilterChip selected={filter === type}
                     key={type}
                     type="button"
                     className={`filter-pill${filter === type ? ' active' : ''}`}
                     onClick={() => setFilter(type)}
                   >
                     {TYPE_LABEL[type]}
-                    <span className="filter-pill-count">{count}</span>
-                  </button>
+                    <FilterChipCount>{count}</FilterChipCount>
+                  </FilterChip>
                 );
               })}
             </div>

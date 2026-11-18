@@ -1,5 +1,7 @@
 export { Button } from './button';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './button';
+export { FilterChip, FilterChipCount } from './filter-chip';
+export type { FilterChipProps } from './filter-chip';
 export {
   Dialog,
   DialogBody,

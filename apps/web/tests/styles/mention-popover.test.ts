@@ -5,11 +5,15 @@ const mentionHomeCss = readFileSync(
   new URL('../../src/styles/workspace/mention-home.css', import.meta.url),
   'utf8',
 );
+const filterChipCss = readFileSync(
+  new URL('../../../../packages/components/src/filter-chip.module.css', import.meta.url),
+  'utf8',
+);
 
-function cssBlock(selector: string): string {
+function cssBlock(selector: string, css = mentionHomeCss): string {
   const blocks: string[] = [];
   const rulePattern = /([^{}]+)\{([^}]*)\}/g;
-  const cssWithoutComments = mentionHomeCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   let match: RegExpExecArray | null;
   while ((match = rulePattern.exec(cssWithoutComments)) !== null) {
     const selectors = (match[1] ?? '').split(',').map((item) => item.trim());
@@ -38,7 +42,7 @@ describe('mention popover styles', () => {
     const popover = cssBlock('.mention-popover');
     const results = cssBlock('.mention-results');
 
-    expect(ruleValue(popover, 'height')).toBe('var(--cfl-max-h, 460px)');
+    expect(ruleValue(popover, 'height')).toBe('var(--mention-content-height, auto)');
     expect(ruleValue(popover, 'max-height')).toBe('var(--cfl-max-h, 460px)');
     expect(ruleValue(results, 'flex')).toBe('1 1 auto');
     expect(ruleValue(results, 'overflow-y')).toBe('auto');
@@ -46,8 +50,7 @@ describe('mention popover styles', () => {
 
   it('scrolls category tabs on one line inside the panel without clipping labels', () => {
     const tabs = cssBlock('.mention-tabs');
-    const tab = cssBlock('.mention-tab');
-    const tabInStrip = cssBlock('.mention-tabs > .mention-tab');
+    const tab = cssBlock('.chip.chip', filterChipCss);
 
     // The strip keeps every filter tab on a single line and scrolls the
     // overflow horizontally (scrollbar hidden) rather than wrapping to a
@@ -57,7 +60,6 @@ describe('mention popover styles', () => {
     expect(ruleValue(tabs, 'scrollbar-width')).toBe('none');
     // The no-clipping half of the contract: pills hold their natural width so
     // the strip scrolls instead of ellipsizing the labels.
-    expect(ruleValue(tabInStrip, 'flex')).toBe('0 0 auto');
     expect(ruleValue(tab, 'flex')).toBe('0 0 auto');
     expect(ruleValue(tab, 'white-space')).toBe('nowrap');
   });

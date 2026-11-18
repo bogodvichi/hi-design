@@ -3016,7 +3016,7 @@ button.qf-chip-other:disabled { cursor: default; opacity: 0.6; }
 .examples-filter-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   align-items: center;
 }
 .examples-filter-label {
@@ -3027,7 +3027,7 @@ button.qf-chip-other:disabled { cursor: default; opacity: 0.6; }
   margin-right: 6px;
   font-weight: 500;
 }
-.filter-pill {
+.memory-reference-chip {
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
@@ -3039,27 +3039,7 @@ button.qf-chip-other:disabled { cursor: default; opacity: 0.6; }
   gap: 6px;
   align-items: center;
 }
-button.filter-pill:hover:not(:disabled) {
-  background: var(--bg-muted);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-/*
-  Selected filter pill — quiet "I am the chosen one" treatment, NOT a CTA.
-  Earlier the active pill borrowed the full `--accent` fill, which read as
-  a primary button competing with the real action ("+ New memory") next to
-  it. Users would mis-read the count (e.g. "All 0") as a clickable big
-  orange button. We now keep the selection bordered + slightly weighted so
-  it still looks "on" but stops shouting; the lone primary button on the
-  right keeps its monopoly on the accent color.
-*/
-.filter-pill.active {
-  background: var(--bg-subtle);
-  border-color: var(--border-strong);
-  color: var(--text);
-  font-weight: 600;
-}
-button.filter-pill.active:hover:not(:disabled) {
+button.memory-reference-chip:hover:not(:disabled) {
   background: var(--bg-muted);
   border-color: var(--border-strong);
   color: var(--text);
@@ -3067,11 +3047,6 @@ button.filter-pill.active:hover:not(:disabled) {
 .filter-pill-count {
   font-size: 12px;
   opacity: 0.7;
-}
-button.filter-pill:hover:not(:disabled) .filter-pill-count,
-.filter-pill.active .filter-pill-count {
-  color: currentColor;
-  opacity: 0.9;
 }
 .example-card-actions {
   display: flex;

@@ -1,3 +1,4 @@
+import { FilterChip, FilterChipCount } from '@open-design/components';
 import { notifyToast } from './toast-context';
 import { userFacingError } from '../utils/userFacingError';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -1627,7 +1628,7 @@ export function DesignFilesPanel({
               {availableTabs.length > 0 ? (
                 <div className="df-tabs" role="tablist" data-testid="design-files-tabs">
                   {availableTabs.map((tab) => (
-                    <button
+                    <FilterChip selected={resolvedTab === tab.id}
                       key={tab.id}
                       type="button"
                       role="tab"
@@ -1637,8 +1638,8 @@ export function DesignFilesPanel({
                       onClick={() => setActiveTab(tab.id)}
                     >
                       {tab.label}
-                      <span className="df-tab-count">{tab.count}</span>
-                    </button>
+                      <FilterChipCount>{tab.count}</FilterChipCount>
+                    </FilterChip>
                   ))}
                 </div>
               ) : null}

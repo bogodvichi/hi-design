@@ -314,6 +314,52 @@ afterEach(() => {
 });
 
 describe('ChatComposer context pickers', () => {
+  it.each(['pointer', 'mouse'] as const)('closes the @ picker on an outside %s press without changing the draft', async (input) => {
+    const onSend = vi.fn();
+    renderComposer({ onSend });
+    await flushMounts();
+    await typeAndSettle('@deck');
+    expect(screen.getByTestId('mention-popover')).toBeInTheDocument();
+
+    // Even controls inside the composer are outside the mention surface.
+    const target = screen.getByTestId('chat-plus-trigger');
+    if (input === 'pointer') fireEvent.pointerDown(target);
+    else fireEvent.mouseDown(target);
+
+    expect(screen.queryByTestId('mention-popover')).toBeNull();
+    expect(screen.getByTestId('chat-composer-input')).toHaveAttribute('aria-expanded', 'false');
+    expect(composerText()).toBe('@deck');
+    expect(onSend).not.toHaveBeenCalled();
+
+    await typeAndSettle('@slack');
+    expect(screen.getByTestId('mention-popover')).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId('mention-popover')).toBeNull();
+  });
+
+  it('keeps the @ picker interactive while editing, switching tabs and choosing a resource', async () => {
+    renderComposer();
+    await flushMounts();
+    await typeAndSettle('@');
+    const editor = screen.getByTestId('chat-composer-input');
+    fireEvent.pointerDown(editor);
+    fireEvent.mouseDown(editor);
+    const picker = screen.getByTestId('mention-popover');
+    const mcpTab = within(picker).getByRole('tab', { name: /MCP/ });
+    fireEvent.pointerDown(mcpTab);
+    fireEvent.mouseDown(mcpTab);
+    fireEvent.click(mcpTab);
+    expect(mcpTab).toHaveAttribute('aria-selected', 'true');
+    expect(picker).toBeInTheDocument();
+
+    const option = within(picker).getByRole('option', { name: /Slack MCP/ });
+    fireEvent.pointerDown(option);
+    fireEvent.mouseDown(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(composerText()).toBe('@Slack MCP '));
+    expect(screen.queryByTestId('mention-popover')).toBeNull();
+  });
+
   it.each(['+', '@'])('offers one parent Skill with three examples through project %s', async (entry) => {
     const parent = { ...SKILL, id: 'ued-requirement-analysis', name: 'ued-requirement-analysis', aggregatesExamples: true };
     const examples = ['Analysis Report', 'Dashboard Analysis Report', 'Single View Analysis Report']
@@ -649,7 +695,7 @@ describe('ChatComposer context pickers', () => {
     expect(within(picker).getByRole('tab', { name: 'MCP1' })).toBeTruthy();
     expect(within(picker).queryByRole('tab', { name: 'Connectors' })).toBeNull();
     expect(
-      within(picker).getByRole('tab', { name: 'All3' }).querySelector('.mention-tab-count')?.textContent,
+      within(picker).getByRole('tab', { name: 'All3' }).querySelector('[data-filter-count]')?.textContent,
     ).toBe('3');
     const labels = Array.from(
       picker.querySelectorAll('.mention-section-label'),

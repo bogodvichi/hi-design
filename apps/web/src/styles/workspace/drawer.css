@@ -387,6 +387,11 @@
 }
 
 /* Recent / Your designs segmented pill */
+.design-filter-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .subtab-pill {
   display: inline-flex;
   padding: 3px;

@@ -351,7 +351,7 @@ describe("DesignFilesPanel root recursive listing (guard)", () => {
     // The Pages tab counts every nested page, not just the rendered batch.
     expect(
       document.querySelector(
-        "[data-testid='design-files-tab-cat:html'] .df-tab-count",
+        "[data-testid='design-files-tab-cat:html'] [data-filter-count]",
       )?.textContent,
     ).toBe("200");
 

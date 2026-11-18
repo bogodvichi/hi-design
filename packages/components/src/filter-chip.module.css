@@ -1,0 +1,101 @@
+/* Shared list filters. The doubled class keeps app-wide button primitives
+   from changing their shape or selection in a later cascade layer. */
+.chip.chip {
+  box-sizing: border-box;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  gap: 6px;
+  width: auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: normal;
+  text-align: center;
+  white-space: nowrap;
+  box-shadow: none;
+  cursor: pointer;
+  transform: none;
+  transition: background-color 140ms var(--ease-out, ease), color 140ms var(--ease-out, ease);
+}
+
+.chip.chip[data-size='compact'] {
+  gap: 5px;
+  height: 26px;
+  min-height: 26px;
+  padding-inline: 9px;
+  font-size: 12px;
+}
+
+.chip.chip:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--bg-panel);
+  color: var(--text);
+  box-shadow: none;
+  transform: none;
+}
+
+.chip.chip[aria-selected='true'],
+.chip.chip[aria-pressed='true'],
+.chip.chip[data-selected='true'],
+.chip.chip[aria-selected='true']:hover:not(:disabled),
+.chip.chip[data-selected='true']:hover:not(:disabled),
+.chip.chip[aria-pressed='true']:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--bg-subtle);
+  color: var(--text-strong);
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.chip.chip:focus-visible {
+  outline: 2px solid var(--text-soft);
+  outline-offset: 2px;
+}
+
+.chip.chip:active {
+  transform: none;
+}
+
+.chip.chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.count.count {
+  flex: 0 0 auto;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  opacity: 1;
+  box-shadow: none;
+  animation: none;
+}
+
+.chip.chip:hover:not(:disabled) .count,
+.chip.chip[aria-selected='true'] .count,
+.chip.chip[aria-pressed='true'] .count,
+.chip.chip[data-selected='true'] .count {
+  color: currentColor;
+}

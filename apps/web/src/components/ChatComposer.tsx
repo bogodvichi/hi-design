@@ -12,10 +12,11 @@ import {
   useMemo,
   useRef,
   useState,
+  type RefObject,
   type ReactNode,
 } from "react";
 import { createPortal } from 'react-dom';
-import { Button } from '@open-design/components';
+import { FilterChip, FilterChipCount, Button } from '@open-design/components';
 import slashStyles from './SlashPopover.module.css';
 import { useI18n } from '../i18n';
 import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
@@ -573,6 +574,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [draft, setDraft] = useState(() => initialDraft ?? loadComposerDraft(draftStorageKey) ?? "");
     const [placeholderScenario, setPlaceholderScenario] = useState<PlaceholderScenario | null>(null);
     const composerRootRef = useRef<HTMLDivElement | null>(null);
+    const mentionEditorRef = useRef<HTMLDivElement | null>(null);
+    const mentionPopoverRef = useRef<HTMLDivElement>(null);
     // Synchronous mirror of `draft`. Event handlers that mutate the draft off
     // a captured render closure (notably the annotation listener, where two
     // uploads can resolve concurrently) read/write this ref so their edits
@@ -1237,6 +1240,27 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     useEffect(() => {
       if (mentionOpen) void onSkillsRefresh?.(true);
     }, [mentionOpen, onSkillsRefresh]);
+
+    useEffect(() => {
+      if (!mentionOpen) return;
+      // The picker is portaled to document.body; both it and the editor
+      // belong to the active mention surface, but other composer controls do not.
+      const dismissOutsideMention = (event: Event) => {
+        const target = event.target;
+        if (!(target instanceof Node)) return;
+        if (mentionEditorRef.current?.contains(target) || mentionPopoverRef.current?.contains(target)) return;
+        setMention(null);
+        setMentionTab('all');
+      };
+      document.addEventListener('pointerdown', dismissOutsideMention, true);
+      document.addEventListener('mousedown', dismissOutsideMention, true);
+      document.addEventListener('focusin', dismissOutsideMention);
+      return () => {
+        document.removeEventListener('pointerdown', dismissOutsideMention, true);
+        document.removeEventListener('mousedown', dismissOutsideMention, true);
+        document.removeEventListener('focusin', dismissOutsideMention);
+      };
+    }, [mentionOpen]);
 
    // Re-fetch MCP servers and team cloud templates when the user switches
    // the MCP scope tab in ComposerPlusMenu.
@@ -3484,7 +3508,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             }}
           >
             <ComposerSurfaceEditor>
-              <div className="home-hero__prompt-editor home-hero__lexical">
+              <div ref={mentionEditorRef} className="home-hero__prompt-editor home-hero__lexical">
                 <LexicalComposerInput
                   ref={editorRef}
                   draft={draft}
@@ -3525,6 +3549,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             boundaryRef={composerRootRef}
           >
             <MentionPopover
+              surfaceRef={mentionPopoverRef}
               files={filteredFiles}
               skills={filteredSkills}
               mcpServers={filteredMcpServers}
@@ -4407,7 +4432,7 @@ function ToolsPluginsPanel({
     <>
       <div className="composer-tools-filter">
         <div className="composer-tools-segments" role="tablist" aria-label="Plugin source">
-          <button
+          <FilterChip size="compact" selected={source === 'community'}
             type="button"
             role="tab"
             aria-selected={source === 'community'}
@@ -4416,8 +4441,8 @@ function ToolsPluginsPanel({
             title={`${communityPlugins.length} installed official plugins`}
           >
             Official
-          </button>
-          <button
+          </FilterChip>
+          <FilterChip size="compact" selected={source === 'mine'}
             type="button"
             role="tab"
             aria-selected={source === 'mine'}
@@ -4426,7 +4451,7 @@ function ToolsPluginsPanel({
             title={`${userPlugins.length} installed user plugins`}
           >
             My plugins
-          </button>
+          </FilterChip>
         </div>
         <input
           className="composer-tools-search"
@@ -5824,6 +5849,7 @@ function SlashPopover({
 }
 
 function MentionPopover({
+  surfaceRef,
   files,
   skills,
   mcpServers,
@@ -5836,6 +5862,7 @@ function MentionPopover({
   onPickSkill,
   onPickMcp,
 }: {
+  surfaceRef: RefObject<HTMLDivElement>;
   files: ProjectFile[];
   skills: SkillSummary[];
   mcpServers: McpServerConfig[];
@@ -5873,10 +5900,10 @@ function MentionPopover({
   const searchPrompt = `${t('common.search')}: ${tabs.slice(1).map((item) => item.label).join(' · ')}`;
   let optionIndex = 0;
   return (
-    <div className="mention-popover" data-testid="mention-popover">
+    <div ref={surfaceRef} className="mention-popover" data-testid="mention-popover">
       <div className="mention-tabs" role="tablist" aria-label={t('chat.mentionTabsAria')}>
         {tabs.map((item) => (
-          <button
+          <FilterChip size="compact" selected={tab === item.id}
             key={item.id}
             type="button"
             role="tab"
@@ -5886,32 +5913,29 @@ function MentionPopover({
             onClick={() => onTabChange(item.id)}
           >
             <span>{item.label}</span>
-            {item.count > 0 ? <span className="mention-tab-count">{item.count}</span> : null}
-          </button>
+            {item.count > 0 ? <FilterChipCount>{item.count}</FilterChipCount> : null}
+          </FilterChip>
         ))}
       </div>
       <div className="mention-results" ref={ref} role="listbox" id="mention-listbox">
-        {!hasVisibleResults ? (
-          <div className="mention-empty">
-            {query ? (
-              <>{t('chat.mentionNoResults', { query })}</>
-            ) : (
-              <>{searchPrompt}</>
-            )}
-          </div>
-        ) : null}
-        {showFiles && files.length > 0 ? (
-          <>
+        <div className="mention-empty" hidden={hasVisibleResults}>
+          {query ? (
+            <>{t('chat.mentionNoResults', { query })}</>
+          ) : (
+            <>{searchPrompt}</>
+          )}
+        </div>
+        {files.length > 0 ? (
+          <div className="mention-section" data-mention-section hidden={!showFiles}>
             <div className="mention-section-label">{t('chat.mentionSectionFiles')}</div>
             {files.map((f) => {
               const key = f.path ?? f.name;
-              const flat = optionIndex;
-              optionIndex += 1;
+              const flat = showFiles ? optionIndex++ : -1;
               const active = flat === activeIndex;
               return (
                 <button
                   key={`file-${key}`}
-                  id={`mention-opt-${flat}`}
+                  id={showFiles ? `mention-opt-${flat}` : undefined}
                   role="option"
                   aria-selected={active}
                   className={`mention-item${active ? ' is-active' : ''}`}
@@ -5932,20 +5956,19 @@ function MentionPopover({
                 </button>
               );
             })}
-          </>
+          </div>
         ) : null}
-        {showSkills && skills.length > 0 ? (
-          <>
+        {skills.length > 0 ? (
+          <div className="mention-section" data-mention-section hidden={!showSkills}>
             <div className="mention-section-label">{t('chat.mentionSectionSkills')}</div>
             {skills.map((skill) => {
-              const flat = optionIndex;
-              optionIndex += 1;
+              const flat = showSkills ? optionIndex++ : -1;
               const rowActive = flat === activeIndex;
               const isStaged = stagedSkillIds.has(skill.id);
               return (
                 <button
                   key={`skill-${skill.id}`}
-                  id={`mention-opt-${flat}`}
+                  id={showSkills ? `mention-opt-${flat}` : undefined}
                   role="option"
                   aria-selected={rowActive}
                   className={`mention-item${rowActive ? ' is-active' : ''}`}
@@ -5967,19 +5990,18 @@ function MentionPopover({
                 </button>
               );
             })}
-          </>
+          </div>
         ) : null}
-        {showMcp && mcpServers.length > 0 ? (
-          <>
+        {mcpServers.length > 0 ? (
+          <div className="mention-section" data-mention-section hidden={!showMcp}>
             <div className="mention-section-label">{t('chat.mentionSectionMcp')}</div>
             {mcpServers.map((server) => {
-              const flat = optionIndex;
-              optionIndex += 1;
+              const flat = showMcp ? optionIndex++ : -1;
               const active = flat === activeIndex;
               return (
                 <button
                   key={`mcp-${server.id}`}
-                  id={`mention-opt-${flat}`}
+                  id={showMcp ? `mention-opt-${flat}` : undefined}
                   role="option"
                   aria-selected={active}
                   className={`mention-item${active ? ' is-active' : ''}`}
@@ -5999,7 +6021,7 @@ function MentionPopover({
                 </button>
               );
             })}
-          </>
+          </div>
         ) : null}
       </div>
     </div>

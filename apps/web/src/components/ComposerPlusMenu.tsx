@@ -1,3 +1,4 @@
+import { FilterChip } from '@open-design/components';
 import {
   useEffect,
   useLayoutEffect,
@@ -716,7 +717,7 @@ export function ComposerPlusMenu({
              />
            </div>
             <div className="plus-menu__skill-tabs" role="tablist">
-              <button
+              <FilterChip size="compact" selected={skillTab === 'all'}
                 type="button"
                 role="tab"
                 aria-selected={skillTab === 'all'}
@@ -724,8 +725,8 @@ export function ComposerPlusMenu({
              onClick={() => { setSkillTab('all'); onSkillTabChange?.('all'); }}
            >
              {t('homeHero.skillTabAll')}
-            </button>
-            <button
+            </FilterChip>
+            <FilterChip size="compact" selected={skillTab === 'mine'}
               type="button"
               role="tab"
               aria-selected={skillTab === 'mine'}
@@ -733,8 +734,8 @@ export function ComposerPlusMenu({
               onClick={() => { setSkillTab('mine'); onSkillTabChange?.('mine'); }}
             >
               {t('homeHero.skillTabMine')}
-            </button>
-            <button
+            </FilterChip>
+            <FilterChip size="compact" selected={skillTab === 'team'}
               type="button"
               role="tab"
               aria-selected={skillTab === 'team'}
@@ -742,9 +743,9 @@ export function ComposerPlusMenu({
              onClick={() => { setSkillTab('team'); onSkillTabChange?.('team'); }}
            >
              {t('homeHero.skillTabTeam')}
-           </button>
+           </FilterChip>
             {usedSkillIds.length > 0 ? (
-              <button
+              <FilterChip size="compact" selected={skillTab === 'recent'}
                 type="button"
                 role="tab"
                 aria-selected={skillTab === 'recent'}
@@ -752,7 +753,7 @@ export function ComposerPlusMenu({
                onClick={() => { setSkillTab('recent'); onSkillTabChange?.('recent'); }}
              >
                  {t('homeHero.skillTabHistory')}
-              </button>
+              </FilterChip>
             ) : null}
           </div>
           <div className="plus-menu__list">
@@ -831,7 +832,7 @@ export function ComposerPlusMenu({
               />
             </div>
             <div className="plus-menu__skill-tabs" role="tablist">
-              <button
+              <FilterChip size="compact" selected={mcpTab === 'all'}
                 type="button"
                 role="tab"
                 aria-selected={mcpTab === 'all'}
@@ -839,8 +840,8 @@ export function ComposerPlusMenu({
                 onClick={() => { setMcpTab('all'); onMcpTabChange?.('all'); }}
               >
                 {t('homeHero.skillTabAll')}
-              </button>
-              <button
+              </FilterChip>
+              <FilterChip size="compact" selected={mcpTab === 'mine'}
                 type="button"
                 role="tab"
                 aria-selected={mcpTab === 'mine'}
@@ -848,8 +849,8 @@ export function ComposerPlusMenu({
                 onClick={() => { setMcpTab('mine'); onMcpTabChange?.('mine'); }}
               >
                 {t('homeHero.skillTabMine')}
-              </button>
-              <button
+              </FilterChip>
+              <FilterChip size="compact" selected={mcpTab === 'team'}
                 type="button"
                 role="tab"
                 aria-selected={mcpTab === 'team'}
@@ -857,9 +858,9 @@ export function ComposerPlusMenu({
                onClick={() => { setMcpTab('team'); onMcpTabChange?.('team'); }}
              >
                {t('homeHero.skillTabTeam')}
-             </button>
+             </FilterChip>
               {usedMcpIds.length > 0 ? (
-                <button
+                <FilterChip size="compact" selected={mcpTab === 'recent'}
                   type="button"
                   role="tab"
                   aria-selected={mcpTab === 'recent'}
@@ -867,7 +868,7 @@ export function ComposerPlusMenu({
                  onClick={() => { setMcpTab('recent'); onMcpTabChange?.('recent'); }}
                >
                  {t('homeHero.mcpTabHistory')}
-               </button>
+               </FilterChip>
              ) : null}
           </div>
          <div className="plus-menu__list">

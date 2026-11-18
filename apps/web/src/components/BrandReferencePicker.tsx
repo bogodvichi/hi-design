@@ -8,6 +8,8 @@
 // Brand modal, Brand Kit tab, onboarding). Visuals come from public favicons
 // only — no private storage.
 
+
+import { FilterChip } from '@open-design/components';
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
@@ -294,15 +296,15 @@ export function BrandReferencePicker({
   const categoriesEl = (
     <div className={styles.categories}>
       {[ALL, ...BRAND_CATEGORIES].map((c) => (
-        <button
+        <FilterChip selected={category === c}
           key={c}
           type="button"
-          className={`${styles.categoryChip} ${category === c ? styles.categoryChipActive : ''}`}
+
           aria-pressed={category === c}
           onClick={() => setCategory(c)}
         >
           {c === ALL ? t('brandPicker.allCategories') : labelForCategory(c)}
-        </button>
+        </FilterChip>
       ))}
     </div>
   );

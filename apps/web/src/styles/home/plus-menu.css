@@ -240,41 +240,11 @@
 }
 .plus-menu__skill-tabs {
   display: flex;
-  gap: 20px;
+  gap: 4px;
   margin: 0 0 2px;
-  padding: 4px 10px 0;
+  padding: 4px 10px 8px;
   flex: 0 0 auto;
   border-bottom: 1px solid var(--border);
-}
-.plus-menu__skill-tab {
-  appearance: none;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 0 4px 6px;
-  height: 28px;
-  margin-bottom: -1px;
-  position: relative;
-  z-index: 1;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-  transition: color 120ms cubic-bezier(0.23, 1, 0.32, 1),
-    border-color 120ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.plus-menu__skill-tab:hover {
-  color: var(--text);
-}
-.plus-menu__skill-tab.is-active {
-  color: var(--brand-text, var(--text-strong));
-  font-weight: 600;
-  border-bottom-color: var(--brand-text, var(--text-strong));
 }
 /* When the skill tabs are present the list gets less vertical room so the
    flyout stays compact (tabs + search + action buttons all share the budget). */

@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  FilterChip,
   DialogHeader,
   DialogBody,
   Dialog,
@@ -614,13 +615,12 @@ export function DesignsTab({
 			<div className="tab-panel-toolbar designs-toolbar">
 				<div className="toolbar-left">
 					<div
-						className="subtab-pill"
+						className="design-filter-chips"
 						role="group"
 						aria-label={t("designs.filterAria")}
 					>
-						<button
+						<FilterChip
 							aria-pressed={sub === "recent"}
-							className={sub === "recent" ? "active" : ""}
 							onClick={() => {
 								trackProjectsListControlsClick(analytics.track, {
 									page_name: "projects",
@@ -631,10 +631,9 @@ export function DesignsTab({
 							}}
 						>
 							{t("designs.subRecent")}
-						</button>
-						<button
+						</FilterChip>
+						<FilterChip
 							aria-pressed={sub === "yours"}
-							className={sub === "yours" ? "active" : ""}
 							onClick={() => {
 								trackProjectsListControlsClick(analytics.track, {
 									page_name: "projects",
@@ -645,7 +644,7 @@ export function DesignsTab({
 							}}
 						>
 							{t("designs.subYours")}
-						</button>
+						</FilterChip>
 					</div>
 				</div>
 				<div className="toolbar-right">

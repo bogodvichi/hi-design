@@ -1,3 +1,4 @@
+import { FilterChip, FilterChipCount } from '@open-design/components';
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -375,7 +376,7 @@ export function ExamplesTab({ skills: rawSkills, onUsePrompt }: Props) {
         >
           <span className="examples-filter-label">{t('examples.surfaceLabel')}</span>
           {SURFACE_PILLS.map((p) => (
-            <button
+            <FilterChip selected={surfaceFilter === p.value}
               key={p.value}
               type="button"
               role="tab"
@@ -388,8 +389,8 @@ export function ExamplesTab({ skills: rawSkills, onUsePrompt }: Props) {
               }}
             >
               {t(p.labelKey)}
-              <span className="filter-pill-count">{surfaceCounts[p.value]}</span>
-            </button>
+              <FilterChipCount>{surfaceCounts[p.value]}</FilterChipCount>
+            </FilterChip>
           ))}
         </div>
         <div
@@ -399,7 +400,7 @@ export function ExamplesTab({ skills: rawSkills, onUsePrompt }: Props) {
         >
           <span className="examples-filter-label">{t('examples.typeLabel')}</span>
           {MODE_PILLS.map((p) => (
-            <button
+            <FilterChip selected={modeFilter === p.value}
               key={p.value}
               type="button"
               role="tab"
@@ -411,8 +412,8 @@ export function ExamplesTab({ skills: rawSkills, onUsePrompt }: Props) {
               }}
             >
               {t(p.labelKey)}
-              <span className="filter-pill-count">{modeCounts[p.value]}</span>
-            </button>
+              <FilterChipCount>{modeCounts[p.value]}</FilterChipCount>
+            </FilterChip>
           ))}
         </div>
         {scenarioOptions.length > 1 ? (
@@ -424,24 +425,24 @@ export function ExamplesTab({ skills: rawSkills, onUsePrompt }: Props) {
             <span className="examples-filter-label">
               {t('examples.scenarioLabel')}
             </span>
-            <button
+            <FilterChip selected={scenarioFilter === 'all'}
               type="button"
               className={`filter-pill ${scenarioFilter === 'all' ? 'active' : ''}`}
               onClick={() => setScenarioFilter('all')}
             >
               {t('examples.modeAll')}
-              <span className="filter-pill-count">{scenarioAllCount}</span>
-            </button>
+              <FilterChipCount>{scenarioAllCount}</FilterChipCount>
+            </FilterChip>
             {scenarioOptions.map((tag) => (
-              <button
+              <FilterChip selected={scenarioFilter === tag}
                 key={tag}
                 type="button"
                 className={`filter-pill ${scenarioFilter === tag ? 'active' : ''}`}
                 onClick={() => setScenarioFilter(tag)}
               >
                 {scenarioLabel(t, tag)}
-                <span className="filter-pill-count">{scenarioCounts.get(tag) ?? 0}</span>
-              </button>
+                <FilterChipCount>{scenarioCounts.get(tag) ?? 0}</FilterChipCount>
+              </FilterChip>
             ))}
           </div>
         ) : null}

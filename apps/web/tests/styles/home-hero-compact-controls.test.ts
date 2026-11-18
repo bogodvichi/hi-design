@@ -5,11 +5,15 @@ const homeHeroCss = readFileSync(
   new URL('../../src/styles/home/home-hero.css', import.meta.url),
   'utf8',
 );
+const mentionCss = readFileSync(
+  new URL('../../src/styles/workspace/mention-home.css', import.meta.url),
+  'utf8',
+);
 
-function cssDeclarations(selector: string): string {
+function cssDeclarations(selector: string, css = homeHeroCss): string {
   const blocks: string[] = [];
   const rulePattern = /([^{}]+)\{([^}]*)\}/g;
-  const cssWithoutComments = homeHeroCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   let match: RegExpExecArray | null;
   while ((match = rulePattern.exec(cssWithoutComments)) !== null) {
     const selectors = (match[1] ?? '').split(',').map((item) => item.trim());
@@ -31,14 +35,11 @@ function ruleValue(block: string, property: string): string {
 
 describe('HomeHero compact composer controls', () => {
   it('keeps the floating @ picker shell stable while result tabs change', () => {
-    const floatingPicker = cssDeclarations(
-      '.caret-floating-layer .home-hero__plugin-picker--floating',
-    );
-    const picker = cssDeclarations('.home-hero__plugin-picker');
-    const results = cssDeclarations('.home-hero__plugin-picker-results');
+    const picker = cssDeclarations('.mention-popover', mentionCss);
+    const results = cssDeclarations('.mention-results', mentionCss);
 
-    expect(ruleValue(floatingPicker, 'height')).toBe('var(--cfl-max-h, 60vh)');
-    expect(ruleValue(floatingPicker, 'max-height')).toBe('var(--cfl-max-h, 60vh)');
+    expect(ruleValue(picker, 'height')).toBe('var(--cfl-max-h, 460px)');
+    expect(ruleValue(picker, 'max-height')).toBe('var(--cfl-max-h, 460px)');
     expect(ruleValue(picker, 'overflow')).toBe('hidden');
     expect(ruleValue(results, 'flex')).toBe('1 1 auto');
     expect(ruleValue(results, 'overflow-y')).toBe('auto');

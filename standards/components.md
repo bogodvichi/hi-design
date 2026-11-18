@@ -10,6 +10,7 @@
 | `FieldGroup` | 常规左对齐标签、原生字段分组与禁用语义 | [field-group.tsx](../packages/components/src/field-group.tsx) |
 | `VisualChoiceGroup` | 带统一外框状态的受控图形选项组 | [visual-choice-group.tsx](../packages/components/src/visual-choice-group.tsx) |
 | `NativeScrollbars` / `installNativeScrollbars` | 原生滚动条样式的挂载与清理 | [overlay-scrollbars.tsx](../packages/components/src/overlay-scrollbars.tsx) |
+| `FilterChip` / `FilterChipCount` | 列表分类筛选与计数，保留调用方状态和事件 | [filter-chip.tsx](../packages/components/src/filter-chip.tsx) |
 
 ## 可滚动对话框
 
@@ -134,6 +135,16 @@ React 与手动安装方式择一使用，同一文档保持一个实例。尺�
 沙箱预览使用 `buildNativeScrollbarsScript()` 生成自包含样式安装脚本；非 React 服务端继续从 `@open-design/components/overlay-scrollbars-runtime` 导入。该兼容入口不依赖 React，也不改写设计源文件。预览自身的隐藏策略和自定义样式优先。
 
 旧的 `OverlayScrollbars`、`installOverlayScrollbars`、`buildOverlayScrollbarsScript` 暂保留为兼容别名，实际安装同一原生方案。
+
+## Tabs 与分类控件选型
+
+开发前先读 [Tabs 选型与使用范围](tabs.md)：先区分主导航、内容分类/局部切换、列表筛选和展示方式。深色主导航同时受场景白名单与导航层级约束；是否改变路由或更换内容区，不是单独的选型依据。场景清单与例外只在 `tabs.md` 维护。
+
+当前深色导航沿用应用内既有实现，没有独立的公共 `Tabs` / `DarkTabs` / `NavigationTabs` API。列表筛选调用下面的 `FilterChip`，设计文件视图切换调用 `ViewModeSwitch`；实际导出以 [`index.ts`](../packages/components/src/index.ts) 为准。
+
+## 分类筛选
+
+`FilterChip` 接收原生按钮属性，以及 `size="default" | "compact"`。通过 `aria-selected`、`aria-pressed` 或 `selected` 表达选中状态。计数作为 `FilterChipCount` 子元素传入；控件不筛选业务数据，也不接管键盘或指针事件。尺寸、选中样式和与导航/视图切换的边界见[分类筛选规范](filters.md)。
 
 ## 视图切换
 

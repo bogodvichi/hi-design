@@ -1,3 +1,4 @@
+import { FilterChip, FilterChipCount } from '@open-design/components';
 import {
   useCallback,
   useEffect,
@@ -3337,7 +3338,7 @@ function DesignBrowserStart({
           role="tablist"
           aria-label={t('designBrowser.reference.categoryAria')}
         >
-          <button
+          <FilterChip selected={activeCategory === REFERENCE_ALL_CATEGORY}
             type="button"
             role="tab"
             aria-selected={activeCategory === REFERENCE_ALL_CATEGORY}
@@ -3345,10 +3346,10 @@ function DesignBrowserStart({
             onClick={() => selectCategory(REFERENCE_ALL_CATEGORY)}
           >
             {t('common.all')}
-            <span className="db-reference-chip-count">{REFERENCE_TOTAL}</span>
-          </button>
+            <FilterChipCount>{REFERENCE_TOTAL}</FilterChipCount>
+          </FilterChip>
           {REFERENCE_GROUPS.map((group) => (
-            <button
+            <FilterChip selected={activeCategory === group.id}
               key={group.id}
               type="button"
               role="tab"
@@ -3357,8 +3358,8 @@ function DesignBrowserStart({
               onClick={() => selectCategory(group.id)}
             >
               {localizedReferenceGroupTitle(group, t)}
-              <span className="db-reference-chip-count">{group.sites.length}</span>
-            </button>
+              <FilterChipCount>{group.sites.length}</FilterChipCount>
+            </FilterChip>
           ))}
         </div>
         <div className="db-reference-search">

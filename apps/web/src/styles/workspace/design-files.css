@@ -305,42 +305,6 @@
      content baseline instead of applying a second horizontal inset. */
   padding: 8px 0 10px;
 }
-.df-tab {
-  all: unset;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  /* Pill shape wants more horizontal breathing room than the old rounded
-     rectangle. */
-  padding: 6px 14px;
-  border-radius: var(--radius-pill, 999px);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-muted);
-  transition: color 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.df-tab:hover {
-  color: var(--text-strong);
-  background: var(--bg-fill-tertiary);
-}
-.df-tab.active {
-  color: var(--text-strong);
-  background: var(--bg-fill-secondary);
-  font-weight: 600;
-}
-.df-tab:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
-  outline-offset: 1px;
-}
-.df-tab-count {
-  color: var(--text-faint);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-.df-tab.active .df-tab-count {
-  color: var(--text-muted);
-}
 .df-section { display: flex; flex-direction: column; gap: 0; }
 .df-section + .df-section { margin-top: 0; }
 .df-section-label {

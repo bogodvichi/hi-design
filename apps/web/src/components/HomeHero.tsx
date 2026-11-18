@@ -8,6 +8,7 @@
 // without owning their data lifecycles.
 
 import {
+  Fragment,
   forwardRef,
   useCallback,
   useEffect,
@@ -18,7 +19,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { VisuallyHidden } from '@open-design/components';
+import { FilterChip, FilterChipCount, VisuallyHidden } from '@open-design/components';
 import type {
   CSSProperties,
   DragEvent as ReactDragEvent,
@@ -691,38 +692,33 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     { id: 'skills', label: t('homeHero.skills'), count: skillMatches.length },
     { id: 'mcp', label: 'MCP', count: mcpMatches.length },
   ];
-  const showSkills = mentionTab === 'all' || mentionTab === 'skills';
-  const showMcp = mentionTab === 'all' || mentionTab === 'mcp';
-  const visibleSections: HomeMentionSection[] = [
-    showSkills
-      ? {
-          id: 'skills',
-          label: t('homeHero.skills'),
-          options: skillMatches.map((skill): HomeMentionOption => ({
-            id: `skill-${skill.id}`,
-            icon: selectedSkillIds.has(skill.id) ? 'check' : 'file',
-            title: localizeSkillName(locale, skill),
-            description: localizeSkillDescription(locale, skill) || undefined,
-            meta: selectedSkillIds.has(skill.id) ? t('common.active') : skill.mode,
-            onPick: () => pickSkill(skill),
-          })),
-        }
-      : null,
-    showMcp
-      ? {
-          id: 'mcp',
-          label: 'MCP',
-          options: mcpMatches.map((server): HomeMentionOption => ({
-            id: `mcp-${server.id}`,
-            icon: 'link',
-            title: server.label || server.id,
-            description: server.url || server.command || server.id,
-            meta: server.transport,
-            onPick: () => pickMcp(server),
-          })),
-        }
-      : null,
-  ].filter((section): section is HomeMentionSection => Boolean(section?.options.length));
+  const allSections = ([
+    {
+      id: 'skills',
+      label: t('homeHero.skills'),
+      options: skillMatches.map((skill): HomeMentionOption => ({
+        id: `skill-${skill.id}`,
+        icon: selectedSkillIds.has(skill.id) ? 'check' : 'file',
+        title: localizeSkillName(locale, skill),
+        description: localizeSkillDescription(locale, skill) || undefined,
+        meta: selectedSkillIds.has(skill.id) ? t('common.active') : skill.mode,
+        onPick: () => pickSkill(skill),
+      })),
+    },
+    {
+      id: 'mcp',
+      label: 'MCP',
+      options: mcpMatches.map((server): HomeMentionOption => ({
+        id: `mcp-${server.id}`,
+        icon: 'link',
+        title: server.label || server.id,
+        description: server.url || server.command || server.id,
+        meta: server.transport,
+        onPick: () => pickMcp(server),
+      })),
+    },
+  ] satisfies HomeMentionSection[]).filter((section) => section.options.length > 0);
+  const visibleSections = allSections.filter((section) => mentionTab === 'all' || mentionTab === section.id);
   const visiblePickerOptions = visibleSections.flatMap((section) => section.options);
   const visibleLoading =
     (mentionTab === 'all' && (skillsLoading || mcpLoading)) ||
@@ -1546,18 +1542,18 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             />
           </div>
         </ComposerSurfaceEditor>
-        <CaretFloatingLayer caret={caretRect} open={pickerOpen}>
+        <CaretFloatingLayer caret={caretRect} open={pickerOpen} placementPreference="below">
           <div
             ref={mentionPickerRef}
             id="home-hero-context-picker"
-            className="home-hero__plugin-picker home-hero__plugin-picker--floating"
+            className="mention-popover home-hero__plugin-picker"
             role="listbox"
             aria-label={t('homeHero.contextSearchResults')}
             data-testid="home-hero-plugin-picker"
           >
             <div className="mention-tabs" role="tablist" aria-label={t('homeHero.contextSurfaces')}>
               {tabs.map((item) => (
-                <button
+                <FilterChip size="compact" selected={mentionTab === item.id}
                   key={item.id}
                   type="button"
                   role="tab"
@@ -1574,39 +1570,38 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                   }}
                 >
                   <span>{item.label}</span>
-                  {item.count > 0 ? <span className="mention-tab-count">{item.count}</span> : null}
-                </button>
+                  {item.count > 0 ? <FilterChipCount>{item.count}</FilterChipCount> : null}
+                </FilterChip>
               ))}
             </div>
-            <div className="home-hero__plugin-picker-results">
+            <div className="mention-results">
               {visibleLoading && visiblePickerOptions.length === 0 ? (
-                <div className="home-hero__plugin-picker-empty">
+                <div className="mention-empty" data-mention-transient>
                   <Spinner size={16} label={t('homeHero.loadingContext')} />
                 </div>
               ) : null}
-              {!visibleLoading && visiblePickerOptions.length === 0 ? (
-                <div className="home-hero__plugin-picker-empty">
-                  {mentionQuery ? (
-                    <>{t('homeHero.noResults', { query: mentionQuery })}</>
-                  ) : (
-                    <>{t('homeHero.searchPrompt')}</>
-                  )}
-                </div>
-              ) : null}
-              {visibleSections.map((section) => (
-                <div key={section.id} className="home-hero__mention-section">
-                  <div className="home-hero__mention-section-label">{section.label}</div>
+              <div className="mention-empty" hidden={visibleLoading || visiblePickerOptions.length > 0}>
+                {mentionQuery ? (
+                  <>{t('homeHero.noResults', { query: mentionQuery })}</>
+                ) : (
+                  <>{t('homeHero.searchPrompt')}</>
+                )}
+              </div>
+              {allSections.map((section) => (
+                <div key={section.id} className="mention-section" data-mention-section
+                  hidden={mentionTab !== 'all' && mentionTab !== section.id}>
+                  <div className="mention-section-label home-hero__mention-section-label">{section.label}</div>
                   {section.options.map((item) => {
-                    const optionIndex = optionRenderIndex;
-                    optionRenderIndex += 1;
+                    const sectionVisible = mentionTab === 'all' || mentionTab === section.id;
+                    const optionIndex = sectionVisible ? optionRenderIndex++ : -1;
                     return (
                       <button
                         key={item.id}
-                        id={`home-hero-option-${optionIndex}`}
+                        id={sectionVisible ? `home-hero-option-${optionIndex}` : undefined}
                         type="button"
                         role="option"
                         aria-selected={optionIndex === selectedIndex}
-                        className={`home-hero__plugin-option${
+                        className={`mention-item${
                           optionIndex === selectedIndex ? ' is-active' : ''
                         }`}
                         onMouseEnter={() => {
@@ -1619,14 +1614,12 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                         }}
                         disabled={item.disabled}
                       >
-                        <span className="home-hero__plugin-option-icon" aria-hidden>
-                          <Icon name={item.icon} size={13} />
+                        <Icon name={item.icon} size={12} />
+                        <span className="mention-item-body">
+                          <strong>{item.title}</strong>
+                          {item.description ? <span className="mention-meta mention-meta--desc">{item.description}</span> : null}
                         </span>
-                        <span className="home-hero__plugin-option-main">
-                          <span>{item.title}</span>
-                          {item.description ? <span>{item.description}</span> : null}
-                        </span>
-                        <span className="home-hero__plugin-option-meta">
+                        <span className="mention-meta mention-item-kind">
                           {item.meta}
                         </span>
                       </button>
@@ -1637,6 +1630,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               {hoveredPlugin ? (
                 <div
                   className="home-hero__plugin-hover-card"
+                  data-mention-transient
                   data-testid="home-hero-plugin-hover-card"
                 >
                   <div>
@@ -3263,7 +3257,7 @@ function SubTypeChip({
 }) {
   const t = useT();
   return (
-    <button
+    <FilterChip size="compact" selected={isActive}
       type="button"
       className={`home-hero__subtype-chip${isActive ? ' is-active' : ''}`}
       data-sub-chip-id={sub.slug}
@@ -3277,7 +3271,7 @@ function SubTypeChip({
       <span className="home-hero__subtype-chip-label">
         {homeHeroSubChipLabel(sub, t)}
       </span>
-    </button>
+    </FilterChip>
   );
 }
 
@@ -3313,7 +3307,7 @@ function SubTypeRow({
     if (!row || !ghost) return;
     const avail = row.clientWidth;
     if (avail <= 0) return;
-    const gap = 5;
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 4;
     const allWidth = ghost.querySelector<HTMLElement>('[data-measure="all"]')?.offsetWidth ?? 0;
     const moreWidth = ghost.querySelector<HTMLElement>('[data-measure="more"]')?.offsetWidth ?? 0;
     const chipEls = Array.from(ghost.querySelectorAll<HTMLElement>('[data-measure="chip"]'));
@@ -3370,7 +3364,7 @@ function SubTypeRow({
   const overflowChips = subChips.slice(visibleCount);
   const overflowActive = overflowChips.some((sub) => sub.slug === selectedSlug);
   const allChip = (
-    <button
+    <FilterChip size="compact" selected={allActive}
       type="button"
       className={`home-hero__subtype-chip${allActive ? ' is-active' : ''}`}
       data-sub-chip-id="all"
@@ -3381,7 +3375,7 @@ function SubTypeRow({
       aria-selected={allActive}
     >
       <span className="home-hero__subtype-chip-label">{t('common.all')}</span>
-    </button>
+    </FilterChip>
   );
 
   return (
@@ -3404,7 +3398,7 @@ function SubTypeRow({
       ))}
       {overflowChips.length > 0 ? (
         <div className="home-hero__subtype-more" ref={moreRef}>
-          <button
+          <FilterChip size="compact" selected={overflowActive}
             type="button"
             className={`home-hero__subtype-chip home-hero__subtype-more-btn${overflowActive ? ' is-active' : ''}`}
             data-testid="home-hero-subtype-more"
@@ -3415,7 +3409,7 @@ function SubTypeRow({
           >
             <span className="home-hero__subtype-chip-label">{t('homeHero.subTypeMore')}</span>
             <Icon name="chevron-down" size={12} className="home-hero__subtype-chip-icon" />
-          </button>
+          </FilterChip>
           {moreOpen ? (
             <div className="home-hero__subtype-more-menu" role="menu" aria-label={t('homeHero.subTypeMore')}>
               {overflowChips.map((sub) => {
@@ -3449,21 +3443,21 @@ function SubTypeRow({
       {/* Hidden ghost row: always the full set, used only to measure chip
           widths so the visible row can compute how many fit. */}
       <div className="home-hero__subtype-measure" aria-hidden ref={measureRef}>
-        <span className="home-hero__subtype-chip" data-measure="all">
+        <FilterChip size="compact" tabIndex={-1} data-measure="all">
           <span className="home-hero__subtype-chip-label">{t('common.all')}</span>
-        </span>
+        </FilterChip>
         {subChips.map((sub) => (
-          <span key={sub.slug} className="home-hero__subtype-chip" data-measure="chip">
+          <FilterChip size="compact" tabIndex={-1} key={sub.slug} data-measure="chip">
             <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
             <span className="home-hero__subtype-chip-label">
               {homeHeroSubChipLabel(sub, t)}
             </span>
-          </span>
+          </FilterChip>
         ))}
-        <span className="home-hero__subtype-chip home-hero__subtype-more-btn" data-measure="more">
+        <FilterChip size="compact" tabIndex={-1} data-measure="more">
           <span className="home-hero__subtype-chip-label">{t('homeHero.subTypeMore')}</span>
           <Icon name="chevron-down" size={12} className="home-hero__subtype-chip-icon" />
-        </span>
+        </FilterChip>
       </div>
     </div>
   );

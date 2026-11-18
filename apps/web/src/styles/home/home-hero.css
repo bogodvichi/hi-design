@@ -252,7 +252,7 @@
   /* Single line: overflow chips collapse into the "More" dropdown instead of
      wrapping onto extra rows (measured by the hidden ghost row below). */
   flex-wrap: nowrap;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   margin: 6px 0 0;
   padding: 0 12px;
@@ -270,18 +270,12 @@
   overflow: hidden;
   display: inline-flex;
   flex-wrap: nowrap;
-  gap: 5px;
+  gap: 4px;
   visibility: hidden;
   pointer-events: none;
   white-space: nowrap;
 }
 .home-hero__subtype-measure > * {
-  flex: 0 0 auto;
-}
-/* Visible-row items keep their natural width (the measurement already made
-   them fit) so a nowrap row doesn't shrink chips into ellipsis. */
-.home-hero__subtype-row > .home-hero__subtype-chip,
-.home-hero__subtype-row > .home-hero__subtype-more {
   flex: 0 0 auto;
 }
 .home-hero__subtype-more {
@@ -339,55 +333,8 @@
   cursor: not-allowed;
   opacity: 0.45;
 }
-.home-hero__subtype-chip {
-  appearance: none;
-  position: relative;
-  justify-content: center;
-  min-width: 0;
-  min-height: 28px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.3;
-  cursor: pointer;
-  transition:
-    color 120ms var(--ease-out),
-    background-color 120ms var(--ease-out),
-    border-color 120ms var(--ease-out),
-    transform 120ms var(--ease-out);
-}
-.home-hero__subtype-chip:hover:not(:disabled) {
-  color: var(--text-strong);
-  border-color: var(--border-strong);
-  background: color-mix(in srgb, var(--bg-panel) 92%, var(--bg-subtle));
-  transform: translateY(-0.5px);
-}
-.home-hero__subtype-chip.is-active {
-  background: var(--accent-tint);
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-  color: var(--accent);
-}
-.home-hero__subtype-chip.is-active:hover:not(:disabled) {
-  background: var(--accent-tint);
-  color: var(--accent);
-}
 .home-hero__subtype-chip.is-pending {
   opacity: 0.65;
-}
-.home-hero__subtype-chip:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-.home-hero__subtype-chip:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 .home-hero__subtype-chip-icon {
   flex: 0 0 auto;
@@ -794,44 +741,6 @@
   outline: 2px solid color-mix(in srgb, var(--accent) 18%, transparent);
   border-color: var(--accent);
 }
-.home-hero__plugin-picker {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  top: calc(100% - 10px);
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  max-height: 280px;
-  overflow: hidden;
-  padding: 6px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
-  box-shadow: var(--shadow-lg, 0 14px 36px rgba(0, 0, 0, 0.14));
-}
-/* When hosted in the shared CaretFloatingLayer portal (position:fixed,
-   width owned by the layer), the picker becomes a static, full-width
-   panel anchored to the caret instead of the input card. */
-.caret-floating-layer .home-hero__plugin-picker--floating {
-  position: static;
-  inset: auto;
-  left: auto;
-  right: auto;
-  top: auto;
-  width: 100%;
-  height: var(--cfl-max-h, 60vh);
-  max-height: var(--cfl-max-h, 60vh);
-}
-.home-hero__plugin-picker-results {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  overflow-y: auto;
-}
 .home-hero__plugin-hover-card {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -894,83 +803,6 @@
 .home-hero__plugin-hover-card button:hover {
   border-color: var(--border-strong);
   color: var(--accent);
-}
-.home-hero__plugin-picker-empty {
-  padding: 10px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.home-hero__mention-section {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.home-hero__mention-section-label {
-  padding: 5px 4px 2px;
-  color: var(--text-faint);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
-.home-hero__plugin-option {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 120ms var(--ease-out), border-color 120ms var(--ease-out);
-}
-.home-hero__plugin-option:hover,
-.home-hero__plugin-option.is-active {
-  border-color: var(--border-soft);
-  background: var(--bg-subtle);
-}
-.home-hero__plugin-option:disabled {
-  cursor: default;
-  opacity: 0.62;
-}
-.home-hero__plugin-option-icon {
-  flex: 0 0 auto;
-  color: var(--text-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-.home-hero__plugin-option-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-.home-hero__plugin-option-main span:first-child {
-  overflow: hidden;
-  color: var(--text-strong);
-  font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.home-hero__plugin-option-main span:last-child {
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.home-hero__plugin-option-meta {
-  flex: 0 0 auto;
-  color: var(--text-faint);
-  font-size: 12px;
 }
 .home-hero__input-foot {
   position: relative;

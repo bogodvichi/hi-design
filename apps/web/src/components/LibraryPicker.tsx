@@ -12,7 +12,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import type { LibraryAsset } from '@open-design/contracts';
-import { Button, Input } from '@open-design/components';
+import { FilterChip, Button, Input } from '@open-design/components';
 import { useT } from '../i18n';
 import { modalOverlay, modalContent } from '../motion';
 import { fetchLibraryAssets, libraryAssetRawUrl } from '../providers/registry';
@@ -182,26 +182,26 @@ export function LibraryPicker({ onClose, onConfirm, title, confirmLabel }: Props
             data-testid="library-picker-search"
           />
           <div className={styles.kinds} role="tablist">
-            <button
+            <FilterChip selected={kind === ''}
               type="button"
               role="tab"
               aria-selected={kind === ''}
-              className={`${styles.chip}${kind === '' ? ` ${styles.chipActive}` : ''}`}
+
               onClick={() => setKind('')}
             >
               {t('libraryPicker.allKinds')}
-            </button>
+            </FilterChip>
             {KIND_FILTERS.map((k) => (
-              <button
+              <FilterChip selected={kind === k}
                 key={k}
                 type="button"
                 role="tab"
                 aria-selected={kind === k}
-                className={`${styles.chip}${kind === k ? ` ${styles.chipActive}` : ''}`}
+
                 onClick={() => setKind((prev) => (prev === k ? '' : k))}
               >
                 {kindLabel(k)}
-              </button>
+              </FilterChip>
             ))}
           </div>
         </div>

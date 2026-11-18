@@ -6,6 +6,9 @@
 | --- | --- | --- |
 | [对话框规范](dialogs.md) | 固定区域、内容滚动、字段、卡片、图形选项状态 | `Dialog`、`DialogToolbar`、`FieldGroup`、`VisualChoiceGroup` |
 | [全局滚动条规范](scrollbars.md) | 原生布局、尺寸、颜色、兼容边界、生命周期 | `NativeScrollbars` |
+| [Tabs 选型与使用范围](tabs.md) | 深色主导航的五个适用场景、浅灰内容切换及开发选型顺序 | 既有主导航实现、`FilterChip`、`ViewModeSwitch` |
+| [分类筛选规范](filters.md) | 列表分类的浅灰胶囊选中态、普通/紧凑尺寸与范围边界 | `FilterChip`、`FilterChipCount` |
+| [对话输入区面板同步规则](composer-panels.md) | 首页与任务对话的同类面板样式同步、共享入口及核对要求 | `ComposerPlusMenu`、`CaretFloatingLayer`、`.mention-*` |
 | [设计文件查看工具栏](viewer-toolbars.md) | 左侧视图切换、32px 操作按钮、图标、只读和窄屏规则 | `ViewModeSwitch`、文件与草图工具栏 |
 | [开发控件与接入](components.md) | 公共 API、示例、代码归属、验证方式 | `@open-design/components` |
 
@@ -16,6 +19,8 @@
 - 业务资产、中文/英文文案、发布类别、请求、权限和持久化由 app 维护。共享组件接收数据和回调。
 - 新增规范时，在本索引登记适用范围、实现入口和验证位置；具体业务的宽高等参数在规范中标为范本参数。
 - 既有页面可以逐步接入。新增或调整同类界面时，优先使用本目录对应控件。
+- 涉及分类标签栏、内容类型切换或页面导航 Tabs 时，先读 [`tabs.md`](tabs.md) 判断场景与层级，再读对应控件规格；不凭“是否切换页面”选择深色款。
+- 涉及首页或任务对话输入区面板样式时，先读 [`composer-panels.md`](composer-panels.md)，同步修改并核对两处同类面板。
 
 ## 当前落地
 
