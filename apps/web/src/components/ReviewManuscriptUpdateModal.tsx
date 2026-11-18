@@ -235,7 +235,7 @@ export function ReviewManuscriptUpdateModal({
 
     if (manuscriptSource === 'project') {
       if (!projectId) {
-        setFieldErrors({ upload: '无法获取当前项目' });
+        setFieldErrors({ upload: '无法获取当前任务' });
         setSubmitting(false);
         return;
       }
@@ -390,7 +390,7 @@ export function ReviewManuscriptUpdateModal({
                       clearFieldError('upload');
                     }}
                   >
-                    来自当前项目
+                    来自当前任务
                   </button>
                 </div>
                 {manuscriptSource === 'project' ? (

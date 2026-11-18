@@ -134,7 +134,7 @@ describe('HTML review creation', () => {
     render(<ReviewAddModal open onClose={() => {}} projectId="project-7" entryFile="screens/main.html" />);
     fireEvent.change(screen.getByPlaceholderText('请输入评审名称'), { target: { value: '来自当前项目的 HTML 评审' } });
     chooseSubtype('html评审');
-    const sourceButton = screen.getByRole('button', { name: '来自当前项目' }) as HTMLButtonElement;
+    const sourceButton = screen.getByRole('button', { name: '来自当前任务' }) as HTMLButtonElement;
     expect(sourceButton.disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
     fireEvent.click(screen.getByRole('button', { name: '作者' }));
@@ -380,7 +380,7 @@ describe('HTML review creation', () => {
     chooseSubtype('html评审');
 
     // HTML review supports both project-generated ZIPs and manual ZIP upload.
-    expect((screen.getByRole('button', { name: '来自当前项目' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: '来自当前任务' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: '上传' }));
     fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
     fireEvent.click(screen.getByRole('button', { name: '作者' }));
@@ -555,9 +555,9 @@ describe('新建/更新评审模式', () => {
     await waitFor(() => expect(modeRadio('新建评审').disabled).toBe(false));
     expect(modeRadio('更新评审稿').disabled).toBe(true);
     expect(modeRadio('更新评审信息').disabled).toBe(true);
-    expect(screen.getByText('当前项目还没有评审单，只能新建评审')).toBeTruthy();
+    expect(screen.getByText('当前任务还没有评审单，只能新建评审')).toBeTruthy();
     // 新建模式仍显示稿件区域。
-    expect(screen.getByRole('button', { name: '来自当前项目' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '来自当前任务' })).toBeTruthy();
   });
 
   it('项目名称聚焦即用空关键字查询项目列表', async () => {
@@ -608,7 +608,7 @@ describe('新建/更新评审模式', () => {
     expect((screen.getByPlaceholderText('请输入备注') as HTMLTextAreaElement).disabled).toBe(false);
 
     // 更新评审信息不动稿件：稿件上传区域隐藏。
-    expect(screen.queryByRole('button', { name: '来自当前项目' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '来自当前任务' })).toBeNull();
     expect(screen.queryByRole('button', { name: '上传' })).toBeNull();
   });
 
@@ -660,7 +660,7 @@ describe('新建/更新评审模式', () => {
     expect(modeRadio('更新评审稿').disabled).toBe(true);
     expect(modeRadio('更新评审信息').disabled).toBe(true);
     // 新建模式仍显示稿件区域。
-    expect(screen.getByRole('button', { name: '来自当前项目' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '来自当前任务' })).toBeTruthy();
   });
 
   it('绑定的评审单已关闭/已完成（endStatus=3）时禁用更新模式并提示', async () => {
@@ -676,7 +676,7 @@ describe('新建/更新评审模式', () => {
     expect(modeRadio('更新评审信息').disabled).toBe(true);
     expect(screen.getByText('该评审单已关闭或已完成，只能新建评审')).toBeTruthy();
     // 新建模式仍显示稿件区域。
-    expect(screen.getByRole('button', { name: '来自当前项目' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '来自当前任务' })).toBeTruthy();
   });
 
   it('repeat 取不到人员时只放开"更新评审稿"，用 subProcess 的最新稿件 id', async () => {
@@ -718,7 +718,7 @@ describe('新建/更新评审模式', () => {
     expect(screen.queryByRole('button', { name: '核心评委' })).toBeNull();
     expect(screen.queryByRole('button', { name: '团队评委' })).toBeNull();
     expect(screen.queryByRole('button', { name: '抄送人员' })).toBeNull();
-    expect(screen.getByRole('button', { name: '来自当前项目' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '来自当前任务' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '上传' }));
     fireEvent.change(document.querySelector('input[type="file"]')!, {
@@ -774,7 +774,7 @@ describe('新建/更新评审模式', () => {
 
     release();
     await waitFor(() => expect(screen.queryByText('正在校验评审单…')).toBeNull());
-    expect(screen.getByText('当前项目还没有评审单，只能新建评审')).toBeTruthy();
+    expect(screen.getByText('当前任务还没有评审单，只能新建评审')).toBeTruthy();
   });
 });
 

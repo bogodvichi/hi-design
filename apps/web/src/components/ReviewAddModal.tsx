@@ -751,14 +751,14 @@ export function ReviewAddModal({
         remoteSaved,
         message: localSaved
           ? '评审单已绑定到本地，但云端同步失败，请重试'
-          : '评审单与项目的绑定保存失败，请重试',
+          : '评审单与任务的绑定保存失败，请重试',
       };
     } catch {
       return {
         ok: false,
         localSaved: false,
         remoteSaved: null,
-        message: '评审单与项目的绑定保存失败，请重试',
+        message: '评审单与任务的绑定保存失败，请重试',
       };
     }
   }
@@ -850,7 +850,7 @@ export function ReviewAddModal({
         let finalManuscriptId = reUploadInfo?.manuscriptId || currentManuscriptId;
         if (manuscriptSource === 'project') {
           if (!projectId) {
-            setFieldErrors({ upload: '无法获取当前项目' });
+            setFieldErrors({ upload: '无法获取当前任务' });
             return;
           }
           setExporting(true);
@@ -979,7 +979,7 @@ export function ReviewAddModal({
     let manuscriptId = uploadInfo?.manuscriptId ?? '';
     if (manuscriptSource === 'project') {
       if (!projectId) {
-        setFieldErrors({ upload: '无法获取当前项目' });
+        setFieldErrors({ upload: '无法获取当前任务' });
         setSubmitting(false);
         return;
       }
@@ -1086,7 +1086,7 @@ export function ReviewAddModal({
             : '';
       if (projectId && !createdReviewId) {
         notifyToast({
-          message: '评审已创建，但没取到评审 id，未能与项目绑定',
+          message: '评审已创建，但没取到评审 id，未能与任务绑定',
           tone: 'error',
         });
       }
@@ -1168,7 +1168,7 @@ export function ReviewAddModal({
                <label data-dialog-part="label" className={`${styles.itemLabel} ${styles.modeLabel}`}>
                  评审模式 <span className={styles.req}>*</span>
                  {!reviewClosed && !hasExistingReview ? (
-                   <span className={styles.itemHint}>当前项目还没有评审单，只能新建评审</span>
+                   <span className={styles.itemHint}>当前任务还没有评审单，只能新建评审</span>
                  ) : null}
                </label>
                <div className={styles.itemControl}>
@@ -1473,7 +1473,7 @@ export function ReviewAddModal({
                            clearFieldError('upload');
                          }}
                        >
-                         来自当前项目
+                         来自当前任务
                        </button>
                        <button
                          type="button"

@@ -903,7 +903,7 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
     const trigger = screen.getByTestId('settings-byok-no-file-tools-trigger');
     expect(trigger).toBeTruthy();
     const notice = screen.getByRole('tooltip');
-    expect(notice.textContent).toContain("BYOK can't read, write, or edit project files");
+    expect(notice.textContent).toContain("BYOK can't read, write, or edit task files");
     expect(notice.textContent).toContain('Local CLI');
 
     fireEvent.click(screen.getByRole('tab', { name: 'OpenAI' }));
@@ -4396,7 +4396,7 @@ describe('SettingsDialog design systems section', () => {
     fireEvent.change(screen.getByPlaceholderText('/path/to/project'), {
       target: { value: '/tmp/imported-system' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Import from project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Import from task' }));
 
     await waitFor(() => {
       expect(importLocalDesignSystemMock).toHaveBeenCalledWith({

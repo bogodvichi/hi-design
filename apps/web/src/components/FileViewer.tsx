@@ -17646,7 +17646,7 @@ async function openReviewListModal() {
                 aria-haspopup="menu"
                 aria-expanded={reviewMenuOpen}
                 disabled={Boolean(exportToast)}
-                title={viewerOnly || isTeamGuest ? '可查看历史评审，发起评审仅限项目创建人' : undefined}
+                title={viewerOnly || isTeamGuest ? '可查看历史评审，发起评审仅限任务创建人' : undefined}
                 onClick={openReviewMenu}
               >
                 <RemixIcon name="chat-new-line" size={15} />

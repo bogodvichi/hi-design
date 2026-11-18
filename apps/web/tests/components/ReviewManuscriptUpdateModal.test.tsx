@@ -47,7 +47,7 @@ describe('HTML review manuscript update', () => {
       projectId="project-1"
       onClose={() => {}}
     />);
-    const source = screen.getByRole('button', { name: '来自当前项目' }) as HTMLButtonElement;
+    const source = screen.getByRole('button', { name: '来自当前任务' }) as HTMLButtonElement;
     expect(source.disabled).toBe(false);
     fireEvent.click(source);
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
@@ -90,7 +90,7 @@ describe('HTML review manuscript update', () => {
     />);
     fireEvent.click(screen.getByRole('radio', { name: 'H5' }));
     fireEvent.change(screen.getByRole('combobox', { name: 'H5尺寸' }), { target: { value: '412x915' } });
-    fireEvent.click(screen.getByRole('button', { name: '来自当前项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '来自当前任务' }));
     fireEvent.click(screen.getByRole('button', { name: '确定' }));
     await waitFor(() => expect(screen.getByText(/羽点识别的评审稿类型与当前评审不一致/)).toBeTruthy());
     expect(calls.map((c) => c.url)).toEqual(['/api/hik/uedro/reUploadManuscript']);

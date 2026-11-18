@@ -995,7 +995,7 @@ const disabledKeys = useMemo(() => {
    }
    if (!projectWorkspaceId || (selection.workspaceId !== projectWorkspaceId && !teamTransfer && !transferToPersonal)
      || (isTeamProjectHome(project) && selection.isDefaultTeam && !transferToPersonal)) {
-     setMoveToast({ message: '不允许跨团队移动项目，请选择当前团队内的文件夹。', tone: 'error' });
+     setMoveToast({ message: '不允许跨项目移动任务，请选择当前项目内的文件夹。', tone: 'error' });
      return;
    }
    singleMovePendingRef.current = true;
@@ -1023,7 +1023,7 @@ const disabledKeys = useMemo(() => {
      && (extensionSelectedCount === 0 || (personalCollection && selectionExtension?.canMoveToPersonal === true));
    if (!selectedWorkspaces.length || selectedWorkspaces.some((source) => !source || (source !== selection.workspaceId && !teamTransfer && !transferToPersonal))
      || (!personalCollection && selection.isDefaultTeam && !transferToPersonal)) {
-     setMoveToast({ message: '不允许跨团队移动项目，请选择当前团队内的文件夹。', tone: 'error' });
+     setMoveToast({ message: '不允许跨项目移动任务，请选择当前项目内的文件夹。', tone: 'error' });
      return;
    }
    const action = selection.isDefaultTeam ? 'to-personal' : 'to-team';

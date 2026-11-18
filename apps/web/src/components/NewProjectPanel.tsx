@@ -636,7 +636,7 @@ export function NewProjectPanel({
           type="button"
           className={`newproj-tabs-arrow left${tabScroll.left ? '' : ' hidden'}`}
           onClick={() => scrollTabs(-1)}
-          aria-label="Scroll project types left"
+          aria-label="Scroll task types left"
           tabIndex={tabScroll.left ? 0 : -1}
         >
           <Icon name="chevron-left" size={16} strokeWidth={2} />
@@ -669,7 +669,7 @@ export function NewProjectPanel({
           type="button"
           className={`newproj-tabs-arrow right${tabScroll.right ? '' : ' hidden'}`}
           onClick={() => scrollTabs(1)}
-          aria-label="Scroll project types right"
+          aria-label="Scroll task types right"
           tabIndex={tabScroll.right ? 0 : -1}
         >
           <Icon name="chevron-right" size={16} strokeWidth={2} />

@@ -414,7 +414,7 @@ const SYNC_INTENT_EVENTS: ReadonlySet<ProjectSyncIntentEvent> = new Set([
   'project_team_share_requested',
   'project_team_unshare_requested',
 ]);
-const PULLED_PROJECT_PLACEHOLDER_NAME = '共享项目';
+const PULLED_PROJECT_PLACEHOLDER_NAME = '共享任务';
 const PUBLIC_FILE_RESOURCE_KIND = 'project';
 const PUBLIC_FILE_REF = 'published';
 
@@ -1041,7 +1041,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     const existing = projectStore.get?.(projectId);
     if (!scope) {
       if (!existing && projectStore.has(projectId)) return null;
-      if (existing && cleanPulledProjectName(existing.name) !== PULLED_PROJECT_PLACEHOLDER_NAME) return null;
+      if (existing && ![PULLED_PROJECT_PLACEHOLDER_NAME, '共享项目'].includes(cleanPulledProjectName(existing.name) ?? '')) return null;
     }
     const projectDir = projectDirOverride ?? resolvePullDir(projectId);
     let manifest: PulledProjectManifest | null = null;

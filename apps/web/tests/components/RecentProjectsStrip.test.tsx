@@ -353,7 +353,7 @@ describe('RecentProjectsStrip', () => {
       ),
     ).toEqual(['opened-most-recently', 'opened-earlier']);
 
-    const sortTrigger = screen.getByRole('button', { name: 'Sort projects' });
+    const sortTrigger = screen.getByRole('button', { name: 'Sort tasks' });
     fireEvent.click(sortTrigger);
     expect(screen.getByRole('button', { name: 'Recently viewed' }).className).toContain('is-active');
     expect(sortTrigger.getAttribute('aria-expanded')).toBe('true');
@@ -552,7 +552,7 @@ describe('RecentProjectsStrip', () => {
 
     const badges = container.querySelectorAll('.recent-projects__card-badge');
     expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Team');
+    expect(badges[0]?.textContent).toContain('Project');
     expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 
@@ -582,7 +582,7 @@ describe('RecentProjectsStrip', () => {
 
     const badges = container.querySelectorAll('.recent-projects__card-badge');
     expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Team');
+    expect(badges[0]?.textContent).toContain('Project');
     expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 
@@ -1395,7 +1395,7 @@ describe('recvq5fpqrXzV1 — per-card move-to-team menu item', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
 
-    expect((screen.getByRole('menuitem', { name: 'Move project' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('menuitem', { name: 'Move task' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('shows the move item when collaboration is available', () => {
@@ -1411,7 +1411,7 @@ describe('recvq5fpqrXzV1 — per-card move-to-team menu item', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
 
-    expect(screen.getByRole('menuitem', { name: 'Move project' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Move task' })).toBeTruthy();
   });
 });
 
@@ -1517,10 +1517,10 @@ describe('recvqaRqM0dv2x — per-card Duplicate menu item', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }));
-    expect(screen.queryByText('Project copied successfully')).toBeNull();
+    expect(screen.queryByText('Task copied successfully')).toBeNull();
     rerender(<ToastProvider>{null}</ToastProvider>);
     await act(async () => complete());
-    expect(screen.getByRole('status').textContent).toContain('Project copied successfully');
+    expect(screen.getByRole('status').textContent).toContain('Task copied successfully');
   });
 
   it('reports a failed copy globally with actionable feedback', async () => {
@@ -1586,7 +1586,7 @@ describe('recvqaRqM0dv2x — per-card Duplicate menu item', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
 
     expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Copy project to' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Copy task to' })).toBeNull();
   });
 });
 
@@ -1613,7 +1613,7 @@ describe('team-shared project with unresolved owner identity', () => {
 
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'Move project' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Move task' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
     expect(onRename).not.toHaveBeenCalled();
     expect(onDelete).not.toHaveBeenCalled();

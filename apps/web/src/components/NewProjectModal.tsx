@@ -187,7 +187,7 @@ function NewProjectModalBody({
           />
           {creating ? (
             <div className="new-project-modal__status" role="status">
-              Creating project…
+              Creating task…
             </div>
           ) : null}
           {createError ? (

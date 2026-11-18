@@ -63,7 +63,7 @@ describe('CollabDemoView', () => {
   it('shows the project picker when no project is routed', () => {
     installFetchStub([], null);
     render(<CollabDemoView projectId={null} />);
-    expect(screen.getByPlaceholderText(/paste a project id/i)).toBeTruthy();
+    expect(screen.getByPlaceholderText(/paste a task id/i)).toBeTruthy();
   });
 
   it('renders present members including self and the published head once joined', async () => {
@@ -88,7 +88,7 @@ describe('CollabDemoView', () => {
     await act(async () => {
       fireEvent.click(screen.getByText('Report change'));
       fireEvent.click(screen.getByText('Publish'));
-      fireEvent.click(screen.getByText('Share to team'));
+      fireEvent.click(screen.getByText('Share to project'));
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(calls.some((c) => c.method === 'POST' && c.url.endsWith('/collab/changed'))).toBe(true);

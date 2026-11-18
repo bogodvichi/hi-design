@@ -5010,7 +5010,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(shareButton).toBeDisabled();
     expect(shareButton).toHaveAttribute(
       'title',
-      'Shared project is read-only: you can comment, but cannot edit or export.',
+      'Shared task is read-only: you can comment, but cannot edit or export.',
     );
   });
 
@@ -6441,7 +6441,7 @@ describe('FileViewer SVG artifacts', () => {
     // Share panel: everything that produces a link or reusable asset —
     // publish, deploy, social share, save as template. No file formats.
     expect(await screen.findByRole('menu')).toBeTruthy();
-    expect(screen.getByText('Share project in workspace')).toBeTruthy();
+    expect(screen.getByText('Share task in workspace')).toBeTruthy();
     expect(await screen.findByText('Get a share link')).toBeTruthy();
     expect(screen.getByRole('menuitem', { name: /Get a share link/i })).toBeTruthy();
     expect(screen.getByText('SHARE ON YOUR OWN HOSTING')).toBeTruthy();
@@ -6532,7 +6532,7 @@ describe('FileViewer SVG artifacts', () => {
     // "Share project in workspace" is TEAM project sharing, which a personal
     // workspace has no team to receive — see the dedicated test below
     // (recvq5bM78HWCE) for the card's own gating.
-    expect(screen.queryByText('Share project in workspace')).toBeNull();
+    expect(screen.queryByText('Share task in workspace')).toBeNull();
   });
 
   // recvq56lzckGtE: publishing a file from a real team workspace 403'd against
@@ -6787,7 +6787,7 @@ describe('FileViewer SVG artifacts', () => {
     fireEvent.click(screen.getByRole('button', { name: /share/i }));
     expect(await screen.findByRole('menu')).toBeTruthy();
     await screen.findByText('Get a share link');
-    expect(screen.queryByText('Share project in workspace')).toBeNull();
+    expect(screen.queryByText('Share task in workspace')).toBeNull();
   });
 
   // recvqgif6Xa7Wb: product ruled the "no team to share with yet" bridge card
@@ -6815,7 +6815,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(await screen.findByRole('menu')).toBeTruthy();
     await screen.findByText('Get a share link');
     expect(screen.queryByText('Nothing to share yet')).toBeNull();
-    expect(screen.queryByText('No team to share with yet')).toBeNull();
+    expect(screen.queryByText('No project to share with yet')).toBeNull();
     expect(screen.queryByRole('link', { name: /create team/i })).toBeNull();
   });
 
@@ -6835,7 +6835,7 @@ describe('FileViewer SVG artifacts', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /share/i }));
     expect(await screen.findByRole('menu')).toBeTruthy();
-    expect(screen.getByText('Share project in workspace')).toBeTruthy();
+    expect(screen.getByText('Share task in workspace')).toBeTruthy();
   });
 
   it('hides the public publish entry when there is no workspace at all', async () => {
@@ -6860,14 +6860,14 @@ describe('FileViewer SVG artifacts', () => {
     // under and the daemon answers 409 WORKSPACE_IDENTITY_REQUIRED.
     expect(screen.queryByText('Get a share link')).toBeNull();
     expect(screen.queryByRole('menuitem', { name: /Get a share link/i })).toBeNull();
-    expect(screen.queryByText('Share project in workspace')).toBeNull();
+    expect(screen.queryByText('Share task in workspace')).toBeNull();
     // recvqgif6Xa7Wb: the "no team to share with yet" bridge card that used to
     // fill this gap was product-ruled out entirely (never a designed surface —
     // see recvqae3pK5hyx/recvq6W8GX8NaH history). With neither card able to
     // render, the share tab is simply empty now — no fallback text, no
     // create-team link.
     expect(screen.queryByText('Nothing to share yet')).toBeNull();
-    expect(screen.queryByText('No team to share with yet')).toBeNull();
+    expect(screen.queryByText('No project to share with yet')).toBeNull();
     expect(screen.queryByRole('link', { name: /create team/i })).toBeNull();
 
     // And nothing may probe the endpoint on behalf of a caller it will refuse.
@@ -6904,7 +6904,7 @@ describe('FileViewer SVG artifacts', () => {
 
     const historyButton = await screen.findByRole('button', { name: 'Versions' });
     expect(historyButton).toBeDisabled();
-    expect(historyButton).toHaveAttribute('title', 'Shared project is read-only: you can comment, but cannot edit or export.');
+    expect(historyButton).toHaveAttribute('title', 'Shared task is read-only: you can comment, but cannot edit or export.');
   });
 
   it('keeps plain .slide pages on page-mode export routing', async () => {

@@ -937,7 +937,7 @@ describe('ChatComposer context pickers', () => {
     fireEvent.click(await screen.findByTestId('composer-plus-reference-project'));
     await screen.findByText('Reference A');
     fireEvent.click(screen.getByText('Reference B'));
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(projectPatchBodies()).toHaveLength(1);
@@ -993,7 +993,7 @@ describe('ChatComposer context pickers', () => {
     fireEvent.click(screen.getByTestId('chat-plus-trigger'));
     fireEvent.click(await screen.findByTestId('composer-plus-reference-project'));
     await screen.findByText('Reference A');
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(projectPatchBodies()).toHaveLength(1);

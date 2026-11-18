@@ -410,12 +410,12 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     ? zipEntries.filter((entry) => /\.html?$/i.test(entry.relPath))
     : [];
   if (htmlReview && !htmlEntries.length) {
-    throw new Error('当前项目没有 HTML 页面，无法创建 html评审压缩包');
+    throw new Error('当前任务没有 HTML 页面，无法创建 html评审压缩包');
   }
   if (htmlReview) {
     const totalBytes = zipEntries.reduce((sum, entry) => sum + entry.size, 0);
     if (totalBytes >= HTML_REVIEW_MAX_SOURCE_BYTES) {
-      throw new Error('当前项目的 HTML 资源超过 500MB，请先精简后再上传');
+      throw new Error('当前任务的 HTML 资源超过 500MB，请先精简后再上传');
     }
   }
   const requestedEntry = htmlReview && typeof options?.entryFile === 'string'
@@ -425,7 +425,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     ? htmlEntries.find((entry) => entry.relPath === requestedEntry)
     : undefined;
   if (requestedEntry && !matchingEntry) {
-    throw new Error('当前页面不是项目内可用的 HTML 文件，请重新打开 HTML 页面后发起评审');
+    throw new Error('当前页面不是任务内可用的 HTML 文件，请重新打开 HTML 页面后发起评审');
   }
   // A real root index.html wins: never overwrite the user's original landing
   // page, even when the active viewer shows a nested screen.

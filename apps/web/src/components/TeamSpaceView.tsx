@@ -1256,7 +1256,7 @@ function ProjectsPanel({
           selectedLabels: folders.filter((folder) => selectedFolderIds.has(folder.folderId)).map((folder) => folder.folderName),
           blocksDelete: selectedFolderIds.size > 0 && (!bulkDeleteImpact || bulkDeleteImpact === 'error'),
           deleteConfirmDescription: bulkDeleteImpact && bulkDeleteImpact !== 'error' && selectedFolderIds.size > 0
-            ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个项目，全部将同步删除。`
+            ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个任务，全部将同步删除。`
             : undefined,
           hideDelete: folders.some((folder) => selectedFolderIds.has(folder.folderId) && !(canManage || (isTeamFolderEmpty(folder) && operatorMemberId === folder.ownerMemberId))),
           onMoveSelected: moveSelectedFolders,
@@ -1317,7 +1317,7 @@ function ProjectsPanel({
                 : removeImpact === 'error'
                   ? '无法确认文件夹内容，请重试。'
                   : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个项目，可能影响其他成员，请确认。`
+                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
                     : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
               <div className={styles.confirmActions}>
                 <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)}>
@@ -2480,7 +2480,7 @@ function FoldersPanel({
             selectedLabels: folders.filter((folder) => selectedFolderIds.has(folder.folderId)).map((folder) => folder.folderName),
             blocksDelete: selectedFolderIds.size > 0 && (!bulkDeleteImpact || bulkDeleteImpact === 'error'),
             deleteConfirmDescription: bulkDeleteImpact && bulkDeleteImpact !== 'error' && selectedFolderIds.size > 0
-              ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个项目，全部将同步删除。`
+              ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个任务，全部将同步删除。`
               : undefined,
             hideDelete: folders.some((folder) => selectedFolderIds.has(folder.folderId) && !(canManage || (isTeamFolderEmpty(folder) && operatorMemberId === folder.ownerMemberId))),
             onMoveSelected: moveSelectedFolders,
@@ -2540,7 +2540,7 @@ function FoldersPanel({
                 : removeImpact === 'error'
                   ? '无法确认文件夹内容，请重试。'
                   : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个项目，可能影响其他成员，请确认。`
+                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
                     : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
               <div className={styles.confirmActions}>
                 <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)} disabled={removing}>

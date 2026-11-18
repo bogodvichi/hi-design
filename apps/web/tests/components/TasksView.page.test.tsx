@@ -108,7 +108,7 @@ describe('TasksView page shell', () => {
     expect(await screen.findByRole('heading', { name: 'Automations' })).toBeTruthy();
     expect(
       screen.getByText(
-        'Plan recurring conversations for project work, Orbit digests, and live artifacts.',
+        'Plan recurring conversations for task work, Orbit digests, and live artifacts.',
       ),
     ).toBeTruthy();
     expect(screen.getByTestId('automations-new')).toBeTruthy();
@@ -257,7 +257,7 @@ describe('TasksView page shell', () => {
     expect(screen.queryByText('Weekdays')).toBeNull();
     expect(screen.queryByText('Weekly')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '每次运行新建项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '每次运行新建任务' }));
     expect(screen.getByText('每次触发都使用一个全新且隔离的工作区。')).toBeTruthy();
 
     expect(screen.queryByLabelText('New automation')).toBeNull();

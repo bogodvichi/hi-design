@@ -225,7 +225,7 @@ describe('PluginsView Team panel workspace scope', () => {
     const view = renderPluginsView();
     fireEvent.click(await screen.findByTestId('plugins-tab-team'));
     const skillFromA = await screen.findByText('skill-from-a');
-    expect(within(skillFromA.closest('article')!).getByText('Team')).toBeTruthy();
+    expect(within(skillFromA.closest('article')!).getByText('Project')).toBeTruthy();
 
     currentWorkspaceContext = workspaceContext('ws-b');
     view.rerender(
@@ -430,7 +430,7 @@ describe('PluginsView Team panel workspace scope', () => {
       await Promise.resolve();
     });
     const skillFromB = await screen.findByText('skill-from-b');
-    expect(within(skillFromB.closest('article')!).getByText('Team')).toBeTruthy();
+    expect(within(skillFromB.closest('article')!).getByText('Project')).toBeTruthy();
 
     await act(async () => {
       sharedA.plugins.resolve(jsonResponse({ ids: [] }));
@@ -438,7 +438,7 @@ describe('PluginsView Team panel workspace scope', () => {
       await Promise.resolve();
     });
 
-    expect(within(skillFromB.closest('article')!).getByText('Team')).toBeTruthy();
+    expect(within(skillFromB.closest('article')!).getByText('Project')).toBeTruthy();
     expect(
       vi.mocked(fetchSkills).mock.calls.map(([context]) => context?.workspaceId),
     ).toEqual(['ws-a', 'ws-a', 'ws-b']);

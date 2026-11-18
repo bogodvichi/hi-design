@@ -99,7 +99,7 @@ describe('account menu billing card — plan label (#146)', () => {
     renderRail({ context: context(), billing: billing() });
 
     const card = billingCard();
-    expect(card.queryByText('团队版')).toBeNull();
+    expect(card.queryByText('项目版')).toBeNull();
     // `entry.billingTierFree` reads 免费 in zh-CN.
     expect(card.getByText('免费')).toBeTruthy();
   });
@@ -110,7 +110,7 @@ describe('account menu billing card — plan label (#146)', () => {
       billing: billing({ membershipTier: 'team_plus', subscriptionStatus: 'active' }),
     });
 
-    expect(billingCard().getByText('团队版')).toBeTruthy();
+    expect(billingCard().getByText('项目版')).toBeTruthy();
   });
 
   // The label is a plan question, so an unknown tier must not be answered from
@@ -124,7 +124,7 @@ describe('account menu billing card — plan label (#146)', () => {
       billing: billing(),
     });
 
-    expect(billingCard().getByText('团队版')).toBeTruthy();
+    expect(billingCard().getByText('项目版')).toBeTruthy();
   });
 });
 

@@ -824,9 +824,9 @@ describe('EntryShell team project content readiness', () => {
 describe('EntryShell blank-project creation tags nameSource', () => {
   it.each([
     { path: '/team/ws-1', button: 'New task', placement: { targetWorkspaceId: 'ws-1', targetFolderId: null } },
-    { path: '/team/ws-1/folder/folder-1', button: 'New project', placement: { targetWorkspaceId: 'ws-1', targetFolderId: 'folder-1' } },
+    { path: '/team/ws-1/folder/folder-1', button: 'New task', placement: { targetWorkspaceId: 'ws-1', targetFolderId: 'folder-1' } },
     { path: '/personal-all', button: 'New task', placement: {} },
-    { path: '/personal/folder/folder-1', button: 'New project', placement: { folderId: 'folder-1' } },
+    { path: '/personal/folder/folder-1', button: 'New task', placement: { folderId: 'folder-1' } },
   ])('creates a blank task in its project without returning home from $path', async ({ path, button, placement }) => {
     vi.spyOn(auth, 'getStoredUsername').mockReturnValue('teammate');
     vi.spyOn(deterministicId, 'getTeamMemberId').mockResolvedValue('wm-1');
@@ -865,7 +865,7 @@ describe('EntryShell blank-project creation tags nameSource', () => {
   it('tags the Drafts empty-state "New project" CTA as generated', async () => {
     const props = renderAt('/drafts');
 
-    const cta = await screen.findByRole('button', { name: 'New project' });
+    const cta = await screen.findByRole('button', { name: 'New task' });
     fireEvent.click(cta);
 
     expect(props.onCreateProject).toHaveBeenCalledTimes(1);
@@ -880,7 +880,7 @@ describe('EntryShell blank-project creation tags nameSource', () => {
   it('tags the All-projects empty-state "New project" CTA as generated', async () => {
     const props = renderAt('/all-projects');
 
-    const cta = await screen.findByRole('button', { name: 'New project' });
+    const cta = await screen.findByRole('button', { name: 'New task' });
     fireEvent.click(cta);
 
     expect(props.onCreateProject).toHaveBeenCalledTimes(1);

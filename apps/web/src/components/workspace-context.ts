@@ -22,7 +22,7 @@ export function workspaceContextKindLabel(kind: WorkspaceContextItem['kind']): s
     case 'design-files': return 'Design files';
     case 'design-system': return 'Design system';
     case 'folder': return 'Folder';
-    case 'project': return 'Referenced project';
+    case 'project': return 'Referenced task';
     case 'local-code': return 'Local code';
     case 'terminal': return 'Terminal';
     case 'side-chat': return 'Side chat';

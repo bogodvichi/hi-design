@@ -35,7 +35,7 @@ export function ProjectActionsToolbar({
     <div
       className="project-actions-toolbar"
       role="toolbar"
-      aria-label="Project actions"
+      aria-label="Task actions"
     >
       <FinalizeDesignButton
         designMdState={designMdState}
