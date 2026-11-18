@@ -181,6 +181,68 @@ describe('IRDMS routes use the shared CAS-backed session', () => {
     expect(sent.time).toMatch(/^\d{4}-\d{1,2}$/);
   });
 
+  it('defaults projectList allProject to the signed-in user empid', async () => {
+    mocks.readSession.mockReturnValue({
+      ...ssoSession([ssoCookie], [irdmsCookie]),
+      userInfo: { empid: 'HZ20126183' },
+    });
+    mocks.rawRequest.mockResolvedValueOnce(upstreamResult(JSON.stringify({
+      code: '0',
+      msg: '调用成功',
+      data: { rows: [], total: 0 },
+    })));
+
+    const response = await fetch(`${base}/api/hik/irdms/projectList`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const payload = await response.json() as any;
+    const call = mocks.rawRequest.mock.calls[0]!;
+    const sent = JSON.parse(call[3]!.body as string) as Record<string, unknown>;
+
+    expect(payload.ok).toBe(true);
+    expect(sent.allProject).toBe('HZ20126183');
+  });
+
+  it('lets an explicit projectList allProject override the session empid', async () => {
+    mocks.readSession.mockReturnValue({
+      ...ssoSession([ssoCookie], [irdmsCookie]),
+      userInfo: { empid: 'HZ20126183' },
+    });
+    mocks.rawRequest.mockResolvedValueOnce(upstreamResult(JSON.stringify({ code: '0' })));
+
+    await fetch(`${base}/api/hik/irdms/projectList`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allProject: 'HZ00000001' }),
+    });
+    const sent = JSON.parse(mocks.rawRequest.mock.calls[0]![3]!.body as string) as Record<string, unknown>;
+
+    expect(sent.allProject).toBe('HZ00000001');
+  });
+
+  it('falls back to cached IRDMS user info for projectList allProject', async () => {
+    mocks.readSession.mockReturnValue({
+      ...ssoSession([ssoCookie], [irdmsCookie]),
+      irdms: {
+        cookies: [irdmsCookie],
+        useInfo: { empid: 'HZ20071508' },
+        loginAt: 1,
+      },
+    });
+    mocks.rawRequest.mockResolvedValueOnce(upstreamResult(JSON.stringify({ code: '0' })));
+
+    await fetch(`${base}/api/hik/irdms/projectList`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const sent = JSON.parse(mocks.rawRequest.mock.calls[0]![3]!.body as string) as Record<string, unknown>;
+
+    expect(sent.allProject).toBe('HZ20071508');
+  });
+
   it('refreshes the session and retries projectList once when upstream returns an SSO redirect', async () => {
     mocks.readSession.mockReturnValue(ssoSession([ssoCookie], [irdmsCookie]));
     mocks.rawRequest
@@ -278,5 +340,86 @@ describe('IRDMS routes use the shared CAS-backed session', () => {
     expect(mocks.rawRequest.mock.calls[0]![3]!.extraHeaders).toEqual(
       expect.objectContaining({ Cookie: 'linkserver_session=session-1' }),
     );
+  });
+
+  it('flattens the project team tree into immutable IRDMS members', async () => {
+    mocks.readSession.mockReturnValue(ssoSession([ssoCookie], [irdmsCookie]));
+    mocks.rawRequest.mockResolvedValueOnce(upstreamResult(JSON.stringify({
+      code: '200',
+      msg: '',
+      data: {
+        teamList: [{
+          teamName: '平台组',
+          groupLeaderList: [{
+            empid: 'HZ20071508',
+            username: 'wangshiyuan',
+            notesname: '王诗源',
+            userinmail: 'wangshiyuan@example.com',
+          }],
+          groupMemberList: [],
+          children: [{
+            teamName: '前端组',
+            groupLeaderList: [],
+            groupMemberList: [
+              {
+                empid: 'HZ20071508',
+                username: 'wangshiyuan',
+                notesname: '王诗源',
+                userinmail: 'wangshiyuan@example.com',
+              },
+              {
+                empid: 'HZ20071509',
+                username: 'ligongcheng',
+                notesname: '李工程',
+                userinmail: 'ligongcheng@example.com',
+              },
+              {
+                empid: 'HZ20071510',
+                username: 'inactive',
+                notesname: '离职成员',
+                userinmail: 'inactive@example.com',
+                userstatus: '0',
+              },
+            ],
+          }],
+        }],
+      },
+    })));
+
+    const response = await fetch(`${base}/api/hik/irdms/teamGroupTree`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ irdmsProjectId: 'PJ03TD20260813220', field: '' }),
+    });
+    const payload = await response.json() as any;
+    const call = mocks.rawRequest.mock.calls[0]!;
+    const extraHeaders = call[3]!.extraHeaders as Record<string, string>;
+
+    expect(response.status).toBe(200);
+    expect(payload.ok).toBe(true);
+    expect(payload.data.members).toEqual([
+      {
+        id: 'HZ20071508',
+        name: '王诗源',
+        englishName: 'wangshiyuan',
+        chineseName: '王诗源',
+        email: 'wangshiyuan@example.com',
+        groupName: '平台组',
+        source: 'irdms',
+      },
+      {
+        id: 'HZ20071509',
+        name: '李工程',
+        englishName: 'ligongcheng',
+        chineseName: '李工程',
+        email: 'ligongcheng@example.com',
+        groupName: '前端组',
+        source: 'irdms',
+      },
+    ]);
+    expect(call[0]).toBe('POST');
+    expect(call[1]).toBe('https://irdmspro.hikvision.com.cn/webApi/irdms-team/team/getProjTeamGroupTree2');
+    expect(extraHeaders['Content-Type']).toBe('application/x-www-form-urlencoded');
+    expect(call[3]!.body).toBe('projNum=PJ03TD20260813220&field=');
   });
 });

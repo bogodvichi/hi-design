@@ -49,6 +49,50 @@ function formatIrdmsProject(project: IrdmsProject): string {
   return num ? `（${num}）${name}` : name;
 }
 
+interface OwnerIdentity {
+  username: string;
+  displayname: string;
+  email: string;
+  empid: string;
+}
+
+function identityText(value: unknown): string {
+  if (typeof value === 'string') return value.trim().toLowerCase();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function emailLocalPart(value: unknown): string {
+  const email = identityText(value);
+  return email.includes('@') ? email.split('@')[0] ?? '' : '';
+}
+
+function buildOwnerIdentity(username: string, userInfo: any): OwnerIdentity {
+  return {
+    username: typeof username === 'string' ? username.trim() : '',
+    displayname: typeof userInfo?.displayName === 'string' ? userInfo.displayName.trim() : '',
+    email: typeof userInfo?.email === 'string' ? userInfo.email.trim() : '',
+    empid: typeof userInfo?.empid === 'string' ? userInfo.empid.trim() : '',
+  };
+}
+
+function isOwnerPerson(person: Person, owner: OwnerIdentity): boolean {
+  const ownerIds = [owner.username, owner.empid, owner.email].map(identityText);
+  const personIds = [
+    identityText(person.englishName),
+    identityText(person.empid),
+    identityText(person.id),
+    identityText(person.email),
+    emailLocalPart(person.email),
+  ];
+  if (ownerIds.some((id) => id && personIds.includes(id))) return true;
+
+  // 展示名只作为最后兜底；IRDMS 锁定成员通常已有 empid / email 精确匹配。
+  const ownerDisplayName = identityText(owner.displayname);
+  return !!(ownerDisplayName && [person.name, person.chineseName]
+    .some((value) => identityText(value) === ownerDisplayName));
+}
+
 export function NewTeamModal({ open, onClose, onCreated }: Props) {
   return (
     <AnimatePresence>
@@ -71,11 +115,17 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
     irdms: [],
     other: [],
   });
+  const [irdmsMembersLoading, setIrdmsMembersLoading] = useState(false);
+  const [irdmsMembersLoadFailed, setIrdmsMembersLoadFailed] = useState(false);
+  const [irdmsDescriptionEditable, setIrdmsDescriptionEditable] = useState(true);
+  const [memberDuplicate, setMemberDuplicate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const description = descriptions[activeTab];
   const members = membersByTab[activeTab];
+  const isIrdmsSelected = activeTab === 'irdms' && irdmsProject != null;
+  const owner = buildOwnerIdentity(getStoredUsername() ?? '', getStoredUserInfo());
   const projectName = activeTab === 'irdms' ? (irdmsProject?.projName ?? '') : name;
   const trimmedName = projectName.trim();
   const canSubmit = trimmedName.length > 0 && !submitting;
@@ -85,6 +135,8 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
     if (activeTab !== 'irdms' || !irdmsProject) return;
     const projectRef = selectedIrdmsProjectRef(irdmsProject);
     if (!projectRef) return;
+
+    setIrdmsDescriptionEditable(true);
 
     async function loadDescription() {
       try {
@@ -100,9 +152,11 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
         if (!payload?.ok) return;
         const introduction = payload.data?.introDuction;
         if (requestNo === irdmsProjectInfoRequestNo) {
+          const description = typeof introduction === 'string' ? introduction.trim() : '';
+          setIrdmsDescriptionEditable(description.length === 0);
           setDescriptions((current) => ({
             ...current,
-            irdms: typeof introduction === 'string' ? introduction.trim() : '',
+            irdms: description,
           }));
         }
       } catch {
@@ -116,7 +170,64 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
   useEffect(() => {
     if (!irdmsProject) {
       setDescriptions((current) => ({ ...current, irdms: '' }));
+      setIrdmsDescriptionEditable(true);
     }
+  }, [irdmsProject]);
+
+  useEffect(() => {
+    const requestNo = ++irdmsTeamMembersRequestNo;
+    if (!irdmsProject) {
+      setMembersByTab((current) => ({ ...current, irdms: [] }));
+      setIrdmsMembersLoading(false);
+      setIrdmsMembersLoadFailed(false);
+      return;
+    }
+
+    const projectRef = selectedIrdmsProjectRef(irdmsProject);
+    if (!projectRef) {
+      setMembersByTab((current) => ({ ...current, irdms: [] }));
+      setIrdmsMembersLoading(false);
+      setIrdmsMembersLoadFailed(false);
+      return;
+    }
+
+    setMembersByTab((current) => ({ ...current, irdms: [] }));
+    setIrdmsMembersLoading(true);
+    setIrdmsMembersLoadFailed(false);
+    setMemberDuplicate(false);
+
+    async function loadTeamMembers() {
+      try {
+        const resp = await fetch('/api/hik/irdms/teamGroupTree', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ irdmsProjectId: projectRef, field: '' }),
+        });
+        const payload = await resp.json().catch(() => null) as {
+          ok?: boolean;
+          data?: { members?: unknown };
+        } | null;
+        if (requestNo !== irdmsTeamMembersRequestNo) return;
+        const members = Array.isArray(payload?.data?.members)
+          ? payload.data.members as Person[]
+          : [];
+        if (!resp.ok || !payload?.ok) {
+          throw new Error(payload?.ok === false ? 'IRDMS_ERROR' : 'INVALID_RESPONSE');
+        }
+        setMembersByTab((current) => ({
+          ...current,
+          irdms: members.filter((person) => !isOwnerPerson(person, owner)),
+        }));
+        setIrdmsMembersLoading(false);
+      } catch {
+        if (requestNo !== irdmsTeamMembersRequestNo) return;
+        setMembersByTab((current) => ({ ...current, irdms: [] }));
+        setIrdmsMembersLoadFailed(true);
+        setIrdmsMembersLoading(false);
+      }
+    }
+
+    void loadTeamMembers();
   }, [irdmsProject]);
 
   useEffect(() => {
@@ -127,6 +238,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
+    setMemberDuplicate(false);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
@@ -143,10 +255,6 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
       return;
     }
 
-    const userInfo = getStoredUserInfo();
-    const ownerDisplayname = userInfo?.displayName || undefined;
-    const ownerEmail = userInfo?.email || undefined;
-
     setSubmitting(true);
     setError(null);
 
@@ -157,8 +265,8 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
         body: JSON.stringify({
           workspace_name: trimmedName,
           owner_username: ownerUsername,
-          owner_displayname: ownerDisplayname,
-          owner_email: ownerEmail,
+          owner_displayname: owner.displayname || undefined,
+          owner_email: owner.email || undefined,
           irdms_project_id:
             activeTab === 'irdms' && irdmsProject?.projId?.trim()
               ? irdmsProject.projId.trim()
@@ -169,10 +277,14 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
               : null,
           description: descriptions[activeTab].trim(),
           members: membersByTab[activeTab]
-            .filter((person) => person.name !== ownerDisplayname)
+            .filter((person) => !isOwnerPerson(person, owner))
             .map((person) => ({
-              username: person.email ? person.email.split('@')[0] : person.name,
-              displayname: person.name,
+              username:
+                (person.englishName as string | undefined)?.trim()
+                || (person.email as string | undefined)?.split('@')[0]
+                || person.name,
+              displayname:
+                (person.chineseName as string | undefined)?.trim() || person.name,
               email: person.email || null,
             })),
         }),
@@ -190,6 +302,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
       setName('');
       setDescriptions({ irdms: '', other: '' });
       setMembersByTab({ irdms: [], other: [] });
+      setMemberDuplicate(false);
       onClose();
     } catch (err) {
       setError(userFacingError(err, t, 'feedback.saveFailed'));
@@ -321,27 +434,45 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
                 className={styles.textarea}
                 value={description}
                 onChange={(event) => {
-                  if (activeTab === 'irdms' && irdmsProject) return;
+                  if (activeTab === 'irdms' && irdmsProject && !irdmsDescriptionEditable) return;
                   setDescriptions((current) => ({ ...current, [activeTab]: event.target.value }));
                 }}
                 placeholder={t('newTeam.descriptionPlaceholder')}
                 maxLength={280}
-                rows={3}
+                rows={4}
                 disabled={submitting}
-                readOnly={activeTab === 'irdms' && irdmsProject != null}
+                readOnly={activeTab === 'irdms' && irdmsProject != null && !irdmsDescriptionEditable}
               />
             </div>
 
             <div data-dialog-field="" className={styles.field}>
-              <span className={styles.label}>{t('newTeam.inviteLabel')}</span>
+              <span className={styles.label}>
+                {`${t('newTeam.inviteLabel')} (${members.length})`}
+              </span>
               <PersonPicker
                 selected={members}
                 onChange={(nextMembers) => {
-                  setMembersByTab((current) => ({ ...current, [activeTab]: nextMembers }));
+                  setMembersByTab((current) => ({
+                    ...current,
+                    [activeTab]: nextMembers.filter((person) => !isOwnerPerson(person, owner)),
+                  }));
+                  setMemberDuplicate(false);
                 }}
                 multiple
+                onDuplicate={() => setMemberDuplicate(true)}
+                fixedSelection={isIrdmsSelected}
               />
-              <p className={styles.hint}>{t('newTeam.inviteHint')}</p>
+              <p className={memberDuplicate ? styles.duplicateHint : styles.hint}>
+                {memberDuplicate
+                  ? t('newTeam.memberDuplicate')
+                  : isIrdmsSelected
+                    ? t('newTeam.irdmsMembersHint')
+                    : irdmsMembersLoading
+                    ? t('newTeam.irdmsMembersLoading')
+                    : irdmsMembersLoadFailed
+                      ? t('newTeam.irdmsMembersLoadFailed')
+                      : t('newTeam.inviteHint')}
+              </p>
             </div>
 
             {error ? <p className={styles.error}>{error}</p> : null}
@@ -366,6 +497,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
 
 let irdmsProjectRequestNo = 0;
 let irdmsProjectInfoRequestNo = 0;
+let irdmsTeamMembersRequestNo = 0;
 
 function IrdmsProjectPicker({
   value,

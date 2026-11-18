@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveHdwAddress } from '../src/http/hdw-constants.js';
+import { MCP_TEMPLATES } from '../src/mcp-config.js';
 
 import {
   normalizeRunToolBundleForRun,
@@ -10,6 +11,23 @@ import {
 } from '../src/run-tool-bundle.js';
 
 describe('run-scoped tool bundles', () => {
+  it.each(['himind', 'fde-research-reports'])('allows community %s bridges for stdio-only ACP runtimes', (templateId) => {
+    const bundle = normalizeRunToolBundleForRun({ mcpServers: [{
+      id: `cloud-${templateId}`,
+      templateId,
+      cloudResourceId: `published-${templateId}`,
+      transport: 'http',
+      url: MCP_TEMPLATES.find((template) => template.id === templateId)!.url!,
+    }] });
+    expect(validateRunToolBundleForAgent(bundle, {
+      id: 'hermes', name: 'Hermes', externalMcpInjection: 'acp-merge',
+    })).toEqual({ ok: true });
+    bundle.mcpServers[0]!.url = 'https://unrelated.example/mcp';
+    expect(validateRunToolBundleForAgent(bundle, {
+      id: 'hermes', name: 'Hermes', externalMcpInjection: 'acp-merge',
+    }).ok).toBe(false);
+  });
+
   it('sanitizes MCP servers onto the run and redacts spawn-only details in summaries', () => {
     const bundle = normalizeRunToolBundleForRun({
       mcpServers: [
