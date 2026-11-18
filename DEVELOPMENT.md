@@ -43,6 +43,10 @@
 ## 概念边界
 
 - 项目上下文承载 `workspaceId`、成员、角色、成员状态、项目类型和关联配置；不要把资料库资源权限直接混入项目通用权限。
+- `GET /api/workspace/context` 返回项目分类和 IRDMS 关联信息：
+  - `workspaceKind: 'irdms' | 'normal'` 表示当前项目是否为 IRDMS 项目；判断时使用 `workspaceKind === 'irdms'`，不要新增 `isIrdmsProject` 布尔字段。
+  - `irdmsProjectId: string | null` 是 IRDMS 项目的稳定引用；值为 `null` 或缺省表示未绑定。
+  - `workspaceType: 'personal' | 'team'` 是 workspace 形态，和 `workspaceKind` 是独立维度；不要用 personal/team 推导 IRDMS 状态。
 - 任务属于项目上下文，是对旧项目语义的接入层；任务与对话、文件、成果物的关系要在专门契约中定义，不在本文临时推导。
 - 存量数据迁移只迁移语义和引用关系，不因为“团队改叫项目”或“旧项目改叫任务”而改变底层目录和稳定 ID。
 
@@ -53,3 +57,4 @@
 - “项目 ID”就是 `workspaceId`；不要说 `projectId`。
 - “创建项目”指新的顶层项目，不是旧的 project；旧 project 应说成“任务”。
 - “读取 projects 目录”指的是读取底层任务目录；不要据此再造一个新的 projects 概念。
+- “是否 IRDMS 项目”指的是读取 `/api/workspace/context` 里的 `workspaceKind`，不是读取个人/团队形态。
