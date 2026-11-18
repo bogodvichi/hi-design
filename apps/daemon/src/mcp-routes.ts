@@ -15,6 +15,7 @@ import type { RouteDeps } from './server-context.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
 import { publishCloudMcp, sanitizeCloudMcpMetadata } from './collab/cloud-mcp-publication.js';
 import { isCommunityPublicationCopy, canInstallCloudResource, unpublishCommunityResource, updateCommunityPublication } from './collab/community-resource-copy.js';
+import { accountResourceScope } from './services/account-resources.js';
 import { TeamResourceShareForbiddenError } from './collab/team-resource-share.js';
 
 export interface RegisterMcpRoutesDeps extends RouteDeps<'http' | 'paths' | 'mcp' | 'cloudResourceAccess'> {
@@ -35,7 +36,8 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
     (req.headers['x-od-workspace-member-id'] as string) || '';
 
   function matchesCloudInstall(server: McpServerConfig, tpl: McpTemplate, resourceId: string, home: string, workspace: string, member: string, previousHome?: string) {
-    if (server.workspaceId !== workspace || server.ownerMemberId !== member) return false;
+    const account = accountResourceScope(RUNTIME_DATA_DIR);
+    if (!account && (server.workspaceId !== workspace || server.ownerMemberId !== member)) return false;
     if (server.cloudResourceId) return server.cloudResourceId === resourceId && (server.cloudHomeWorkspaceId === home || (!!previousHome && server.cloudHomeWorkspaceId === previousHome));
     // Preserve credentials/IDs of unambiguous legacy installations. Equal
     // display slugs alone never establish resource identity.
@@ -46,12 +48,12 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
   }
 
   async function removeExactCloudMcpServers(resourceId: string, home: string, workspace: string, member: string) {
+    const account = accountResourceScope(RUNTIME_DATA_DIR);
     const cfg = await readMcpConfig(RUNTIME_DATA_DIR);
     const matches = cfg.servers.filter((server) => (
-      server.workspaceId === workspace
-      && server.ownerMemberId === member
+      (account !== null || (server.workspaceId === workspace && server.ownerMemberId === member))
       && server.cloudResourceId === resourceId
-      && server.cloudHomeWorkspaceId === home
+      && (!home || server.cloudHomeWorkspaceId === home)
     ));
     if (matches.length === 0) return [];
 
@@ -393,6 +395,10 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
       }));
     }
     try {
+      const cfg = await readMcpConfig(RUNTIME_DATA_DIR);
+      if (!cfg.servers.some((server) => server.id === pending.serverId)) {
+        return res.status(403).type('html').send(renderOAuthResultPage({ ok: false, message: 'Connection is no longer available for this account.' }));
+      }
       const tokenResp = await exchangeCodeForToken({
         tokenEndpoint: pending.tokenEndpoint,
         clientId: pending.clientId,
@@ -422,7 +428,11 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
         redirectUri: pending.redirectUri,
         resourceUrl: pending.resourceUrl,
       };
+      const current = await readMcpConfig(RUNTIME_DATA_DIR);
+      const connected = current.servers.find((server) => server.id === pending.serverId);
+      if (!connected) return res.status(403).type('html').send(renderOAuthResultPage({ ok: false, message: 'Connection was removed or the account changed.' }));
       await setToken(RUNTIME_DATA_DIR, pending.serverId, stored);
+      if (!connected.enabled) await writeMcpConfig(RUNTIME_DATA_DIR, { servers: current.servers.map((server) => server.id === pending.serverId ? { ...server, enabled: true } : server) });
       res.type('html').send(renderOAuthResultPage({
         ok: true,
         serverId: pending.serverId,
@@ -447,6 +457,8 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
       typeof req.query.serverId === 'string' ? req.query.serverId.trim() : '';
     if (!serverId) return res.status(400).json({ error: 'serverId is required' });
     try {
+      const cfg = await readMcpConfig(RUNTIME_DATA_DIR);
+      if (!cfg.servers.some((server) => server.id === serverId)) return res.status(404).json({ error: 'MCP_NOT_CONNECTED' });
       const tok = await getToken(RUNTIME_DATA_DIR, serverId);
       if (!tok) return res.json({ connected: false });
       res.json({
@@ -468,7 +480,10 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
       typeof req.body?.serverId === 'string' ? req.body.serverId.trim() : '';
     if (!serverId) return res.status(400).json({ error: 'serverId is required' });
     try {
+      const cfg = await readMcpConfig(RUNTIME_DATA_DIR);
+      if (!cfg.servers.some((server) => server.id === serverId)) return res.status(404).json({ error: 'MCP_NOT_CONNECTED' });
       await clearToken(RUNTIME_DATA_DIR, serverId);
+      await writeMcpConfig(RUNTIME_DATA_DIR, { servers: cfg.servers.map((server) => server.id === serverId ? { ...server, enabled: false } : server) });
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: String(err && err.message ? err.message : err) });
@@ -545,6 +560,7 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
           homeWorkspaceMemberId: r.homeWorkspaceMemberId,
           homeWorkspaceType: r.homeWorkspaceType,
           canManage: r.canManage,
+          communityPublicationResourceId: r.communityPublicationResourceId,
           previousHomeWorkspaceId: r.previousHomeWorkspaceId,
           publisherName:
             (typeof meta.publisherName === 'string' && meta.publisherName.trim())
@@ -593,6 +609,12 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
     const ownerMemberId = authority.scope.principal.memberId;
     if (!workspaceId || !ownerMemberId) {
       return res.status(400).json({ error: 'workspace_id and owner_member_id are required' });
+    }
+    if (accountResourceScope(RUNTIME_DATA_DIR)) {
+      const directory = await ctx.cloudResourceAccess.readDirectory();
+      if (!directory.items.some((item) => item.isDefaultTeam && item.workspaceId === workspaceId && item.workspaceMemberId === ownerMemberId)) {
+        return res.status(403).json({ error: 'COMMUNITY_ACCOUNT_HOME_REQUIRED', message: 'Create MCP sources from your account Community space.' });
+      }
     }
   const template = req.body?.template;
   if (!template || typeof template !== 'object') {
@@ -790,6 +812,7 @@ app.post('/api/workspace/mcp/cloud/:resourceId/install', async (req, res) => {
   }
   const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
   if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
+  const installingAccount = accountResourceScope(RUNTIME_DATA_DIR);
   const authority = await ctx.cloudResourceAccess.resolveScope(req);
   if (!authority.ok) return res.status(authority.status).json({ error: authority.code, message: authority.message });
   const workspaceId = authority.scope.principal.teamId;
@@ -815,10 +838,13 @@ app.post('/api/workspace/mcp/cloud/:resourceId/install', async (req, res) => {
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
       } as McpTemplate & { resourceId: string; ownerMemberId: string; createdAt: string; updatedAt: string };
+     if (accountResourceScope(RUNTIME_DATA_DIR)?.workspaceId !== installingAccount?.workspaceId) {
+       return res.status(409).json({ error: 'ACCOUNT_CHANGED', message: 'Account changed during MCP connection. Retry from Community.' });
+     }
      const cfg = await readMcpConfig(RUNTIME_DATA_DIR);
      const existing = cfg.servers.find((s) => matchesCloudInstall(s, cloudTpl, resourceId, lookupWsId, workspaceId, authority.scope.principal.memberId, record.previousHomeWorkspaceId));
      const taken = new Set(cfg.servers.filter((s) => s !== existing).map((s) => s.id));
-    const installId = existing?.id ?? `cloud-${createHash('sha256').update(JSON.stringify([lookupWsId, resourceId, workspaceId, authority.scope.principal.memberId])).digest('hex').slice(0, 24)}`;
+    const installId = existing?.id ?? `cloud-${createHash('sha256').update(JSON.stringify([lookupWsId, resourceId, installingAccount?.workspaceId ?? workspaceId, installingAccount?.workspaceMemberId ?? authority.scope.principal.memberId])).digest('hex').slice(0, 24)}`;
     const server = templateToServer({ ...cloudTpl, id: installId }, taken);
     if (!server) {
       return res.status(400).json({ error: 'template is missing required fields (command or url)' });
@@ -835,9 +861,7 @@ app.post('/api/workspace/mcp/cloud/:resourceId/install', async (req, res) => {
         await clearToken(RUNTIME_DATA_DIR, existing.id);
       }
     }
-    // Stamp workspace ownership so the composer "+" menu can filter
-    // "Mine" (ownerMemberId === requesting member) and "Team"
-    // (workspaceId === team workspace) locally without a cloud round-trip.
+    // Retain source provenance; storage assigns the stable account owner.
     server.ownerMemberId = authority.scope.principal.memberId;
     server.templateId = cloudTpl.id;
     server.label = cloudTpl.label;
@@ -863,6 +887,13 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
   }
   const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
   if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
+  if (accountResourceScope(RUNTIME_DATA_DIR)) {
+    const home = typeof req.query.home_workspace_id === 'string' ? req.query.home_workspace_id : '';
+    try {
+      const removed = await removeExactCloudMcpServers(resourceId, home, '', '');
+      return res.json({ ok: true, serverId: removed[0] ?? '', removedServerIds: removed });
+    } catch (error) { return res.status(500).json({ error: error instanceof Error ? error.message : 'cloud mcp uninstall failed' }); }
+  }
   const authority = await ctx.cloudResourceAccess.resolveScope(req);
   if (!authority.ok) return res.status(authority.status).json({ error: authority.code, message: authority.message });
   const workspaceId = authority.scope.principal.teamId;

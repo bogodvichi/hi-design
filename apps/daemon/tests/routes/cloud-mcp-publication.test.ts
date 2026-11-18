@@ -8,7 +8,7 @@ import { isLocalSameOrigin } from '../../src/origin-validation.js';
 let server: http.Server;
 afterEach(async () => { if (server) await new Promise<void>((resolve) => server.close(() => resolve())); });
 
-async function fixture(owner = 'team-member') {
+async function fixture(owner = 'team-member', published = false) {
   const cloudFetch = vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(String(input));
     if (init?.method === 'POST' && url.pathname.endsWith('/resources')) {
@@ -20,6 +20,9 @@ async function fixture(owner = 'team-member') {
       headers: { Authorization: 'private-value' }, headerFields: [{ key: 'Authorization', placeholder: 'private-value', secret: true }],
     } };
     if (url.pathname.endsWith('/resources')) {
+      if (url.searchParams.get('scope') === 'public' && !url.pathname.includes('/personal/')) {
+        return Response.json({ resources: published ? [{ ...record, id: 'mcp-copy', scope: 'public', metadata: { communitySourceResourceId: record.id, communitySourceWorkspaceId: 'team' } }] : [] });
+      }
       if (url.pathname.includes('/personal/')) return Response.json({ resources: [] });
       return Response.json({ resources: [record] });
     }
@@ -56,9 +59,9 @@ async function fixture(owner = 'team-member') {
 
 describe('cloud team MCP community publication', () => {
   it.each([false, true])('includes a team MCP in the account public catalog with mine=%s', async (mine) => {
-    const f = await fixture(); const response = await f.get(mine);
+    const f = await fixture('team-member', true); const response = await f.get(mine);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ templates: [{ resourceId: 'mcp-team', homeWorkspaceId: 'team', homeWorkspaceMemberId: 'team-member', canManage: true }] });
+    expect(await response.json()).toMatchObject({ templates: [{ resourceId: 'mcp-copy', homeWorkspaceId: 'team', homeWorkspaceMemberId: 'team-member', canManage: true }] });
     if (mine) expect(f.cloudFetch.mock.calls.some(([url]) => String(url).includes('owner_member_id=team-member'))).toBe(true);
   });
   it('creates an independent public MCP copy without modifying the owned source or leaking credentials', async () => {
@@ -75,6 +78,13 @@ describe('cloud team MCP community publication', () => {
     });
     expect(JSON.stringify(body)).not.toContain('private-value');
     expect(f.cloudFetch.mock.calls.some(([, init]) => init?.method === 'PUT' || init?.method === 'DELETE')).toBe(false);
+  });
+  it('rejects duplicate publication with a conflict and no cloud writes', async () => {
+    const f = await fixture('team-member', true);
+    const response = await f.publish();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'RESOURCE_ALREADY_PUBLISHED' });
+    expect(f.cloudFetch.mock.calls.some(([, init]) => init?.method === 'POST' || init?.method === 'PUT')).toBe(false);
   });
   it('refuses to publish a resource owned by another team member', async () => {
     const f = await fixture('other-member');

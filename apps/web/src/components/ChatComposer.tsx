@@ -40,14 +40,14 @@ import type {
 } from '@open-design/contracts/analytics';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
-import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists, applyLibraryAsset, fetchLibraryAssetElementHtml, fetchSkill } from "../providers/registry";
+import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists, applyLibraryAsset, fetchLibraryAssetElementHtml } from "../providers/registry";
 import {
   duplicatePluginAsProject,
   patchProject,
   listPlugins,
 } from "../state/projects";
 import { navigate } from '../router';
-import { fetchMcpServers, saveMcpServers } from "../state/mcp";
+import { fetchMcpServers } from "../state/mcp";
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, ProjectFile, ProjectMetadata, SkillSummary } from "../types";
 import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../comments';
 import { Icon, type IconName } from "./Icon";
@@ -77,8 +77,6 @@ import { ComposerPluginPreview } from './ComposerPluginPreview';
 import { computeToolboxDetailPosition } from './composer-detail-position';
 import { PluginDetailsModal } from "./PluginDetailsModal";
 import { SkillDetailsModal } from './SkillDetailsModal';
-import { AddSkillDialog } from './AddSkillDialog';
-import { AddMcpDialog } from './AddMcpDialog';
 import { PluginsSection, type PluginsSectionHandle } from "./PluginsSection";
 import {
   inlineMentionToken,
@@ -87,7 +85,7 @@ import {
 } from '../utils/inlineMentions';
 import { workspaceContextLinkedDir, workspaceContextLinkedDirs } from './workspace-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
-import { readWorkspaceDirectoryForCurrentGeneration } from '../collab/useWorkspaceContext';
+import { currentWorkspaceAccountGeneration, useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
 import {
   LexicalComposerInput,
@@ -557,6 +555,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const { locale, t } = useI18n();
     const analytics = useAnalytics();
     const { workspaceContext, workspaceContextLoading } = useProjectCollabContext();
+    const { accountGeneration = currentWorkspaceAccountGeneration() } = useWorkspaceContext();
     const viewedFilePath = activeWorkspaceContext?.kind === 'file'
       ? activeWorkspaceContext.path ?? null
       : projectMetadata?.importedFrom === 'folder' && !activeWorkspaceContext
@@ -614,8 +613,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [figmaModalOpen, setFigmaModalOpen] = useState(false);
     const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
-   const [skillDialogOpen, setSkillDialogOpen] = useState(false);
-    const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
     const [stagedVisualComments, setStagedVisualComments] = useState<ChatCommentAttachment[]>(
       () => restoredTransientDraft?.commentAttachments ?? [],
     );
@@ -764,6 +761,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // shown in the slash-command palette so `/mcp <id>` inserts a hint into
     // the prompt that nudges the model to use that server's tools.
     const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+    const [mcpAccountGeneration, setMcpAccountGeneration] = useState(accountGeneration);
     const [mcpTemplates, setMcpTemplates] = useState<McpTemplate[]>([]);
     const [connectors, setConnectors] = useState<ConnectorDetail[]>([]);
     // Installed plugins, fetched lazily for the tools-menu Plugins tab and
@@ -995,6 +993,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     useEffect(() => {
       if (!composerEngaged) return;
       let cancelled = false;
+      setMcpServers([]);
+      setMcpAccountGeneration(accountGeneration);
       void (async () => {
         const data = await fetchMcpServers();
         if (cancelled || !data) return;
@@ -1004,7 +1004,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       return () => {
         cancelled = true;
       };
-   }, [composerEngaged]);
+   }, [composerEngaged, accountGeneration]);
 
     // Re-fetch MCP servers when a new MCP is created via the AddMcpDialog
     // (dispatched from AddMcpDialog on successful install).
@@ -1023,214 +1023,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // Skills now come from the parent (App.tsx → ProjectView → ChatPane → ChatComposer)
     // pre-filtered by enabled/disabled state. We no longer fetch a fresh list
     // here to avoid showing skills the user has disabled via Settings.
-  // Resolve the personal workspace identity from the workspace directory
-  // -- the same source `/personal-all` uses (isDefaultTeam === true). The
-  // project's workspaceContext carries the team identity, not the personal
-  // one, so we need a separate fetch for the "Mine" tab's cloud queries.
-  const [personalWorkspace, setPersonalWorkspace] = useState<{
-    workspaceId: string;
-    workspaceMemberId: string;
-    workspaceType: string;
-  } | null>(null);
-  const [teamWorkspaceIds, setTeamWorkspaceIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const body = await readWorkspaceDirectoryForCurrentGeneration();
-        if (cancelled) return;
-        const personal = body.items?.find((item) => item.isDefaultTeam === true);
-        if (personal) {
-          setPersonalWorkspace({
-            workspaceId: personal.workspaceId,
-            workspaceMemberId: personal.workspaceMemberId,
-            workspaceType: personal.workspaceType,
-          });
-        }
-        setTeamWorkspaceIds(
-          (body.items ?? [])
-            .filter((item) => (
-              item.workspaceType === 'team'
-              && !item.isDefaultTeam
-              && !item.isSharedSpace
-              && item.memberStatus === 'active'
-              && item.lifecycleState === 'active'
-            ))
-            .map((item) => item.workspaceId),
-        );
-      } catch {
-        // leave null -- Mine tab falls back to legacy filter
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
- // Cloud-derived skill ID sets -- fetched the same way `/personal-all`
- // (owner_member_id filter) and `/team/xx` (mode=square, no owner filter)
- // fetch their cloud skill lists.
-
-
-
-
-
-
-
- // Cloud-derived MCP template IDs for the "Mine" tab -- fetched the same
- // way `/personal-all` does (owner_member_id filter).
-
-
-
-
-
-
    const enabledMcpServers = useMemo(
-     () => mcpServers.filter((s) => s.enabled),
-     [mcpServers],
+     () => mcpAccountGeneration === accountGeneration ? mcpServers.filter((s) => s.enabled) : [],
+     [mcpServers, mcpAccountGeneration, accountGeneration],
    );
 
 
 
- // Scope tabs filter the complete authorized catalogue locally. Refreshing
- // a scoped subset here used to remove staged choices on tab changes.
-// Auto-restore recently used skills when entering a project conversation,
-// and auto-connect (enable) referenced MCP servers. The project metadata
-// accumulates `usedSkillIds` and `usedMcpIds` across all conversations.
- // Skills from `usedSkillIds` are NOT staged as chips — they are
- // auto-installed locally if missing (checked against built-in/local
- // skills, then fetched from the cloud and installed) and surfaced in
-  // the Skills submenu's "历史" tab. MCP servers from `usedMcpIds`
-  // and `contextMcpServers` are auto-enabled (written to mcp-config.json
-  // so they connect to local) and surfaced as candidates in the MCP
-  // submenu's "历史" tab — no MCP chips are staged in the composer.
-  const recentRestoreRef = useRef<string | null>(null);
- useEffect(() => {
-   const meta = projectMetadata;
-   if (!meta || workspaceContextLoading) return;
-  const usedSkillIds = meta.usedSkillIds ?? [];
-  const usedMcpIds = meta.usedMcpIds ?? [];
-  const contextMcpServers = meta.contextMcpServers ?? [];
-  const allReferencedMcpIds = Array.from(new Set([
-    ...usedMcpIds,
-    ...contextMcpServers.map((ref) => ref.id),
-  ]));
-  if (usedSkillIds.length === 0 && allReferencedMcpIds.length === 0) return;
-  const restoreKey = `${projectId}:${usedSkillIds.join(',')}:${allReferencedMcpIds.join(',')}`;
-  if (recentRestoreRef.current === restoreKey) return;
-
- // Auto-install missing skills from the cloud. Skills already present
- // in the local list (built-in or user-installed) are left as-is — they
- // surface in the Skills submenu's "历史" tab. Missing skills are
-  // fetched from the cloud and installed locally so they appear in that
-  // tab. We use `fetchSkill` (which calls /api/skills/:id directly) to
-  // check each skill individually, so this does NOT depend on the
-  // `skills` prop being loaded yet. The search is two-tier: first the
-  // MAAS skillhub global catalog (cross-workspace, no context needed),
-  // then HDW cloud resources within the current workspace (requires
-  // workspace context — the HDW resources table is workspace-scoped).
- // Team history is a reference, not permission to install missing Skills.
- if (usedSkillIds.length > 0 && workspaceContext?.workspaceType !== 'team') {
-   const localSkillIds = new Set(skills.map((s) => s.id));
-   const missingSkillIds = usedSkillIds.filter((id) => !localSkillIds.has(id));
-   if (missingSkillIds.length > 0) {
-     void (async () => {
-       let installed = false;
-       for (const skillId of missingSkillIds) {
-         // Double-check via the skill detail endpoint — the skill may
-         // exist locally but not be in the loaded list yet.
-         const detail = await fetchSkill(skillId, workspaceContext);
-         if (detail) continue; // exists locally, will show in "历史" tab
-          // Not found locally — call the unified cloud-restore endpoint.
-          // The daemon searches the MAAS skillhub global catalog first
-          // (cross-workspace, no context needed), then falls back to HDW
-          // cloud resources within the caller's workspace (requires
-          // workspace headers). If found in either source, it installs
-          // locally so the skill appears in the "历史" tab.
-          try {
-            const headers = workspaceContext
-              ? workspaceProjectHeaders(workspaceContext)
-              : undefined;
-            const resp = await fetch(
-              '/api/skills/cloud-restore?skillId=' + encodeURIComponent(skillId),
-              { method: 'POST', ...(headers ? { headers } : {}) },
-            );
-            if (!resp.ok) continue;
-            const body = await resp.json();
-            if (body.installed) installed = true;
-          } catch {
-            // network error — skip this skill
-          }
-       }
-       if (installed) {
-         await onSkillsRefresh?.(true);
-       }
-     })();
-   }
- }
-
-   // Auto-create and/or enable referenced MCP servers (write to
-   // mcp-config.json so they connect to local). Servers from
-   // `contextMcpServers` that don't exist locally are created as new
-   // entries using their stored config. Existing but disabled servers
-   // are enabled. No chips are staged — referenced servers appear as
-   // candidates in the MCP submenu's "历史" tab.
-   if (allReferencedMcpIds.length > 0 && mcpServers.length > 0) {
-     const referencedSet = new Set(allReferencedMcpIds);
-     const existing = mcpServers.filter((s) => referencedSet.has(s.id));
-     const disabled = existing.filter((s) => !s.enabled);
-     const existingIds = new Set(existing.map((s) => s.id));
-     // Build new server entries from contextMcpServers for IDs not
-     // present in the local list at all.
-     const toCreate = contextMcpServers.filter(
-       (ref) => !existingIds.has(ref.id),
-     );
-     if (disabled.length > 0 || toCreate.length > 0) {
-       const enabledIds = new Set(disabled.map((s) => s.id));
-       const newServers: McpServerConfig[] = toCreate.map((ref) => ({
-         id: ref.id,
-         label: ref.label,
-         transport: (ref.transport as McpServerConfig['transport']) ?? 'stdio',
-         command: ref.command,
-         url: ref.url,
-         enabled: true,
-       }));
-       const updated = [
-         ...mcpServers.map((s) => (
-           enabledIds.has(s.id) ? { ...s, enabled: true } : s
-         )),
-         ...newServers,
-       ];
-       void saveMcpServers(updated).then((data) => {
-         if (!data) return;
-         setMcpServers(data.servers);
-         setMcpTemplates(data.templates);
-       });
-     }
-   }
-
-    // Only latch once we've actually staged something, or once both source
-    // lists are populated and we've confirmed there's nothing to stage.
-    // If mcpServers is still empty (not yet loaded), skip the latch so the
-    // effect retries when they become available. Skills don't need this
-    // guard because `fetchSkill` checks the API directly.
-    const mcpReady = allReferencedMcpIds.length === 0 || mcpServers.length > 0;
-    if (mcpReady) {
-      recentRestoreRef.current = restoreKey;
-    }
-
-    // If there are referenced MCP IDs but the server list hasn't been loaded
-    // yet (composer not engaged), trigger the fetch directly so the retry
-    // can stage them on the next render.
-    if (allReferencedMcpIds.length > 0 && mcpServers.length === 0) {
-      void fetchMcpServers().then((data) => {
-        if (!data) return;
-        setMcpServers(data.servers);
-        setMcpTemplates(data.templates);
-      });
-    }
-  }, [projectMetadata, projectId, skills, mcpServers, stagedMcpServers, workspaceContext, workspaceContextLoading, onSkillsRefresh]);
-
-    const handleSkillTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+  // History records references only. Reading a conversation never installs or reconnects resources.
+    const handleSkillsOpen = useCallback(() => {
       void onSkillsRefresh?.(true);
     }, [onSkillsRefresh]);
 
@@ -1238,9 +1039,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       if (mentionOpen) void onSkillsRefresh?.(true);
     }, [mentionOpen, onSkillsRefresh]);
 
-   // Re-fetch MCP servers and team cloud templates when the user switches
-   // the MCP scope tab in ComposerPlusMenu.
-const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+   // Refresh account connections when the MCP picker opens.
+const handleMcpOpen = useCallback(() => {
       void fetchMcpServers().then((data) => {
         if (!data) return;
         setMcpServers(data.servers);
@@ -2963,42 +2763,6 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       setMention(null);
     }
 
-    /** Called by AddSkillDialog after a successful URL-install. Stages the
-     *  skill for the current turn and inserts an @<name> MentionNode so the
-     *  user sees the binding immediately, without changing the project's
-     *  persistent skillId (that's what insertSkillMention does via
-     *  applyProjectSkill; here we only stage for this turn). */
-    function handleSkillAdded(skill: SkillSummary) {
-      setStagedSkills((prev) =>
-        prev.some((s) => s.id === skill.id) ? prev : [...prev, skill],
-      );
-      editorRef.current?.insertMention({
-        token: inlineMentionToken(skill.name),
-        entity: { id: skill.id, kind: 'skill', label: skill.name },
-      });
-      setComposerEngaged(true);
-    }
-
-    /** Called by AddMcpDialog after a successful cloud-template create.
-     *  Stages a minimal McpServerConfig and inserts an @<label> MentionNode
-     *  so the user sees the binding immediately. */
-    function handleMcpAdded(mcp: { id: string; label: string; transport: 'stdio' | 'sse' | 'http' }) {
-      const server: McpServerConfig = {
-        id: mcp.id,
-        label: mcp.label,
-        transport: mcp.transport,
-        enabled: true,
-      };
-      setStagedMcpServers((current) => (
-        current.some((item) => item.id === server.id) ? current : [...current, server]
-      ));
-      editorRef.current?.insertMention({
-        token: inlineMentionToken(mcp.label || mcp.id),
-        entity: { id: mcp.id, kind: 'mcp', label: mcp.label || mcp.id },
-      });
-      setComposerEngaged(true);
-    }
-
     function stageMcpContext(server: McpServerConfig) {
       resourceOrder.get(`mcp-${server.id}`);
       contextOnlyMcpIdsRef.current.add(server.id);
@@ -3625,25 +3389,13 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
                 });
                 void stageSkillContext(skill);
               }}
-              onAddSkill={() => {
-                trackComposerBar({ element: 'plus_add', resource_kind: 'skill' });
-                setSkillDialogOpen(true);
-              }}
               onManageSkills={() => {
                 trackComposerBar({ element: 'plus_add', resource_kind: 'skill' });
-                navigate({ kind: 'home', view: 'personal-all', tab: 'skill' });
+                navigate({ kind: 'home', view: 'square', tab: 'skill' });
              }}
             mcpServers={enabledMcpServers}
-             personalMemberId={personalWorkspace?.workspaceMemberId}
-            personalWorkspaceId={personalWorkspace?.workspaceId}
-            teamWorkspaceIds={teamWorkspaceIds}
-           usedSkillIds={projectMetadata?.usedSkillIds ?? []}
-           usedMcpIds={Array.from(new Set([
-             ...(projectMetadata?.usedMcpIds ?? []),
-             ...(projectMetadata?.contextMcpServers ?? []).map((r) => r.id),
-           ]))}
-           onSkillTabChange={handleSkillTabChange}
-              onMcpTabChange={handleMcpTabChange}
+           onSkillsOpen={handleSkillsOpen}
+              onMcpOpen={handleMcpOpen}
              onPickMcp={(server) => {
                 trackComposerBar({
                   element: 'plus_pick',
@@ -3652,13 +3404,9 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
                 });
                 stageMcpContext(server);
               }}
-            onAddMcp={() => {
-              trackComposerBar({ element: 'plus_add', resource_kind: 'mcp' });
-              setMcpDialogOpen(true);
-            }}
               onManageMcp={() => {
                 trackComposerBar({ element: 'plus_add', resource_kind: 'mcp' });
-                navigate({ kind: 'home', view: 'personal-all', tab: 'mcp' });
+                navigate({ kind: 'home', view: 'square', tab: 'mcp' });
               }}
              onAttachFiles={() => {
                 trackChatPanelClick(analytics.track, {
@@ -3800,8 +3548,6 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             onClose={() => setDetailsSkill(null)}
           />
         ) : null}
-      <AddSkillDialog open={skillDialogOpen} onClose={() => setSkillDialogOpen(false)} onAdded={handleSkillAdded} />
-        <AddMcpDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)} onAdded={handleMcpAdded} />
         {libraryPickerOpen ? (
           <LibraryPicker
             onClose={() => setLibraryPickerOpen(false)}

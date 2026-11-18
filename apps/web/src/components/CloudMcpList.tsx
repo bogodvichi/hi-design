@@ -135,8 +135,8 @@ export function CloudMcpList({
       if (!res.ok) return;
       const body = await res.json();
      const ids = new Set<string>(
-       ((body.servers ?? []) as Array<{ cloudResourceId?: string; cloudHomeWorkspaceId?: string; workspaceId?: string; ownerMemberId?: string }>)
-         .filter((s) => s.cloudResourceId && s.workspaceId === workspaceId && s.ownerMemberId === workspaceMemberId)
+       ((body.servers ?? []) as Array<{ cloudResourceId?: string; cloudHomeWorkspaceId?: string; enabled?: boolean; workspaceId?: string; ownerMemberId?: string }>)
+         .filter((s) => s.cloudResourceId && s.enabled !== false)
          .map((s) => cloudInstallKey(s.cloudHomeWorkspaceId, s.cloudResourceId!)),
      );
       // Ignore reads begun before a confirmed connection mutation.

@@ -66,6 +66,8 @@ export interface CloudResourceWorkspaceContext {
   homeWorkspaceMemberId: string;
   homeWorkspaceType: 'personal' | 'team';
   canManage: boolean;
+  /** Active community publication for an owned source; absent when unpublished. */
+  communityPublicationResourceId?: string;
 }
 
 /** Team directory metadata and this daemon's installation are independent. */

@@ -19,7 +19,8 @@ describe('community MCP publication request', () => {
   it('passes the original source identity for server-side independent community copy creation', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === '/api/workspace/directory') return Response.json({ items: [{ workspaceId: 'personal', workspaceMemberId: 'personal-member', workspaceType: 'team', isDefaultTeam: true }] });
+      if (url === '/api/workspace/directory') return Response.json({ items: [{ workspaceId: 'personal', workspaceMemberId: 'personal-member', workspaceType: 'team', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' }] });
+      if (url === '/api/community/resource-migrations') return Response.json({ items: [], readyCount: 0, blockedCount: 0 });
       if (url === '/api/mcp/servers') return Response.json({ servers: [] });
       if (url.startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: [] });
       return Response.json({ ok: true });

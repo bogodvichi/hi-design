@@ -7,8 +7,8 @@ import { SkillUploadSummary } from './SkillUploadSummary';
 import { skillUploadErrorMessage } from '../utils/skill-upload-error';
 import uploadStyles from './AddSkillDialog.module.css';
 import { useI18n, useT } from '../i18n';
-import { useWorkspaceContext } from '../collab/useWorkspaceContext';
-import { findSingleSkillEntry, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB, workspaceContextHasTeamIdentity, type WorkspaceCollabContext } from '@open-design/contracts';
+import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
+import { findSingleSkillEntry, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB, type WorkspaceCollabContext } from '@open-design/contracts';
 import type { SkillSummary } from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import {
@@ -32,7 +32,7 @@ interface Props {
   onAdded?: (skill: SkillSummary) => void;
 }
 
-type BusyState = 'import' | 'upload' | 'sharing' | null;
+type BusyState = 'import' | 'upload' | null;
 
 type SkillSource = 'upload' | 'url';
 
@@ -42,10 +42,10 @@ type UploadSource =
   | { kind: 'zip'; file: File }
   | { kind: 'file'; file: File };
 
-export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext: overrideContext }: Props & { workspaceContext?: WorkspaceCollabContext | null }) {
+export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overrideContext }: Props & { workspaceContext?: WorkspaceCollabContext | null }) {
   const t = useT();
   const { locale } = useI18n();
-  const { context: hookContext, loading: hookLoading } = useWorkspaceContext();
+  const { context: hookContext, loading: hookLoading } = useCommunityWorkspaceContext();
   const workspaceContext = overrideContext ?? hookContext;
   const workspaceContextLoading = overrideContext ? false : hookLoading;
 
@@ -85,7 +85,6 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
     onClose();
   }
 
-  const hasTeam = workspaceContextHasTeamIdentity(workspaceContext);
   const isMac = isMacPlatform();
   const canPickFilesAndFolders = isMac && Boolean(getOpenDesignHost()?.project?.pickSkillSource);
 
@@ -108,29 +107,9 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
     return false;
   }
 
-  async function shareSkillToTeam(
-    skillId: string,
-    skillName: string,
-  ): Promise<{ ok: true } | { ok: false; error: string }> {
-    if (!workspaceContext || !hasTeam) {
-      return { ok: false, error: t('personalScope.noTeamWorkspace') };
-    }
-    try {
-      const res = await fetch(
-        `/api/workspace/skills/${encodeURIComponent(skillId)}/share${scope ? `?scope=${encodeURIComponent(scope)}` : ''}`,
-        { method: 'POST', headers: workspaceProjectHeaders(workspaceContext) },
-      );
-      const body = (await res.json().catch(() => ({}))) as { shared?: boolean };
-      if (res.ok && body.shared) return { ok: true };
-      return { ok: false, error: t('pluginsView.shareFailed', { title: skillName }) };
-    } catch {
-      return { ok: false, error: t('pluginsView.shareFailed', { title: skillName }) };
-    }
-  }
-
   async function handleImportUrl() {
     const trimmed = url.trim();
-    if (!trimmed || busy || workspaceContextLoading) return;
+    if (!trimmed || busy || workspaceContextLoading || !workspaceContext) return;
     setBusy('import');
     try {
       const result = await installSkill({ source: trimmed }, workspaceContext);
@@ -143,22 +122,18 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
         notifyToast({ message: t('personalScope.skillDuplicateName' as any), tone: 'error' });
         return;
       }
-      setBusy('sharing');
-      const shareResult = await shareSkillToTeam(result.skill.id, result.skill.name);
-      if (shareResult.ok) {
-        notifyToast({
-          message: t('personalScope.importAndShareSuccess', { name: result.skill.name }),
-          tone: 'success',
-        });
-        onAdded?.(result.skill);
-        onClose();
+      const saved = await fetch(`/api/workspace/skills/${encodeURIComponent(result.skill.id)}/share`, {
+        method: 'POST', headers: workspaceProjectHeaders(workspaceContext),
+      });
+      if (!saved.ok) {
         window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
-      } else {
-        notifyToast({
-          message: t('personalScope.importSuccessShareFailed', { name: result.skill.name }),
-          tone: 'error',
-        });
+        notifyToast({ message: t('personalScope.skillSourceSaveFailed'), tone: 'error' });
+        return;
       }
+      notifyToast({ message: t('personalScope.skillAddSuccess'), tone: 'success' });
+      onAdded?.(result.skill);
+      onClose();
+      window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
     } catch (err) {
       notifyToast({ message: userFacingError(err, t, 'feedback.importFailed', t('feedback.objectSkill')), tone: 'error' });
     } finally {
@@ -167,7 +142,7 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
   }
 
   async function handleUpload() {
-    if (!uploadSource || !validatedSkillName || validatingUpload || busy || workspaceContextLoading) return;
+    if (!uploadSource || !validatedSkillName || validatingUpload || busy || workspaceContextLoading || !workspaceContext) return;
     setBusy('upload');
     setUploadError(null);
     try {
@@ -180,13 +155,6 @@ export function AddSkillDialog({ open, onClose, scope, onAdded, workspaceContext
       const result = await uploadSkillToCloud(uploadInput, workspaceContext);
       if ('error' in result) {
         showUploadError(result.error);
-        return;
-      }
-      if (workspaceContext?.workspaceType === 'team') {
-        window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
-        notifyToast({ message: t('personalScope.importAndShareSuccess', { name: result.title }), tone: 'success' });
-        onClose();
-        setUploadSource(null);
         return;
       }
       // A Personal Skill must be usable immediately after being added.

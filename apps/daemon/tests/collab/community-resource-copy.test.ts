@@ -25,6 +25,21 @@ function original(kind: 'skill' | 'mcp'): HdwResourceRecord {
 }
 
 describe('community Skill/MCP copy isolation', () => {
+  it.each(['skill', 'mcp'] as const)('rejects a second %s publication before any cloud write', async (kind) => {
+    const source = original(kind);
+    const client = {
+      getResource: vi.fn(async () => source),
+      listResources: vi.fn(async () => [{ ...source, id: 'existing-publication', scope: 'public',
+        metadata: { communitySourceResourceId: source.id, communitySourceWorkspaceId: 'personal' } }]),
+      request: vi.fn(), publishResource: vi.fn(), pullResource: vi.fn(),
+    } as unknown as HdwCloudClient;
+    await expect(publishCommunityResourceCopy({ client, kind, sourceResourceId: source.id, scope, metadata: () => ({}) }))
+      .rejects.toMatchObject({ status: 409, code: 'RESOURCE_ALREADY_PUBLISHED' });
+    expect(client.request).not.toHaveBeenCalled();
+    expect(client.publishResource).not.toHaveBeenCalled();
+    expect(client.pullResource).not.toHaveBeenCalled();
+  });
+
   it('publishes an independent MCP resource without touching the owner original', async () => {
     const source = original('mcp');
     const resources = new Map([[source.id, source]]);
@@ -38,6 +53,7 @@ describe('community Skill/MCP copy isolation', () => {
       resources.delete(resourceId);
     });
     const client = {
+      listResources: vi.fn(async () => []),
       getResource: vi.fn(async (_workspace: string, id: string) => resources.get(id) ?? null),
       request, removeResource,
     } as unknown as HdwCloudClient;
@@ -72,6 +88,7 @@ describe('community Skill/MCP copy isolation', () => {
     });
     const removeResource = vi.fn(async () => {});
     const client = {
+      listResources: vi.fn(async () => []),
       getResource: vi.fn(async () => source),
       pullResource: vi.fn(async () => ({ manifest, version: 2, versionId: 'source-v2', missingBlobs: [] })),
       publishResource, removeResource,
@@ -96,6 +113,7 @@ describe('community Skill/MCP copy isolation', () => {
     const removeResource = vi.fn(async (_workspace: string, _resourceId: string) => {});
     const publishResource = vi.fn(async () => ({ version: 1, versionId: 'copy-v1', missingBlobs: ['digest'] }));
     const client = {
+      listResources: vi.fn(async () => []),
       getResource: vi.fn(async () => source),
       pullResource: vi.fn(async () => ({ manifest: { entries: [{ path: 'SKILL.md', digest: 'digest', size: 5 }] } })),
       publishResource, removeResource,
@@ -116,6 +134,7 @@ describe('community Skill/MCP copy isolation', () => {
 
   it('rejects a missing Skill manifest before creating a community resource', async () => {
     const client = {
+      listResources: vi.fn(async () => []),
       getResource: vi.fn(async () => original('skill')),
       pullResource: vi.fn(async () => {
         throw new HdwCloudError(500, 'internal_error',
@@ -135,6 +154,7 @@ describe('community Skill/MCP copy isolation', () => {
 
   it('rejects a source Skill whose referenced blobs are missing before publish', async () => {
     const client = {
+      listResources: vi.fn(async () => []),
       getResource: vi.fn(async () => original('skill')),
       pullResource: vi.fn(async () => ({
         manifest: { entries: [{ path: 'SKILL.md', digest: 'missing', size: 8 }] },

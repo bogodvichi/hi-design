@@ -9,6 +9,8 @@ import { readMcpConfig, writeMcpConfig } from '../../src/mcp-config.js';
 import { createHdwCloudClient } from '../../src/integrations/hdw-cloud.js';
 import { getToken, setToken } from '../../src/mcp-tokens.js';
 
+vi.mock('../../src/sso-user.js', () => ({ getSsoUser: () => ({ username: 'alice' }) }));
+
 let server: Server;
 let dir: string;
 let base: string;

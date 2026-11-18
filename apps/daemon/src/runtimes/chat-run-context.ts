@@ -1,3 +1,5 @@
+import type { McpServerConfig } from '@open-design/contracts';
+
 const WORKSPACE_CONTEXT_KINDS = new Set([
   'design-files',
   'design-system',
@@ -368,4 +370,21 @@ export function renderSelectedMcpRunContextPrompt(selection: unknown, metadata: 
       ? requiredMcpContextLines(requiredMcpIds, metadataRecord)
       : []),
   ].join('\n');
+}
+
+/** Project history never creates a connection; resolve references against this account's acquisitions. */
+export function resolveProjectMcpReferences(metadata: unknown, servers: readonly McpServerConfig[]) {
+  const record = isRecord(metadata) ? metadata : {};
+  const refs = Array.isArray(record.contextMcpServers) ? record.contextMcpServers : [];
+  const missing: string[] = [];
+  const resolved = refs.flatMap((ref) => {
+    if (!isRecord(ref) || typeof ref.id !== 'string') return [];
+    const server = servers.find((candidate) => candidate.enabled && (typeof ref.cloudResourceId === 'string'
+      ? candidate.cloudResourceId === ref.cloudResourceId
+      : candidate.id === ref.id || candidate.cloudResourceId === ref.id));
+    if (!server) { missing.push(ref.id); return []; }
+    return [{ id: server.id, label: server.label || server.id,
+      ...(server.cloudResourceId ? { cloudResourceId: server.cloudResourceId } : {}) }];
+  });
+  return { metadata: { ...record, contextMcpServers: resolved }, missing };
 }

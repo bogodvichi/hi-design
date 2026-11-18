@@ -140,7 +140,6 @@ export function CloudSkillList({
   const { locale } = useI18n();
   const titleId = useId();
   const [skills, setSkills] = useState<CloudSkill[]>([]);
-  const [localSkillIds, setLocalSkillIds] = useState<Set<string>>(new Set());
   const [localCloudIds, setLocalCloudIds] = useState<Set<string>>(new Set());
   const [localSkillsReady, setLocalSkillsReady] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -193,7 +192,6 @@ export function CloudSkillList({
    const requestId = ++localRequestId.current;
    const token = currentWorkspaceContextRequestToken();
    const isCurrent = () => localRequestId.current === requestId && currentWorkspaceContextRequestToken() === token;
-   setLocalSkillIds(new Set());
    setLocalCloudIds(new Set());
    setLocalSkillsReady(false);
    if (!workspaceId || mode === 'team') return;
@@ -206,10 +204,6 @@ export function CloudSkillList({
   const body = await res.json();
   if (!isCurrent()) return;
   const installed = (body.skills ?? []) as Array<{ id: string; cloudResourceId?: string }>;
-  const ids = new Set<string>(
-    installed.map((s) => s.id.toLowerCase()),
-  );
-  setLocalSkillIds(ids);
   setLocalCloudIds(new Set(installed.flatMap((skill) => skill.cloudResourceId ? [skill.cloudResourceId] : [])));
   setLocalSkillsReady(true);
     } catch {
@@ -491,7 +485,6 @@ useEffect(() => {
       const installedLocalId = body.localId || skill.localId;
       const cloudId = skill.provider === 'maas-skillhub' ? `maas-skillhub:${skill.resourceId}` : skill.resourceId;
       setLocalCloudIds((current) => new Set(current).add(cloudId));
-     setLocalSkillIds((current) => new Set([...current].concat(installedLocalId.toLowerCase())));
       setSkills((current) => current.map((item) => (
         item.resourceId === skill.resourceId
           ? { ...item, localId: installedLocalId, installed: true }
@@ -550,11 +543,6 @@ useEffect(() => {
       setLocalCloudIds((current) => {
         const next = new Set(current);
         next.delete(cloudId);
-        return next;
-      });
-      setLocalSkillIds((current) => {
-        const next = new Set(current);
-        next.delete(skill.localId.toLowerCase());
         return next;
       });
       setSkills((current) => current.map((item) => (
@@ -895,7 +883,6 @@ useEffect(() => {
          const cloudId = skill.provider === 'maas-skillhub' ? `maas-skillhub:${skill.resourceId}` : skill.resourceId;
          const isInstalled = mode === 'team' ? skill.installed === true : (
            localCloudIds.has(cloudId) || (!useCommunityCatalog && skill.installed === true)
-           || (skill.provider !== 'maas-skillhub' && localSkillIds.has(skill.localId.toLowerCase()))
          );
           const canManageCloudRecord = skill.provider !== 'maas-skillhub' && !skill.resourceId.startsWith('team:');
           const isResourceOwner = skill.canManage ?? skill.ownerMemberId === workspaceMemberId;

@@ -23,14 +23,13 @@ export interface McpServerConfig {
   /** Optional template id this entry was instantiated from. Lets the UI
    * render the template's logo/help text without re-deriving from the URL. */
   templateId?: string;
+  /** Daemon-assigned stable local account identity; independent of project/team. */
+  ownerAccountId?: string;
   cloudResourceId?: string;
   cloudHomeWorkspaceId?: string;
-  /** Workspace member id of the owner who installed this server. Used by
-   * the composer "+" menu to filter "Mine" (ownerMemberId === current
-   * user's member id) vs "Team" (workspaceId === team workspace id). */
+  /** Legacy installer membership retained for compatibility. */
   ownerMemberId?: string;
-  /** Workspace id this server was installed from. Paired with
-   * `ownerMemberId` for scope filtering. */
+  /** Legacy installation workspace, not the connection ownership boundary. */
   workspaceId?: string;
   /** Transport selector. `http` is "streamable HTTP" per MCP spec; `sse` is
    * the older Server-Sent-Events variant some servers (Higgsfield) still

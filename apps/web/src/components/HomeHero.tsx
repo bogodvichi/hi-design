@@ -91,8 +91,6 @@ import { pluginSubfacetLabel } from './plugins-home/subfacetLabel';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND } from './ComposerPlusMenu';
 import { FigmaHelpModal } from './FigmaHelpModal';
-import { AddSkillDialog } from './AddSkillDialog';
-import { AddMcpDialog } from './AddMcpDialog';
 import { navigate } from '../router';
 import { TemplatePicker } from './home-hero/TemplatePicker';
 import { TypePillRow } from './home-hero/TypePillRow';
@@ -244,8 +242,8 @@ interface Props {
   teamWorkspaceIds?: string[];
   personalWorkspaceContext?: WorkspaceCollabContext | null;
   connectorOptions?: ConnectorDetail[];
-  onSkillTabChange?: (tab: 'all' | 'mine' | 'team' | 'recent') => void;
-  onMcpTabChange?: (tab: 'all' | 'mine' | 'team' | 'recent') => void;
+  onSkillsOpen?: () => void;
+  onMcpOpen?: () => void;
  pendingPluginId: string | null;
   pendingChipId: string | null;
   submitDisabled?: boolean;
@@ -433,8 +431,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   teamWorkspaceIds,
   personalWorkspaceContext = null,
   connectorOptions = EMPTY_CONNECTOR_OPTIONS,
-    onSkillTabChange,
-    onMcpTabChange,
+    onSkillsOpen,
+    onMcpOpen,
     pendingPluginId,
     pendingChipId,
     submitDisabled = false,
@@ -476,8 +474,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
   const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
   const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
- const [skillDialogOpen, setSkillDialogOpen] = useState(false);
-  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const homeHeroRef = useRef<HTMLElement | null>(null);
   const [animationsRequested, setAnimationsRequested] = useState(false);
@@ -682,8 +678,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   );
   const pickerOpen = active && mentionActive;
   useEffect(() => {
-    if (pickerOpen) onSkillTabChange?.('all');
-  }, [pickerOpen, onSkillTabChange]);
+    if (pickerOpen) onSkillsOpen?.();
+  }, [pickerOpen, onSkillsOpen]);
   const tabs: Array<{ id: HomeMentionTab; label: string; count: number }> = [
     // The All overview previews skills and MCP only — files, plugins, and
     // connectors are not surfaced through the @-mention picker.
@@ -1760,15 +1756,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 onStageSkill(skill);
               }}
-              onAddSkill={() => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'plus_add',
-                  resource_kind: 'skill',
-                });
-                setSkillDialogOpen(true);
-              }}
               onManageSkills={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1776,14 +1763,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 element: 'plus_add',
                 resource_kind: 'skill',
               });
-              navigate({ kind: 'home', view: 'personal-all', tab: 'skill' });
+              navigate({ kind: 'home', view: 'square', tab: 'skill' });
              }}
             mcpServers={mcpOptions}
-            personalMemberId={personalMemberId}
-            personalWorkspaceId={personalWorkspaceId}
-            teamWorkspaceIds={teamWorkspaceIds}
-            onSkillTabChange={onSkillTabChange}
-            onMcpTabChange={onMcpTabChange}
+            onSkillsOpen={onSkillsOpen}
+            onMcpOpen={onMcpOpen}
              onPickMcp={(server) => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1794,15 +1778,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 onStageMcp(server);
               }}
-            onAddMcp={() => {
-              trackHomeChatComposerClick(analytics.track, {
-                page_name: 'home',
-                area: 'chat_composer',
-                element: 'plus_add',
-                resource_kind: 'mcp',
-              });
-              setMcpDialogOpen(true);
-            }}
               onManageMcp={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1810,7 +1785,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                   element: 'plus_add',
                   resource_kind: 'mcp',
                 });
-                navigate({ kind: 'home', view: 'personal-all', tab: 'mcp' });
+                navigate({ kind: 'home', view: 'square', tab: 'mcp' });
               }}
              onAttachFiles={() => {
                 trackHomeChatComposerClick(analytics.track, {
@@ -1900,8 +1875,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             {figmaHelpOpen ? (
               <FigmaHelpModal onClose={() => setFigmaHelpOpen(false)} />
             ) : null}
-           <AddSkillDialog open={skillDialogOpen} onClose={() => setSkillDialogOpen(false)} workspaceContext={personalWorkspaceContext} />
-            <AddMcpDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)} workspaceContext={personalWorkspaceContext} />
             {/* <TemplatePicker
               templates={templateChips}
               activeChipId={activeChipId}

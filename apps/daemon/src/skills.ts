@@ -177,6 +177,8 @@ export interface ListSkillsOptions {
   db?: SqliteDb;
   workspaceId?: string | null;
   workspaceMemberId?: string | null;
+  /** A verified installation marker owns identity; equal display names must not merge acquisitions. */
+  resolveInstalledId?: (directory: string, manifestName: string) => string;
 }
 
 /**
@@ -278,8 +280,8 @@ export async function listSkills(
           body: string;
         };
         const data = asSkillFrontmatter(parsedData);
-        const parentId =
-          typeof data.name === "string" && data.name ? data.name : entry.name;
+        const manifestName = typeof data.name === "string" && data.name ? data.name : entry.name;
+        const parentId = options.resolveInstalledId?.(dir, manifestName) ?? manifestName;
         // A hidden user shadow must not consume the id before the built-in
         // root is scanned. Otherwise another member's Personal skill could
         // make the globally shipped skill of the same id disappear.
@@ -348,7 +350,7 @@ export async function listSkills(
         const aggregatesExamples = derivedExamples.length > 0;
         out.push({
           id: parentId,
-          name: parentId,
+          name: manifestName,
           ...(typeof data.slug === "string" && data.slug.trim()
             ? { slug: data.slug.trim() }
             : {}),

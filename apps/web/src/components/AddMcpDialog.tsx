@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 import { notifyToast } from './toast-context';
 import { useT } from '../i18n';
-import { useWorkspaceContext } from '../collab/useWorkspaceContext';
+import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import type { McpTransport } from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
@@ -22,7 +22,7 @@ interface Props {
 
 export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: overrideContext }: Props & { workspaceContext?: WorkspaceCollabContext | null }) {
   const t = useT();
-  const { context: hookContext } = useWorkspaceContext();
+  const { context: hookContext } = useCommunityWorkspaceContext();
   const workspaceContext = overrideContext ?? hookContext;
 
   const confirmRef = useRef<{ canConfirm: boolean; onConfirm: () => void }>({
@@ -46,7 +46,7 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
   }
 
   async function handleSubmit(selection: McpConfigSelection) {
-    if (busy) return;
+    if (busy || !workspaceContext) return;
     const trimmedLabel = selection.label.trim();
     if (!trimmedLabel) return;
 

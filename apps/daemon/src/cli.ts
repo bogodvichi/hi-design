@@ -2455,6 +2455,8 @@ function printMcpHelp() {
   console.log(`Usage: od mcp [--daemon-url <url>]
 
   od mcp cloud list [--range all|department] [--mine] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud connect <cloud-resource-id> [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud disconnect <cloud-resource-id> [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od mcp cloud delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od mcp publish <cloud-resource-id> --workspace <id> --workspace-member <id> [--description <text>] [--logo <key>] [--json]
 
@@ -2566,17 +2568,33 @@ function emitInstallResult(useJson, result) {
 
 async function runMcpCloud(args) {
   if (args[0] === 'cloud' && args[1] === 'delete') return runCloudResourceDelete('mcp', args.slice(2));
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo', 'range']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo', 'range', 'home-workspace']);
   const flags = parseFlags(args.slice(1), { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
   const positionals = positionalArgs(args.slice(1), stringFlags);
   if (flags.help || flags.h) return printMcpHelp();
   const publish = args[0] === 'publish';
-  if ((!publish && positionals[0] !== 'list') || (publish && !positionals[0])) {
+  const connectionAction = !publish && ['connect', 'disconnect'].includes(positionals[0]);
+  if ((!publish && positionals[0] !== 'list' && !connectionAction) || (publish && !positionals[0])) {
     printMcpHelp(); process.exit(2);
   }
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
   if (flags.range !== undefined && !['all', 'department'].includes(flags.range)) { console.error('Range must be all or department.'); process.exit(2); }
+  if (connectionAction) {
+    const id = positionals[1];
+    if (!id) { printMcpHelp(); process.exit(2); }
+    const params = new URLSearchParams();
+    if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
+    const action = positionals[0] === 'connect' ? 'install' : 'uninstall';
+    const response = await fetch(`${base}/api/workspace/mcp/cloud/${encodeURIComponent(id)}/${action}?${params}`, {
+      method: action === 'install' ? 'POST' : 'DELETE', headers,
+    });
+    if (!response.ok) return structuredHttpFailure(response);
+    const body = await response.json();
+    if (flags.json) return process.stdout.write(JSON.stringify(body, null, 2) + '\n');
+    console.log(`[${positionals[0]}] ${body.serverId || id}`);
+    return;
+  }
   const params = new URLSearchParams({ scope: 'community', range: flags.range ?? 'all' });
   if (flags.mine) params.set('owner_member_id', flags['workspace-member']);
   const path = publish ? `/api/workspace/mcp/cloud/${encodeURIComponent(positionals[0])}/publish` : `/api/workspace/mcp/cloud?${params}`;
@@ -9954,8 +9972,8 @@ async function runSkills(args) {
   od skill install <https://github.com/owner/repo|github:owner/repo|https://…tar.gz|https://…tgz> [--json]
   od skill team <list|install|uninstall> [resource-id] --workspace <id> --workspace-member <id> [--json]
   od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
-  od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
-  od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]
+  od skill hub install <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub uninstall <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill publish <cloud-resource-id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
   od skill delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od skill list
@@ -10004,7 +10022,7 @@ async function runTeamSkills(rest) {
   }
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
-  const endpoint = action === 'list' ? '/api/workspace/skills/team'
+  const endpoint = action === 'list' ? '/api/skills?scope=all'
     : `/api/workspace/skills/cloud/${encodeURIComponent(resourceId)}/${action}`;
   const response = await fetch(base + endpoint, {
     method: action === 'list' ? 'GET' : action === 'install' ? 'POST' : 'DELETE', headers,
@@ -10013,8 +10031,8 @@ async function runTeamSkills(rest) {
   const body = await response.json();
   if (flags.json) return process.stdout.write(JSON.stringify(body, null, 2) + '\n');
   if (action === 'list') {
-    for (const skill of body.resources ?? []) {
-      console.log(`${skill.resourceId}\t${skill.title}\t${skill.installation.status}`);
+    for (const skill of body.skills ?? []) {
+      if (!skill.parentSkillId) console.log(`${skill.id}\t${skill.name}\tinstalled`);
     }
   } else {
     console.log(`[${action}] ${body.localId ?? resourceId}`);
@@ -10022,7 +10040,7 @@ async function runTeamSkills(rest) {
 }
 
 async function runSkillHub(rest) {
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'source', 'sort', 'range']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'source', 'sort', 'range', 'home-workspace']);
   const flags = parseFlags(rest, { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
   const positional = positionalArgs(rest, stringFlags);
   const action = positional[0];
@@ -10073,8 +10091,12 @@ async function runSkillHub(rest) {
     console.error(`Usage: od skill hub ${action} <id> --workspace <id> --workspace-member <id>`);
     process.exit(2);
   }
+  const source = flags.source ?? 'maas-skillhub';
+  if (!['hdw', 'maas-skillhub'].includes(source)) { console.error('Install source must be hdw or maas-skillhub.'); process.exit(2); }
+  const params = new URLSearchParams({ source });
+  if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
   const resp = await fetch(
-    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action}?source=maas-skillhub`,
+    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action}?${params}`,
     { method: action === 'install' ? 'POST' : 'DELETE', headers: workspaceHeaders },
   );
   if (!resp.ok) return structuredHttpFailure(resp);

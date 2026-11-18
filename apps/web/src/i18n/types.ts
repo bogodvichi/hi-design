@@ -1671,6 +1671,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
  'homeHero.noPlugins': string;
   'homeHero.noMcp': string;
  'homeHero.addSkill': string;
+  'personalScope.skillSourceSaveFailed': string;
+  'personalScope.skillAddSuccess': string;
+  'homeHero.selectMcp': string;
+  'homeHero.browseCommunity': string;
  'homeHero.manageSkill': string;
  'homeHero.noSkills': string;
  'homeHero.skillTabAll': string;
