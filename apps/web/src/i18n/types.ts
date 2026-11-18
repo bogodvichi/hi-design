@@ -76,6 +76,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'invite.error.retry': string;
   'workspaceInvite.dialogAria': string;
   'workspaceInvite.title': string;
+  'workspaceInvite.scopeSubtitle': string;
   'workspaceInvite.freePlanBody': string;
   'workspaceInvite.seatsExhaustedBody': string;
   'workspaceInvite.seatsExhaustedAction': string;
@@ -1181,6 +1182,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.irdmsProjectNamePlaceholder': string;
   'newTeam.irdmsLoading': string;
   'newTeam.irdmsLoadFailed': string;
+  'newTeam.irdmsMembersHint': string;
+  'newTeam.irdmsMembersLoading': string;
+  'newTeam.irdmsMembersLoadFailed': string;
+  'newTeam.memberDuplicate': string;
   'newTeam.irdmsEmptyPrefix': string;
   'newTeam.irdmsEmptyAction': string;
   'newTeam.clearInput': string;
