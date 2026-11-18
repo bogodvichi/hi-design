@@ -62,10 +62,10 @@ function hicooCookieHeader(cookies: Cookie[]): string {
 }
 
 /** IRDMS 上游统一请求头；cookies 已由会话守卫解析为业务域名有效 cookies。 */
-function irdmsHeaders(cookies: Cookie[]): Record<string, string> {
+function irdmsHeaders(cookies: Cookie[], contentType = 'application/json'): Record<string, string> {
   return {
     Cookie: hicooCookieHeader(cookies),
-    'Content-Type': 'application/json',
+    'Content-Type': contentType,
     Accept: 'application/json, text/plain, */*',
     'X-Requested-With': 'XMLHttpRequest',
     'User-Agent': UA,
@@ -174,23 +174,59 @@ export async function irdmsGet(dataDir: string, url: string): Promise<IrdmsRawRe
   }));
 }
 
-/** IRDMS 统一 POST（JSON body）：会话失效时自动重建并重试一次。 */
-export async function irdmsPost(
+async function irdmsPostWithBody(
   dataDir: string,
   url: string,
-  payload?: unknown,
+  body: string | undefined,
+  contentType: string,
+  cookies?: Cookie[],
 ): Promise<IrdmsRawResult> {
-  const { cookies } = await ensureIrdmsSession(dataDir);
+  const sessionCookies = cookies ?? (await ensureIrdmsSession(dataDir)).cookies;
   const result = toIrdmsResult(await rawRequest('POST', url, [], {
-    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-    extraHeaders: irdmsHeaders(cookies),
+    ...(body === undefined ? {} : { body }),
+    extraHeaders: irdmsHeaders(sessionCookies, contentType),
   }));
   if (!isIrdmsRedirect(result)) return result;
 
   invalidateIrdmsSession(dataDir);
   const refreshed = await refreshIrdmsSession(dataDir);
   return toIrdmsResult(await rawRequest('POST', url, [], {
-    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-    extraHeaders: irdmsHeaders(refreshed.cookies),
+    ...(body === undefined ? {} : { body }),
+    extraHeaders: irdmsHeaders(refreshed.cookies, contentType),
   }));
+}
+
+/** IRDMS 统一 POST（JSON body）：会话失效时自动重建并重试一次。 */
+export async function irdmsPost(
+  dataDir: string,
+  url: string,
+  payload?: unknown,
+  cookies?: Cookie[],
+): Promise<IrdmsRawResult> {
+  return irdmsPostWithBody(
+    dataDir,
+    url,
+    payload === undefined ? undefined : JSON.stringify(payload),
+    'application/json',
+    cookies,
+  );
+}
+
+/** IRDMS 统一 POST（表单 body）：上游 FormData 接口使用 application/x-www-form-urlencoded。 */
+export async function irdmsFormPost(
+  dataDir: string,
+  url: string,
+  payload: Record<string, string | number | undefined | null> = {},
+): Promise<IrdmsRawResult> {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(payload)) {
+    if (value === undefined || value === null) continue;
+    form.set(key, String(value));
+  }
+  return irdmsPostWithBody(
+    dataDir,
+    url,
+    form.toString(),
+    'application/x-www-form-urlencoded',
+  );
 }

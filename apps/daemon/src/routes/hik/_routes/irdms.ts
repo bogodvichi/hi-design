@@ -3,9 +3,12 @@ import {
   IRDMS_BASE,
   IRDMS_CURRENT_USER_URL,
   IrdmsUnauthorizedError,
+  ensureIrdmsSession,
   irdmsGet,
   irdmsPost,
+  irdmsFormPost,
 } from '../../../http/hik_logins/irdms.js';
+import { readSsoConfigFile, type SsoSession } from '../../../http/hik_logins/hicoo.js';
 
 /**
  * IRDMS 业务路由。
@@ -24,6 +27,9 @@ const IRDMS_PROJECT_LIST_URL = `${IRDMS_BASE}/webApi/irdms-view-pm/view/projectL
 
 /** 项目详情查询接口，上游要求项目编号放在 `projnum` query 参数里。 */
 const IRDMS_PROJECT_INFO_URL = `${IRDMS_BASE}/webApi/projectoverview/tIpdPmProject/getProjectInfoByNum`;
+
+/** 项目团队树接口，上游使用 projNum / field 两个表单字段。 */
+const IRDMS_TEAM_GROUP_TREE_URL = `${IRDMS_BASE}/webApi/irdms-team/team/getProjTeamGroupTree2`;
 
 /** 项目列表查询默认参数，对齐 IRDMS 前端「项目列表」页请求体。 */
 const IRDMS_PROJECT_LIST_DEFAULTS: Record<string, unknown> = {
@@ -74,9 +80,31 @@ function isoWeekNumber(date: Date): number {
  * projType/status 由对应数组转逗号串，week/time 为缓存戳。
  * 调用方只需传需要覆盖的字段（如 depts / page / rows / searchText）。
  */
-export function buildIrdmsProjectListPayload(body: unknown): Record<string, unknown> {
+function textValue(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function readEmpid(value: unknown): string {
+  if (!value || typeof value !== 'object') return '';
+  return textValue((value as { empid?: unknown }).empid);
+}
+
+/** empid 优先取 hicoo 用户信息，其次回退到建立 IRDMS 会话时缓存的用户信息。 */
+function readSessionEmpid(session?: SsoSession | null): string {
+  const useInfo = (session?.irdms?.useInfo ?? null) as { userInfo?: unknown } | null;
+  return readEmpid(session?.userInfo) || readEmpid(useInfo) || readEmpid(useInfo?.userInfo);
+}
+
+export function buildIrdmsProjectListPayload(
+  body: unknown,
+  session?: SsoSession | null,
+): Record<string, unknown> {
   const input = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
   const payload: Record<string, unknown> = { ...IRDMS_PROJECT_LIST_DEFAULTS, ...input };
+  const explicitAllProject = typeof input.allProject === 'string' ? input.allProject.trim() : undefined;
+  payload.allProject = explicitAllProject ?? readSessionEmpid(session) ?? '';
   if (!payload.projType && Array.isArray(payload.projTypeArr)) {
     payload.projType = (payload.projTypeArr as unknown[]).join(',');
   }
@@ -91,6 +119,69 @@ export function buildIrdmsProjectListPayload(body: unknown): Record<string, unkn
     payload.time = `${now.getFullYear()}-${isoWeekNumber(now)}`;
   }
   return payload;
+}
+
+export interface IrdmsTeamMember {
+  id: string;
+  name: string;
+  englishName: string;
+  chineseName: string;
+  email?: string;
+  groupName: string;
+  source: 'irdms';
+}
+
+function irdmsText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function irdmsMemberName(englishName: string, chineseName: string): string {
+  if (chineseName) return chineseName;
+  return englishName || chineseName;
+}
+
+function irdmsMemberIsActive(person: any): boolean {
+  return person.userstatus !== 0 && irdmsText(person.userstatus) !== '0';
+}
+
+/**
+ * 将上游团队树压平成去重后的项目成员。同一人在多个小组出现时保留首次
+ * 看到的小组；后续 HDW 只需要 username / displayname / email。
+ */
+export function extractIrdmsTeamMembers(upstream: unknown): IrdmsTeamMember[] {
+  const data = (upstream as { data?: { teamList?: unknown } } | null)?.data;
+  if (!data || !Array.isArray(data.teamList)) return [];
+
+  const byIdentity = new Map<string, IrdmsTeamMember>();
+  const visitTeam = (team: any): void => {
+    if (!team || typeof team !== 'object') return;
+    const groupName = irdmsText(team.teamName) || irdmsText(team.groupTypeI18n);
+    const people = [
+      ...(Array.isArray(team.groupLeaderList) ? team.groupLeaderList : []),
+      ...(Array.isArray(team.groupMemberList) ? team.groupMemberList : []),
+    ];
+    for (const person of people) {
+      if (!person || typeof person !== 'object') continue;
+      if (!irdmsMemberIsActive(person)) continue;
+      const englishName = irdmsText(person.username);
+      const chineseName = irdmsText(person.notesname);
+      const email = irdmsText(person.userinmail) || undefined;
+      const identity = irdmsText(person.empid) || englishName || email;
+      if (!identity || byIdentity.has(identity)) continue;
+      byIdentity.set(identity, {
+        id: identity,
+        name: irdmsMemberName(englishName, chineseName),
+        englishName,
+        chineseName,
+        ...(email ? { email } : {}),
+        groupName,
+        source: 'irdms',
+      });
+    }
+    if (Array.isArray(team.children)) team.children.forEach(visitTeam);
+  };
+  data.teamList.forEach(visitTeam);
+  return [...byIdentity.values()];
 }
 
 function readIrdmsProjectId(req: any): string | null {
@@ -151,9 +242,10 @@ export function registerHikIrdmsRoutes(app: Express, deps: RegisterHikIrdmsRoute
    * 缺省参数自动补齐完整默认查询条件，返回上游 `{ ok, msg, data }`。
    */
   app.post('/api/hik/irdms/projectList', async (req, res) => {
-    const payload = buildIrdmsProjectListPayload(req.body);
     try {
-      const result = await irdmsPost(dataDir, IRDMS_PROJECT_LIST_URL, payload);
+      const session = await ensureIrdmsSession(dataDir);
+      const payload = buildIrdmsProjectListPayload(req.body, readSsoConfigFile(dataDir));
+      const result = await irdmsPost(dataDir, IRDMS_PROJECT_LIST_URL, payload, session.cookies);
       let upstream: any;
       try {
         upstream = JSON.parse(result.body);
@@ -210,6 +302,49 @@ export function registerHikIrdmsRoutes(app: Express, deps: RegisterHikIrdmsRoute
         return sendApiError(res, 401, 'UNAUTHORIZED', err.message);
       }
       return sendApiError(res, 502, 'BAD_GATEWAY', 'irdms projectInfo failed: ' + (err?.message || String(err)));
+    }
+  });
+
+  /**
+   * POST /api/hik/irdms/teamGroupTree — IRDMS 项目团队树查询。
+   *
+   * 上游要求 FormData（实际为 urlencoded 表单）。返回值重构为成员列表，
+   * 并用 source=irdms 标记来自 IRDMS 的初始成员。
+   */
+  app.post('/api/hik/irdms/teamGroupTree', async (req, res) => {
+    const irdmsProjectId = readIrdmsProjectId(req);
+    if (!irdmsProjectId) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'irdmsProjectId is required');
+    }
+    const bodyField = req.body && typeof req.body === 'object'
+      ? (req.body as { field?: unknown }).field
+      : undefined;
+    const field = typeof bodyField === 'string' ? bodyField : '';
+
+    try {
+      const result = await irdmsFormPost(dataDir, IRDMS_TEAM_GROUP_TREE_URL, {
+        projNum: irdmsProjectId,
+        field,
+      });
+      let upstream: any;
+      try {
+        upstream = JSON.parse(result.body);
+      } catch {
+        return sendApiError(res, 502, 'BAD_GATEWAY', 'irdms teamGroupTree bad response');
+      }
+
+      const code = upstream?.code;
+      return res.json({
+        ok: upstream?.success === true || code === 0 || code === '0' || code === 200 || code === '200',
+        msg: upstream?.msg ?? upstream?.message ?? '',
+        data: { members: extractIrdmsTeamMembers(upstream) },
+        status: result.status,
+      });
+    } catch (err: any) {
+      if (err instanceof IrdmsUnauthorizedError) {
+        return sendApiError(res, 401, 'UNAUTHORIZED', err.message);
+      }
+      return sendApiError(res, 502, 'BAD_GATEWAY', 'irdms teamGroupTree failed: ' + (err?.message || String(err)));
     }
   });
 }

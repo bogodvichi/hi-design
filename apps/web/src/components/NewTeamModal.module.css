@@ -15,8 +15,8 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(480px, calc(100vw - 48px));
-  max-height: calc(100vh - 48px);
+  width: min(580px, calc(100vw - 48px));
+  max-height: calc(100dvh - 48px);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-elevated, var(--bg-panel));
@@ -126,6 +126,8 @@
   flex-direction: column;
   gap: 16px;
   padding: 16px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
 }
 
@@ -428,6 +430,15 @@
   margin: 0;
   font-size: 11.5px;
   color: var(--text-faint);
+}
+
+.duplicateHint {
+  margin: 0;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm, 4px);
+  background: color-mix(in srgb, #2f6feb 10%, var(--bg-panel));
+  color: color-mix(in srgb, #2f6feb 82%, var(--text));
+  font-size: 11.5px;
 }
 
 .foot {

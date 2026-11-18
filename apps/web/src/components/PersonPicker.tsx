@@ -14,6 +14,27 @@ export interface Person {
   [k: string]: any;
 }
 
+function identityText(value: unknown): string {
+  if (typeof value === 'string') return value.trim().toLowerCase();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+}
+
+function emailLocalPart(value: unknown): string {
+  const email = identityText(value);
+  return email.includes('@') ? email.split('@')[0] ?? '' : '';
+}
+
+function isSamePerson(a: Person, b: Person): boolean {
+  const aKeys = [a.id, a.empid, a.englishName, a.email, emailLocalPart(a.email)]
+    .map(identityText)
+    .filter(Boolean);
+  const bKeys = [b.id, b.empid, b.englishName, b.email, emailLocalPart(b.email)]
+    .map(identityText)
+    .filter(Boolean);
+  return aKeys.some((key) => bKeys.includes(key));
+}
+
 function truncateDeptPath(path: string): string {
   const parts = path.split('\\').map((s) => s.trim()).filter(Boolean);
   if (parts.length <= 2) return parts.join('/');
@@ -41,6 +62,7 @@ export function PersonPicker({
   excludeEmails = [],
   compact = false,
   selectionRows = 2,
+  fixedSelection = false,
 }: {
   selected: Person[];
   onChange: (p: Person[]) => void;
@@ -53,6 +75,8 @@ export function PersonPicker({
   compact?: boolean;
   /** Initial selected-area height; extra tags still wrap and grow the area. */
   selectionRows?: 1 | 2;
+  /** Lock the selection area to a compact scrollable height. */
+  fixedSelection?: boolean;
 }) {
   const t = useT();
   const [query, setQuery] = useState('');
@@ -156,7 +180,7 @@ export function PersonPicker({
 
   function add(p: Person) {
     if (multiple) {
-      if (selected.some((x) => x.id === p.id)) {
+      if (selected.some((x) => isSamePerson(x, p))) {
         onDuplicate?.();
       } else {
         onChange([...selected, p]);
@@ -180,7 +204,15 @@ export function PersonPicker({
   const emptyHint = multiple ? '选中的人员将显示在这里' : '选中的人员将显示在这里';
 
   return (
-    <div className={`${styles.acWrap} ${compact ? styles.compact : ''} ${selectionRows === 1 ? styles.singleRow : ''}`} ref={wrapRef}>
+    <div
+      className={[
+        styles.acWrap,
+        compact ? styles.compact : '',
+        selectionRows === 1 ? styles.singleRow : '',
+        fixedSelection ? styles.fixedSelection : '',
+      ].filter(Boolean).join(' ')}
+      ref={wrapRef}
+    >
       {!multiple && selected.length > 0 ? (
         <div className={styles.acInputTag}>
           <span className={styles.tagName}>{selected[0]!.name}</span>
@@ -263,17 +295,17 @@ export function PersonPicker({
             <span className={styles.selectedEmpty}>{emptyHint}</span>
           ) : (
             selected.map((p, i) => (
-            <span key={p.id ?? i} className={styles.tag}>
-              <span className={styles.tagName}>{p.name}</span>
-              <button
-                type="button"
-                className={styles.tagRemove}
-                onClick={() => remove(i)}
-                aria-label={`移除 ${p.name}`}
-              >
-                ✕
-              </button>
-            </span>
+              <span key={p.id ?? i} className={styles.tag}>
+                <span className={styles.tagName}>{p.name}</span>
+                <button
+                  type="button"
+                  className={styles.tagRemove}
+                  onClick={() => remove(i)}
+                  aria-label={`移除 ${p.name}`}
+                >
+                  ✕
+                </button>
+              </span>
             ))
           )}
         </div>

@@ -8,14 +8,19 @@ vi.mock('../../src/components/PersonPicker', () => ({
   PersonPicker: ({
     selected,
     onChange,
+    onDuplicate,
   }: {
     selected: { name: string }[];
     onChange: (members: { name: string }[]) => void;
+    onDuplicate?: () => void;
   }) => (
-    <div>
+    <div data-testid="member-picker">
       <div>{selected.map((person) => person.name).join(',')}</div>
       <button type="button" onClick={() => onChange([{ name: 'Alice' }])}>
         Add member
+      </button>
+      <button type="button" onClick={() => onDuplicate?.()}>
+        Duplicate member
       </button>
     </div>
   ),
@@ -34,6 +39,9 @@ const rows = Array.from({ length: 7 }, (_, index) => ({
 
 function renderModal() {
   const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url) === '/api/hik/irdms/teamGroupTree') {
+      return Response.json({ ok: true, data: { members: [] } });
+    }
     expect(String(url)).toBe('/api/hik/irdms/projectList');
     const body = JSON.parse(String(init?.body)) as { searchText: string };
     return Response.json({
@@ -106,6 +114,11 @@ describe('NewTeamModal IRDMS picker', () => {
     sessionStorage.setItem('open-design:auth-session', JSON.stringify({
       version: 1,
       username: 'alice',
+      userInfo: {
+        displayName: 'Alice',
+        email: 'alice@example.com',
+        empid: 'HZ200001',
+      },
       loginAt: 1,
     }));
     const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -114,6 +127,32 @@ describe('NewTeamModal IRDMS picker', () => {
       }
       if (String(url) === '/api/hik/irdms/projectInfo') {
         return Response.json({ ok: true, data: { introDuction: '项目描述' } });
+      }
+      if (String(url) === '/api/hik/irdms/teamGroupTree') {
+        return Response.json({
+          ok: true,
+          data: {
+            members: [{
+              id: 'HZ200001',
+              name: 'Alice',
+              englishName: 'alice',
+              chineseName: 'Alice',
+              email: 'alice@example.com',
+              groupName: '前端组',
+              locked: true,
+              source: 'irdms',
+            }, {
+              id: 'HZ20071508',
+              name: '王诗源',
+              englishName: 'wangshiyuan',
+              chineseName: '王诗源',
+              email: 'wangshiyuan@example.com',
+              groupName: '前端组',
+              locked: true,
+              source: 'irdms',
+            }],
+          },
+        });
       }
       return Response.json({
         code: 0,
@@ -143,10 +182,15 @@ describe('NewTeamModal IRDMS picker', () => {
     await waitFor(() => {
       expect((screen.getByLabelText('项目描述') as HTMLTextAreaElement).value).toBe('项目描述');
     });
+    await waitFor(() => {
+      expect(screen.getByTestId('member-picker').textContent).toContain('王诗源');
+    });
+    expect(screen.queryByText('Alice')).toBeNull();
+    expect(screen.getByText('项目成员 (1)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '创建' }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
     });
     const createCall = fetchMock.mock.calls.find(([url]) => String(url) === '/api/hdw/api/team/add');
     expect(createCall).toBeTruthy();
@@ -156,6 +200,14 @@ describe('NewTeamModal IRDMS picker', () => {
       irdms_project_id: null,
       irdms_project_num: 'IR-1',
       description: '项目描述',
+      owner_username: 'alice',
+      owner_displayname: 'Alice',
+      owner_email: 'alice@example.com',
+      members: [{
+        username: 'wangshiyuan',
+        displayname: '王诗源',
+        email: 'wangshiyuan@example.com',
+      }],
     }));
   });
 
@@ -201,7 +253,7 @@ describe('NewTeamModal IRDMS picker', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建' }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
     });
     expect(onCreated).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
@@ -267,5 +319,107 @@ describe('NewTeamModal IRDMS picker', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'IRDMS项目' }));
     expect((screen.getByLabelText('项目描述') as HTMLTextAreaElement).value).toBe('IRDMS description');
     expect(screen.getByText('Alice')).toBeTruthy();
+  });
+
+  it('allows the description to be edited when the IRDMS description is empty', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url) === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
+      }
+      expect(String(url)).toBe('/api/hik/irdms/projectInfo');
+      return Response.json({ ok: true, data: { introDuction: '  ' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal open onClose={() => {}} />
+      </I18nProvider>,
+    );
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    fireEvent.focus(input);
+    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
+
+    const textarea = screen.getByLabelText('项目描述') as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(textarea.readOnly).toBe(false);
+    });
+
+    fireEvent.change(textarea, { target: { value: 'Manual description' } });
+    expect(textarea.value).toBe('Manual description');
+  });
+
+  it('loads editable IRDMS members from the team group tree', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url) === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
+      }
+      if (String(url) === '/api/hik/irdms/projectInfo') {
+        return Response.json({ ok: true, data: { introDuction: '' } });
+      }
+      if (String(url) === '/api/hik/irdms/teamGroupTree') {
+        expect(JSON.parse(String(init?.body))).toEqual({ irdmsProjectId: 'IR-1', field: '' });
+        return Response.json({
+          ok: true,
+          data: {
+            members: [
+              {
+                id: 'HZ20071508',
+                name: '王诗源',
+                englishName: 'wangshiyuan',
+                chineseName: '王诗源',
+                groupName: '前端组',
+                locked: true,
+                source: 'irdms',
+              },
+              {
+                id: 'HZ20071509',
+                name: '李工程',
+                englishName: 'ligongcheng',
+                chineseName: '李工程',
+                groupName: '前端组',
+                locked: true,
+                source: 'irdms',
+              },
+            ],
+          },
+        });
+      }
+      return Response.json({
+        code: 0,
+        data: { workspace_id: 'new-workspace', workspace_name: '项目1' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal open onClose={() => {}} />
+      </I18nProvider>,
+    );
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    fireEvent.focus(input);
+    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
+
+    await waitFor(() => {
+      const memberText = screen.getByTestId('member-picker').textContent ?? '';
+      expect(memberText).toContain('王诗源');
+      expect(memberText).toContain('李工程');
+    });
+    expect(screen.getByText('项目成员 (2)')).toBeTruthy();
+    expect(screen.getByText('可继续添加成员，所有成员都可移除。')).toBeTruthy();
+    expect(fetchMock.mock.calls.filter(([url]) => String(url) === '/api/hik/irdms/teamGroupTree')).toHaveLength(1);
+  });
+
+  it('shows a hint when a duplicate member is rejected', () => {
+    renderModal();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+    expect(screen.getByText('项目成员 (1)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Duplicate member' }));
+
+    expect(screen.getByText('该成员已添加。')).toBeTruthy();
   });
 });
