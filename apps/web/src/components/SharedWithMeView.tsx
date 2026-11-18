@@ -20,15 +20,18 @@ import {
 import { navigate } from '../router';
 import type { SharedWithMeProject, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type { ProjectTitleHint } from './EntryShell';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { CenteredLoader } from './Loading';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { FolderCardMenu } from './FolderCardMenu';
+import { CloudSkillList } from './CloudSkillList';
+import { CloudMcpList } from './CloudMcpList';
 import {
   readWorkspaceDirectoryForCurrentGeneration,
   useWorkspaceContext,
 } from '../collab/useWorkspaceContext';
 import { useT } from '../i18n';
+import type { Dict } from '../i18n/types';
 import type { Project } from '../types';
 import { markRecentlyOpenedProjectSharedWithMe } from '../lib/recently-opened-projects';
 import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
@@ -38,6 +41,20 @@ import {
   unshareFromSharedSpace,
 } from '../collab/shared-space-catalog';
 import styles from './TeamSpaceView.module.css';
+
+type ScopeTab = 'projects' | 'skill' | 'mcp';
+
+interface TabDef {
+  id: ScopeTab;
+  icon: IconName;
+  labelKey: keyof Dict;
+}
+
+const TABS: TabDef[] = [
+  { id: 'projects', icon: 'folder', labelKey: 'personalScope.tabProjects' },
+  { id: 'skill', icon: 'sparkles', labelKey: 'personalScope.tabSkill' },
+  { id: 'mcp', icon: 'terminal', labelKey: 'personalScope.tabMcp' },
+];
 
 function sharedRowToProject(row: SharedWithMeProject): Project {
   const sharedAtMs = Date.parse(row.sharedAt);
@@ -223,9 +240,11 @@ function FolderCard({
   );
 }
 export function SharedWithMeView({
+  tab,
   onOpenProject,
   onCopySharedProject,
 }: {
+  tab?: string;
   onOpenProject: (
     id: string,
     fileName?: string,
@@ -234,6 +253,7 @@ export function SharedWithMeView({
   onCopySharedProject?: CopySharedProject;
 }) {
   const t = useT();
+  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
   const { context: workspaceContext } = useWorkspaceContext();
   const operator = workspaceContext?.workspaceMemberId
     ? {
@@ -241,11 +261,20 @@ export function SharedWithMeView({
         role: (workspaceContext.role ?? 'member') as 'owner' | 'admin' | 'member' | 'guest',
       }
     : null;
+  const routeTab = tab === 'skill' || tab === 'mcp' ? tab : 'projects';
+  const [activeTab, setActiveTab] = useState<ScopeTab>(routeTab);
+
+  useEffect(() => {
+    setActiveTab(routeTab);
+  }, [routeTab]);
+
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
   const [folders, setFolders] = useState<SharedFolderItem[]>([]);
   const [foldersLoading, setFoldersLoading] = useState(false);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [workspaceMemberId, setWorkspaceMemberId] = useState<string | null>(null);
+  const [workspaceType, setWorkspaceType] = useState<string | null>(null);
 
   const sharedRowsRef = useRef<SharedWithMeProject[]>([]);
   const [removeTarget, setRemoveTarget] = useState<SharedWithMeProject | null>(null);
@@ -264,7 +293,9 @@ export function SharedWithMeView({
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
         const shared = body.items?.find((item) => item.isDefaultTeam === true);
+        setWorkspaceId(shared?.workspaceId ?? null);
         setWorkspaceMemberId(shared?.workspaceMemberId ?? null);
+        setWorkspaceType(shared?.workspaceType ?? null);
       } catch {
         // leave workspaceId null
       }
@@ -484,7 +515,32 @@ export function SharedWithMeView({
         </div>
       </header>
 
-      <div className={styles.content}>
+      <div className={styles.typeTabsRow}>
+      <div ref={setControlsEl} className={styles.typeTabs} role="tablist">
+        {TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className={activeTab === tab.id ? styles.tabActive : styles.tab}
+            onClick={() => {
+              setActiveTab(tab.id);
+              navigate(
+                { kind: 'home', view: 'shared-with-me', tab: tab.id === 'projects' ? undefined : tab.id },
+                { replace: true },
+              );
+            }}
+          >
+            <Icon name={tab.icon} size={16} aria-hidden />
+            <span>{t(tab.labelKey)}</span>
+          </button>
+        ))}
+      </div>
+      </div>
+
+      <div className={styles.content} role="tabpanel">
+        {activeTab === 'projects' ? (
           <div className={styles.projectsWrap}>
             {/* Folder cards (shared to current user) */}
             <div className={styles.folderList}>
@@ -521,9 +577,25 @@ export function SharedWithMeView({
                 sharedWithMeHomeWorkspaceId={sharedHomeWorkspaceId}
                 onRemoveSharedWithMe={requestRemoveSharedProject}
                 hideTitle
+                controlsPortalTarget={controlsEl}
               />
             </div>
           </div>
+        ) : activeTab === 'skill' ? (
+          <CloudSkillList
+            workspaceId={workspaceId}
+            workspaceMemberId={workspaceMemberId}
+            workspaceType={workspaceType}
+            mode="shared"
+          />
+        ) : (
+          <CloudMcpList
+            workspaceId={workspaceId}
+            workspaceMemberId={workspaceMemberId}
+            workspaceType={workspaceType}
+            mode="shared"
+          />
+        )}
       </div>
 
       <RemoveSharedProjectDialog
