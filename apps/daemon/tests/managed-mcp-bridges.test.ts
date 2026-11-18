@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchAiResearchMcpToken, fetchHiMindMcpToken } from '../src/http/hdw.js';
 import { writeSsoConfigFile } from '../src/http/hik_logins/hicoo.js';
+import { buildOpenCodeMcpConfigContent, MCP_TEMPLATES } from '../src/mcp-config.js';
 import {
   readProjectManagedMcpBridgeServerIds,
   replaceManagedMcpServersWithBridges,
@@ -120,6 +121,67 @@ describe('managed MCP token issuance', () => {
 });
 
 describe('managed MCP bridge substitution', () => {
+  it.each([
+    ['himind', 'himind'],
+    ['fde-research-reports', 'ai-research'],
+  ])('bridges a selected community %s connection without changing its installation id', (templateId, command) => {
+    const server = {
+      id: `cloud-${templateId}`,
+      templateId,
+      label: templateId,
+      cloudResourceId: `published-${templateId}`,
+      transport: 'http' as const,
+      enabled: true,
+      authMode: 'oauth' as const,
+      url: MCP_TEMPLATES.find((template) => template.id === templateId)!.url!,
+      headers: { Authorization: 'Bearer stale' },
+    };
+    const active = resolveRunManagedMcpBridges([server], [server.id], [server.id], {});
+    expect(active).toEqual([{
+      serverId: server.id,
+      cliArgs: ['mcp', command],
+      ...(command === 'ai-research' ? { env: { NODE_USE_SYSTEM_CA: '1' } } : {}),
+    }]);
+    expect(resolveActiveManagedMcpBridges([server], {})).toEqual(active);
+
+    const injected = replaceManagedMcpServersWithBridges([server], active, {
+      command: '/node', odBin: '/od',
+    });
+    const config = JSON.parse(buildOpenCodeMcpConfigContent(injected)!);
+    expect(config.mcp[server.id]).toEqual({
+      type: 'local',
+      command: ['/node', '/od', 'mcp', command],
+      environment: {
+        ELECTRON_RUN_AS_NODE: '1',
+        ...(command === 'ai-research' ? { NODE_USE_SYSTEM_CA: '1' } : {}),
+      },
+      enabled: true,
+    });
+    expect(JSON.stringify(config)).not.toContain('Bearer stale');
+    expect(server.transport).toBe('http');
+  });
+
+  it.each(['himind', 'fde-research-reports'])('keeps unrelated or disabled %s community connections out of managed bridges', (templateId) => {
+    const url = MCP_TEMPLATES.find((template) => template.id === templateId)!.url!;
+    const server = { id: 'cloud-unrelated', templateId, transport: 'http' as const, enabled: true, url };
+    const candidates = [
+      { ...server, enabled: false },
+      { ...server, templateId: 'unrelated' },
+      { ...server, url: 'https://unrelated.example/mcp' },
+      { ...server, url: `${url}/other` },
+      { ...server, url: `${url}?other=1` },
+      { ...server, transport: 'stdio' as const, command: 'node' },
+    ];
+    for (const candidate of candidates) {
+      const active = resolveRunManagedMcpBridges([candidate], [candidate.id], [candidate.id], {});
+      expect(active).toEqual([]);
+      expect(replaceManagedMcpServersWithBridges([candidate], active, {
+        command: '/node', odBin: '/od',
+      })[0]).toBe(candidate);
+    }
+    expect(resolveRunManagedMcpBridges([], [server.id], [server.id], {})).toEqual([]);
+  });
+
   it('discovers only configured managed ids from project .mcp.json', async () => {
     const projectDir = await mkdtemp(path.join(tmpdir(), 'od-project-mcp-'));
     try {
