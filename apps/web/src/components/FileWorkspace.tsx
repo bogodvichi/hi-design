@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { Button } from '@open-design/components';
 import fileTabStyles from './FileTab.module.css';
+import workspaceStyles from './FileWorkspace.module.css';
 import { createPortal } from 'react-dom';
 import type { DesignSystemEditClickProps, TrackingArtifactKind, TrackingProjectKind } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
@@ -383,6 +384,8 @@ interface Props {
   materializationPending?: boolean;
   /** Optional override for the read-only notice text. */
   readonlyNotice?: string;
+  downloadFailed?: boolean;
+  onRetryDownload?: () => void;
   /**
    * Team-share file-sync state for the project. It is rendered on the Design
    * Files root tab and open design-file tabs (never terminal / side-chat /
@@ -1395,6 +1398,8 @@ export function FileWorkspace({
   mutationBlocked = viewerOnly,
   materializationPending = false,
   readonlyNotice,
+  downloadFailed = false,
+  onRetryDownload,
   fileSyncBadge = null,
 }: Props) {
   const refreshFilesWithoutResult = useCallback(async () => {
@@ -4258,6 +4263,15 @@ export function FileWorkspace({
             ttlMs={40000}
             onDismiss={() => setLauncherToast(null)}
           />
+        </div>
+      ) : null}
+      {downloadFailed ? (
+        <div className={workspaceStyles.syncError} role="alert">
+          <Icon name="alert-triangle" size={14} />
+          <span>{t('workspace.fileSyncFailed')}</span>
+          <Button variant="ghost" className="compact" onClick={onRetryDownload}>
+            {t('promptTemplates.retry')}
+          </Button>
         </div>
       ) : null}
       {readonlyNotice && !initialMaterializationPending ? (

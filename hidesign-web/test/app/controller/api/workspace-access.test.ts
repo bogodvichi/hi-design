@@ -14,6 +14,7 @@ runInNewContext(readFileSync(new URL('app/utils/workspace-access.js', root), 'ut
     if (id === 'node:crypto') return require(id);
     if (id === './knex.js') return { createKnex() { throw new Error('Real database forbidden'); } };
     if (id === './ids.js') return ids;
+    if (id === './community-resource-migration') return require(fileURLToPath(new URL('app/utils/community-resource-migration.js', root)));
     if (id === './oa-session-cookies') return require(fileURLToPath(new URL('app/utils/oa-session-cookies.js', root)));
     if (id === '../controller/api/himind_sso') return {
       validateOASession() { throw new Error('Real network forbidden'); },
@@ -547,4 +548,29 @@ test('project owner can moderate a recipient comment without taking its authorsh
     assert.equal(result.ctx.request.body.comment.memberId, undefined);
   }
   assert.equal((await call({ note: 'replace recipient text' })).ctx.status, 403);
+});
+
+test('department reads follow the verified organization, never a caller-supplied department', async () => {
+  const base = {
+    resources: [{ id: 'department-skill', workspace_id: personal, owner_member_id: 'bob', scope: 'department:platform', kind: 'skill' }],
+    community_user_organizations: [{ username: 'alice', department_id: 'platform' }],
+  };
+  const params = { workspaceId: personal, resourceId: 'department-skill' };
+  assert.equal((await fixture(base).call('resource', 'show', { params: { ...params } })).invoked, true);
+  assert.equal((await fixture(base).call('resource', 'update', { params: { ...params }, method: 'PUT' })).ctx.status, 403);
+  const forged = await fixture({ ...base, community_user_organizations: [{ username: 'alice', department_id: 'other' }] }).call('resource', 'show', { params: { ...params }, query: { department: 'platform' }, request: { body: { department: 'platform' } } });
+  assert.equal(forged.ctx.status, 403);
+  const publish = await fixture(base).call('resource', 'create', { method: 'POST', request: { body: { kind: 'skill', scope: 'department:other' } } });
+  assert.equal(publish.ctx.body.error, 'DEPARTMENT_SCOPE_FORBIDDEN');
+});
+test('migrated resource aliases retain permission checks and never match arbitrary old workspace IDs', async () => {
+  const rows = {
+    workspace_members: [{ workspace_id: personal, username: 'alice', workspace_member_id: 'personal-alice', role: 'member' }],
+    resources: [{ id: 'moved', workspace_id: personal, owner_member_id: 'personal-alice', kind: 'skill', scope: 'department:platform' }],
+    community_resource_migrations: [{ resource_id: 'moved', source_workspace_id: 'old-team', target_workspace_id: personal }],
+  };
+  const own = await fixture(rows).call('resource', 'show', { params: { workspaceId: 'old-team', resourceId: 'moved' } });
+  assert.equal(own.invoked, true); assert.equal(own.ctx.params.workspaceId, personal);
+  const wrong = await fixture(rows).call('resource', 'show', { params: { workspaceId: 'unrelated', resourceId: 'moved' } });
+  assert.equal(wrong.ctx.status, 404);
 });

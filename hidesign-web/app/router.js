@@ -42,6 +42,9 @@ module.exports = app => {
   router.get('/hdw/api/shared-space/shared-by-me', access('sharedSpace', 'sharedByMe'), controller.api.sharedSpace.sharedByMe);
   router.del('/hdw/api/shared-space/:share_id', access('sharedSpace', 'unshare'), controller.api.sharedSpace.unshare);
   router.del('/hdw/api/shared-space/project/:project_id', access('sharedSpace', 'unshareProject'), controller.api.sharedSpace.unshareProject);
+  router.get('/hdw/api/community/resources', access('communityResources', 'list'), controller.api.communityResources.list);
+  router.get('/hdw/api/community/resource-migrations', access('communityResources', 'plan'), controller.api.communityResources.plan);
+  router.post('/hdw/api/community/resource-migrations', access('communityResources', 'migrate'), controller.api.communityResources.migrate);
   // api:resource_share // 资源分享（skill/mcp）
   router.post('/hdw/api/resource-share/share', access('resourceShare', 'share'), controller.api.resourceShare.share);
   router.get('/hdw/api/resource-share/shared-with-me', access('resourceShare', 'sharedWithMe'), controller.api.resourceShare.sharedWithMe);

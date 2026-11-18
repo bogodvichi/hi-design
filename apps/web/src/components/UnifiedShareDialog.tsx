@@ -216,7 +216,7 @@ export function UnifiedShareDialog({
       setPublishResult(data as CommunityPublishResult);
       notifyToast({ message: t('feedback.published'), tone: 'success' });
     } catch (err) {
-      notifyToast({ message: userFacingError(err, t, 'feedback.publishFailed', t('feedback.objectProject')), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, 'feedback.publishFailed', t('feedback.objectTemplate')), tone: 'error' });
     } finally {
       setPublishing(false);
     }

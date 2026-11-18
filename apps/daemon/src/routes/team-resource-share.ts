@@ -21,6 +21,7 @@ import {
   type TeamResourceShareService,
 } from '../collab/team-resource-share.js';
 import { SourceSkillSnapshotUnavailableError } from '../collab/community-resource-copy.js';
+import { HdwCloudError } from '../integrations/hdw-cloud.js';
 
 export interface TeamResourceShareListing {
   ids: string[];
@@ -201,6 +202,7 @@ export function registerTeamResourceShareRoutes(
         return res.status(403).json({ error: 'WORKSPACE_RESOURCE_SHARE_DENIED' });
       }
       if (error instanceof SourceSkillSnapshotUnavailableError) return res.status(409).json({ error: error.code, message: error.message });
+      if (error instanceof HdwCloudError && error.status === 409) return res.status(409).json({ error: error.code, message: error.message });
       res.status(500).json({ error: error instanceof Error ? error.message : 'share failed' });
     }
   });

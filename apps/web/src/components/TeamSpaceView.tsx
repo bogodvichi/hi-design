@@ -113,6 +113,10 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
   const routeTab = tab === 'library' || tab === 'deliverables' || tab === 'members' ? tab : 'projects';
   const [activeTab, setActiveTab] = useState<TeamTab>(routeTab);
 
+  useEffect(() => {
+    if (tab === 'skill' || tab === 'mcp') navigate({ kind: 'home', view: 'square', tab }, { replace: true });
+  }, [tab]);
+
   // Keep the local tab in sync with the URL when the browser back/forward
   // (or an external deep link) changes the route.
   useEffect(() => {

@@ -6,6 +6,7 @@ import {
   normalizeWorkspaceContextItems,
   renderRunContextPrompt,
   renderSelectedMcpRunContextPrompt,
+  resolveProjectMcpReferences,
 } from '../../src/runtimes/chat-run-context.js';
 
 describe('chat run context helpers', () => {
@@ -151,4 +152,19 @@ describe('chat run context helpers', () => {
     expect(prompt).toContain('make at least one relevant tool call to each required server');
     expect(prompt).toContain('- HiMind (`himind`)');
   });
+  it('resolves a shared community reference using the viewer own acquisition without copying credentials', () => {
+    const result = resolveProjectMcpReferences({ contextMcpServers: [{ id: 'author-connection', cloudResourceId: 'community-resource', command: 'must-not-replay' }] },
+      [{ id: 'viewer-connection', cloudResourceId: 'community-resource', enabled: true, transport: 'http', url: 'https://example.invalid/mcp', headers: { Authorization: 'synthetic-secret' } }]);
+    expect(result.missing).toEqual([]);
+    expect(result.metadata.contextMcpServers).toEqual([{ id: 'viewer-connection', label: 'viewer-connection', cloudResourceId: 'community-resource' }]);
+    expect(JSON.stringify(result.metadata)).not.toContain('synthetic-secret');
+    expect(JSON.stringify(result.metadata)).not.toContain('must-not-replay');
+  });
+  it('keeps unavailable and disabled history references out of runtime capabilities', () => {
+    const result = resolveProjectMcpReferences({ contextMcpServers: [{ id: 'missing' }, { id: 'disabled' }] },
+      [{ id: 'disabled', enabled: false, transport: 'stdio', command: 'echo' }]);
+    expect(result.missing).toEqual(['missing', 'disabled']);
+    expect(result.metadata.contextMcpServers).toEqual([]);
+  });
+
 });

@@ -63,10 +63,15 @@ async function install() {
   return fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install`, { method: 'POST', headers });
 }
 
-it.each(['test-personal', 'test-team'])('keeps a community Skill added in %s after team reconciliation', async (workspaceId) => {
+it.each([
+  ['test-personal', 'public'],
+  ['test-team', 'public'],
+  ['test-personal', 'department:test-department'],
+  ['test-team', 'department:test-department'],
+])('keeps a community Skill added in %s with scope %s after team reconciliation', async (workspaceId, resourceScope) => {
   headers['x-od-workspace-id'] = workspaceId;
   remote.getResource.mockResolvedValue({ id: skillId, kind: 'skill', ownerMemberId: 'publisher',
-    scope: 'public', metadata: { localId: 'hui-design-demo', publicationSourceType: 'local_import' },
+    scope: resourceScope, metadata: { localId: 'hui-design-demo' },
     version: 1, versionId: 'same-version' });
   remote.downloadBlob.mockResolvedValue(Buffer.from('---\nname: hui-design-demo\n---\nCommunity contents'));
   const response = await fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install?source=hdw&home_workspace_id=publisher-workspace`, {
@@ -93,7 +98,7 @@ it.each(['test-personal', 'test-team'])('keeps a community Skill added in %s aft
   expect(await installed()).toBeUndefined();
 });
 
-it('still retires an installed team Skill after it leaves the team catalog', async () => {
+it('keeps an explicitly added source when it leaves the former team catalog', async () => {
   headers['x-od-workspace-id'] = 'test-team';
   expect((await install()).status).toBe(200);
   const refresh = await remote.refreshTeam!({ workspaceId: 'test-team', resourceKind: 'skill', reason: 'poll',
@@ -101,7 +106,7 @@ it('still retires an installed team Skill after it leaves the team catalog', asy
   expect(refresh.failedKinds).toEqual([]);
   const response = await fetch(`${runtime.url}/api/skills`, { headers });
   const body = await response.json() as { skills: Array<{ id: string }> };
-  expect(body.skills.some((skill) => skill.id === skillId)).toBe(false);
+  expect(body.skills.some((skill) => skill.id === skillId)).toBe(true);
 });
 
 it.each(['test-personal', 'test-team'])('downloads the remote Skill in %s even when the owner has a local source', async (workspaceId) => {

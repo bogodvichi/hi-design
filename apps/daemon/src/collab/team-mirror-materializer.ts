@@ -194,11 +194,6 @@ export function materializePulledTeamMirror(
       lifecycleState: 'active',
       workspaceType: 'team',
     };
-    const expectedCreator = options.placeholder
-      ? null
-      : scope.ownerMemberId === scope.viewerMemberId
-        ? scope.viewerMemberId
-        : null;
     const resourceHubResourceId =
       receipt?.resourceId ?? input.resourceHubResourceId ?? projectResourceIdFor(input.id, ownerPrincipal);
     if (
@@ -218,6 +213,16 @@ export function materializePulledTeamMirror(
          syncState: string | null;
        }
      | undefined;
+    // Directory reconciliation preserves a known foreign creator. A recipient
+    // mirror may therefore be creator-less or attributed to its verified owner;
+    // neither shape makes the recipient a writer. Other creators still conflict.
+    const expectedCreator = options.placeholder
+      ? null
+      : scope.ownerMemberId === scope.viewerMemberId
+        ? scope.viewerMemberId
+        : existingBinding?.createdByWorkspaceMemberId === scope.ownerMemberId
+          ? scope.ownerMemberId
+          : null;
    const existing = getProject(db, input.id);
    const existingIsPlaceholder = isUnmaterializedSharedPlaceholder(existing);
    if (options.placeholder && existing && !existingIsPlaceholder) {
@@ -323,8 +328,8 @@ export function materializePulledTeamMirror(
      (!options.placeholder && existingIsPlaceholder)
      || (
        !existingIsPlaceholder
-       && expectedCreator === null
-       && input.updatedAt > existing.updatedAt
+       && !options.placeholder
+       && scope.ownerMemberId !== scope.viewerMemberId
      )
    ) {
      updateProject(db, input.id, {

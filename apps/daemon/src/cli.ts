@@ -413,6 +413,7 @@ const SUBCOMMAND_MAP = {
   deploy: runDeploy,
   daemon: runDaemon,
   atoms: runAtoms,
+  community: runCommunity,
   skill: runSkills,
   skills: runSkills,
 
@@ -2453,7 +2454,9 @@ async function runMcp(args) {
 function printMcpHelp() {
   console.log(`Usage: od mcp [--daemon-url <url>]
 
-  od mcp cloud list [--mine] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud list [--range all|department] [--mine] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud connect <cloud-resource-id> [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud disconnect <cloud-resource-id> [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od mcp cloud delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od mcp publish <cloud-resource-id> --workspace <id> --workspace-member <id> [--description <text>] [--logo <key>] [--json]
 
@@ -2565,17 +2568,34 @@ function emitInstallResult(useJson, result) {
 
 async function runMcpCloud(args) {
   if (args[0] === 'cloud' && args[1] === 'delete') return runCloudResourceDelete('mcp', args.slice(2));
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo', 'range', 'home-workspace']);
   const flags = parseFlags(args.slice(1), { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
   const positionals = positionalArgs(args.slice(1), stringFlags);
   if (flags.help || flags.h) return printMcpHelp();
   const publish = args[0] === 'publish';
-  if ((!publish && positionals[0] !== 'list') || (publish && !positionals[0])) {
+  const connectionAction = !publish && ['connect', 'disconnect'].includes(positionals[0]);
+  if ((!publish && positionals[0] !== 'list' && !connectionAction) || (publish && !positionals[0])) {
     printMcpHelp(); process.exit(2);
   }
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
-  const params = new URLSearchParams({ scope: 'public' });
+  if (flags.range !== undefined && !['all', 'department'].includes(flags.range)) { console.error('Range must be all or department.'); process.exit(2); }
+  if (connectionAction) {
+    const id = positionals[1];
+    if (!id) { printMcpHelp(); process.exit(2); }
+    const params = new URLSearchParams();
+    if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
+    const action = positionals[0] === 'connect' ? 'install' : 'uninstall';
+    const response = await fetch(`${base}/api/workspace/mcp/cloud/${encodeURIComponent(id)}/${action}?${params}`, {
+      method: action === 'install' ? 'POST' : 'DELETE', headers,
+    });
+    if (!response.ok) return structuredHttpFailure(response);
+    const body = await response.json();
+    if (flags.json) return process.stdout.write(JSON.stringify(body, null, 2) + '\n');
+    console.log(`[${positionals[0]}] ${body.serverId || id}`);
+    return;
+  }
+  const params = new URLSearchParams({ scope: 'community', range: flags.range ?? 'all' });
   if (flags.mine) params.set('owner_member_id', flags['workspace-member']);
   const path = publish ? `/api/workspace/mcp/cloud/${encodeURIComponent(positionals[0])}/publish` : `/api/workspace/mcp/cloud?${params}`;
   const resp = await fetch(base + path, { method: publish ? 'POST' : 'GET',
@@ -9916,6 +9936,31 @@ async function runLibraryList(name, args) {
   }
 }
 
+async function runCommunity(args) {
+  if (args[0] !== 'migrate' || !['plan', 'apply'].includes(args[1]) || args.includes('--help')) {
+    console.log('Usage: od community migrate plan [--json]\n       od community migrate apply --plan-id <id> [--json]\n       od community migrate apply --prompt-file <path|-> [--json]\n       --prompt-file accepts a JSON migration plan containing planId.');
+    process.exit(args.includes('--help') ? 0 : 2);
+  }
+  const flags = parseFlags(args.slice(2), { string: new Set(['daemon-url', 'plan-id', 'prompt-file']), boolean: new Set(['json']) });
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  let planId = flags['plan-id'];
+  if (args[1] === 'apply') {
+    const input = await readMemoryPromptFile(flags);
+    if (input !== undefined) planId = JSON.parse(input).planId;
+    if (typeof planId !== 'string' || !/^[a-f0-9]{64}$/.test(planId)) {
+      console.error('A valid planId from od community migrate plan is required.');
+      process.exit(2);
+    }
+  }
+  const response = await fetch(`${base}/api/community/resource-migrations`, args[1] === 'plan' ? undefined : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planId }),
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  console.log(args[1] === 'plan' ? `${result.readyCount} ready, ${result.blockedCount} blocked\n${JSON.stringify(result.items, null, 2)}\nPlan: ${result.planId}` : `Migrated: ${result.migratedCount}`);
+}
+
 // `od skills` lists; `od skills uninstall <id>` removes a user-installed skill.
 // The uninstall arm exists because the Extensions page grew a 卸载 action, and a
 // capability that only one surface can reach is not shippable (AGENTS.md,
@@ -9926,9 +9971,9 @@ async function runSkills(args) {
     console.log(`Usage:
   od skill install <https://github.com/owner/repo|github:owner/repo|https://…tar.gz|https://…tgz> [--json]
   od skill team <list|install|uninstall> [resource-id] --workspace <id> --workspace-member <id> [--json]
-  od skill hub list [--source hdw|all|maas-skillhub] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
-  od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
-  od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]
+  od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
+  od skill hub install <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub uninstall <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill publish <cloud-resource-id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
   od skill delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od skill list
@@ -9977,7 +10022,7 @@ async function runTeamSkills(rest) {
   }
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
-  const endpoint = action === 'list' ? '/api/workspace/skills/team'
+  const endpoint = action === 'list' ? '/api/skills?scope=all'
     : `/api/workspace/skills/cloud/${encodeURIComponent(resourceId)}/${action}`;
   const response = await fetch(base + endpoint, {
     method: action === 'list' ? 'GET' : action === 'install' ? 'POST' : 'DELETE', headers,
@@ -9986,8 +10031,8 @@ async function runTeamSkills(rest) {
   const body = await response.json();
   if (flags.json) return process.stdout.write(JSON.stringify(body, null, 2) + '\n');
   if (action === 'list') {
-    for (const skill of body.resources ?? []) {
-      console.log(`${skill.resourceId}\t${skill.title}\t${skill.installation.status}`);
+    for (const skill of body.skills ?? []) {
+      if (!skill.parentSkillId) console.log(`${skill.id}\t${skill.name}\tinstalled`);
     }
   } else {
     console.log(`[${action}] ${body.localId ?? resourceId}`);
@@ -9995,13 +10040,13 @@ async function runTeamSkills(rest) {
 }
 
 async function runSkillHub(rest) {
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'source', 'sort']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'source', 'sort', 'range', 'home-workspace']);
   const flags = parseFlags(rest, { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
   const positional = positionalArgs(rest, stringFlags);
   const action = positional[0];
   if (!action || action === 'help' || flags.help || flags.h) {
     console.log(`Usage:
-  od skill hub list [--source hdw|all|maas-skillhub] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
+  od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]`);
     process.exit(action ? 0 : 2);
@@ -10009,12 +10054,14 @@ async function runSkillHub(rest) {
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
   const workspaceHeaders = workspaceHeadersFromExplicitFlags(flags, true);
   if (action === 'list') {
-    const source = flags.source ?? (flags.mine ? 'hdw' : 'maas-skillhub');
+    const source = flags.source ?? (flags.mine || flags.range === 'department' ? 'hdw' : 'maas-skillhub');
     if (!['hdw', 'all', 'maas-skillhub'].includes(source) || (flags.mine && source !== 'hdw')) {
       console.error('Skill source must be hdw, all, or maas-skillhub; --mine requires hdw.');
       process.exit(2);
     }
-    const params = new URLSearchParams({ source, scope: 'public' });
+    if (flags.range !== undefined && !['all', 'department'].includes(flags.range)) { console.error('Range must be all or department.'); process.exit(2); }
+    if (flags.range === 'department' && source === 'maas-skillhub') { console.error('Department range requires hdw or all.'); process.exit(2); }
+    const params = new URLSearchParams({ source, scope: 'community', range: flags.range ?? 'all' });
     if (flags.sort !== undefined) {
       if (!isCommunitySkillSort(flags.sort)) {
         console.error('Skill sort must be popular or updated.');
@@ -10044,8 +10091,12 @@ async function runSkillHub(rest) {
     console.error(`Usage: od skill hub ${action} <id> --workspace <id> --workspace-member <id>`);
     process.exit(2);
   }
+  const source = flags.source ?? 'maas-skillhub';
+  if (!['hdw', 'maas-skillhub'].includes(source)) { console.error('Install source must be hdw or maas-skillhub.'); process.exit(2); }
+  const params = new URLSearchParams({ source });
+  if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
   const resp = await fetch(
-    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action}?source=maas-skillhub`,
+    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action}?${params}`,
     { method: action === 'install' ? 'POST' : 'DELETE', headers: workspaceHeaders },
   );
   if (!resp.ok) return structuredHttpFailure(resp);

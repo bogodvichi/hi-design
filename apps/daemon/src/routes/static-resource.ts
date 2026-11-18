@@ -1,3 +1,4 @@
+import { accountResourceScope, accountOwnsLegacyResource } from '../services/account-resources.js';
 import type { Express, Response } from 'express';
 import type Database from 'better-sqlite3';
 import path from 'node:path';
@@ -139,21 +140,19 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
     });
     return true;
   };
-  // Stamp a freshly imported/installed skill with the caller's workspace, the
-  // same moment plugin install does (`installOrUpgradePlugin` in server.ts).
-  // A caller with no workspace headers (`od skill import`, a not-logged-in
-  // web session) leaves the skill unbound — visible everywhere, same as
-  // every skill imported before this shipped ("no retroactive tagging").
+  // Signed-in imports belong to the account. Headerless local CLI installs
+  // retain the legacy behavior when no account is signed in.
   const bindImportedSkillToWorkspace = (
     authority: WorkspaceCollabContext | null,
     skillId: string,
   ): void => {
-    if (!authority) return;
-    ensureWorkspaceResource(db, 'skill', authority.workspaceId, skillId, {
+    const owner = accountResourceScope(RUNTIME_DATA_DIR) ?? authority;
+    if (!owner) return;
+    ensureWorkspaceResource(db, 'skill', owner.workspaceId, skillId, {
       visibility: 'personal',
       resourceState: 'active',
-      createdByWorkspaceMemberId: authority.workspaceMemberId,
-      updatedByWorkspaceMemberId: authority.workspaceMemberId,
+      createdByWorkspaceMemberId: owner.workspaceMemberId,
+      updatedByWorkspaceMemberId: owner.workspaceMemberId,
     });
   };
   const readSkillIdFromDirectory = (directory: string): string | null => {
@@ -172,14 +171,15 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
     skillId: string,
     preexistingUserSkillIds?: ReadonlySet<string>,
   ): Promise<boolean> => {
-    if (!authority) return false;
+    const owner = accountResourceScope(RUNTIME_DATA_DIR) ?? authority;
+    if (!owner) return false;
     const binding = getWorkspaceResourceByResourceId(db, 'skill', skillId);
     if (binding) {
       return !(
-        binding.workspaceId === authority.workspaceId
+        (binding.workspaceId === owner.workspaceId || accountOwnsLegacyResource(RUNTIME_DATA_DIR, String(binding.workspaceId), binding.createdByWorkspaceMemberId))
         && binding.visibility === 'personal'
         && binding.resourceState !== 'deleted'
-        && binding.createdByWorkspaceMemberId === authority.workspaceMemberId
+        && (binding.createdByWorkspaceMemberId === owner.workspaceMemberId || accountOwnsLegacyResource(RUNTIME_DATA_DIR, String(binding.workspaceId), binding.createdByWorkspaceMemberId))
       );
     }
     // An explicit Workspace may create a shadow of a bundled skill, but it
@@ -283,6 +283,13 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
   ): Promise<boolean> => {
     const binding = getWorkspaceResourceByResourceId(db, 'skill', skillId);
     if (!binding) return true;
+    const account = accountResourceScope(RUNTIME_DATA_DIR);
+    if (account) {
+      if (binding.visibility === 'personal' && (binding.workspaceId === account.workspaceId
+        || accountOwnsLegacyResource(RUNTIME_DATA_DIR, String(binding.workspaceId), binding.createdByWorkspaceMemberId))) return true;
+      sendApiError(res, 403, 'WORKSPACE_RESOURCE_MANAGE_DENIED', 'Skill belongs to another account');
+      return false;
+    }
     const localAuthority = resolveOptionalLocalWorkspaceRequestAuthority(req);
     if (!localAuthority.ok) {
       sendApiError(
@@ -393,10 +400,8 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
 
   app.get('/api/skills', async (req, res) => {
     try {
-      // Workspace-scoped (see `skillVisibleFromWorkspace` in skills.ts): a
-      // skill imported into a different workspace than the caller's is
-      // hidden, same one-way rule `GET /api/plugins` already applies.
-      const authority = await resolveWorkspaceAuthority(req, res, {
+      // Signed-in Skill catalogs are account acquisitions, independent of project ownership.
+      const authority = accountResourceScope(RUNTIME_DATA_DIR) ? null : await resolveWorkspaceAuthority(req, res, {
         verifyAuthority:
           ctx.verifyWorkspaceReadAuthority
           ?? ctx.verifyWorkspaceRequestAuthority,
@@ -423,7 +428,7 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
 
   app.get('/api/skills/:id', async (req, res) => {
     try {
-      const authority = await resolveWorkspaceAuthority(req, res);
+      const authority = accountResourceScope(RUNTIME_DATA_DIR) ? null : await resolveWorkspaceAuthority(req, res);
       if (authority === undefined) return;
       const workspaceId = authority?.workspaceId ?? null;
       const skills = await listAllSkills({
@@ -535,9 +540,10 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
         authority
         && existingBinding
         && !(
-          existingBinding.workspaceId === authority.workspaceId
-          && existingBinding.visibility === 'personal'
-          && existingBinding.createdByWorkspaceMemberId === authority.workspaceMemberId
+          existingBinding.visibility === 'personal'
+          && ((existingBinding.workspaceId === (accountResourceScope(RUNTIME_DATA_DIR)?.workspaceId ?? authority.workspaceId)
+            && existingBinding.createdByWorkspaceMemberId === (accountResourceScope(RUNTIME_DATA_DIR)?.workspaceMemberId ?? authority.workspaceMemberId))
+            || accountOwnsLegacyResource(RUNTIME_DATA_DIR, String(existingBinding.workspaceId), existingBinding.createdByWorkspaceMemberId))
         )
       ) {
         return sendApiError(
@@ -597,7 +603,7 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
   // file tree (capped server-side to keep payload bounded).
   app.get('/api/skills/:id/files', async (req, res) => {
     try {
-      const authority = await resolveWorkspaceAuthority(req, res);
+      const authority = accountResourceScope(RUNTIME_DATA_DIR) ? null : await resolveWorkspaceAuthority(req, res);
       if (authority === undefined) return;
       const workspaceId = authority?.workspaceId ?? null;
       const skills = await listAllSkills({
@@ -674,7 +680,7 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
       // HTML rewrites assets to /api/skills/<id>/... and we want those URLs
       // to keep resolving regardless of which root owns the backing folder
       // after the skills/design-templates split.
-      const authority = await resolveWorkspaceAuthority(req, res, {
+      const authority = accountResourceScope(RUNTIME_DATA_DIR) ? null : await resolveWorkspaceAuthority(req, res, {
         allowNavigationQuery: true,
       });
       if (authority === undefined) return;
@@ -809,7 +815,7 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
     try {
       // Same rationale as /example above — assets need to resolve whether
       // the owning skill folder lives under skills/ or design-templates/.
-      const authority = await resolveWorkspaceAuthority(req, res, {
+      const authority = accountResourceScope(RUNTIME_DATA_DIR) ? null : await resolveWorkspaceAuthority(req, res, {
         allowNavigationQuery: true,
       });
       if (authority === undefined) return;
@@ -911,7 +917,7 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
         );
       }
       const installedDir = fs.realpathSync.native(result.dir);
-      const unscopedSkills = await listAllSkills();
+      const unscopedSkills = await listSkills(USER_SKILLS_DIR);
       const installed = unscopedSkills.find(
         (candidate) => fs.realpathSync.native(candidate.dir) === installedDir,
       );

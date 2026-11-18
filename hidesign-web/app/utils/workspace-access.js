@@ -56,7 +56,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
         const info = await validate(cookie, username);
         const actor = username || usernameFromUserInfo(info);
         if (!actor) throw new Error('missing verified identity');
-        session = { username: actor, expiresAt: Date.now() + 30000 };
+        session = { username: actor, expiresAt: Date.now() + 30000, userInfo: info };
       } catch { throw denied(401, 'INVALID_SESSION'); }
       if (sessions.size >= 1000) sessions.clear();
       sessions.set(key, session);
@@ -64,6 +64,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
     if (username && username !== session.username) throw denied(401, 'INVALID_SESSION');
     username = session.username;
     ctx.state.user = { username };
+    ctx.state.oaUserInfo = session.userInfo;
     return username;
   }
 
@@ -74,14 +75,24 @@ function createWorkspaceAccess(app, dependencies = {}) {
     return row;
   }
 
-  async function resource(username, workspaceId, resourceId, write) {
+  async function departmentOf(ctx, username) {
+    const { organizationFromVerifiedProfile } = require('./community-resource-migration');
+    const profile = organizationFromVerifiedProfile(ctx.state.oaUserInfo);
+    if (profile) return profile.id;
+    try { return (await db()('community_user_organizations').where({ username }).first())?.department_id || null; }
+    catch (error) { if (error.code === '42P01') return null; throw error; }
+  }
+
+  async function resource(username, workspaceId, resourceId, write, departmentId = null) {
     const row = await db()('resources').where({ id: resourceId, workspace_id: workspaceId }).first();
     if (!row) throw denied(404, 'RESOURCE_NOT_FOUND');
     if (write && row.deleted_at) throw denied(410, 'RESOURCE_TRANSFERRED');
     const actor = await db()('workspace_members').where({ workspace_id: workspaceId, username }).first();
+    if (row.scope?.startsWith('department:') && typeof departmentId === 'function') departmentId = await departmentId();
+    else if (typeof departmentId === 'function') departmentId = null;
     if (write) {
       if (!actor || actor.role === 'guest' || row.owner_member_id !== actor.workspace_member_id) throw denied(403, 'NOT_RESOURCE_OWNER');
-    } else if (row.scope !== 'public' && !(actor && (workspaceId !== personalWorkspace || row.owner_member_id === actor.workspace_member_id))) {
+    } else if (row.scope !== 'public' && !(departmentId && row.scope === `department:${departmentId}`) && !(actor && (workspaceId !== personalWorkspace || row.owner_member_id === actor.workspace_member_id))) {
       const grant = await db()('workspace_resource_shares').where({ resource_id: resourceId, home_workspace_id: workspaceId, recipient_member_id: getSharedSpaceMemberId(username) }).first();
       const project = row.kind === 'project' && await db()('team_projects').where({ resource_id: resourceId, workspace_id: workspaceId }).first();
       const projectGrant = project && await db()('workspace_project_shares').where({ project_id: project.project_id, home_workspace_id: workspaceId, recipient_member_id: getSharedSpaceMemberId(username) }).first();
@@ -152,6 +163,15 @@ function createWorkspaceAccess(app, dependencies = {}) {
     const query = ctx.query;
     const p = ctx.params;
     const write = !['GET', 'HEAD'].includes(ctx.method);
+    if (domain === 'communityResources') return;
+    const departmentId = () => departmentOf(ctx, username);
+    if (domain === 'resource' && p.resourceId) {
+      try {
+        const moved = await k('community_resource_migrations').where({ resource_id: p.resourceId }).first();
+        if (moved?.source_workspace_id === p.workspaceId) p.workspaceId = moved.target_workspace_id;
+        if (moved?.target_workspace_id === p.workspaceId) ctx.state.communityResourceMigration = moved;
+      } catch (error) { if (error.code !== '42P01') throw error; }
+    }
     let ws = p.workspaceId || p.workspace_id || body.workspace_id || body.home_workspace_id || query.workspace_id;
     if (domain === 'comment') {
       ws = p.teamId;
@@ -191,6 +211,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
       return;
     }
     if (domain === 'resource') {
+      if (write && typeof body.scope === 'string' && body.scope.startsWith('department:') && body.scope !== `department:${await departmentId()}`) throw denied(403, 'DEPARTMENT_SCOPE_FORBIDDEN');
       if (p.resourceId) {
         const existing = await k('resources').where({ id: p.resourceId }).first();
         if (existing || action !== 'publish') {
@@ -202,7 +223,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
             : null;
           const managerDelete = actor && (actor.role === 'owner' || actor.role === 'admin');
           await resource(username, p.workspaceId, p.resourceId,
-            action === 'materialize' || managerDelete ? false : write);
+            action === 'materialize' || managerDelete ? false : write, departmentId);
         }
         else await member(username, p.workspaceId, true);
       } else if (!(action === 'list' && query.scope === 'public')) await member(username, ws, write);
@@ -391,12 +412,23 @@ function createWorkspaceAccess(app, dependencies = {}) {
     }
     if (domain === 'blob') {
       if (write) { await member(username, ws, true); return; }
-      const versions = await k('resource_version_blobs as vb')
-        .join('resource_versions as rv', 'rv.id', 'vb.version_id')
-        .join('resources as r', 'r.id', 'rv.resource_id')
-        .where({ 'vb.digest': p.digest, 'r.workspace_id': ws }).select('r.id');
-      for (const row of versions) {
-        try { await resource(username, ws, row.id, false); return; } catch (error) { if (error.status !== 403) throw error; }
+      const homes = [ws];
+      if (action === 'download') {
+        try {
+          const alias = await k('community_resource_migrations as m').join('resource_versions as rv', 'rv.resource_id', 'm.resource_id')
+            .join('resource_version_blobs as vb', 'vb.version_id', 'rv.id')
+            .where({ 'm.source_workspace_id': ws, 'vb.digest': p.digest }).first('m.target_workspace_id');
+          if (alias) homes.push(alias.target_workspace_id);
+        } catch (error) { if (error.code !== '42P01') throw error; }
+      }
+      for (const home of new Set(homes)) {
+        const versions = await k('resource_version_blobs as vb')
+          .join('resource_versions as rv', 'rv.id', 'vb.version_id')
+          .join('resources as r', 'r.id', 'rv.resource_id')
+          .where({ 'vb.digest': p.digest, 'r.workspace_id': home }).select('r.id');
+        for (const row of versions) {
+          try { await resource(username, home, row.id, false, departmentId); p.workspaceId = home; return; } catch (error) { if (error.status !== 403) throw error; }
+        }
       }
       throw denied(403, 'BLOB_ACCESS_DENIED');
     }

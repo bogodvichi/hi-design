@@ -97,6 +97,50 @@ it('a recipient keeps the durable catalog resource ID without becoming its owner
   expect(row?.createdByWorkspaceMemberId).toBeNull();
 });
 
+it('refreshes a recipient mirror that preserves its real creator and has a newer local timestamp', async () => {
+  const db = await database();
+  insertProject(db, { ...input, name: 'Old local name', updatedAt: 999 });
+  ensureWorkspaceProject(db, {
+    projectId: input.id,
+    workspaceId: scope.workspaceId,
+    visibility: 'team',
+    resourceState: 'active',
+    createdByWorkspaceMemberId: scope.ownerMemberId,
+    resourceHubResourceId: 'historic-resource',
+    syncState: 'synced',
+  });
+
+  materializePulledTeamMirror(db, { ...input, resourceHubResourceId: 'historic-resource' }, scope);
+
+  expect(getProject(db, input.id)).toMatchObject({ name: input.name, updatedAt: input.updatedAt });
+  expect(getWorkspaceProjectByProjectId(db, input.id)?.createdByWorkspaceMemberId)
+    .toBe(scope.ownerMemberId);
+});
+
+it('refreshes a creator-less recipient mirror despite a newer local timestamp', async () => {
+  const db = await database();
+  materializePulledTeamMirror(db, { ...input, name: 'Old local name', updatedAt: 999 }, scope);
+  materializePulledTeamMirror(db, input, scope);
+  expect(getProject(db, input.id)).toMatchObject({ name: input.name, updatedAt: input.updatedAt });
+});
+
+it('rejects a recipient mirror attributed to an unrelated creator', async () => {
+  const db = await database();
+  insertProject(db, input);
+  ensureWorkspaceProject(db, {
+    projectId: input.id,
+    workspaceId: scope.workspaceId,
+    visibility: 'team',
+    resourceState: 'active',
+    createdByWorkspaceMemberId: 'unrelated-owner',
+    resourceHubResourceId: 'historic-resource',
+    syncState: 'synced',
+  });
+  expect(() => materializePulledTeamMirror(db, {
+    ...input, resourceHubResourceId: 'historic-resource',
+  }, scope)).toThrow('team mirror binding conflict');
+});
+
 it('first-open placeholder adopts the verified catalog resource without becoming writable', async () => {
   const db = await database();
   materializePulledTeamMirror(db, input, scope, undefined, { placeholder: true });

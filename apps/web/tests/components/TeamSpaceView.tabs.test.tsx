@@ -51,6 +51,13 @@ afterEach(() => {
 });
 
 describe('team space tab navigation', () => {
+  it.each(['skill', 'mcp'])('redirects the retired %s team tab to Community', async (tab) => {
+    window.history.replaceState(null, '', `/team/team-1/${tab}`);
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await waitFor(() => expect(window.location.pathname).toBe(`/square/${tab}`));
+    expect(screen.queryByRole('tab', { name: /Skill|MCP/i })).toBeNull();
+  });
+
   it.each(['library', 'deliverables'])('keeps Members selected after switching from %s', async (tab) => {
     window.history.replaceState(null, '', `/team/team-1/${tab}`);
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
@@ -129,6 +136,7 @@ describe('team space tab navigation', () => {
     window.history.replaceState(null, '', '/team/team-1');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
     const select = await screen.findByRole('button', { name: 'Multi-select' });
+    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['Tasks', 'Library', 'Deliverables preview', 'Members']);
     fireEvent.click(select);
     expect(select.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(select);

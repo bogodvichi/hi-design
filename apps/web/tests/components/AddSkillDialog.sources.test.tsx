@@ -5,8 +5,8 @@ import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { I18nProvider } from '../../src/i18n';
 import { AddSkillDialog } from '../../src/components/AddSkillDialog';
 
-vi.mock('../../src/collab/useWorkspaceContext', () => ({
-  useWorkspaceContext: () => ({ context: null, loading: false }),
+vi.mock('../../src/collab/useCommunityWorkspaceContext', () => ({
+  useCommunityWorkspaceContext: () => ({ context: null, loading: false }),
 }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 

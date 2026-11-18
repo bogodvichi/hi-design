@@ -881,6 +881,7 @@ export function HomeView({
     setRecentDirs(persisted);
   }, []);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+  const [mcpAccountGeneration, setMcpAccountGeneration] = useState(currentWorkspaceAccountGeneration);
   const [mcpLoading, setMcpLoading] = useState(true);
   const [prompt, setPrompt] = useState(() => restoredDraft.prompt);
   // Treat a restored non-empty prompt as user-edited so the plugin/skill
@@ -1190,6 +1191,8 @@ export function HomeView({
 
   useEffect(() => {
     let cancelled = false;
+    setMcpServers([]);
+    setMcpAccountGeneration(pluginAccountGeneration);
     void fetchMcpServers().then((result) => {
       if (cancelled) return;
       setMcpServers(result?.servers ?? []);
@@ -1198,7 +1201,7 @@ export function HomeView({
     return () => {
       cancelled = true;
    };
- }, []);
+ }, [pluginAccountGeneration]);
 
   // Re-fetch MCP servers when a new MCP is created via the AddMcpDialog
   // (dispatched from AddMcpDialog on successful install).
@@ -1292,23 +1295,21 @@ export function HomeView({
 
 
 
- // Scope tabs only filter the already-authorized catalogue locally. Refresh
- // the complete catalogue so switching tabs cannot evict a staged choice.
-const handleSkillTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+ // Refresh account acquisitions when the Skill picker opens.
+const handleSkillsOpen = useCallback(() => {
     void onSkillsRefresh?.(true);
  }, [onSkillsRefresh]);
 
- // Re-fetch MCP servers and team cloud templates when the user switches
- // the MCP scope tab in ComposerPlusMenu.
-const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+ // Refresh account connections when the MCP picker opens.
+const handleMcpOpen = useCallback(() => {
     void fetchMcpServers().then((result) => {
       setMcpServers(result?.servers ?? []);
     });
   }, [fetchMcpServers]);
 
   const enabledMcpServers = useMemo(
-    () => mcpServers.filter((server) => server.enabled),
-    [mcpServers],
+    () => mcpAccountGeneration === pluginAccountGeneration ? mcpServers.filter((server) => server.enabled) : [],
+    [mcpServers, mcpAccountGeneration, pluginAccountGeneration],
   );
 
 
@@ -3214,8 +3215,8 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
           id: item.server.id,
           ...(item.server.label ? { label: item.server.label } : {}),
           ...(item.server.transport ? { transport: item.server.transport } : {}),
-          ...(item.server.url ? { url: item.server.url } : {}),
-          ...(item.server.command ? { command: item.server.command } : {}),
+          ...(item.server.cloudResourceId ? { cloudResourceId: item.server.cloudResourceId } : {}),
+          ...(item.server.cloudHomeWorkspaceId ? { cloudHomeWorkspaceId: item.server.cloudHomeWorkspaceId } : {}),
         }));
       const contextConnectors = selectedConnectorContexts
         .filter((item) => !item.inlineBacked || mentionTokenPresent(trimmed, item.connector.name))
@@ -3591,8 +3592,8 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         personalWorkspaceId={personalWorkspace?.workspaceId}
         personalWorkspaceContext={personalWorkspaceContext}
         teamWorkspaceIds={teamWorkspaceIds}
-        onSkillTabChange={handleSkillTabChange}
-        onMcpTabChange={handleMcpTabChange}
+        onSkillsOpen={handleSkillsOpen}
+        onMcpOpen={handleMcpOpen}
         connectorOptions={connectors.filter((connector) => connector.status === 'connected')}
         pendingPluginId={pendingApplyId}
         pendingChipId={pendingChipId}

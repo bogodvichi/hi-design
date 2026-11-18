@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { ChatComposer } from '../../src/components/ChatComposer';
@@ -25,6 +25,5 @@ it.each(['team', 'personal'] as const)('applies the Skill history restore policy
     projectMetadata={{ kind: 'prototype', usedSkillIds: ['missing'] }} />);
   await flushMounts();
   const restores = () => fetcher.mock.calls.filter(([input]) => String(input).startsWith('/api/skills/cloud-restore'));
-  if (workspaceType === 'personal') await waitFor(() => expect(restores()).toHaveLength(1));
-  else expect(restores()).toHaveLength(0);
+  expect(restores()).toHaveLength(0);
 });

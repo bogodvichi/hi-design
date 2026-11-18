@@ -236,7 +236,7 @@ if (parts[0] === 'drafts' && !parts[1]) {
    if (parts[2] === 'folder' && parts[3]) {
      return { kind: 'home', view: 'team-folder', teamId, folderId: decodeURIComponent(parts[3]) };
    }
-     if (parts[2] === 'members' || parts[2] === 'library' || parts[2] === 'deliverables') {
+     if (parts[2] === 'members' || parts[2] === 'library' || parts[2] === 'deliverables' || parts[2] === 'skill' || parts[2] === 'mcp') {
        return { kind: 'home', view: 'team-space', teamId, tab: parts[2] };
      }
      return { kind: 'home', view: 'team-space', teamId };

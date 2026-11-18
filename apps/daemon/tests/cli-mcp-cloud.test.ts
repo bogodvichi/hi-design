@@ -8,12 +8,12 @@ const run = promisify(execFile);
 const root = path.resolve(import.meta.dirname, '../../..');
 let server: http.Server;
 let base: string;
-const requests: Array<{ url: string | undefined; headers: http.IncomingHttpHeaders; body: string }> = [];
+const requests: Array<{ url: string | undefined; headers: http.IncomingHttpHeaders; body: string; method?: string }> = [];
 beforeAll(async () => {
   server = http.createServer((req, res) => {
     let body = ''; req.on('data', (chunk) => { body += chunk; });
     req.on('end', () => {
-      requests.push({ url: req.url, headers: req.headers, body });
+      requests.push({ url: req.url, headers: req.headers, body, ...(req.method ? { method: req.method } : {}) });
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify(req.method !== 'GET' ? { ok: true } : { templates: [{ resourceId: 'mcp-team', label: 'Team MCP' }] }));
     });
@@ -39,7 +39,8 @@ describe('cloud MCP CLI', () => {
     const result = await cli(['cloud', 'list', ...(mine ? ['--mine'] : [])]);
     expect(JSON.parse(result.stdout)).toMatchObject({ templates: [{ resourceId: 'mcp-team' }] });
     const params = new URL(requests[0]!.url!, base).searchParams;
-    expect(params.get('scope')).toBe('public');
+    expect(params.get('scope')).toBe('community');
+    expect(params.get('range')).toBe('all');
     expect(params.get('owner_member_id')).toBe(mine ? 'team-member' : null);
   });
   it('publishes the existing resource with the exact source workspace identity', async () => {
@@ -49,4 +50,14 @@ describe('cloud MCP CLI', () => {
       headers: expect.objectContaining({ 'x-od-workspace-id': 'team', 'x-od-workspace-member-id': 'team-member' }),
       body: JSON.stringify({ description: 'Team description' }) })]);
   });
+  it.each(['connect', 'disconnect'])('uses the same community identity for MCP %s', async (action) => {
+    const result = await cli(['cloud', action, 'resource-id', '--home-workspace', 'publisher-home']);
+    expect(JSON.parse(result.stdout)).toEqual({ ok: true });
+    expect(requests).toHaveLength(1);
+    const request = new URL(requests[0]!.url!, base);
+    expect(request.pathname).toBe(`/api/workspace/mcp/cloud/resource-id/${action === 'connect' ? 'install' : 'uninstall'}`);
+    expect(request.searchParams.get('home_workspace_id')).toBe('publisher-home');
+    expect(requests[0]!.method).toBe(action === 'connect' ? 'POST' : 'DELETE');
+  });
+
 });

@@ -3659,7 +3659,7 @@ describe('App project creation routing', () => {
     }
   });
 
-  it('calibrates a deep-linked local placeholder from the other-owner hub catalog', async () => {
+  it('keeps the other-owner catalog title in tabs after a stale local list refresh and project switch', async () => {
     window.history.replaceState(null, '', '/projects/project-shared');
     mockedListProjects.mockResolvedValue([{
       id: 'project-shared',
@@ -3716,6 +3716,14 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-authoritative-title').textContent).toBe('Catalog rename');
       expect(screen.getByTestId('project-workspace-id').textContent).toBe('ws-1');
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh projects' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-tab-name-project-shared').textContent).toBe('Catalog rename');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    await screen.findByTestId('entry-home-surface');
+    expect(screen.getByTestId('workspace-tab-name-project-shared').textContent).toBe('Catalog rename');
   });
 
   it('passes the active project persisted Workspace to the tab switch guard', async () => {

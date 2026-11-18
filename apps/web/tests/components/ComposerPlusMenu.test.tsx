@@ -21,11 +21,6 @@ afterEach(() => {
 const CONNECTOR = { id: 'c1', name: 'Notion', status: 'connected' } as never;
 const PLUGIN = { id: 'p1', title: 'Deck Maker', manifest: {} } as never;
 const MCP_SERVER = { id: 'm1', label: 'Linear', enabled: true } as never;
-const PERSONAL_SKILL = { id: 's-mine', name: 'My Skill', ownerMemberId: 'member-me' } as never;
-const TEAM_SKILL = { id: 's-team', name: 'Team Skill', workspaceId: 'team-allowed' } as never;
-const OTHER_TEAM_SKILL = { id: 's-other', name: 'Other Team Skill', workspaceId: 'team-other' } as never;
-const TEAM_MCP = { id: 'm-team', label: 'Team MCP', enabled: true, workspaceId: 'team-allowed' } as never;
-const OTHER_TEAM_MCP = { id: 'm-other', label: 'Other Team MCP', enabled: true, workspaceId: 'team-other' } as never;
 
 function renderMenu(
   overrides: Partial<ComponentProps<typeof ComposerPlusMenu>> = {},
@@ -77,90 +72,35 @@ function expectPickRowPreventsMousedown(name: RegExp) {
 }
 
 describe('ComposerPlusMenu pick-row caret protection', () => {
-  it.each(['All', 'Mine', 'Team'])('excludes example entries from the %s Skill tab', async (tab) => {
-    const personal = { id: 'personal-parent', name: 'Personal parent', aggregatesExamples: true, workspaceId: 'personal-ws' };
-    const team = { id: 'team-parent', name: 'Team parent', aggregatesExamples: true, workspaceId: 'team-allowed' };
-    const examples = [personal, team].map((parent) => ({
-      ...parent, id: `${parent.id}:report`, name: `${parent.name} example`, parentSkillId: parent.id, aggregatesExamples: false,
-    }));
-    renderMenu({ skills: [personal, team, ...examples] as never, personalWorkspaceId: 'personal-ws' });
+  it('shows acquired Skills without source tabs, excludes examples, and searches the list', () => {
+    const parent = { id: 'acquired', name: 'Acquired Skill', workspaceId: 'old-team', triggers: [] };
+    renderMenu({ skills: [parent, { ...parent, id: 'acquired:report', name: 'Example', parentSkillId: parent.id }] as never });
     fireEvent.click(screen.getByTestId('plus-trigger'));
     fireEvent.click(screen.getByTestId('composer-plus-skills'));
-    fireEvent.click(screen.getByRole('tab', { name: tab }));
-    expect(screen.queryByRole('menuitem', { name: personal.name }) !== null).toBe(tab !== 'Team');
-    expect(screen.queryByRole('menuitem', { name: team.name }) !== null).toBe(tab !== 'Mine');
-    for (const example of examples) expect(screen.queryByText(example.name)).toBeNull();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.getByRole('menuitem', { name: parent.name })).toBeTruthy();
+    expect(screen.queryByText('Example')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Skills' }), { target: { value: 'missing' } });
+    expect(screen.queryByText(parent.name)).toBeNull();
   });
 
-  it('always shows All, Mine, and Team and filters Mine/Team by personal workspace id', () => {
-    renderMenu({
-      skills: [PERSONAL_SKILL, TEAM_SKILL, OTHER_TEAM_SKILL],
-      mcpServers: [TEAM_MCP, OTHER_TEAM_MCP],
-      personalMemberId: 'member-me',
-      personalWorkspaceId: 'personal-ws',
-      teamWorkspaceIds: ['team-allowed'],
-    });
-    fireEvent.click(screen.getByTestId('plus-trigger'));
-    fireEvent.click(screen.getByTestId('composer-plus-skills'));
-
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'All',
-      'Mine',
-      'Team',
-    ]);
-    // Team = any skill whose workspaceId is not the personal workspace id.
-    // Both team-allowed and team-other are non-personal, so both show.
-    fireEvent.click(screen.getByRole('tab', { name: 'Mine' }));
-    expect(screen.getByText('My Skill')).toBeTruthy();
-    expect(screen.queryByText('Team Skill')).toBeNull();
-    expect(screen.queryByText('Other Team Skill')).toBeNull();
-
-    fireEvent.click(screen.getByTestId('plus-trigger'));
+  it('shows only enabled account MCPs without source or history tabs', () => {
+    renderMenu({ mcpServers: [MCP_SERVER, { id: 'disabled', label: 'Disabled MCP', enabled: false }] as never });
     fireEvent.click(screen.getByTestId('plus-trigger'));
     fireEvent.click(screen.getByTestId('composer-plus-mcp'));
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'All',
-      'Mine',
-      'Team',
-    ]);
-   fireEvent.click(screen.getByRole('tab', { name: 'Team' }));
-   expect(screen.getByText('Team MCP')).toBeTruthy();
-   expect(screen.queryByText('Other Team MCP')).toBeNull();
- });
-  it('shows a History tab for skills and a History tab for MCP when usedSkillIds/usedMcpIds are provided', () => {
-    renderMenu({
-      skills: [PERSONAL_SKILL, TEAM_SKILL],
-      mcpServers: [MCP_SERVER, TEAM_MCP],
-      personalWorkspaceId: 'personal-ws',
-      usedSkillIds: ['s-mine'],
-      usedMcpIds: ['m1'],
-    });
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Linear' })).toBeTruthy();
+    expect(screen.queryByText('Disabled MCP')).toBeNull();
+  });
+
+  it('opens Community from the Skill picker and refreshes acquisitions on opening', () => {
+    const refresh = vi.fn(); const community = vi.fn();
+    renderMenu({ onSkillsOpen: refresh, onManageSkills: community });
     fireEvent.click(screen.getByTestId('plus-trigger'));
     fireEvent.click(screen.getByTestId('composer-plus-skills'));
-    // The History tab appears only when usedSkillIds is non-empty.
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'All',
-      'Mine',
-      'Team',
-      'History',
-    ]);
-    fireEvent.click(screen.getByRole('tab', { name: 'History' }));
-    expect(screen.getByText('My Skill')).toBeTruthy();
-    expect(screen.queryByText('Team Skill')).toBeNull();
-
-    fireEvent.click(screen.getByTestId('plus-trigger'));
-    fireEvent.click(screen.getByTestId('plus-trigger'));
-    fireEvent.click(screen.getByTestId('composer-plus-mcp'));
-    // The MCP submenu shows a "History" tab (not "Recent") for usedMcpIds.
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'All',
-      'Mine',
-      'Team',
-      'History',
-    ]);
-    fireEvent.click(screen.getByRole('tab', { name: 'History' }));
-    expect(screen.getByText('Linear')).toBeTruthy();
-    expect(screen.queryByText('Team MCP')).toBeNull();
+    expect(refresh).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Browse Community' }));
+    expect(community).toHaveBeenCalledOnce();
   });
 
   it('cancels mousedown on the connector / plugin / MCP pick rows', () => {
@@ -173,7 +113,7 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /Plugins/i }));
     expectPickRowPreventsMousedown(/Deck Maker/i);
 
-    fireEvent.click(screen.getByRole('menuitem', { name: /^MCP/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Select MCP/i }));
     expectPickRowPreventsMousedown(/Linear/i);
   });
 
@@ -223,7 +163,7 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
     expect(pluginSearch.value).toBe('deck');
 
     // Moving to the MCP submenu must clear the query so it doesn't cross-filter.
-    fireEvent.click(screen.getByRole('menuitem', { name: /^MCP/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Select MCP/i }));
     const mcpSearch = screen.getByPlaceholderText('MCP') as HTMLInputElement;
     expect(mcpSearch.value).toBe('');
     expect(screen.getByText('Linear')).toBeTruthy();
@@ -262,7 +202,7 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
       expect(menu.style.bottom).toBe('52px');
       expect(screen.getByRole('menuitem', { name: /Connectors/i })).toBeTruthy();
       expect(screen.getByRole('menuitem', { name: /Plugins/i })).toBeTruthy();
-      expect(screen.getByRole('menuitem', { name: /^MCP/i })).toBeTruthy();
+      expect(screen.getByRole('menuitem', { name: /^Select MCP/i })).toBeTruthy();
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
@@ -522,7 +462,7 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
 
     try {
-      renderMenu({ placementPreference: 'down', onAddMcp: vi.fn() });
+      renderMenu({ placementPreference: 'down', onManageMcp: vi.fn() });
       const trigger = screen.getByTestId('plus-trigger') as HTMLButtonElement;
       trigger.getBoundingClientRect = () =>
         ({
@@ -539,7 +479,7 @@ describe('ComposerPlusMenu pick-row caret protection', () => {
 
       fireEvent.click(trigger);
 
-      const mcpParent = screen.getByRole('menuitem', { name: /^MCP/i });
+      const mcpParent = screen.getByRole('menuitem', { name: /^Select MCP/i });
       const mcpRow = mcpParent.closest('.plus-menu__submenu-row') as HTMLDivElement;
       mcpRow.getBoundingClientRect = () =>
         ({
@@ -750,7 +690,7 @@ describe('ComposerPlusMenu module wiring', () => {
     const { props } = renderMenu({
       onAddConnector: vi.fn(),
       onAddPlugin: vi.fn(),
-      onAddMcp: vi.fn(),
+      onManageMcp: vi.fn(),
     });
 
     // A submenu flyout opens on click and stays open until a pick/add row
@@ -774,12 +714,12 @@ describe('ComposerPlusMenu module wiring', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Add plugin' }));
     expect(props.onAddPlugin).toHaveBeenCalledTimes(1);
 
-    openSubmenu(/^MCP/i);
+    openSubmenu(/^Select MCP/i);
     fireEvent.click(screen.getByRole('menuitem', { name: /Linear/i }));
     expect(props.onPickMcp).toHaveBeenCalledWith(MCP_SERVER);
-    openSubmenu(/^MCP/i);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Add MCP server' }));
-    expect(props.onAddMcp).toHaveBeenCalledTimes(1);
+    openSubmenu(/^Select MCP/i);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Browse Community' }));
+    expect(props.onManageMcp).toHaveBeenCalledTimes(1);
   });
 
   it('renders the Design toolbox submenu when a toolbox renderer is provided', () => {

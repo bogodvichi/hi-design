@@ -7,11 +7,15 @@ import { workspaceTeamSkillBindingAllowsRead, workspaceTeamSkillBindingResourceI
 
 type SkillEntry = { id: string; dir?: string } & Record<string, unknown>;
 
-export function createSkillServerServices({ getDb, roots, skills }: {
+export function createSkillServerServices({ getDb, roots, skills, account }: {
+  account?: {
+    scope: () => { workspaceId: string; workspaceMemberId: string; ownsLegacy?: (workspaceId: string, memberId: unknown) => boolean } | null;
+    ownsLegacy: (workspaceId: string, memberId: unknown) => boolean;
+  };
   getDb?: () => Database.Database;
   roots: { SKILL_ROOTS: string[]; DESIGN_TEMPLATE_ROOTS: string[]; ALL_SKILL_LIKE_ROOTS: string[] };
   skills: {
-    listSkills: (roots: string[], options?: { db?: Database.Database; workspaceId?: string | null; workspaceMemberId?: string | null }) => Promise<SkillEntry[]>;
+    listSkills: (roots: string[], options?: { db?: Database.Database; workspaceId?: string | null; workspaceMemberId?: string | null; resolveInstalledId?: (directory: string, manifestName: string) => string }) => Promise<SkillEntry[]>;
     findSkillById: (skills: SkillEntry[], id: string) => SkillEntry | undefined;
   };
 }) {
@@ -63,7 +67,9 @@ export function createSkillServerServices({ getDb, roots, skills }: {
         }),
     );
     if (markerByDirectory.size === 0) return personalAndBuiltIn;
-    const discoveredTeam = await skills.listSkills([workspaceRoot]);
+    const discoveredTeam = await skills.listSkills([workspaceRoot], {
+      resolveInstalledId: (directory, manifestName) => markerByDirectory.get(directory) ?? manifestName,
+    });
     // Re-check the exact binding after filesystem parsing. Reconciliation can
     // tombstone a Team Skill while SKILL.md and its attachments are being
     // read; that newer negative verdict must win over the stale directory.
@@ -113,15 +119,50 @@ export function createSkillServerServices({ getDb, roots, skills }: {
     workspaceId?: string | null;
     workspaceMemberId?: string | null;
     aggregateAllWorkspaces?: boolean;
-  } = {}) {
+  } = {}): Promise<SkillEntry[]> {
     const db = getDb?.();
+    const accountScope = account?.scope();
+    if (db && account && accountScope) {
+      const scope = accountScope;
+      const local = (await Promise.all(roots.SKILL_ROOTS.map(async (root, index) =>
+        (await skills.listSkills([root])).map((entry): SkillEntry => ({ ...entry, source: index === 0 ? 'user' : 'built-in' }))
+      ))).flat();
+      const owned = (binding: ReturnType<typeof getWorkspaceResourceByResourceId>, mirror: boolean) => Boolean(
+        binding && binding.resourceState !== 'deleted' && (!mirror || binding.installationSource === 'community') && (
+          binding.workspaceId === scope.workspaceId
+          || (scope.ownsLegacy ?? account.ownsLegacy)(String(binding.workspaceId), mirror
+            ? binding.updatedByWorkspaceMemberId
+            : binding.createdByWorkspaceMemberId)
+        )
+      );
+      const personal = local.flatMap((entry) => {
+        if (entry.source === 'built-in') return [entry];
+        const binding = getWorkspaceResourceByResourceId(db, 'skill', typeof entry.parentSkillId === 'string' ? entry.parentSkillId : entry.id);
+        if (!owned(binding, false)) return [];
+        return [{ ...entry, workspaceId: binding!.workspaceId,
+          ownerMemberId: binding!.createdByWorkspaceMemberId,
+          ...(binding!.resourceHubResourceId ? { cloudResourceId: binding!.resourceHubResourceId } : {}) }];
+      });
+      const workspaceIds = [scope.workspaceId, ...listTeamWorkspaceResourceWorkspaceIds(db).filter((id) => id !== scope.workspaceId)];
+      const mirrors = await Promise.all(workspaceIds.map(async (workspaceId) => (
+        (await listSkillsForWorkspace({ db, workspaceId, workspaceMemberId: scope.workspaceMemberId }))
+          .filter((entry) => entry.teamSynced && owned(getWorkspaceResourceByResourceId(db, 'skill',
+            workspaceTeamSkillBindingResourceId(workspaceId, typeof entry.parentSkillId === 'string' ? entry.parentSkillId : entry.id)), true))
+      )));
+      const seen = new Set<string>();
+      return [...mirrors.flat(), ...personal].filter((entry) => {
+        if (seen.has(entry.id)) return false;
+        seen.add(entry.id);
+        return true;
+      });
+    }
     if (!db || options.workspaceId === undefined) {
       return skills.listSkills(roots.SKILL_ROOTS);
     }
     if (options.aggregateAllWorkspaces) {
       const workspaceIds = Array.from(new Set([
         options.workspaceId?.trim(),
-        ...listTeamWorkspaceResourceWorkspaceIds(db),
+        ...listTeamWorkspaceResourceWorkspaceIds(db).filter((id) => !id.startsWith('account-')),
       ].filter((workspaceId): workspaceId is string => Boolean(workspaceId?.trim()))));
       const catalogs = await Promise.all(workspaceIds.map((workspaceId) => (
         listSkillsForWorkspace({

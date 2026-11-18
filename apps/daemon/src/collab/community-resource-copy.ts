@@ -64,6 +64,13 @@ export async function publishCommunityResourceCopy(input: {
     throw new TeamResourceShareForbiddenError();
   }
 
+  const publications = await client.listResources(teamId, kind, memberId, 'public');
+  if (original.scope === 'public' || publications.some((resource) => resource.id === original.id
+    || (resource.metadata?.[COMMUNITY_SOURCE_RESOURCE_ID] === original.id
+      && (resource.metadata?.communitySourceWorkspaceId ?? teamId) === teamId))) {
+    throw new HdwCloudError(409, 'RESOURCE_ALREADY_PUBLISHED', 'This resource is already published. Manage it in My publications.');
+  }
+
   const metadata = {
     ...input.metadata(original),
     publicationSourceType: 'reference',
@@ -109,7 +116,7 @@ export function communityPublicationSourceType(
 ): 'reference' | 'local_import' | 'legacy' | null {
   if (isCommunityPublicationCopy(metadata)) return 'reference';
   if (metadata?.publicationSourceType === 'local_import') return 'local_import';
-  return scope === 'public' ? 'legacy' : null;
+  return scope === 'public' || scope?.startsWith('department:') ? 'legacy' : null;
 }
 
 async function publishSkillCommunitySnapshot(
@@ -158,7 +165,8 @@ export async function updateCommunityPublication(
   const sourceId = String(published.metadata![COMMUNITY_SOURCE_RESOURCE_ID]);
   const sourceWorkspace = String(published.metadata?.communitySourceWorkspaceId || teamId);
   const source = await client.getResource(sourceWorkspace, sourceId);
-  if (!source || source.kind !== published.kind || source.ownerMemberId !== memberId) {
+  if (!source || source.kind !== published.kind || (source.ownerMemberId !== memberId
+    && !(source.previousHomeWorkspaceId === sourceWorkspace && source.previousOwnerMemberId === memberId))) {
     throw new Error('Source resource not available; cannot update publication');
   }
   const metadata = {
@@ -198,7 +206,7 @@ export async function unpublishCommunityResource(
   retractLegacy: (metadata: Record<string, unknown>) => Promise<void>,
 ): Promise<'reference' | 'local_import' | 'legacy'> {
   const type = communityPublicationSourceType(resource.metadata, resource.scope);
-  if (!type || resource.scope !== 'public') {
+  if (!type || (resource.scope !== 'public' && !resource.scope?.startsWith('department:'))) {
     throw new Error('Resource is not an active community publication');
   }
   if (type === 'legacy') {
