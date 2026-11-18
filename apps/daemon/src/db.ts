@@ -1265,6 +1265,7 @@ export function listTeamWorkspaceProjectShares(db: SqliteDb) {
               metadata_refresh_pending AS metadataRefreshPending
          FROM workspace_projects
         WHERE visibility = 'team'
+          AND workspace_id NOT LIKE 'account-%'
           AND resource_state != 'deleted'`,
     )
     .all() as DbRow[];
@@ -2167,6 +2168,7 @@ export function listTeamWorkspaceResourceWorkspaceIds(db: SqliteDb): string[] {
       `SELECT DISTINCT workspace_id AS workspaceId
          FROM workspace_resources
         WHERE visibility = 'team'
+          AND workspace_id NOT LIKE 'account-%'
           AND resource_state != 'deleted'
         ORDER BY workspace_id`,
     )

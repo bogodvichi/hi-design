@@ -98,7 +98,7 @@ it.each([
   expect(await installed()).toBeUndefined();
 });
 
-it('still retires an installed team Skill after it leaves the team catalog', async () => {
+it('keeps an explicitly added source when it leaves the former team catalog', async () => {
   headers['x-od-workspace-id'] = 'test-team';
   expect((await install()).status).toBe(200);
   const refresh = await remote.refreshTeam!({ workspaceId: 'test-team', resourceKind: 'skill', reason: 'poll',
@@ -106,7 +106,7 @@ it('still retires an installed team Skill after it leaves the team catalog', asy
   expect(refresh.failedKinds).toEqual([]);
   const response = await fetch(`${runtime.url}/api/skills`, { headers });
   const body = await response.json() as { skills: Array<{ id: string }> };
-  expect(body.skills.some((skill) => skill.id === skillId)).toBe(false);
+  expect(body.skills.some((skill) => skill.id === skillId)).toBe(true);
 });
 
 it.each(['test-personal', 'test-team'])('downloads the remote Skill in %s even when the owner has a local source', async (workspaceId) => {

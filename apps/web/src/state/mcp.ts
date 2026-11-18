@@ -1,3 +1,5 @@
+import { currentWorkspaceAccountGeneration } from '../collab/useWorkspaceContext';
+
 // Web client for the daemon's external-MCP endpoints.
 //
 // `GET /api/mcp/servers` returns both the user's saved entries AND the
@@ -21,10 +23,12 @@ export type {
 };
 
 export async function fetchMcpServers(): Promise<McpServersResponse | null> {
+  const generation = currentWorkspaceAccountGeneration();
   try {
     const res = await fetch('/api/mcp/servers');
     if (!res.ok) return null;
     const data = (await res.json()) as McpServersResponse;
+    if (generation !== currentWorkspaceAccountGeneration()) return null;
     return {
       servers: Array.isArray(data?.servers) ? data.servers : [],
       templates: Array.isArray(data?.templates) ? data.templates : [],

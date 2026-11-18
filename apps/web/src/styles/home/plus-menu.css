@@ -238,19 +238,6 @@
   overflow-y: auto;
   scrollbar-width: thin;
 }
-.plus-menu__skill-tabs {
-  display: flex;
-  gap: 4px;
-  margin: 0 0 2px;
-  padding: 4px 10px 8px;
-  flex: 0 0 auto;
-  border-bottom: 1px solid var(--border);
-}
-/* When the skill tabs are present the list gets less vertical room so the
-   flyout stays compact (tabs + search + action buttons all share the budget). */
-.plus-menu__flyout .plus-menu__skill-tabs + .plus-menu__list {
-  height: 200px;
-}
 .plus-menu__divider {
   height: 1px;
   margin: 4px 6px;

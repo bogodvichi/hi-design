@@ -1,12 +1,16 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 // Scope view for the "/personal-all" route. Mirrors TeamSpaceView's layout
-// (header + subtitle + projects panel with folder cards) and
+// (header + subtitle + type tabs + projects panel with folder cards) and
 // reuses its CSS module so the surface stays visually consistent across
 // scope pages. Folder CRUD operates on the local SQLite `folders` table
 // via `/api/folders` instead of the HDW proxy.
 import { useEffect, useId, useState } from 'react';
 import { navigate } from '../router';
+import { AddSkillDialog } from './AddSkillDialog';
+import { AddMcpDialog } from './AddMcpDialog';
+import { CloudSkillList } from './CloudSkillList';
+import { CloudMcpList } from './CloudMcpList';
 import { createPortal } from 'react-dom';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import {
@@ -59,6 +63,7 @@ function PersonalProjectsPanel({
   onDeleteProject,
  onDuplicateProject,
  onRenameProject,
+ controlsPortalTarget,
  onCopyProject,
 }: {
   workspaceId: string | null;
@@ -75,6 +80,7 @@ function PersonalProjectsPanel({
   onDeleteProject: (id: string, source?: ProjectMutationSource) => Promise<boolean | void> | boolean | void;
  onDuplicateProject?: (id: string) => Promise<void> | void;
  onRenameProject: (id: string, name: string, source?: ProjectMutationSource) => Promise<Project | null | void> | void;
+ controlsPortalTarget?: HTMLElement | null;
  onCopyProject?: (
    id: string,
    options?: { sourceWorkspaceId?: string; targetFolderId?: string | null },
@@ -547,6 +553,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
          hideTitle
           currentWorkspaceId={workspaceId}
           currentFolderId={null}
+          controlsPortalTarget={controlsPortalTarget}
           bulkbarPortalTarget={bulkbarEl}
           selectionExtension={{
             selectedCount: selectedFolderIds.size,
@@ -702,6 +709,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
 }
 
 export function PersonalAllView({
+  tab,
   designSystems = [],
   onOpenProject,
   onDeleteProject,
@@ -709,6 +717,7 @@ export function PersonalAllView({
   onRenameProject,
   onCopyProject,
 }: {
+  tab?: string;
   designSystems?: DesignSystemSummary[];
   onOpenProject: (
     id: string,
@@ -721,10 +730,29 @@ export function PersonalAllView({
   onCopyProject?: (id: string, options?: { sourceWorkspaceId?: string }) => Promise<void> | void;
 }) {
 const t = useT();
+type ScopeTab = 'projects' | 'skill' | 'mcp';
+const TABS: { id: ScopeTab; icon: string; labelKey: string }[] = [
+  { id: 'projects', icon: 'folder', labelKey: 'personalScope.tabProjects' },
+  { id: 'skill', icon: 'sparkles', labelKey: 'personalScope.tabSkill' },
+  { id: 'mcp', icon: 'terminal', labelKey: 'personalScope.tabMcp' },
+];
+const routeTab = tab === 'skill' || tab === 'mcp' ? tab : 'projects';
+const [activeTab, setActiveTab] = useState<ScopeTab>(routeTab);
+
+// Keep the local tab in sync with the URL when the browser back/forward
+// (or an external deep link) changes the route.
+useEffect(() => {
+  setActiveTab(routeTab);
+}, [routeTab]);
+const [skillDialogOpen, setSkillDialogOpen] = useState(false);
+const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
+
 const [workspaceId, setWorkspaceId] = useState<string | null>(null);
 const [workspaceMemberId, setWorkspaceMemberId] = useState<string | null>(null);
 const [workspaceContext, setWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
+const [workspaceType, setWorkspaceType] = useState<string | null>(null);
 const [showCreateGroup, setShowCreateGroup] = useState(false);
+ const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
 
  // Resolve the personal workspace ID from the workspace directory.
  // item with isDefaultTeam === true.
@@ -738,6 +766,7 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
       setWorkspaceId(personal?.workspaceId ?? null);
       setWorkspaceMemberId(personal?.workspaceMemberId ?? null);
       setWorkspaceContext(personal ? workspaceContextFromDirectoryItem(personal) : null);
+      setWorkspaceType(personal?.workspaceType ?? null);
     } catch {
        // leave workspaceId null
      }
@@ -759,7 +788,7 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
          </span>
        </div>
        <div className={styles.headerActions}>
-          {workspaceId ? (
+          {activeTab === 'projects' && workspaceId ? (
             <>
               <button
                type="button"
@@ -783,10 +812,60 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
               </button>
             </>
           ) : null}
+          {activeTab === 'skill' ? (
+            <button
+              type="button"
+              className={styles.outlineBtn}
+              disabled={!workspaceContext}
+              onClick={() => setSkillDialogOpen(true)}
+            >
+              <Icon name="sparkles" size={16} aria-hidden />
+              <span>{t('personalScope.addSkill')}</span>
+            </button>
+          ) : null}
+          {activeTab === 'mcp' ? (
+           <button
+             type="button"
+             className={styles.outlineBtn}
+             disabled={!workspaceContext}
+            onClick={() => setMcpDialogOpen(true)}
+           >
+              <Icon name="terminal" size={16} aria-hidden />
+              <span>{t('personalScope.addMcp')}</span>
+            </button>
+          ) : null}
+
         </div>
       </header>
-     <div className={styles.content}>
+
+     <div className={styles.typeTabsRow}>
+     <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">
+       {TABS.map((tab) => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+         aria-selected={activeTab === tab.id}
+        className={activeTab === tab.id ? styles.tabActive : styles.tab}
+      onClick={() => {
+        setActiveTab(tab.id);
+        navigate(
+          { kind: 'home', view: 'personal-all', tab: tab.id === 'projects' ? undefined : tab.id },
+          { replace: true },
+        );
+      }}
+         >
+           <Icon name={tab.icon as any} size={16} aria-hidden />
+           <span>{t(tab.labelKey as any)}</span>
+         </button>
+       ))}
+     </div>
+     </div>
+
+     <div className={styles.content} role="tabpanel">
+       {activeTab === 'projects' ? (
          <PersonalProjectsPanel
+           controlsPortalTarget={typeTabsEl}
            workspaceId={workspaceId}
            workspaceContext={workspaceContext}
            workspaceMemberId={workspaceMemberId}
@@ -799,7 +878,19 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
            onCopyProject={onCopyProject}
            onRenameProject={onRenameProject}
          />
+) : activeTab === 'skill' ? (
+ <CloudSkillList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} />
+) : (
+         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} />
+       )}
       </div>
+
+     {activeTab === 'skill' ? (
+       <AddSkillDialog open={skillDialogOpen} onClose={() => setSkillDialogOpen(false)} workspaceContext={workspaceContext} />
+     ) : null}
+     {activeTab === 'mcp' ? (
+       <AddMcpDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)} workspaceContext={workspaceContext} />
+     ) : null}
     </section>
  );
 }

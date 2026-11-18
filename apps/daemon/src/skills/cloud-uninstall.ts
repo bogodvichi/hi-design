@@ -5,6 +5,7 @@ import type Database from 'better-sqlite3';
 import {
   deleteWorkspaceResource,
   listWorkspaceResources,
+  listTeamWorkspaceResourceWorkspaceIds,
 } from '../db.js';
 import {
   readTeamResourceMaterialization,
@@ -23,6 +24,7 @@ export interface CloudSkillUninstallInput {
   userSkillsDir: string;
   workspaceId: string;
   resourceId: string;
+  ownsBinding?: (binding: { updatedByWorkspaceMemberId?: unknown; installationSource?: unknown }) => boolean;
   deleteVersion: (
     workspaceId: string,
     kind: 'skill',
@@ -57,6 +59,8 @@ export async function uninstallCloudSkillFromWorkspace(
     item.visibility === 'team'
     && item.resourceHubResourceId === resourceId
   ));
+
+  if (input.ownsBinding && (!binding || !input.ownsBinding(binding))) return { localId: null };
 
   const candidates = new Set<string>();
   const bindingLocalId = binding?.resourceId
@@ -120,4 +124,21 @@ export async function uninstallCloudSkillFromWorkspace(
   }
 
   return { localId: removedLocalId };
+}
+
+/** Disconnect only proven acquisitions of this account; no cloud/directory access is needed. */
+export async function uninstallCloudSkillFromAccount(input: Omit<CloudSkillUninstallInput, 'workspaceId' | 'ownsBinding'> & {
+  accountWorkspaceId: string;
+  ownsLegacy: (workspaceId: string, memberId: unknown) => boolean;
+}): Promise<{ localId: string | null }> {
+  let localId: string | null = null;
+  const workspaces = new Set([input.accountWorkspaceId, ...listTeamWorkspaceResourceWorkspaceIds(input.db)]);
+  for (const workspaceId of workspaces) {
+    const result = await uninstallCloudSkillFromWorkspace({ ...input, workspaceId,
+      ownsBinding: (binding) => binding.installationSource === 'community'
+        && (workspaceId === input.accountWorkspaceId || input.ownsLegacy(workspaceId, binding.updatedByWorkspaceMemberId)),
+    });
+    localId ??= result.localId;
+  }
+  return { localId };
 }

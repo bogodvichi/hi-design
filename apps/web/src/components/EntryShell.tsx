@@ -2100,6 +2100,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
         ) : null}
         {view === 'personal-all' ? (
         <PersonalAllView
+          tab={entryRoute.view === 'personal-all' ? entryRoute.tab : undefined}
           onOpenProject={onOpenProject}
           onDeleteProject={onDeleteProject}
          onDuplicateProject={onDuplicateProject}
@@ -2118,6 +2119,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
     ) : null}
      {view === 'shared-with-me' ? (
           <SharedWithMeView
+            tab={entryRoute.view === 'shared-with-me' ? entryRoute.tab : undefined}
             onOpenProject={onOpenProject}
             onCopySharedProject={onCopySharedProject}
           />

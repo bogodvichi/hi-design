@@ -20,6 +20,8 @@ import { realpathSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { resolveHdwAddress } from './http/hdw-constants.js';
+import { clearToken } from './mcp-tokens.js';
+import { accountResourceScope } from './services/account-resources.js';
 
 // Wire-level MCP types. Mirrors `packages/contracts/src/api/mcp.ts` — the
 // daemon and web import-from-contracts side both round-trip the same JSON
@@ -35,6 +37,7 @@ export interface McpServerConfig {
   id: string;
   label?: string;
   templateId?: string;
+  ownerAccountId?: string;
   cloudResourceId?: string;
   cloudHomeWorkspaceId?: string;
   ownerMemberId?: string;
@@ -197,12 +200,11 @@ export function sanitizeMcpServer(raw: unknown): McpServerConfig | null {
     if (typeof raw.templateId === 'string') next.templateId = raw.templateId;
     if (typeof raw.label === 'string') next.label = raw.label;
   }
-  // Preserve workspace ownership metadata for scope filtering in the
-  // composer "+" menu ("Mine" / "Team" tabs). Written during cloud install.
+  // Preserve legacy installation provenance while ownership is account scoped.
   if (typeof raw.ownerMemberId === 'string' && raw.ownerMemberId.trim()) {
     next.ownerMemberId = raw.ownerMemberId.trim();
   }
-  for (const key of ['cloudResourceId', 'cloudHomeWorkspaceId'] as const) {
+  for (const key of ['ownerAccountId', 'cloudResourceId', 'cloudHomeWorkspaceId'] as const) {
     if (typeof raw[key] === 'string' && raw[key].trim()) next[key] = raw[key].trim();
   }
   if (typeof raw.workspaceId === 'string' && raw.workspaceId.trim()) {
@@ -250,7 +252,7 @@ export function sanitizeMcpConfig(raw: unknown): McpConfig {
   return { servers: out };
 }
 
-export async function readMcpConfig(dataDir: string): Promise<McpConfig> {
+async function readAllMcpConfig(dataDir: string): Promise<McpConfig> {
   try {
     const raw = await readFile(configFile(dataDir), 'utf8');
     const parsed: unknown = JSON.parse(raw);
@@ -266,14 +268,28 @@ export async function readMcpConfig(dataDir: string): Promise<McpConfig> {
   }
 }
 
+function ownsMcpServer(account: ReturnType<typeof accountResourceScope>, server: McpServerConfig): boolean {
+  if (server.ownerAccountId) return server.ownerAccountId === account?.workspaceId;
+  if (!account) return !server.ownerMemberId;
+  return account.ownsLegacy(server.workspaceId ?? '', server.ownerMemberId);
+}
+
+/** Every consumer, including agent wiring and OAuth, sees only this account's connections. */
+export async function readMcpConfig(dataDir: string): Promise<McpConfig> {
+  const account = accountResourceScope(dataDir);
+  const cfg = await readAllMcpConfig(dataDir);
+  return { servers: cfg.servers.filter((server) => ownsMcpServer(account, server)) };
+}
+
 const writeLocks = new Map<string, Promise<unknown>>();
 
 export async function writeMcpConfig(
   dataDir: string,
   body: unknown,
 ): Promise<McpConfig> {
+  const account = accountResourceScope(dataDir);
   const prev = writeLocks.get(dataDir) ?? Promise.resolve();
-  const task = prev.catch(() => {}).then(() => doWrite(dataDir, body));
+  const task = prev.catch(() => {}).then(() => doWrite(dataDir, body, account));
   writeLocks.set(dataDir, task);
   try {
     return await task;
@@ -282,12 +298,24 @@ export async function writeMcpConfig(
   }
 }
 
-async function doWrite(dataDir: string, body: unknown): Promise<McpConfig> {
+async function doWrite(dataDir: string, body: unknown, account: ReturnType<typeof accountResourceScope>): Promise<McpConfig> {
+  const previous = await readAllMcpConfig(dataDir);
+  const otherAccounts = previous.servers.filter((server) => !ownsMcpServer(account, server));
   const next = sanitizeMcpConfig(body);
+  for (const server of next.servers) {
+    if (otherAccounts.some((other) => other.id === server.id)) throw new Error('MCP_SERVER_ID_CONFLICT');
+    if (account) server.ownerAccountId = account.workspaceId;
+    else delete server.ownerAccountId;
+  }
+  const nextIds = new Set(next.servers.map((server) => server.id));
+  for (const server of previous.servers) {
+    if (ownsMcpServer(account, server) && !nextIds.has(server.id)) await clearToken(dataDir, server.id);
+  }
+  const stored = { servers: [...otherAccounts, ...next.servers] };
   const file = configFile(dataDir);
   await mkdir(path.dirname(file), { recursive: true });
   const tmp = file + '.' + randomBytes(4).toString('hex') + '.tmp';
-  await writeFile(tmp, JSON.stringify(next, null, 2), 'utf8');
+  await writeFile(tmp, JSON.stringify(stored, null, 2), 'utf8');
   await rename(tmp, file);
   return next;
 }

@@ -1,8 +1,9 @@
+import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import { SkillUploadSummary } from './SkillUploadSummary';
 import { skillUploadErrorMessage } from '../utils/skill-upload-error';
 // Publish dialog for the Square (Hi广场) community surface. Project, Skill,
 // and MCP publishing start from resources already owned by the user, with a
-// secondary local-import/manual-entry path when the resource is not installed.
+// secondary local-import/manual-entry path for a new resource.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { MutableRefObject, ReactNode } from 'react';
@@ -59,6 +60,7 @@ import {
 } from '../collab/useWorkspaceContext';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { notifyToast } from './toast-context';
+import { navigate } from '../router';
 import { getOpenDesignHost } from '@open-design/host';
 import {
   SKILL_CATEGORIES,
@@ -259,13 +261,13 @@ function toPublishDialogMessage(
   if (uploadMessage) return uploadMessage;
 
   if (/resource_already_published|already published/.test(lower)) {
-    return localeText(locale, '该资源已发布，请先取消原有发布。', 'This resource is already published. Unpublish it first.');
+    return localeText(locale, '该资源已发布，请前往「我的发布」管理。', 'This resource is already published. Manage it in My publications.');
   }
   if (/expected a .zip file|select a project folder or .zip file/.test(lower)) {
-    return localeText(locale, '文件格式不支持，请选择项目文件夹或 ZIP 压缩包。', 'Unsupported file type. Choose a project folder or ZIP archive.');
+    return localeText(locale, '文件格式不支持，请选择模板文件夹或 ZIP 压缩包。', 'Unsupported file type. Choose a template folder or ZIP archive.');
   }
   if (/zip does not contain project files|project files required/.test(lower)) {
-    return localeText(locale, '未找到可发布的项目文件，请重新选择包含项目内容的文件夹或 ZIP 包。', 'No project files were found. Choose a folder or ZIP that contains project content.');
+    return localeText(locale, '未找到可发布的模板文件，请重新选择包含模板内容的文件夹或 ZIP 包。', 'No template files were found. Choose a folder or ZIP that contains template content.');
   }
   if (/too many files/.test(lower)) {
     return localeText(locale, '文件数量过多，最多支持 ' + MAX_IMPORT_FILES + ' 个文件。', 'Too many files. Up to ' + MAX_IMPORT_FILES + ' files are supported.');
@@ -274,7 +276,7 @@ function toPublishDialogMessage(
     return localeText(locale, '文件总大小超过 100 MB，请精简后重新选择。', 'The total file size exceeds 100 MB. Reduce the content and choose it again.');
   }
   if (/workspace directory load failed|workspace projects load failed/.test(lower)) {
-    return localeText(locale, '项目列表加载失败，请稍后重试。', 'The project list could not be loaded. Please try again.');
+    return localeText(locale, '模板列表加载失败，请稍后重试。', 'The template list could not be loaded. Please try again.');
   }
   if (/http d+/.test(lower) && /mcp/.test(lower)) {
     return localeText(locale, 'MCP 列表加载失败，请稍后重试。', 'The MCP list could not be loaded. Please try again.');
@@ -289,10 +291,10 @@ function toPublishDialogMessage(
     return localeText(locale, 'Skill 发布失败，请稍后重试。', 'Skill publishing failed. Please try again.');
   }
   if (/project publish failed/.test(lower)) {
-    return localeText(locale, '项目发布失败，请稍后重试。', 'Project publishing failed. Please try again.');
+    return localeText(locale, '模板发布失败，请稍后重试。', 'Template publishing failed. Please try again.');
   }
   if (/failed to import project zip|failed to import project files/.test(lower)) {
-    return localeText(locale, '项目导入失败，请检查文件内容后重试。', 'Project import failed. Check the files and try again.');
+    return localeText(locale, '模板导入失败，请检查文件内容后重试。', 'Template import failed. Check the files and try again.');
   }
   if (!text) return localeText(locale, fallbackZh, fallbackEn);
   if (/^[a-z0-9 _./:()-]+$/i.test(text) && !/[一-鿿]/.test(text)) {
@@ -325,7 +327,7 @@ async function validateProjectSource(
   }
   if (source.kind === 'zip') {
     if (!/\.zip$/i.test(source.file.name)) {
-      return localeText(locale, '文件格式不支持，请选择项目文件夹或 ZIP 压缩包。', 'Unsupported file type. Choose a project folder or ZIP archive.');
+      return localeText(locale, '文件格式不支持，请选择模板文件夹或 ZIP 压缩包。', 'Unsupported file type. Choose a template folder or ZIP archive.');
     }
     try {
       const entries = await readZipEntries(source.file);
@@ -335,7 +337,7 @@ async function validateProjectSource(
         && !name.replace(/\\/g, '/').startsWith('__MACOSX/')
       ));
       if (files.length === 0) {
-        return localeText(locale, 'ZIP 包中没有可发布的项目文件，请重新选择。', 'The ZIP archive does not contain project files. Choose another archive.');
+        return localeText(locale, 'ZIP 包中没有可发布的模板文件，请重新选择。', 'The ZIP archive does not contain template files. Choose another archive.');
       }
       if (files.length > MAX_IMPORT_FILES) {
         return localeText(locale, '文件数量过多，最多支持 ' + MAX_IMPORT_FILES + ' 个文件。', 'Too many files. Up to ' + MAX_IMPORT_FILES + ' files are supported.');
@@ -355,7 +357,7 @@ async function validateProjectSource(
 
   if (source.files.length === 0) {
     return source.kind === 'folder'
-      ? localeText(locale, '所选文件夹为空，请选择包含项目文件的文件夹。', 'The selected folder is empty. Choose a folder that contains project files.')
+      ? localeText(locale, '所选文件夹为空，请选择包含模板文件的文件夹。', 'The selected folder is empty. Choose a folder that contains template files.')
       : localeText(locale, '未选择文件，请重新选择。', 'No files were selected. Please choose files again.');
   }
   if (source.files.length > MAX_IMPORT_FILES) {
@@ -776,7 +778,7 @@ function ProjectsTab({
                 label: result.selectionName || (
                   result.files.length === 1
                     ? (result.files[0]?.path ?? 'project').replace(/\.[^.]+$/, '')
-                    : localeText(locale, '本地文件项目', 'Local files project')
+                    : localeText(locale, '本地文件模板', 'Local files template')
                 ),
               };
 
@@ -792,8 +794,8 @@ function ProjectsTab({
       }
 
       throw new Error(locale.startsWith('zh')
-        ? '当前环境暂不支持本地项目暂存，请使用桌面客户端。'
-        : 'Local project staging requires the desktop app.');
+        ? '当前环境暂不支持本地模板暂存，请使用桌面客户端。'
+        : 'Local template staging requires the desktop app.');
     } catch (err) {
       setImportError(toPublishDialogMessage(err, locale, '文件读取失败，请重新选择。', 'The file could not be read. Please choose it again.'));
     } finally {
@@ -850,7 +852,7 @@ function ProjectsTab({
             ...(imported.entryFile ? { entryFile: imported.entryFile } : {}),
           });
         } catch (error) {
-          setImportError(toPublishDialogMessage(error, locale, '项目导入失败，请检查文件内容后重试。', 'Project import failed. Check the files and try again.'));
+          setImportError(toPublishDialogMessage(error, locale, '模板导入失败，请检查文件内容后重试。', 'Template import failed. Check the files and try again.'));
         } finally {
           setImporting(false);
         }
@@ -870,8 +872,8 @@ function ProjectsTab({
     if (!workspace) {
       setSelectedProjectError(localeText(
         locale,
-        '项目位置无效，请重新选择项目。',
-        'The project location is invalid. Please choose the project again.',
+        '模板位置无效，请重新选择模板。',
+        'The template location is invalid. Please choose the template again.',
       ));
       setValidatingSelectedProject(false);
       return;
@@ -885,8 +887,8 @@ function ProjectsTab({
         if (files.length === 0) {
           setSelectedProjectError(localeText(
             locale,
-            '项目暂无可发布内容，请先完成项目内容后再发布。',
-            'This project has no publishable content yet. Add project content before publishing.',
+            '模板暂无可发布内容，请先完成模板内容后再发布。',
+            'This template has no publishable content yet. Add template content before publishing.',
           ));
           setSelectedProjectValid(false);
           return;
@@ -898,8 +900,8 @@ function ProjectsTab({
         if (validationSeq !== selectedProjectValidationSeqRef.current) return;
         setSelectedProjectError(localeText(
           locale,
-          '项目内容读取失败，请稍后重试。',
-          'The project content could not be loaded. Please try again.',
+          '模板内容读取失败，请稍后重试。',
+          'The template content could not be loaded. Please try again.',
         ));
         setSelectedProjectValid(false);
       })
@@ -986,13 +988,13 @@ function ProjectsTab({
             className={source === 'external' ? styles.sourceSwitchBtnActive : styles.sourceSwitchBtn}
             onClick={() => setSource('external')}
           >
-            {locale.startsWith('zh') ? '导入本地项目' : 'Import local project'}
+            {locale.startsWith('zh') ? '导入本地模板' : 'Import local template'}
           </button>
         </div>
 
         {source === 'internal' ? (
           <div className={styles.projectBrowser}>
-            <aside className={styles.projectWorkspaceTree} aria-label={locale.startsWith('zh') ? '项目位置' : 'Project locations'}>
+            <aside className={styles.projectWorkspaceTree} aria-label={locale.startsWith('zh') ? '模板位置' : 'Template locations'}>
               <WorkspaceTree nodes={projectTreeNodes} reserveDisclosureSpace />
             </aside>
             <div className={styles.projectBrowserMain}>
@@ -1002,8 +1004,8 @@ function ProjectsTab({
                   type="search"
                   value={projectSearch}
                   onChange={(event) => setProjectSearch(event.target.value)}
-                  placeholder={locale.startsWith('zh') ? '搜索项目' : 'Search projects'}
-                  aria-label={locale.startsWith('zh') ? '搜索项目' : 'Search projects'}
+                  placeholder={locale.startsWith('zh') ? '搜索模板' : 'Search templates'}
+                  aria-label={locale.startsWith('zh') ? '搜索模板' : 'Search templates'}
                 />
                 {projectSearch ? (
                   <button type="button" onClick={() => setProjectSearch('')} aria-label={locale.startsWith('zh') ? '清空搜索' : 'Clear search'}>
@@ -1021,7 +1023,7 @@ function ProjectsTab({
                 <div className={styles.projectBrowserState}>{t('publishDialog.loadFailed')}</div>
               ) : filteredProjects.length === 0 ? (
                 <div className={styles.projectBrowserState}>
-                  {projectSearch ? (locale.startsWith('zh') ? '没有匹配的项目' : 'No matching projects') : t('publishDialog.noProjects')}
+                  {projectSearch ? (locale.startsWith('zh') ? '没有匹配的模板' : 'No matching templates') : t('publishDialog.noProjects')}
                 </div>
               ) : (
                 <div className={styles.projectOptions} role="listbox" aria-label={t('publishDialog.selectProject')}>
@@ -1062,7 +1064,7 @@ function ProjectsTab({
                 setImportError(null);
                 setName('');
               }}
-              aria-label={locale.startsWith('zh') ? '删除已导入项目' : 'Remove imported project'}
+              aria-label={locale.startsWith('zh') ? '删除已导入模板' : 'Remove imported template'}
             >
               <Icon name="trash" size={15} />
             </button>
@@ -1217,55 +1219,43 @@ function ToolTab({
   );
 }
 
+function communitySourceContext(resource: { homeWorkspaceId?: string; homeWorkspaceMemberId?: string; homeWorkspaceType?: WorkspaceCollabContext['workspaceType'] }, home: WorkspaceCollabContext): WorkspaceCollabContext {
+  return { ...home,
+    workspaceId: resource.homeWorkspaceId ?? home.workspaceId,
+    workspaceMemberId: resource.homeWorkspaceMemberId ?? home.workspaceMemberId,
+    workspaceType: resource.homeWorkspaceType ?? home.workspaceType,
+  };
+}
+
 function McpTab({
   confirmRef,
   onPublish,
   onCanConfirmChange,
   publicationScopeField,
+  onManagePublications,
 }: {
   onPublish: (selection: PublishMcpSelection) => void;
   confirmRef: MutableRefObject<{ canConfirm: boolean; onConfirm: () => void }>;
   onCanConfirmChange?: (canConfirm: boolean) => void;
   publicationScopeField: ReactNode;
+  onManagePublications: () => void;
 }) {
   const { locale } = useI18n();
   const [source, setSource] = useState<FileSource>('internal');
   const [servers, setServers] = useState<CloudMcpTemplate[]>([]);
-  const [workspaces, setWorkspaces] = useState<WorkspaceDirectoryItem[]>([]);
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const { context: selectedWorkspace, loading: workspaceLoading } = useCommunityWorkspaceContext();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
   const [description, setDescription] = useState('');
   const [logoKey, setLogoKey] = useState<McpLogoKey>('orbit');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    readWorkspaceDirectoryForCurrentGeneration()
-      .then((body) => {
-        if (cancelled) return;
-        const items = (body.items ?? []).filter((item) => item.memberStatus === 'active' && item.lifecycleState !== 'deleted'
-          && (!item.isSharedSpace || item.isDefaultTeam) && (item.isDefaultTeam || item.workspaceType === 'team'));
-        setWorkspaces(items);
-        const initial = items.find((item) => item.isDefaultTeam) ?? items[0];
-        setWorkspaceId(initial?.workspaceId ?? null);
-        if (!initial) setLoading(false);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLoadError(localeText(locale, 'MCP 列表加载失败，请稍后重试。', 'The MCP list could not be loaded. Please try again.'));
-          setLoading(false);
-        }
-      });
-    return () => { cancelled = true; };
-  }, []);
-
-  const selectedWorkspace = workspaces.find((item) => item.workspaceId === workspaceId) ?? null;
-  useEffect(() => {
     if (!selectedWorkspace) return;
     let cancelled = false;
     setLoading(true); setLoadError(null);
-    const headers = workspaceProjectHeaders(workspaceContextFromDirectoryItem(selectedWorkspace));
+    const headers = workspaceProjectHeaders(selectedWorkspace);
     fetch('/api/workspace/mcp/cloud?owner_member_id=' + encodeURIComponent(selectedWorkspace.workspaceMemberId), { cache: 'no-store', headers })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -1277,8 +1267,11 @@ function McpTab({
     return () => { cancelled = true; };
   }, [selectedWorkspace, locale]);
 
+  const filteredServers = search.trim()
+    ? servers.filter((server) => `${server.label || server.id} ${server.description ?? ''}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+    : servers;
   const selected = servers.find((server) => server.resourceId === selectedId) ?? null;
-  const canConfirm = source === 'internal' && selected !== null && selectedWorkspace !== null && !loading;
+  const canConfirm = source === 'internal' && selected !== null && !selected.communityPublicationResourceId && selectedWorkspace !== null && !loading;
   useEffect(() => {
     if (source === 'internal') onCanConfirmChange?.(canConfirm);
   }, [canConfirm, onCanConfirmChange, source]);
@@ -1286,12 +1279,12 @@ function McpTab({
   if (source === 'external') {
     return (
       <div className={styles.formGrid}>
-        <div className={styles.sourceSwitch} role="tablist" aria-label={locale.startsWith('zh') ? 'MCP 来源' : 'MCP source'}>
+        <div className={styles.sourceSwitch} role="tablist" aria-label={locale.startsWith('zh') ? 'MCP 发布方式' : 'MCP publishing method'}>
           <button type="button" role="tab" aria-selected={false} className={styles.sourceSwitchBtn} onClick={() => setSource('internal')}>
-            {locale.startsWith('zh') ? '我创建的' : 'Created by me'}
+            {locale.startsWith('zh') ? '个人所有' : 'Personal'}
           </button>
           <button type="button" role="tab" aria-selected className={styles.sourceSwitchBtnActive}>
-            {locale.startsWith('zh') ? '手动输入' : 'Enter manually'}
+            {locale.startsWith('zh') ? '填写 MCP 配置' : 'Enter MCP configuration'}
           </button>
         </div>
         {publicationScopeField}
@@ -1308,13 +1301,13 @@ function McpTab({
   confirmRef.current = {
     canConfirm,
     onConfirm: () => {
-      if (!selected || !selectedWorkspace) return;
+      if (!selected || selected.communityPublicationResourceId || !selectedWorkspace) return;
       onPublish({
         label: (selected.label || selected.id).trim(),
         description: description.trim(),
         config: '',
         resourceId: selected.resourceId,
-        workspaceContext: workspaceContextFromDirectoryItem(selectedWorkspace),
+        workspaceContext: communitySourceContext(selected, selectedWorkspace),
         logoKey,
       });
     },
@@ -1323,33 +1316,33 @@ function McpTab({
   return (
     <div className={styles.formGrid}>
       <section className={styles.panel}>
-        <div className={styles.sourceSwitch} role="tablist" aria-label={locale.startsWith('zh') ? 'MCP 来源' : 'MCP source'}>
+        <div className={styles.sourceSwitch} role="tablist" aria-label={locale.startsWith('zh') ? 'MCP 发布方式' : 'MCP publishing method'}>
           <button type="button" role="tab" aria-selected className={styles.sourceSwitchBtnActive}>
-            {locale.startsWith('zh') ? '我创建的' : 'Created by me'}
+            {locale.startsWith('zh') ? '个人所有' : 'Personal'}
           </button>
           <button type="button" role="tab" aria-selected={false} className={styles.sourceSwitchBtn} onClick={() => setSource('external')}>
-            {locale.startsWith('zh') ? '手动输入' : 'Enter manually'}
+            {locale.startsWith('zh') ? '填写 MCP 配置' : 'Enter MCP configuration'}
           </button>
         </div>
-        <div className={styles.projectBrowser}>
-          <aside className={styles.projectWorkspaceTree} aria-label={locale.startsWith('zh') ? 'MCP 位置' : 'MCP locations'}>
-            <WorkspaceTree nodes={workspaces.map((item) => ({
-              id: `mcp-workspace:${item.workspaceId}`, label: item.isDefaultTeam ? localeText(locale, '个人所有', 'Personal') : item.workspaceName,
-              tag: item.isDefaultTeam ? localeText(locale, '个人', 'Personal') : localeText(locale, '团队', 'Team'),
-              selected: item.workspaceId === workspaceId,
-              onSelect: () => { if (item.workspaceId === workspaceId) return; setWorkspaceId(item.workspaceId); setSelectedId(null); setServers([]); },
-            }))} />
-          </aside>
+        <div className={`${styles.projectBrowser} ${styles.resourceBrowser}`}>
           <div className={styles.projectBrowserMain}>
-        {loading ? (
-          <div className={styles.loading}><span className={styles.loadingDot} /><span className={styles.loadingDot} /><span className={styles.loadingDot} /></div>
+            <div className={styles.projectSearchBox}>
+              <Icon name="search" size={16} aria-hidden />
+              <input type="search" value={search} onChange={(event) => setSearch(event.target.value)}
+                placeholder={localeText(locale, '搜索 MCP', 'Search MCPs')} aria-label={localeText(locale, '搜索 MCP', 'Search MCPs')} />
+              {search ? <button type="button" onClick={() => setSearch('')} aria-label={localeText(locale, '清空搜索', 'Clear search')}><Icon name="close" size={13} aria-hidden /></button> : null}
+            </div>
+        {workspaceLoading || (selectedWorkspace && loading) ? (
+          <div className={styles.projectBrowserState}><span className={styles.loadingDot} /><span className={styles.loadingDot} /><span className={styles.loadingDot} /></div>
+        ) : !selectedWorkspace ? (
+          <div className={styles.projectBrowserState}>{localeText(locale, '无法加载可发布资源，请稍后重试。', 'Publishable resources could not be loaded. Please try again.')}</div>
         ) : loadError ? (
           <p className={styles.inlineError} role="alert">{loadError}</p>
-        ) : servers.length === 0 ? (
-          <div className={styles.emptyState}><span className={styles.emptyStateText}>{locale.startsWith('zh') ? '当前位置暂无 MCP，可切换为手动输入。' : 'No MCPs in this location. You can enter one manually.'}</span></div>
+        ) : filteredServers.length === 0 ? (
+          <div className={styles.projectBrowserState}><span className={styles.emptyStateText}>{search ? localeText(locale, '没有匹配的 MCP', 'No matching MCPs') : localeText(locale, '暂无可发布的 MCP，可切换到「填写 MCP 配置」创建。', 'No MCPs to publish. Enter an MCP configuration to create one.')}</span></div>
         ) : (
           <div className={styles.projectOptions} role="listbox" aria-label={locale.startsWith('zh') ? '选择 MCP' : 'Choose an MCP'}>
-            {servers.map((server) => {
+            {filteredServers.map((server) => {
               const selectedServer = selectedId === server.resourceId;
               return (
                 <button
@@ -1357,13 +1350,14 @@ function McpTab({
                   type="button"
                   role="option"
                   aria-selected={selectedServer}
+                  disabled={!!server.communityPublicationResourceId}
                   className={selectedServer ? `${styles.projectOption} ${styles.projectOptionSingle} ${styles.projectOptionActive}` : `${styles.projectOption} ${styles.projectOptionSingle}`}
                   onClick={() => { setSelectedId(server.resourceId); setDescription(server.description ?? '');
                     setLogoKey(MCP_LOGO_KEYS.some((key) => key === server.logoKey) ? server.logoKey as McpLogoKey : 'orbit'); }}
                 >
                   <span className={styles.resourceLogo} aria-hidden><Icon name="terminal" size={17} /></span>
                   <span className={styles.projectOptionText}>
-                    <strong>{server.label || server.id}</strong>
+                    <strong>{server.label || server.id}{server.communityPublicationResourceId ? <span className={styles.publishedBadge}>{localeText(locale, '已发布', 'Published')}</span> : null}</strong>
                     <small>{server.transport === 'stdio' ? server.command || 'stdio' : server.url || server.transport}</small>
                   </span>
                 </button>
@@ -1373,6 +1367,7 @@ function McpTab({
         )}
           </div>
         </div>
+        {servers.some((server) => server.communityPublicationResourceId) ? <p className={styles.sourceHint}>{localeText(locale, '已发布的资源请在「我的发布」中管理。', 'Manage published resources in My publications.')} <button type="button" className={styles.sourceLink} onClick={onManagePublications}>{localeText(locale, '前往我的发布', 'Go to My publications')}</button></p> : null}
       </section>
       {publicationScopeField}
       <DefaultLogoPicker value={logoKey} onChange={setLogoKey} locale={locale} />
@@ -1398,6 +1393,10 @@ type UploadSource =
   | { kind: 'files'; files: CollectedFile[] };
 
 interface PersonalSkill {
+  communityPublicationResourceId?: string;
+  homeWorkspaceId?: string;
+  homeWorkspaceMemberId?: string;
+  homeWorkspaceType?: WorkspaceCollabContext['workspaceType'];
   id: string;
   name: string;
   description?: string;
@@ -1449,18 +1448,18 @@ function SkillTab({
   confirmRef,
   onCanConfirmChange,
   publicationScopeField,
+  onManagePublications,
 }: {
   onPublish: (selection: PublishSkillSelection) => void;
   confirmRef: MutableRefObject<{ canConfirm: boolean; onConfirm: () => void }>;
   onCanConfirmChange?: (canConfirm: boolean) => void;
   publicationScopeField: ReactNode;
+  onManagePublications: () => void;
 }) {
   const t = useT();
-  const { context: workspaceContext, loading: workspaceContextLoading } = useWorkspaceContext();
+  const { context: workspaceContext, loading: workspaceContextLoading } = useCommunityWorkspaceContext();
   const { locale } = useI18n();
   const [source, setSource] = useState<FileSource>('internal');
-  const [skillWorkspaces, setSkillWorkspaces] = useState<WorkspaceDirectoryItem[]>([]);
-  const [activeSkillWorkspaceId, setActiveSkillWorkspaceId] = useState<string | null>(null);
   const [skillSearch, setSkillSearch] = useState('');
   const [skills, setSkills] = useState<PersonalSkill[]>([]);
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
@@ -1480,77 +1479,33 @@ function SkillTab({
   const filteredSkills = skillSearch.trim()
     ? skills.filter((skill) => skill.name.toLocaleLowerCase().includes(skillSearch.trim().toLocaleLowerCase()))
     : skills;
-  const selectedSkillWorkspace = skillWorkspaces.find((item) => item.workspaceId === activeSkillWorkspaceId) ?? null;
-  const skillTreeNodes: WorkspaceTreeNode[] = skillWorkspaces.map((workspace) => ({
-    id: `skill-workspace:${workspace.workspaceId}`,
-    label: workspace.isDefaultTeam
-      ? (locale.startsWith('zh') ? '个人所有' : 'Personal')
-      : workspace.workspaceName,
-    tag: workspace.isDefaultTeam
-      ? (locale.startsWith('zh') ? '个人' : 'Personal')
-      : (locale.startsWith('zh') ? '团队' : 'Team'),
-    selected: workspace.workspaceId === activeSkillWorkspaceId,
-    onSelect: () => {
-      setActiveSkillWorkspaceId(workspace.workspaceId);
-      setSelectedSkillId(null);
-      setCategory(null);
-      setSkillSearch('');
-    },
-  }));
   const canConfirm = source === 'internal'
-    ? selectedSkill !== null && category !== null && !busy && !workspaceContextLoading
+    ? selectedSkill !== null && !selectedSkill.communityPublicationResourceId && !skillsLoading && category !== null && !busy && !workspaceContextLoading && workspaceContext !== null
     : uploadSource !== null
       && validatedSkillName !== null
       && uploadError === null
       && category !== null
       && !validatingUpload
       && !busy
-      && !workspaceContextLoading;
+      && !workspaceContextLoading && workspaceContext !== null;
 
   useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const body = await readWorkspaceDirectoryForCurrentGeneration();
-        if (cancelled) return;
-        const items = (body.items ?? []).filter((item) => (
-          !item.isSharedSpace
-          && item.memberStatus === 'active'
-          && item.lifecycleState !== 'deleted'
-          && (item.isDefaultTeam === true || item.workspaceType === 'team')
-        ));
-        setSkillWorkspaces(items);
-        const initial = items.find((item) => item.isDefaultTeam === true) ?? items[0] ?? null;
-        setActiveSkillWorkspaceId(initial?.workspaceId ?? null);
-        if (!initial) {
-          setSkills([]);
-          setSkillsLoading(false);
-        }
-      } catch (error) {
-        if (cancelled) return;
-        setSkillWorkspaces([]);
-        setSkills([]);
-        setSkillsError(localeText(locale, 'Skill 列表加载失败，请稍后重试。', 'The Skill list could not be loaded. Please try again.'));
-        setSkillsLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    if (!activeSkillWorkspaceId) return;
-    const workspace = skillWorkspaces.find((item) => item.workspaceId === activeSkillWorkspaceId);
-    if (!workspace) return;
+    if (!workspaceContext) return;
+    const workspace = workspaceContext;
     let cancelled = false;
     setSkillsLoading(true);
     setSkillsError(null);
     const params = new URLSearchParams({ owner_member_id: workspace.workspaceMemberId });
-    const headers = workspaceProjectHeaders(workspaceContextFromDirectoryItem(workspace));
+    const headers = workspaceProjectHeaders(workspace);
     fetch('/api/workspace/skills/cloud?' + params, { cache: 'no-store', headers })
       .then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json() as Promise<{ skills?: Array<{
+          homeWorkspaceId?: string;
+          homeWorkspaceMemberId?: string;
+          homeWorkspaceType?: WorkspaceCollabContext['workspaceType'];
           resourceId?: string;
+          communityPublicationResourceId?: string;
           localId?: string;
           title?: string;
           description?: string | null;
@@ -1561,12 +1516,16 @@ function SkillTab({
       .then((body) => {
         if (cancelled) return;
         setSkills((body.skills ?? []).map((skill) => ({
-          id: skill.localId || skill.resourceId || '',
+          id: skill.resourceId || skill.localId || '',
           name: skill.title || skill.localId || skill.resourceId || '',
           description: skill.description ?? '',
           category: skill.category,
           source: 'user',
+          homeWorkspaceId: skill.homeWorkspaceId,
+          homeWorkspaceMemberId: skill.homeWorkspaceMemberId,
+          homeWorkspaceType: skill.homeWorkspaceType,
           resourceId: skill.resourceId,
+          communityPublicationResourceId: skill.communityPublicationResourceId,
           logoKey: skill.logoKey ?? null,
         })).filter((skill) => skill.id && skill.name));
       })
@@ -1580,7 +1539,7 @@ function SkillTab({
         if (!cancelled) setSkillsLoading(false);
       });
     return () => { cancelled = true; };
-  }, [activeSkillWorkspaceId, skillWorkspaces]);
+  }, [workspaceContext]);
 
   useEffect(() => { onCanConfirmChange?.(canConfirm); }, [canConfirm, onCanConfirmChange]);
 
@@ -1850,10 +1809,8 @@ function SkillTab({
     setBusy(true);
     try {
       if (source === 'internal') {
-        if (!selectedSkill || !category) return;
-        const shareContext = selectedSkillWorkspace
-          ? workspaceContextFromDirectoryItem(selectedSkillWorkspace)
-          : workspaceContext;
+        if (!selectedSkill || selectedSkill.communityPublicationResourceId || !category) return;
+        const shareContext = workspaceContext ? communitySourceContext(selectedSkill, workspaceContext) : null;
         const headers = shareContext ? workspaceProjectHeaders(shareContext) : {};
         const response = await fetch(
           `/api/workspace/skills/${encodeURIComponent(selectedSkill.resourceId ?? selectedSkill.id)}/share?scope=public`,
@@ -1904,20 +1861,18 @@ function SkillTab({
   return (
     <div className={styles.formGrid}>
       <section className={styles.panel}>
-        <div className={styles.sourceSwitch} role="tablist" aria-label={locale.startsWith('zh') ? 'Skill 来源' : 'Skill source'}>
+        <div className={styles.sourceSwitch} role="tablist" aria-label={locale.startsWith('zh') ? 'Skill 发布方式' : 'Skill publishing method'}>
         <button type="button" role="tab" aria-selected={source === 'internal'} className={source === 'internal' ? styles.sourceSwitchBtnActive : styles.sourceSwitchBtn} onClick={() => setSource('internal')}>
-          {locale.startsWith('zh') ? '我创建的' : 'Created by me'}
+          {locale.startsWith('zh') ? '个人所有' : 'Personal'}
         </button>
         <button type="button" role="tab" aria-selected={source === 'external'} className={source === 'external' ? styles.sourceSwitchBtnActive : styles.sourceSwitchBtn} onClick={() => setSource('external')}>
-          {locale.startsWith('zh') ? '导入本地 Skill' : 'Import local Skill'}
+          {locale.startsWith('zh') ? '上传本地 Skill' : 'Upload local Skill'}
         </button>
       </div>
 
         {source === 'internal' ? (
-          <div className={styles.projectBrowser}>
-            <aside className={styles.projectWorkspaceTree} aria-label={locale.startsWith('zh') ? 'Skill 位置' : 'Skill locations'}>
-              <WorkspaceTree nodes={skillTreeNodes} />
-            </aside>
+          <>
+          <div className={`${styles.projectBrowser} ${styles.resourceBrowser}`}>
             <div className={styles.projectBrowserMain}>
               <div className={styles.projectSearchBox}>
                 <Icon name="search" size={16} aria-hidden />
@@ -1934,19 +1889,21 @@ function SkillTab({
                   </button>
                 ) : null}
               </div>
-              {skillsLoading ? (
+              {workspaceContextLoading || (workspaceContext && skillsLoading) ? (
                 <div className={styles.projectBrowserState}>
                   <span className={styles.loadingDot} />
                   <span className={styles.loadingDot} />
                   <span className={styles.loadingDot} />
                 </div>
+              ) : !workspaceContext ? (
+                <div className={styles.projectBrowserState}>{localeText(locale, '无法加载可发布资源，请稍后重试。', 'Publishable resources could not be loaded. Please try again.')}</div>
               ) : skillsError ? (
                 <div className={styles.projectBrowserState}>{skillsError}</div>
               ) : filteredSkills.length === 0 ? (
                 <div className={styles.projectBrowserState}>
                   {skillSearch
                     ? (locale.startsWith('zh') ? '没有匹配的 Skill' : 'No matching Skills')
-                    : (locale.startsWith('zh') ? '当前位置暂无 Skill' : 'No Skills in this location')}
+                    : (locale.startsWith('zh') ? '暂无可发布的 Skill，可切换到「上传本地 Skill」添加。' : 'No Skills to publish. Upload a local Skill to add one.')}
                 </div>
               ) : (
                 <div className={styles.projectOptions} role="listbox" aria-label={locale.startsWith('zh') ? '选择 Skill' : 'Choose a Skill'}>
@@ -1958,6 +1915,7 @@ function SkillTab({
                         type="button"
                         role="option"
                         aria-selected={selectedSkillRow}
+                        disabled={!!skill.communityPublicationResourceId}
                         className={selectedSkillRow ? `${styles.projectOption} ${styles.projectOptionSingle} ${styles.projectOptionActive}` : `${styles.projectOption} ${styles.projectOptionSingle}`}
                         onClick={() => {
                           setSelectedSkillId(skill.id);
@@ -1970,7 +1928,7 @@ function SkillTab({
                           className={styles.resourceLogo}
                         />
                         <span className={styles.projectOptionText}>
-                          <strong>{skill.name}</strong>
+                          <strong>{skill.name}{skill.communityPublicationResourceId ? <span className={styles.publishedBadge}>{localeText(locale, '已发布', 'Published')}</span> : null}</strong>
                           {skill.description ? <small>{skill.description}</small> : null}
                         </span>
                       </button>
@@ -1980,6 +1938,8 @@ function SkillTab({
               )}
             </div>
           </div>
+          {skills.some((skill) => skill.communityPublicationResourceId) ? <p className={styles.sourceHint}>{localeText(locale, '已发布的资源请在「我的发布」中管理。', 'Manage published resources in My publications.')} <button type="button" className={styles.sourceLink} onClick={onManagePublications}>{localeText(locale, '前往我的发布', 'Go to My publications')}</button></p> : null}
+          </>
         ) : (
           <>
           <input
@@ -2249,6 +2209,7 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
             />
           ) : activeCategory === 'mcp' ? (
             <McpTab
+              onManagePublications={() => { onClose(); navigate({ kind: 'home', view: 'my-publishes', tab: 'mcp' }); }}
               publicationScopeField={<PublicationScopeField department={department} value={publicationScope} onChange={setPublicationScope} />}
               confirmRef={confirmRef}
               onCanConfirmChange={setCanConfirm}
@@ -2258,6 +2219,7 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
             />
           ) : activeCategory === 'skill' ? (
             <SkillTab
+              onManagePublications={() => { onClose(); navigate({ kind: 'home', view: 'my-publishes', tab: 'skill' }); }}
               publicationScopeField={<PublicationScopeField department={department} value={publicationScope} onChange={setPublicationScope} />}
               confirmRef={confirmRef}
               onCanConfirmChange={setCanConfirm}

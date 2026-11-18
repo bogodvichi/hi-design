@@ -64,6 +64,13 @@ export async function publishCommunityResourceCopy(input: {
     throw new TeamResourceShareForbiddenError();
   }
 
+  const publications = await client.listResources(teamId, kind, memberId, 'public');
+  if (original.scope === 'public' || publications.some((resource) => resource.id === original.id
+    || (resource.metadata?.[COMMUNITY_SOURCE_RESOURCE_ID] === original.id
+      && (resource.metadata?.communitySourceWorkspaceId ?? teamId) === teamId))) {
+    throw new HdwCloudError(409, 'RESOURCE_ALREADY_PUBLISHED', 'This resource is already published. Manage it in My publications.');
+  }
+
   const metadata = {
     ...input.metadata(original),
     publicationSourceType: 'reference',

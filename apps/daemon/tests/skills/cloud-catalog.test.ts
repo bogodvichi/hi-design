@@ -38,12 +38,27 @@ describe('cloud Skill catalog workspace aggregation', () => {
     expect(f.listResources).toHaveBeenCalledWith('team-a', 'skill', 'team-member', 'public');
   });
 
-  it('does not broaden private listings', async () => {
+  it('aggregates only the current creator owned sources across legacy workspaces', async () => {
     const f = fixture();
     const readDirectory = vi.fn(f.input.readDirectory);
-    expect(await listCloudResourceRecords({ ...f.input, readDirectory, ownerMemberId: 'personal-member' })).toHaveLength(1);
-    expect(readDirectory).not.toHaveBeenCalled();
-    expect(f.listResources).toHaveBeenCalledOnce();
+    expect(await listCloudResourceRecords({ ...f.input, readDirectory, ownerMemberId: 'personal-member' })).toHaveLength(2);
+    expect(readDirectory).toHaveBeenCalledOnce();
+    expect(f.listResources).toHaveBeenCalledWith('team-a', 'skill', 'team-member', undefined);
+    expect(f.listResources).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['skill', 'mcp'] as const)('marks active %s publications without exposing copies as publishable sources', async (kind) => {
+    const source = (id: string, scope: string | null = null) => ({ id, kind, scope, ownerMemberId: 'personal-member', metadata: {}, version: null, versionId: null, createdAt: '', updatedAt: '' });
+    const client = { listResources: vi.fn(async (workspaceId: string) => workspaceId === 'personal' ? [
+      source('published-source'), source('unpublished-source'), source('legacy-direct', 'public'),
+      { ...source('published-copy', 'public'), metadata: { communitySourceResourceId: 'published-source', communitySourceWorkspaceId: 'personal' } },
+      { ...source('cancelled-copy'), metadata: { communitySourceResourceId: 'unpublished-source', communitySourceWorkspaceId: 'personal' } },
+    ] : []) };
+    const resources = await listCloudResourceRecords({ ...fixture().input, kind, client, ownerMemberId: 'personal-member' });
+    expect(resources.map((resource) => resource.id)).toEqual(['published-source', 'unpublished-source', 'legacy-direct']);
+    expect(resources[0]?.communityPublicationResourceId).toBe('published-copy');
+    expect(resources[1]?.communityPublicationResourceId).toBeUndefined();
+    expect(resources[2]?.communityPublicationResourceId).toBe('legacy-direct');
   });
 
   it('does not reinterpret another member filter as the current account', async () => {

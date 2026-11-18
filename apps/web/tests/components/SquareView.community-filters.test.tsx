@@ -24,7 +24,7 @@ it.each(['community', 'my-publishes'] as const)('keeps resource tabs and ordered
   vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue(organization);
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     if (String(input) === '/api/community/resource-migrations') return Response.json({ planId: 'a'.repeat(64), items: [], readyCount: 0, blockedCount: 0 });
-    if (String(input) === '/api/workspace/directory') return Response.json({ items: [{ workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true }] });
+    if (String(input) === '/api/workspace/directory') return Response.json({ items: [{ workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' }] });
     return Response.json({ skills: [], servers: [] });
   }));
   render(<I18nProvider initial="zh-CN"><SquareView tab="skill" mode={mode} /></I18nProvider>);
@@ -36,7 +36,7 @@ it.each(['community', 'my-publishes'] as const)('keeps resource tabs and ordered
   for (const [before, after] of [[range, category], [category, sort], [sort, search]]) {
     expect(before!.compareDocumentPosition(after!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
-  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['项目', 'Skill', 'MCP', '工具']);
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['模板', 'Skill', 'MCP', '工具']);
   expect(screen.getByRole('tab', { name: 'Skill' }).parentElement).not.toContainElement(filters);
   expect(screen.queryByText('预览部门分类')).not.toBeInTheDocument();
   fireEvent.click(range);
@@ -52,7 +52,7 @@ it.each(['community', 'my-publishes'] as const)('keeps resource tabs and ordered
 });
 
 it.each([
-  ['projects', '项目'], ['mcp', 'MCP'], ['tool', '工具'],
+  ['projects', '模板'], ['mcp', 'MCP'], ['tool', '工具'],
 ])('sorts and searches the %s catalog from the second toolbar row', async (tab, label) => {
   const items = [
     { key: 'middle', title: 'Fixture Middle', peopleCount: 2, actionCount: 2, updatedAt: '2026-11-15T00:00:00Z' },
@@ -64,7 +64,7 @@ it.each([
     const url = String(input);
     if (url === '/api/community/resource-migrations') return Response.json({ planId: 'a'.repeat(64), items: [], readyCount: 0, blockedCount: 0 });
     if (url === '/api/workspace/directory') return Response.json({ items: [
-      { workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true },
+      { workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' },
     ] });
     if (url.startsWith('/api/marketplaces/hdw-community/plugins')) return Response.json({ plugins: items.map((item) => ({
       ...item, name: item.key, version: '1.0.0', previewUserCount: item.peopleCount,
