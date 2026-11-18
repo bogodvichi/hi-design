@@ -321,7 +321,7 @@ export const PRINTABLE_CONTENT_WAIT_TIMEOUT_MS = 15_000;
  *  normally, instead of every export paying the full outer timeout. */
 const IN_PAGE_RESOURCE_WAIT_TIMEOUT_MS = 10_000;
 
-export async function waitForPrintableContent(window: BrowserWindow): Promise<void> {
+export async function waitForPrintableContent(window: BrowserWindow, viewportOnly = false): Promise<void> {
   const pageSettled = window.webContents.executeJavaScript(
     `(function() {
       var RESOURCE_TIMEOUT_MS = ${IN_PAGE_RESOURCE_WAIT_TIMEOUT_MS};
@@ -344,6 +344,14 @@ export async function waitForPrintableContent(window: BrowserWindow): Promise<vo
       function waitForImages() {
         return Promise.all(Array.from(document.images || []).map(function(img) {
           if (img.complete) return Promise.resolve();
+          if (${viewportOnly} && img.loading === 'lazy') {
+            var rect = img.getBoundingClientRect();
+            // A cover only captures the viewport; offscreen lazy images may
+            // never load until scrolled into view and must not delay it.
+            if (rect.bottom <= 0 || rect.top >= window.innerHeight ||
+                rect.right <= 0 || rect.left >= window.innerWidth) return Promise.resolve();
+            img.loading = 'eager';
+          }
           return withDeadline(new Promise(function(resolve) {
             img.addEventListener('load', resolve, { once: true });
             img.addEventListener('error', resolve, { once: true });
