@@ -297,6 +297,7 @@ async function buildMockData(dataDir?: string) {
         workspaceIconKey: 'spark',
         workspaceType: 'team' as const,
         workspaceMemberId: SHARED_SPACE_MEMBER_ID,
+        workspaceKind: 'normal' as const,
         displayName,
         avatarUrl,
         isDefaultTeam: true,
@@ -309,6 +310,7 @@ async function buildMockData(dataDir?: string) {
         workspaceName: t.workspace_name,
         workspaceType: 'team' as const,
         workspaceMemberId: t.workspace_member_id,
+        workspaceKind: t.workspace_kind ?? (t.irdms_project_id ? 'irdms' : 'normal'),
         displayName,
         avatarUrl,
         role: normalizeWorkspaceRole(t.role),
@@ -342,6 +344,8 @@ async function buildMockData(dataDir?: string) {
         workspaceName: SHARED_SPACE_NAME,
         teamId: SHARED_SPACE_ID,
         teamName: SHARED_SPACE_NAME,
+        irdmsProjectId: null,
+        workspaceKind: 'normal',
       },
     },
   };
@@ -368,6 +372,8 @@ async function buildMockData(dataDir?: string) {
         workspaceName: t.workspace_name,
         teamId: wsId,
         teamName: t.workspace_name,
+        irdmsProjectId: t.irdms_project_id ?? null,
+        workspaceKind: t.workspace_kind ?? (t.irdms_project_id ? 'irdms' : 'normal'),
       },
     };
   }

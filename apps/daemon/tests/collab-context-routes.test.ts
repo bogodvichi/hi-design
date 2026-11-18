@@ -1646,6 +1646,38 @@ describe('POST /api/workspace/invite/continue', () => {
 });
 
 describe('GET /api/workspace/members', () => {
+  it('uses fresh directory authority for workspace activation', async () => {
+    const fetchWorkspaceDirectory = vi.fn(async () => ({
+      ok: true as const,
+      items: [],
+    }));
+    const fetchFreshWorkspaceDirectory = vi.fn(async () => ({
+      ok: true as const,
+      items: [TEAM_DIRECTORY_ITEM],
+    }));
+    const api = await startContextServer({
+      fetchWorkspaceDirectory,
+      fetchFreshWorkspaceDirectory,
+    });
+
+    const response = await api.req('/api/workspace/active', {
+      method: 'PUT',
+      body: {
+        workspaceId: 'wm-1',
+        workspaceMemberId: 'wm-1',
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body.activeWorkspaceId).toBe('wm-1');
+    expect(response.body.context).toMatchObject({
+      workspaceId: 'wm-1',
+      workspaceMemberId: 'wm-1',
+    });
+    expect(fetchWorkspaceDirectory).not.toHaveBeenCalled();
+    expect(fetchFreshWorkspaceDirectory).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ['development', '/hik-plugin/hidesign-web/hdw'],
     ['production', '/hik-plugin/hidesign-web-offical/hdw'],
@@ -1653,10 +1685,11 @@ describe('GET /api/workspace/members', () => {
     vi.stubEnv('NODE_ENV', mode);
     vi.stubEnv('OD_HDW_PATH_PREFIX', prefix);
     const digest = 'a'.repeat(64);
+    const legacyBaseUrl = mode === 'production' ? 'https://pixso.hikvision.com.cn' : 'http://127.0.0.1:7002';
     const proxyUrl = `/api/hdw/api/community/avatar/${digest}`;
     const avatarUrls = [
-      `http://pixso.hikvision.com.cn/hdw/api/community/avatar/${digest}`,
-      `https://pixso.hikvision.com.cn${prefix}/api/community/avatar/${digest}`,
+      `${legacyBaseUrl}/hdw/api/community/avatar/${digest}`,
+      `${legacyBaseUrl}${prefix}/api/community/avatar/${digest}`,
       `/hdw/api/community/avatar/${digest}`,
       proxyUrl,
       'https://moa.hikvision.com/imavatar/person?uid=example',

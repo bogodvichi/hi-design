@@ -25,11 +25,8 @@ import { ShareFolderDialog } from './ShareFolderDialog';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
+import { PageEmptyState } from './PageEmptyState';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
-import { AddSkillDialog } from './AddSkillDialog';
-import { AddMcpDialog } from './AddMcpDialog';
-import { CloudSkillList } from './CloudSkillList';
-import { CloudMcpList } from './CloudMcpList';
 import {
   readWorkspaceDirectoryForCurrentGeneration,
   workspaceContextFromDirectoryItem,
@@ -48,7 +45,7 @@ function buildDisplayPath(names: string[]): string {
   return `${names[0]} / ... / ${names[names.length - 1]}`;
 }
 
-type TeamTab = 'projects' | 'members' | 'skill' | 'mcp';
+type TeamTab = 'projects' | 'library' | 'deliverables' | 'members';
 
 interface TabDef {
   id: TeamTab;
@@ -57,10 +54,10 @@ interface TabDef {
 }
 
 const TABS: TabDef[] = [
-  { id: 'projects', icon: 'folder', labelKey: 'teamSpace.tabProjects' },
+  { id: 'projects', icon: 'folder', labelKey: 'teamSpace.tabTasks' },
+  { id: 'library', icon: 'file', labelKey: 'teamSpace.tabLibrary' },
+  { id: 'deliverables', icon: 'layers-filled', labelKey: 'teamSpace.tabDeliverables' },
   { id: 'members', icon: 'users', labelKey: 'teamSpace.tabMembers' },
-  { id: 'skill', icon: 'sparkles', labelKey: 'teamSpace.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'teamSpace.tabMcp' },
 ];
 
 type MemberRole = 'owner' | 'admin' | 'member' | 'guest';
@@ -113,7 +110,7 @@ interface Props {
 
 export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
   const t = useT();
-  const routeTab = tab === 'members' || tab === 'skill' || tab === 'mcp' ? tab : 'projects';
+  const routeTab = tab === 'library' || tab === 'deliverables' || tab === 'members' ? tab : 'projects';
   const [activeTab, setActiveTab] = useState<TeamTab>(routeTab);
 
   // Keep the local tab in sync with the URL when the browser back/forward
@@ -127,10 +124,10 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
   const [operator, setOperator] = useState<OperatorInfo | null>(null);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
-  const [skillDialogOpen, setSkillDialogOpen] = useState(false);
-  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
-  const [teamWorkspaceType, setTeamWorkspaceType] = useState<string | null>(null);
+  const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
+  const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
+  const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
 
   // Resolve the team name from the workspace directory by id. The directory
   // is the same source the left rail tree uses, so the title always matches
@@ -147,10 +144,8 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
        setTeamName(match?.workspaceName ?? null);
        if (match) {
          setTeamWorkspaceContext(workspaceContextFromDirectoryItem(match));
-         setTeamWorkspaceType(match.workspaceType ?? null);
        } else {
          setTeamWorkspaceContext(null);
-         setTeamWorkspaceType(null);
        }
        if (!match) {
           navigate({ kind: 'home', view: 'home' }, { replace: true });
@@ -178,6 +173,41 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
    window.addEventListener('hdw:team-renamed', onTeamRenamed);
    return () => window.removeEventListener('hdw:team-renamed', onTeamRenamed);
  }, [teamId]);
+
+  // Browser-native fullscreen handles Esc itself. This listener keeps the
+  // React class and action label in step when the user leaves fullscreen.
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setDeliverablesFullscreen(document.fullscreenElement === deliverablesPanelRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (!deliverablesFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (document.fullscreenElement === deliverablesPanelRef.current) {
+        if (typeof document.exitFullscreen === 'function') {
+          void document.exitFullscreen().catch(() => undefined);
+        }
+        return;
+      }
+      setDeliverablesFullscreen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [deliverablesFullscreen]);
+
+  // Match FileViewer: the Esc affordance is a brief confirmation, not
+  // persistent chrome that competes with the preview content.
+  useEffect(() => {
+    if (!deliverablesFullscreen) return;
+    setShowDeliverablesEscHint(true);
+    const id = window.setTimeout(() => setShowDeliverablesEscHint(false), 3600);
+    return () => window.clearTimeout(id);
+  }, [deliverablesFullscreen]);
 
  // Fetch the current user's operator info (member ID + role) via the
   // dedicated single-member endpoint instead of filtering the full member
@@ -217,6 +247,30 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
   const canCreateWorkspaceContent =
     operatorRole === 'owner' || operatorRole === 'admin' || operatorRole === 'member';
   const canManageWorkspace = operatorRole === 'owner' || operatorRole === 'admin';
+  const deliverablesFullscreenLabel = deliverablesFullscreen
+    ? t('common.exitFullscreen')
+    : t('common.fullscreen');
+
+  function toggleDeliverablesFullscreen() {
+    const target = deliverablesPanelRef.current;
+    if (!target) return;
+    if (deliverablesFullscreen) {
+      if (document.fullscreenElement === target && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => undefined);
+        return;
+      }
+      setDeliverablesFullscreen(false);
+      return;
+    }
+    if (typeof target.requestFullscreen !== 'function') {
+      setDeliverablesFullscreen(true);
+      return;
+    }
+    setDeliverablesFullscreen(true);
+    void target.requestFullscreen().catch(() => setDeliverablesFullscreen(true));
+  }
+ const workspaceSubtitleKey =
+   teamWorkspaceContext?.workspaceKind === 'irdms' ? 'newTeam.tabIrdms' : 'newTeam.tabOther';
 
  if (loading) {
     return (
@@ -233,11 +287,11 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
          <h1 id="team-space-title" className={styles.title}>{title}</h1>
          <span className={styles.subtitle}>
            <span className={styles.dot} aria-hidden />
-           {t('teamSpace.subtitle')}
+           {t(workspaceSubtitleKey)}
          </span>
        </div>
      <div className={styles.headerActions}>
-        {canCreateWorkspaceContent && (activeTab === 'projects' || activeTab === 'members') ? (
+        {canCreateWorkspaceContent && activeTab === 'projects' ? (
           <button
             type="button"
             className={styles.solidBtn}
@@ -255,7 +309,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             }}
           >
             <Icon name="plus" size={16} aria-hidden />
-            <span>{t('entry.navNewProject')}</span>
+            <span>{t('teamSpace.newTask')}</span>
           </button>
         ) : null}
         {canCreateWorkspaceContent && activeTab === 'projects' ? (
@@ -265,10 +319,10 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             onClick={() => setShowCreateGroup(true)}
           >
             <Icon name="folder" size={16} aria-hidden />
-            <span>{t('teamSpace.newProjectGroup')}</span>
+            <span>{t('teamSpace.newTaskGroup')}</span>
           </button>
         ) : null}
-        {canManageWorkspace && (activeTab === 'projects' || activeTab === 'members') ? (
+        {canManageWorkspace && activeTab === 'members' ? (
           <button
             type="button"
             className={styles.outlineBtn}
@@ -278,55 +332,89 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             <span>{t('teamSpace.inviteMember')}</span>
           </button>
         ) : null}
-        {canCreateWorkspaceContent && activeTab === 'skill' ? (
+        {canManageWorkspace ? (
           <button
             type="button"
             className={styles.outlineBtn}
-            onClick={() => setSkillDialogOpen(true)}
+            onClick={() => {}}
           >
-            <Icon name="sparkles" size={16} aria-hidden />
-            <span>{t('personalScope.addSkill')}</span>
-          </button>
-        ) : null}
-        {canCreateWorkspaceContent && activeTab === 'mcp' ? (
-          <button
-            type="button"
-            className={styles.outlineBtn}
-            onClick={() => setMcpDialogOpen(true)}
-          >
-            <Icon name="terminal" size={16} aria-hidden />
-            <span>{t('personalScope.addMcp')}</span>
+            <Icon name="settings" size={16} aria-hidden />
+            <span>{t('teamSpace.projectSettings')}</span>
           </button>
         ) : null}
 
        </div>
      </header>
 
-      <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-           className={activeTab === tab.id ? styles.tabActive : styles.tab}
-            onClick={() => {
-              setActiveTab(tab.id);
-              navigate(
-                { kind: 'home', view: 'team-space', teamId, tab: tab.id === 'projects' ? undefined : tab.id },
-                { replace: true },
-              );
-            }}
-          >
-            <Icon name={tab.icon} size={16} aria-hidden />
-            <span>{t(tab.labelKey)}</span>
-          </button>
-        ))}
+      <div className={styles.typeTabsRow}>
+        <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={activeTab === tab.id ? styles.tabActive : styles.tab}
+              onClick={() => {
+                setActiveTab(tab.id);
+                navigate(
+                  { kind: 'home', view: 'team-space', teamId, tab: tab.id === 'projects' ? undefined : tab.id },
+                  { replace: true },
+                );
+              }}
+            >
+              <Icon name={tab.icon} size={16} aria-hidden />
+              <span>{t(tab.labelKey)}</span>
+            </button>
+          ))}
+        </div>
+        {activeTab === 'deliverables' ? (
+          <div className={styles.typeTabsActions}>
+            <button
+              type="button"
+              className={styles.outlineBtn}
+              aria-pressed={deliverablesFullscreen}
+              onClick={toggleDeliverablesFullscreen}
+            >
+              <Icon name={deliverablesFullscreen ? 'minimize' : 'maximize'} size={16} aria-hidden />
+              <span>{deliverablesFullscreenLabel}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
 
       <div className={styles.content} role="tabpanel">
         {activeTab === 'projects' ? (
           <ProjectsPanel controlsPortalTarget={typeTabsEl} teamId={teamId} workspaceName={title} workspaceContext={teamWorkspaceContext} operator={operator} showCreateGroup={showCreateGroup} onShowCreateGroupChange={setShowCreateGroup} designSystems={designSystems} onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+        ) : null}
+        {activeTab === 'library' ? <LibraryPanel /> : null}
+        {activeTab === 'deliverables' ? (
+          <div
+            ref={deliverablesPanelRef}
+            className={deliverablesFullscreen
+              ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
+              : styles.deliverablesSurface}
+          >
+            <DeliverablesPanel />
+            {deliverablesFullscreen ? (
+              <>
+                {showDeliverablesEscHint ? (
+                  <div className={styles.fullscreenEscHint} role="status">
+                    {t('teamSpace.fullscreenEscHint')}
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  className={styles.fullscreenExitButton}
+                  onClick={toggleDeliverablesFullscreen}
+                  title={t('common.exitFullscreen')}
+                  aria-label={t('common.exitFullscreen')}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </>
+            ) : null}
+          </div>
         ) : null}
         {activeTab === 'members' ? (
           <MembersTable
@@ -335,51 +423,23 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             workspaceContext={teamWorkspaceContext}
           />
         ) : null}
-        {activeTab === 'skill' ? (
-          <CloudSkillList
-            workspaceId={teamId ?? null}
-            workspaceMemberId={operator?.memberId ?? null}
-            workspaceType={teamWorkspaceType}
-            mode="team"
-            memberRole={operator?.role ?? undefined}
-          />
-        ) : null}
-        {activeTab === 'mcp' ? (
-          <CloudMcpList
-            workspaceId={teamId ?? null}
-            workspaceMemberId={operator?.memberId ?? null}
-            workspaceType={teamWorkspaceType}
-            mode="team"
-            memberRole={operator?.role ?? undefined}
-          />
-        ) : null}
       </div>
-      {activeTab === 'skill' ? (
-        <AddSkillDialog
-          open={skillDialogOpen}
-          onClose={() => setSkillDialogOpen(false)}
-          workspaceContext={teamWorkspaceContext}
-        />
-      ) : null}
-      {activeTab === 'mcp' ? (
-        <AddMcpDialog
-          open={mcpDialogOpen}
-          onClose={() => setMcpDialogOpen(false)}
-          workspaceContext={teamWorkspaceContext}
-        />
-      ) : null}
     </section>
   );
 }
 
-function PlaceholderPanel({ icon, label, note }: { icon: IconName; label: string; note: string }) {
+function LibraryPanel() {
   return (
-    <div className={styles.panel}>
-      <span className={styles.panelIcon} aria-hidden>
-        <Icon name={icon} size={32} />
-      </span>
-      <h2 className={styles.panelTitle}>{label}</h2>
-      <p className={styles.panelNote}>{note}</p>
+    <div className={styles.panel} data-testid="library-panel-placeholder">
+      <PageEmptyState />
+    </div>
+  );
+}
+
+function DeliverablesPanel() {
+  return (
+    <div className={styles.panel} data-testid="deliverables-panel-placeholder">
+      <PageEmptyState />
     </div>
   );
 }
@@ -1227,7 +1287,7 @@ function ProjectsPanel({
               <button type="button" className={styles.confirmClose} onClick={() => onShowCreateGroupChange(false)} aria-label={t('common.close')}>
                 <Icon name="close" size={14} />
               </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newProjectGroup')}</h3>
+              <h3 className={styles.confirmTitle}>{t('teamSpace.newTaskGroup')}</h3>
               <label className={styles.createLabel}>
                 {t('teamSpace.newGroupNameLabel')}
                 <input

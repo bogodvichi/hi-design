@@ -1,0 +1,271 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../src/i18n';
+import { NewTeamModal } from '../../src/components/NewTeamModal';
+
+vi.mock('../../src/components/PersonPicker', () => ({
+  PersonPicker: ({
+    selected,
+    onChange,
+  }: {
+    selected: { name: string }[];
+    onChange: (members: { name: string }[]) => void;
+  }) => (
+    <div>
+      <div>{selected.map((person) => person.name).join(',')}</div>
+      <button type="button" onClick={() => onChange([{ name: 'Alice' }])}>
+        Add member
+      </button>
+    </div>
+  ),
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  sessionStorage.clear();
+});
+
+const rows = Array.from({ length: 7 }, (_, index) => ({
+  projNum: `IR-${index + 1}`,
+  projName: index === 6 ? '核心平台项目' : `项目${index + 1}`,
+}));
+
+function renderModal() {
+  const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(url)).toBe('/api/hik/irdms/projectList');
+    const body = JSON.parse(String(init?.body)) as { searchText: string };
+    return Response.json({
+      ok: true,
+      data: {
+        rows: body.searchText === '核心' ? [rows[6]!] : body.searchText ? [] : rows,
+      },
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  render(
+    <I18nProvider initial="zh-CN">
+      <NewTeamModal open onClose={() => {}} />
+    </I18nProvider>,
+  );
+  return fetchMock;
+}
+
+describe('NewTeamModal IRDMS picker', () => {
+  it('shows at most six projects on focus with the number-name format', async () => {
+    renderModal();
+
+    fireEvent.focus(screen.getByPlaceholderText('搜索IRDMS项目'));
+    const dropdown = await screen.findByRole('listbox', { name: '项目名称' });
+    expect(within(dropdown).getByText('（IR-1）项目1')).toBeTruthy();
+    expect(within(dropdown).getByText('（IR-6）项目6')).toBeTruthy();
+    expect(within(dropdown).queryByText('（IR-7）核心平台项目')).toBeNull();
+    expect(within(dropdown).getAllByRole('option')).toHaveLength(6);
+  });
+
+  it('searches debounced input and renders the selected project as a chip', async () => {
+    const fetchMock = renderModal();
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+
+    fireEvent.focus(input);
+    await screen.findByText('（IR-1）项目1');
+    fireEvent.change(input, { target: { value: '核心' } });
+
+    await waitFor(() => {
+      const [, init] = fetchMock.mock.calls.at(-1)!;
+      expect(JSON.parse(String(init?.body))).toEqual({ searchText: '核心', page: 1, rows: 6 });
+    });
+    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
+    expect(screen.getByText('（IR-7）核心平台项目')).toBeTruthy();
+    expect(screen.queryByRole('listbox')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '清除已选项目' }));
+    const restoredInput = await screen.findByPlaceholderText('搜索IRDMS项目');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(restoredInput);
+    });
+  });
+
+  it('links empty IRDMS results to the other-project tab', async () => {
+    renderModal();
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'missing' } });
+    const createOtherLink = await screen.findByText('创建为其他项目');
+    fireEvent.mouseDown(createOtherLink);
+    fireEvent.click(createOtherLink);
+
+    expect(screen.getByRole('tab', { name: '其他项目' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByPlaceholderText('请输入项目名称')).toBeTruthy();
+  });
+
+  it('sends the selected IRDMS project number with the create payload', async () => {
+    sessionStorage.setItem('open-design:auth-session', JSON.stringify({
+      version: 1,
+      username: 'alice',
+      loginAt: 1,
+    }));
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url) === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
+      }
+      if (String(url) === '/api/hik/irdms/projectInfo') {
+        return Response.json({ ok: true, data: { introDuction: '项目描述' } });
+      }
+      return Response.json({
+        code: 0,
+        msg: 'SUCCESS',
+        data: {
+          workspace_id: 'new-workspace',
+          workspace_name: '项目1',
+          workspace_member_id: 'member-1',
+          member_count: 1,
+          irdms_project_id: 'IR-1',
+          workspace_kind: 'irdms',
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal open onClose={() => {}} />
+      </I18nProvider>,
+    );
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    fireEvent.focus(input);
+    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('项目描述') as HTMLTextAreaElement).value).toBe('项目描述');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    const createCall = fetchMock.mock.calls.find(([url]) => String(url) === '/api/hdw/api/team/add');
+    expect(createCall).toBeTruthy();
+    const [, createInit] = createCall!;
+    expect(JSON.parse(String(createInit?.body))).toEqual(expect.objectContaining({
+      workspace_name: '项目1',
+      irdms_project_id: null,
+      irdms_project_num: 'IR-1',
+      description: '项目描述',
+    }));
+  });
+
+  it('waits for the caller to activate the created workspace before resetting', async () => {
+    sessionStorage.setItem('open-design:auth-session', JSON.stringify({
+      version: 1,
+      username: 'alice',
+      loginAt: 1,
+    }));
+    let releaseActivation: (() => void) | null = null;
+    const activation = new Promise<void>((resolve) => {
+      releaseActivation = resolve;
+    });
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url) === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
+      }
+      if (String(url) === '/api/hik/irdms/projectInfo') {
+        return Response.json({ ok: true, data: { introDuction: '项目描述' } });
+      }
+      return Response.json({
+        code: 0,
+        data: {
+          workspace_id: 'new-workspace',
+          workspace_name: '项目1',
+          workspace_member_id: 'member-1',
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onClose = vi.fn();
+    const onCreated = vi.fn(() => activation);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal open onClose={onClose} onCreated={onCreated} />
+      </I18nProvider>,
+    );
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    fireEvent.focus(input);
+    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
+    fireEvent.click(screen.getByRole('button', { name: '创建' }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('项目描述')).toBeTruthy();
+
+    releaseActivation!();
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalled();
+    });
+  });
+
+  it('fills and locks the description from the selected IRDMS project', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url) === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
+      }
+      expect(String(url)).toBe('/api/hik/irdms/projectInfo');
+      expect(JSON.parse(String(init?.body))).toEqual({ irdmsProjectId: 'IR-1' });
+      return Response.json({ ok: true, data: { introDuction: '  IRDMS intro  ' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal open onClose={() => {}} />
+      </I18nProvider>,
+    );
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    fireEvent.focus(input);
+    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
+
+    const textarea = screen.getByLabelText('项目描述') as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(textarea.value).toBe('IRDMS intro');
+    });
+    expect(textarea.readOnly).toBe(true);
+
+    fireEvent.change(textarea, { target: { value: 'manual text' } });
+    expect(textarea.value).toBe('IRDMS intro');
+
+    fireEvent.click(screen.getByRole('button', { name: '清除已选项目' }));
+    expect(textarea.value).toBe('');
+    expect(textarea.readOnly).toBe(false);
+  });
+
+  it('caches description and members separately for each tab', async () => {
+    renderModal();
+
+    fireEvent.change(screen.getByLabelText('项目描述'), {
+      target: { value: 'IRDMS description' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add member' }));
+    expect(screen.getByText('Alice')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: '其他项目' }));
+    expect((screen.getByLabelText('项目描述') as HTMLTextAreaElement).value).toBe('');
+    expect(screen.queryByText('Alice')).toBeNull();
+    fireEvent.change(screen.getByLabelText('项目描述'), {
+      target: { value: 'Other description' },
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'IRDMS项目' }));
+    expect((screen.getByLabelText('项目描述') as HTMLTextAreaElement).value).toBe('IRDMS description');
+    expect(screen.getByText('Alice')).toBeTruthy();
+  });
+});

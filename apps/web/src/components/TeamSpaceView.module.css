@@ -56,13 +56,118 @@
   flex: 0 0 auto;
 }
 
+.typeTabsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
 .typeTabs {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   row-gap: 8px;
   column-gap: 0;
-  margin-bottom: 18px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.typeTabsActions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.deliverablesSurface {
+  display: flex;
+  flex-direction: column;
+  min-height: 48vh;
+}
+
+/* Keep a usable overlay for environments where requestFullscreen is denied
+   or unavailable. The browser's fullscreen layer covers the normal path. */
+.deliverablesSurfaceFullscreen,
+.deliverablesSurface:fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  width: 100vw;
+  height: 100dvh;
+  padding: 24px;
+  overflow: auto;
+  background: var(--bg);
+}
+
+/* These controls live inside the fullscreen element so they survive native
+   fullscreen, where the page-level toolbar is clipped out of view. */
+.fullscreenExitButton {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: var(--radius-pill, 999px);
+  background: rgba(0, 0, 0, 0.42);
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  opacity: 0.55;
+  transition:
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.fullscreenExitButton:hover,
+.fullscreenExitButton:focus-visible {
+  opacity: 1;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.68);
+}
+
+.fullscreenExitButton:focus-visible {
+  outline: 2px solid var(--accent, #87ea5c);
+  outline-offset: 2px;
+}
+
+.fullscreenEscHint {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-pill, 999px);
+  background: rgba(20, 20, 22, 0.72);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: deliverablesEscHintInOut 3600ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+@keyframes deliverablesEscHintInOut {
+  0% { opacity: 0; transform: translate(-50%, -8px); }
+  6% { opacity: 1; transform: translate(-50%, 0); }
+  86% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, -8px); }
 }
 
 .tab,
@@ -125,30 +230,10 @@
   background: transparent;
 }
 
-.panelIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  border-radius: var(--radius);
-  background: var(--bg-subtle);
-  color: var(--text-muted);
-}
-
-.panelTitle {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.panelNote {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-muted);
-  max-width: 420px;
+@media (prefers-reduced-motion: reduce) {
+  .fullscreenEscHint {
+    animation: none;
+  }
 }
 
 .membersWrap {

@@ -289,6 +289,9 @@ export interface SharedWithMeResponse {
 // context in is a direct field pass-through. Field names mirror B verbatim.
 
 export type WorkspaceType = 'personal' | 'team';
+
+/** Classification of the IRDMS binding; separate from personal/team type. */
+export type WorkspaceKind = 'irdms' | 'normal';
 export type WorkspaceMemberStatus = 'active' | 'removed';
 export type WorkspaceLifecycleState =
   | 'active'
@@ -424,6 +427,10 @@ export interface WorkspaceCollabContext {
   displayName?: string;
   /** Signed-in user's profile image for identity surfaces such as project bylines. */
   avatarUrl?: string | null;
+  /** IRDMS project reference bound at workspace creation; null when unbound. */
+  irdmsProjectId?: string | null;
+  /** IRDMS/normal classification derived from the bound reference. */
+  workspaceKind?: WorkspaceKind;
 }
 
 /**
@@ -458,6 +465,8 @@ export interface WorkspaceDirectoryItem {
    *  automatically a member. Projects are not stored in it — instead,
    *  they are projected via share references. */
   isSharedSpace?: boolean;
+  /** IRDMS/normal classification derived from the bound reference. */
+  workspaceKind?: WorkspaceKind;
 }
 
 /** GET /api/workspace/directory. OD's local workspace switcher data source. */

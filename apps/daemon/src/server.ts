@@ -3406,6 +3406,7 @@ export async function startServer({
              workspaceName: t.workspace_name,
              workspaceType: 'team' as const,
              workspaceMemberId: t.workspace_member_id,
+             workspaceKind: t.workspace_kind ?? (t.irdms_project_id ? 'irdms' : 'normal'),
              displayName: ssoDisplayName,
              role: t.role,
              memberStatus: 'active' as const,
@@ -3421,6 +3422,7 @@ export async function startServer({
              memberStatus: 'active' as const,
              lifecycleState: 'active' as const,
              isDefaultTeam: true,
+             workspaceKind: 'normal',
            }] : []),
           ];
           workspaceTypes.learn(items);
@@ -5532,6 +5534,7 @@ export async function startServer({
     // workspace type it carries is memoized for the team-share invariant.
     listWorkspaceDirectory,
     fetchWorkspaceDirectory: fetchWorkspaceDirectoryForAccountSurface,
+    fetchFreshWorkspaceDirectory: workspaceDirectoryAuthority.fresh,
     refreshWorkspaceDirectoryAfterMutation:
       workspaceDirectoryAuthority.refreshAfterMutation,
     // Reuse the shared team-projects lister (which holds the shared vela-cli
@@ -8293,6 +8296,7 @@ const teamResourceListByKind = {
     sendApiError,
     dataDir: RUNTIME_DATA_DIR,
     db,
+    onWorkspaceMutation: workspaceDirectoryAuthority.refreshAfterMutation,
   });
 
   registerDaemonRoutes(app, {

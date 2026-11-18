@@ -21,10 +21,11 @@ describe('HDW community cover routing', () => {
   ])('routes publisher avatars through the active %s gateway, including cached entries without covers', async (mode, prefix) => {
     vi.stubEnv('NODE_ENV', mode);
     vi.stubEnv('OD_HDW_PATH_PREFIX', prefix);
+    const legacyBaseUrl = mode === 'production' ? 'https://pixso.hikvision.com.cn' : 'http://127.0.0.1:7002';
     const { normalizeHdwCommunityCoverUrls } = await import('../../src/http/hdw-community-cover.js');
     const plugins = [
-      { publisher: { avatarUrl: `http://pixso.hikvision.com.cn/hdw/api/community/avatar/${digest}` } },
-      { publisher: { avatarUrl: `https://pixso.hikvision.com.cn${prefix}/api/community/avatar/${digest}` } },
+      { publisher: { avatarUrl: `${legacyBaseUrl}/hdw/api/community/avatar/${digest}` } },
+      { publisher: { avatarUrl: `${legacyBaseUrl}${prefix}/api/community/avatar/${digest}` } },
       { publisher: { avatarUrl: `/hdw/api/community/avatar/${digest}` } },
       { publisher: { avatarUrl: 'https://images.example/avatar.jpg' } },
       { publisher: { avatarUrl: `https://images.example/hdw/api/community/avatar/${digest}` } },
@@ -48,7 +49,7 @@ describe('HDW community cover routing', () => {
     vi.stubEnv('OD_HDW_PATH_PREFIX', prefix);
     const fetcher = vi.fn(async (_input: unknown) => Response.json({
       code: 0,
-      data: { plugins: [{ name: 'project', coverUrl: `http://pixso.hikvision.com.cn/hdw/api/community/cover/${digest}` }] },
+      data: { plugins: [{ name: 'project', coverUrl: `http://127.0.0.1:7002/hdw/api/community/cover/${digest}` }] },
     }));
     vi.stubGlobal('fetch', fetcher);
     const { fetchHdwMarketplaceManifestText, HDW_MARKETPLACE_URL } = await import('../../src/http/hdw.js');
@@ -58,7 +59,11 @@ describe('HDW community cover routing', () => {
     const text = await fetchHdwMarketplaceManifestText(HDW_MARKETPLACE_URL, dir);
 
     expect(JSON.parse(text!).plugins[0].coverUrl).toBe(proxyUrl);
-    expect(String(fetcher.mock.calls[0]?.[0])).toBe(`https://pixso.hikvision.com.cn${prefix}/api/community/marketplace`);
+    expect(String(fetcher.mock.calls[0]?.[0])).toBe(
+      mode === 'production'
+        ? `https://pixso.hikvision.com.cn${prefix}/api/community/marketplace`
+        : `http://127.0.0.1:7002${prefix}/api/community/marketplace`,
+    );
   });
 
   it('normalizes returned covers, cloud digests, and local legacy digests together', async () => {
@@ -69,7 +74,7 @@ describe('HDW community cover routing', () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({
       code: 0,
       data: { plugins: [
-        { name: 'configured', coverUrl: `https://pixso.hikvision.com.cn/hik-plugin/hidesign-web-offical/hdw/api/community/cover/${digest}` },
+        { name: 'configured', coverUrl: `http://127.0.0.1:7002/hdw/api/community/cover/${digest}` },
         { name: 'loopback', coverUrl: `http://127.0.0.1:7002/hdw/api/community/cover/${digest}` },
         { name: 'relative', coverUrl: `/hdw/api/community/cover/${digest}` },
         { name: 'cloud', cover_digest: digest },

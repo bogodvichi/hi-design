@@ -8,6 +8,7 @@
 // not-yet-pulled shared project opens through the same pull-first path as the
 // All Projects grid.
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -58,19 +59,26 @@ export function ProjectSearchModal({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const id = window.setTimeout(() => inputRef.current?.focus(), 0);
     return () => window.clearTimeout(id);
   }, []);
 
+  const close = useCallback(() => {
+    onClose();
+    returnFocusRef.current?.focus();
+  }, [onClose]);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') close();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [close]);
 
   const filtered = useMemo(() => {
     const sorted = [...projects].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -120,6 +128,12 @@ export function ProjectSearchModal({
     <div data-dialog-backdrop=""
       className="project-search-backdrop"
       role="presentation"
+      onMouseDown={(event) => {
+        // Close only when the press lands on the scrim itself. Mousedown (not
+        // click) pairs with the card's stopPropagation below, so a drag that
+        // starts inside the card and releases on the mask won't dismiss it.
+        if (event.target === event.currentTarget) onClose();
+      }}
     >
       <div
         data-dialog-surface="standard"
@@ -141,6 +155,14 @@ export function ProjectSearchModal({
             onKeyDown={onInputKeyDown}
             data-testid="project-search-input"
           />
+          <button
+            data-dialog-part="close"
+            type="button"
+            aria-label={t('common.close')}
+            onClick={close}
+          >
+            <Icon name="close" size={16} aria-hidden />
+          </button>
         </div>
         <div data-dialog-part="body" className="project-search-results" role="listbox" ref={resultsRef}>
           {filtered.length === 0 ? (

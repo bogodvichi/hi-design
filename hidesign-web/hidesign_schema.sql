@@ -8,6 +8,7 @@ SET client_encoding = 'UTF8';
 -- ============================================================
 -- Drop existing tables
 -- ============================================================
+DROP TABLE IF EXISTS public.workspace_irdms_refs CASCADE;
 DROP TABLE IF EXISTS public.workspaces CASCADE;
 DROP TABLE IF EXISTS public.workspace_resource_shares CASCADE;
 DROP TABLE IF EXISTS public.workspace_project_shares CASCADE;
@@ -348,14 +349,27 @@ CREATE TABLE public.workspaces (
     workspace_name character varying(255) NOT NULL,
     owner_username character varying(128) NOT NULL,
     owner_displayname character varying(128),
+    description text NULL,
     created_at timestamp with time zone NOT NULL DEFAULT now(),
     updated_at timestamp with time zone NOT NULL DEFAULT now(),
-    CONSTRAINT workspaces_pkey PRIMARY KEY (workspace_id)
+    CONSTRAINT workspaces_pkey PRIMARY KEY (workspace_id),
+    CONSTRAINT workspaces_owner_username_workspace_name_key UNIQUE (owner_username, workspace_name)
+);
+
+-- Table: public.workspace_irdms_refs
+CREATE TABLE public.workspace_irdms_refs (
+    workspace_id character varying(64) NOT NULL,
+    irdms_project_id text NOT NULL,
+    description text NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT workspace_irdms_refs_pkey PRIMARY KEY (workspace_id)
 );
 
 -- ============================================================
 -- Foreign keys, unique & check constraints
 -- ============================================================
+ALTER TABLE public.workspace_irdms_refs ADD CONSTRAINT workspace_irdms_refs_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE;
 ALTER TABLE public.community_plugin_versions ADD CONSTRAINT community_plugin_versions_archive_digest_fkey FOREIGN KEY (archive_digest) REFERENCES blobs(digest);
 ALTER TABLE public.community_plugin_versions ADD CONSTRAINT community_plugin_versions_plugin_id_fkey FOREIGN KEY (plugin_id) REFERENCES community_plugins(id) ON DELETE CASCADE;
 ALTER TABLE public.community_plugin_versions ADD CONSTRAINT community_plugin_versions_plugin_id_version_key UNIQUE (plugin_id, version);
