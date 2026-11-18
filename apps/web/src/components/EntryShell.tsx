@@ -1396,7 +1396,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    setNewProjectOpen(true);
  }
 
- function startBlankProjectFromRail() {
+ function startBlankProjectFromRail(target?: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>) {
    void Promise.resolve(
      onCreateProject({
        name: t('common.untitled'),
@@ -1412,6 +1412,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
        // less blank project, and every other create path already tags its
        // fallback name with a `nameSource` the rename gate recognizes.
        metadata: { kind: 'other', nameSource: 'generated' },
+       ...target,
      }),
    ).catch((err) => {
      console.warn('Failed to create blank project from entry rail', err);
@@ -1854,7 +1855,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
                onOpenNewProject={(tab) => {
                  openNewProject(tab);
                }}
-               onStartBlankProject={startBlankProjectFromRail}
+               onStartBlankProject={() => startBlankProjectFromRail()}
                promptHandoff={homePromptHandoff}
                isSharedProject={isSharedProject}
                onProjectShared={markProjectShared}
@@ -2093,13 +2094,14 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
             <TeamSlotPlaceholder icon="settings" title={t('entry.navWorkspaceSettings')} />
           ) : null}
         {view === 'team-space' ? (
-          <TeamSpaceView teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+          <TeamSpaceView onCreateTask={(workspaceId, folderId) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId })} teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
        ) : null}
         {view === 'team-folder' ? (
-           <FolderView teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+           <FolderView onCreateTask={(workspaceId, folderId) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId })} teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
         {view === 'personal-all' ? (
         <PersonalAllView
+          onCreateTask={() => startBlankProjectFromRail()}
           tab={entryRoute.view === 'personal-all' ? entryRoute.tab : undefined}
           onOpenProject={onOpenProject}
           onDeleteProject={onDeleteProject}
@@ -2110,6 +2112,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
         ) : null}
        {view === 'personal-folder' ? (
          <PersonalFolderView
+           onCreateTask={(folderId) => startBlankProjectFromRail({ folderId })}
            folderId={entryRoute.folderId}
            onOpenProject={onOpenProject}
            onDeleteProject={onDeleteProject}

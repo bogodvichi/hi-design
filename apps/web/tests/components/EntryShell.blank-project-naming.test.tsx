@@ -20,6 +20,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
 
 import * as workspaceContextReads from '../../src/collab/useWorkspaceContext';
+import * as auth from '../../src/auth/auth';
+import * as deterministicId from '../../src/utils/deterministicId';
 import { EntryShell } from '../../src/components/EntryShell';
 import { I18nProvider } from '../../src/i18n';
 import type { AgentInfo, AppConfig, Project } from '../../src/types';
@@ -207,6 +209,7 @@ afterEach(() => {
   resetWorkspaceContextCache();
   resetTeamProjectsCache();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it('resolves one bound identity per workspace cohort while filling recent owners', async () => {
@@ -819,6 +822,46 @@ describe('EntryShell team project content readiness', () => {
 });
 
 describe('EntryShell blank-project creation tags nameSource', () => {
+  it.each([
+    { path: '/team/ws-1', button: 'New task', placement: { targetWorkspaceId: 'ws-1', targetFolderId: null } },
+    { path: '/team/ws-1/folder/folder-1', button: 'New project', placement: { targetWorkspaceId: 'ws-1', targetFolderId: 'folder-1' } },
+    { path: '/personal-all', button: 'New task', placement: {} },
+    { path: '/personal/folder/folder-1', button: 'New project', placement: { folderId: 'folder-1' } },
+  ])('creates a blank task in its project without returning home from $path', async ({ path, button, placement }) => {
+    vi.spyOn(auth, 'getStoredUsername').mockReturnValue('teammate');
+    vi.spyOn(deterministicId, 'getTeamMemberId').mockResolvedValue('wm-1');
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/workspace/directory')) {
+        const directory = workspaceDirectoryFixture([teamContext()]);
+        return jsonResponse({ ...directory, items: directory.items.map(item => ({ ...item, isDefaultTeam: true })) });
+      }
+      if (url.startsWith('/api/folders/folder-1?')) {
+        return jsonResponse({ data: { path: [{ folder_id: 'folder-1', folder_name: 'Drafts' }] } });
+      }
+      if (/\/api\/hdw\/api\/team\/ws-1\/member\//.test(url)) {
+        return jsonResponse({ code: 0, data: { workspace_member_id: 'wm-1', role: 'member' } });
+      }
+      if (url.startsWith('/api/hdw/api/folder/detail?')) {
+        return jsonResponse({ code: 0, data: { folder_id: 'folder-1', folder_name: 'Drafts', folder_pid: null } });
+      }
+      return baseFetch(input, init);
+    });
+    const props = renderAt(path);
+
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+
+    expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'Untitled',
+      skillId: null,
+      designSystemId: null,
+      metadata: { kind: 'other', nameSource: 'generated' },
+      ...placement,
+    }));
+    expect(window.location.pathname).toBe(path);
+  });
+
   it('tags the Drafts empty-state "New project" CTA as generated', async () => {
     const props = renderAt('/drafts');
 

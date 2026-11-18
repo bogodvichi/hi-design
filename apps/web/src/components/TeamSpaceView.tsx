@@ -38,13 +38,6 @@ import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
 import { projectCollectionTitleHint } from './project-collection-context';
 import styles from './TeamSpaceView.module.css';
 
-const FOLDER_CONTEXT_KEY = 'od:home-folder-context';
-
-function buildDisplayPath(names: string[]): string {
-  if (names.length <= 2) return names.join(' / ');
-  return `${names[0]} / ... / ${names[names.length - 1]}`;
-}
-
 type TeamTab = 'projects' | 'library' | 'deliverables' | 'members';
 
 interface TabDef {
@@ -93,6 +86,7 @@ interface Props {
  teamId?: string;
  tab?: string;
  onInvite?: () => void;
+ onCreateTask?: (workspaceId: string, folderId: string | null) => void;
  designSystems?: DesignSystemSummary[];
  onOpenProject?: (
    id: string,
@@ -108,7 +102,7 @@ interface Props {
   ) => Promise<void> | void;
 }
 
-export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
+export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
   const t = useT();
   const routeTab = tab === 'library' || tab === 'deliverables' || tab === 'members' ? tab : 'projects';
   const [activeTab, setActiveTab] = useState<TeamTab>(routeTab);
@@ -300,16 +294,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             type="button"
             className={styles.solidBtn}
             onClick={() => {
-              if (teamId && title) {
-                localStorage.setItem(FOLDER_CONTEXT_KEY, JSON.stringify({
-                  workspaceId: teamId,
-                  workspaceName: title,
-                  folderId: null,
-                  folderPath: title,
-                }));
-                window.dispatchEvent(new Event('od:folder-context-changed'));
-              }
-              navigate({ kind: 'home', view: 'home' });
+              if (teamId) onCreateTask?.(teamId, null);
             }}
           >
             <Icon name="plus" size={16} aria-hidden />
@@ -1724,6 +1709,7 @@ function MembersTable({
 // ---------------------------------------------------------------------------
 
 interface FolderViewProps {
+  onCreateTask?: (workspaceId: string, folderId: string | null) => void;
   teamId?: string;
   folderId?: string;
   designSystems?: DesignSystemSummary[];
@@ -1741,7 +1727,7 @@ interface FolderViewProps {
   ) => Promise<void> | void;
 }
 
-export function FolderView({ teamId, folderId, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: FolderViewProps) {
+export function FolderView({ teamId, folderId, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: FolderViewProps) {
   const t = useT();
   const [breadcrumb, setBreadcrumb] = useState<BreadcrumbItem[]>([]);
   const [teamName, setTeamName] = useState<string | null>(null);
@@ -1896,20 +1882,7 @@ export function FolderView({ teamId, folderId, designSystems = [], onOpenProject
             type="button"
             className={styles.solidBtn}
             onClick={() => {
-              if (teamId && folderId) {
-                const names = breadcrumb.map((b) => b.folderName).filter(Boolean);
-                const displayPath = teamName?.trim()
-                  ? buildDisplayPath([teamName.trim(), ...names])
-                  : buildDisplayPath(names);
-                localStorage.setItem(FOLDER_CONTEXT_KEY, JSON.stringify({
-                  workspaceId: teamId,
-                  workspaceName: teamName?.trim() || '',
-                  folderId,
-                  folderPath: displayPath,
-                }));
-                window.dispatchEvent(new Event('od:folder-context-changed'));
-              }
-              navigate({ kind: 'home', view: 'home' });
+              if (teamId && folderId) onCreateTask?.(teamId, folderId);
             }}
           >
             <Icon name="plus" size={16} aria-hidden />
