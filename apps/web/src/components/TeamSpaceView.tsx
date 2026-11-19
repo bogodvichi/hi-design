@@ -22,6 +22,7 @@ import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMemb
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 import { FolderCardMenu } from './FolderCardMenu';
 import { ShareFolderDialog } from './ShareFolderDialog';
+import { ProjectConfigDialog } from './ProjectConfigDialog';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
@@ -123,6 +124,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
+  const [showProjectSettings, setShowProjectSettings] = useState(false);
   const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
   const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
   const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
@@ -325,7 +327,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
           <button
             type="button"
             className={styles.outlineBtn}
-            onClick={() => {}}
+            onClick={() => setShowProjectSettings(true)}
           >
             <Icon name="settings" size={16} aria-hidden />
             <span>{t('teamSpace.projectSettings')}</span>
@@ -413,6 +415,15 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
           />
         ) : null}
       </div>
+      {showProjectSettings && teamId ? (
+        <ProjectConfigDialog
+          onClose={() => setShowProjectSettings(false)}
+          teamId={teamId}
+          title={title}
+          workspaceContext={teamWorkspaceContext}
+          operator={operator}
+        />
+      ) : null}
     </section>
   );
 }

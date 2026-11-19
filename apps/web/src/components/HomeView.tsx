@@ -316,6 +316,7 @@ interface Props {
   // HomeView itself never imports them; EntryShell threads them
   // through so the dispatcher can stay declarative.
   onOpenNewProject?: (tab: 'template') => void;
+  onOpenNewTeam?: () => void;
   onStartBlankProject?: () => Promise<void> | void;
   promptHandoff?: HomePromptHandoff | null;
   /** The one shared-state answer for the home strip's cards. Owned by EntryShell
@@ -630,6 +631,7 @@ export function HomeView({
   onOpenIntegrations,
   onOpenMcp,
   onOpenNewProject,
+  onOpenNewTeam,
   onStartBlankProject,
   promptHandoff,
   isSharedProject,
@@ -3623,6 +3625,7 @@ const handleMcpOpen = useCallback(() => {
         error={error}
         workingDir={workingDir}
         recentDirs={recentDirs}
+        onOpenNewTeam={() => onOpenNewTeam?.()}
         onPickWorkingDir={handlePickWorkingDir}
         onPickLocalCodeDir={handlePickLocalCodeDir}
         onSelectRecentWorkingDir={(dir) => {

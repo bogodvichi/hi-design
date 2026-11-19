@@ -1671,6 +1671,44 @@ export function EntryNavRail({
     void loadWorkspaceDirectory();
   }, [teamOpen, railIdentity]);
 
+  useEffect(() => {
+    function openNewTeam() {
+      setNewTeamOpen(true);
+    }
+
+    window.addEventListener('hdw:open-new-team', openNewTeam);
+    return () => window.removeEventListener('hdw:open-new-team', openNewTeam);
+  }, []);
+
+  // Project settings can rename a workspace without refetching the directory.
+  // Keep both the rendered list and the module cache in step so reopening the
+  // switcher does not flash the old name back into place.
+  useEffect(() => {
+    function applyWorkspaceRename(event: Event) {
+      const detail = (event as CustomEvent<{ teamId?: unknown; newName?: unknown }>).detail;
+      const teamId = typeof detail?.teamId === 'string' ? detail.teamId.trim() : '';
+      const newName = typeof detail?.newName === 'string' ? detail.newName.trim() : '';
+      if (!teamId || !newName) return;
+
+      setWorkspaceItems((prev) => {
+        if (!prev.some((item) => item.workspaceId === teamId)) return prev;
+        return prev.map((item) =>
+          item.workspaceId === teamId ? { ...item, workspaceName: newName } : item,
+        );
+      });
+
+      const context = contextRef.current;
+      if (cachedWorkspaceDirectory && workspaceDirectoryBelongsTo(cachedWorkspaceDirectory, context)) {
+        cachedWorkspaceDirectory = cachedWorkspaceDirectory.map((item) =>
+          item.workspaceId === teamId ? { ...item, workspaceName: newName } : item,
+        );
+      }
+    }
+
+    window.addEventListener('hdw:team-renamed', applyWorkspaceRename);
+    return () => window.removeEventListener('hdw:team-renamed', applyWorkspaceRename);
+  }, []);
+
   // The account-directory event is delivered through the already-shared local
   // Workspace EventSource. It stays mounted while the switcher is closed, so a
   // remote create/join/rename/removal updates the cached list immediately. A

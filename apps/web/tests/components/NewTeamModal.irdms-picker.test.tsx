@@ -33,6 +33,7 @@ afterEach(() => {
 });
 
 const rows = Array.from({ length: 7 }, (_, index) => ({
+  projId: index === 0 ? 'IR-ID-1' : undefined,
   projNum: `IR-${index + 1}`,
   projName: index === 6 ? '核心平台项目' : `项目${index + 1}`,
 }));
@@ -197,7 +198,7 @@ describe('NewTeamModal IRDMS picker', () => {
     const [, createInit] = createCall!;
     expect(JSON.parse(String(createInit?.body))).toEqual(expect.objectContaining({
       workspace_name: '项目1',
-      irdms_project_id: null,
+      irdms_project_id: 'IR-1',
       irdms_project_num: 'IR-1',
       description: '项目描述',
       owner_username: 'alice',

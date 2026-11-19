@@ -179,4 +179,116 @@ describe('test/app/controller/api/team.test.js', () => {
     assert(hasIrdmsJoin);
     assert(queryCalls.find((call) => call.method === 'select').args.includes('ir.irdms_project_id'));
   });
+
+  it('returns the bound IRDMS description with team details', async () => {
+    const builderFor = (table) => ({
+      where: () => ({
+        first: async () => (table === 'workspaces' ? {
+          workspace_id: 'workspace-1',
+          workspace_name: 'IRDMS workspace',
+          description: null,
+        } : {
+          irdms_project_id: 'IRDMS-ID',
+          description: 'Bound IRDMS description',
+        }),
+      }),
+    });
+    const controller = Object.create(TeamController.prototype);
+    controller.ctx = {
+      params: { workspace_id: 'workspace-1' },
+      logger: { error: () => {} },
+    };
+    controller.getKnex = () => builderFor;
+
+    await controller.detail();
+
+    assert.strictEqual(controller.ctx.body.code, 0);
+    assert.strictEqual(controller.ctx.body.data.description, 'Bound IRDMS description');
+    assert.strictEqual(controller.ctx.body.data.irdms_project_id, 'IRDMS-ID');
+  });
+
+  describe('rename', () => {
+    function createRenameController(body, irdmsRef = null) {
+      let patch;
+      const builderFor = (table) => ({
+        where(condition) {
+          return {
+            async first() {
+              return table === 'workspace_irdms_refs' ? irdmsRef : null;
+            },
+            async update(row) {
+              patch = row;
+              return [{ workspace_id: condition.workspace_id }];
+            },
+          };
+        },
+      });
+      const controller = Object.create(TeamController.prototype);
+      controller.ctx = {
+        request: { body },
+        logger: { error: () => {} },
+      };
+      controller.getKnex = () => builderFor;
+      controller._checkOperator = async () => ({ member: { role: 'owner' } });
+      return { controller, patch: () => patch };
+    }
+
+    it('updates the description and name of another project', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed workspace',
+        operator_member_id: 'member-1',
+        description: '  Updated description  ',
+      });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().workspace_name, 'Renamed workspace');
+      assert.strictEqual(patch().description, 'Updated description');
+      assert(patch().updated_at instanceof Date);
+    });
+
+    it('clears the description of another project', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed workspace',
+        operator_member_id: 'member-1',
+        description: '   ',
+      });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().description, null);
+    });
+
+    it('does not move an IRDMS description to workspaces', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed IRDMS workspace',
+        operator_member_id: 'member-1',
+        description: 'Do not store here',
+      }, { irdms_project_id: 'IRDMS-ID' });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().workspace_name, 'Renamed IRDMS workspace');
+      assert(!('description' in patch()));
+    });
+
+    it('preserves an omitted description for another project', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed workspace',
+        operator_member_id: 'member-1',
+      });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert(!('description' in patch()));
+    });
+  });
 });

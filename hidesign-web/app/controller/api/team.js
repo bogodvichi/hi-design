@@ -195,10 +195,15 @@ class TeamController extends Controller {
     }
   }
 
-  // 修改团队名称
+  // 修改团队名称;普通项目可同时更新描述,IRDMS 描述仍保留在关联表
   async rename() {
     const { ctx } = this;
-    const { workspace_id: workspaceId, workspace_name: workspaceName, operator_member_id: operatorId } = ctx.request.body;
+    const {
+      workspace_id: workspaceId,
+      workspace_name: workspaceName,
+      operator_member_id: operatorId,
+      description,
+    } = ctx.request.body;
 
     if (!workspaceId || !workspaceName) {
       ctx.body = { code: -1, msg: 'FAIL', error: '缺少必要参数 workspace_id 或 workspace_name' };
@@ -206,16 +211,27 @@ class TeamController extends Controller {
     }
 
     try {
-      // owner 或 admin 可改名
+      // owner 或 admin 可修改项目信息
       const check = await this._checkOperator(operatorId, workspaceId, ['owner', 'admin']);
       if (check.error) {
         ctx.body = { code: -1, msg: 'FAIL', error: check.error };
         return;
       }
       const now = new Date();
+      const irdmsRef = await this.getKnex()('workspace_irdms_refs')
+        .where({ workspace_id: workspaceId })
+        .first();
+      const patch = { workspace_name: workspaceName, updated_at: now };
+      if (!irdmsRef) {
+        const hasDescription = 'description' in ctx.request.body;
+        if (hasDescription) {
+          const normalizedDescription = typeof description === 'string' ? description.trim() : '';
+          patch.description = normalizedDescription || null;
+        }
+      }
       const updated = await this.getKnex()('workspaces')
         .where({ workspace_id: workspaceId })
-        .update({ workspace_name: workspaceName, updated_at: now }, ['workspace_id']);
+        .update(patch, ['workspace_id']);
 
       if (updated.length === 0) {
         ctx.body = { code: -1, msg: 'FAIL', error: '团队不存在' };
@@ -488,7 +504,18 @@ class TeamController extends Controller {
         ctx.body = { code: -1, msg: 'FAIL', error: '团队不存在' };
         return;
       }
-      ctx.body = { code: 0, msg: 'SUCCESS', data: ws };
+      const irdmsRef = await k('workspace_irdms_refs')
+        .where({ workspace_id: workspaceId })
+        .first();
+      ctx.body = {
+        code: 0,
+        msg: 'SUCCESS',
+        data: {
+          ...ws,
+          description: irdmsRef ? irdmsRef.description : ws.description,
+          irdms_project_id: irdmsRef?.irdms_project_id ?? null,
+        },
+      };
     } catch (err) {
       ctx.logger.error('Team detail error:', err);
       ctx.body = { code: -1, msg: 'FAIL', error: err.message };

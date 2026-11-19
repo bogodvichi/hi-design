@@ -1855,7 +1855,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
                onOpenNewProject={(tab) => {
                  openNewProject(tab);
                }}
-               onStartBlankProject={() => startBlankProjectFromRail()}
+                onOpenNewTeam={() => {
+                  window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
+                }}
+               onStartBlankProject={startBlankProjectFromRail}
                promptHandoff={homePromptHandoff}
                isSharedProject={isSharedProject}
                onProjectShared={markProjectShared}

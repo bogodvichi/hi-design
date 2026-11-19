@@ -40,6 +40,19 @@
   overflow: hidden;
 }
 
+/* Match the desktop header while keeping the updater above the drag band. */
+.bootSurface::before,
+.backdrop::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 52px;
+  z-index: 2;
+  -webkit-app-region: drag;
+}
+
 /* Left panel: full-height image, golden-ratio split (~38%). */
 .splitImage {
   flex: 0 0 38.2%;
