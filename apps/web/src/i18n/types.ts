@@ -4046,6 +4046,12 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspace.focusMode': string;
   'workspace.showChat': string;
   'workspace.closeTab': string;
+  'workspace.tabsPrevious': string;
+  'workspace.tabsNext': string;
+  'workspace.closeOtherTabs': string;
+  'workspace.closeTabsToRight': string;
+  'workspace.closeAllTabs': string;
+  'workspace.reopenClosedTab': string;
   'workspace.deleteFileConfirm': string;
   'workspace.readonlyNotice': string;
   'workspace.readonlyNoticeBy': string;

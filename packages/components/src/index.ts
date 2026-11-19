@@ -1,5 +1,7 @@
 export { Button } from './button';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './button';
+export { FileTabsViewport } from './file-tabs-viewport';
+export type { FileTabsViewportProps } from './file-tabs-viewport';
 export { FilterChip, FilterChipCount } from './filter-chip';
 export type { FilterChipProps } from './filter-chip';
 export {
