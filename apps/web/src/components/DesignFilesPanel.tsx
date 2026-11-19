@@ -6,6 +6,7 @@ import { useAnalytics } from '../analytics/provider';
 import { trackFileManagerClick } from '../analytics/events';
 import { useT } from '../i18n';
 import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
+import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { projectFileUrl, projectRawUrl } from '../providers/registry';
@@ -482,6 +483,7 @@ export function DesignFilesPanel({
   onNavStateChange,
 }: Props) {
   const { workspaceContext } = useProjectCollabContext();
+  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext);
   const t = useT();
   const analytics = useAnalytics();
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -1506,6 +1508,12 @@ export function DesignFilesPanel({
                 {t('designFiles.downloadSelected', { n: selected.size })}
               </span>
               <div className="df-batch-actions">
+                {libraryCapture.available ? (
+                  <button type="button" disabled={libraryCapture.importing} onClick={() => void libraryCapture.importTaskFiles(projectId, [...selected])}>
+                    <Icon name="import" size={13} />
+                    <span>{t('workspaceLibrary.saveToLibrary')}</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -1803,6 +1811,7 @@ export function DesignFilesPanel({
           </div>
         ) : null}
       </div>
+      {libraryCapture.dialog}
       {menuPos ? (
         <div
           data-testid="design-file-menu-popover"
@@ -1845,6 +1854,15 @@ export function DesignFilesPanel({
               ? t('designFiles.copiedLocalPath')
               : t('designFiles.copyLocalPath')}
           </button>
+          {libraryCapture.available ? (
+            <button type="button" disabled={libraryCapture.importing} onClick={() => {
+              const name = menuPos.name;
+              setMenuPos(null);
+              void libraryCapture.importTaskFiles(projectId, [name]);
+            }}>
+              {t('workspaceLibrary.saveToLibrary')}
+            </button>
+          ) : null}
           <a
             href={projectFileUrl(projectId, menuPos.name, workspaceContext)}
             download={menuPos.name}

@@ -5,6 +5,8 @@ import { forwardRef, useImperativeHandle } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppliedPluginSnapshot, SkillSummary } from '@open-design/contracts';
+import { CollabProvider } from '../../src/collab/collab-context';
+import { workspaceContextFixture } from '../helpers/workspace-context';
 import { ChatPane, buildRunErrorDiagnosticText, retryableAssistantMessage } from '../../src/components/ChatPane';
 import { DESIGN_SYSTEM_WORKSPACE_PROMPT_PREFIX } from '../../src/design-system-auto-prompt';
 import { readExpandedIndexCss } from '../helpers/read-expanded-css';
@@ -273,6 +275,33 @@ afterEach(() => {
 });
 
 describe('ChatPane streaming state', () => {
+  it('offers project revision capture after completion and keeps it out of personal tasks', () => {
+    sessionStorage.setItem('open-design:auth-session', JSON.stringify({ version: 1, username: 'revision-user', loginAt: 1 }));
+    const team = workspaceContextFixture({ workspaceId: 'revision-team', workspaceMemberId: 'revision-member' });
+    const props = {
+      messages: [{ id: 'assistant-revision', role: 'assistant' as const, content: 'Done', createdAt: 1 }],
+      error: null, projectId: 'project-1', projectFiles: [],
+      onEnsureProject: async () => 'project-1', onSend: vi.fn(), onStop: vi.fn(),
+      conversations, activeConversationId: 'conv-1', onSelectConversation: vi.fn(),
+      onDeleteConversation: vi.fn(), projectMetadata,
+    };
+    const collab = {
+      workspaceContext: team, workspaceContextLoading: false, enabled: true, member: null,
+      present: [], publishedVersion: null, syncState: null, viewerOnly: false,
+      writerAuthority: 'allowed' as const, isOwner: true, isEffectiveOwner: true,
+      isSharedNonOwner: false, ownerDisplayName: null, ownerRole: null, downloadPending: false,
+      reportChange: vi.fn(), requestPublish: vi.fn(), refreshPresence: vi.fn(), checkStatusNow: vi.fn(),
+    };
+    const view = render(<CollabProvider value={collab}><ChatPane {...props} streaming /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    view.rerender(<CollabProvider value={collab}><ChatPane {...props} streaming={false} /></CollabProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'workspaceLibrary.revision' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'workspaceLibrary.cancel' }));
+    view.rerender(<CollabProvider value={{ ...collab, workspaceContext: { ...team, workspaceType: 'personal' } }}><ChatPane {...props} streaming={false} /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+  });
+
   it('hides the portaled composer with the pane without remounting its draft', () => {
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('chat-composer-slot') || this.classList.contains('chat-composer-fixed-layer')

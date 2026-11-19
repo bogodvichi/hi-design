@@ -24,6 +24,10 @@
   padding-top: 2px;
 }
 
+.headerActionSlot {
+  display: contents;
+}
+
 .titleBlock {
   display: flex;
   flex-direction: column;
@@ -216,6 +220,26 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.headerGroup {
+  display: contents;
+}
+
+.libraryHeader {
+  position: sticky;
+  top: 0;
+  /* Keep the pinned title above the entry page's scroll-blur band (20). */
+  z-index: 21;
+  display: flow-root;
+  margin-top: -24px;
+  padding: 24px 0 18px;
+  background: var(--app-wash, var(--bg));
+  background-attachment: fixed;
+}
+
+.libraryHeader > .typeTabsRow {
+  margin-bottom: 0;
 }
 
 .panel {
