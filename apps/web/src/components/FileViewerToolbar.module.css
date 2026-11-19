@@ -1,7 +1,7 @@
 /* File-viewer chrome only: popup menus and the view switch own their sizing. */
 .toolbar.toolbar.toolbar :where(button, a):not(:where(
   [data-view-mode-switch] *, [role='menu'] *, [role='listbox'] *, [role='dialog'] *,
-  :global(.share-menu-popover) *, :global(.present-menu) *, :global(.zoom-menu-popover) *
+  :global(.share-menu-popover) *, :global(.present-menu) *, :global(.zoom-menu-popover) *, :global(.handoff-wrap) *
 )) {
   box-sizing: border-box;
   display: inline-flex;
@@ -47,6 +47,29 @@
 
 .toolbar :global(.viewer-toolbar-left) { min-width: 0; flex-shrink: 0; }
 .toolbar :global(.viewer-toolbar-actions) { min-width: 0; margin-left: auto; gap: 4px; }
+
+.toolbar.toolbar.toolbar .primary.primary {
+  background: var(--text-strong);
+  border-color: var(--text-strong);
+  color: var(--bg-app);
+  &:hover:not(:disabled) { background: var(--text-strong); border-color: var(--text-strong); color: var(--brand); }
+}
+.zoomRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; font-size: 13px; }
+.zoomControls { display: flex; align-items: center; gap: 6px; }
+.zoomStepper { display: flex; align-items: center; height: 28px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.zoomStepper button, .zoomReset {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-muted);
+  &:hover:not(:disabled) { background: var(--bg-subtle); color: var(--text); }
+  &:disabled { opacity: .35; cursor: default; }
+}
+.zoomStepper input {
+  width: 58px; height: 26px; padding: 0 2px; border: 0;
+  border-inline: 1px solid var(--border); border-radius: 0;
+  background: transparent; color: var(--text); text-align: center; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.pixsoBridge { position: absolute; left: -10000px; top: -10000px; border: 0; pointer-events: none; }
 
 @container (max-width: 600px) {
   .toolbar :global(.viewer-toolbar-actions > .viewer-meta) { display: none; }

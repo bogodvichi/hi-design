@@ -1,0 +1,77 @@
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
+import { ActionMenu, type ActionMenuEntry } from '@open-design/components';
+import { useT } from '../i18n';
+import { RemixIcon } from './RemixIcon';
+import styles from './FileViewerToolbar.module.css';
+
+/** Kept-alive viewers must never leave an action popup over another file. */
+export const FileViewerActionsActiveContext = createContext(true);
+
+interface ToolbarAction {
+  active?: boolean;
+  disabled?: boolean;
+  title?: string;
+  onClick: (button: HTMLButtonElement) => void;
+}
+
+export interface FileViewerActionBarProps {
+  edit?: ToolbarAction;
+  comments?: ToolbarAction & { count: number; ref?: RefObject<HTMLButtonElement> };
+  share?: ToolbarAction & { label: string; panel?: ReactNode; ref?: RefObject<HTMLDivElement> };
+  openWith?: ReactNode;
+  groups: ActionMenuEntry[][];
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  submenuId?: string | null;
+  onSubmenuChange?: (id: string | null) => void;
+  triggerRef?: RefObject<HTMLButtonElement>;
+}
+
+export function FileViewerActionBar({ edit, comments, share, openWith, groups, open: controlledOpen, onOpenChange: controlledOnOpenChange, submenuId: controlledSubmenuId, onSubmenuChange: controlledOnSubmenuChange, triggerRef }: FileViewerActionBarProps) {
+  const t = useT();
+  const active = useContext(FileViewerActionsActiveContext);
+  const ownRef = useRef<HTMLButtonElement>(null);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const [ownSubmenuId, setOwnSubmenuId] = useState<string | null>(null);
+  const open = controlledOpen ?? ownOpen;
+  const onOpenChange = controlledOnOpenChange ?? setOwnOpen;
+  const submenuId = controlledSubmenuId === undefined ? ownSubmenuId : controlledSubmenuId;
+  const onSubmenuChange = controlledOnSubmenuChange ?? setOwnSubmenuId;
+  const anchorRef = triggerRef ?? ownRef;
+  const close = () => { onOpenChange(false); onSubmenuChange(null); };
+  useEffect(() => {
+    if (!active) { onOpenChange(false); onSubmenuChange(null); }
+  }, [active]);
+  return <div className="viewer-toolbar-actions">
+    {edit ? <button type="button" data-testid="manual-edit-mode-toggle"
+      className={`viewer-action viewer-action-icon od-tooltip${edit.active ? ' active' : ''}`}
+      aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)} disabled={edit.disabled}
+      data-tooltip={edit.title ?? t('fileViewer.edit')} data-tooltip-placement="bottom"
+      onClick={event => { close(); edit.onClick(event.currentTarget); }}><RemixIcon name="edit-line" size={14} /></button> : null}
+    {comments ? <button type="button" ref={comments.ref} data-testid="chrome-comment-panel-toggle"
+      className={`viewer-action viewer-action-icon viewer-comment-toggle od-tooltip${comments.active ? ' active' : ''}`}
+      aria-label={`${t('chat.tabComments')} (${comments.count})`} aria-pressed={Boolean(comments.active)} disabled={comments.disabled}
+      data-tooltip={comments.title ?? t('chat.tabComments')} data-tooltip-placement="bottom"
+      onClick={event => { close(); comments.onClick(event.currentTarget); }}><RemixIcon name="message-3-line" size={14} /></button> : null}
+    <button type="button" ref={anchorRef} className="viewer-action viewer-action-icon od-tooltip"
+      aria-label={t('nextStep.more')} aria-haspopup="menu" aria-expanded={open}
+      data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom"
+      onClick={event => { event.currentTarget.focus(); onSubmenuChange(null); onOpenChange(!open); }}
+      onKeyDown={event => {
+        if (event.key !== 'ArrowDown') return;
+        event.preventDefault(); onOpenChange(true);
+        requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-action-menu-id]')?.focus());
+      }}><RemixIcon name="more-2-line" size={14} /></button>
+    {share ? <div className="share-menu" ref={share.ref}><button type="button" className={`viewer-action ${styles.primary}`} aria-label={share.label}
+      disabled={share.disabled} title={share.title}
+      onClick={event => { close(); share.onClick(event.currentTarget); }}>
+      <RemixIcon name="share-forward-line" size={14} /><span>{share.label}</span>
+    </button>{share.panel}</div> : null}
+    {openWith}
+    {active && open && typeof document !== 'undefined' ? createPortal(<ActionMenu label={t('nextStep.more')}
+      groups={groups} anchorRef={anchorRef} open={open} onClose={close}
+      submenuIndicator={<RemixIcon name="arrow-right-s-line" size={14} />}
+      submenuId={submenuId} onSubmenuChange={onSubmenuChange} />, document.body) : null}
+  </div>;
+}

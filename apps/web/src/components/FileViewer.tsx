@@ -5,6 +5,9 @@ import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
 import { Button, Input, Select, ViewModeSwitch } from '@open-design/components';
 import toolbarStyles from './FileViewerToolbar.module.css';
+import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
+import { FileViewerZoomControls } from './FileViewerZoomControls';
+import type { ActionMenuEntry } from '@open-design/components';
 import {
   getLatestHostPreviewNavigationFailure,
   subscribeHostPreviewNavigationFailure,
@@ -1867,7 +1870,7 @@ function FileViewerLoading() {
 // preview iframes below are the most expensive thing on screen. Relies on
 // FileWorkspace passing identity-stable props (see the activeFile* memos
 // there).
-export const FileViewer = memo(function FileViewer({
+function FileViewerContent({
   projectId,
   projectKind,
   file,
@@ -2063,6 +2066,12 @@ export const FileViewer = memo(function FileViewer({
     return <DocumentPreviewViewer projectId={projectId} file={file} />;
   }
   return <BinaryViewer projectId={projectId} file={file} />;
+}
+
+export const FileViewer = memo(function FileViewer(props: Props) {
+  return <FileViewerActionsActiveContext.Provider value={props.workspaceActive ?? true}>
+    <FileViewerContent {...props} />
+  </FileViewerActionsActiveContext.Provider>;
 });
 
 export function LiveArtifactViewer({
@@ -3270,23 +3279,25 @@ function FileActions({
   const t = useT();
   const { workspaceContext } = useProjectCollabContext();
   return (
-    <div className="viewer-toolbar-actions">
-      <a
-        className="ghost-link"
+    <FileViewerActionBar groups={[[
+      { id: 'download', label: t('fileViewer.download'), content:       <a
+        className="share-menu-item" role="menuitem"
         href={projectFileUrl(projectId, file.name, workspaceContext)}
         download={file.name}
       >
         {t('fileViewer.download')}
-      </a>
+      </a> },
+      { id: 'open', label: t('fileViewer.openInNewTab'), content:
       <a
-        className="ghost-link"
+        className="share-menu-item" role="menuitem"
         href={projectFileUrl(projectId, file.name, workspaceContext)}
         target="_blank"
         rel="noreferrer noopener"
       >
-        {t('fileViewer.open')}
+        {t('fileViewer.openInNewTab')}
       </a>
-    </div>
+ },
+    ]]} />
   );
 }
 
@@ -7453,73 +7464,60 @@ function ReactComponentViewer({
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} /> },
             ]} />
         </div>
-        <div className="viewer-toolbar-actions">
-          <button
-            type="button"
-            className="icon-only od-tooltip"
-            onClick={() => setReloadKey((n) => n + 1)}
-            title={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip-placement="bottom"
-            aria-label={`${t('fileViewer.reloadAria')} ${t('fileViewer.preview')}`}
-          >
-            <Icon name="reload" size={14} />
-          </button>
-          <span className="viewer-meta">
-            {t('fileViewer.reactMeta', { size: humanSize(file.size) })}
-          </span>
-          {source !== null ? (
-            <>
-              <span className="viewer-divider" aria-hidden />
-              <div className="share-menu chrome-share-menu chrome-share-menu--unified" ref={shareRef}>
-                {/* Share and Export are separate toolbar intents again (the
-                    0.18.0 unified tabs buried Export one level deep); they
-                    still share one popover shell so switching keeps the menu
-                    anchored in place. Export leads — it is the far more used
-                    of the two (see the chrome header copy). */}
-                {(['export', 'share'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    // Export leads and Share is the quieter neighbour — the same
-                    // hierarchy the Html chrome gets from `chrome-action-dark` on
-                    // Export only. One shared class here would give both intents
-                    // the accent fill and flatten that distinction.
-                    className={
-                      tab === 'export'
-                        ? 'viewer-action primary viewer-action-export od-tooltip'
-                        : 'viewer-action od-tooltip'
-                    }
-                    aria-haspopup="menu"
-                    aria-expanded={shareMenuOpen && unifiedActionTab === tab}
-                    disabled={viewerOnly}
-                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                    data-tooltip={
-                      viewerOnly
-                        ? viewerOnlyDisabledTitle
-                        : tab === 'share'
-                          ? t('fileViewer.unifiedShareTab')
-                          : t('fileViewer.unifiedExportTab')
-                    }
-                    data-tooltip-placement="bottom"
-                    onClick={() => {
-                      setShareMenuOpen((v) => !(v && unifiedActionTab === tab));
-                      setUnifiedActionTab(tab);
-                    }}
-                  >
-                    <span className="export-action-spacer" aria-hidden />
-                    <span>
-                      {tab === 'share'
-                        ? t('fileViewer.unifiedShareTab')
-                        : t('fileViewer.unifiedExportTab')}
-                    </span>
-                    <RemixIcon name="arrow-down-s-line" size={14} />
-                  </button>
-                ))}
-                {shareMenuOpen ? (
-                  <div className="share-menu-popover chrome-unified-popover" role="menu">
-                    {unifiedActionTab === 'share' ? (
-                      <div className="chrome-unified-panel chrome-unified-panel--share">
+        <FileViewerActionBar groups={source !== null ? [[{ id: 'export', label: t('fileViewer.unifiedExportTab'),
+          icon: <RemixIcon name="download-line" size={15} />, disabled: viewerOnly,
+          title: viewerOnly ? viewerOnlyDisabledTitle : undefined, submenu: <div className="chrome-unified-panel">
+                        <button
+                          type="button"
+                          className="share-menu-item"
+                          role="menuitem"
+                          disabled={viewerOnly}
+                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
+                          onClick={() => {
+                            if (viewerOnly) return;
+                            setShareMenuOpen(false);
+                            exportAsJsx(source, exportTitle, sourceExtension);
+                          }}
+                        >
+                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                          <span>{t('fileViewer.exportJsx')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="share-menu-item"
+                          role="menuitem"
+                          disabled={viewerOnly}
+                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
+                          onClick={() => {
+                            if (viewerOnly) return;
+                            setShareMenuOpen(false);
+                            exportReactComponentAsHtml(source, exportTitle);
+                          }}
+                        >
+                          <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                          <span>{t('fileViewer.exportReactHtml')}</span>
+                        </button>
+                        <div className="share-menu-divider" />
+                        <button
+                          type="button"
+                          className="share-menu-item"
+                          role="menuitem"
+                          disabled={viewerOnly}
+                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
+                          onClick={() => {
+                            if (viewerOnly) return;
+                            setShareMenuOpen(false);
+                            exportReactComponentAsZip(source, exportTitle, sourceExtension);
+                          }}
+                        >
+                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                          <span>{t('fileViewer.exportZip')}</span>
+                        </button>
+                      </div> }]] : []}
+          share={source !== null ? { label: t('fileViewer.unifiedShareTab'), disabled: viewerOnly, ref: shareRef,
+            title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
+            onClick: () => { setUnifiedActionTab('share'); setShareMenuOpen(value => !value); },
+            panel: shareMenuOpen ? <div className="share-menu-popover chrome-unified-popover" role="menu"><div className="chrome-unified-panel chrome-unified-panel--share">
                         {/* Sharing a project INTO a workspace needs a team on the other
                             end — a personal workspace has none, so `setWorkspaceShareAccess`
                             (moveWorkspaceProject → visibility: 'team') always fails there
@@ -7691,76 +7689,10 @@ function ReactComponentViewer({
                         </>
                         ) : null}
                       </div>
-                    ) : null}
-                    {unifiedActionTab === 'export' ? (
-                      <div className="chrome-unified-panel">
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            if (viewerOnly) return;
-                            setShareMenuOpen(false);
-                            exportAsJsx(source, exportTitle, sourceExtension);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
-                          <span>{t('fileViewer.exportJsx')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            if (viewerOnly) return;
-                            setShareMenuOpen(false);
-                            exportReactComponentAsHtml(source, exportTitle);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
-                          <span>{t('fileViewer.exportReactHtml')}</span>
-                        </button>
-                        <div className="share-menu-divider" />
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            if (viewerOnly) return;
-                            setShareMenuOpen(false);
-                            exportReactComponentAsZip(source, exportTitle, sourceExtension);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
-                          <span>{t('fileViewer.exportZip')}</span>
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-              {viewerOnly ? null : (
-                <HandoffButton
-                  projectId={projectId}
-                  projectName={projectName}
-                  projectDir={projectDir}
-                  agents={agents}
-                  artifactId={artifactId}
-                  artifactKind={handoffArtifactKind}
-                  metricsConsent={metricsConsent}
-                 installationId={installationId}
-               />
-             )}
-            </>
-
-          ) : null}
-        </div>
+</div> : null } : undefined}
+          openWith={source !== null && !viewerOnly ? <HandoffButton projectId={projectId} projectName={projectName}
+            projectDir={projectDir} agents={agents} artifactId={artifactId} artifactKind={handoffArtifactKind}
+            metricsConsent={metricsConsent} installationId={installationId} /> : null} />
       </div>
       <div className="viewer-body">
         {isModule && mode === 'preview' ? (
@@ -8501,9 +8433,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // False when closed; otherwise records which entry opened the modal so the
   // surface_view impression can carry entry_from.
   const [toolbarMoreOpen, setToolbarMoreOpen] = useState(false);
-  const toolbarMoreRef = useRef<HTMLDivElement | null>(null);
+  const [toolbarSubmenu, setToolbarSubmenu] = useState<string | null>(null);
   const toolbarMoreTriggerRef = useRef<HTMLButtonElement | null>(null);
-  useDismissOnOutsideInteraction(toolbarMoreOpen, toolbarMoreRef, () => setToolbarMoreOpen(false));
+  const closeToolbarMenu = () => { setToolbarMoreOpen(false); setToolbarSubmenu(null); };
   const [versionModalOpen, setVersionModalOpen] = useState<false | 'toolbar' | 'more_menu'>(false);
   const [exportReadyNudge, setExportReadyNudge] = useState(false);
   const exportReadyNudgeSeenRef = useRef<Set<string>>(new Set());
@@ -9810,11 +9742,8 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // whole capability contract, stated once:
   //
   //   1. An answer never outlives the surface opening that fetched it. The
-  //      export surface is the popover's Export tab or the PPTX modal — not
-  //      the popover shell, which can open on Share and sit there across a
-  //      daemon swap before the tab is switched. Every way the surface can
-  //      become visible (opening onto the Export tab, switching Share to
-  //      Export, the menu-to-modal handoff) starts from unknown and asks
+  //      export surface is the More menu's Export submenu or the PPTX modal.
+  //      Each submenu opening and menu-to-modal handoff starts from unknown and asks
   //      again. Transitions arrive as batched updates whose OR can stay
   //      unchanged, so the effect depends on the raw inputs, not a derived
   //      boolean.
@@ -9832,7 +9761,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [slideRendererAvailable, setSlideRendererAvailable] = useState<boolean | null>(null);
   useEffect(() => {
     const exportSurfaceVisible =
-      (deployMenuOpen && unifiedActionTab === 'export') || pptxExportModalOpen;
+      (toolbarMoreOpen && toolbarSubmenu === 'export') || pptxExportModalOpen;
     if (!exportSurfaceVisible) return;
     let cancelled = false;
     setSlideRendererAvailable(null);
@@ -9861,7 +9790,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     return () => {
       cancelled = true;
     };
-  }, [deployMenuOpen, unifiedActionTab, pptxExportModalOpen]);
+  }, [toolbarMoreOpen, toolbarSubmenu, pptxExportModalOpen]);
   const [pptxExportMode, setPptxExportMode] = useState<'editable' | 'screenshot'>('editable');
   const imageExportSnapshotDataUrlRef = useRef<string | null>(null);
   // Threads the share-popover click → artifact_export_result(image) pair, the
@@ -10132,14 +10061,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
 const shareRef = useRef<HTMLDivElement | null>(null);
   const reviewMenuRef = useRef<HTMLDivElement | null>(null);
   const pixsoMenuRef = useRef<HTMLDivElement | null>(null);
-const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
-    () => (typeof document === 'undefined' ? null : resolveChromeActionsHost()),
-  );
-  useLayoutEffect(() => {
-    if (!workspaceActive || typeof document === 'undefined') return;
-    setChromeActionsHost(resolveChromeActionsHost());
-  }, [workspaceActive]);
-
   useEffect(() => {
     if (workspaceActive) return;
     setZoomMenuOpen(false);
@@ -15712,8 +15633,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setExportReadyNudge(false);
     markExportReadyNudgeSeen(projectId, file.name);
     setDownloadMenuOpenForPixso(false);
-    setUnifiedActionTab('share');
-    setDeployMenuOpen(true);
+    setUnifiedShareOpen(true);
   }, [shareRequest?.nonce, canShare, projectId, file.name]);
 
   // Parallel to shareRequest, but opens the Download / Export menu instead — the
@@ -15729,8 +15649,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setExportReadyNudge(false);
     markExportReadyNudgeSeen(projectId, file.name);
     setDownloadMenuOpenForPixso(false);
-    setUnifiedActionTab('export');
-    setDeployMenuOpen(true);
+    setToolbarSubmenu('export');
+    setToolbarMoreOpen(true);
   }, [downloadRequest?.nonce, canDownload, projectId, file.name]);
 
   // A queued chat send for this deck just started: flip the preview to the
@@ -17150,904 +17070,42 @@ async function openReviewListModal() {
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode}
-            onChange={(id) => { fireArtifactToolbarClick(id); selectMode(id); }}
+            onChange={(id) => { fireArtifactToolbarClick(id); closeToolbarMenu(); selectMode(id); }}
             options={[
               { value: 'preview', label: t('fileViewer.preview'), icon: <RemixIcon name="eye-line" size={14} /> },
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} />,
                 disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined },
             ]} />
         </div>
-        <div className="viewer-toolbar-actions">
-          {showDeckThumbnailRail ? (
-            <button
-              type="button"
-              className="icon-only deck-thumbnail-toolbar-toggle od-tooltip"
-              aria-expanded={!deckThumbnailsCollapsed}
-              aria-label={deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup')}
-              title={deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup')}
-              data-tooltip={deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup')}
-              data-tooltip-placement="bottom"
-              onClick={() => {
-                fireDeckViewerClick('thumbnail_rail_toggle', {
-                  action: deckThumbnailsCollapsed ? 'expand' : 'collapse',
-                  slide_index: activeDeckSlideIndex,
-                  slide_count: deckSlideTotal,
-                });
-                setDeckThumbnailsCollapsed((value) => !value);
-              }}
-            >
-              <Icon name="panel-left" size={15} />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="icon-only od-tooltip"
-            onClick={reloadHtmlPreview}
-            title={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip-placement="bottom"
-            aria-label={`${t('fileViewer.reloadAria')} ${t('fileViewer.preview')}`}
-          >
-            <Icon name="reload" size={14} />
-          </button>
-          {showPreviewToolbarControls ? (
-            <span className="viewer-preview-toolbar-inline">
-              <PreviewViewportControls
-                viewport={previewViewport}
-                onViewport={setPreviewViewport}
-                t={t}
-              />
-            </span>
-          ) : null}
-          {showPreviewToolbarControls && showDeckNavigation && !showDeckFloatingNav ? (
-            <span
-              className="deck-nav viewer-deck-nav-inline"
-              role="group"
-              aria-label={t('fileViewer.slideNavAria')}
-            >
-              <button
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => postSlide('prev')}
-                title={t('fileViewer.previousSlide')}
-                data-tooltip={t('fileViewer.previousSlide')}
-                data-tooltip-placement="bottom"
-                aria-label={t('fileViewer.previousSlide')}
-                disabled={slideState !== null && slideState.active <= 0}
-              >
-                <Icon name="chevron-right" size={14} style={{ transform: 'rotate(180deg)' }} />
-              </button>
-              <span className="deck-nav-counter">
-                {slideState
-                  ? `${slideState.active + 1} / ${slideState.count}`
-                  : '— / —'}
-              </span>
-              <button
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => postSlide('next')}
-                title={t('fileViewer.nextSlide')}
-                data-tooltip={t('fileViewer.nextSlide')}
-                data-tooltip-placement="bottom"
-                aria-label={t('fileViewer.nextSlide')}
-                disabled={
-                  slideState !== null &&
-                  slideState.active >= slideState.count - 1
-                }
-              >
-                <Icon name="chevron-right" size={14} />
-              </button>
-            </span>
-          ) : null}
-
-          {showPreviewToolbarControls ? (
-            <div className="viewer-toolbar-inline-actions">
-              {mode === 'preview' ? (
-                <button
-                  type="button"
-                  className="viewer-action viewer-action-icon od-tooltip"
-                  data-testid="edit-screenshot-to-chat-button"
-                  data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.editScreenshotToChat')}
-                  data-tooltip-placement="bottom"
-                  title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.editScreenshotToChat')}
-                  aria-label={t('fileViewer.editScreenshotToChat')}
-                  disabled={viewerOnly}
-                  onClick={() => void handleScreenshotToChat()}
-                >
-                  <RemixIcon name="camera-line" size={15} />
-                </button>
-              ) : null}
-              <div className="artifact-tool-menu-anchor">
-                <button
-                  type="button"
-                  className={`viewer-action viewer-action-icon viewer-comment-toggle od-tooltip${boardMode && !commentCreateMode && boardTool === 'inspect' ? ' active' : ''}`}
-                  data-testid="board-mode-toggle"
-                  data-tooltip={t('fileViewer.comment')}
-                  data-tooltip-placement="bottom"
-                  title={t('fileViewer.comment')}
-                  aria-label={t('fileViewer.comment')}
-                  aria-pressed={boardMode && !commentCreateMode && boardTool === 'inspect'}
-                  onClick={activateCommentTool}
-                >
-                  <RemixIcon name="chat-new-line" size={15} />
-                </button>
-              </div>
-              <button
-                className={`viewer-action viewer-action-icon od-tooltip${drawOverlayOpen ? ' active' : ''}`}
-                type="button"
-                data-testid="draw-overlay-toggle"
-                data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.mark')}
-                data-tooltip-placement="bottom"
-                disabled={viewerOnly}
-                title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.mark')}
-                aria-label={t('fileViewer.mark')}
-                aria-pressed={drawOverlayOpen}
-                onClick={activateDrawTool}
-              >
-                <RemixIcon name="mark-pen-line" size={15} />
-              </button>
-              <span className="viewer-toolbar-tool-divider" aria-hidden />
-              <button
-                className={`viewer-action viewer-action-icon od-tooltip${manualEditMode ? ' active' : ''}`}
-                type="button"
-                data-testid="manual-edit-mode-toggle"
-                data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.edit')}
-                data-tooltip-placement="bottom"
-                disabled={viewerOnly || (!manualEditMode && !manualEditEntryAllowed)}
-                title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.edit')}
-                aria-label={t('fileViewer.edit')}
-                aria-pressed={manualEditMode}
-                onClick={activateManualEditTool}
-              >
-                <RemixIcon name="edit-line" size={15} />
-              </button>
-              <span className="viewer-toolbar-tool-divider" aria-hidden />
-              {/* <button
-                ref={commentPanelToggleRef}
-                type="button"
-                className={`viewer-action viewer-comment-count-trigger viewer-comment-toggle od-tooltip${boardMode && commentCreateMode ? ' active' : ''}`}
-                data-testid="comment-panel-toggle"
-                data-tooltip={t('chat.tabComments')}
-                data-tooltip-placement="bottom"
-                title={t('chat.tabComments')}
-                aria-label={`${t('chat.tabComments')} (${allProjectTopLevelComments.length})`}
-                aria-pressed={boardMode && commentCreateMode}
-                onClick={(event) => activateCommentCreateTool(event.currentTarget)}
-              >
-                <RemixIcon name="message-3-line" size={15} />
-                <span className="viewer-comment-count" aria-hidden>{allProjectTopLevelComments.length}</span>
-              </button> */}
-              {artifactActionAvailable && mode === 'preview' ? (
-                <div className="zoom-menu viewer-toolbar-zoom" ref={zoomMenuRef}>
-                  <button
-                    type="button"
-                    className="viewer-action zoom-trigger od-tooltip"
-                    aria-haspopup="menu"
-                    aria-expanded={zoomMenuOpen}
-                    title={t('fileViewer.resetZoom')}
-                    data-tooltip={t('fileViewer.resetZoom')}
-                    data-tooltip-placement="bottom"
-                    onClick={() => {
-                      fireArtifactToolbarClick('zoom_level_dropdown');
-                      setZoomMenuOpen((v) => !v);
-                    }}
-                  >
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>{previewZoomText}</span>
-                  </button>
-                  {zoomMenuOpen ? (
-                    <div className="zoom-menu-popover" role="menu">
-                      {[50, 75, 100, 125, 150, 200].map((level) => (
-                        <button
-                          key={level}
-                          type="button"
-                          className={`zoom-menu-item${zoomLevelActive(level) ? ' active' : ''}`}
-                          role="menuitem"
-                          onClick={() => {
-                            setPreviewZoomCached(fileViewportKey, level, 'manual');
-                            setZoomMode('manual');
-                            setZoom(level);
-                            setZoomMenuOpen(false);
-                          }}
-                        >
-                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{level}%</span>
-                          {zoomLevelActive(level) ? (
-                            <Icon name="check" size={13} />
-                          ) : null}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          <div className="viewer-toolbar-more" ref={toolbarMoreRef}>
-            <button
-              ref={toolbarMoreTriggerRef}
-              type="button"
-              className="viewer-action viewer-action-icon od-tooltip"
-              aria-label={t('nextStep.more')}
-              aria-haspopup="menu"
-              aria-expanded={toolbarMoreOpen}
-              data-tooltip={t('nextStep.more')}
-              data-tooltip-placement="bottom"
-              title={t('nextStep.more')}
-              onClick={() => setToolbarMoreOpen((value) => !value)}
-            >
-              <RemixIcon name="more-2-line" size={16} />
-            </button>
-            {toolbarMoreOpen ? (
-              <div className="viewer-toolbar-more-menu" role="menu">
-                {versioningAvailable ? (
-                  <button
-                    type="button"
-                    data-od-version-entry="true"
-                    className="viewer-toolbar-more-item"
-                    role="menuitem"
-                    disabled={!artifactActionAvailable}
-                    onClick={() => {
-                      fireArtifactToolbarClick('versions', 'more_menu');
-                      setVersionModalOpen('more_menu');
-                      setToolbarMoreOpen(false);
-                    }}
-                  >
-                    <RemixIcon name="history-line" size={15} />
-                    <span>{t('fileViewer.versions.entry')}</span>
-                  </button>
-                ) : null}
-                {showPreviewToolbarControls ? (
-                  <>
-                    <div className="viewer-toolbar-more-separator" role="separator" />
-                    {PREVIEW_VIEWPORT_PRESETS.map((preset) => {
-                      const selected = previewViewport === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          className={`viewer-toolbar-more-item${selected ? ' active' : ''}`}
-                          role="menuitem"
-                          title={t(preset.titleKey)}
-                          onClick={() => {
-                            setPreviewViewport(preset.id);
-                            setToolbarMoreOpen(false);
-                          }}
-                        >
-                          <RemixIcon name={previewViewportIcon(preset.id)} size={15} />
-                          <span>{t(preset.labelKey)}</span>
-                          {selected ? <Icon name="check" size={13} /> : null}
-                        </button>
-                      );
-                    })}
-                    {showDeckNavigation ? (
-                      <>
-                        <div className="viewer-toolbar-more-separator" role="separator" />
-                        <button
-                          type="button"
-                          className="viewer-toolbar-more-item"
-                          role="menuitem"
-                          disabled={slideState !== null && slideState.active <= 0}
-                          onClick={() => {
-                            postSlide('prev');
-                            setToolbarMoreOpen(false);
-                          }}
-                        >
-                          <Icon name="chevron-right" size={14} style={{ transform: 'rotate(180deg)' }} />
-                          <span>{t('fileViewer.previousSlide')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="viewer-toolbar-more-item"
-                          role="menuitem"
-                          disabled={slideState !== null && slideState.active >= slideState.count - 1}
-                          onClick={() => {
-                            postSlide('next');
-                            setToolbarMoreOpen(false);
-                          }}
-                        >
-                          <Icon name="chevron-right" size={14} />
-                          <span>{t('fileViewer.nextSlide')}</span>
-                        </button>
-                      </>
-                    ) : null}
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${boardMode && !commentCreateMode && boardTool === 'inspect' ? ' active' : ''}`}
-                      role="menuitem"
-                      onClick={() => {
-                        activateCommentTool();
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                      <RemixIcon name="chat-new-line" size={15} />
-                      <span>{t('fileViewer.comment')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${drawOverlayOpen ? ' active' : ''}`}
-                      role="menuitem"
-                      onClick={() => {
-                        activateDrawTool();
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                      <RemixIcon name="mark-pen-line" size={15} />
-                      <span>{t('fileViewer.mark')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${manualEditMode ? ' active' : ''}`}
-                      role="menuitem"
-                      disabled={viewerOnly || (!manualEditMode && !manualEditEntryAllowed)}
-                      onClick={() => {
-                        activateManualEditTool();
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                      <RemixIcon name="edit-line" size={15} />
-                      <span>{t('fileViewer.edit')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${boardMode && commentCreateMode ? ' active' : ''}`}
-                      role="menuitem"
-                      onClick={() => {
-                        activateCommentCreateTool(toolbarMoreTriggerRef.current);
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                     <RemixIcon name="message-3-line" size={15} />
-                      <span>{t('chat.tabComments')} ({allProjectTopLevelComments.length})</span>
-                   </button>
-                    {artifactActionAvailable && mode === 'preview' ? (
-                      <>
-                        <div className="viewer-toolbar-more-separator" role="separator" />
-                        {[50, 75, 100, 125, 150, 200].map((level) => (
-                          <button
-                            key={level}
-                            type="button"
-                            className={`viewer-toolbar-more-item${zoomLevelActive(level) ? ' active' : ''}`}
-                            role="menuitem"
-                            onClick={() => {
-                              setPreviewZoomCached(fileViewportKey, level, 'manual');
-                              setZoomMode('manual');
-                              setZoom(level);
-                              setToolbarMoreOpen(false);
-                            }}
-                          >
-                            <RemixIcon name="zoom-in-line" size={15} />
-                            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{level}%</span>
-                            {zoomLevelActive(level) ? <Icon name="check" size={13} /> : null}
-                          </button>
-                        ))}
-                      </>
-                    ) : null}
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </div>
-      {((filePrimaryActions: ReactNode) => (
-        chromeActionsHost
-          ? createPortal(
-              <div
-                data-od-file-actions-owner={file.name}
-                style={{ display: workspaceActive ? 'contents' : 'none' }}
-              >
-                {filePrimaryActions}
-              </div>,
-              chromeActionsHost,
-            )
-          : workspaceActive
-            ? filePrimaryActions
-            : null
-      ))(<>
-          {showPresent ? (
-            <div className="present-wrap chrome-present-wrap">
-              <button
-                className="chrome-action chrome-action-secondary chrome-action-icon present-trigger od-tooltip"
-                aria-haspopup="menu"
-                aria-expanded={presentMenuOpen}
-                aria-label={t('fileViewer.present')}
-                data-tooltip={t('fileViewer.present')}
-                data-tooltip-placement="bottom"
-                title={t('fileViewer.present')}
-                onClick={() => {
-                  fireArtifactHeaderClick('present_dropdown');
-                  setPresentMenuOpen((v) => !v);
-                }}
-              >
-                <RemixIcon name="slideshow-3-line" size={15} />
-              </button>
-              {presentMenuOpen ? (
-                <div className="present-menu" role="menu">
-                  <button role="menuitem" onClick={() => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); }}>
-                    <span className="present-icon"><RemixIcon name="eye-line" size={14} /></span>{' '}
-                    <span className="present-menu-copy">
-                      <span>{t('fileViewer.presentInTab')}</span>
-                      {effectiveDeck ? <small>{t('fileViewer.presentInTabDeckHint')}</small> : null}
-                    </span>
-                  </button>
-                  <button role="menuitem" onClick={() => { firePresentPopoverClick('fullscreen'); presentFullscreen(); }}>
-                    <span className="present-icon"><RemixIcon name="play-line" size={14} /></span>{' '}
-                    {t('fileViewer.presentFullscreen')}
-                  </button>
-                  <button role="menuitem" onClick={() => { firePresentPopoverClick('new_tab'); presentNewTab(); }}>
-                    <span className="present-icon"><RemixIcon name="share-forward-line" size={14} /></span>{' '}
-                    {t('fileViewer.presentNewTab')}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          {versioningAvailable && (rawCanShare || rawCanDownload) ? (
-            <button
-              type="button"
-              data-od-version-entry="true"
-              className={`chrome-action chrome-action-secondary chrome-action-icon od-tooltip${versionModalOpen ? ' is-active' : ''}`}
-              // Same disabled contract as the Share button directly below:
-              // `viewerOnly` + `viewerOnlyDisabledTitle`. A readonly shared
-              // project has no history to show a member in the first place —
-              // `.file-versions` is excluded from member mirrors, so the
-              // owner's real history never arrives — so an openable entry only
-              // ever led to an empty panel. This supersedes recvq56vFjQKfT,
-              // which had un-gated the entry on the reasoning that browsing
-              // history is a read action.
-              disabled={!artifactActionAvailable || viewerOnly}
-              aria-label={t('fileViewer.versions.entry')}
-              aria-expanded={Boolean(versionModalOpen)}
-              data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.versions.entryFull')}
-              data-tooltip-placement="bottom"
-              title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.versions.entryFull')}
-              onClick={() => {
-                // The version history is a floating panel now, not a modal, so
-                // the toolbar icon is a toggle: a second click dismisses it.
-                if (versionModalOpen) {
-                  setVersionModalOpen(false);
-                  return;
-                }
-                fireArtifactToolbarClick('versions', 'toolbar');
-                setVersionModalOpen('toolbar');
-              }}
-            >
-              <RemixIcon name="history-line" size={15} />
-            </button>
-          ) : null}
-          {showPreviewToolbarControls ? (
-            <button
-              type="button"
-              ref={commentPanelToggleRef}
-              className={`chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only viewer-comment-toggle od-tooltip${boardMode && commentCreateMode ? ' is-active' : ''}`}
-              data-testid="chrome-comment-panel-toggle"
-              data-tooltip={t('chat.tabComments')}
-              data-tooltip-placement="bottom"
-             title={t('chat.tabComments')}
-              aria-label={`${t('chat.tabComments')} (${allProjectTopLevelComments.length})`}
-             aria-pressed={boardMode && commentCreateMode}
-             onClick={(event) => activateCommentCreateTool(event.currentTarget)}
-           >
-             <RemixIcon name="message-3-line" size={15} />
-             <span>{t('chat.tabComments')}</span>
-              <span className="viewer-comment-count" aria-hidden>{allProjectTopLevelComments.length}</span>
-           </button>
-          ) : null}
-          {rawCanShare || rawCanDownload ? (
-            <div className="chrome-file-action-menus">
-              {/* Outside-click dismissal is scoped to the Share/Export pair —
-                  the handoff split button next door must count as "outside" so
-                  opening it closes this popover (and vice versa via the
-                  handoff button's own dismiss listener). */}
-             <div className="share-menu chrome-share-menu">
-                <div ref={reviewMenuRef} className="share-menu-inner">
-              <button
-                type="button"
-                className="chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only"
-                aria-haspopup="menu"
-                aria-expanded={reviewMenuOpen}
-                disabled={Boolean(exportToast)}
-                title={viewerOnly || isTeamGuest ? '可查看历史评审，发起评审仅限任务创建人' : undefined}
-                onClick={openReviewMenu}
-              >
-                <RemixIcon name="chat-new-line" size={15} />
-                <span>评审</span>
-              </button>
-               {reviewMenuOpen ? (
-                 <div className="share-menu-popover" role="menu">
-                    {!viewerOnly && !isTeamGuest ? (
-                     <button
-                       type="button"
-                       className="share-menu-item"
-                       role="menuitem"
-                       onClick={openReviewAddModal}
-                     >
-                       <span className="share-menu-icon"><RemixIcon name="chat-new-line" size={15} /></span>
-                       <span className="share-menu-text"><span>发起评审</span></span>
-                     </button>
-                   ) : null}
-                   <button
-                     type="button"
-                     className="share-menu-item"
-                     role="menuitem"
-                     onClick={() => {
-                       void openReviewListModal();
-                     }}
-                   >
-                     <span className="share-menu-icon"><RemixIcon name="history-line" size={15} /></span>
-                     <span className="share-menu-text"><span>历史评审</span></span>
-                   </button>
-                 </div>
-               ) : null}
-              </div>
-             </div>
-              <div className="share-menu chrome-share-menu" ref={pixsoMenuRef}>
-                <div style={{position:"absolute",left:"10000px",top:"10000px"}}>
-                  <iframe id="ai-main-iframe" width={1920} height={1080}></iframe>
-                </div>
-                <button
-                  type="button"
-                  className="chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only"
-                  aria-haspopup="menu"
-                  aria-expanded={downloadMenuOpenForPixso}
-                  disabled={viewerOnly || isTeamGuest || !artifactActionAvailable}
-                  title={viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : '推送 Pixso'}
-                  onClick={openDownloadMenuForPixso}
-                >
-                  <span>推送</span>
-                </button>
-                {downloadMenuOpenForPixso ? (
-                  <div className="share-menu-popover" role="menu">
-                    <button
-                      type="button"
-                      className="share-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setDeployMenuOpen(false);
-                        void triggerPixsoExport();
-                      }}
-                    >
-                      <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
-                      <span>推送到 Pixso</span>
-                    </button>
-                    <span className="share-menu-text" style={{padding:"8px 10px 8px 36px"}}>
-                      <small>请确保Pixso中已打开AI Builder Dev插件</small>
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-              <div className="share-menu chrome-share-menu chrome-share-menu--unified" ref={shareRef}>
-                {/* Share and Export are separate header intents again (the
-                    0.18.0 unified tabs buried Export one level deep and export
-                    reach halved); they still share one popover shell so
-                    switching between them keeps the menu anchored in place.
-                    Export leads and carries the dark (primary) treatment —
-                    it is the far more used of the two (30-day: ~14k users
-                    exported successfully vs ~0.6k who attempted a deploy). */}
-                {rawCanDownload ? (
-                  <button
-                    type="button"
-                    className={
-                      'chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only chrome-action-unified chrome-action-dark' +
-                      (exportReadyNudge ? ' export-ready-nudge' : '')
-                    }
-                    aria-haspopup="menu"
-                    aria-expanded={deployMenuOpen && unifiedActionTab === 'export'}
-                    aria-label={t('fileViewer.unifiedExportTab')}
-                    disabled={viewerOnly || isTeamGuest}
-                    title={viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined}
-                    onClick={openDownloadMenu}
-                  >
-                    <RemixIcon name="download-line" size={15} />
-                    <span>{t('fileViewer.unifiedExportTab')}</span>
-                  </button>
-                ) : null}
-                {rawCanShare ? (
-                  <button
-                    type="button"
-                    className="chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only chrome-action-unified"
-                   aria-haspopup="menu"
-                   aria-expanded={deployMenuOpen && unifiedActionTab === 'share'}
-                   aria-label={shareMenuLabel}
-                   disabled={!canOpenShareDialog}
-                   title={!canOpenShareDialog ? viewerOnlyDisabledTitle : undefined}
-                    onClick={() => setUnifiedShareOpen(true)}
-                 >
-                    <RemixIcon name="share-forward-line" size={15} />
-                    <span>{shareMenuLabel}</span>
-                  </button>
-                ) : null}
-                {deployMenuOpen && (rawCanShare || rawCanDownload) ? (
-                  <div className="share-menu-popover chrome-unified-popover" role="menu">
-                    {unifiedActionTab === 'share' && rawCanShare ? (
-                      <div className="chrome-unified-panel chrome-unified-panel--share">
-                      {/* Team-only, same as ReactComponentViewer's copy of this card above —
-                          see the comment there (recvq5bM78HWCE). */}
-                      {workspaceContextHasTeamIdentity(workspaceContext) ? (
-                      <>
-                      {/* Access control gets the same section-label + row treatment as the
-                          publish / deploy / save tiers below; its explanation moves into the
-                          trailing "?" instead of a card sub-line. */}
-                      <div className="share-menu-section-label share-menu-section-label--help" role="presentation">
-                        <span>{t('fileViewer.workspaceShareTitle')}</span>
-                        <button
-                          type="button"
-                          className="share-menu-help od-tooltip"
-                          data-testid="workspace-access-help"
-                          aria-label={shareAccess === 'private'
-                            ? t('fileViewer.workspaceSharePrivateDescription')
-                            : t('fileViewer.workspaceShareWorkspaceDescription')}
-                          data-tooltip={shareAccess === 'private'
-                            ? t('fileViewer.workspaceSharePrivateDescription')
-                            : t('fileViewer.workspaceShareWorkspaceDescription')}
-                          data-tooltip-placement="bottom"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <RemixIcon name="question-line" size={14} />
-                        </button>
-                      </div>
-                      <div className="chrome-access-select">
-                          <button
-                            type="button"
-                            className="chrome-access-trigger"
-                            aria-haspopup="listbox"
-                            aria-expanded={shareAccessMenuOpen}
-                            disabled={shareAccessBusy || viewerOnly}
-                            onClick={() => setShareAccessMenuOpen((v) => !v)}
-                          >
-                            <span className="share-menu-icon">
-                              {/* recvqaVLC3MNaQ: same spinner-over-disabled fix as the
-                                  ReactComponentViewer copy of this card above. */}
-                              <RemixIcon
-                                name={
-                                  shareAccessBusy
-                                    ? 'loader-4-line'
-                                    : shareAccess === 'private'
-                                      ? 'lock-line'
-                                      : 'team-line'
-                                }
-                                size={16}
-                                className={shareAccessBusy ? 'icon-spin' : undefined}
-                              />
-                            </span>
-                            <span>
-                              {shareAccess === 'private'
-                                ? t('fileViewer.workspaceAccessPrivate')
-                                : t('fileViewer.workspaceAccessMembers')}
-                            </span>
-                            <RemixIcon name="arrow-down-s-line" size={16} />
-                          </button>
-                          {shareAccessMenuOpen ? (
-                            <div className="chrome-access-options" role="listbox">
-                              {([
-                                ['private', 'lock-line', t('fileViewer.workspaceAccessPrivate')],
-                                ['workspace', 'team-line', t('fileViewer.workspaceAccessMembers')],
-                              ] as const).map(([value, icon, label]) => (
-                                <button
-                                  key={value}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={shareAccess === value}
-                                  className={shareAccess === value ? 'is-active' : undefined}
-                                  disabled={shareAccessBusy || viewerOnly}
-                                  onClick={() => void setWorkspaceShareAccess(value)}
-                                >
-                                  <span className="share-menu-icon"><RemixIcon name={icon} size={16} /></span>
-                                  <span>{label}</span>
-                                  {shareAccess === value ? <RemixIcon name="check-line" size={15} /> : null}
-                                </button>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-                      </>
-                      ) : null}
-                      {/* Publishing is a menu row like every other action in
-                          this panel (deploy, save-as-template): same section
-                          label, same icon + label row, with a trailing "?"
-                          whose tooltip explains reach and the single-file
-                          limitation. The published state swaps the row for the
-                          link block (content, not an action). */}
-                      {canPublishPublic ? (
-                      <>
-                      {/* The "?" lives on the section label, not inside the publish
-                          menuitem: activating it is a help-discovery gesture, and
-                          nesting it in the row would make that gesture publish a
-                          public link (no hover-only path exists on touch). Same
-                          structure as the workspace-access help above. */}
-                      <div className="share-menu-section-label share-menu-section-label--help" role="presentation">
-                        <span>{t('fileViewer.shareMenuPublishViaOd')}</span>
-                        <button
-                          type="button"
-                          className="share-menu-help od-tooltip"
-                          data-testid="publish-help"
-                          aria-label={t('fileViewer.publishSingleFileDescription')}
-                          data-tooltip={t('fileViewer.publishSingleFileDescription')}
-                          data-tooltip-placement="bottom"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <RemixIcon name="question-line" size={14} />
-                        </button>
-                      </div>
-                      {filePublished ? (
-                        <div className="chrome-publish-plain">
-                          <div className="chrome-publish-url" title={publishedFileUrl}>
-                              {publishedFileUrl}
-                            </div>
-                            <div className="chrome-publish-actions">
-                              <button
-                                type="button"
-                                className="chrome-publish-button"
-                                onClick={() => {
-                                  void copyPublishedFileLink();
-                                }}
-                              >
-                                <RemixIcon name="file-copy-line" size={14} />
-                                {publishLinkFeedback === 'copied'
-                                  ? t('fileViewer.copied')
-                                  : publishLinkFeedback === 'failed'
-                                    ? t('useEverywhere.copyFailed')
-                                    : t('fileViewer.copyShareLink')}
-                              </button>
-                              <button
-                                type="button"
-                                className="chrome-publish-button chrome-publish-button--ghost"
-                                disabled={publishingPublicFile}
-                                onClick={() => {
-                                  void unpublishCurrentFilePublic();
-                                }}
-                              >
-                                {t('fileViewer.unpublishFile')}
-                              </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly || publishingPublicFile}
-                          aria-busy={publishingPublicFile}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            void publishCurrentFilePublic();
-                          }}
-                        >
-                          <span className="share-menu-icon">
-                            <RemixIcon
-                              name={publishingPublicFile ? 'loader-4-line' : 'upload-cloud-2-line'}
-                              size={15}
-                              className={publishingPublicFile ? 'icon-spin' : undefined}
-                            />
-                          </span>
-                          <span>{publishingPublicFile ? t('fileViewer.publishingFile') : t('fileViewer.publishSingleFileTitle')}</span>
-                        </button>
-                      ) }
-                      {publishFailureKey ? (
-                        <p className="chrome-publish-error" role="status">
-                          {t(publishFailureKey)}
-                        </p>
-                      ) : null}
-                      </>
-                      ) : null}
-                      {/* The share panel is organized by intent, not by
-                          backend: the publish card above is the hero "get a
-                          link" path; social icons appear only once ANY link
-                          exists (published or deployed); Vercel/Cloudflare are
-                          the secondary "more ways to publish" tier; save-as-
-                          template keeps its spot at the bottom. */}
-                      {/* Icons only for a CLEAN link (published file or a
-                          deployment whose share page is live) — a protected or
-                          still-preparing deployment must not hand out a URL
-                          that recipients cannot open. */}
-                      {activeProjectSocialShare && (shareableDeploymentUrl || publishedFileUrl) ? (
-                        <>
-                          <div className="share-menu-section-label" role="presentation">
-                            {t('socialShare.projectSection')}
-                          </div>
-                          <SocialShareGrid share={activeProjectSocialShare} />
-                        </>
-                      ) : null}
-                      <div className="share-menu-divider" />
-                      <div className="share-menu-section-label" role="presentation">
-                        {t('fileViewer.shareMenuPublishOnline')}
-                      </div>
-                      {DEPLOY_PROVIDER_OPTIONS.map((option) => (
-                        <button
-                          key={option.id}
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={streaming || viewerOnly}
-                          title={
-                            viewerOnly
-                              ? viewerOnlyDisabledTitle
-                              : streaming
-                                ? t('fileViewer.shareAfterGenerationComplete')
-                                : undefined
-                          }
-                          onClick={() => {
-                            void openDeployModal(option.id);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name={deployActionIconFor(option.id)} size={15} /></span>
-                          <span>{deployActionLabelFor(option.id)}</span>
-                        </button>
-                      ))}
-                      {sharePageUrl ? (
-                        <>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            disabled={!canCopyShareLink || viewerOnly}
-                            title={
-                              viewerOnly
-                                ? viewerOnlyDisabledTitle
-                                : canCopyShareLink
-                                  ? undefined
-                                  : shareUnavailableHint
-                            }
-                            onClick={() => {
-                              void copyShareLink(sharePageUrl);
-                            }}
-                          >
-                            <span className="share-menu-icon"><RemixIcon name="file-copy-line" size={15} /></span>
-                            <span>{copyShareLinkLabel}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            disabled={!canOpenSharePage || viewerOnly}
-                            title={
-                              viewerOnly
-                                ? viewerOnlyDisabledTitle
-                                : canOpenSharePage
-                                  ? undefined
-                                  : shareLinkStatusHint || shareUnavailableHint
-                            }
-                            onClick={() => {
-                              if (!canOpenSharePage) return;
-                              window.open(sharePageUrl, '_blank', 'noopener');
-                            }}
-                          >
-                            <span className="share-menu-icon"><RemixIcon name="external-link-line" size={15} /></span>
-                            <span>{t('fileViewer.openSharePage')}</span>
-                          </button>
-                        </>
-                      ) : null}
-                      {sharePageUrl && (shareLinkStatusHint || shareUnavailableHint) ? (
-                        <div className="share-menu-section-label" role="presentation">
-                          {shareLinkStatusHint || shareUnavailableHint}
-                        </div>
-                      ) : null}
-                      <div className="share-menu-divider" />
-                      <div className="share-menu-section-label" role="presentation">
-                        {t('fileViewer.shareMenuSave')}
-                      </div>
-                      <button
-                        type="button"
-                        className="share-menu-item"
-                        role="menuitem"
-                        disabled={savingTemplate || viewerOnly}
-                        title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                        onClick={() => {
-                          openSaveAsTemplateModal();
-                        }}
-                      >
-                        <span className="share-menu-icon"><RemixIcon name="file-copy-line" size={15} /></span>
-                        <span>
-                          {savingTemplate
-                            ? t('fileViewer.savingTemplate')
-                            : templateNote
-                              ? templateNote
-                              : t('fileViewer.saveAsTemplate')}
-                        </span>
-                      </button>
-                      </div>
-                    ) : null}
-                    {unifiedActionTab === 'export' && rawCanDownload ? (
-                      <div className="chrome-unified-panel">
+        <FileViewerActionBar open={toolbarMoreOpen && workspaceActive} onOpenChange={setToolbarMoreOpen}
+          submenuId={toolbarSubmenu} triggerRef={toolbarMoreTriggerRef}
+          onSubmenuChange={id => {
+            setToolbarSubmenu(id);
+            if (id === 'review') fireArtifactHeaderClick('review_dropdown');
+            if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
+          }}
+          edit={showPreviewToolbarControls ? { active: manualEditMode,
+            disabled: viewerOnly || isTeamGuest || (!manualEditMode && !manualEditEntryAllowed),
+            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
+          comments={showPreviewToolbarControls ? { active: boardMode && commentCreateMode, count: allProjectTopLevelComments.length,
+            ref: commentPanelToggleRef, onClick: activateCommentCreateTool } : undefined}
+          share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog,
+            title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
+          openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? <HandoffButton
+            projectId={projectId} projectName={projectName} projectDir={projectDir} agents={agents} artifactId={artifactId}
+            artifactKind={handoffArtifactKind} metricsConsent={metricsConsent} installationId={installationId} /> : null}
+          groups={[
+            [
+              ...(rawCanShare || rawCanDownload ? [{ id: 'review', label: t('fileViewer.review'),
+                icon: <RemixIcon name="chat-new-line" size={15} />, disabled: Boolean(exportToast), submenu: <>
+                  {!viewerOnly && !isTeamGuest ? <button type="button" role="menuitem" className="share-menu-item" onClick={openReviewAddModal}>
+                    <RemixIcon name="chat-new-line" size={15} /><span>{t('fileViewer.startReview')}</span></button> : null}
+                  <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewListModal()}>
+                    <RemixIcon name="history-line" size={15} /><span>{t('fileViewer.reviewHistory')}</span></button>
+                </> }] : []),
+              ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+                disabled: viewerOnly || isTeamGuest, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
+                submenu: <div className="chrome-unified-panel">
                   <button
                     type="button"
                     className="share-menu-item"
@@ -18055,7 +17113,7 @@ async function openReviewListModal() {
                     disabled={viewerOnly}
                     title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                     onClick={() => {
-                      setDeployMenuOpen(false);
+                      closeToolbarMenu();
                       // Pixel-perfect screenshot PDF (matches the preview, same
                       // renderer as image/PPTX). Chosen over Chromium's vector
                       // printToPDF because that path drops CJK glyphs in the
@@ -18119,7 +17177,7 @@ async function openReviewListModal() {
                           : t('fileViewer.exportPptxHint')
                       }
                       onClick={() => {
-                        setDeployMenuOpen(false);
+                        closeToolbarMenu();
                         setPptxExportMode('editable');
                         setPptxExportModalOpen(true);
                       }}
@@ -18141,10 +17199,7 @@ async function openReviewListModal() {
                       <span>{t('fileViewer.exportImage')}</span>
                     </button>
                   ) : null}
-                  {/* NOTE: no clipboard-capture ("截图") row here. Export is the
-                      "produce a file/link out of this artifact" menu; a capture
-                      that only lands on the clipboard is a different job and the
-                      toolbar's screenshot-to-chat already leads with it. */}
+
                   <button
                     type="button"
                     className="share-menu-item"
@@ -18152,7 +17207,7 @@ async function openReviewListModal() {
                     disabled={viewerOnly}
                     title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                     onClick={() => {
-                      setDeployMenuOpen(false);
+                      closeToolbarMenu();
                       fireShareExport('zip', () => exportProjectAsZip({
                         projectId,
                         filePath: file.name,
@@ -18172,12 +17227,12 @@ async function openReviewListModal() {
                    disabled={viewerOnly}
                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                    onClick={() => {
-                     setDeployMenuOpen(false);
+                     closeToolbarMenu();
                      void triggerAxureExport();
                    }}
                  >
                    <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
-                   <span>导出 Axure 压缩包</span>
+                   <span>{t('fileViewer.exportAxure')}</span>
                  </button>
                  <button
                    type="button"
@@ -18186,7 +17241,7 @@ async function openReviewListModal() {
                    disabled={viewerOnly}
                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                    onClick={() => {
-                     setDeployMenuOpen(false);
+                     closeToolbarMenu();
                      fireShareExport('html', () => exportProjectAsHtml({
                         projectId,
                         filePath: file.name,
@@ -18204,7 +17259,7 @@ async function openReviewListModal() {
                       className="share-menu-item"
                       role="menuitem"
                       onClick={() => {
-                        setDeployMenuOpen(false);
+                        closeToolbarMenu();
                         fireShareExport('markdown', async () => {
                           const content = await loadFullSource();
                           if (!content) throw new Error(t('fileViewer.exportFailed'));
@@ -18216,27 +17271,60 @@ async function openReviewListModal() {
                       <span>{t('fileViewer.exportMd')}</span>
                     </button>
                   ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-              {viewerOnly ? null : (
-                <HandoffButton
-                  projectId={projectId}
-                  projectName={projectName}
-                  projectDir={projectDir}
-                  agents={agents}
-                  artifactId={artifactId}
-                  artifactKind={handoffArtifactKind}
-                  metricsConsent={metricsConsent}
-                  installationId={installationId}
-                />
-              )}
-            </div>
-
-          ) : null}
-      </>)}
+                      </div> }] : []),
+              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+                disabled: viewerOnly || isTeamGuest || !artifactActionAvailable, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
+                onSelect: () => { fireArtifactHeaderClick('download_dropdown_pixso'); void triggerPixsoExport(); } }] : []),
+            ],
+            showPresent ? [
+              { id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={15} />,
+                onSelect: () => { firePresentPopoverClick('new_tab'); presentNewTab(); } },
+              { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={15} />,
+                onSelect: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); } },
+            ] : [],
+            showPreviewToolbarControls ? [
+              { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={15} />,
+                value: t(PREVIEW_VIEWPORT_PRESETS.find(preset => preset.id === previewViewport)!.labelKey), submenu: <>
+                  {PREVIEW_VIEWPORT_PRESETS.map(preset => <button key={preset.id} type="button" role="menuitem" className="share-menu-item"
+                    aria-current={previewViewport === preset.id ? 'true' : undefined} onClick={() => setPreviewViewport(preset.id)}>
+                    <RemixIcon name={previewViewportIcon(preset.id)} size={15} /><span style={{ flex: 1 }}>{t(preset.labelKey)}</span>
+                    {previewViewport === preset.id ? <Icon name="check" size={13} /> : null}</button>)}
+                </> },
+              ...(artifactActionAvailable ? [{ id: 'zoom', label: t('fileViewer.zoom'), content: <FileViewerZoomControls
+                value={previewZoomPercent} label={previewZoomText} onChange={value => {
+                  setPreviewZoomCached(fileViewportKey, value, 'manual'); setZoomMode('manual'); setZoom(value);
+                }} /> }] : []),
+            ] : [],
+            [
+              ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={15} />, submenu: <>
+                <button type="button" role="menuitem" className="share-menu-item" data-testid="board-mode-toggle"
+                  aria-pressed={boardMode && !commentCreateMode && boardTool === 'inspect'} onClick={activateCommentTool}>
+                  <RemixIcon name="chat-new-line" size={15} /><span>{t('fileViewer.comment')}</span></button>
+                <button type="button" role="menuitem" className="share-menu-item" data-testid="draw-overlay-toggle" disabled={viewerOnly || isTeamGuest}
+                  aria-pressed={drawOverlayOpen} onClick={activateDrawTool}><RemixIcon name="mark-pen-line" size={15} /><span>{t('fileViewer.mark')}</span></button>
+                <button type="button" role="menuitem" className="share-menu-item" data-testid="edit-screenshot-to-chat-button" disabled={viewerOnly || isTeamGuest}
+                  onClick={() => void handleScreenshotToChat()}><RemixIcon name="camera-line" size={15} /><span>{t('fileViewer.screenshot')}</span></button>
+              </> }] : []),
+              ...(versioningAvailable && (rawCanShare || rawCanDownload) ? [{ id: 'versions', label: t('fileViewer.versions.entryFull'), icon: <RemixIcon name="history-line" size={15} />,
+                disabled: viewerOnly || !artifactActionAvailable, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
+                onSelect: () => { fireArtifactToolbarClick('versions', 'more_menu'); setVersionModalOpen('more_menu'); } }] : []),
+            ],
+            ...(showPreviewToolbarControls && showDeckNavigation ? [[
+              ...(showDeckThumbnailRail ? [{ id: 'thumbnails', label: deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup'),
+                icon: <Icon name="panel-left" size={15} />, onSelect: () => {
+                  fireDeckViewerClick('thumbnail_rail_toggle', { action: deckThumbnailsCollapsed ? 'expand' : 'collapse',
+                    slide_index: activeDeckSlideIndex, slide_count: deckSlideTotal });
+                  setDeckThumbnailsCollapsed(value => !value);
+                } }] : []),
+              { id: 'previous', label: t('fileViewer.previousSlide'), icon: <Icon name="chevron-left" size={14} />,
+                disabled: slideState !== null && slideState.active <= 0, onSelect: () => postSlide('prev') },
+              { id: 'next', label: t('fileViewer.nextSlide'), icon: <Icon name="chevron-right" size={14} />,
+                disabled: slideState !== null && slideState.active >= slideState.count - 1, onSelect: () => postSlide('next') },
+            ]] : []),
+          ] satisfies ActionMenuEntry[][]} />
+      </div>
+      {(rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
+        width={1920} height={1080} className={toolbarStyles.pixsoBridge} /> : null}
       <div className="viewer-body" ref={previewBodyRef}>
         {initialPreviewLoading ? (
           <FileViewerLoading />
@@ -19849,84 +18937,19 @@ function ImageViewer({
               : t('fileViewer.imageMeta', { size: humanSize(file.size) })}
           </span>
         </div>
-        <div className="viewer-toolbar-actions">
-          <div className="share-menu" ref={shareMenuRef}>
-            <button
-              type="button"
-              className="ghost-link"
-              aria-haspopup="menu"
-              aria-expanded={shareMenuOpen}
-              onClick={() => {
-                setPushMenuOpen(false);
-                setShareMenuOpen((v) => !v);
-              }}
-            >
-              <span>分享</span>
-            </button>
-            {shareMenuOpen ? (
-              <div className="share-menu-popover" role="menu">
-                <button
-                  type="button"
-                  className="share-menu-item"
-                  role="menuitem"
-                  onClick={() => void copyLocalShareLink()}
-                >
-                  <span className="share-menu-icon"><RemixIcon name="file-copy-line" size={15} /></span>
-                  <span className="share-menu-text">
-                    <span>复制分享链接</span>
-                    <small></small>
-                  </span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-          <div className="share-menu" ref={pushMenuRef}>
-            <button
-              type="button"
-              className="ghost-link"
-              aria-haspopup="menu"
-              aria-expanded={pushMenuOpen}
-              onClick={() => {
-                setShareMenuOpen(false);
-                setPushMenuOpen((v) => !v);
-              }}
-            >
-              <span>推送</span>
-            </button>
-            {pushMenuOpen ? (
-              <div className="share-menu-popover" role="menu">
-                <button
-                  type="button"
-                  className="share-menu-item"
-                  role="menuitem"
-                  onClick={() => void triggerPixsoPush()}
-                >
-                  <span className="share-menu-icon"><RemixIcon name="image-line" size={15} /></span>
-                  <span className="share-menu-text">
-                    <span>推送到 Pixso</span>
-                    <small>请确保Pixso中已打开AI Builder Dev插件</small>
-                  </span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-          <span className="viewer-divider" aria-hidden />
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            download={file.name}
-          >
-            {t('fileViewer.download')}
-          </a>
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            {t('fileViewer.open')}
-          </a>
-        </div>
+        <FileViewerActionBar share={{ label: t('fileViewer.unifiedShareTab'), ref: shareMenuRef,
+          onClick: () => setShareMenuOpen(value => !value), panel: shareMenuOpen ? <div className="share-menu-popover" role="menu">
+            <button type="button" className="share-menu-item" role="menuitem" onClick={() => void copyLocalShareLink()}>
+              <RemixIcon name="file-copy-line" size={15} /><span>{t('fileViewer.copyShareLink')}</span>
+            </button></div> : null }} groups={[[
+            { id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+              onSelect: () => void triggerPixsoPush() },
+            { id: 'download', label: t('fileViewer.download'), content: <a className="share-menu-item" role="menuitem"
+              href={projectFileUrl(projectId, file.name, workspaceContext)} download={file.name}>
+              <RemixIcon name="download-line" size={15} />{t('fileViewer.download')}</a> },
+          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), content: <a className="share-menu-item" role="menuitem"
+            href={projectFileUrl(projectId, file.name, workspaceContext)} target="_blank" rel="noreferrer noopener">
+            <RemixIcon name="external-link-line" size={15} />{t('fileViewer.openInNewTab')}</a> }]]} />
       </div>
       <div className="viewer-body image-body">
         <img alt={file.name} src={url} />
@@ -20111,33 +19134,7 @@ export function SvgViewer({
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} /> },
             ]} />
         </div>
-        <div className="viewer-toolbar-actions">
-          <span className="viewer-meta">{t('fileViewer.imageMeta', { size: humanSize(file.size) })}</span>
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => setReloadKey((n) => n + 1)}
-            title={t('fileViewer.reloadDisk')}
-          >
-            <Icon name="reload" size={13} />
-            <span>{t('fileViewer.reload')}</span>
-          </button>
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            download={file.name}
-          >
-            {t('fileViewer.download')}
-          </a>
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            {t('fileViewer.open')}
-          </a>
-        </div>
+        <FileActions projectId={projectId} file={file} />
       </div>
       <div className={`viewer-body ${mode === 'preview' ? 'image-body' : ''}`}>
         {mode === 'preview' ? (
@@ -20219,26 +19216,8 @@ function TextViewer({
     <div className="viewer text-viewer">
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className="viewer-toolbar-left" />
-        <div className="viewer-toolbar-actions">
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => setReloadKey((n) => n + 1)}
-            title={t('fileViewer.reloadDisk')}
-          >
-            <Icon name="reload" size={13} />
-            <span>{t('fileViewer.reload')}</span>
-          </button>
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => void copy()}
-            title={t('fileViewer.copyTitle')}
-          >
-            <Icon name={copied ? 'check' : 'copy'} size={13} />
-            <span>{copied ? t('fileViewer.copied') : t('fileViewer.copy')}</span>
-          </button>
-        </div>
+        <FileViewerActionBar groups={[[{ id: 'copy', label: copied ? t('fileViewer.copied') : t('fileViewer.copy'),
+          icon: <Icon name={copied ? 'check' : 'copy'} size={14} />, onSelect: () => void copy() }]]} />
       </div>
       <div className="viewer-body">
         {text === null ? (
@@ -20977,50 +19956,15 @@ function MarkdownViewer({
               <span>{autoSaveLabel}</span>
             </span>
           )}
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => void copy()}
-            title={t('fileViewer.copyTitle')}
-          >
-            <Icon name={copied ? 'check' : 'copy'} size={13} />
-            <span>{copied ? t('fileViewer.copied') : t('fileViewer.copy')}</span>
-          </button>
-          {text !== null ? (
-            <div className="share-menu chrome-share-menu" ref={downloadMenuRef}>
-              <button
-                type="button"
-                className="viewer-action"
-                aria-haspopup="menu"
-                aria-expanded={downloadMenuOpen}
-                disabled={viewerOnly}
-                title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                onClick={() => setDownloadMenuOpen((v) => !v)}
-              >
-                <Icon name="download" size={13} />
-                <span>{t('fileViewer.download')}</span>
-              </button>
-              {downloadMenuOpen ? (
-                <div className="share-menu-popover" role="menu">
-                  <button
-                    type="button"
-                    className="share-menu-item"
-                    role="menuitem"
-                    disabled={viewerOnly}
-                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                    onClick={() => {
-                      if (viewerOnly) return;
-                      setDownloadMenuOpen(false);
-                      exportAsMd(text, exportTitle);
-                    }}
-                  >
-                    <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
-                    <span>{t('fileViewer.exportMd')}</span>
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          <FileViewerActionBar groups={[[
+            ...(text !== null ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+              disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
+              submenu: <button type="button" role="menuitem" className="share-menu-item" disabled={viewerOnly}
+                onClick={() => { if (!viewerOnly) exportAsMd(text, exportTitle); }}>
+                <RemixIcon name="file-line" size={15} />{t('fileViewer.exportMd')}</button> }] : []),
+            { id: 'copy', label: copied ? t('fileViewer.copied') : t('fileViewer.copy'),
+              icon: <Icon name={copied ? 'check' : 'copy'} size={14} />, onSelect: () => void copy() },
+          ]]} />
         </div>
       </div>
       <div className={`viewer-body markdown-workbench markdown-workbench-${mode}`}>

@@ -4387,6 +4387,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.versions.restoring': string;
   'fileViewer.versions.restoreFailed': string;
   'fileViewer.versions.restoreSuccess': string;
+  'fileViewer.devicePreview': string;
+  'fileViewer.screenTools': string;
+  'fileViewer.review': string;
+  'fileViewer.startReview': string;
+  'fileViewer.reviewHistory': string;
+  'fileViewer.pushToPixso': string;
+  'fileViewer.zoom': string;
+  'fileViewer.presentInCurrentTab': string;
+  'fileViewer.exportAxure': string;
   'fileViewer.editScreenshotToChat': string;
   'manualEdit.layers': string;
   'manualEdit.editableCount': string;

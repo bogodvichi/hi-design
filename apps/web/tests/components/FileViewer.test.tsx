@@ -348,13 +348,50 @@ function postPreviewContentSizeResponse(
   }));
 }
 
+function openMoreMenu() {
+  const button = document.querySelector<HTMLButtonElement>('button[aria-label="More"], button[aria-label="更多"]');
+  if (!button) throw new Error('More button missing');
+  if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button);
+}
+
+function moreMenuItem(label: string | RegExp) {
+  openMoreMenu();
+  return screen.getByRole('menuitem', { name: label, hidden: true });
+}
+
+function zoomControl(expected?: string) {
+  openMoreMenu();
+  const input = screen.getByRole('textbox', { name: 'Zoom', hidden: true }) as HTMLInputElement;
+  if (expected !== undefined) expect(input.value).toBe(expected);
+  return input;
+}
+
+function changeZoom(value: number) {
+  const input = zoomControl();
+  fireEvent.change(input, { target: { value: `${value}%` } });
+  fireEvent.blur(input);
+}
+
+function agentTool(testId: string) {
+  if (testId === 'draw-overlay-toggle' || testId === 'board-mode-toggle' || testId === 'edit-screenshot-to-chat-button') {
+    openMoreMenu();
+    const tools = document.querySelector<HTMLButtonElement>('[data-action-menu-id="screen-tools"]');
+    if (tools?.getAttribute('aria-expanded') !== 'true') fireEvent.click(tools!);
+  }
+  return screen.getByTestId(testId);
+}
+
+function viewportControl() {
+  const legacy = document.querySelector<HTMLButtonElement>('.viewer-viewport-trigger');
+  return legacy ?? moreMenuItem(/Device preview/);
+}
+
 function clickAgentTool(testId: string) {
-  fireEvent.click(screen.getByTestId(testId));
+  fireEvent.click(agentTool(testId));
 }
 
 async function openUnifiedExportTab() {
-  // Export is a standalone header button now (no tab strip inside the popover).
-  fireEvent.click(await screen.findByRole('button', { name: /export/i }));
+  fireEvent.click(moreMenuItem(/^Export$/i));
 }
 
 async function openUnifiedShareTab() {
@@ -1365,18 +1402,20 @@ describe('FileViewer JSON artifacts', () => {
 });
 
 describe('FileViewer toolbar layout', () => {
-  it.each([false, true])('keeps HTML view selection first and reload first among actions (viewerOnly=%s)', (viewerOnly) => {
+  it.each([false, true])('keeps view selection first and edit/comments/more together (viewerOnly=%s)', (viewerOnly) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 404 })));
     const file = baseFile({ name: 'index.html', path: 'index.html', kind: 'html', mime: 'text/html' });
     const { container } = render(<FileViewer projectId="project-1" projectKind="prototype" file={file}
       liveHtml="<html><body>Preview</body></html>" viewerOnly={viewerOnly} />);
     const toolbar = container.querySelector('.viewer-toolbar')!;
-    expect(toolbar.querySelector('button')).toBe(screen.getByRole('tab', { name: 'Preview' }));
-    expect(toolbar.querySelector('.viewer-toolbar-actions button')).toHaveAccessibleName(/reload/i);
-    const code = screen.getByRole('tab', { name: 'Code' });
+    const preview = toolbar.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Preview"]')!;
+    const code = toolbar.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Code"]')!;
+    expect(toolbar.querySelector('button')).toBe(preview);
+    expect(toolbar.querySelector('.viewer-toolbar-actions button')).toHaveAccessibleName('Edit');
+    expect(within(toolbar as HTMLElement).queryByRole('button', { name: /reload preview/i })).toBeNull();
     expect(code).toHaveProperty('disabled', viewerOnly);
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Preview' }), { key: 'ArrowRight' });
-    expect(screen.getByRole('tab', { name: viewerOnly ? 'Preview' : 'Code' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.keyDown(preview, { key: 'ArrowRight' });
+    expect(viewerOnly ? preview : code).toHaveAttribute('aria-selected', 'true');
   });
 
   it('keeps read-only Markdown modes disabled while allowing preview navigation', async () => {
@@ -1390,7 +1429,7 @@ describe('FileViewer toolbar layout', () => {
     fireEvent.keyDown(preview, { key: 'Home' });
     expect(preview).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('textbox', { name: /markdown editor/i })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Download' })).toBeDisabled();
+    expect(moreMenuItem('Export')).toBeDisabled();
   });
 });
 
@@ -1802,23 +1841,23 @@ describe('FileViewer SVG artifacts', () => {
       );
     });
     expect(rawReads).toHaveLength(0);
-    expect(screen.getByRole('button', { name: 'Present' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Versions' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Export' })).toBeTruthy();
+    expect(moreMenuItem('Present in current tab')).toBeTruthy();
+    expect(moreMenuItem('Version history')).toBeTruthy();
+    expect(moreMenuItem('Export')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy();
     expect(screen.getByTestId('chrome-comment-panel-toggle')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '评审' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '推送' })).toBeTruthy();
+    expect(moreMenuItem('Review')).toBeTruthy();
+    expect(moreMenuItem('Push to Pixso')).toBeTruthy();
 
-    fireEvent.click(await screen.findByRole('button', { name: '100%' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '75%' }));
-    expect(screen.getByRole('button', { name: '75%' })).toBeTruthy();
+    fireEvent.click(await zoomControl('100%'));
+    changeZoom(75);
+    expect(zoomControl('75%')).toBeTruthy();
     expect(container.querySelector('[style*="scale(0.75)"]')).toBeTruthy();
     expect(rawReads).toHaveLength(0);
 
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '50%' }));
-    expect(screen.getByRole('button', { name: '50%' })).toBeTruthy();
+    changeZoom(50);
+    expect(zoomControl('50%')).toBeTruthy();
     expect(container.querySelector('[style*="scale(0.5)"]')).toBeTruthy();
     expect(rawReads).toHaveLength(0);
 
@@ -2496,40 +2535,6 @@ describe('FileViewer SVG artifacts', () => {
     expect(markup).not.toContain('class="deck-nav"');
   });
 
-  it('reloads a URL-loaded HTML preview with a new cache key without replacing the iframe', () => {
-    const file = baseFile({
-      name: 'page.html',
-      path: 'page.html',
-      mime: 'text/html',
-      kind: 'html',
-      artifactManifest: {
-        version: 1,
-        kind: 'html',
-        title: 'Page',
-        entry: 'page.html',
-        renderer: 'html',
-        exports: ['html'],
-      },
-    });
-
-    render(
-      <FileViewer
-        projectId="project-1"
-        projectKind="prototype"
-        file={file}
-        liveHtml="<html><body>hi</body></html>"
-      />,
-    );
-
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    expect(frame.getAttribute('src')).toContain('/api/projects/project-1/raw/page.html?v=1710000000&r=0&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
-
-    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-
-    const reloadedFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    expect(reloadedFrame).toBe(frame);
-    expect(reloadedFrame.getAttribute('src')).toContain('/api/projects/project-1/raw/page.html?v=1710000000&r=1&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
-  });
 
   it('keeps raw file-watch refresh measurements on the refreshed document epoch', async () => {
     const replaceMock = vi.fn();
@@ -2599,7 +2604,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(refreshedRequest.documentEpoch).toBe(refreshedUrl.searchParams.get('odPreviewEpoch'));
     act(() => postPreviewContentSizeResponse(previewWindow, refreshedRequest, 1440, 900));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+      expect(zoomControl('63%')).toBeTruthy();
     });
 
   });
@@ -2742,18 +2747,12 @@ describe('FileViewer SVG artifacts', () => {
 
     try {
       const { rerender } = render(<FileViewer {...props} workspaceActive />);
-      const owner = await waitFor(() => {
-        const node = chromeActionsHost.querySelector<HTMLElement>(
-          '[data-od-file-actions-owner="toolbar-owner.html"]',
-        );
-        expect(node).not.toBeNull();
-        return node!;
-      });
-
+      const owner = document.querySelector<HTMLElement>('.html-viewer .viewer-toolbar')!;
+      expect(owner).not.toBeNull();
+      expect(chromeActionsHost.childElementCount).toBe(0);
       rerender(<FileViewer {...props} workspaceActive={false} />);
-
-      expect(chromeActionsHost.contains(owner)).toBe(true);
-      expect(owner.style.display).toBe('none');
+      expect(document.body.contains(owner)).toBe(true);
+      expect(owner.style.visibility).toBe('hidden');
     } finally {
       chromeActionsHost.remove();
     }
@@ -2882,7 +2881,7 @@ describe('FileViewer SVG artifacts', () => {
         liveHtml={source}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
+    fireEvent.click(moreMenuItem('Version history'));
     expect(await screen.findByRole('dialog', { name: 'Versions' })).toBeTruthy();
 
     rerender(
@@ -3014,7 +3013,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(refreshedRequest.documentEpoch).toBe(refreshedUrl.searchParams.get('odPreviewEpoch'));
     act(() => postPreviewContentSizeResponse(previewWindow, refreshedRequest, 1440, 900));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+      expect(zoomControl('63%')).toBeTruthy();
     });
 
     rerender(
@@ -3058,41 +3057,6 @@ describe('FileViewer SVG artifacts', () => {
     });
   });
 
-  it('remounts the srcDoc HTML preview when reload is requested', () => {
-    const file = baseFile({
-      name: 'deck.html',
-      path: 'deck.html',
-      mime: 'text/html',
-      kind: 'html',
-      artifactManifest: {
-        version: 1,
-        kind: 'html',
-        title: 'Deck',
-        entry: 'deck.html',
-        renderer: 'html',
-        exports: ['html'],
-      },
-    });
-
-    render(
-      <FileViewer
-        projectId="project-1"
-        projectKind="prototype"
-        file={file}
-        isDeck
-        liveHtml={'<html><body><section class="slide">one</section><section class="slide">two</section></body></html>'}
-      />,
-    );
-
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    expect(frame.getAttribute('data-od-render-mode')).toBe('srcdoc');
-
-    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-
-    const reloadedFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    expect(reloadedFrame).not.toBe(frame);
-    expect(reloadedFrame.getAttribute('data-od-render-mode')).toBe('srcdoc');
-  });
 
   it('offers image export for URL-loaded HTML previews', async () => {
     const file = baseFile({
@@ -7479,7 +7443,7 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
+    fireEvent.click(moreMenuItem('Version history'));
     const versionDialog = await screen.findByRole('dialog', { name: 'Versions' });
     const currentOption = within(versionDialog).getByRole('option', { name: /Current prompt/ }) as HTMLButtonElement;
     currentOption.focus();
@@ -7598,7 +7562,7 @@ describe('FileViewer SVG artifacts', () => {
         workspaceContext,
       );
 
-      fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
+      fireEvent.click(moreMenuItem('Version history'));
       const versionDialog = await screen.findByRole('dialog', { name: 'Versions' });
       fireEvent.click(within(versionDialog).getByRole('option', { name: /Prior prompt/ }));
       await waitFor(() => {
@@ -7723,7 +7687,7 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
+    fireEvent.click(moreMenuItem('Version history'));
     const versionDialog = await screen.findByRole('dialog', { name: 'Versions' });
     fireEvent.click(within(versionDialog).getByRole('option', { name: /Prior prompt/ }));
 
@@ -7817,7 +7781,7 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
+    fireEvent.click(moreMenuItem('Version history'));
     const versionDialog = await screen.findByRole('dialog', { name: 'Versions' });
     fireEvent.click(within(versionDialog).getByRole('option', { name: /Prior prompt/ }));
     const switchButton = within(versionDialog).getByRole('button', { name: 'Switch to this version' }) as HTMLButtonElement;
@@ -8449,7 +8413,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
   }
 
-  it('renders Annotation, Edit, and Draw as the primary preview tools', async () => {
+  it('keeps edit and comments primary and groups annotation tools inside More', async () => {
     render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
@@ -8458,22 +8422,22 @@ describe('FileViewer tweaks toolbar', () => {
 
     expect(screen.queryByTestId('palette-tweaks-toggle')).toBeNull();
     expect(screen.queryByTestId('inspect-mode-toggle')).toBeNull();
-    expect(screen.getByTestId('board-mode-toggle')).toBeTruthy();
+    expect(agentTool('board-mode-toggle')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'More annotation tools' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Pick element' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Region' })).toBeNull();
-    expect(screen.getByTestId('draw-overlay-toggle')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Mark' })).toBeTruthy();
+    expect(agentTool('draw-overlay-toggle')).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Mark' })).toBeTruthy();
     // Screenshot-to-chat is the toolbar's ONLY capture tool in preview mode:
     // clipboard capture used to live in the export menu and has been removed
     // from there too, so this is the single 截图 affordance in the viewer.
-    expect(screen.getByTestId('edit-screenshot-to-chat-button')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Screenshot to chat' })).toBeTruthy();
+    expect(agentTool('edit-screenshot-to-chat-button')).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Screenshot' })).toBeTruthy();
     expect(screen.queryByTestId('screenshot-copy-button')).toBeNull();
     expect(screen.queryByPlaceholderText('Add a note for this mark')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Pods' })).toBeNull();
 
-    fireEvent.click(screen.getByTestId('draw-overlay-toggle'));
+    fireEvent.click(agentTool('draw-overlay-toggle'));
     expect(screen.getByPlaceholderText('Add a note for this mark')).toBeTruthy();
     // Every mark tool is its own always-visible segment; switching does not
     // hide the others.
@@ -8577,11 +8541,11 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const viewportButton = screen.getByRole('button', { name: 'Preview viewport' });
+    const viewportButton = viewportControl();
     expect(viewportButton.textContent).toContain('Desktop');
     fireEvent.click(viewportButton);
-    fireEvent.click(screen.getByRole('option', { name: /tablet/i }));
-    expect(screen.getByRole('button', { name: 'Preview viewport' }).textContent).toContain('Tablet');
+    fireEvent.click(screen.getByRole('menuitem', { name: /tablet/i, hidden: true }));
+    expect(viewportControl().textContent).toContain('Tablet');
 
     rerender(
       <FileViewer
@@ -8592,7 +8556,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    expect((await screen.findByRole('button', { name: 'Preview viewport' })).textContent).toContain('Desktop');
+    expect((await viewportControl()).textContent).toContain('Desktop');
 
     rerender(
       <FileViewer
@@ -8603,7 +8567,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    expect((await screen.findByRole('button', { name: 'Preview viewport' })).textContent).toContain('Tablet');
+    expect((await viewportControl()).textContent).toContain('Tablet');
   });
 
   it('keeps the Draw bar open after queueing an annotation', () => {
@@ -9662,9 +9626,9 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     // Open Comment create mode — the side dock (`commentPanelOpen`) opens.
-    clickAgentTool('comment-panel-toggle');
+    clickAgentTool('chrome-comment-panel-toggle');
     await waitFor(() => {
-      expect(screen.getByTestId('comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
       expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     });
 
@@ -9679,7 +9643,7 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-panel-toggle').getAttribute('aria-pressed')).toBe('false');
+      expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('false');
       expect(screen.queryByTestId('comment-side-panel')).toBeNull();
     });
   });
@@ -10009,7 +9973,7 @@ describe('FileViewer tweaks toolbar', () => {
         liveHtml='<html><body><main data-od-id="hero">Comment V1</main></body></html>'
       />,
     );
-    fireEvent.click(screen.getByTestId('board-mode-toggle'));
+    fireEvent.click(agentTool('board-mode-toggle'));
     await waitFor(() => {
       const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
       expect(active.getAttribute('data-od-render-mode')).toBe('srcdoc');
@@ -10147,7 +10111,7 @@ describe('FileViewer tweaks toolbar', () => {
     const urlFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     expect(urlFrame.getAttribute('data-od-render-mode')).toBe('url-load');
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const srcDocFrame = await waitFor(() => {
       const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -10206,7 +10170,7 @@ describe('FileViewer tweaks toolbar', () => {
       }));
     });
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const srcDocFrame = await waitFor(() => {
       const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -10245,7 +10209,7 @@ describe('FileViewer tweaks toolbar', () => {
       }));
     });
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     // A matching-href ready keeps Comment on the URL-load engine instead of
     // falling back to srcdoc. od:comment-mode delivery to the URL frame is
@@ -10274,7 +10238,7 @@ describe('FileViewer tweaks toolbar', () => {
       }));
     });
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const srcDocFrame = await waitFor(() => {
       const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -10313,7 +10277,7 @@ describe('FileViewer tweaks toolbar', () => {
         teamWorkspaceContext(),
       );
 
-      fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
       const pendingFrame = await waitFor(() => {
         const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -10489,7 +10453,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     expect(screen.queryByTestId('comment-saved-marker-pin-applying')).toBeNull();
@@ -10507,9 +10471,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Preview viewport' }));
-    fireEvent.click(screen.getByRole('option', { name: 'Mobile' }));
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(viewportControl());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mobile', hidden: true }));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.getByTestId('comment-preview-layout').classList).not.toContain(
       'comment-preview-layer-with-side-dock',
@@ -10532,7 +10496,7 @@ describe('FileViewer tweaks toolbar', () => {
       </>,
     );
 
-    const trigger = screen.getByTestId('comment-panel-toggle');
+    const trigger = screen.getByTestId('chrome-comment-panel-toggle');
     fireEvent.click(trigger);
 
     const firstDismiss = await screen.findByRole('button', { name: /hide comments/i });
@@ -10641,13 +10605,9 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    const commentsButton = screen.getByTestId('comment-panel-toggle');
-    expect(commentsButton.textContent).toContain('1');
-    expect(commentsButton.getAttribute('aria-label')).toBe('Comments (1)');
-    expect(
-      screen.getByTestId('board-mode-toggle').compareDocumentPosition(screen.getByTestId('manual-edit-mode-toggle')) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
+    const commentsButton = screen.getByTestId('chrome-comment-panel-toggle');
+    expect(commentsButton.textContent).toBe('');
+    expect(commentsButton.getAttribute('aria-label')).toBe('Comments (3)');
     expect(
       screen.getByTestId('manual-edit-mode-toggle').compareDocumentPosition(commentsButton) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -10664,25 +10624,25 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     expect(container.querySelector('.comment-preview-layer')?.className).not.toContain('comment-preview-layer-comments-open');
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
-    expect(screen.getByTestId('comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('board-mode-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(agentTool('board-mode-toggle').getAttribute('aria-pressed')).toBe('false');
 
     clickAgentTool('board-mode-toggle');
 
     expect(screen.queryByTestId('comment-side-panel')).toBeNull();
     expect(container.querySelector('.comment-preview-layer')?.className).not.toContain('comment-preview-layer-comments-open');
-    expect(screen.getByTestId('comment-panel-toggle').getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByTestId('board-mode-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(agentTool('board-mode-toggle').getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByTestId('inspect-empty-hint-container')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
-    expect(screen.getByTestId('comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('board-mode-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(agentTool('board-mode-toggle').getAttribute('aria-pressed')).toBe('false');
     expect(screen.queryByTestId('inspect-empty-hint-container')).toBeNull();
   });
 
@@ -10696,7 +10656,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const canvas = screen.getByTestId('comment-preview-canvas');
     const dock = screen.getByTestId('comment-side-dock');
@@ -10729,8 +10689,8 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByLabelText('Preview viewport'));
-    fireEvent.click(screen.getByRole('option', { name: 'Tablet' }));
+    fireEvent.click(viewportControl());
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Tablet', hidden: true }));
     clickAgentTool('board-mode-toggle');
 
     const layout = screen.getByTestId('comment-preview-layout');
@@ -10782,7 +10742,7 @@ describe('FileViewer tweaks toolbar', () => {
     act(() => postPreviewContentSizeResponse(previewWindow, neutralRequest, 1440, 900));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+      expect(zoomControl('63%')).toBeTruthy();
     });
     let scaledRequest = latestPreviewContentSizeRequest(previewWindow);
     await waitFor(() => {
@@ -10793,7 +10753,7 @@ describe('FileViewer tweaks toolbar', () => {
       postPreviewContentSizeResponse(previewWindow, neutralRequest, 90_000, 90_000);
       postPreviewContentSizeResponse(previewWindow, scaledRequest, 90_000, 90_000);
     });
-    expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+    expect(zoomControl('63%')).toBeTruthy();
     const scaledShell = Array.from(container.querySelectorAll('div')).find(
       (node) => node.style.transform === 'scale(0.625)',
     );
@@ -10802,17 +10762,17 @@ describe('FileViewer tweaks toolbar', () => {
     viewerBodyWidth = 720;
     window.dispatchEvent(new Event('resize'));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '50%' })).toBeTruthy();
+      expect(zoomControl('50%')).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '50%' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '75%' }));
+    fireEvent.click(zoomControl('50%'));
+    changeZoom(75);
 
     viewerBodyWidth = 1000;
     window.dispatchEvent(new Event('resize'));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '75%' })).toBeTruthy();
+      expect(zoomControl('75%')).toBeTruthy();
     });
   });
 
@@ -10847,7 +10807,7 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.load(frame);
     const responsiveRequest = latestPreviewContentSizeRequest(previewWindow);
     act(() => postPreviewContentSizeResponse(previewWindow, responsiveRequest, 900, 900));
-    expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
+    expect(zoomControl('100%')).toBeTruthy();
 
     viewerBodyWidth = 720;
     window.dispatchEvent(new Event('resize'));
@@ -10869,7 +10829,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '80%' })).toBeTruthy();
+      expect(zoomControl('80%')).toBeTruthy();
     });
   });
 
@@ -10941,7 +10901,7 @@ describe('FileViewer tweaks toolbar', () => {
     act(() => postPreviewContentWidth(previewWindow, 1440, 900));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+      expect(zoomControl('63%')).toBeTruthy();
     });
   });
 
@@ -10982,13 +10942,13 @@ describe('FileViewer tweaks toolbar', () => {
     act(() => postPreviewContentWidth(previewWindow, 900));
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
+      expect(zoomControl('100%')).toBeTruthy();
     });
     viewerBodyWidth = 720;
     window.dispatchEvent(new Event('resize'));
-    expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
+    expect(zoomControl('100%')).toBeTruthy();
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
+      expect(zoomControl('100%')).toBeTruthy();
     });
     const scaledShell = Array.from(container.querySelectorAll('div')).find(
       (node) => node.style.transform === 'scale(1)',
@@ -11026,24 +10986,13 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.load(firstFrame);
     act(() => postPreviewContentWidth(firstWindow, 1440, 900));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+      expect(zoomControl('63%')).toBeTruthy();
     });
     const preReloadRequest = latestPreviewContentSizeRequest(firstWindow);
-    const preReloadRequestCount = previewContentSizeRequests(firstWindow).length;
-    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
-    });
-    await Promise.resolve();
-    expect(previewContentSizeRequests(firstWindow)).toHaveLength(preReloadRequestCount);
-    act(() => {
-      postPreviewContentSizeResponse(firstWindow, preReloadRequest, 96_400, 96_400);
-    });
-    expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
     first.unmount();
 
     const sameRevision = render(<FileViewer {...props} />);
-    expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+    expect(zoomControl('63%')).toBeTruthy();
     const remountedFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     const remountedWindow = installSandboxedPreviewWindow(remountedFrame);
     fireEvent.load(remountedFrame);
@@ -11054,7 +11003,7 @@ describe('FileViewer tweaks toolbar', () => {
     sameRevision.unmount();
 
     render(<FileViewer {...props} file={{ ...file, mtime: 1710000001 }} />);
-    expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
+    expect(zoomControl('100%')).toBeTruthy();
   });
 
   it.each([
@@ -11091,12 +11040,12 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.load(frame);
     act(() => postPreviewContentWidth(previewWindow, 1440, 900));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
+      expect(zoomControl('63%')).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByTestId(toggleTestId));
+    fireEvent.click(agentTool(toggleTestId));
     await waitFor(() => {
-      expect(screen.getByTestId(toggleTestId).getAttribute('aria-pressed')).toBe('true');
+      expect(agentTool(toggleTestId).getAttribute('aria-pressed')).toBe('true');
     });
     view.rerender(
       <FileViewer
@@ -11109,10 +11058,10 @@ describe('FileViewer tweaks toolbar', () => {
     );
     await Promise.resolve();
 
-    expect(screen.getByRole('button', { name: '63%' })).toBeTruthy();
-    fireEvent.click(screen.getByTestId(toggleTestId));
+    expect(zoomControl('63%')).toBeTruthy();
+    fireEvent.click(agentTool(toggleTestId));
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '100%' })).toBeTruthy();
+      expect(zoomControl('100%')).toBeTruthy();
     });
   });
 
@@ -11241,7 +11190,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const canvas = screen.getByTestId('comment-preview-canvas');
     const dock = screen.getByTestId('comment-side-dock');
@@ -11276,7 +11225,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     await waitFor(() => {
       expect(screen.getByTestId('comment-preview-layout').className).toContain(
@@ -11326,7 +11275,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     expect(screen.getByTestId('comment-saved-marker-pin-older').textContent).toBe('1');
@@ -11338,7 +11287,7 @@ describe('FileViewer tweaks toolbar', () => {
     expect(screen.queryByTestId('comment-saved-marker-pin-newer')).toBeNull();
     expect(screen.queryByTestId('comment-saved-marker-pin-older')).toBeNull();
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
@@ -11397,7 +11346,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
@@ -11475,7 +11424,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
@@ -11549,7 +11498,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
@@ -11628,7 +11577,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
@@ -11806,7 +11755,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const items = screen.getAllByTestId('comment-side-item');
     const [firstItem, secondItem] = items;
@@ -11850,7 +11799,7 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
@@ -11951,7 +11900,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     const sideImageLink = await screen.findByTestId('comment-side-attachment');
     expect(sideImageLink.getAttribute('href')).toBe('/api/projects/project-1/raw/uploads/ref-a.png');
     expect(sideImageLink.querySelector('img')?.getAttribute('src')).toBe('/api/projects/project-1/raw/uploads/ref-a.png');
@@ -11974,7 +11923,7 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
@@ -12141,7 +12090,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     render(<Harness />);
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.getByTestId('comment-saved-marker-pin-older').textContent).toBe('1');
     expect(screen.getByTestId('comment-saved-marker-pin-newer').textContent).toBe('2');
@@ -12245,7 +12194,7 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    fireEvent.click(screen.getByTestId('board-mode-toggle'));
+    fireEvent.click(agentTool('board-mode-toggle'));
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
       data: {
@@ -12292,7 +12241,7 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    fireEvent.click(screen.getByTestId('board-mode-toggle'));
+    fireEvent.click(agentTool('board-mode-toggle'));
     window.dispatchEvent(new MessageEvent('message', {
       source: frame.contentWindow,
       data: {
@@ -12327,13 +12276,13 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     clickAgentTool('draw-overlay-toggle');
-    expect(screen.getByTestId('draw-overlay-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(agentTool('draw-overlay-toggle').getAttribute('aria-pressed')).toBe('true');
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.queryByRole('menuitem', { name: 'Pick element' })).toBeNull();
-    expect(screen.getByTestId('board-mode-toggle').getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByTestId('comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
+    expect(agentTool('board-mode-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('opens the comment composer on click and marks the active target outline', async () => {
@@ -12699,7 +12648,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     fireEvent.click(screen.getByRole('button', {
       name: 'Open comment for pin-delete-rejected',
     }));
@@ -12744,7 +12693,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     fireEvent.click(screen.getByRole('button', {
       name: 'Open comment for pin-send-result',
     }));
@@ -12800,7 +12749,7 @@ describe('FileViewer tweaks toolbar', () => {
       />,
     );
 
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     fireEvent.click(screen.getByRole('button', {
       name: 'Open comment for pin-send-without-removal',
     }));
@@ -12875,7 +12824,7 @@ describe('FileViewer tweaks toolbar', () => {
     }
 
     render(<Harness />);
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     const selectButtons = screen.getAllByRole('button', { name: 'Select' });
     expect(selectButtons).toHaveLength(2);
     for (const button of selectButtons) fireEvent.click(button);
@@ -13329,7 +13278,7 @@ describe('FileViewer tweaks toolbar', () => {
         previewComments={[older, newer]}
       />,
     );
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     const items = screen.getAllByTestId('comment-side-item');
     // Neither fixture sets `sortKey` — the default falls back to createdAt,
@@ -13370,7 +13319,7 @@ describe('FileViewer tweaks toolbar', () => {
         onReorderPreviewComment={onReorderPreviewComment}
       />,
     );
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     // Default order: B (sortKey 20) first, A (sortKey 10) second.
     let items = screen.getAllByTestId('comment-side-item');
@@ -13506,7 +13455,7 @@ describe('FileViewer tweaks toolbar', () => {
     }
 
     render(<Harness />);
-    fireEvent.click(screen.getByTestId('comment-panel-toggle'));
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     const selectButtons = screen.getAllByRole('button', { name: /select/i });
     const firstSelectButton = selectButtons[0];
     expect(firstSelectButton).toBeTruthy();

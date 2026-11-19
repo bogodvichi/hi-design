@@ -81,7 +81,33 @@ afterEach(() => {
 });
 
 describe('HTML viewer review and push menus', () => {
-  it('lets read-only teammates and guests view review history without initiating reviews', async () => {
+  it('keeps the agreed action order and exposes device and inline zoom controls through More', () => {
+    installFetchMock('proj-toolbar-order');
+    const { container } = render(<Wrap><FileViewer projectId="proj-toolbar-order" projectKind="prototype"
+      file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>" /></Wrap>);
+    const toolbar = container.querySelector('.viewer-toolbar')!;
+    const buttons = toolbar.querySelectorAll<HTMLButtonElement>('.viewer-toolbar-actions > button');
+    expect(Array.from(buttons).map(button => button.getAttribute('aria-label'))).toEqual(['编辑', '评论 (0)', '更多']);
+    expect(toolbar.querySelector('button[aria-label="分享"]')).not.toBeNull();
+    expect(toolbar.querySelector('button[aria-label*="刷新"]')).toBeNull();
+    fireEvent.click(toolbar.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);
+    expect(Array.from(document.querySelectorAll('[data-action-menu-id]')).map(item => item.getAttribute('data-action-menu-id')))
+      .toEqual(['review', 'export', 'pixso', 'new-tab', 'present', 'device', 'screen-tools', 'versions']);
+    fireEvent.click(document.querySelector('[data-action-menu-id="device"]')!);
+    const devices = document.querySelector('[role="menu"][aria-label="设备预览"]')!;
+    expect(devices.querySelector('[aria-label="返回"]')).toBeNull();
+    fireEvent.click(Array.from(devices.querySelectorAll('button')).find(button => button.textContent === '移动端')!);
+    expect(container.querySelector('.preview-viewport-mobile')).not.toBeNull();
+    fireEvent.click(toolbar.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);
+    const zoom = document.querySelector<HTMLInputElement>('input[aria-label="缩放"]')!;
+    fireEvent.change(zoom, { target: { value: '125%' } });
+    fireEvent.blur(zoom);
+    expect(zoom.value).toBe('125%');
+    fireEvent.click(document.querySelector('button[aria-label="重置缩放"]')!);
+    expect(zoom.value).toBe('100%');
+  });
+
+  it('lets read-only teammates and guests view review history without initiating reviews', () => {
     const projectId = 'proj-review-readonly';
     installFetchMock(projectId);
     render(
@@ -96,12 +122,14 @@ describe('HTML viewer review and push menus', () => {
       </Wrap>,
     );
 
-    const review = await screen.findByRole('button', { name: '评审' });
+    fireEvent.click(document.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);
+    const review = document.querySelector<HTMLButtonElement>('[data-action-menu-id="review"]')!;
     expect(review).not.toBeDisabled();
     fireEvent.click(review);
-    expect(await screen.findByRole('menuitem', { name: '历史评审' })).toBeInTheDocument();
-    expect(screen.queryByRole('menuitem', { name: '发起评审' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '推送' })).toBeDisabled();
+    const submenu = document.querySelector('[role="menu"][aria-label="评审"]')!;
+    expect(submenu.textContent).toContain('历史评审');
+    expect(submenu.textContent).not.toContain('发起评审');
+    expect(document.querySelector('[data-action-menu-id="pixso"]')).toBeDisabled();
   });
 
   it.each([['member', true], ['guest', false]] as const)(
@@ -119,20 +147,21 @@ describe('HTML viewer review and push menus', () => {
           />
         </Wrap>,
       );
-      const share = await screen.findByRole('button', { name: '分享' });
+      fireEvent.click(await screen.findByRole('button', { hidden: true, name: '更多' }));
+      expect(screen.getByRole('menuitem', { hidden: true, name: '推送到 Pixso' })).toBeDisabled();
+      const share = screen.getByRole('button', { hidden: true, name: '分享' });
       expect(share).not.toBeDisabled();
       fireEvent.click(share);
-      const linkTab = await screen.findByRole('tab', { name: '分享链接' });
-      expect(screen.queryByRole('tab', { name: '社区' })).not.toBeInTheDocument();
-      expect(Boolean(screen.queryByRole('tab', { name: '分享文件' }))).toBe(mayInitiate);
+      const linkTab = await screen.findByRole('tab', { hidden: true, name: '分享链接' });
+      expect(screen.queryByRole('tab', { hidden: true, name: '社区' })).not.toBeInTheDocument();
+      expect(Boolean(screen.queryByRole('tab', { hidden: true, name: '分享文件' }))).toBe(mayInitiate);
       fireEvent.click(linkTab);
       if (mayInitiate) {
-        expect(screen.getByRole('button', { name: '生成链接' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { hidden: true, name: '生成链接' })).toBeInTheDocument();
       } else {
-        expect(screen.queryByRole('button', { name: '生成链接' })).not.toBeInTheDocument();
-        expect(await screen.findByText('暂无分享链接，请联系团队成员生成')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { hidden: true, name: '生成链接' })).not.toBeInTheDocument();
+        expect(await screen.findByText('暂无分享链接，请联系项目成员生成')).toBeInTheDocument();
       }
-      expect(screen.getByRole('button', { name: '推送' })).toBeDisabled();
     },
   );
 
@@ -150,20 +179,20 @@ describe('HTML viewer review and push menus', () => {
         />
       </Wrap>,
     );
-    const share = await screen.findByRole('button', { name: '分享' });
-    expect(share).not.toBeDisabled();
+    fireEvent.click(await screen.findByRole('button', { hidden: true, name: '更多' }));
+    expect(screen.getByRole('menuitem', { hidden: true, name: '推送到 Pixso' })).toBeDisabled();
+    expect(screen.getByRole('menuitem', { hidden: true, name: '导出' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('menuitem', { hidden: true, name: '评审' }));
+    expect(await screen.findByRole('menuitem', { hidden: true, name: '历史评审' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { hidden: true, name: '发起评审' })).not.toBeInTheDocument();
+    const share = screen.getByRole('button', { hidden: true, name: '分享' });
     fireEvent.click(share);
-    expect(await screen.findByRole('tab', { name: '分享链接' })).toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: '分享文件' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '生成链接' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '推送' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '导出' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: '评审' }));
-    expect(await screen.findByRole('menuitem', { name: '历史评审' })).toBeInTheDocument();
-    expect(screen.queryByRole('menuitem', { name: '发起评审' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('tab', { hidden: true, name: '分享链接' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { hidden: true, name: '分享文件' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { hidden: true, name: '生成链接' })).not.toBeInTheDocument();
   });
 
-  it('keeps the review and push popovers mutually exclusive', async () => {
+  it('keeps review and export submenus mutually exclusive', async () => {
     const projectId = 'proj-review-push-menu';
     installFetchMock(projectId);
 
@@ -178,19 +207,18 @@ describe('HTML viewer review and push menus', () => {
       </Wrap>,
     );
 
-    const reviewButton = await screen.findByRole('button', { name: '评审' });
-    const pushButton = screen.getByRole('button', { name: '推送' });
-
+    fireEvent.click(await screen.findByRole('button', { hidden: true, name: '更多' }));
+    const reviewButton = screen.getByRole('menuitem', { hidden: true, name: '评审' });
+    const exportButton = screen.getByRole('menuitem', { hidden: true, name: '导出' });
     fireEvent.click(reviewButton);
-    await waitFor(() => expect(reviewButton).toHaveAttribute('aria-expanded', 'true'));
-    expect(pushButton).toHaveAttribute('aria-expanded', 'false');
-
-    fireEvent.click(pushButton);
-    await waitFor(() => expect(pushButton).toHaveAttribute('aria-expanded', 'true'));
+    expect(reviewButton).toHaveAttribute('aria-expanded', 'true');
+    expect(exportButton).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(exportButton);
+    expect(exportButton).toHaveAttribute('aria-expanded', 'true');
     expect(reviewButton).toHaveAttribute('aria-expanded', 'false');
-
+    expect(screen.queryByRole('menuitem', { hidden: true, name: '历史评审' })).not.toBeInTheDocument();
     fireEvent.click(reviewButton);
-    await waitFor(() => expect(reviewButton).toHaveAttribute('aria-expanded', 'true'));
-    expect(pushButton).toHaveAttribute('aria-expanded', 'false');
+    expect(reviewButton).toHaveAttribute('aria-expanded', 'true');
+    expect(exportButton).toHaveAttribute('aria-expanded', 'false');
   });
 });
