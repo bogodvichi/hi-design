@@ -1,0 +1,71 @@
+.viewport {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  width: max-content;
+  max-width: 100%;
+}
+.viewport.viewport .scroller {
+  display: flex;
+  box-sizing: border-box;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  overflow: auto hidden;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+  scroll-padding-inline: 28px;
+}
+.scroller::-webkit-scrollbar { display: none; }
+.scroller > [data-file-tab-id] {
+  flex: 0 0 var(--file-tab-width, 90px);
+  width: var(--file-tab-width, 90px);
+  max-width: none;
+}
+.edge {
+  pointer-events: none;
+  position: absolute;
+  inset-block: 0;
+  display: flex;
+  align-items: center;
+  width: 64px;
+  z-index: 2;
+}
+.start {
+  inset-inline-start: 0;
+  justify-content: flex-start;
+  background: linear-gradient(to right,
+    rgb(255 255 255 / 100%) 0%,
+    rgb(255 255 255 / 94%) 22%,
+    rgb(255 255 255 / 65%) 50%,
+    rgb(255 255 255 / 22%) 78%,
+    rgb(255 255 255 / 0%) 100%);
+}
+.end {
+  inset-inline-end: 0;
+  justify-content: flex-end;
+  background: linear-gradient(to left,
+    rgb(255 255 255 / 100%) 0%,
+    rgb(255 255 255 / 94%) 22%,
+    rgb(255 255 255 / 65%) 50%,
+    rgb(255 255 255 / 22%) 78%,
+    rgb(255 255 255 / 0%) 100%);
+}
+.edge .arrow {
+  pointer-events: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: 1px solid var(--border, #dedede);
+  border-radius: 50%;
+  color: var(--text-muted, #6b6b6b);
+  background: var(--bg-panel, white);
+  box-shadow: 0 1px 4px #00000014;
+  cursor: pointer;
+}
