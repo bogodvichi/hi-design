@@ -3567,6 +3567,7 @@ export const en: Dict = {
   'fileViewer.versions.restoreSuccess': 'Switched to this version.',
   'fileViewer.openWith': 'Open with',
   'fileViewer.exitComment': 'Exit comments',
+  'fileViewer.exitEdit': 'Exit editing',
   'handoff.noAvailableOpenTargets': 'No available applications',
   'fileViewer.devicePreview': 'Device preview',
   'fileViewer.screenTools': 'Screen tools',

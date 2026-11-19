@@ -8,15 +8,15 @@ import { FileViewerZoomControls } from '../../src/components/FileViewerZoomContr
 
 afterEach(cleanup);
 
-it('shows the comment count and switches its selected state and exit hint with comment mode', () => {
+it.each([0, 24])('shows only a positive comment count (%i) and switches the selected state and exit hint', count => {
   function Example() {
     const [active, setActive] = useState(false);
     return <I18nProvider initial="zh-CN"><FileViewerActionBar groups={[]}
-      comments={{ count: 24, active, onClick: () => setActive(value => !value) }} /></I18nProvider>;
+      comments={{ count, active, onClick: () => setActive(value => !value) }} /></I18nProvider>;
   }
   render(<Example />);
-  const button = screen.getByRole('button', { name: '评论 (24)' });
-  expect(button).toHaveTextContent('24');
+  const button = screen.getByRole('button', { name: count > 0 ? `评论 (${count})` : '评论' });
+  expect(button.textContent).toBe(count > 0 ? String(count) : '');
   expect(button).toHaveAttribute('aria-pressed', 'false');
   expect(button).toHaveAttribute('data-tooltip', '评论');
   fireEvent.click(button);

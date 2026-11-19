@@ -7466,7 +7466,7 @@ function ReactComponentViewer({
         </div>
         <FileViewerActionBar groups={source !== null ? [[{ id: 'export', label: t('fileViewer.unifiedExportTab'),
           icon: <RemixIcon name="download-line" size={15} />, disabled: viewerOnly,
-          title: viewerOnly ? viewerOnlyDisabledTitle : undefined, submenu: <div className="chrome-unified-panel">
+          title: viewerOnly ? viewerOnlyDisabledTitle : undefined, submenu: <div className={toolbarStyles.submenuList}>
                         <button
                           type="button"
                           className="share-menu-item"
@@ -15156,35 +15156,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     activateDraw();
   }
 
-  function activateCommentTool() {
-    fireArtifactToolbarClick('comment');
-    void capturePreviewScrollPosition();
-    if (boardMode && !commentCreateMode && boardTool === 'inspect') {
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      clearBoardComposer();
-      setAgentToolsOpen(false);
-      return;
-    }
-    const activateComment = () => {
-      setCommentPanelOpen(false);
-      setCommentCreateMode(false);
-      clearBoardComposer();
-      setInspectMode(false);
-      setDrawOverlayOpen(false);
-      setMode('preview');
-      activateBoard('inspect');
-      closeArtifactToolMenus();
-    };
-    if (manualEditMode) {
-      void exitManualEditModeAfterFlush().then((ok) => {
-        if (ok) activateComment();
-      });
-      return;
-    }
-    activateComment();
-  }
-
   function activateCommentCreateTool(returnFocusTarget?: HTMLElement | null) {
     if (returnFocusTarget) commentPanelReturnFocusRef.current = returnFocusTarget;
     fireArtifactToolbarClick('comment');
@@ -17108,7 +17079,7 @@ async function openReviewListModal() {
                 onSelect: () => { fireArtifactHeaderClick('download_dropdown_pixso'); void triggerPixsoExport(); } }] : []),
               ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
                 disabled: viewerOnly || isTeamGuest, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
-                submenu: <div className="chrome-unified-panel">
+                submenu: <div className={toolbarStyles.submenuList}>
                   <button
                     type="button"
                     className="share-menu-item"
@@ -17297,9 +17268,6 @@ async function openReviewListModal() {
             ] : [],
             [
               ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={15} />, submenu: <>
-                <button type="button" role="menuitem" className="share-menu-item" data-testid="board-mode-toggle"
-                  aria-pressed={boardMode && !commentCreateMode && boardTool === 'inspect'} onClick={activateCommentTool}>
-                  <RemixIcon name="chat-new-line" size={15} /><span>{t('fileViewer.comment')}</span></button>
                 <button type="button" role="menuitem" className="share-menu-item" data-testid="draw-overlay-toggle" disabled={viewerOnly || isTeamGuest}
                   aria-pressed={drawOverlayOpen} onClick={activateDrawTool}><RemixIcon name="mark-pen-line" size={15} /><span>{t('fileViewer.mark')}</span></button>
                 <button type="button" role="menuitem" className="share-menu-item" data-testid="edit-screenshot-to-chat-button" disabled={viewerOnly || isTeamGuest}

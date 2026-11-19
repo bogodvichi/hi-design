@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionMenu } from '../src/action-menu';
 
-function Example({ onSelect = () => {}, preventClose = false }: { onSelect?: () => void; preventClose?: boolean }) {
+function Example({ onSelect = () => {}, preventClose = false, exportEnabled = false }: { onSelect?: () => void; preventClose?: boolean; exportEnabled?: boolean }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<string | null>(null);
@@ -16,7 +16,7 @@ function Example({ onSelect = () => {}, preventClose = false }: { onSelect?: () 
           if (preventClose) event.preventDefault();
           onSelect();
         }}>Start review</button> },
-        { id: 'export', label: 'Export', disabled: true, onSelect },
+        { id: 'export', label: 'Export', disabled: !exportEnabled, submenu: <button role="menuitem" onClick={onSelect}>Export PDF</button> },
         { id: 'history', label: 'History', onSelect },
       ]]} />
   </>;
@@ -25,6 +25,24 @@ function Example({ onSelect = () => {}, preventClose = false }: { onSelect?: () 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('ActionMenu', () => {
+  it('opens and switches submenus on hover without stealing focus or closing on the following click', () => {
+    render(<Example exportEnabled />);
+    const more = screen.getByText('More');
+    fireEvent.click(more);
+    more.focus();
+    const review = screen.getByRole('menuitem', { name: 'Review' });
+    fireEvent.mouseEnter(review);
+    expect(screen.getByRole('menu', { name: 'Review' })).toBeTruthy();
+    expect(document.activeElement).toBe(more);
+    fireEvent.click(review);
+    expect(screen.getByRole('menu', { name: 'Review' })).toBeTruthy();
+    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Export' }));
+    expect(screen.queryByRole('menu', { name: 'Review' })).toBeNull();
+    expect(screen.getByRole('menu', { name: 'Export' })).toBeTruthy();
+    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'History' }));
+    expect(screen.queryByRole('menu', { name: 'Export' })).toBeNull();
+    expect(screen.getByRole('menu', { name: 'Actions' })).toBeTruthy();
+  });
   it('hides only the secondary panel when the mouse leaves it and allows reopening', () => {
     render(<Example />);
     fireEvent.click(screen.getByText('More'));
@@ -64,6 +82,8 @@ describe('ActionMenu', () => {
   it('skips disabled items and supports entering and leaving a submenu with the keyboard', async () => {
     render(<Example />);
     fireEvent.click(screen.getByText('More'));
+    fireEvent.mouseEnter(screen.getByRole('menuitem', { name: 'Export' }));
+    expect(screen.queryByRole('menu', { name: 'Export' })).toBeNull();
     const review = screen.getByRole('menuitem', { name: 'Review' });
     review.focus();
     fireEvent.keyDown(review, { key: 'ArrowDown' });

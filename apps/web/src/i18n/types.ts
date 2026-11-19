@@ -4389,6 +4389,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.versions.restoreSuccess': string;
   'fileViewer.openWith': string;
   'fileViewer.exitComment': string;
+  'fileViewer.exitEdit': string;
   'handoff.noAvailableOpenTargets': string;
   'fileViewer.devicePreview': string;
   'fileViewer.screenTools': string;

@@ -5,7 +5,7 @@
   box-sizing: border-box;
   position: fixed;
   z-index: var(--viewer-action-menu-z, 1000);
-  width: min(280px, calc(100vw - 16px));
+  width: min(240px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   padding: 4px;
@@ -40,10 +40,10 @@
 .menu [role='menuitem'] svg { flex-shrink: 0; width: var(--action-menu-icon-size); height: var(--action-menu-icon-size); color: var(--text-muted); }
 .menu [role='menuitem'] > span:first-child:has(> svg) { display: inline-flex; width: var(--action-menu-icon-size); flex-shrink: 0; }
 .label { flex: 1; min-width: 0; }
-.value { color: var(--text-muted); font-size: 12px; }
+.value { color: var(--text-muted); font-size: inherit; }
 .arrow { display: inline-flex; width: 14px; align-items: center; justify-content: center; flex-shrink: 0; color: var(--text-muted); }
 .menu [role='menuitem']:hover:not(:disabled), .item[aria-expanded='true'], .item[data-selected] { background: var(--bg-subtle); }
 .menu [role='menuitem']:disabled { opacity: .45; cursor: default; }
 .menu [role='menuitem']:focus-visible { outline: 2px solid var(--text-soft); outline-offset: -2px; }
-.submenu { width: min(200px, calc(100vw - 16px)); z-index: calc(var(--viewer-action-menu-z, 1000) + 1); }
+.submenu { width: min(240px, calc(100vw - 16px)); z-index: calc(var(--viewer-action-menu-z, 1000) + 1); }
 .custom { padding: 0 10px; }

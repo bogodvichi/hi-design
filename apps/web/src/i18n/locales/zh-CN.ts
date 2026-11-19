@@ -5617,6 +5617,7 @@ export const zhCN: Dict = {
   'chat.messageRail.empty': '（无内容）',
   'fileViewer.openWith': '打开方式',
   'fileViewer.exitComment': '退出评论',
+  'fileViewer.exitEdit': '退出编辑',
   'handoff.noAvailableOpenTargets': '暂无可用的打开方式',
   'fileViewer.devicePreview': '设备预览',
   'fileViewer.screenTools': '画面工具',

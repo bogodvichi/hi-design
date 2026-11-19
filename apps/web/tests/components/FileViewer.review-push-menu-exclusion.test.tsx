@@ -81,12 +81,25 @@ afterEach(() => {
 });
 
 describe('HTML viewer review and push menus', () => {
+  it('offers only Mark and Screenshot in screen tools while keeping primary comments available', () => {
+    installFetchMock('proj-screen-tools');
+    render(<Wrap><FileViewer projectId="proj-screen-tools" projectKind="prototype"
+      file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>" /></Wrap>);
+    expect(screen.getByTestId('chrome-comment-panel-toggle')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '更多' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '画面工具' }));
+    const submenu = screen.getByRole('menu', { name: '画面工具' });
+    expect([...submenu.querySelectorAll('[role="menuitem"]')].map(item => item.textContent)).toEqual(['标记', '截图']);
+    expect(screen.queryByTestId('board-mode-toggle')).toBeNull();
+  });
+
   it('selects the comment toolbar button while commenting and restores it on exit', () => {
     installFetchMock('proj-comment-button-state');
     render(<Wrap><FileViewer projectId="proj-comment-button-state" projectKind="prototype"
       file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>" /></Wrap>);
     const button = screen.getByTestId('chrome-comment-panel-toggle');
-    expect(button).toHaveTextContent('0');
+    expect(button.textContent).toBe('');
+    expect(button).toHaveAttribute('aria-label', '评论');
     fireEvent.click(button);
     expect(button).toHaveAttribute('aria-pressed', 'true');
     expect(button).toHaveAttribute('data-tooltip', '退出评论');
@@ -101,7 +114,7 @@ describe('HTML viewer review and push menus', () => {
       file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>" /></Wrap>);
     const toolbar = container.querySelector('.viewer-toolbar')!;
     const buttons = toolbar.querySelectorAll<HTMLButtonElement>('.viewer-toolbar-actions > button');
-    expect(Array.from(buttons).map(button => button.getAttribute('aria-label'))).toEqual(['编辑', '评论 (0)', '更多']);
+    expect(Array.from(buttons).map(button => button.getAttribute('aria-label'))).toEqual(['编辑', '评论', '更多']);
     expect(toolbar.querySelector('button[aria-label="分享"]')).not.toBeNull();
     expect(toolbar.querySelector('button[aria-label*="刷新"]')).toBeNull();
     fireEvent.click(toolbar.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);

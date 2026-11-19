@@ -141,7 +141,7 @@ export function ActionMenu({ label, groups, anchorRef, open, onClose, submenuId,
       {groups.filter(group => group.length).map((group, index) => (
         <div key={index} role="group" className={styles.group}>
           {group.map(entry => entry.content ? (
-            <div key={entry.id} className={styles.custom} onClick={event => {
+            <div key={entry.id} className={styles.custom} onMouseEnter={() => onSubmenuChange(null)} onClick={event => {
               if (!event.defaultPrevented && (event.target as HTMLElement).closest('a[role="menuitem"], button[role="menuitem"]:not(:disabled)')) onClose();
             }}>{entry.content}</div>
           ) : (
@@ -151,9 +151,12 @@ export function ActionMenu({ label, groups, anchorRef, open, onClose, submenuId,
               aria-expanded={entry.submenu ? activeEntry?.id === entry.id : undefined}
               aria-controls={entry.submenu && activeEntry?.id === entry.id ? `${id}-submenu` : undefined}
               data-selected={entry.selected || undefined}
+              onMouseEnter={() => {
+                if (!entry.disabled) onSubmenuChange(entry.submenu ? entry.id : null);
+              }}
               onClick={event => {
                 event.currentTarget.focus();
-                if (entry.submenu) onSubmenuChange(submenuId === entry.id ? null : entry.id);
+                if (entry.submenu) onSubmenuChange(entry.id);
                 else { onClose(); entry.onSelect?.(); }
               }}>
               {entry.icon}<span className={styles.label}>{entry.label}</span>
