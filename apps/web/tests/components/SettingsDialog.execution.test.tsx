@@ -695,6 +695,26 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     );
   });
 
+  it('selects CLI reasoning through the shared dropdown and persists the choice', async () => {
+    const { onPersist } = renderSettingsDialog(
+      { mode: 'daemon', agentId: 'codex' },
+      { agents: [{ ...availableAgents[0]!, reasoningOptions: [
+        { id: 'default', label: 'Default' },
+        { id: 'low', label: 'Low' },
+        { id: 'high', label: 'High' },
+      ] }] },
+    );
+    const picker = screen.getByRole('combobox', { name: en['settings.reasoningPicker'] });
+    expect(picker.tagName).toBe('BUTTON');
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole('option', { name: 'High' }));
+    expect(picker).toHaveTextContent('High');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    await waitForPersist(onPersist, expect.objectContaining({
+      agentModels: { codex: { reasoning: 'high' } },
+    }), {});
+  });
+
   it('filters long Local CLI model lists in Settings without hiding the current selection', () => {
     renderSettingsDialog(
       { mode: 'daemon', agentId: 'codex', agentModels: { codex: { model: 'gpt-4.1-mini' } } },

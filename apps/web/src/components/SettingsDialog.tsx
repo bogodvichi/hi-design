@@ -3726,14 +3726,11 @@ export function SettingsDialog({
               <div className="agent-model-select-wrap">
                 <SearchableModelSelect
                   className="inline-switcher__select settings-model-select"
-                  popoverClassName="settings-model-popover"
                   value={selectValue}
                   aria-label={t('settings.modelPicker')}
                   searchPlaceholder={t('designs.searchPlaceholder')}
                   searchInputTestId={`settings-agent-model-search-${selected.id}`}
                   popoverTestId={`settings-agent-model-popover-${selected.id}`}
-                  minSearchableOptions={5}
-                  popoverMinWidth={340}
                   // Only AMR's catalog genuinely spans multiple model
                   // vendors — every other agent's model list is one
                   // provider's own raw ids, which the company heuristic
@@ -3826,22 +3823,15 @@ export function SettingsDialog({
               {t('settings.reasoningPicker')}
             </span>
             <div className="agent-model-select-wrap">
-              <select
+              <SearchableModelSelect
+                className="inline-switcher__select settings-model-select"
+                aria-label={t('settings.reasoningPicker')}
+                searchPlaceholder={t('settings.reasoningPicker')}
+                models={activeReasoningOptions!}
                 value={reasoningValue}
-                onChange={(e) =>
-                  setChoice({ reasoning: e.target.value })
+                onChange={(reasoning) =>
+                  setChoice({ reasoning })
                 }
-              >
-                {activeReasoningOptions!.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-              <Icon
-                name="chevron-down"
-                size={12}
-                className="agent-model-select-chevron"
               />
             </div>
           </label>

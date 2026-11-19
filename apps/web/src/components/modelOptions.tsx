@@ -4,6 +4,7 @@ import type { AgentModelOption } from '../types';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import { modelProviderIconSrc } from './modelProviderIcon';
+import styles from './modelOptions.module.css';
 import {
   getModelCostTier,
   getModelCapabilityTag,
@@ -608,7 +609,7 @@ export const SearchableModelSelect = forwardRef<
         ? createPortal(
             <div
               ref={popoverRef}
-              className={`model-select-searchable__popover${popoverClassName ? ` ${popoverClassName}` : ''}`}
+              className={`model-select-searchable__popover ${styles.popover}${popoverClassName ? ` ${popoverClassName}` : ''}`}
               role="presentation"
               data-testid={popoverTestId}
               onMouseDown={(event) => event.stopPropagation()}

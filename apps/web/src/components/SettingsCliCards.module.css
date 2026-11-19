@@ -21,14 +21,13 @@
   outline: 1px solid var(--border-strong);
   outline-offset: -3px;
 }
-/* Reuse the provider form grid, labels and inputs; only the native CLI select needs a bridge. */
+/* Reuse provider fields and dropdowns; preserve the model-catalog loading placeholder. */
 .form :global(.field-label) {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 20px;
 }
-.form select,
 .form :global(.agent-model-select-loading) {
   box-sizing: border-box;
   width: 100%;
@@ -42,13 +41,4 @@
   font: inherit;
   font-size: 14px;
   line-height: 22px;
-}
-.form select:focus-visible {
-  outline: none;
-  border-color: var(--text-strong);
-  box-shadow: 0 0 0 1px var(--text-strong);
-}
-.form select:disabled {
-  background-color: var(--bg-subtle);
-  color: var(--text-muted);
 }
