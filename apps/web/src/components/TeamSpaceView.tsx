@@ -1,7 +1,7 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
-import { useId, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useId, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   DialogHeader,
   DialogBody,
@@ -124,6 +124,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
+  const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
   const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
@@ -140,6 +141,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
+       setWorkspaceDirectoryItems(body.items ?? []);
        const match = body.items?.find((item) => item.workspaceId === teamId);
        setTeamName(match?.workspaceName ?? null);
        if (match) {
@@ -168,6 +170,9 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
      const detail = (e as CustomEvent).detail;
      if (detail?.teamId === teamId && detail?.newName) {
        setTeamName(detail.newName);
+       setWorkspaceDirectoryItems((items) => items.map((item) => (
+         item.workspaceId === teamId ? { ...item, workspaceName: detail.newName } : item
+       )));
      }
    }
    window.addEventListener('hdw:team-renamed', onTeamRenamed);
@@ -243,6 +248,9 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   }, [teamId]);
 
  const title = teamName?.trim() || t('teamSpace.defaultTitle');
+ const existingProjectNames = useMemo(() => workspaceDirectoryItems
+   .filter((item) => item.workspaceId !== teamId && item.workspaceName?.trim())
+   .map((item) => item.workspaceName.trim()), [workspaceDirectoryItems, teamId]);
   const operatorRole = operator?.role ?? null;
   const canCreateWorkspaceContent =
     operatorRole === 'owner' || operatorRole === 'admin' || operatorRole === 'member';
@@ -422,6 +430,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
           title={title}
           workspaceContext={teamWorkspaceContext}
           operator={operator}
+          existingProjectNames={existingProjectNames}
         />
       ) : null}
     </section>

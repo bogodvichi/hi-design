@@ -441,6 +441,20 @@
   font-size: 11.5px;
 }
 
+.nameHint {
+  margin: 0;
+  line-height: 18px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.nameHintError {
+  margin: 0;
+  line-height: 18px;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--red, #d94c4c) 80%, var(--text));
+}
+
 .foot {
   display: flex;
   align-items: center;

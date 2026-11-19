@@ -39,6 +39,7 @@ function renderProjectConfig(overrides: Partial<Parameters<typeof ProjectConfigD
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   openIrdmsProjectMock.mockClear();
 });
@@ -58,7 +59,7 @@ describe('ProjectConfigDialog', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
 
-    expect(screen.getByTestId('project-config-git-empty')).toBeTruthy();
+    expect(await screen.findByTestId('project-config-git-empty')).toBeTruthy();
     expect(screen.queryByText('其他项目')).toBeNull();
     expect(screen.queryByRole('button', { name: '关联项目' })).toBeNull();
   });
@@ -95,17 +96,20 @@ describe('ProjectConfigDialog', () => {
     expect(await screen.findByText('IRDMS项目')).toBeTruthy();
     expect(screen.getByRole('button', { name: '更换项目' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '取消关联' })).toBeTruthy();
-    expect(await screen.findByRole('button', { name: '项目编号 IR-123' })).toBeTruthy();
+    expect(screen.getByText('源项目名称')).toBeTruthy();
+    expect(screen.getByText('源项目编号')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: '源项目编号 IR-123' })).toBeTruthy();
     expect(screen.getByText('IRDMS项目').closest('[data-dialog-part="body"]')).toBeTruthy();
+    expect((screen.getByLabelText('源项目名称') as HTMLInputElement).disabled).toBe(true);
     expect(await screen.findByDisplayValue('IRDMS source description')).toBeTruthy();
     expect(screen.getByDisplayValue('Local fallback')).toBeTruthy();
     expect((screen.getByLabelText('项目名称') as HTMLInputElement).readOnly).toBe(false);
-    const description = screen.getByLabelText('项目描述') as HTMLTextAreaElement;
+    const description = screen.getByLabelText('源项目描述') as HTMLTextAreaElement;
     expect(description.value).toBe('IRDMS source description');
-    expect(description.readOnly).toBe(true);
+    expect(description.disabled).toBe(true);
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: '项目编号 IR-123' }));
+    fireEvent.click(screen.getByRole('button', { name: '源项目编号 IR-123' }));
     expect(openIrdmsProjectMock).toHaveBeenCalledWith('IR-123');
   });
 
@@ -124,6 +128,298 @@ describe('ProjectConfigDialog', () => {
     expect(await screen.findByText('项目名称不能为空。')).toBeTruthy();
     expect(nameInput.getAttribute('aria-invalid')).toBe('true');
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches remote branches after URL change and saves a validated repository', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: 'Loaded project', description: '' },
+        });
+      }
+      if (!init?.method && url === '/api/hdw/api/team/team-1/git-refs') {
+        return Response.json({ code: 0, data: { repository_count: 0, git_refs: [] } });
+      }
+      if (init?.method === 'POST' && url === '/api/hdw/api/team/team-1/git-refs') {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          workspace_id: 'team-1',
+          operator_member_id: 'member-1',
+          git_url: 'https://gitlab.example.com/team/server.git',
+          git_branch_name: 'dev',
+        });
+        return Response.json({
+          code: 0,
+          data: {
+            git_ref: {
+              id: 101,
+              workspace_id: 'team-1',
+              git_url: 'https://gitlab.example.com/team/server.git',
+              git_branch_name: 'dev',
+            },
+          },
+        });
+      }
+      if (url.includes('/git-branches?')) {
+        expect(url).toBe('/api/hdw/api/team/team-1/git-branches?git_url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git');
+        return Response.json({ code: 0, data: { branches: ['main', 'dev'] } });
+      }
+      if (url.endsWith('/git-refs/check?git_url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git&git_branch_name=dev')) {
+        return Response.json({ code: 0, data: { available: true } });
+      }
+      expect(url).toBe('/api/hdw/api/team/team-1/git-refs');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        workspace_id: 'team-1',
+        operator_member_id: 'member-1',
+        git_url: 'https://gitlab.example.com/team/server.git',
+        git_branch_name: 'dev',
+      });
+      return Response.json({
+        code: 0,
+        data: {
+          git_ref: {
+            id: 101,
+            workspace_id: 'team-1',
+            git_url: 'https://gitlab.example.com/team/server.git',
+            git_branch_name: 'dev',
+          },
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderProjectConfig();
+    await screen.findByDisplayValue('Loaded project');
+    fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
+    await screen.findByTestId('project-config-git-empty');
+
+    fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
+    fireEvent.change(screen.getByLabelText('仓库地址'), {
+      target: { value: 'https://gitlab.example.com/team/server.git' },
+    });
+    expect(screen.getByText('team / server')).toBeTruthy();
+
+    const branchSelect = await waitFor(() => {
+      const element = screen.getByLabelText('分支') as HTMLSelectElement;
+      expect(element.disabled).toBe(false);
+      return element;
+    });
+    fireEvent.change(branchSelect, { target: { value: 'dev' } });
+    await screen.findByText('该仓库分支可以保存。');
+
+    const saveButton = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    });
+    expect(screen.getByText('已配置仓库（1个）')).toBeTruthy();
+    expect(screen.getByText('team / server')).toBeTruthy();
+    expect(screen.getByDisplayValue('dev')).toBeTruthy();
+  });
+
+  it('prevents saving a repository branch that already exists', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: 'Loaded project', description: '' },
+        });
+      }
+      if (url.endsWith('/git-refs')) {
+        return Response.json({ code: 0, data: { repository_count: 0, git_refs: [] } });
+      }
+      if (url.includes('/git-branches?')) {
+        return Response.json({ code: 0, data: { branches: ['main', 'dev'] } });
+      }
+      expect(url).toBe('/api/hdw/api/team/team-1/git-refs/check?git_url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git&git_branch_name=main');
+      return Response.json({ code: 0, data: { available: false } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderProjectConfig();
+    await screen.findByDisplayValue('Loaded project');
+    fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
+    await screen.findByTestId('project-config-git-empty');
+    fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
+    fireEvent.change(screen.getByLabelText('仓库地址'), {
+      target: { value: 'https://gitlab.example.com/team/server.git' },
+    });
+    const branchSelect = await waitFor(() => {
+      const element = document.getElementById('project-config-git-branch') as HTMLSelectElement;
+      expect(element.disabled).toBe(false);
+      return element;
+    });
+    fireEvent.change(branchSelect, { target: { value: 'main' } });
+    await screen.findByText('该仓库分支已配置。');
+
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+  });
+
+  it('updates and deletes repository rows by server id', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method;
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: 'Loaded project', description: '' },
+        });
+      }
+      if (!method && url.endsWith('/git-refs')) {
+        return Response.json({
+          code: 0,
+          data: {
+            repository_count: 2,
+            git_refs: [
+              {
+                id: 9,
+                workspace_id: 'team-1',
+                git_url: 'https://github.example.com/team/server.git',
+                git_branch_name: 'main',
+              },
+              {
+                id: 11,
+                workspace_id: 'team-1',
+                git_url: 'https://gitlab.example.com/team/other.git',
+                git_branch_name: 'develop',
+              },
+            ],
+          },
+        });
+      }
+      if (!method && url.includes('/git-branches?')) {
+        expect(url).toBe('/api/hdw/api/team/team-1/git-branches?git_url=https%3A%2F%2Fgithub.example.com%2Fteam%2Fserver.git');
+        return Response.json({ code: 0, data: { branches: ['main', 'dev'] } });
+      }
+      if (!method && url.includes('/git-refs/check?')) {
+        expect(url).toBe('/api/hdw/api/team/team-1/git-refs/check?git_url=https%3A%2F%2Fgithub.example.com%2Fteam%2Fserver.git&git_branch_name=main&git_ref_id=9');
+        return Response.json({ code: 0, data: { available: true } });
+      }
+      if (method === 'POST' && url === '/api/hdw/api/team/team-1/git-refs/update') {
+        expect(JSON.parse(String(init?.body))).toEqual({
+          workspace_id: 'team-1',
+          operator_member_id: 'member-1',
+          id: '9',
+          git_url: 'https://github.example.com/team/server.git',
+          git_branch_name: 'main',
+        });
+        return Response.json({
+          code: 0,
+          data: {
+            git_ref: {
+              id: 9,
+              workspace_id: 'team-1',
+              git_url: 'https://github.example.com/team/server.git',
+              git_branch_name: 'main',
+            },
+          },
+        });
+      }
+      expect(method).toBe('DELETE');
+      expect(url).toBe('/api/hdw/api/team/team-1/git-refs?git_ref_id=9&operator_member_id=member-1');
+      return Response.json({ code: 0, data: { deleted: true } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderProjectConfig();
+    await screen.findByDisplayValue('Loaded project');
+    fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
+    expect(await screen.findByText('已配置仓库（2个）')).toBeTruthy();
+    expect(document.querySelector('[data-dialog-part="footer"]')).toBeNull();
+
+    const editButtons = screen.getAllByRole('button', { name: '编辑仓库 team / server' });
+    fireEvent.click(editButtons[0]!);
+    const branchSelect = await waitFor(() => {
+      const element = document.getElementById('project-config-git-branch-9') as HTMLSelectElement;
+      expect(element.disabled).toBe(false);
+      expect(element.value).toBe('main');
+      return element;
+    });
+    await screen.findByText('该仓库分支可以保存。');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    });
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+    expect((document.getElementById('project-config-git-branch-9') as HTMLInputElement).value).toBe('main');
+
+    const deleteButtons = screen.getAllByRole('button', { name: '删除仓库 team / server' });
+    await act(async () => {
+      fireEvent.click(deleteButtons[0]!);
+    });
+    expect(await screen.findByText('已配置仓库（1个）')).toBeTruthy();
+  });
+
+  it('counts configured repository URLs instead of branch rows', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: 'Loaded project', description: '' },
+        });
+      }
+      expect(url).toBe('/api/hdw/api/team/team-1/git-refs');
+      return Response.json({
+        code: 0,
+        data: {
+          repository_count: 2,
+          git_refs: [
+            {
+              id: 31,
+              workspace_id: 'team-1',
+              git_url: 'https://gitlab.example.com/team/server.git',
+              git_branch_name: 'main',
+            },
+            {
+              id: 32,
+              workspace_id: 'team-1',
+              git_url: 'https://gitlab.example.com/team/server.git',
+              git_branch_name: 'dev',
+            },
+          ],
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderProjectConfig();
+    await screen.findByDisplayValue('Loaded project');
+    fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
+
+    expect(await screen.findByText('已配置仓库（1个）')).toBeTruthy();
+    expect(screen.getAllByText('team / server')).toHaveLength(2);
+    expect(screen.getAllByDisplayValue('https://gitlab.example.com/team/server.git')).toHaveLength(2);
+    expect(screen.getByDisplayValue('main')).toBeTruthy();
+    expect(screen.getByDisplayValue('dev')).toBeTruthy();
+  });
+
+  it('rejects duplicate names immediately while typing', async () => {
+    const fetchMock = vi.fn(async () => Response.json({
+      code: 0,
+      data: { workspace_name: 'Loaded project', description: '' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderProjectConfig({ existingProjectNames: ['Reserved project'] });
+    const nameInput = await screen.findByLabelText('项目名称');
+
+    fireEvent.change(nameInput, { target: { value: 'reserved project' } });
+
+    expect(screen.getByText('项目名称已存在。')).toBeTruthy();
+    expect(nameInput.getAttribute('aria-invalid')).toBe('true');
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(nameInput, { target: { value: 'New project name' } });
+
+    expect(screen.queryByText('项目名称已存在。')).toBeNull();
+    expect(nameInput.getAttribute('aria-invalid')).toBeNull();
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -159,7 +455,7 @@ describe('ProjectConfigDialog', () => {
     });
 
     await waitFor(() => {
-      expect((screen.getByLabelText('项目描述') as HTMLTextAreaElement).value).toBe('IRDMS source description');
+      expect((screen.getByLabelText('源项目描述') as HTMLTextAreaElement).value).toBe('IRDMS source description');
     });
     expect((screen.getByLabelText('项目名称') as HTMLInputElement).value).toBe('Local fallback');
 
