@@ -635,6 +635,7 @@ import {
   listUnboundProjects,
   listTeamWorkspaceProjectShares,
   listTeamWorkspaceResourceWorkspaceIds,
+  listWorkspaceActivity,
   listWorkspaceProjects,
   listWorkspaceResources,
   listRoutines,
@@ -3427,6 +3428,7 @@ export async function startServer({
              memberStatus: 'active' as const,
              lifecycleState: 'active' as const,
              isDefaultTeam: true,
+             isSharedSpace: true,
              workspaceKind: 'normal',
            }] : []),
           ];
@@ -5515,6 +5517,7 @@ export async function startServer({
    dataDir: RUNTIME_DATA_DIR,
    hdwTeamProjectCatalog: hdwTeamProjectCatalog,
    db: db,
+   readWorkspaceActivity: () => listWorkspaceActivity(db),
    requestTeamShare: collab.requestTeamShare.bind(collab),
    projectsDir: PROJECTS_DIR,
   });
@@ -5544,6 +5547,7 @@ export async function startServer({
     listWorkspaceDirectory,
     fetchWorkspaceDirectory: fetchWorkspaceDirectoryForAccountSurface,
     fetchFreshWorkspaceDirectory: workspaceDirectoryAuthority.fresh,
+    readWorkspaceActivity: () => listWorkspaceActivity(db),
     refreshWorkspaceDirectoryAfterMutation:
       workspaceDirectoryAuthority.refreshAfterMutation,
     // Reuse the shared team-projects lister (which holds the shared vela-cli

@@ -19,7 +19,6 @@ CREATE TABLE IF NOT EXISTS workspaces (
     owner_displayname   VARCHAR(128),
     description         TEXT,
     owner_email         VARCHAR(255),
-    description         TEXT,
     created_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     PRIMARY KEY (workspace_id),

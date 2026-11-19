@@ -320,6 +320,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
       return;
     }
     if (domain === 'team') {
+      if (action === 'checkName') return;
       if (action === 'add') { body.owner_username = username; return; }
       if (action === 'myTeams') { query.username = username; return; }
       if (ws) await member(username, ws, write);

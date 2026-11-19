@@ -1,7 +1,7 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
-import { useId, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useId, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
   DialogHeader,
   DialogBody,
@@ -27,6 +27,7 @@ import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { PageEmptyState } from './PageEmptyState';
+import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import {
   readWorkspaceDirectoryForCurrentGeneration,
@@ -123,11 +124,29 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   const [operator, setOperator] = useState<OperatorInfo | null>(null);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
+  const [libraryActionsEl, setLibraryActionsEl] = useState<HTMLDivElement | null>(null);
+  const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
+  const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
+  const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
   const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
   const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
+
+  useEffect(() => {
+    const header = libraryHeaderRef.current;
+    const section = header?.parentElement;
+    if (activeTab !== 'library' || loading || !header || !section) return;
+    const measure = () => section.style.setProperty('--library-header-height', `${header.getBoundingClientRect().height}px`);
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(header);
+    return () => {
+      observer?.disconnect();
+      section.style.removeProperty('--library-header-height');
+    };
+  }, [activeTab, loading]);
 
   // Resolve the team name from the workspace directory by id. The directory
   // is the same source the left rail tree uses, so the title always matches
@@ -140,6 +159,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
+       setWorkspaceDirectoryItems(body.items ?? []);
        const match = body.items?.find((item) => item.workspaceId === teamId);
        setTeamName(match?.workspaceName ?? null);
        if (match) {
@@ -168,6 +188,9 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
      const detail = (e as CustomEvent).detail;
      if (detail?.teamId === teamId && detail?.newName) {
        setTeamName(detail.newName);
+       setWorkspaceDirectoryItems((items) => items.map((item) => (
+         item.workspaceId === teamId ? { ...item, workspaceName: detail.newName } : item
+       )));
      }
    }
    window.addEventListener('hdw:team-renamed', onTeamRenamed);
@@ -243,6 +266,9 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   }, [teamId]);
 
  const title = teamName?.trim() || t('teamSpace.defaultTitle');
+ const existingProjectNames = useMemo(() => workspaceDirectoryItems
+   .filter((item) => item.workspaceId !== teamId && item.workspaceName?.trim())
+   .map((item) => item.workspaceName.trim()), [workspaceDirectoryItems, teamId]);
   const operatorRole = operator?.role ?? null;
   const canCreateWorkspaceContent =
     operatorRole === 'owner' || operatorRole === 'admin' || operatorRole === 'member';
@@ -282,6 +308,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
 
   return (
     <section className={styles.view} aria-labelledby="team-space-title">
+     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
          <h1 id="team-space-title" className={styles.title}>{title}</h1>
@@ -291,6 +318,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
          </span>
        </div>
      <div className={styles.headerActions}>
+        {activeTab === 'library' ? <div ref={setLibraryActionsEl} className={styles.headerActionSlot} /> : null}
         {canCreateWorkspaceContent && activeTab === 'projects' ? (
           <button
             type="button"
@@ -359,6 +387,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
             </button>
           ))}
         </div>
+        {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
             <button
@@ -374,11 +403,12 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
         ) : null}
       </div>
 
+     </div>
       <div className={styles.content} role="tabpanel">
         {activeTab === 'projects' ? (
           <ProjectsPanel controlsPortalTarget={typeTabsEl} teamId={teamId} workspaceName={title} workspaceContext={teamWorkspaceContext} operator={operator} showCreateGroup={showCreateGroup} onShowCreateGroupChange={setShowCreateGroup} designSystems={designSystems} onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
-        {activeTab === 'library' ? <LibraryPanel /> : null}
+        {activeTab === 'library' && teamId ? <WorkspaceLibraryPanel workspaceId={teamId} context={teamWorkspaceContext} headerActionsTarget={libraryActionsEl} controlsTarget={libraryControlsEl} /> : null}
         {activeTab === 'deliverables' ? (
           <div
             ref={deliverablesPanelRef}
@@ -422,17 +452,10 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
           title={title}
           workspaceContext={teamWorkspaceContext}
           operator={operator}
+          existingProjectNames={existingProjectNames}
         />
       ) : null}
     </section>
-  );
-}
-
-function LibraryPanel() {
-  return (
-    <div className={styles.panel} data-testid="library-panel-placeholder">
-      <PageEmptyState />
-    </div>
   );
 }
 

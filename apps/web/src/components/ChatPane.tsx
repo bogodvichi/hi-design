@@ -49,6 +49,7 @@ import { projectRawUrl } from '../providers/registry';
 import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { takeComposerSeedFor } from '../state/libraryHandoff';
+import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
@@ -1073,6 +1074,7 @@ export function ChatPane({
   config,
 }: Props) {
   const { workspaceContext } = useProjectCollabContext();
+  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext);
   const { t, locale } = useI18n();
   const analytics = useAnalytics();
   const compactPendingRef = useRef(false);
@@ -2838,6 +2840,13 @@ export function ChatPane({
                 scrollContainerRef={logRef}
                 highlightedUserMessageId={chatRailHighlightedMessageId}
               />
+              {!streaming && !displayError && lastAssistantId && libraryCapture.available && !viewerOnly ? (
+                <Button variant="ghost" onClick={libraryCapture.createRevision}>
+                  <Icon name="history" size={14} />
+                  {t('workspaceLibrary.revision')}
+                </Button>
+              ) : null}
+              {libraryCapture.dialog}
               {displayError ? (
                 <UserActionCard
                   dataKind="run-recovery"
