@@ -172,7 +172,68 @@ The host keeps URL and srcDoc frames mounted when switching render mode to
 avoid reload flashes. Message handlers validate the sending iframe, and
 signals that must come from the active frame re-check the active window.
 
+New managed prototype tasks record daemon-owned `applicationPreviewVersion: 1`.
+Small, recognized application entries can use a task/application/member-scoped
+localhost origin with a read-only file gateway. The outer URL shell relays
+messages; enhanced HTML and editing bridges remain in its child srcDoc.
+Resources retain existing scoped-route authorization and integrity checks.
+The web viewer and `od files preview` use the same preview-url contract.
+
+Historical tasks and imported folders keep their previous transport and storage
+origin. Large single-file pages, Babel artifacts, and recognized native-URL
+routers also retain their existing adapter. This is a partial local adapter:
+remote Web, full framework routing/build lifecycle, portable publication, and
+release performance acceptance remain unfinished. See
+`docs/testing/task-runtime-readiness-2026-11-19.md` for measured limits.
+
 ## 4. Generation data flow
+
+### Task files and runtime output
+
+The task filesystem is the canonical source inventory. The file panel keeps its
+existing file-type categories and displays business files without a separate
+Deliverables/All files scope. Skill resources remain in the hidden `.od-skills`
+namespace; users do not manage dependency bindings from the file panel.
+
+Source reads and downloads retain source HTML. An explicitly requested preview
+can resolve an existing Vite build for the **same page**, including root module
+entries such as `/main.js`. Nested pages use their nearest package and
+corresponding path under `dist`; a missing page never borrows another page's
+build. Preview markup resource URLs are resolved relative to the built page
+without rewriting inline JavaScript.
+
+This static preview adapter does not install dependencies, run arbitrary
+package scripts, attest build freshness, or provide a full application origin
+for runtime-generated absolute URLs. Those require a managed runtime with its
+own lifecycle, isolated origin, build identity, and diagnostics. A successful
+HTML response is separate from a running application acceptance check.
+
+### Task-bound Skill resources
+
+Active Skills reuse their existing `.od-skills/<alias>` staging directory.
+The task metadata holds a daemon-owned file manifest and digest; unchanged
+resources reuse that directory, while an installed Skill upgrade gets another
+alias. Old bindings survive source updates and uninstall. Frozen Skill packages
+also reuse verified bound roots instead of replacing them each turn. No second
+resource store or copy under the business source directory is created.
+
+The daemon manages bindings automatically when staging active Skills. The
+`od files dependencies`, `bind-dependency`, and `unbind-dependency` commands
+remain diagnostic tools using `/api/projects/:id/dependencies` with the existing
+task read/write authority. Binding captures an already staged Skill directory;
+unbinding removes only the lock, retaining staged bytes and business references.
+Ordinary file APIs reject writes to bound paths and verify
+the digest on reads. Agent shell tools still have filesystem access: this is an
+integrity check and platform convention, not an OS sandbox.
+
+Preview URLs resolve resource imports within the same task. Task duplication
+retains bound snapshots. ZIP exports include whole bound snapshots referenced
+literally by HTML/CSS/JS/TS/JSON source, keeping task-relative paths for folder
+exports; they do not resolve computed imports. Hidden control files are excluded
+from bindings. External knowledge-base downloads such as HUI `reference-demo`
+are not discovered or bound by this adapter. Team publish transports still
+exclude `.od-skills`; shared publication requires a separate dependency
+materialization contract before this path can be treated as portable sharing.
 
 ### Filesystem execution profile
 

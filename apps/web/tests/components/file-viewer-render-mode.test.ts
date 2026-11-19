@@ -5,11 +5,22 @@ import {
   hasUrlModeBridge,
   htmlNeedsFocusGuard,
   htmlNeedsPoweredPreview,
+  htmlNeedsApplicationPreview,
   htmlNeedsRedirectGuard,
   htmlNeedsSandboxShim,
   parseForceInline,
   shouldUrlLoadHtmlPreview,
 } from '../../src/components/file-viewer-render-mode';
+
+it('keeps plain HTML on the fast path and recognizes application capabilities', () => {
+  expect(htmlNeedsApplicationPreview('<h1>Ordinary page</h1>')).toBe(false);
+  expect(htmlNeedsApplicationPreview('<script type="module" src="/assets/main.js"></script>')).toBe(true);
+  expect(htmlNeedsApplicationPreview('<script>localStorage.getItem("state")</script>')).toBe(true);
+  expect(htmlNeedsApplicationPreview('<script>new Worker("./worker.js")</script>')).toBe(true);
+  expect(htmlNeedsApplicationPreview('<script type="module" src="https://example.com/main.js"></script>')).toBe(false);
+  expect(htmlNeedsApplicationPreview('<script>history.pushState(null,"","/rooms")</script>', true)).toBe(false);
+  expect(htmlNeedsApplicationPreview('<script type="text/babel" src="main.jsx"></script><script type="module" src="support.js"></script>')).toBe(false);
+});
 
 describe('shouldUrlLoadHtmlPreview', () => {
   const base = { mode: 'preview' as const, isDeck: false, commentMode: false, forceInline: false };

@@ -48,7 +48,7 @@ async function startStubServer(): Promise<StubServer> {
       requests.push({ method: req.method ?? '', url: req.url ?? '', body: raw });
       res.statusCode = 200;
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ file: { name: 'stub-echo' } }));
+      res.end(JSON.stringify(req.url?.endsWith('/dependencies') ? { taskId: 'task-1', dependencies: [], stagedRoots: ['.od-skills/demo'] } : { file: { name: 'stub-echo' } }));
     });
   });
   await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
@@ -109,6 +109,24 @@ describe('od files write / upload (ESM require regression)', () => {
 
   beforeEach(() => {
     stub.requests.length = 0;
+  });
+
+  it('files preview resolves the same application preview contract as the web viewer', async () => {
+    const result = await runCli(['files', 'preview', 'task-1', 'app/index.html', '--json', '--daemon-url', stub.baseUrl]);
+    expect(result.code).toBe(0);
+    expect(stub.requests).toEqual([{ method: 'GET', url: '/api/projects/task-1/preview-url?file=app%2Findex.html&runtime=application', body: '' }]);
+    expect(JSON.parse(result.stdout)).toEqual({ file: { name: 'stub-echo' } });
+  });
+
+  it.each([
+    ['dependencies', undefined, 'GET', ''],
+    ['bind-dependency', '.od-skills/demo', 'POST', JSON.stringify({ root: '.od-skills/demo' })],
+    ['unbind-dependency', 'demo', 'DELETE', JSON.stringify({ id: 'demo' })],
+  ])('files %s uses the task dependency API with JSON output', async (verb, value, method, body) => {
+    const result = await runCli(['files', verb!, 'task-1', ...(value ? [value] : []), '--json', '--daemon-url', stub.baseUrl]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).taskId).toBe('task-1');
+    expect(stub.requests).toEqual([{ method, url: '/api/projects/task-1/dependencies', body }]);
   });
 
   it('`files version-create` rejects an invalid --source before sending a request', async () => {

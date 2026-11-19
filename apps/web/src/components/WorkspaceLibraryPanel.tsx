@@ -178,12 +178,12 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
           const rect = event.currentTarget.getBoundingClientRect();
           menuTrigger.current = event.currentTarget;
           setMoreOpen(false); setFilterMenu(null);
-          setMenu({ item, left: Math.max(8, Math.min(rect.right - 180, window.innerWidth - 188)), top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 190)) });
+          setMenu({ item, left: Math.max(8, Math.min(rect.right - 144, window.innerWidth - 152)), top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 190)) });
         }}><Icon name="more-horizontal" size={18} aria-hidden /></button>
       </div> : null}</td>
     </tr>;
   }
-  function menuButton(label: string, icon: IconName, onClick: () => void, danger = false) { return <button type="button" role="menuitem" className={danger ? styles.dangerText : undefined} onClick={onClick}><Icon name={icon} size={16} />{label}</button>; }
+  function menuButton(label: string, icon: IconName, onClick: () => void) { return <button type="button" role="menuitem" onClick={onClick}><Icon name={icon} size={16} />{label}</button>; }
   const selectedTaskFiles = chosen.length > 0 && chosen.every(item => item.kind !== 'folder');
 
   const primaryActions = canWrite ? <>
@@ -244,11 +244,11 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     {filterMenu && createPortal(<div ref={filterMenuRef} className={`recent-projects__filter-menu ${styles.filterMenu}`} role="menu" aria-label={t('workspaceLibrary.typeFilter')} style={filterMenu} onKeyDown={event => menuKeyDown(event, filterTrigger.current)}>
       {KINDS.map(kind => <button key={kind} type="button" role="menuitemradio" aria-checked={category === kind} className={category === kind ? 'is-active' : undefined} onClick={() => changeCategory(kind)}>{t(`workspaceLibrary.${kind}`)} ({candidates.filter(item => kind === 'all' || item.kind === kind).length})</button>)}
     </div>, document.body)}
-    {menu && createPortal(<div ref={menuRef} className={styles.rowMenu} role="menu" aria-label={menu.item.name} style={{ left: menu.left, top: menu.top }} onKeyDown={event => menuKeyDown(event, menuTrigger.current)}>
+    {menu && createPortal(<div ref={menuRef} className={`recent-projects__card-menu ${styles.rowMenu}`} role="menu" aria-label={menu.item.name} style={{ left: menu.left, top: menu.top }} onKeyDown={event => menuKeyDown(event, menuTrigger.current)}>
       {canEdit(menu.item) && menuButton(t('workspaceLibrary.rename'), 'pencil', () => openAction({ kind: 'rename', item: menu.item }))}
       {menu.item.kind !== 'folder' && menuButton(t('workspaceLibrary.download'), 'download', () => { downloadLibraryItem(menu.item); setMenu(null); menuTrigger.current?.focus(); })}
       {canWrite && !menu.item.pinned && menuButton(t('workspaceLibrary.move'), 'move', () => openAction({ kind: 'move', ids: [menu.item.id] }))}
-      {canDelete(menu.item) && <><div role="separator" />{menuButton(t('workspaceLibrary.delete'), 'trash', () => openAction({ kind: 'delete', ids: [menu.item.id] }), true)}</>}
+      {canDelete(menu.item) && menuButton(t('workspaceLibrary.delete'), 'trash', () => openAction({ kind: 'delete', ids: [menu.item.id] }))}
     </div>, document.body)}
   </div></>;
 }

@@ -488,7 +488,8 @@ import { importClaudeDesignZip, defaultBaseUrlForFinalizeProtocol, EmptyTranscri
 import { buildDocumentPreview } from './document-preview.js';
 import { lintArtifact, renderFindingsForAgent } from './lint-artifact.js';
 import { loadCraftSections, resolveCraftRequirements } from './craft.js';
-import { skillCwdAliasSegment, stageActiveSkill } from './cwd-aliases.js';
+import { skillCwdAliasSegment } from './cwd-aliases.js';
+import { bindStagedTaskDependency, stageTaskSkillDependency, withTaskDependencyLock } from './artifacts/task-dependencies.js';
 import { buildDesktopArtifactExportInput, buildDesktopPdfExportInput } from './pdf-export.js';
 import { generateMedia } from './media/index.js';
 import { resolveHyperFramesCliPath } from './media/hyperframes-runtime.js';
@@ -717,6 +718,7 @@ import { registerAiResearchMcpRoutes, registerHiMindMcpRoutes } from './routes/h
 import { registerDeployRoutes, registerDeploymentCheckRoutes } from './routes/deploy.js';
 import { registerMediaRoutes } from './routes/media.js';
 import { registerProjectRoutes, registerProjectArtifactRoutes, registerProjectFileRoutes, registerProjectUploadRoutes, createEnforceWorkspaceProjectMutation } from './routes/project/index.js';
+import { createApplicationPreviews } from './artifacts/application-preview.js';
 import { registerVelaRoutes } from './routes/vela.js';
 import { registerVela2HideSignRoutes } from './routes/vela-hidesign.js';
 import { registerCollabContextHideSignRoutes } from './routes/collab-context-hidesign.js';
@@ -2855,6 +2857,11 @@ export async function startServer({
   app.use(/^\/api\/projects\/[^/]+\/files\/?$/u, express.json({ limit: '32mb' }));
   app.use(express.json({ limit: '4mb' }));
   const projectPreviewScopes = createProjectPreviewScopeRegistry();
+  const applicationPreviews = createApplicationPreviews({
+    scopes: projectPreviewScopes,
+    daemonOrigin: () => daemonUrl,
+  });
+  app.use(applicationPreviews.middleware);
 
   // Plan §3.K1 — API-token middleware.
   //
@@ -9179,6 +9186,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     projectPreviewScopes,
   });
   registerProjectFileRoutes(app, {
+  applicationPreviews,
     db,
     http: httpDeps,
     paths: pathDeps,
@@ -11507,7 +11515,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         frozenSkillPackage: undefined,
       });
     const {
-      prompt: daemonSystemPrompt,
       activeSkillDirs,
       critiqueShouldRun,
       designSystemSelection,
@@ -11515,6 +11522,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       stableSectionInputs,
       odNextStableContextPrompt,
     } = promptContext;
+    let daemonSystemPrompt = promptContext.prompt;
+    const pinTaskResource = async (
+      create: (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => Promise<import('@open-design/contracts').TaskDependencyBinding>,
+    ) => withTaskDependencyLock(cwd!, async () => {
+      const task = typeof projectId === 'string' ? getProject(db, projectId) : null;
+      if (!task) throw new Error('Task is unavailable while binding its resources');
+      const binding = await create(task.metadata?.runtimeDependencies ?? []);
+      const latest = getProject(db, task.id)!;
+      const dependencies = latest.metadata?.runtimeDependencies ?? [];
+      if (!dependencies.some((item) => item.id === binding.id && item.digest === binding.digest)) {
+        updateProject(db, task.id, { metadata: { ...latest.metadata, runtimeDependencies: [...dependencies, binding] } });
+      }
+      return binding;
+    });
 
     run.designSystemId = designSystemSelection?.id ?? null;
     run.designSystemRequestedId = designSystemSelection?.requestedId ?? null;
@@ -11549,9 +11570,25 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // `readDesignSystem`), so an agent never has to open them via the
     // filesystem.
     if (cwd && strategyTaskAtStart?.frozenSkillPackage) {
-      await materializeFrozenSkillPackage({
-        frozen: strategyTaskAtStart.frozenSkillPackage,
-        cwd,
+      await withTaskDependencyLock(cwd, async () => {
+        const task = getProject(db, projectId)!;
+        const dependencies = [...(task.metadata?.runtimeDependencies ?? [])];
+        const roots = await materializeFrozenSkillPackage({
+          frozen: strategyTaskAtStart.frozenSkillPackage,
+          cwd,
+          reuseRoot: async (root) => {
+            const prior = dependencies.find((binding) => binding.root === root);
+            if (!prior) return false;
+            const actual = await bindStagedTaskDependency(cwd, root);
+            if (actual.digest !== prior.digest) throw new Error('Pinned Skill bytes were modified');
+            return true;
+          },
+        });
+        for (const root of roots) {
+          if (!dependencies.some((binding) => binding.root === root)) dependencies.push(await bindStagedTaskDependency(cwd, root));
+        }
+        const latest = getProject(db, task.id)!;
+        updateProject(db, task.id, { metadata: { ...latest.metadata, runtimeDependencies: dependencies } });
       });
     }
     // OD Next task-profile resources (the handheld shells for prototype
@@ -11582,17 +11619,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }
     if (cwd && !strategyTaskAtStart?.frozenSkillPackage && activeSkillDirs.length > 0) {
       for (const skillDir of activeSkillDirs) {
-        const result = await stageActiveSkill(
-          cwd,
-          skillCwdAliasSegment(skillDir),
-          skillDir,
-          (msg) => console.warn(msg),
-        );
-        if (!result.staged) {
-          console.warn(
-            `[od] skill-stage skipped: ${result.reason ?? 'unknown reason'}; falling back to absolute paths`,
-          );
-        }
+        const folderName = skillCwdAliasSegment(skillDir);
+        const stage = (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => stageTaskSkillDependency({ cwd, folderName, sourceDir: skillDir, dependencies });
+        const binding = typeof projectId === 'string' && projectId
+          ? await pinTaskResource(stage) : await stage([]);
+        daemonSystemPrompt = daemonSystemPrompt.replaceAll(`.od-skills/${folderName}/`, `${binding.root}/`);
       }
     }
     // Resolve the agent's effective working directory once and use it
@@ -16577,19 +16608,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       startedAt: now,
     });
 
+    let templatePrompt = renderOrbitTemplateSystemPrompt(template);
     if (template?.dir) {
       const cwd = await ensureProject(PROJECTS_DIR, projectId);
-      const result = await stageActiveSkill(
-        cwd,
-        skillCwdAliasSegment(template.dir),
-        template.dir,
-        (msg) => console.warn(msg),
-      );
-      if (!result.staged) {
-        console.warn(
-          `[od] orbit template skill-stage skipped: ${result.reason ?? 'unknown reason'}; falling back to prompt-embedded instructions`,
-        );
-      }
+      await withTaskDependencyLock(cwd, async () => {
+        const task = getProject(db, projectId)!;
+        const binding = await stageTaskSkillDependency({ cwd, folderName: skillCwdAliasSegment(template.dir), sourceDir: template.dir, dependencies: task.metadata?.runtimeDependencies ?? [] });
+        templatePrompt = templatePrompt.replaceAll(`.od-skills/${skillCwdAliasSegment(template.dir)}/`, `${binding.root}/`);
+        const current = getProject(db, projectId)!;
+        const dependencies = current.metadata?.runtimeDependencies ?? [];
+        if (!dependencies.some((item) => item.id === binding.id)) updateProject(db, projectId, { metadata: { ...current.metadata, runtimeDependencies: [...dependencies, binding] } });
+      });
     }
 
     const modelPrefs = appConfig.agentModels?.[agentId] ?? {};
@@ -16606,7 +16635,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       serviceTier: modelPrefs.serviceTier ?? null,
       message: prompt,
       systemPrompt: [
-        renderOrbitTemplateSystemPrompt(template),
+        templatePrompt,
         systemPrompt,
         'You are Orbit, an autonomous activity-summary agent inside HiDesign.',
         'You must discover connectors and connector tools yourself through the OD CLI; the daemon has not chosen tools for you.',

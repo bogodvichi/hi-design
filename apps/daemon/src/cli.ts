@@ -8519,7 +8519,11 @@ async function runFiles(args) {
   if (args.length === 0 || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
   od files list   <projectId>                  List files in a project.
+  od files dependencies <taskId>              List pinned runtime resources and staged candidates.
+  od files bind-dependency <taskId> <root>     Bind an existing .od-skills directory without copying it.
+  od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
+  od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8558,6 +8562,40 @@ Common options:
   const workspaceHeaders =
     workspaceHeadersFromExplicitFlags(flags) ?? {};
   switch (sub) {
+    case 'preview': {
+      const [taskId, file] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || !file) {
+        console.error('Usage: od files preview <taskId> <relpath> [--json]');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/preview-url?${new URLSearchParams({ file, runtime: 'application' })}`, { headers: workspaceHeaders });
+      if (!response.ok) return structuredHttpFailure(response, 'preview-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      console.log(new URL(result.application?.url ?? result.url, base).href);
+      return;
+    }
+    case 'dependencies':
+    case 'bind-dependency':
+    case 'unbind-dependency': {
+      const [taskId, value] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || (sub !== 'dependencies' && !value)) {
+        console.error(`Usage: od files ${sub} <taskId>${sub === 'dependencies' ? '' : ' <root-or-id>'} [--json]`);
+        process.exit(2);
+      }
+      const method = sub === 'dependencies' ? 'GET' : sub === 'bind-dependency' ? 'POST' : 'DELETE';
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/dependencies`, {
+        method,
+        headers: { ...workspaceHeaders, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(method === 'POST' ? { root: value } : { id: value }) }),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'dependency-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      for (const binding of result.dependencies ?? []) console.log(`${binding.id}\t${binding.digest}\t${binding.files.length} files`);
+      if (sub === 'dependencies') for (const root of result.stagedRoots ?? []) console.log(`staged\t${root}`);
+      return;
+    }
     case 'list': {
       const id = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
       if (!id) {
