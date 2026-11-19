@@ -166,6 +166,7 @@ export function ActionMenu({ label, groups, anchorRef, open, onClose, submenuId,
       {activeEntry ? (
         <div ref={submenuRef} id={`${id}-submenu`} role="menu" aria-label={activeEntry.label}
           className={`${styles.menu} ${styles.submenu}`} style={subPosition}
+          onMouseLeave={() => onSubmenuChange(null)}
           onClick={event => {
             const target = (event.target as HTMLElement).closest('button[role="menuitem"]');
             if (!event.defaultPrevented && target && !(target as HTMLButtonElement).disabled) onClose();

@@ -45,5 +45,5 @@
 .menu [role='menuitem']:hover:not(:disabled), .item[aria-expanded='true'], .item[data-selected] { background: var(--bg-subtle); }
 .menu [role='menuitem']:disabled { opacity: .45; cursor: default; }
 .menu [role='menuitem']:focus-visible { outline: 2px solid var(--text-soft); outline-offset: -2px; }
-.submenu { width: min(260px, calc(100vw - 16px)); z-index: calc(var(--viewer-action-menu-z, 1000) + 1); }
+.submenu { width: min(200px, calc(100vw - 16px)); z-index: calc(var(--viewer-action-menu-z, 1000) + 1); }
 .custom { padding: 0 10px; }

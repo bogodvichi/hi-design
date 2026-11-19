@@ -1,11 +1,44 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from '../../src/components/FileViewerActionBar';
 import { I18nProvider } from '../../src/i18n';
 import { FileViewerZoomControls } from '../../src/components/FileViewerZoomControls';
 
 afterEach(cleanup);
+
+it('shows the comment count and switches its selected state and exit hint with comment mode', () => {
+  function Example() {
+    const [active, setActive] = useState(false);
+    return <I18nProvider initial="zh-CN"><FileViewerActionBar groups={[]}
+      comments={{ count: 24, active, onClick: () => setActive(value => !value) }} /></I18nProvider>;
+  }
+  render(<Example />);
+  const button = screen.getByRole('button', { name: '评论 (24)' });
+  expect(button).toHaveTextContent('24');
+  expect(button).toHaveAttribute('aria-pressed', 'false');
+  expect(button).toHaveAttribute('data-tooltip', '评论');
+  fireEvent.click(button);
+  expect(button).toHaveAttribute('aria-pressed', 'true');
+  expect(button).toHaveClass('active');
+  expect(button).toHaveAttribute('data-tooltip', '退出评论');
+  fireEvent.click(button);
+  expect(button).toHaveAttribute('aria-pressed', 'false');
+  expect(button).not.toHaveClass('active');
+  expect(button).toHaveAttribute('data-tooltip', '评论');
+});
+
+it('keeps More selected only while its panel is open', () => {
+  render(<I18nProvider initial="en"><FileViewerActionBar groups={[[{ id: 'history', label: 'History' }]]} /></I18nProvider>);
+  const button = screen.getByRole('button', { name: 'More' });
+  fireEvent.click(button);
+  expect(button).toHaveClass('active');
+  expect(button).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.keyDown(button, { key: 'Escape' });
+  expect(button).not.toHaveClass('active');
+  expect(button).toHaveAttribute('aria-expanded', 'false');
+});
 
 it('keeps available opening methods accessible when export is not offered', () => {
   render(<I18nProvider initial="en"><FileViewerActionBar

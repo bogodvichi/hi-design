@@ -33,7 +33,7 @@
     outline-offset: 2px;
   }
 
-  &:hover:not(:disabled):not([aria-disabled='true']) {
+  &:hover:not(:disabled):not([aria-disabled='true']):not(:global(.active)):not([aria-pressed='true']) {
     background: var(--bg-subtle);
     border-color: transparent;
     color: var(--text);
@@ -47,6 +47,7 @@
 
 .toolbar :global(.viewer-toolbar-left) { min-width: 0; flex-shrink: 0; }
 .toolbar :global(.viewer-toolbar-actions) { min-width: 0; margin-left: auto; gap: 4px; }
+.commentCount { font-variant-numeric: tabular-nums; }
 
 .toolbar.toolbar.toolbar .primary.primary {
   background: var(--text-strong);

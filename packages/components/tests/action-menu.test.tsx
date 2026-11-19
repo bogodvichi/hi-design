@@ -25,6 +25,21 @@ function Example({ onSelect = () => {}, preventClose = false }: { onSelect?: () 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('ActionMenu', () => {
+  it('hides only the secondary panel when the mouse leaves it and allows reopening', () => {
+    render(<Example />);
+    fireEvent.click(screen.getByText('More'));
+    const review = screen.getByRole('menuitem', { name: 'Review' });
+    fireEvent.click(review);
+    const submenu = screen.getByRole('menu', { name: 'Review' });
+    fireEvent.mouseOut(screen.getByRole('menuitem', { name: 'Start review' }), { relatedTarget: submenu });
+    expect(screen.getByRole('menu', { name: 'Review' })).toBeTruthy();
+    fireEvent.mouseLeave(submenu, { relatedTarget: document.body });
+    expect(screen.queryByRole('menu', { name: 'Review' })).toBeNull();
+    expect(screen.getByRole('menu', { name: 'Actions' })).toBeTruthy();
+    expect(review.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(review);
+    expect(screen.getByRole('menu', { name: 'Review' })).toBeTruthy();
+  });
   it('keeps a submenu open when an asynchronous action defers dismissal', () => {
     const onSelect = vi.fn();
     render(<Example onSelect={onSelect} preventClose />);

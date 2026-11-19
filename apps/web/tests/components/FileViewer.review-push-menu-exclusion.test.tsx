@@ -81,6 +81,20 @@ afterEach(() => {
 });
 
 describe('HTML viewer review and push menus', () => {
+  it('selects the comment toolbar button while commenting and restores it on exit', () => {
+    installFetchMock('proj-comment-button-state');
+    render(<Wrap><FileViewer projectId="proj-comment-button-state" projectKind="prototype"
+      file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>" /></Wrap>);
+    const button = screen.getByTestId('chrome-comment-panel-toggle');
+    expect(button).toHaveTextContent('0');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    expect(button).toHaveAttribute('data-tooltip', '退出评论');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(button).toHaveAttribute('data-tooltip', '评论');
+  });
+
   it('keeps the agreed action order and exposes device and inline zoom controls through More', () => {
     installFetchMock('proj-toolbar-order');
     const { container } = render(<Wrap><FileViewer projectId="proj-toolbar-order" projectKind="prototype"
