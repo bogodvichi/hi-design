@@ -444,12 +444,12 @@ export async function exportProjectAsAxureZip(opts: AxureExportOptions): Promise
   try {
     files = await fetchProjectFiles(projectId);
   } catch (err) {
-    return { ok: false, error: `拉取项目文件失败：${String(err)}` };
+    return { ok: false, error: `拉取任务文件失败：${String(err)}` };
   }
 
   const htmlFiles = files.filter(isHtmlPage);
   if (htmlFiles.length === 0) {
-    return { ok: false, error: '当前项目没有 HTML 文件，无法生成 Axure 交互稿。' };
+    return { ok: false, error: '当前任务没有 HTML 文件，无法生成 Axure 交互稿。' };
   }
 
   const usedIds = new Set<string>();

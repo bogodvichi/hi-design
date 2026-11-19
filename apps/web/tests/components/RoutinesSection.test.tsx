@@ -260,7 +260,7 @@ describe('RoutinesSection', () => {
       expect(within(card).getByRole('button', { name: 'Hide history' })).toBeTruthy();
     });
     expect(await screen.findByText('manual')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Open project' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open task' })).toBeTruthy();
     expect(runBodies).toEqual(['/api/routines/routine-1/run']);
   });
 
@@ -414,7 +414,7 @@ describe('RoutinesSection', () => {
 
     const row = (await screen.findByText('Morning briefing')).closest('li')!;
     fireEvent.click(within(row).getByRole('button', { name: 'History' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Open project' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open task' }));
 
     expect(navigateSpy).toHaveBeenCalledWith(
       {

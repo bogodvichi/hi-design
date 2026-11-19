@@ -252,7 +252,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     await waitFor(() => {
       expect(container.querySelector('.plugin-marketplace__filters')).toBeTruthy();
     });
-    expect(scopeLabels(container)).toContain('Team');
+    expect(scopeLabels(container)).toContain('Project');
   });
 
   it('refreshes the Team shared index immediately after a remote plugin event', async () => {
@@ -285,7 +285,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     }));
     await waitFor(() => expect(teamIndexReads).toBe(2));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
     expect(await screen.findByText('remote-plugin')).toBeTruthy();
   });
 
@@ -327,7 +327,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
       ids: ['fresh-team-plugin'],
       resources: [{ id: 'fresh-team-plugin', canUnshare: true }],
     }));
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
     expect(await screen.findByText('fresh-team-plugin')).toBeTruthy();
 
     initialIndex.resolve(jsonResponse({ ids: [], resources: [] }));
@@ -371,7 +371,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
       expect(fetchSkills).toHaveBeenCalledTimes(2);
     });
     fireEvent.click(screen.getByRole('button', { name: 'Skills' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
     expect(await screen.findByTestId('plugins-card-remote-skill')).toBeTruthy();
   });
 
@@ -381,7 +381,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     await waitFor(() => {
       expect(container.querySelector('.plugin-marketplace__filters')).toBeTruthy();
     });
-    expect(scopeLabels(container)).not.toContain('Team');
+    expect(scopeLabels(container)).not.toContain('Project');
   });
 
   it('does not offer the Team scope when signed out (no workspace context)', async () => {
@@ -390,7 +390,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
     await waitFor(() => {
       expect(container.querySelector('.plugin-marketplace__filters')).toBeTruthy();
     });
-    expect(scopeLabels(container)).not.toContain('Team');
+    expect(scopeLabels(container)).not.toContain('Project');
   });
 
   it('waits for cold-mount identity, then discards the previous workspace response', async () => {
@@ -670,7 +670,7 @@ describe('ExtensionsMarketplace 团队 scope visibility', () => {
       await Promise.resolve();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Team' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
     await waitFor(() => expect(screen.getByText('Plugin from B')).toBeTruthy());
     expect(screen.getByText('Metadata from B')).toBeTruthy();
 

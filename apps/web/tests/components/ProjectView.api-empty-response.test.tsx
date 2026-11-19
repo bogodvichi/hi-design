@@ -401,7 +401,7 @@ describe('ProjectView API empty response handling', () => {
     renderProjectView();
 
     expect(screen.getByTestId('file-workspace')).toBeTruthy();
-    expect(screen.queryByRole('toolbar', { name: 'Project actions' })).toBeNull();
+    expect(screen.queryByRole('toolbar', { name: 'Task actions' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Finalize design package' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Continue in CLI' })).toBeNull();
   });

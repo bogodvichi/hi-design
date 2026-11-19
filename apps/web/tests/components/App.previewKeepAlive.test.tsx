@@ -75,7 +75,7 @@ vi.mock('../../src/components/ProjectView', () => ({
   }) => (
     <div>
       <button type="button" onClick={onBack}>
-        Back to projects
+        Back to tasks
       </button>
       <button
         type="button"
@@ -306,7 +306,7 @@ describe('App preview keep-alive invalidation', () => {
   it('does not evict the active preview while guarded Back is pending or after it is denied', async () => {
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to tasks' }));
 
     expect(mockedNavigate).toHaveBeenCalledWith(
       { kind: 'home', view: 'home' },
@@ -326,7 +326,7 @@ describe('App preview keep-alive invalidation', () => {
     });
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to tasks' }));
 
     expect(evictProjectMock).toHaveBeenCalledWith('project-1', { includeActive: true });
   });

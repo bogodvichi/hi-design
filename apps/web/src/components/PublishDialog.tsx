@@ -953,7 +953,7 @@ function ProjectsTab({
         : workspace.workspaceName,
       tag: workspace.isDefaultTeam
         ? (locale.startsWith('zh') ? '个人' : 'Personal')
-        : (locale.startsWith('zh') ? '团队' : 'Team'),
+        : (locale.startsWith('zh') ? '项目' : 'Project'),
       selected: workspace.workspaceId === activeWorkspaceId && activeFolderId == null,
       expanded,
       children: hasChildren ? children : undefined,

@@ -112,11 +112,11 @@ export function CollabDemoView({ projectId }: { projectId: string | null }) {
           }}
         >
           <label className={styles.field}>
-            <span>Project id</span>
+            <span>Task id</span>
             <input
               value={projectInput}
               onChange={(event) => setProjectInput(event.target.value)}
-              placeholder="paste a project id to join"
+              placeholder="paste a task id to join"
               autoFocus
             />
           </label>
@@ -183,7 +183,7 @@ export function CollabDemoView({ projectId }: { projectId: string | null }) {
               Publish
             </button>
             <button type="button" onClick={() => void shareToTeam()}>
-              Share to team 
+              Share to project
             </button>
           </div>
         </div>

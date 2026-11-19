@@ -866,7 +866,7 @@ describe('HomeView context picker', () => {
     fireEvent.click(screen.getByTestId('home-hero-plus-trigger'));
     fireEvent.click(await screen.findByTestId('composer-plus-reference-project'));
     await screen.findByText('Reference A');
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('home-hero-context-workspace-project:reference-a').textContent).toContain(
@@ -955,7 +955,7 @@ describe('HomeView context picker', () => {
     fireEvent.click(screen.getByTestId('home-hero-plus-trigger'));
     fireEvent.click(await screen.findByTestId('composer-plus-reference-project'));
     await screen.findByText('Reference A');
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('home-hero-context-workspace-project:reference-a').textContent).toContain(

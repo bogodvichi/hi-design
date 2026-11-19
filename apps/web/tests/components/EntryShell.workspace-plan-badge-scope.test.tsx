@@ -357,7 +357,7 @@ describe('account menu plan nameplate follows the selected workspace', () => {
     await waitFor(() => expect(home.card().getByText('$12.34')).toBeTruthy());
     const card = home.card();
     expect(card.queryByText('专业版')).toBeNull();
-    expect(card.getByText('团队版')).toBeTruthy();
+    expect(card.getByText('项目版')).toBeTruthy();
     expect(accountRowBadgeViewBox()).toBe(BADGE_VIEWBOX_WIDTH.team);
   });
 
@@ -384,7 +384,7 @@ describe('account menu plan nameplate follows the selected workspace', () => {
     // PLUS and reverting the projection would put that wordmark back here.
     const card = home.card();
     expect(card.queryByText('专业版')).toBeNull();
-    expect(card.queryByText('团队版')).toBeNull();
+    expect(card.queryByText('项目版')).toBeNull();
     expect(card.getByText('免费')).toBeTruthy();
     expect(accountRowBadgeViewBox()).toBe(BADGE_VIEWBOX_WIDTH.team);
   });

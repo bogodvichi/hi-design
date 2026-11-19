@@ -833,14 +833,14 @@ useEffect(() => {
         <DialogDescription>
           {confirmAction.type === 'unpublish'
             ? locale.startsWith('zh')
-              ? `取消发布后，「${confirmAction.item.title}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' ? '个人或团队中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
+              ? `取消发布后，「${confirmAction.item.title}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' ? '个人或项目中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
               : `Unpublishing removes "${confirmAction.item.title}" from Community and My Publications. The original source, if any, is preserved. To publish again, choose the source again.`
             : mode === 'square'
               ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.title })
               : mode === 'team'
                 ? locale.startsWith('zh')
-                  ? `确定删除团队 Skill「${confirmAction.item.title}」吗？团队成员已有的连接及项目引用可能受到影响。`
-                  : `Delete team Skill "${confirmAction.item.title}"? Existing connections and project references may stop working.`
+                  ? `确定删除项目 Skill「${confirmAction.item.title}」吗？项目成员已有的连接及任务引用可能受到影响。`
+                  : `Delete project Skill "${confirmAction.item.title}"? Existing connections and task references may stop working.`
                 : t('personalScope.cloudSkillDeleteConfirmDesc' as any)}
         </DialogDescription>
       </DialogBody>

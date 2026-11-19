@@ -63,8 +63,8 @@ interface Props {
 
 const PERMISSION_TABS = [
   { id: 'admin', label: '管理员', desc: '可以邀请成员、管理成员角色、移除成员；拥有成员的所有权限。' },
-  { id: 'member', label: '成员', desc: '可以查看项目任务、发表评论、使用项目资料库；不能邀请成员、管理成员或修改团队权限。' },
-  { id: 'guest', label: '访客', desc: '可以查看项目任务、发表评论；不能邀请成员、管理成员或修改团队权限。' },
+  { id: 'member', label: '成员', desc: '可以查看项目任务、发表评论、使用项目资料库；不能邀请成员、管理成员或修改项目权限。' },
+  { id: 'guest', label: '访客', desc: '可以查看项目任务、发表评论；不能邀请成员、管理成员或修改项目权限。' },
 ] as const;
 
 function PermissionSummary() {

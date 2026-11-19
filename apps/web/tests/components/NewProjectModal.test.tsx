@@ -140,7 +140,7 @@ describe('NewProjectModal layout', () => {
 
     expect(onCreate).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole('status').textContent).toContain('Creating project…');
+    expect(screen.getByRole('status').textContent).toContain('Creating task…');
     expect((screen.getByTestId('create-project') as HTMLButtonElement).disabled).toBe(true);
 
     resolveCreate(true);
@@ -212,10 +212,10 @@ describe('NewProjectModal layout', () => {
       </I18nProvider>,
     );
 
-    expect(screen.getByRole('dialog', { name: '新建项目' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: '新建项目' })).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: '新建任务' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '新建任务' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '打开文件夹' })).toBeTruthy();
-    expect(screen.queryByText('New project')).toBeNull();
+    expect(screen.queryByText('New task')).toBeNull();
     expect(screen.queryByText('Open folder')).toBeNull();
   });
 });

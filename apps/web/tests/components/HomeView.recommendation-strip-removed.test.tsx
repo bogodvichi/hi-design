@@ -73,7 +73,7 @@ describe('HomeView — recommended-start strip', () => {
     await waitFor(() => expect(screen.getByTestId('home-hero-input')).toBeTruthy());
 
     expect(screen.queryByTestId('home-recommendation-start')).toBeNull();
-    expect(screen.queryByText('Start with your first project')).toBeNull();
+    expect(screen.queryByText('Start with your first task')).toBeNull();
     expect(screen.queryByText('Start creating')).toBeNull();
     expect(screen.queryByText('All types')).toBeNull();
   });

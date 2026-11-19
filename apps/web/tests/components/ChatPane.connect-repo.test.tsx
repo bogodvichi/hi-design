@@ -77,7 +77,7 @@ describe('ChatPane personal-project navigation', () => {
     const collapseButton = screen.getByRole('button', { name: 'chat.collapsePane' });
     expect(collapseButton.getAttribute('title')).toBe('chat.collapsePane');
     expect(collapseButton.getAttribute('data-tooltip')).toBe('chat.collapsePane');
-    expect(screen.queryByRole('button', { name: 'Back to projects' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back to tasks' })).toBeNull();
     expect(screen.queryByTestId('personal-project-back-popover')).toBeNull();
     expect(screen.getByText('文件路径/ 订单跟踪仪表盘原型')).toBeTruthy();
 

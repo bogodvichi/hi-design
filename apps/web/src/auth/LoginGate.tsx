@@ -13,6 +13,7 @@ import {
   DEFAULT_USERNAME,
   AUTH_STATUS_REFRESH_EVENT,
   checkAuthStatus,
+  getRememberedUsername,
   login,
 } from './auth';
 import styles from './LoginGate.module.css';
@@ -195,12 +196,11 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
     document.documentElement.setAttribute('data-od-app-mounted', '1');
   }, []);
 
-  // Pre-fill the built-in account so the default credentials are one click
-  // away; the user can clear and type their own values if changed later.
+  // Restore only the last successful username; passwords remain empty.
   // Version matches apps/packaged/package.json in packaged builds (the daemon
   // pins it through OD_APP_VERSION); in dev it reflects the running daemon.
   const appVersion = useAppVersion();
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(getRememberedUsername);
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
   const [showPassword, setShowPassword] = useState(false);

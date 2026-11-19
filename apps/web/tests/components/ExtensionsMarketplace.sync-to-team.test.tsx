@@ -194,8 +194,8 @@ describe('ExtensionsMarketplace — repeat share reads as "sync" once already te
     const { container } = renderMarketplace();
     await showPersonalScope(container);
 
-    const syncButton = await screen.findByText('Sync to team');
-    expect(screen.queryByText('Share with team')).toBeNull();
+    const syncButton = await screen.findByText('Sync to project');
+    expect(screen.queryByText('Share with project')).toBeNull();
 
     fireEvent.click(syncButton);
     await waitFor(() => expect(shareCalls).toHaveLength(1));
@@ -221,8 +221,8 @@ describe('ExtensionsMarketplace — repeat share reads as "sync" once already te
       expect(container.querySelector('.plugin-marketplace__filters')).toBeTruthy();
     });
     expect(screen.queryByText('My Plugin')).toBeNull();
-    expect(screen.queryByText('Sync to team')).toBeNull();
-    expect(screen.queryByText('Share with team')).toBeNull();
+    expect(screen.queryByText('Sync to project')).toBeNull();
+    expect(screen.queryByText('Share with project')).toBeNull();
   });
 
   it('skill: keeps the row action visible (relabeled "Sync to team") for the owner, and re-POSTs /share on click', async () => {
@@ -230,8 +230,8 @@ describe('ExtensionsMarketplace — repeat share reads as "sync" once already te
     const { container } = renderMarketplace();
     await showPersonalSkills(container);
 
-    const syncButton = await screen.findByText('Sync to team');
-    expect(screen.queryByText('Share with team')).toBeNull();
+    const syncButton = await screen.findByText('Sync to project');
+    expect(screen.queryByText('Share with project')).toBeNull();
 
     fireEvent.click(syncButton);
     await waitFor(() => expect(shareCalls).toHaveLength(1));

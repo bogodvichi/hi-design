@@ -40,8 +40,6 @@ import { useT } from '../i18n';
 import { localProjectCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import styles from './TeamSpaceView.module.css';
 
-const FOLDER_CONTEXT_KEY = 'od:home-folder-context';
-
 interface PersonalFolderItem {
   folderId: string;
   folderName: string;
@@ -710,6 +708,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
 
 export function PersonalAllView({
   tab,
+  onCreateTask,
   designSystems = [],
   onOpenProject,
   onDeleteProject,
@@ -718,6 +717,7 @@ export function PersonalAllView({
   onCopyProject,
 }: {
   tab?: string;
+  onCreateTask?: () => void;
   designSystems?: DesignSystemSummary[];
   onOpenProject: (
     id: string,
@@ -794,9 +794,7 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
                type="button"
                 className={styles.solidBtn}
                 onClick={() => {
-                  localStorage.removeItem(FOLDER_CONTEXT_KEY);
-                  window.dispatchEvent(new Event('od:folder-context-changed'));
-                  navigate({ kind: 'home', view: 'home' });
+                  onCreateTask?.();
                 }}
               >
                 <Icon name="plus" size={16} aria-hidden />

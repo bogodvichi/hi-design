@@ -1108,7 +1108,7 @@ describe('FileWorkspace upload input', () => {
 
     // #5517: the breadcrumb root falls back to designFiles.crumbs ("Project")
     // instead of the removed workspace.allProjectFiles label.
-    expect(container.querySelector('.df-breadcrumb-current')?.textContent).toBe('Project');
+    expect(container.querySelector('.df-breadcrumb-current')?.textContent).toBe('Task');
     expect(screen.getByTestId('design-file-row-home.html')).toBeTruthy();
   });
 
@@ -1395,7 +1395,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(screen.queryByRole('button', { name: 'Back to projects' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back to tasks' })).toBeNull();
     expect(screen.queryByTestId('workspace-focus-toggle')).toBeNull();
     expect(screen.queryByTestId('workspace-back-divider')).toBeNull();
     expect(onFocusModeChange).not.toHaveBeenCalled();
@@ -1441,7 +1441,7 @@ describe('FileWorkspace upload input', () => {
     expect(control.getAttribute('aria-label')).toBe('Expand conversation panel');
     expect(control.getAttribute('title')).toBe('Expand conversation panel');
     expect(control.getAttribute('data-tooltip')).toBe('Expand conversation panel');
-    expect(screen.queryByRole('button', { name: 'Back to projects' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back to tasks' })).toBeNull();
     expect(screen.queryByTestId('workspace-back-popover')).toBeNull();
     fireEvent.click(control);
     expect(onFocusModeChange).toHaveBeenCalledTimes(1);
@@ -2692,8 +2692,8 @@ describe('FileWorkspace launcher tab creation', () => {
     );
 
     const rootTab = screen.getByTestId('design-files-tab');
-    expect(rootTab.title).toContain('Downloading from the team');
-    expect(rootTab.getAttribute('aria-label')).toContain('Downloading from the team');
+    expect(rootTab.title).toContain('Downloading from the project');
+    expect(rootTab.getAttribute('aria-label')).toContain('Downloading from the project');
     expect(rootTab.querySelector('svg')).toBeTruthy();
     expect(screen.getByText('notes.txt')).toBeTruthy();
     expect(screen.queryByTestId('design-files-syncing')).toBeNull();
@@ -3645,7 +3645,7 @@ describe('projectSplitClassName', () => {
       onRetryDownload={retry}
     />));
     const alert = screen.getByRole('alert');
-    expect(alert.textContent).toContain('Shared project download failed.');
+    expect(alert.textContent).toContain('Shared task download failed.');
     fireEvent.click(within(alert).getByRole('button'));
     expect(retry).toHaveBeenCalledOnce();
   });

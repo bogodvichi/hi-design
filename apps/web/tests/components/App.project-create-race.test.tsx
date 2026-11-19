@@ -494,7 +494,7 @@ vi.mock('../../src/components/ProjectView', () => ({
         {amrAuthRetryContinuation?.assistantId ?? 'none'}
       </span>
       <button type="button" onClick={onBack}>
-        Back to projects
+        Back to tasks
       </button>
       <button
         type="button"
@@ -1822,7 +1822,7 @@ describe('App project creation routing', () => {
     expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
     expect(window.location.pathname).toBe('/projects/project-new');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('entry-home-surface')).toBeTruthy();
@@ -1864,7 +1864,7 @@ describe('App project creation routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh projects' }));
     expect(mockedListProjects).toHaveBeenCalledTimes(2);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Fresh project' }));
 
     await waitFor(() => {
@@ -1981,7 +1981,7 @@ describe('App project creation routing', () => {
     });
 
     expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-new').textContent).toContain(
@@ -2098,7 +2098,7 @@ describe('App project creation routing', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toContain(
-        'This project has been deleted or no longer exists.',
+        'This task has been deleted or no longer exists.',
       );
     });
     expect(window.location.pathname).toBe('/');
@@ -2915,7 +2915,7 @@ describe('App project creation routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh catalog title' }));
     const listReadsBeforeBack = mockedListProjects.mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(mockedListProjects.mock.calls.length).toBeGreaterThan(listReadsBeforeBack);
     });
@@ -3250,7 +3250,7 @@ describe('App project creation routing', () => {
       'Newest rename',
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-shared').textContent).toContain(
         'Newest rename',
@@ -3273,7 +3273,7 @@ describe('App project creation routing', () => {
       );
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-existing').textContent).toContain(
         'After local rename',
@@ -3351,7 +3351,7 @@ describe('App project creation routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh projects' }));
     await waitFor(() => expect(mockedListProjects).toHaveBeenCalledTimes(3));
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-existing').textContent).toContain(
         'After local rename',
@@ -3535,7 +3535,7 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-title').textContent).toBe('After local rename');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await screen.findByTestId('entry-home-surface');
     expect(screen.getByTestId('entry-project-project-new').textContent).toContain(
       'After local rename',
@@ -3585,7 +3585,7 @@ describe('App project creation routing', () => {
       )).toBe(true);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await screen.findByTestId('entry-project-project-workspace-b');
     expect(screen.queryByTestId('entry-project-project-new')).toBeNull();
   });
@@ -3721,7 +3721,7 @@ describe('App project creation routing', () => {
     await waitFor(() => {
       expect(screen.getByTestId('workspace-tab-name-project-shared').textContent).toBe('Catalog rename');
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await screen.findByTestId('entry-home-surface');
     expect(screen.getByTestId('workspace-tab-name-project-shared').textContent).toBe('Catalog rename');
   });
@@ -3817,7 +3817,7 @@ describe('App project creation routing', () => {
         'assistant-auth-failure',
       );
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open Existing project' }));
     await waitFor(() => {
       expect(screen.getByTestId('project-auth-continuation').textContent).toBe('none');

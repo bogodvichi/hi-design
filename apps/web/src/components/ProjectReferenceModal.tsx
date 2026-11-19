@@ -358,8 +358,8 @@ export function ProjectReferenceModal({
                               ? '个人'
                               : 'Personal'
                             : locale.startsWith('zh')
-                              ? '团队'
-                              : 'Team'}
+                              ? '项目'
+                              : 'Project'}
                         </small>
                       </button>
                       {expanded

@@ -35,6 +35,16 @@ export type LoginResult =
 
 const AUTH_SESSION_KEY = 'open-design:auth-session';
 const AUTH_SESSION_VERSION = 1;
+const LAST_LOGIN_USERNAME_KEY = 'open-design:last-login-username';
+
+/** Login form preference only; remembering a username does not create a session. */
+export function getRememberedUsername(): string {
+  try {
+    return localStorage.getItem(LAST_LOGIN_USERNAME_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
 
 /** Workspace credential rejection asks the OA gate to verify its own session. */
 export const AUTH_STATUS_REFRESH_EVENT = 'open-design:auth-status-refresh';
@@ -182,6 +192,11 @@ export async function login(username: string, password: string, remember: boolea
   }
   // 保留完整的 userInfo（含 email 等字段），供 NewTeamModal 等组件使用。
   syncUsernameToStorage(sessionUsername, payload?.userInfo ?? {});
+  try {
+    localStorage.setItem(LAST_LOGIN_USERNAME_KEY, sessionUsername);
+  } catch {
+    // Username recall is optional; blocked storage must not fail a valid login.
+  }
   return { ok: true, username: sessionUsername, userInfo: payload?.userInfo };
 }
 

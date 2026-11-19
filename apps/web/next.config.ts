@@ -156,6 +156,18 @@ function configuredAllowedDevHosts(): string[] {
 }
 
 const nextConfig: NextConfig = {
+  webpack(config, { dev, isServer }) {
+    if (dev && !isServer) {
+      for (const plugin of config.plugins ?? []) {
+        if (plugin?.constructor?.name === 'NextMiniCssExtractPlugin') {
+          // App Router deduplicates CSS URLs, so its insertion hook cannot
+          // replace a link removed by HMR. Let the CSS runtime own dev links.
+          plugin.runtimeOptions.insert = 'head';
+        }
+      }
+    }
+    return config;
+  },
   allowedDevOrigins: configuredAllowedDevHosts(),
   outputFileTracingRoot: WORKSPACE_ROOT,
   reactStrictMode: true,

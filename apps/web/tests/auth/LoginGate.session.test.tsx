@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { LoginGate } from '../../src/auth/LoginGate';
 import { AUTH_STATUS_REFRESH_EVENT, checkAuthStatus } from '../../src/auth/auth';
@@ -14,11 +14,14 @@ vi.mock('../../src/components/UpdaterPopup', () => ({ UpdaterPopup: () => null }
 
 beforeEach(() => {
   vi.useFakeTimers();
+  localStorage.clear();
+  sessionStorage.clear();
   document.documentElement.removeAttribute('data-od-app-mounted');
   vi.mocked(checkAuthStatus).mockReset().mockResolvedValue({ ok: true, username: 'synthetic-user' });
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   document.documentElement.removeAttribute('data-od-app-mounted');
   vi.useRealTimers();
 });
@@ -34,6 +37,43 @@ it('signals desktop readiness as soon as the first-launch login form mounts', as
   expect(screen.getByRole('button', { name: '登录' })).toBeTruthy();
   expect(screen.queryByText('Authenticated workbench')).toBeNull();
   expect(document.documentElement.getAttribute('data-od-app-mounted')).toBe('1');
+});
+
+it.each([false, true])('prefills the last successful username after reopening with remember=%s', async (remember) => {
+  vi.mocked(checkAuthStatus).mockResolvedValue({ ok: false });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ username: 'synthetic-user' })));
+  await mount();
+  fireEvent.change(screen.getByRole('textbox', { name: '用户名' }), { target: { value: ' synthetic-user ' } });
+  fireEvent.change(screen.getByLabelText('密 码'), { target: { value: 'synthetic-password' } });
+  if (remember) fireEvent.click(screen.getByRole('checkbox', { name: '记住登录状态' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '登录' })); });
+  expect(fetch).toHaveBeenCalledWith('/api/auth/login', expect.objectContaining({
+    body: JSON.stringify({ username: 'synthetic-user', password: 'synthetic-password' }),
+  }));
+  expect(localStorage.getItem('open-design:auth-session') !== null).toBe(remember);
+
+  cleanup();
+  sessionStorage.clear();
+  localStorage.removeItem('open-design:auth-session');
+  await mount();
+  expect((screen.getByRole('textbox', { name: '用户名' }) as HTMLInputElement).value).toBe('synthetic-user');
+  expect((screen.getByLabelText('密 码') as HTMLInputElement).value).toBe('');
+  expect((screen.getByRole('checkbox', { name: '记住登录状态' }) as HTMLInputElement).checked).toBe(false);
+  expect(Object.values(localStorage).join('')).not.toContain('synthetic-password');
+});
+
+it('keeps the last successful username when a different account fails to log in', async () => {
+  localStorage.setItem('open-design:last-login-username', 'previous-user');
+  vi.mocked(checkAuthStatus).mockResolvedValue({ ok: false });
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 401 })));
+  await mount();
+  fireEvent.change(screen.getByRole('textbox', { name: '用户名' }), { target: { value: 'other-user' } });
+  fireEvent.change(screen.getByLabelText('密 码'), { target: { value: 'synthetic-password' } });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '登录' })); });
+  expect(screen.getByText('用户名或密码错误')).toBeTruthy();
+  cleanup();
+  await mount();
+  expect((screen.getByRole('textbox', { name: '用户名' }) as HTMLInputElement).value).toBe('previous-user');
 });
 
 it('does not signal desktop readiness while the initial session check is pending', async () => {

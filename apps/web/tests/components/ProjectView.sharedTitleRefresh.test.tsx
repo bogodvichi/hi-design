@@ -931,14 +931,14 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
     expect(onProjectChangeMock).not.toHaveBeenCalled();
   });
 
-  it('does not propagate a newer placeholder over the catalog title after metadata invalidation', async () => {
+  it.each(['共享任务', '共享项目'])('does not propagate the %s placeholder over the catalog title after metadata invalidation', async (placeholderName) => {
     const catalogProject = {
       ...project,
       name: 'Q3 Marketing Site',
     };
     mockedGetProject.mockResolvedValue({
       ...project,
-      name: '共享项目',
+      name: placeholderName,
       updatedAt: 999,
     });
 

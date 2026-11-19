@@ -95,7 +95,7 @@ function fakeProjectStore(): PulledProjectStore & {
     },
     materializeTeamMirror(input: RegisterPulledProjectInput, scope: TeamMirrorPullScope) {
       const existing = projects.get(input.id);
-      const localRecordChanged = !existing || existing.name === '共享项目';
+      const localRecordChanged = !existing || ['共享任务', '共享项目'].includes(existing.name);
       if (localRecordChanged) projects.set(input.id, input);
       bindings.set(input.id, scope);
       return { localRecordChanged };
@@ -1390,7 +1390,7 @@ describe('collab sync routes', () => {
     const res = await api.json('/api/projects/shared-p/collab/status');
     expect(res.status).toBe(200);
     expect(projectStore.registerCalls).toBe(1);
-    expect(projectStore.projects.get('shared-p')?.name).toBe('共享项目');
+    expect(projectStore.projects.get('shared-p')?.name).toBe('共享任务');
     // Idempotent: subsequent polls do not re-register the now-known project.
     await api.json('/api/projects/shared-p/collab/status');
     expect(projectStore.registerCalls).toBe(1);
@@ -1689,7 +1689,7 @@ describe('collab sync routes', () => {
     });
     expect(res.status).toBe(200);
     expect(projectStore.registerCalls).toBe(1);
-    expect(projectStore.projects.get('shared-owned')?.name).toBe('共享项目');
+    expect(projectStore.projects.get('shared-owned')?.name).toBe('共享任务');
     // Idempotent: the now-known project is not re-registered on the next poll.
     await api.json('/api/projects/shared-owned/collab/status', { headers: ownerHeaders });
     expect(projectStore.registerCalls).toBe(1);
@@ -2639,7 +2639,7 @@ describe('collab sync routes', () => {
     // The pull registered a local project record. With no manifest under the
     // (non-existent) pull dir, it falls back to the placeholder name.
     expect(store.has('shared-1')).toBe(true);
-    expect(store.projects.get('shared-1')?.name).toBe('共享项目');
+    expect(store.projects.get('shared-1')?.name).toBe('共享任务');
   });
 
   it('notifies notifyFilesChanged after a successful pull, so an open FileViewer refreshes without depending on chokidar surviving the pull\'s directory-replace (recvq6CIesNvWZ)', async () => {

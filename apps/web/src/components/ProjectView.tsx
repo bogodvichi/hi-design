@@ -2015,7 +2015,7 @@ function artifactWithHtml(
       };
 }
 
-const SHARED_PROJECT_PLACEHOLDER_NAME = '共享项目';
+const SHARED_PROJECT_PLACEHOLDER_NAMES = ['共享任务', '共享项目'];
 
 export type ProjectNameAuthorityResolution =
   | { kind: 'resolved'; name: string | null }
@@ -2048,9 +2048,9 @@ export function reconcileProjectDetail(
   const projectName = routedProject.name.trim();
   const detailName = detail.name.trim();
   if (
-    detailName === SHARED_PROJECT_PLACEHOLDER_NAME
+    SHARED_PROJECT_PLACEHOLDER_NAMES.includes(detailName)
     && projectName
-    && projectName !== SHARED_PROJECT_PLACEHOLDER_NAME
+    && !SHARED_PROJECT_PLACEHOLDER_NAMES.includes(projectName)
   ) {
     // The placeholder is an unmaterialized transport row, not a newer project
     // authority. Reject the whole row so its null skill/design metadata cannot

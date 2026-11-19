@@ -538,7 +538,7 @@ const footerActionDisabled =
            )}
            {!shareLink && !linkLoading && !linkGenerating && !sharingToTeam && (
              <p className={styles.linkHint}>
-               {canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系团队成员生成'}
+               {canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
              </p>
            )}
          </div>
