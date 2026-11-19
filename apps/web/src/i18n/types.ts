@@ -5466,7 +5466,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'inspect.resetElement': string;
 
   // Project-level material library (frontend preview).
-  'workspaceLibrary.more': string;
   'workspaceLibrary.breadcrumbRoot': string;
   'workspaceLibrary.saveToLibrary': string;
   'workspaceLibrary.subtitle': string;

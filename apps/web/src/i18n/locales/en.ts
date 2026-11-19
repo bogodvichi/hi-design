@@ -5324,7 +5324,6 @@ export const en: Dict = {
   'inspect.resetElement': 'Reset element',
 
   // Project-level material library (frontend preview).
-  'workspaceLibrary.more': 'More actions',
   'workspaceLibrary.breadcrumbRoot': 'Library',
   'workspaceLibrary.saveToLibrary': 'Add to project library',
   'workspaceLibrary.subtitle': "Keep project decisions and supporting materials in one place",
@@ -5333,7 +5332,7 @@ export const en: Dict = {
   'workspaceLibrary.newText': "New document",
   'workspaceLibrary.newLink': "Add link",
   'workspaceLibrary.revision': "Create revision record",
-  'workspaceLibrary.search': "Search names, text or links…",
+  'workspaceLibrary.search': "Search materials",
   'workspaceLibrary.all': "All",
   'workspaceLibrary.document': "Documents",
   'workspaceLibrary.image': "Images",

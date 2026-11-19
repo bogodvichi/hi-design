@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { WorkspaceLibraryPanel } from '../../src/components/WorkspaceLibraryPanel';
+import { WorkspaceLibraryDialog } from '../../src/components/WorkspaceLibraryDialogs';
 import { I18nProvider } from '../../src/i18n';
 import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { readLibrarySession, writeLibrarySession, type WorkspaceLibraryItem } from '../../src/components/workspace-library-model';
@@ -20,10 +21,6 @@ function item(id: string, name: string, overrides: Partial<WorkspaceLibraryItem>
 function seed(items: WorkspaceLibraryItem[]) { writeLibrarySession(JSON.stringify([identity.account, workspaceId]), items); }
 function panel(role: WorkspaceCollabContext['role'] = 'member') {
   return <I18nProvider initial="en"><WorkspaceLibraryPanel workspaceId={workspaceId} context={context(role)} /></I18nProvider>;
-}
-function chooseMore(name: string | RegExp) {
-  fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
-  fireEvent.click(screen.getByRole('menuitem', { name }));
 }
 function row(name: string) { return within(screen.getByRole('button', { name }).closest('tr')!); }
 function dialog() { return within(screen.getByRole('dialog')); }
@@ -71,7 +68,7 @@ describe('project library frontend', () => {
     expect(screen.getAllByRole('button', { name: 'Upload materials' })).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Filter by type' })).toBeNull();
     expect(screen.queryByText(/Frontend preview/)).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Recycle bin' })).toBeNull();
   });
 
@@ -96,7 +93,10 @@ describe('project library frontend', () => {
     expect(screen.getByRole('button', { name: 'Research' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Reviews' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Brief.md' })).toBeNull();
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect((screen.getByRole('searchbox') as HTMLInputElement).value).toBe('');
+    expect(screen.getByRole('button', { name: 'Brief.md' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
     chooseType(/^Documents/);
     expect(child().closest('tr')?.dataset.depth).toBe('2');
   });
@@ -257,7 +257,7 @@ describe('project library frontend', () => {
     expect(screen.queryByRole('button', { name: 'Private.md' })).toBeNull();
   });
 
-  it('indexes uploaded text attachments and blocks unsafe external URLs', async () => {
+  it('indexes uploaded text attachments', async () => {
     render(panel());
     fireEvent.click(screen.getAllByRole('button', { name: 'Upload materials' })[0]!);
     const file = new File(['Design rationale'], 'rationale.md');
@@ -267,24 +267,14 @@ describe('project library frontend', () => {
     expect(await screen.findByRole('button', { name: 'rationale.md' })).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'rationale' } });
     expect(screen.getByRole('button', { name: 'rationale.md' })).toBeTruthy();
-    chooseMore('Add link');
+  });
+
+  it('blocks unsafe external URLs in the shared material dialog', () => {
+    render(<I18nProvider initial="en"><WorkspaceLibraryDialog action={{ kind: 'link' }} items={[]} parentId={null} ownerId="member-1" displayName="Ada" workspaceId={workspaceId} onClose={vi.fn()} onCommit={vi.fn()} /></I18nProvider>);
     fireEvent.change(dialog().getByLabelText('Material name'), { target: { value: 'Pixso' } });
     fireEvent.change(dialog().getByLabelText('Link URL', { exact: false }), { target: { value: 'javascript:alert(1)' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
     expect(dialog().getByRole('alert').textContent).toContain('valid http:// or https://');
-  });
-
-  it('appends dated revision entries to a single pinned document', () => {
-    render(panel());
-    for (const content of ['First decision', 'Second decision']) {
-      chooseMore('Create revision record');
-      fireEvent.change(dialog().getByLabelText('Changes and decisions'), { target: { value: content } });
-      fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
-    }
-    expect(screen.getAllByRole('button', { name: 'Revision log.md' })).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Revision log.md' }));
-    expect(dialog().getByText(/First decision/).textContent).toContain('Second decision');
-    expect(dialog().getByText(/First decision/).textContent).toContain('Ada');
   });
 
   it('scopes task selection to the project and clearly leaves reference submission pending', async () => {

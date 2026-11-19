@@ -25,6 +25,23 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('project library capture shortcuts', () => {
+  it('appends revision entries to one pinned document through the conversation shortcut', () => {
+    const context = workspace();
+    render(view(context));
+    for (const content of ['First decision', 'Second decision']) {
+      fireEvent.click(screen.getByRole('button', { name: 'Create revision' }));
+      const dialog = within(screen.getByRole('dialog'));
+      fireEvent.change(dialog.getByLabelText('Changes and decisions'), { target: { value: content } });
+      fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    }
+    const records = readLibrarySession(JSON.stringify([identity.account, context.workspaceId]));
+    expect(records).toHaveLength(1);
+    expect(records[0]?.pinned).toBe(true);
+    expect(records[0]?.text).toContain('First decision');
+    expect(records[0]?.text).toContain('Second decision');
+    expect(records[0]?.text).toContain('capture-user');
+  });
+
   it('does not expose project revision or library capture in personal tasks', () => {
     render(view(workspace('personal')));
     expect(screen.queryByRole('button', { name: 'Create revision' })).toBeNull();

@@ -76,15 +76,7 @@ test('[P1] project library supports local materials and responsive file operatio
   ]);
   await page.getByRole('dialog').getByRole('button', { name: '添加', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'uploaded-role-collaboration-and-flow.md', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '更多操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '添加链接', exact: true }).click();
-  await page.getByRole('dialog').getByLabel('资料名称').fill('Pixso · 项目设计稿');
-  await page.getByRole('dialog').getByRole('textbox', { name: '链接地址' }).fill('https://pixso.cn/');
-  await page.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
-  await page.getByRole('button', { name: '更多操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '生成修改记录', exact: true }).click();
-  await page.getByRole('dialog').getByLabel('本次修改与结论').fill('完成项目资料库的文件分类与操作设计，统一项目设计资料的沉淀入口。');
-  await page.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page.getByRole('button', { name: '更多操作', exact: true })).toHaveCount(0);
   await expect(panel.getByText('置顶', { exact: true })).toBeVisible();
   await page.locator('.od-toast-close').evaluateAll(buttons => buttons.forEach(button => (button as HTMLButtonElement).click()));
   const uploadedRow = panel.getByRole('row').filter({ has: panel.getByRole('button', { name: 'uploaded-role-collaboration-and-flow.md', exact: true }) });

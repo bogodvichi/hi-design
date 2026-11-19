@@ -5758,7 +5758,6 @@ export const zhCN: Dict = {
   'inspect.resetElement': '重置元素',
 
   // Project-level material library (frontend preview).
-  'workspaceLibrary.more': '更多操作',
   'workspaceLibrary.breadcrumbRoot': '资料库',
   'workspaceLibrary.saveToLibrary': '添加到资料库',
   'workspaceLibrary.subtitle': "沉淀项目结论，让每一次设计都有据可循",
@@ -5767,7 +5766,7 @@ export const zhCN: Dict = {
   'workspaceLibrary.newText': "新建文档",
   'workspaceLibrary.newLink': "添加链接",
   'workspaceLibrary.revision': "生成修改记录",
-  'workspaceLibrary.search': "搜索资料名称、正文或链接…",
+  'workspaceLibrary.search': "搜索资料",
   'workspaceLibrary.all': "全部",
   'workspaceLibrary.document': "文档",
   'workspaceLibrary.image': "图片",

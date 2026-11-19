@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Input } from '@open-design/components';
+import { Button } from '@open-design/components';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { getStoredUsername } from '../auth/auth';
 import { useI18n, useT } from '../i18n';
@@ -44,8 +44,6 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const menuRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreRef = useRef<HTMLDivElement>(null);
   const checkRef = useRef<HTMLInputElement>(null);
   const ownerId = context?.workspaceMemberId ?? '';
   const displayName = context?.displayName?.trim() || account;
@@ -118,16 +116,6 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     return () => { document.removeEventListener('pointerdown', close, true); window.removeEventListener('resize', close); window.removeEventListener('scroll', close, true); };
   }, [menu, filterMenu]);
 
-  useEffect(() => {
-    if (!moreOpen) return;
-    moreRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const close = (event: PointerEvent) => {
-      if (event.target instanceof Node && !moreRef.current?.contains(event.target)) setMoreOpen(false);
-    };
-    document.addEventListener('pointerdown', close, true);
-    return () => document.removeEventListener('pointerdown', close, true);
-  }, [moreOpen]);
-
   function commit(next: WorkspaceLibraryItem[], message: string) {
     writeLibrarySession(scope, next);
     setItems(next);
@@ -152,7 +140,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   }
   function toggle(id: string) { setSelection(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]); }
   function sortBy(key: 'name' | 'updatedAt') { setSort(current => ({ key, descending: current.key === key ? !current.descending : key === 'updatedAt' })); }
-  function openAction(next: LibraryAction) { if (menu) menuTrigger.current?.focus(); setMenu(null); if (moreOpen) moreRef.current?.querySelector<HTMLElement>('[aria-haspopup]')?.focus(); setMoreOpen(false); setAction(next); }
+  function openAction(next: LibraryAction) { if (menu) menuTrigger.current?.focus(); setMenu(null); setAction(next); }
   function typeLabel(item: WorkspaceLibraryItem) {
     if (item.kind === 'folder') return t('workspaceLibrary.folder');
     const ext = item.name.split('.').pop()?.toLowerCase() ?? '';
@@ -177,7 +165,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
           if (menu?.item.id === item.id) { setMenu(null); return; }
           const rect = event.currentTarget.getBoundingClientRect();
           menuTrigger.current = event.currentTarget;
-          setMoreOpen(false); setFilterMenu(null);
+          setFilterMenu(null);
           setMenu({ item, left: Math.max(8, Math.min(rect.right - 144, window.innerWidth - 152)), top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 190)) });
         }}><Icon name="more-horizontal" size={18} aria-hidden /></button>
       </div> : null}</td>
@@ -192,24 +180,10 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   </> : null;
 
   const controls = (
-    <div className={styles.libraryControls}>
-      <div className={styles.search}><Icon name="search" size={16} /><Input type="search" aria-label={t('workspaceLibrary.search')} placeholder={t('workspaceLibrary.search')} value={query} onChange={event => { setQuery(event.target.value); setCollapsedFolders(new Set()); setSelection([]); }} /></div>
-      {canWrite && <div ref={moreRef} className={styles.moreAnchor}>
-        <Button size="icon" variant="ghost" aria-label={t('workspaceLibrary.more')} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => { setMenu(null); setFilterMenu(null); setMoreOpen(value => !value); }}><Icon name="more-horizontal" size={18} /></Button>
-        {moreOpen && <div className={styles.moreMenu} role="menu" aria-label={t('workspaceLibrary.more')} onKeyDown={event => {
-          if (event.key === 'Escape' || event.key === 'Tab') { setMoreOpen(false); moreRef.current?.querySelector<HTMLElement>('[aria-haspopup]')?.focus(); }
-          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault();
-            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'));
-            const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-            buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
-          }
-        }}>
-          {menuButton(t('workspaceLibrary.newText'), 'file-text', () => openAction({ kind: 'text' }))}
-          {menuButton(t('workspaceLibrary.newLink'), 'link', () => openAction({ kind: 'link' }))}
-          {menuButton(t('workspaceLibrary.revision'), 'history', () => openAction({ kind: 'revision' }))}
-        </div>}
-      </div>}
+    <div className="recent-projects__search">
+      <Icon name="search" size={14} />
+      <input type="text" role="searchbox" aria-label={t('workspaceLibrary.search')} placeholder={t('workspaceLibrary.search')} value={query} onChange={event => { setQuery(event.target.value); setCollapsedFolders(new Set()); setSelection([]); }} />
+      {query ? <button type="button" className="recent-projects__search-clear" aria-label={t('recentProjects.clearFilters')} onClick={() => { setQuery(''); setCollapsedFolders(new Set()); setSelection([]); }}><Icon name="close" size={12} /></button> : null}
     </div>
   );
 
@@ -232,7 +206,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
         <th><button ref={filterTrigger} type="button" className={`${styles.typeFilter} ${category !== 'all' ? styles.filterActive : ''}`} aria-label={t('workspaceLibrary.typeFilter')} aria-haspopup="menu" aria-expanded={Boolean(filterMenu)} onClick={event => {
           if (filterMenu) { setFilterMenu(null); return; }
           const rect = event.currentTarget.getBoundingClientRect();
-          setMenu(null); setMoreOpen(false);
+          setMenu(null);
           setFilterMenu({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 168)), top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 270)) });
         }}><span>{t('workspaceLibrary.type')}{category !== 'all' ? ` · ${t(`workspaceLibrary.${category}`)}` : ''}</span><Icon name="sliders" size={14} /></button></th><th>{t('workspaceLibrary.updatedBy')}</th><th aria-sort={sort.key === 'updatedAt' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('updatedAt')}>{t('workspaceLibrary.updatedAt')}<Icon name="arrow-down-up" size={13} /></button></th><th>{t('workspaceLibrary.size')}</th><th>{t('workspaceLibrary.operations')}</th>
       </tr></thead><tbody>
