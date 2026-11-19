@@ -31,6 +31,7 @@ import {
  type RunContextSelection,
  type ProjectScenarioTaskProfile,
  type WorkspaceCollabContext,
+  type WorkspaceDirectoryItem,
  type WorkspaceProjectSummary,
 } from '@open-design/contracts';
 import type { OpenDesignHostProjectImportSuccess } from '@open-design/host';
@@ -85,6 +86,7 @@ import { DesignsTab } from './DesignsTab';
 import { EntryNavRail, type EntryView as EntryViewKind } from './EntryNavRail';
 import {
  buildProjectSearchCatalog,
+ buildWorkspaceSearchCatalog,
  ProjectSearchModal,
 } from './ProjectSearchModal';
 import {
@@ -141,10 +143,12 @@ notifyTeamProjectsChanged,
 notifyWorkspaceBillingRefresh,
 notifyWorkspaceContextRefresh,
 currentWorkspaceAccountGeneration,
+readWorkspaceDirectoryForCurrentGeneration,
 resolveBoundProjectWorkspaceContext,
 useTeamProjects,
 useWorkspaceBillingResponse,
 useWorkspaceContext,
+workspaceDirectoryItemFromContext,
 workspaceResourceReadContext,
 workspaceBillingBalanceUsd,
 workspaceBillingSummaryForContext,
@@ -1201,7 +1205,42 @@ const homeProjectsList = useMemo(
  // App now also keeps this shell mounted behind project/tool tabs.
  const [railOpen, setRailOpen] = useState<boolean>(readStoredRailOpen);
  const [projectSearchOpen, setProjectSearchOpen] = useState(false);
+ const [projectSearchWorkspaceItems, setProjectSearchWorkspaceItems] = useState<
+   WorkspaceDirectoryItem[]
+ >(() => (
+   workspaceContext ? [workspaceDirectoryItemFromContext(workspaceContext)] : []
+ ));
  const [inviteOpen, setInviteOpen] = useState(false);
+
+ const openProjectSearch = useCallback(() => {
+   const read = beginWorkspaceScopedRead(workspaceContextRef.current);
+   const current = read.context
+     ? workspaceDirectoryItemFromContext(read.context)
+     : null;
+   setProjectSearchWorkspaceItems(current ? [current] : []);
+   setProjectSearchOpen(true);
+   if (!read.context) return;
+
+   void readWorkspaceDirectoryForCurrentGeneration()
+     .then((directory) => {
+       if (!current || !read.isStillCurrent(workspaceContextRef.current)) return;
+       setProjectSearchWorkspaceItems(
+         buildWorkspaceSearchCatalog([current, ...(directory.items ?? [])]),
+       );
+     })
+     .catch(() => {
+       // The current Workspace seed already keeps the search usable offline.
+     });
+ }, []);
+
+ const openWorkspaceFromSearch = useCallback((workspace: WorkspaceDirectoryItem) => {
+   if (workspace.isSharedSpace === true) return;
+   if (workspace.workspaceType === 'team') {
+     navigate({ kind: 'home', view: 'team-space', teamId: workspace.workspaceId });
+     return;
+   }
+   navigate({ kind: 'home', view: 'personal-all' });
+ }, []);
 
  // ⌘K / Ctrl+K opens the project search palette — same as clicking the rail
  // search box. ⌘B / Ctrl+B toggles the nav rail — same as the pinned Home
@@ -1223,7 +1262,7 @@ const homeProjectsList = useMemo(
      }
      if ((event.metaKey || event.ctrlKey) && (event.key === 'k' || event.key === 'K')) {
        event.preventDefault();
-       setProjectSearchOpen(true);
+       openProjectSearch();
        return;
      }
      const primary = isMacPlatform()
@@ -1241,7 +1280,7 @@ const homeProjectsList = useMemo(
    };
    document.addEventListener('keydown', onKey);
    return () => document.removeEventListener('keydown', onKey);
- }, [active]);
+ }, [active, openProjectSearch]);
  useEffect(() => {
    if (!active) return;
    writeStoredRailOpen(railOpen);
@@ -1761,7 +1800,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            });
            openNewProject();
          }}
-         onOpenSearch={() => setProjectSearchOpen(true)}
+         onOpenSearch={openProjectSearch}
          open={railOpen}
          topRightActive={active}
          topRightSlot={
@@ -1797,8 +1836,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            // Search spans personal drafts plus the shared workspace catalog.
            // The pull-first handler still opens not-yet-local shared projects.
            projects={projectSearchProjects}
+           workspaceItems={projectSearchWorkspaceItems}
            workspaceContext={workspaceContext}
            onOpenProject={handleOpenAllProjects}
+           onOpenWorkspace={openWorkspaceFromSearch}
            onClose={() => setProjectSearchOpen(false)}
          />
        ) : null}

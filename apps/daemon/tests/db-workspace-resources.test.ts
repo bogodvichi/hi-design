@@ -7,10 +7,13 @@ import {
   closeDatabase,
   deleteWorkspaceResource,
   deleteWorkspaceResourceByResourceId,
+  ensureWorkspaceProject,
   ensureWorkspaceResource,
   getWorkspaceResource,
   getWorkspaceResourceByResourceId,
+  insertProject,
   listTeamWorkspaceResourceWorkspaceIds,
+  listWorkspaceActivity,
   listWorkspaceResources,
   openDatabase,
   updateWorkspaceResource,
@@ -172,6 +175,64 @@ describe('workspace_resources persistence', () => {
     });
 
     expect(listTeamWorkspaceResourceWorkspaceIds(db)).toEqual(['ws-a', 'ws-b']);
+  });
+
+  it('aggregates the latest live task activity for each workspace', () => {
+    const db = seed();
+    insertProject(db, {
+      id: 'project-a',
+      name: 'Project A',
+      createdAt: 100,
+      updatedAt: 300,
+    });
+    ensureWorkspaceProject(db, {
+      projectId: 'project-a',
+      workspaceId: 'ws-a',
+      createdAt: 100,
+      updatedAt: 700,
+    });
+    insertProject(db, {
+      id: 'project-b',
+      name: 'Project B',
+      createdAt: 100,
+      updatedAt: 1_500,
+    });
+    ensureWorkspaceProject(db, {
+      projectId: 'project-b',
+      workspaceId: 'ws-a',
+      createdAt: 100,
+      updatedAt: 1_000,
+    });
+    insertProject(db, {
+      id: 'project-c',
+      name: 'Project C',
+      createdAt: 100,
+      updatedAt: 2_000,
+    });
+    ensureWorkspaceProject(db, {
+      projectId: 'project-c',
+      workspaceId: 'ws-b',
+      createdAt: 100,
+      updatedAt: 2_500,
+    });
+    insertProject(db, {
+      id: 'deleted-project',
+      name: 'Deleted project',
+      createdAt: 100,
+      updatedAt: 9_000,
+    });
+    ensureWorkspaceProject(db, {
+      projectId: 'deleted-project',
+      workspaceId: 'ws-deleted',
+      resourceState: 'deleted',
+      createdAt: 100,
+      updatedAt: 10_000,
+    });
+
+    expect(listWorkspaceActivity(db)).toEqual(new Map([
+      ['ws-a', 1_500],
+      ['ws-b', 2_500],
+    ]));
   });
 
   it('deletes a binding scoped to the workspace it names', () => {

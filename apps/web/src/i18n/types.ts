@@ -4260,6 +4260,12 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.usefulInfoTip18': string;
   'designFiles.usefulInfoTip19': string;
   'designFiles.usefulInfoTip20': string;
+  'projectSearch.recentTasks': string;
+  'projectSearch.recentSearches': string;
+  'projectSearch.searchResults': string;
+  'projectSearch.task': string;
+  'projectSearch.project': string;
+  'projectSearch.irdms': string;
   'quickSwitcher.placeholder': string;
   'quickSwitcher.empty': string;
   'quickSwitcher.noMatches': string;

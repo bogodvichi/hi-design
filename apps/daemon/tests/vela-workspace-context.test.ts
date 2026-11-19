@@ -214,6 +214,51 @@ describe('createCachedWorkspaceDirectoryFetcher', () => {
     ).resolves.toEqual({ ok: true, items: [] });
   });
 
+  it('maps workspace kind and accepts epoch or ISO activity timestamps', async () => {
+    const result = await fetchVelaWorkspaceDirectory({
+      readSession: () => SESSION,
+      fetch: async () => jsonResponse(200, {
+        items: [
+          {
+            ...B_DIRECTORY_ITEM,
+            workspaceKind: 'irdms',
+            updatedAt: 1_700_000_000_000,
+          },
+          {
+            ...B_DIRECTORY_ITEM,
+            workspaceId: 'ws-team-2',
+            workspaceMemberId: 'wm-2',
+            workspaceKind: 'normal',
+            updatedAt: '2026-11-19T12:00:00.000Z',
+          },
+          {
+            ...B_DIRECTORY_ITEM,
+            workspaceId: 'ws-team-3',
+            workspaceMemberId: 'wm-3',
+            updatedAt: 'not-a-date',
+          },
+        ],
+      }),
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      items: [
+        expect.objectContaining({
+          workspaceId: 'ws-team-1',
+          workspaceKind: 'irdms',
+          updatedAt: 1_700_000_000_000,
+        }),
+        expect.objectContaining({
+          workspaceId: 'ws-team-2',
+          workspaceKind: 'normal',
+          updatedAt: Date.parse('2026-11-19T12:00:00.000Z'),
+        }),
+        expect.not.objectContaining({ updatedAt: expect.anything() }),
+      ],
+    });
+  });
+
   it.each([401, 403])(
     'preserves an authoritative %s as an expired authorization result',
     async (status) => {
