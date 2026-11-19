@@ -92,7 +92,7 @@ describe('HTML viewer review and push menus', () => {
     expect(toolbar.querySelector('button[aria-label*="刷新"]')).toBeNull();
     fireEvent.click(toolbar.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);
     expect(Array.from(document.querySelectorAll('[data-action-menu-id]')).map(item => item.getAttribute('data-action-menu-id')))
-      .toEqual(['review', 'export', 'pixso', 'new-tab', 'present', 'device', 'screen-tools', 'versions']);
+      .toEqual(['review', 'pixso', 'export', 'open-with', 'new-tab', 'present', 'device', 'screen-tools', 'versions']);
     fireEvent.click(document.querySelector('[data-action-menu-id="device"]')!);
     const devices = document.querySelector('[role="menu"][aria-label="设备预览"]')!;
     expect(devices.querySelector('[aria-label="返回"]')).toBeNull();

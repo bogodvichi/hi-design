@@ -7690,9 +7690,9 @@ function ReactComponentViewer({
                         ) : null}
                       </div>
 </div> : null } : undefined}
-          openWith={source !== null && !viewerOnly ? <HandoffButton projectId={projectId} projectName={projectName}
+          openWith={source !== null && !viewerOnly ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete} projectId={projectId} projectName={projectName}
             projectDir={projectDir} agents={agents} artifactId={artifactId} artifactKind={handoffArtifactKind}
-            metricsConsent={metricsConsent} installationId={installationId} /> : null} />
+            metricsConsent={metricsConsent} installationId={installationId} /> : undefined} />
       </div>
       <div className="viewer-body">
         {isModule && mode === 'preview' ? (
@@ -17091,9 +17091,9 @@ async function openReviewListModal() {
             ref: commentPanelToggleRef, onClick: activateCommentCreateTool } : undefined}
           share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog,
             title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
-          openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? <HandoffButton
+          openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete}
             projectId={projectId} projectName={projectName} projectDir={projectDir} agents={agents} artifactId={artifactId}
-            artifactKind={handoffArtifactKind} metricsConsent={metricsConsent} installationId={installationId} /> : null}
+            artifactKind={handoffArtifactKind} metricsConsent={metricsConsent} installationId={installationId} /> : undefined}
           groups={[
             [
               ...(rawCanShare || rawCanDownload ? [{ id: 'review', label: t('fileViewer.review'),
@@ -17103,6 +17103,9 @@ async function openReviewListModal() {
                   <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewListModal()}>
                     <RemixIcon name="history-line" size={15} /><span>{t('fileViewer.reviewHistory')}</span></button>
                 </> }] : []),
+              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+                disabled: viewerOnly || isTeamGuest || !artifactActionAvailable, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
+                onSelect: () => { fireArtifactHeaderClick('download_dropdown_pixso'); void triggerPixsoExport(); } }] : []),
               ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
                 disabled: viewerOnly || isTeamGuest, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
                 submenu: <div className="chrome-unified-panel">
@@ -17272,9 +17275,6 @@ async function openReviewListModal() {
                     </button>
                   ) : null}
                       </div> }] : []),
-              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
-                disabled: viewerOnly || isTeamGuest || !artifactActionAvailable, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
-                onSelect: () => { fireArtifactHeaderClick('download_dropdown_pixso'); void triggerPixsoExport(); } }] : []),
             ],
             showPresent ? [
               { id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={15} />,

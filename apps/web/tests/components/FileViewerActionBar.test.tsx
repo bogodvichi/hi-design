@@ -7,6 +7,16 @@ import { FileViewerZoomControls } from '../../src/components/FileViewerZoomContr
 
 afterEach(cleanup);
 
+it('keeps available opening methods accessible when export is not offered', () => {
+  render(<I18nProvider initial="en"><FileViewerActionBar
+    groups={[[{ id: 'review', label: 'Review', onSelect: () => {} }]]}
+    openWith={() => <button role="menuitem">Visual Studio Code</button>} />
+  </I18nProvider>);
+  fireEvent.click(screen.getByRole('button', { name: 'More' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Open with' }));
+  expect(screen.getByRole('menuitem', { name: 'Visual Studio Code' })).toBeInTheDocument();
+});
+
 it('preserves automatic zoom when an unchanged percentage field loses focus', () => {
   const onChange = vi.fn();
   render(<I18nProvider initial="en"><FileViewerZoomControls value={63} label="63%" onChange={onChange} /></I18nProvider>);

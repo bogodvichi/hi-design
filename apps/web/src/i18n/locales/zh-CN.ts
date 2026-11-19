@@ -5615,6 +5615,8 @@ export const zhCN: Dict = {
   'chat.messageRail.aria': '用户消息导航',
   'chat.messageRail.jumpAria': '跳转到第 {index} 条用户消息',
   'chat.messageRail.empty': '（无内容）',
+  'fileViewer.openWith': '打开方式',
+  'handoff.noAvailableOpenTargets': '暂无可用的打开方式',
   'fileViewer.devicePreview': '设备预览',
   'fileViewer.screenTools': '画面工具',
   'fileViewer.review': '评审',

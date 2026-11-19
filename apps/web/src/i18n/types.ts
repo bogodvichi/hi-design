@@ -4387,6 +4387,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.versions.restoring': string;
   'fileViewer.versions.restoreFailed': string;
   'fileViewer.versions.restoreSuccess': string;
+  'fileViewer.openWith': string;
+  'handoff.noAvailableOpenTargets': string;
   'fileViewer.devicePreview': string;
   'fileViewer.screenTools': string;
   'fileViewer.review': string;

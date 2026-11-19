@@ -19,7 +19,7 @@ export interface FileViewerActionBarProps {
   edit?: ToolbarAction;
   comments?: ToolbarAction & { count: number; ref?: RefObject<HTMLButtonElement> };
   share?: ToolbarAction & { label: string; panel?: ReactNode; ref?: RefObject<HTMLDivElement> };
-  openWith?: ReactNode;
+  openWith?: (onComplete: () => void) => ReactNode;
   groups: ActionMenuEntry[][];
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -40,6 +40,16 @@ export function FileViewerActionBar({ edit, comments, share, openWith, groups, o
   const onSubmenuChange = controlledOnSubmenuChange ?? setOwnSubmenuId;
   const anchorRef = triggerRef ?? ownRef;
   const close = () => { onOpenChange(false); onSubmenuChange(null); };
+  const openWithEntry: ActionMenuEntry | null = openWith ? {
+    id: 'open-with', label: t('fileViewer.openWith'),
+    icon: <RemixIcon name="external-link-line" size={15} />, submenu: openWith(close),
+  } : null;
+  const hasExport = groups.some(group => group.some(entry => entry.id === 'export'));
+  const menuGroups = openWithEntry
+    ? hasExport
+      ? groups.map(group => group.flatMap(entry => entry.id === 'export' ? [entry, openWithEntry] : [entry]))
+      : [[...(groups[0] ?? []), openWithEntry], ...groups.slice(1)]
+    : groups;
   useEffect(() => {
     if (!active) { onOpenChange(false); onSubmenuChange(null); }
   }, [active]);
@@ -68,9 +78,8 @@ export function FileViewerActionBar({ edit, comments, share, openWith, groups, o
       onClick={event => { close(); share.onClick(event.currentTarget); }}>
       <RemixIcon name="share-forward-line" size={14} /><span>{share.label}</span>
     </button>{share.panel}</div> : null}
-    {openWith}
     {active && open && typeof document !== 'undefined' ? createPortal(<ActionMenu label={t('nextStep.more')}
-      groups={groups} anchorRef={anchorRef} open={open} onClose={close}
+      groups={menuGroups} anchorRef={anchorRef} open={open} onClose={close}
       submenuIndicator={<RemixIcon name="arrow-right-s-line" size={14} />}
       submenuId={submenuId} onSubmenuChange={onSubmenuChange} />, document.body) : null}
   </div>;

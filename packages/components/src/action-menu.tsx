@@ -142,7 +142,7 @@ export function ActionMenu({ label, groups, anchorRef, open, onClose, submenuId,
         <div key={index} role="group" className={styles.group}>
           {group.map(entry => entry.content ? (
             <div key={entry.id} className={styles.custom} onClick={event => {
-              if ((event.target as HTMLElement).closest('a[role="menuitem"], button[role="menuitem"]:not(:disabled)')) onClose();
+              if (!event.defaultPrevented && (event.target as HTMLElement).closest('a[role="menuitem"], button[role="menuitem"]:not(:disabled)')) onClose();
             }}>{entry.content}</div>
           ) : (
             <button key={entry.id} type="button" role="menuitem" className={styles.item}
@@ -168,7 +168,7 @@ export function ActionMenu({ label, groups, anchorRef, open, onClose, submenuId,
           className={`${styles.menu} ${styles.submenu}`} style={subPosition}
           onClick={event => {
             const target = (event.target as HTMLElement).closest('button[role="menuitem"]');
-            if (target && !(target as HTMLButtonElement).disabled) onClose();
+            if (!event.defaultPrevented && target && !(target as HTMLButtonElement).disabled) onClose();
           }}>
           {activeEntry.submenu}
         </div>

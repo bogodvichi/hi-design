@@ -54,20 +54,28 @@
   color: var(--bg-app);
   &:hover:not(:disabled) { background: var(--text-strong); border-color: var(--text-strong); color: var(--brand); }
 }
-.zoomRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; font-size: 13px; }
+.zoomRow {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: var(--action-menu-row-height, 34px); color: var(--text);
+  font-family: inherit; font-size: var(--action-menu-font-size, 13px); font-weight: 400; line-height: 20px;
+}
+.zoomLabel { display: inline-flex; align-items: center; gap: 10px; }
+.zoomLabel > svg { width: var(--action-menu-icon-size, 15px); height: var(--action-menu-icon-size, 15px); color: var(--text-muted); flex-shrink: 0; }
 .zoomControls { display: flex; align-items: center; gap: 6px; }
 .zoomStepper { display: flex; align-items: center; height: 28px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .zoomStepper button, .zoomReset {
+  box-sizing: border-box;
   display: inline-flex; align-items: center; justify-content: center;
   width: 28px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm);
   background: transparent; color: var(--text-muted);
   &:hover:not(:disabled) { background: var(--bg-subtle); color: var(--text); }
   &:disabled { opacity: .35; cursor: default; }
 }
+.zoomReset { height: 28px; }
 .zoomStepper input {
   width: 58px; height: 26px; padding: 0 2px; border: 0;
   border-inline: 1px solid var(--border); border-radius: 0;
-  background: transparent; color: var(--text); text-align: center; font-size: 13px; font-variant-numeric: tabular-nums;
+  background: transparent; color: var(--text); text-align: center; font: inherit; font-variant-numeric: tabular-nums;
 }
 .pixsoBridge { position: absolute; left: -10000px; top: -10000px; border: 0; pointer-events: none; }
 

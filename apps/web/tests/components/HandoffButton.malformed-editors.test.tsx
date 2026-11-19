@@ -12,7 +12,7 @@
 // non-empty `id` and `label` and a real boolean `available` — and falls back to
 // the OS file-manager control instead of crashing the viewer.
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HandoffButton } from '../../src/components/HandoffButton';
@@ -56,6 +56,50 @@ function renderHandoff() {
 }
 
 describe('HandoffButton /api/editors response hardening', () => {
+  it('only lists detected, available applications in the open-with menu', async () => {
+    mockRawEditorsResponse({ platform: 'darwin', editors: [
+      { id: 'vscode', label: 'VS Code', available: true },
+      { id: 'cursor', label: 'Cursor', available: false },
+      { id: 'zed', label: 'Zed', available: 'yes' },
+      { id: 'finder', label: 'Finder', available: true },
+    ] });
+    render(<I18nProvider initial="en"><HandoffButton projectId="p1" presentation="menu" /></I18nProvider>);
+    expect(await screen.findByRole('menuitem', { name: 'VS Code' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Finder' })).toBeInTheDocument();
+    expect(screen.queryByText('Cursor')).toBeNull();
+    expect(screen.queryByText('Zed')).toBeNull();
+    expect(screen.queryByText('Not installed')).toBeNull();
+    expect(screen.queryByTestId('handoff-trigger')).toBeNull();
+  });
+
+  it('closes the open-with menu only after the launch succeeds', async () => {
+    mockRawEditorsResponse({ platform: 'darwin', editors: [{ id: 'vscode', label: 'VS Code', available: true }] });
+    openProjectInEditor.mockResolvedValue(undefined);
+    const onComplete = vi.fn();
+    render(<I18nProvider initial="en"><HandoffButton projectId="p1" presentation="menu" onMenuComplete={onComplete} /></I18nProvider>);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'VS Code' }));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
+    expect(openProjectInEditor.mock.calls[0]?.slice(0, 2)).toEqual(['p1', 'vscode']);
+  });
+
+  it('keeps launch errors visible so the user can retry an available application', async () => {
+    mockRawEditorsResponse({ platform: 'darwin', editors: [{ id: 'vscode', label: 'VS Code', available: true }] });
+    openProjectInEditor.mockRejectedValue(new Error('Launch failed'));
+    const onComplete = vi.fn();
+    render(<I18nProvider initial="en"><HandoffButton projectId="p1" presentation="menu" onMenuComplete={onComplete} /></I18nProvider>);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'VS Code' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Launch failed');
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(screen.getByRole('menuitem', { name: 'VS Code' })).not.toBeDisabled();
+  });
+
+  it('does not invent an available fallback when host detection fails', async () => {
+    mockRawEditorsResponse(null);
+    render(<I18nProvider initial="en"><HandoffButton projectId="p1" presentation="menu" /></I18nProvider>);
+    expect(await screen.findByText('No available applications')).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem')).toBeNull();
+  });
+
   it('treats a non-array `editors` as no editors instead of crashing the viewer', async () => {
     mockRawEditorsResponse({ platform: 'darwin', editors: {} });
 

@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionMenu } from '../src/action-menu';
 
-function Example({ onSelect = () => {} }: { onSelect?: () => void }) {
+function Example({ onSelect = () => {}, preventClose = false }: { onSelect?: () => void; preventClose?: boolean }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<string | null>(null);
@@ -12,7 +12,10 @@ function Example({ onSelect = () => {} }: { onSelect?: () => void }) {
     <button ref={ref} onClick={() => setOpen(!open)}>More</button>
     <ActionMenu label="Actions" anchorRef={ref} open={open} onClose={() => { setOpen(false); setSubmenu(null); }}
       submenuId={submenu} onSubmenuChange={setSubmenu} groups={[[
-        { id: 'review', label: 'Review', submenu: <button role="menuitem" onClick={onSelect}>Start review</button> },
+        { id: 'review', label: 'Review', submenu: <button role="menuitem" onClick={event => {
+          if (preventClose) event.preventDefault();
+          onSelect();
+        }}>Start review</button> },
         { id: 'export', label: 'Export', disabled: true, onSelect },
         { id: 'history', label: 'History', onSelect },
       ]]} />
@@ -22,6 +25,15 @@ function Example({ onSelect = () => {} }: { onSelect?: () => void }) {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('ActionMenu', () => {
+  it('keeps a submenu open when an asynchronous action defers dismissal', () => {
+    const onSelect = vi.fn();
+    render(<Example onSelect={onSelect} preventClose />);
+    fireEvent.click(screen.getByText('More'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Review' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start review' }));
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(screen.getByRole('menu', { name: 'Review' })).toBeTruthy();
+  });
   it('opens adjacent submenus without a back row and closes after choosing an action', () => {
     const onSelect = vi.fn();
     render(<Example onSelect={onSelect} />);
