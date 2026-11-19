@@ -43,14 +43,14 @@ describe('GET /api/projects/:id/raw/* cache revalidation', () => {
     await writeFile(path.join(dir, 'styles.css'), Buffer.from('body{color:#123456}'));
     await writeFile(path.join(dir, 'logo.png'), Buffer.alloc(256, 0x7f));
     await writeFile(path.join(dir, 'clip.mp4'), Buffer.alloc(512, 0x42));
-    // A Vite dev entry with a corresponding built preview page.
+    // A Vite dev entry whose /raw/ response is substituted with dist/index.html.
     await writeFile(
       path.join(dir, 'vite-entry.html'),
       Buffer.from('<!doctype html><html><head><script type="module" src="/src/main.tsx"></script></head><body></body></html>'),
     );
     await mkdir(path.join(dir, 'dist', 'assets'), { recursive: true });
     await writeFile(
-      path.join(dir, 'dist', 'vite-entry.html'),
+      path.join(dir, 'dist', 'index.html'),
       Buffer.from('<!doctype html><html><head><script type="module" crossorigin src="/assets/app.js"></script></head><body>v1</body></html>'),
     );
   });
@@ -127,33 +127,26 @@ describe('GET /api/projects/:id/raw/* cache revalidation', () => {
   });
 
   it('busts the cache when transform-substituted content changes (dist rewrite => 200)', async () => {
-    // Preview requests use dist/vite-entry.html. The
+    // /raw/vite-entry.html is served as dist/index.html (Vite substitution). The
     // validator must reflect the SENT bytes, not the unchanged source entry — so
-    // validator follows the preview bytes, rather than the unchanged source.
+    // rewriting only dist/index.html must return 200, not a stale 304.
     const dir = path.join(projectsRoot, projectId);
-    const previewUrl = `${rawUrl('vite-entry.html')}?odPreviewBridge=base`;
-    const source = await fetch(rawUrl('vite-entry.html'));
-    expect(await source.text()).toContain('/src/main.tsx');
-    const first = await fetch(previewUrl);
+    const first = await fetch(rawUrl('vite-entry.html'));
     expect(first.status).toBe(200);
     expect(await first.text()).toContain('v1'); // substituted dist content
     const etag = first.headers.get('etag')!;
     expect(etag).toBeTruthy();
 
     // Same ETag is returned for unchanged content.
-    // A preview carries a fresh expiring capability, so its HTML may change.
-    // Canonical source reads remain separately cacheable.
-    const unchangedSource = await fetch(rawUrl('vite-entry.html'));
-    const sourceEtag = unchangedSource.headers.get('etag')!;
-    const unchanged = await fetch(rawUrl('vite-entry.html'), { headers: { 'If-None-Match': sourceEtag } });
+    const unchanged = await fetch(rawUrl('vite-entry.html'), { headers: { 'If-None-Match': etag } });
     expect(unchanged.status).toBe(304);
 
     // Rewrite ONLY the substituted dist file; the source vite-entry.html is untouched.
     await writeFile(
-      path.join(dir, 'dist', 'vite-entry.html'),
+      path.join(dir, 'dist', 'index.html'),
       Buffer.from('<!doctype html><html><head><script type="module" crossorigin src="/assets/app.js"></script></head><body>v2</body></html>'),
     );
-    const after = await fetch(previewUrl, { headers: { 'If-None-Match': etag } });
+    const after = await fetch(rawUrl('vite-entry.html'), { headers: { 'If-None-Match': etag } });
     expect(after.status).toBe(200);
     expect(await after.text()).toContain('v2');
   });

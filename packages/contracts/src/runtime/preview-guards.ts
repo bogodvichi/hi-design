@@ -17,15 +17,6 @@ export const PREVIEW_REDIRECT_LOOP_MESSAGE = 'od:redirect-loop-blocked';
  */
 export const PREVIEW_URL_GUARD_MAX_HTML_BYTES = 2 * 1024 * 1024;
 
-/** Preserve the established Babel preview adapter. */
-export function previewHtmlKeepsLegacyTransport(source: string): boolean {
-  return /<script\b[^>]*\btype\s*=\s*["']?text\/babel\b/i.test(source);
-}
-
-export function previewHtmlNeedsDocumentUrl(source: string): boolean {
-  return /\bhistory\s*\.\s*(?:pushState|replaceState)\s*\(|\b(?:BrowserRouter|createBrowserRouter|createWebHistory)\b/.test(source);
-}
-
 export function previewHtmlHasLoadTimeLocationNavigation(source: string): boolean {
   if (/\blocation\s*\.\s*(?:reload|replace|assign)\s*\(/i.test(source)) return true;
   if (/\blocation\s*\.\s*href\s*=[^=]/i.test(source)) return true;

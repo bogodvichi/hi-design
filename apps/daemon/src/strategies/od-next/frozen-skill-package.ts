@@ -412,7 +412,6 @@ export function resolveFrozenSkillBundleBodies(
 export async function materializeFrozenSkillPackage(input: {
   frozen: FrozenSkillPackageV1;
   cwd: string;
-  reuseRoot?: (root: string) => Promise<boolean>;
 }): Promise<string[]> {
   const frozen = verifyFrozenSkillPackage(input.frozen);
   const aliasRoot = path.join(input.cwd, '.od-skills');
@@ -421,11 +420,6 @@ export async function materializeFrozenSkillPackage(input: {
   const materialized: string[] = [];
   for (const selection of frozen.selections) {
     const segment = frozenSkillMaterializedRoot(frozen, selection).slice('.od-skills/'.length);
-    const root = `.od-skills/${segment}`;
-    if (await input.reuseRoot?.(root)) {
-      materialized.push(root);
-      continue;
-    }
     const destination = path.join(aliasRoot, segment);
     await rm(destination, { recursive: true, force: true });
     await mkdir(destination, { recursive: true });

@@ -4341,7 +4341,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'sketch.tooltipClean': string;
   'fileViewer.empty': string;
   'fileViewer.loading': string;
-  'fileViewer.previewBuildRequired': string;
   'fileViewer.exportPptx': string;
   'fileViewer.openInNewTab': string;
   'fileViewer.copyPath': string;

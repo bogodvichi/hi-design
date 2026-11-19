@@ -28,7 +28,6 @@ import {
   isPublicationGuardedArtifactKind,
 } from './artifacts/publication-guard.js';
 import { normalizeArtifactRuntimeImports } from './artifacts/runtime-compat.js';
-import { assertDependencyWritable, collectDependencyArchiveEntries, dependencyForPath, verifyDependencyBytes } from './artifacts/task-dependencies.js';
 import { isIgnoredProjectDirName } from './project-ignored-dirs.js';
 import {
   isSandboxImportedProjectRootAllowed,
@@ -205,18 +204,11 @@ async function collectFolders(dir, relDir, out, shouldSkipDir?: (name: string) =
   }
 }
 
-async function assertResolvedDependencyWritable(dir, target, metadata?) {
-  if (!metadata?.runtimeDependencies?.length) return;
-  assertDependencyWritable(toProjectPath(path.relative(await realpath(dir), target)), metadata.runtimeDependencies);
-}
-
 export async function createProjectFolder(projectsRoot, projectId, name, metadata?) {
-  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = await ensureProject(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
-  await assertResolvedDependencyWritable(dir, target, metadata);
   await mkdir(target, { recursive: true });
   const st = await stat(target);
   if (!st.isDirectory()) {
@@ -239,13 +231,11 @@ export async function createProjectFolder(projectsRoot, projectId, name, metadat
 // upload route so attachments dropped/picked while viewing a folder land in
 // that folder instead of the project root.
 export async function ensureProjectSubdir(projectsRoot, projectId, subdir, metadata?) {
-  if (subdir) assertDependencyWritable(subdir, metadata?.runtimeDependencies);
   const dir = await ensureProject(projectsRoot, projectId, metadata);
   const raw = typeof subdir === 'string' ? subdir.trim() : '';
   if (!raw) return { absDir: dir, relDir: '' };
   const relDir = sanitizePath(raw);
   const target = await resolveSafeReal(dir, relDir);
-  await assertResolvedDependencyWritable(dir, target, metadata);
   await mkdir(target, { recursive: true });
   return { absDir: target, relDir };
 }
@@ -254,12 +244,10 @@ export async function ensureProjectSubdir(projectsRoot, projectId, subdir, metad
 // sandbox. Refuses to delete the project root itself. resolveSafeReal confines
 // the target to the project tree even across descendant symlinks.
 export async function deleteProjectFolder(projectsRoot, projectId, name, metadata?) {
-  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
-  await assertResolvedDependencyWritable(dir, target, metadata);
   const dirReal = await realpath(dir).catch(() => dir);
   if (target === dirReal) {
     const err = new Error('cannot delete project root');
@@ -407,14 +395,6 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
 
   const entries = [];
   await collectArchiveEntries(archiveRoot, '', entries);
-  const dependencyEntries = await collectDependencyArchiveEntries(projectRoot, entries, metadata?.runtimeDependencies);
-  // A folder-only export must retain its task-relative location when its
-  // resource imports point at a sibling staged snapshot.
-  if (dependencyEntries.length > 0 && root) {
-    const rootPrefix = path.relative(await realpath(projectRoot), archiveRoot).split(path.sep).join('/');
-    for (const entry of entries) entry.relPath = `${rootPrefix}/${entry.relPath}`;
-  }
-  entries.push(...dependencyEntries);
   if (entries.length === 0) {
     const err = new Error('archive root is empty');
     err.code = 'ENOENT';
@@ -879,14 +859,13 @@ ${list(assetFiles)}
 }
 
 export async function readProjectFile(projectsRoot, projectId, name, metadata?) {
-  if (!dependencyForPath(name, metadata?.runtimeDependencies)) assertVisibleForImportedProject(name, metadata);
+  assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
   const buf = await readFile(file);
   const st = await stat(file);
   const rootReal = await realpath(dir).catch(() => dir);
   const rel = toProjectPath(path.relative(rootReal, file));
-  verifyDependencyBytes(rel, buf, metadata?.runtimeDependencies);
   const manifest = await readManifestForPath(dir, rel);
   return {
     buffer: buf,
@@ -904,14 +883,12 @@ export async function readProjectFile(projectsRoot, projectId, name, metadata?) 
 // Like readProjectFile but skips loading the file content into memory.
 // Used by the media streaming endpoint so large video files are never buffered.
 export async function resolveProjectFilePath(projectsRoot, projectId, name, metadata?) {
-  const dependency = dependencyForPath(name, metadata?.runtimeDependencies);
-  if (!dependency) assertVisibleForImportedProject(name, metadata);
+  assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
   const st = await stat(file);
   const rootReal = await realpath(dir).catch(() => dir);
   const rel = toProjectPath(path.relative(rootReal, file));
-  if (dependencyForPath(rel, metadata?.runtimeDependencies)) verifyDependencyBytes(rel, await readFile(file), metadata?.runtimeDependencies);
   return {
     filePath: file,
     name: rel,
@@ -930,12 +907,10 @@ export async function writeProjectFile(
   { overwrite = true, artifactManifest = null } = {},
   metadata?,
 ) {
-  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = await ensureProject(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
-  await assertResolvedDependencyWritable(dir, target, metadata);
   body = normalizeArtifactRuntimeImports(safeName, body);
   if (!overwrite) {
     try {
@@ -1110,17 +1085,13 @@ function parseManifest(raw) {
 }
 
 export async function deleteProjectFile(projectsRoot, projectId, name, metadata?) {
-  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
-  await assertResolvedDependencyWritable(dir, file, metadata);
   await unlink(file);
 }
 
 export async function renameProjectFile(projectsRoot, projectId, fromName, toName, metadata?) {
-  assertDependencyWritable(fromName, metadata?.runtimeDependencies);
-  assertDependencyWritable(toName, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(fromName, metadata);
   assertVisibleForImportedProject(toName, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
@@ -1137,7 +1108,6 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     throw err;
   }
   const source = await resolveSafeReal(dir, oldName);
-  await assertResolvedDependencyWritable(dir, source, metadata);
   const sourceStat = await stat(source);
   if (!sourceStat.isFile()) {
     const err = new Error('source is not a regular file');
@@ -1164,7 +1134,6 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
   }
 
   const target = await resolveSafeReal(dir, newName);
-  await assertResolvedDependencyWritable(dir, target, metadata);
   const targetPath = source === target ? resolveSafe(dir, newName) : target;
 
   if (source !== target) {

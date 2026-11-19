@@ -228,13 +228,6 @@ export interface ProjectPreviewUrlResponse {
   opaqueOrigin: true;
   /** Unix epoch milliseconds when the bearer scope stops authorizing assets. */
   expiresAt: number;
-  /** Optional task-isolated application transport; requested with runtime=application. */
-  application?: {
-    url: string;
-    baseHref: string;
-    documentUrl: string;
-    transport?: 'document-url';
-  };
 }
 
 export interface ProjectPreviewScopeRenewResponse {

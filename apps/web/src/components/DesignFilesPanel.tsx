@@ -2061,7 +2061,7 @@ function HtmlCardThumbnail({
         thumbnailIdentity,
         async () => {
           const response = await fetch(
-            appendResourceQuery(url, `v=${Math.round(file.mtime)}&odPreviewBridge=base`),
+            appendResourceQuery(url, `v=${Math.round(file.mtime)}`),
             {},
           );
           return response?.ok ? response.text() : null;

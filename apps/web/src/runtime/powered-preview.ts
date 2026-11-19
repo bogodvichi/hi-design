@@ -18,8 +18,7 @@
  * WHEN to use it and builds the URL.
  */
 
-import { buildProjectPoweredFileUrl, type ProjectPreviewIsolationResponse, type ProjectPreviewUrlResponse } from '@open-design/contracts';
-import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
+import { buildProjectPoweredFileUrl, type ProjectPreviewIsolationResponse } from '@open-design/contracts';
 
 let isolationProbe: Promise<ProjectPreviewIsolationResponse | null> | null = null;
 
@@ -113,64 +112,4 @@ export async function resolvePoweredPreviewUrl(
   const base = resolvePoweredBaseOrigin(info.baseOrigin);
   if (!base) return null;
   return buildProjectPoweredFileUrl(base, projectId, filePath);
-}
-
-export type ApplicationPreview = {
-  url: string;
-  baseHref: string;
-  source: string;
-  scopeHref: string;
-  expiresAt: number;
-  transport?: 'document-url';
-};
-
-export type ApplicationPreviewResolution =
-  | { status: 'unsupported' }
-  | { status: 'failed'; buildRequired: boolean }
-  | { status: 'ready'; preview: ApplicationPreview; refreshing?: boolean };
-
-/** Resolve an isolated srcDoc transport without loading a second app instance. */
-export async function resolveApplicationPreview(taskId: string, file: string, previous?: ApplicationPreview): Promise<ApplicationPreviewResolution> {
-  const isolation = await fetchPreviewIsolation();
-  if (!isolation?.supported || !isolation.baseOrigin || !resolvePoweredBaseOrigin(isolation.baseOrigin)) {
-    return { status: 'unsupported' };
-  }
-  try {
-    const params = new URLSearchParams({ file, runtime: 'application' });
-    const scope = previous ? new URL(previous.url).searchParams.get('scope') : null;
-    if (scope) params.set('scope', scope);
-    const response = await fetch(`/api/projects/${encodeURIComponent(taskId)}/preview-url?${params}`, {
-      cache: 'no-store',
-      ...(scope ? { headers: { 'x-od-preview-scope-renewal': '1' } } : {}),
-    });
-    if (!response.ok) {
-      const error = await response.json().catch(() => null);
-      return { status: 'failed', buildRequired: error?.code === 'PREVIEW_BUILD_REQUIRED' || error?.error?.code === 'PREVIEW_BUILD_REQUIRED' };
-    }
-    const body = await response.json() as ProjectPreviewUrlResponse;
-    if (!body.application) return { status: 'unsupported' };
-    const { url, baseHref, documentUrl } = body.application;
-    const transport = new URL(url);
-    const daemon = new URL(isolation.baseOrigin);
-    if (!/^od-preview-[a-f0-9]{32}\.localhost$/u.test(transport.hostname)
-      || transport.protocol !== daemon.protocol || transport.port !== daemon.port
-      || new URL(baseHref).origin !== transport.origin
-      || !documentUrl.startsWith(`/api/projects/${encodeURIComponent(taskId)}/preview/`)) {
-      return { status: 'failed', buildRequired: false };
-    }
-    const document = await fetch(documentUrl, { cache: 'no-store' });
-    if (!document.ok) return { status: 'failed', buildRequired: false };
-    if (Number(document.headers.get('content-length')) > PREVIEW_URL_GUARD_MAX_HTML_BYTES) {
-      await document.body?.cancel();
-      return { status: 'unsupported' };
-    }
-    return { status: 'ready', preview: {
-      url, baseHref, source: await document.text(),
-      scopeHref: new URL(documentUrl, window.location.href).href,
-      expiresAt: body.expiresAt,
-      ...(body.application.transport === 'document-url' ? { transport: 'document-url' as const } : {}),
-    } };
-  } catch {
-    return { status: 'failed', buildRequired: false };
-  }
 }

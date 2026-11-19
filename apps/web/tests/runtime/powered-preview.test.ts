@@ -3,44 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildProjectPoweredFileUrl } from '@open-design/contracts';
 import {
   resolvePoweredBaseOrigin,
-  resolveApplicationPreview,
-  __resetPreviewIsolationCache,
   swapLoopbackHost,
 } from '../../src/runtime/powered-preview';
 
 afterEach(() => {
-  __resetPreviewIsolationCache();
   vi.unstubAllGlobals();
-});
-
-describe('application preview resolution', () => {
-  const app = 'http://od-preview-01234567890123456789012345678901.localhost:17456';
-  it('uses the scoped build document and the task origin supplied by the daemon', async () => {
-    vi.stubGlobal('window', { location: { origin: 'http://127.0.0.1:17457', href: 'http://127.0.0.1:17457/' } });
-    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ supported: true, baseOrigin: 'http://127.0.0.1:17456' }))
-      .mockResolvedValueOnce(Response.json({ expiresAt: 123456, application: { url: `${app}/_od_bootstrap?scope=lease`, baseHref: `${app}/`, documentUrl: '/api/projects/task-1/preview/lease/dist/index.html' } }))
-      .mockResolvedValueOnce(new Response('<h1>Built application</h1>'));
-    vi.stubGlobal('fetch', fetch);
-    const result = await resolveApplicationPreview('task-1', 'index.html');
-    expect(result).toMatchObject({ status: 'ready', preview: { source: '<h1>Built application</h1>', baseHref: `${app}/`, expiresAt: 123456 } });
-    expect(fetch.mock.calls[1]![0]).toBe('/api/projects/task-1/preview-url?file=index.html&runtime=application');
-    expect(fetch.mock.calls[2]![0]).toBe('/api/projects/task-1/preview/lease/dist/index.html');
-  });
-
-  it('does not request a browser-local application origin through a remote web host', async () => {
-    vi.stubGlobal('window', { location: { origin: 'https://design.example.com' } });
-    const fetch = vi.fn().mockResolvedValue(Response.json({ supported: true, baseOrigin: 'http://127.0.0.1:17456' }));
-    vi.stubGlobal('fetch', fetch);
-    expect(await resolveApplicationPreview('task-1', 'index.html')).toEqual({ status: 'unsupported' });
-    expect(fetch).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps a missing build distinguishable from unsupported transport', async () => {
-    vi.stubGlobal('window', { location: { origin: 'http://127.0.0.1:17457' } });
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ supported: true, baseOrigin: 'http://127.0.0.1:17456' }))
-      .mockResolvedValueOnce(Response.json({ code: 'PREVIEW_BUILD_REQUIRED' }, { status: 409 })));
-    expect(await resolveApplicationPreview('task-1', 'index.html')).toEqual({ status: 'failed', buildRequired: true });
-  });
 });
 
 describe('swapLoopbackHost', () => {

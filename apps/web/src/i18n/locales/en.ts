@@ -3519,7 +3519,6 @@ export const en: Dict = {
   'sketch.tooltipClean': 'Saved',
   'fileViewer.empty': 'Select a file to view.',
   'fileViewer.loading': 'Loading…',
-  'fileViewer.previewBuildRequired': 'Build this application before previewing it. Source files remain available.',
   'fileViewer.exportPptx': 'Export as PPTX',
   'fileViewer.openInNewTab': 'Open in new tab',
   'fileViewer.copyPath': 'Copy path',

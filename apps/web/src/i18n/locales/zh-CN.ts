@@ -3738,7 +3738,6 @@ export const zhCN: Dict = {
   "sketch.tooltipClean": "已保存",
   "fileViewer.empty": "请选择一个文件查看。",
   "fileViewer.loading": "加载中…",
-  'fileViewer.previewBuildRequired': '应用尚未构建，请先完成构建后再预览。源文件仍可查看和编辑。',
   "fileViewer.exportPptx": "导出为 PPTX",
   "fileViewer.openInNewTab": "在新标签页中打开",
   "fileViewer.copyPath": "复制路径",

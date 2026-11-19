@@ -199,10 +199,6 @@ export interface DesignSystemReviewEntry {
 }
 
 export interface ProjectMetadata {
-  /** Daemon-owned locks on task-staged resources; never accepted through generic metadata writes. */
-  runtimeDependencies?: import('./task-dependencies.js').TaskDependencyBinding[];
-  /** Daemon-owned preview rollout. Absence preserves a historical task's origin/storage. */
-  applicationPreviewVersion?: 1;
   kind: ProjectKind;
   // `live-artifact`: the data-backed live dashboard flow (drives the
   // live-artifact skill/system-prompt path). `web-clone`: website reproduction

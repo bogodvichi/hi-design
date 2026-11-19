@@ -20,13 +20,9 @@
  * jsdom harness.
  */
 
-import { previewHtmlKeepsLegacyTransport, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
-
 export interface UrlLoadDecision {
   /** Whether the viewer is showing the rendered preview vs. the raw source. */
   mode: 'preview' | 'source';
-  /** The isolated application keeps its bridges and state in srcDoc. */
-  applicationRuntime?: boolean;
   /** Treat as a slide deck — needs the deck postMessage bridge. */
   isDeck: boolean;
   /** Comment mode is active. Needs either srcDoc injection or a URL-load bridge. */
@@ -105,7 +101,6 @@ export function hasTweaksTemplate(source: string | null | undefined): boolean {
  */
 export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
   if (d.mode !== 'preview') return false;
-  if (d.applicationRuntime) return false;
   if (d.isDeck) return false;
   if (d.commentMode && !(d.urlCommentBridge || d.urlModeBridge)) return false;
   // Inspect needs the selection bridge injected via buildSrcdoc; a raw
@@ -258,21 +253,6 @@ export function htmlNeedsPoweredPreview(source: string | null | undefined): bool
   if (/\bOffscreenCanvas\b/.test(source)) return true;
   if (/\bnavigator\s*\.\s*gpu\b/.test(source)) return true;
   return false;
-}
-
-/** Local modules and authored storage need the same task origin as Workers. */
-export function htmlNeedsApplicationPreview(source: string | null | undefined, poweredRequired = false): boolean {
-  if (!source) return poweredRequired;
-  // Babel artifacts retain their established source adapter.
-  if (previewHtmlKeepsLegacyTransport(source)) return false;
-  if (previewHtmlNeedsDocumentUrl(source)) return true;
-  if (poweredRequired || htmlNeedsPoweredPreview(source) || /\b(?:local|session)Storage\b/.test(source)) return true;
-  return (source.match(/<script\b[^>]*>/gi) ?? []).some((tag) => {
-    if (!/(?:^|\s)type\s*=\s*(?:"module"|'module'|module(?=\s|>))/i.test(tag)) return false;
-    const match = tag.match(/(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-    const src = match?.[1] ?? match?.[2] ?? match?.[3];
-    return !!src && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(src);
-  });
 }
 
 export function htmlNeedsSandboxShim(source: string): boolean {

@@ -17,14 +17,9 @@ import {
   buildPreviewSandboxShim,
   PREVIEW_URL_GUARD_MAX_HTML_BYTES,
   previewHtmlHasLoadTimeLocationNavigation,
-  previewHtmlKeepsLegacyTransport,
-  previewHtmlNeedsDocumentUrl,
 } from '@open-design/contracts/runtime/preview-guards';
 import { readMeta as readBrandMeta } from '../../brands/store.js';
 import { createProjectArtifactFile } from '../../artifacts/create.js';
-import { resolveBuiltPreviewHtml, resolveBuiltPreviewDocument } from '../../artifacts/built-preview.js';
-import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
-import { assertDependencyWritable, copyTaskDependencies } from '../../artifacts/task-dependencies.js';
 import { renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { ArtifactPublicationBlockedError } from '../../artifacts/publication-guard.js';
 import { ArtifactRegressionError } from '../../artifacts/stub-guard.js';
@@ -84,7 +79,6 @@ import {
 } from '../../project-locations.js';
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
 import { registerProjectConversationRoutes } from './conversations.js';
-import { registerProjectDependencyRoutes } from './dependencies.js';
 import { workspaceProjectGroupCountProperties } from './analytics.js';
 import type { ProjectCommentWorkspaceContextResolution } from './comments.js';
 import {
@@ -4681,12 +4675,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // originalBaseDir / importedFrom='folder' — only the import path
       // owns those state fields.
       if (metadata && typeof metadata === 'object') {
-        if ('runtimeDependencies' in metadata) {
-          return sendApiError(res, 400, 'BAD_REQUEST', 'runtimeDependencies is daemon-owned');
-        }
-        if ('applicationPreviewVersion' in metadata) {
-          return sendApiError(res, 400, 'BAD_REQUEST', 'applicationPreviewVersion is daemon-owned');
-        }
         if ('baseDir' in metadata) {
           return sendApiError(
             res, 400, 'BAD_REQUEST',
@@ -5001,7 +4989,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           'automaticStrategyTaskProfile does not match this automatic Design route',
         );
       }
-      let projectMetadata: (ProjectMetadata & Record<string, unknown>) | null = (automaticStrategyBinding || exampleBinding
+      const projectMetadata = automaticStrategyBinding || exampleBinding
         ? {
             ...(baseProjectMetadata ?? {}),
             ...(automaticStrategyBinding
@@ -5009,10 +4997,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               : {}),
             ...(exampleBinding ? { exampleBinding } : {}),
           }
-       : baseProjectMetadata) as (ProjectMetadata & Record<string, unknown>) | null;
-      if (!externalProjectDir && (projectMetadata?.kind ?? 'prototype') === 'prototype') {
-        projectMetadata = { ...projectMetadata, kind: 'prototype', applicationPreviewVersion: 1 };
-      }
+       : baseProjectMetadata;
       const resolveBody =
         explicitPlugin ? (req.body as Record<string, unknown>) : null;
       let project;
@@ -5514,7 +5499,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       let insertedProject = false;
       try {
         await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
-        await copyTaskDependencies(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceProject.metadata?.runtimeDependencies);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -5736,7 +5720,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       let insertedProject = false;
       try {
         await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
-        await copyTaskDependencies(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceProject.metadata?.runtimeDependencies);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -6228,9 +6211,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // patching other metadata without ever losing their import root.
       if (patch.metadata === null) {
         const existing = getProject(db, req.params.id);
-        if (existing?.metadata?.runtimeDependencies?.length) {
-          return sendApiError(res, 400, 'BAD_REQUEST', 'metadata cannot be cleared while runtime dependencies are pinned');
-        }
         if (existing?.metadata?.strategyBinding) {
           return sendApiError(
             res,
@@ -6255,21 +6235,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             'metadata cannot be cleared for imported projects',
           );
         }
-        if (existing?.metadata?.applicationPreviewVersion === 1) {
-          patch.metadata = { kind: existing.metadata.kind, applicationPreviewVersion: 1 };
-        }
       }
       if (patch.metadata && typeof patch.metadata === 'object') {
         const existing = getProject(db, req.params.id);
         const existingMeta = existing?.metadata;
-        if ('applicationPreviewVersion' in patch.metadata
-          && patch.metadata.applicationPreviewVersion !== existingMeta?.applicationPreviewVersion) {
-          return sendApiError(res, 400, 'BAD_REQUEST', 'applicationPreviewVersion is daemon-owned');
-        }
-        if ('runtimeDependencies' in patch.metadata
-          && JSON.stringify(patch.metadata.runtimeDependencies) !== JSON.stringify(existingMeta?.runtimeDependencies)) {
-          return sendApiError(res, 400, 'BAD_REQUEST', 'runtimeDependencies is daemon-owned');
-        }
         if (
           'localCatalogScopes' in patch.metadata
           && !sameLocalCatalogScopes(
@@ -6406,12 +6375,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             ...patch.metadata,
             scenarioBinding: existingMeta.scenarioBinding,
           };
-        }
-        if (existingMeta?.runtimeDependencies) {
-          patch.metadata = { ...patch.metadata, runtimeDependencies: existingMeta.runtimeDependencies };
-        }
-        if (existingMeta?.applicationPreviewVersion === 1) {
-          patch.metadata = { ...patch.metadata, applicationPreviewVersion: 1 };
         }
         if (existingMeta?.strategyBinding) {
           patch.metadata = {
@@ -6940,7 +6903,6 @@ export function registerProjectArtifactRoutes(app: Express, ctx: RegisterProject
 }
 
 export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'uploads' | 'node' | 'projectStore' | 'projectFiles' | 'documents' | 'artifacts' | 'projectPreviewScopes' | 'collabSync'> {
-  applicationPreviews?: ApplicationPreviews;
   verifyWorkspaceRequestAuthority?: VerifyWorkspaceRequestAuthority;
   authorizeProjectRequest?: AuthorizeProjectRequest;
   /** Startup-hydrated O(1) quarantine lookup for stale Team mirrors. */
@@ -7035,16 +6997,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const { buildDocumentPreview } = ctx.documents;
   const { validateArtifactManifestInput } = ctx.artifacts;
   const { projectPreviewScopes } = ctx;
-  registerProjectDependencyRoutes(app, {
-    getTask: (id) => getProject(db, id),
-    updateMetadata: (id, metadata) => { updateProject(db, id, { metadata }); },
-    resolveTaskDir: (task) => resolveProjectDir(PROJECTS_DIR, task.id, task.metadata),
-    authorizeRead: authorizeProjectReadWithShare,
-    authorizeWrite: (req, res, taskId) => enforceWorkspaceProjectMutation(
-      req, res, sendApiError, getWorkspaceProject, getWorkspaceProjectByProjectId, db, taskId, 'writeFiles',
-    ),
-    sendError: sendApiError,
-  });
   const projectPreviewIframeSandbox = 'allow-scripts allow-forms';
   const HTML_POWERED_PREVIEW_HINT_SCAN_MAX_BYTES = 128 * 1024 * 1024;
   const projectPreviewCsp = [
@@ -7648,11 +7600,28 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   }): Promise<Buffer | string> {
     if (!/^text\/html(?:;|$)/i.test(file.mime)) return file.buffer;
     const html = file.buffer.toString('utf8');
-    return resolveBuiltPreviewHtml(relPath, html, async (name) => {
-      const resource = await readProjectFile(projectsRoot, projectId, name, metadata);
-      return resource.buffer.toString('utf8');
-    });
+    if (!isViteDevHtmlEntry(html)) return file.buffer;
+
+    const ownerDir = path.posix.dirname(relPath);
+    const distRelPath = ownerDir === '.' ? 'dist/index.html' : `${ownerDir}/dist/index.html`;
+    try {
+      const distFile = await readProjectFile(projectsRoot, projectId, distRelPath, metadata);
+      return rewriteViteDistAssetUrlsForPreview(distFile.buffer.toString('utf8'));
+    } catch {
+      return file.buffer;
+    }
   }
+
+  function isViteDevHtmlEntry(html: string): boolean {
+    return /<script\b[^>]*\btype\s*=\s*["']module["'][^>]*\bsrc\s*=\s*["']\/src\/[^"']+["'][^>]*>\s*<\/script>/i.test(html);
+  }
+
+  function rewriteViteDistAssetUrlsForPreview(html: string): string {
+    return html.replace(
+      /\b(href|src)\s*=\s*(["'])\/assets\//gi,
+      (_match, attr: string, quote: string) => `${attr}=${quote}dist/assets/`,
+    );
+ }
 
   // ---- Project cover (screenshot thumbnail) ----
   const pendingCoverRepairs = new Map<string, Promise<string | null | undefined>>();
@@ -8223,21 +8192,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project.metadata,
       );
       const requestContext = workspaceProjectContextFromRequest(req);
-      const previewWorkspace = requestContext === null || requestContext === 'missing'
-        ? null : { workspaceId: requestContext.workspaceId, workspaceMemberId: requestContext.workspaceMemberId };
-      const requestedScope = req.query.runtime === 'application'
-        && req.get('x-od-preview-scope-renewal') === '1'
-        && typeof req.query.scope === 'string' ? req.query.scope : null;
-      const previousWorkspace = requestedScope ? projectPreviewScopes.resolve(project.id, requestedScope) : undefined;
-      const sameWorkspace = previousWorkspace !== undefined && (
-        previousWorkspace === null
-          ? previewWorkspace === null
-          : previewWorkspace !== null
-            && previousWorkspace.workspaceId === previewWorkspace.workspaceId
-            && previousWorkspace.workspaceMemberId === previewWorkspace.workspaceMemberId
+      const scope = projectPreviewScopes.mint(
+        project.id,
+        requestContext === null || requestContext === 'missing'
+          ? null
+          : {
+              workspaceId: requestContext.workspaceId,
+              workspaceMemberId: requestContext.workspaceMemberId,
+            },
       );
-      const scope = requestedScope && sameWorkspace && projectPreviewScopes.renew(project.id, requestedScope) !== undefined
-        ? requestedScope : projectPreviewScopes.mint(project.id, previewWorkspace);
       const expiresAt = projectPreviewScopes.expiresAt(project.id, scope);
       if (expiresAt === undefined) {
         sendApiError(res, 503, 'PREVIEW_SCOPE_NOT_FOUND', 'preview scope not found');
@@ -8252,27 +8215,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         opaqueOrigin: true,
         expiresAt,
       };
-      if (req.query.runtime === 'application' && ctx.applicationPreviews
-        && project.metadata?.applicationPreviewVersion === 1 && !project.metadata?.baseDir
-        && /^text\/html(?:;|$)/i.test(meta.mime)) {
-        const original = await readProjectFile(PROJECTS_DIR, project.id, meta.name, project.metadata);
-        const originalHtml = original.buffer.toString('utf8');
-        const legacyTransport = previewHtmlKeepsLegacyTransport(originalHtml);
-        const built = legacyTransport ? null : await resolveBuiltPreviewDocument(meta.name, originalHtml, async (name) => {
-          const resource = await readProjectFile(PROJECTS_DIR, project.id, name, project.metadata);
-          return resource.buffer.toString('utf8');
-        });
-        if (built && built.html === null) {
-          projectPreviewScopes.revoke(scope);
-          sendApiError(res, 409, 'PREVIEW_BUILD_REQUIRED', 'application build is missing');
-          return;
-        }
-        const application = legacyTransport ? null : ctx.applicationPreviews.prepare(
-          project.id, scope, built?.root ?? '.', built?.entry ?? meta.name,
-          previewHtmlNeedsDocumentUrl(originalHtml) || built?.requiresDocumentUrl === true,
-        );
-        if (application) Object.assign(body, { application });
-      }
       res.setHeader('Cache-Control', 'no-store');
       res.json(body);
     } catch (err: any) {
@@ -8524,9 +8466,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project?.metadata,
         undefined,
         skipHtmlPreviewBridge ? undefined : async (file) => {
-          // Source reads, downloads and code view must return canonical bytes.
-          // Built output belongs only to an explicitly requested preview.
-          const transformed = req.query.odPreviewBridge === undefined ? file.buffer : await maybeResolveVitePreviewHtml({
+          const transformed = await maybeResolveVitePreviewHtml({
             file,
             projectId,
             relPath,
@@ -9106,7 +9046,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             // file lands where brand.json references it; sanitizeName would flatten
             // the slash to "_" and orphan the asset at the project root. Raw
             // multipart originalnames are plain basenames, so sanitizeName fits.
-            if (req.body?.name) assertDependencyWritable(req.body.name, uploadProject?.metadata?.runtimeDependencies);
             const desiredName = req.body?.name
               ? sanitizePath(req.body.name)
               : sanitizeName(req.file.originalname);
@@ -9201,7 +9140,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         }
         const textPatch = parsedPatch?.success ? parsedPatch.data : null;
         if (rejectInternalVersionPath(res, name)) return;
-        assertDependencyWritable(name, uploadProject?.metadata?.runtimeDependencies);
         const desiredName = sanitizePath(name);
         if (rejectInternalVersionPath(res, desiredName)) return;
         const requestedSource = uploadProject && /\.html?$/i.test(desiredName)
