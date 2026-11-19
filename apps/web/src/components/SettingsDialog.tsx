@@ -1,3 +1,4 @@
+import { ModelConnectionCards } from './ModelConnectionCards';
 import { applyApiProtocolConfig, currentApiProtocolConfig, defaultApiProtocolConfig, switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 export { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -1319,6 +1320,7 @@ export function SettingsDialog({
     ? restorePendingByokProviderDraft(normalizedInitialConfig)
     : normalizedInitialConfig;
   const [cfg, setCfg] = useState<AppConfig>(() => initialFormConfig);
+  const [executionTab, setExecutionTab] = useState<ExecMode>(initial.mode);
   const [maxTokensInput, setMaxTokensInput] = useState(
     initialFormConfig.maxTokens == null ? '' : String(initialFormConfig.maxTokens),
   );
@@ -1965,24 +1967,19 @@ export function SettingsDialog({
   );
 
   const setMode = (mode: ExecMode) => {
-    setCfg((c) => {
-      const modeBefore = executionModeToTracking(c.mode);
-      const modeAfter = executionModeToTracking(mode);
-      if (modeBefore !== modeAfter) {
-        trackSettingsExecutionModeTabClick(analytics.track, {
-          page_name: 'settings',
-          area: 'configure_execution_mode',
-          element: 'execution_mode_tab',
-          action: 'switch_execution_mode',
-          mode_before: modeBefore,
-          mode_after: modeAfter,
-        });
-      }
-      if (mode === 'api' && c.mode !== 'api') {
-        return restorePendingByokProviderDraft({ ...c, mode });
-      }
-      return { ...c, mode };
-    });
+    const modeBefore = executionModeToTracking(executionTab);
+    const modeAfter = executionModeToTracking(mode);
+    if (modeBefore !== modeAfter) {
+      trackSettingsExecutionModeTabClick(analytics.track, {
+        page_name: 'settings',
+        area: 'configure_execution_mode',
+        element: 'execution_mode_tab',
+        action: 'switch_execution_mode',
+        mode_before: modeBefore,
+        mode_after: modeAfter,
+      });
+    }
+    setExecutionTab(mode);
   };
   const setByokProvider = (provider: ByokProviderPreset) => {
     const currentDraftKey = byokProviderKeyForConfig(cfg);
@@ -2143,7 +2140,7 @@ export function SettingsDialog({
         (agent) => agent.id === 'deepseek-harness' && agent.available,
       );
       if (!installed) throw new Error(t('settings.dshSetupRequired'));
-      setCfg((current) => ({ ...current, agentId: installed.id, mode: 'daemon' }));
+      setCfg((current) => ({ ...current, executionSelection: undefined, agentId: installed.id, mode: 'daemon' }));
       setDshSetup(null);
       setAgentTestState({ status: 'running' });
       const choice = cfg.agentModels?.[installed.id] ?? {};
@@ -3377,7 +3374,7 @@ export function SettingsDialog({
   // Populate the model list for a complete saved configuration. Connectivity
   // tests are initiated only by the Test button.
   useEffect(() => {
-    if (cfg.mode !== 'api' || visualStabilityMode) return;
+    if (cfg.mode !== 'api' || cfg.executionSelection?.kind === 'api' || visualStabilityMode) return;
     if (!providerModelDiscoverySupported || apiProtocol === 'aihubmix') return;
     if (byokFirstPartyBaseUrl?.hostTypo) return;
     if (blockingByokDraftIssues(isLanzProvider ? byokModelFetchDraftValidation : byokDraftValidation).length > 0) return;
@@ -3698,6 +3695,9 @@ export function SettingsDialog({
         }
         return {
           ...c,
+          executionSelection: c.executionSelection?.kind === 'cli' && c.executionSelection.agentId === selected.id
+            ? { kind: 'cli', agentId: selected.id, ...merged }
+            : c.executionSelection,
           agentModels: {
             ...(c.agentModels ?? {}),
             [selected.id]: merged,
@@ -4122,10 +4122,10 @@ export function SettingsDialog({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={cfg.mode === 'daemon'}
+                  aria-selected={executionTab === 'daemon'}
                   className={
                     'seg-btn seg-btn--inline' +
-                    (cfg.mode === 'daemon' ? ' active' : '')
+                    (executionTab === 'daemon' ? ' active' : '')
                   }
                   disabled={!daemonLive}
                   onClick={() => setMode('daemon')}
@@ -4150,10 +4150,10 @@ export function SettingsDialog({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={cfg.mode === 'api'}
+                  aria-selected={executionTab === 'api'}
                   className={
                     'seg-btn seg-btn--inline' +
-                    (cfg.mode === 'api' ? ' active' : '')
+                    (executionTab === 'api' ? ' active' : '')
                   }
                   onClick={() => setMode('api')}
                 >
@@ -4167,7 +4167,7 @@ export function SettingsDialog({
                 </button>
               </div>
               </div>
-              {cfg.mode === 'daemon' && !amrCardSignedIn && visibleAgents.some((a) => a.id === 'amr') ? (
+              {executionTab === 'daemon' && !amrCardSignedIn && visibleAgents.some((a) => a.id === 'amr') ? (
                 // Only prompt to sign into HiDesign Cloud when NOT already
                 // signed in — the AMR/vela session IS the cloud identity (one
                 // session drives both), so a logged-in user has nothing to do
@@ -4198,59 +4198,7 @@ export function SettingsDialog({
                   />
                 </div>
               ) : null}
-              {cfg.mode === 'api' ? (
-                <div
-                  className="protocol-chips protocol-chips--providers"
-                  role="tablist"
-                  aria-label={t('settings.protocolAria')}
-                >
-                  <div className="protocol-chip-group protocol-chip-group--providers">
-                    <div className="protocol-chip-group-options">
-                      {byokProviderOptions.map((provider) => {
-                        const active = selectedByokProvider?.id === provider.id;
-                        const configured = byokProviderConfigured(provider);
-                        const statusLabel = configured
-                          ? t('settings.mediaProviderConfigured')
-                          : t('settings.mediaProviderUnset');
-                        return (
-                          <button
-                            key={provider.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            aria-label={provider.title}
-                            className={'protocol-chip protocol-chip--provider' + (active ? ' active' : '')}
-                            title={`${provider.title} - ${statusLabel}`}
-                            onClick={() => {
-                              const byokProviderId = byokProtocolToTracking(provider.protocol);
-                              if (byokProviderId) {
-                                trackSettingsByokProviderOptionClick(analytics.track, {
-                                  page_name: 'settings',
-                                  area: 'configure_execution_mode_byok',
-                                  element: 'byok_provider_option',
-                                  action: 'select_byok_provider',
-                                  provider_id: byokProviderId,
-                                  is_selected: active,
-                                });
-                              }
-                              if (!active) {
-                                setByokProvider(provider);
-                              }
-                            }}
-                          >
-                            <span
-                              className={`protocol-chip-status${configured ? ' is-configured' : ' is-unset'}`}
-                              aria-hidden
-                            />
-                            <span>{provider.title}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-          {cfg.mode === 'daemon' ? (
+          {executionTab === 'daemon' ? (
             <section className="settings-section">
               <div className="section-head">
                 <div>
@@ -4500,7 +4448,7 @@ export function SettingsDialog({
                                         },
                                       );
                                     }
-                                    setCfg((c) => ({ ...c, agentId: a.id }));
+                                    setCfg((c) => ({ ...c, mode: 'daemon', executionSelection: undefined, agentId: a.id }));
                                   }}
                                   aria-pressed={active}
                                   >
@@ -5093,408 +5041,7 @@ export function SettingsDialog({
               })()}
             </section>
           ) : (
-            /*
-              BYOK panel — wrap the per-protocol form in a bordered card so
-              the chips above (Anthropic / OpenAI / Azure / Gemini / Ollama)
-              visually own the content below. Without the card, the chip
-              row and the form looked like two unrelated stripes; users
-              had no anchor for "this is what I configured for the active
-              tab", and switching tabs felt like the whole right column
-              just reshuffled. The card lives on the same white-with-soft-
-              border pattern as `.agent-model-row` so the two BYOK / CLI
-              panels feel like the same family.
-            */
-            <section className="settings-section settings-section-card settings-section-byok">
-              <div className="section-head">
-                <div>
-                  <div className="settings-byok-title">
-                    <h3>{API_PROTOCOL_LABELS[apiProtocol]}</h3>
-                    <span className="settings-byok-info-wrap">
-                      <button
-                        type="button"
-                        className="settings-byok-info-button"
-                        aria-label={t('settings.byokNoFileToolsNotice')}
-                        aria-describedby="settings-byok-no-file-tools-tooltip"
-                        data-testid="settings-byok-no-file-tools-trigger"
-                      >
-                        <Icon name="info" size={13} />
-                      </button>
-                      <span
-                        id="settings-byok-no-file-tools-tooltip"
-                        className="settings-byok-info-tooltip"
-                        role="tooltip"
-                        data-testid="settings-byok-no-file-tools-notice"
-                      >
-                        {t('settings.byokNoFileToolsNotice')}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-                <ByokConnectionTestControl
-                  baseUrlValid={baseUrlValid}
-                  canRunConnectionTest={
-                    !byokFirstPartyBaseUrl?.hostTypo &&
-                    canRunProviderConnectionTest(cfg, {
-                      requiresApiKey: byokRequiresApiKey,
-                    })
-                  }
-                  labels={{
-                    readyToTest: t('settings.byokReadyToTest'),
-                    test: t('settings.test'),
-                    testRetry: t('settings.testRetry'),
-                    testRunning: t('settings.testRunning'),
-                    testTitle: t('settings.testTitle'),
-                  }}
-                  providerTestState={providerTestState}
-                  renderTestMessage={(result) => renderTestMessage(result, 'api')}
-                  suppressResultStatus={
-                    providerTestBaseUrlInvalid || providerTestApiKeyAuthFailed
-                  }
-                  suppressReadyState={Boolean(
-                    byokPreconditionNotice ||
-                      apiKeyFieldAuthFailed ||
-                      providerTestBaseUrlInvalid ||
-                      byokBlockingDraftIssues.length > 0,
-                  )}
-                  onTestProvider={() => handleTestProvider()}
-                />
-              </div>
-              {byokActivationPreflightReason ? (
-                <p
-                  className="settings-test-status warn"
-                  role="status"
-                  data-testid="settings-byok-draft-notice"
-                >
-                  {t('settings.byokDraftNotice')}
-                </p>
-              ) : null}
-              {byokPreconditionNotice && !byokPreconditionNotice.field ? (
-                <p
-                  className="settings-test-status error"
-                  role="alert"
-                  aria-live="polite"
-                  data-action={byokPreconditionNotice.action}
-                >
-                  {byokPreconditionNotice.message}
-                </p>
-              ) : null}
-              {showProviderPreset ? (
-                <ByokProviderPicker
-                  label={t('settings.providerPreset')}
-                  customProviderLabel={t('settings.customProvider')}
-                  providers={protocolProviders}
-                  selectedProviderIndex={selectedProviderIndex}
-                  onCustomProviderSelect={() => {
-                    setApiModelCustomEditing(false);
-                    updateApiConfig({
-                      baseUrl: '',
-                      model: '',
-                      apiProviderBaseUrl: null,
-                    });
-                  }}
-                  onProviderSelect={(p) => {
-                    setApiModelCustomEditing(false);
-                    updateApiConfig({
-                      baseUrl: p.baseUrl,
-                      model: defaultKnownProviderModel(p),
-                      apiProviderBaseUrl: p.baseUrl,
-                    });
-                  }}
-                />
-              ) : null}
-              <ByokKeyField
-                apiKey={cfg.apiKey}
-                apiKeyConsoleLink={apiKeyConsoleLink}
-                apiProtocol={apiProtocol}
-                inputRef={apiKeyInputRef}
-                labels={{
-                  apiHint: t('settings.apiHint'),
-                  apiKey: t('settings.apiKey'),
-                  apiKeyCleaned: t('settings.apiKeyCleaned'),
-                  apiKeyGetLink: t('settings.apiKeyGetLink', {
-                    host: apiKeyConsoleLink.host,
-                  }),
-                  apiKeyInvalid: t('settings.apiKeyInvalid'),
-                  hide: t('settings.hide'),
-                  hideKey: t('settings.hideKey'),
-                  required: t('settings.required'),
-                  show: t('settings.show'),
-                  showKey: t('settings.showKey'),
-                }}
-                requiresApiKey={byokRequiresApiKey}
-                showApiKeyInvalid={Boolean(
-                  apiKeyFieldAuthFailed ||
-                    byokPreconditionNotice?.field === 'api_key' ||
-                    apiKeyDraftInvalid,
-                )}
-                showApiKey={showApiKey}
-                onBlur={onByokKeyCommit}
-                onChange={(value) => {
-                  committedClearedByokProviderKeyRef.current = null;
-                  updateApiConfig({ apiKey: value });
-                }}
-                onFocus={() => {
-                  const byokProviderId = byokProtocolToTracking(apiProtocol);
-                  if (byokProviderId) {
-                    trackSettingsByokFieldClick(analytics.track, {
-                      page_name: 'settings',
-                      area: 'configure_execution_mode_byok',
-                      element: 'api_key',
-                      provider_id: byokProviderId,
-                      has_value: Boolean(cfg.apiKey?.trim()),
-                    });
-                  }
-                }}
-                onToggleShowApiKey={() => setShowApiKey((v) => !v)}
-              />
-              {showBaseUrlField ? (
-                <ByokProviderBaseUrl
-                  apiProtocol={apiProtocol}
-                  inputRef={baseUrlInputRef}
-                  baseUrl={cfg.baseUrl}
-                  baseUrlError={baseUrlErrorMessage}
-                  baseUrlInvalid={Boolean(baseUrlErrorMessage)}
-                  baseUrlPlaceholder={baseUrlPlaceholder}
-                  baseUrlReadOnly={baseUrlReadOnly}
-                  labels={{
-                    baseUrl: t('settings.baseUrl'),
-                    required: t('settings.required'),
-                    customize: t('settings.baseUrlCustomize'),
-                    invalid: t('settings.baseUrlInvalid'),
-                    defaultHint: t('settings.baseUrlDefaultHint'),
-                    azureHint: t('settings.azureBaseUrlHint'),
-                  }}
-                  onBlur={commitProviderModelsInputs}
-                  onChange={(value) =>
-                    updateApiConfig({
-                      baseUrl: value,
-                      apiProviderBaseUrl: apiProtocol === 'azure' ? '' : null,
-                    })
-                  }
-                  onCustomize={() => {
-                    updateApiConfig({ apiProviderBaseUrl: null });
-                    window.setTimeout(() => baseUrlInputRef.current?.focus(), 0);
-                  }}
-                  onFocus={() => {
-                    const byokProviderId = byokProtocolToTracking(apiProtocol);
-                    if (byokProviderId) {
-                      trackSettingsByokFieldClick(analytics.track, {
-                        page_name: 'settings',
-                        area: 'configure_execution_mode_byok',
-                        element: 'base_url',
-                        provider_id: byokProviderId,
-                        has_value: Boolean(cfg.baseUrl?.trim()),
-                      });
-                    }
-                  }}
-                />
-              ) : null}
-              <label className="field">
-                <span className="field-label">{t('settings.maxTokens')}</span>
-                <input
-                  type="number"
-                  min={MIN_MAX_TOKENS}
-                  max={MAX_MAX_TOKENS}
-                  step={1}
-                  placeholder={String(modelMaxTokensDefault(cfg.model))}
-                  value={maxTokensInput}
-                  onChange={(e) => updateMaxTokensInput(e.target.value)}
-                  onBlur={() => setMaxTokensInput(cfg.maxTokens == null ? '' : String(cfg.maxTokens))}
-                />
-                <p className="hint">{t('settings.maxTokensHint')}</p>
-              </label>
-              <ByokModelField
-                customActive={apiModelCustomActive}
-                allowCustomModel={!isLanzProvider}
-                onOpen={isLanzProvider ? () => void handleFetchProviderModels({ silent: true }) : undefined}
-                customInputRef={customModelInputRef}
-                labels={{
-                  customModel: t('settings.modelCustom'),
-                  customModelLabel: apiProtocol === 'azure'
-                    ? t('settings.azureCustomDeploymentName')
-                    : t('settings.modelCustomLabel'),
-                  customModelPlaceholder: apiProtocol === 'azure'
-                    ? t('settings.azureDeploymentModel')
-                    : t('settings.modelCustomPlaceholder'),
-                  fetchModelsUnsupported: t('settings.fetchModelsUnsupported'),
-                  model: apiProtocol === 'azure'
-                    ? t('settings.azureDeploymentModel')
-                    : t('settings.model'),
-                  required: t('settings.required'),
-                  searchPlaceholder: t('designs.searchPlaceholder'),
-                  suggestedModelsHint: t('settings.suggestedModelsHint'),
-                }}
-                model={cfg.model}
-                modelSelectRef={modelSelectRef}
-                models={apiModelOptions.map((m) => ({
-                  ...m,
-                  label: apiModelOptionLabel(
-                    m,
-                    !isLanzProvider && !hidesAccountModelSourceLabel(apiProtocol) &&
-                    loadedAccountModelCount > 0
-                      ? fetchedApiModelIds.has(m.id)
-                        ? t('settings.modelSourceAccount')
-                        : t('settings.modelSourceSuggested')
-                      : undefined,
-                    !isLanzProvider && m.id === defaultKnownProviderModel(selectedProvider)
-                      ? t('common.default')
-                      : undefined,
-                  ),
-                }))}
-                providerModelsFailureMessage={providerModelsFailureMessage}
-                forceTextInput={apiProtocol === 'azure'}
-                showAzureModelFetchHint={apiProtocol === 'azure'}
-                showFetchModelsUnsupportedHint={
-                  apiProtocol !== 'azure' &&
-                  isProviderModelDiscoveryUnsupported(apiProtocol, cfg.baseUrl)
-                }
-                showSuggestedModelsHint={apiProtocol !== 'azure' && !selectedProvider}
-                azureModelFetchHint={t('settings.azureModelFetchHint')}
-                onCustomModelChange={(value) => updateApiConfig({ model: value })}
-                onCustomModelSelect={() => {
-                  apiModelUserSelectedRef.current = true;
-                  setApiModelCustomEditing(true);
-                  updateApiConfig({ model: '' });
-                }}
-                onFocus={() => {
-                  const byokProviderId = byokProtocolToTracking(apiProtocol);
-                  if (byokProviderId) {
-                    trackSettingsByokFieldClick(analytics.track, {
-                      page_name: 'settings',
-                      area: 'configure_execution_mode_byok',
-                      element: 'model',
-                      provider_id: byokProviderId,
-                      has_value: Boolean(cfg.model?.trim()),
-                    });
-                  }
-                }}
-                onModelSelect={(nextValue) => {
-                  apiModelUserSelectedRef.current = true;
-                  setApiModelCustomEditing(false);
-                  updateApiConfig({ model: nextValue });
-                }}
-              />
-              <details className="agent-cli-env settings-memory-advanced">
-                <summary className="agent-cli-env-summary">
-                  <span className="agent-cli-env-summary-title">
-                    {t('settings.memoryModelInlineLabel')}
-                  </span>
-                </summary>
-                <div className="agent-cli-env-body">
-                  <MemoryModelInline
-                    mode="api"
-                    apiProtocol={apiProtocol}
-                    chatApiKey={cfg.apiKey}
-                    chatBaseUrl={cfg.baseUrl}
-                    chatApiVersion={cfg.apiVersion ?? ''}
-                    chatModel={cfg.model}
-                    apiModelOptions={apiModelOptions}
-                  />
-                </div>
-              </details>
-              {apiProtocol === 'azure' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.apiVersion')}</span>
-                  <input
-                    type="text"
-                    value={cfg.apiVersion ?? ''}
-                    placeholder="2024-10-21"
-                    onBlur={commitProviderModelsInputs}
-                    onChange={(e) => updateApiConfig({ apiVersion: e.target.value.trim() })}
-                  />
-                </label>
-              ) : null}
-              {apiProtocol === 'senseaudio' || apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokImageModel')}</span>
-                  <SearchableModelSelect
-                    className="inline-switcher__select settings-model-select settings-model-select--byok"
-                    aria-label={t('settings.byokImageModel')}
-                    searchPlaceholder={t('designs.searchPlaceholder')}
-                    popoverClassName="settings-byok-select-popover"
-                    minSearchableOptions={Number.POSITIVE_INFINITY}
-                    // Live catalogue from the shared hook: AIHubMix's image
-                    // models for aihubmix, the static SenseAudio registry
-                    // otherwise. The default-empty option (first entry) resolves
-                    // to the registry default on the daemon side.
-                    models={[
-                      {
-                        id: '',
-                        label: byokImageModelOptions[0]?.label
-                          ? `${byokImageModelOptions[0].label} (${t('settings.byokModelDefaultOption')})`
-                          : t('settings.byokModelDefaultOption'),
-                      },
-                      ...byokImageModelOptions.map((m) => ({ id: m.id, label: m.label })),
-                    ]}
-                    value={cfg.byokImageModel ?? ''}
-                    onChange={(value) =>
-                      updateApiConfig({ byokImageModel: value })
-                    }
-                  />
-                </label>
-              ) : null}
-              {apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokVideoModel')}</span>
-                  <select
-                    value={cfg.byokVideoModel ?? ''}
-                    onChange={(e) =>
-                      updateApiConfig({ byokVideoModel: e.target.value })
-                    }
-                  >
-                    {/* Empty resolves to the default video model on the daemon
-                        side. The LLM can still override per-call via the tool's
-                        `model` arg. */}
-                    <option value="">
-                      {byokVideoModelOptions[0]?.label
-                        ? `${byokVideoModelOptions[0].label} (${t('settings.byokModelDefaultOption')})`
-                        : t('settings.byokModelDefaultOption')}
-                    </option>
-                    {byokVideoModelOptions.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              {apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokSpeechModel')}</span>
-                  <select
-                    value={cfg.byokSpeechModel ?? ''}
-                    onChange={(e) => updateApiConfig({ byokSpeechModel: e.target.value })}
-                  >
-                    <option value="">
-                      {byokSpeechModelOptions[0]?.label
-                        ? `${byokSpeechModelOptions[0].label} (${t('settings.byokModelDefaultOption')})`
-                        : t('settings.byokModelDefaultOption')}
-                    </option>
-                    {byokSpeechModelOptions.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              {apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokSpeechVoice')}</span>
-                  <select
-                    value={cfg.byokSpeechVoice ?? ''}
-                    onChange={(e) => updateApiConfig({ byokSpeechVoice: e.target.value })}
-                  >
-                    <option value="">alloy (default)</option>
-                    {['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'].map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-            </section>
+            <ModelConnectionCards />
           )}
             </>
           ) : null}

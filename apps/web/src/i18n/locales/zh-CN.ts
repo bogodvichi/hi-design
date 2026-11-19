@@ -2,6 +2,19 @@ import { feedbackZhCN } from '../feedback-copy';
 import type { Dict } from "../types";
 
 export const zhCN: Dict = {
+  'modelConnections.connection': "连接",
+  'modelConnections.unavailable': "连接不可用",
+  'modelConnections.modelsFailed': "模型列表加载失败，请输入模型 ID 或配置连接。",
+  'modelConnections.customModel': "模型 ID（回车应用）",
+  'modelConnections.manage': "管理连接",
+  'modelConnections.provider': "提供商",
+  'modelConnections.name': "名称",
+  'modelConnections.keepKey': "留空保留已保存的密钥",
+  'modelConnections.configure': "配置",
+  'modelConnections.add': "添加 API 提供商",
+  'modelConnections.remove': "移除连接",
+  'modelConnections.saveFailed': "无法保存连接",
+
   'communityMigration.refresh': '刷新清单',
   'communityMigration.title': "迁移项目 Skill / MCP",
   'communityMigration.summary': "可迁移 {ready} 项，待处理 {blocked} 项",

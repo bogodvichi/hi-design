@@ -78,6 +78,7 @@ export interface ByokMediaDefaults {
 }
 
 export interface ChatRequest {
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   agentId: string;
   message: string;
   /**

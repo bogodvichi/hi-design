@@ -3,6 +3,8 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
+import { configForExecution, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, useModelConnections } from './state/model-connections';
+import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
 import { useAnalytics } from './analytics/provider';
@@ -412,6 +414,7 @@ function clearStaleAmrModelChoiceOnProfileChange(
 export function resetExecutionConfigAfterSignOut(config: AppConfig): AppConfig {
   return {
     ...config,
+    executionSelection: undefined,
     onboardingCompleted: true,
     mode: DEFAULT_CONFIG.mode,
     agentId: null,
@@ -955,6 +958,7 @@ export function App() {
 }
 
 function AppInner() {
+  const modelConnections = useModelConnections();
   const { username, lanzAccount } = useAuth();
   const { t } = useI18n();
   const iframeKeepAlivePool = useIframeKeepAlivePool();
@@ -2772,9 +2776,20 @@ function AppInner() {
     [],
   );
 
+  const connectionMigrationStarted = useRef(false);
+  useEffect(() => {
+    if (!daemonConfigLoaded || !modelConnections.length || connectionMigrationStarted.current) return;
+    connectionMigrationStarted.current = true;
+    void migrateLegacyModelConnections(latestPersistedConfigRef.current).catch(error => { connectionMigrationStarted.current = false; console.error(error); });
+  }, [daemonConfigLoaded, modelConnections]);
+  const handleExecutionSelectionChange = useCallback((selection: ConversationExecutionSelection) => {
+    preserveModelSwitchRollbackConfig();
+    const next = configForExecution(latestPersistedConfigRef.current, selection, modelConnections);
+    latestPersistedConfigRef.current = next; saveConfig(next); setConfig(next);
+  }, [modelConnections]);
   const handleModeChange = useCallback(
     (mode: AppConfig['mode']) => {
-      const next = { ...latestPersistedConfigRef.current, mode };
+      const next = { ...latestPersistedConfigRef.current, executionSelection: undefined, mode };
       latestPersistedConfigRef.current = next;
       saveConfig(next);
       setConfig(next);
@@ -2784,7 +2799,7 @@ function AppInner() {
 
   const handleAgentChange = useCallback(
     (agentId: string) => {
-      const next = { ...latestPersistedConfigRef.current, agentId };
+      const next = { ...latestPersistedConfigRef.current, executionSelection: undefined, agentId };
       latestPersistedConfigRef.current = next;
       saveConfig(next);
       void syncConfigToDaemon(next);
@@ -5292,6 +5307,7 @@ if (fetchedProject) {
       integrationInitialTab={integrationInitialTab}
       composioConfigLoading={composioConfigLoading}
       daemonLive={daemonLive}
+      onExecutionSelectionChange={handleExecutionSelectionChange}
       onModeChange={handleModeChange}
       onAgentChange={handleAgentChange}
       onAgentModelChange={handleAgentModelChange}

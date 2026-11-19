@@ -14,6 +14,19 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // flat (not deeply nested) so missing-key TS errors point straight at the
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
+  'modelConnections.connection': string;
+  'modelConnections.unavailable': string;
+  'modelConnections.modelsFailed': string;
+  'modelConnections.customModel': string;
+  'modelConnections.manage': string;
+  'modelConnections.provider': string;
+  'modelConnections.name': string;
+  'modelConnections.keepKey': string;
+  'modelConnections.configure': string;
+  'modelConnections.add': string;
+  'modelConnections.remove': string;
+  'modelConnections.saveFailed': string;
+
   'communityMigration.refresh': string;
   'communityMigration.title': string;
   'communityMigration.summary': string;

@@ -1,3 +1,4 @@
+import type { ConversationExecutionSelection } from '@open-design/contracts';
 // EntryShell — the centered-hero entry layout.
 //
 // This component owns the entire JSX render and local UI state for
@@ -385,7 +386,8 @@ interface Props {
   */
  amrAccountPlan?: string | null;
  daemonLive: boolean;
- onModeChange: (mode: ExecMode) => void;
+ onExecutionSelectionChange?: (value: ConversationExecutionSelection) => void;
+  onModeChange: (mode: ExecMode) => void;
  onAgentChange: (id: string) => void;
  onAgentModelChange: (
    id: string,
@@ -526,6 +528,7 @@ export function EntryShell({
  amrSessionState,
  amrAccountPlan = null,
  daemonLive,
+ onExecutionSelectionChange,
  onModeChange,
  onAgentChange,
  onAgentModelChange,
@@ -1733,6 +1736,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      providerModelsCache={activeProviderModelsCache}
      onProviderModelsCacheChange={activeSetProviderModelsCache}
      daemonLive={daemonLive}
+     onExecutionSelectionChange={onExecutionSelectionChange}
      onModeChange={onModeChange}
      onAgentChange={onAgentChange}
      onAgentModelChange={onAgentModelChange}

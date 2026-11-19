@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-nocheck
 import { readFileSync } from 'node:fs';
+import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -427,6 +428,7 @@ const SUBCOMMAND_MAP = {
   'whats-new': runWhatsNew,
   doctor: runDoctor,
   config: runConfig,
+  models: runModelConnections,
   library: runLibrary,
  figma: runFigma,
  'shared-space': runSharedSpace,
@@ -12248,4 +12250,15 @@ Options:
   if (flags.json) return process.stdout.write(JSON.stringify(data) + '\n');
   const url = data?.url ?? data?.deploymentUrl ?? '';
   console.log(`[deploy] ${data?.id ?? 'done'}${url ? ` → ${url}` : ''}`);
+}
+
+async function runModelConnections(args) {
+  const stringFlags = new Set(['daemon-url', 'file', 'task', 'conversation', 'agent', 'connection', 'model', 'workspace', 'workspace-member']);
+  const flags = parseFlags(args.slice(1), {
+    string: stringFlags,
+    boolean: new Set(['json', 'help']),
+  });
+  const id = positionalArgs(args.slice(1), stringFlags)[0];
+  await runModelConnectionCommand(flags.help ? undefined : args[0], id, flags,
+    () => projectDaemonUrl(flags), workspaceHeadersFromExplicitFlags(flags) ?? {});
 }

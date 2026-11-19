@@ -697,6 +697,8 @@ import { registerConnectorRoutes } from './connectors/routes.js';
 import { registerActiveContextRoutes } from './routes/active-context.js';
 import { registerAutomationRoutes } from './routes/automation.js';
 import { registerAttributionRoutes } from './routes/attribution.js';
+import { registerModelConnectionRoutes } from './routes/model-connections.js';
+import { buildConversationHandoff } from './prompts/conversation-transcript.js';
 import { registerDaemonRoutes } from './routes/daemon.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerLanzAccountRoutes } from './routes/auth-lanz.js';
@@ -8344,6 +8346,10 @@ const teamResourceListByKind = {
     onWorkspaceMutation: workspaceDirectoryAuthority.refreshAfterMutation,
   });
 
+  registerModelConnectionRoutes(app, {
+    paths: { RUNTIME_DATA_DIR },
+    http: { requireLocalDaemonRequest },
+  });
   registerDaemonRoutes(app, {
     db,
     paths: {
@@ -10831,6 +10837,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     let strategyProtocolResult = null;
     let strategyToolUseCount = 0;
     let pendingStrategyContinuation = null;
+    if (!strategyTaskAtStart && chatBody.executionSelection && run.conversationId) {
+      const current = typeof chatBody.currentPrompt === 'string' ? chatBody.currentPrompt : String(chatBody.message ?? '');
+      const history = listMessages(db, run.conversationId);
+      const assistantIndex = history.findIndex(m => m.id === run.assistantMessageId);
+      const bounded = assistantIndex >= 0 ? history.slice(0, assistantIndex) : history;
+      const userId = chatBody.userMessageId ?? bounded.findLast(m => m.role === 'user')?.id ?? null;
+      const handoff = buildConversationHandoff(bounded, userId, current);
+      chatBody = { ...chatBody, message: handoff.message, priorTranscript: handoff.priorTranscript, currentPrompt: current };
+    }
     const {
       agentId,
       message,
@@ -11599,7 +11614,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // no-project runs (packaged daemons / service launches do not start
     // their working directory from the workspace root).
     const effectiveCwd = cwd ?? PROJECT_ROOT;
-    const agentContextVersion = def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
+    const agentContextVersion = chatBody.executionSelection ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null]) : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
     // immediately before the agent can execute, preserving the exact "before"

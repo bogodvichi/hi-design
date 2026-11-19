@@ -2,6 +2,19 @@ import { feedbackEn } from '../feedback-copy';
 import type { Dict } from '../types';
 
 export const en: Dict = {
+  'modelConnections.connection': "Connection",
+  'modelConnections.unavailable': "Connection unavailable",
+  'modelConnections.modelsFailed': "Could not load models; enter a model ID or configure the connection.",
+  'modelConnections.customModel': "Model ID (Enter to apply)",
+  'modelConnections.manage': "Manage connections",
+  'modelConnections.provider': "Provider",
+  'modelConnections.name': "Name",
+  'modelConnections.keepKey': "Leave blank to keep the saved key",
+  'modelConnections.configure': "Configure",
+  'modelConnections.add': "Add API provider",
+  'modelConnections.remove': "Remove connection",
+  'modelConnections.saveFailed': "Could not save connection",
+
   'communityMigration.refresh': 'Refresh plan',
   'communityMigration.title': "Move project Skills / MCPs",
   'communityMigration.summary': "{ready} ready, {blocked} need attention",

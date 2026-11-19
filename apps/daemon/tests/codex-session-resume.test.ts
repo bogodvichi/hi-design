@@ -76,6 +76,35 @@ describe('codex native session resume', () => {
     }
   });
 
+  it('rebuilds selected CLI context from persisted cross-provider history instead of the client transcript', async () => {
+    binDir = await mkdtemp(path.join(os.tmpdir(), 'od-cross-provider-bin-'));
+    const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-handoff');
+    clearTelemetryEnv();
+    started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    await putConfig(started.url, { agentId: 'codex', agentCliEnv: { codex: { CODEX_BIN: bin, CODEX_HOME: binDir } } });
+    const encoded = await createConversation(started.url);
+    const [taskId, conversationId] = encoded.split('::');
+    const selection = { kind: 'cli', agentId: 'codex' };
+    const first = await sendRunAndWait(started.url, encoded, 'Original requirement: BLUE background.', 'codex', { executionSelection: selection, userMessageId: `user_${randomUUID()}` });
+    expect(first.status).toBe('succeeded');
+    for (const message of [
+      { id: `user_${randomUUID()}`, role: 'user', content: 'Correction: GREEN background.' },
+      { id: `api_${randomUUID()}`, role: 'assistant', content: 'Lanz confirmed GREEN.', agentId: 'openai-api', runStatus: 'succeeded' },
+    ]) {
+      const saved = await fetch(`${started.url}/api/projects/${taskId}/conversations/${conversationId}/messages/${message.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...message, createdAt: Date.now() }) });
+      expect(saved.ok).toBe(true);
+    }
+    const second = await sendRunAndWait(started.url, encoded, 'Continue with the corrected requirement.', 'codex', { executionSelection: selection, userMessageId: `user_${randomUUID()}` });
+    expect(second.status).toBe('succeeded');
+    const calls = await readChatTurnExecs(logPath, encoded);
+    const last = calls.at(-1)!;
+    expect(last.argv).not.toContain('resume');
+    expect(last.stdin).toContain('Original requirement: BLUE');
+    expect(last.stdin).toContain('Correction: GREEN');
+    expect(last.stdin).toContain('Lanz confirmed GREEN');
+    expect(last.stdin.match(/Continue with the corrected requirement/g)).toHaveLength(1);
+  });
+
   it('captures the thread id on turn 1 and resumes it (without resending history) on turn 2', async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-codex-resume-bin-'));
     const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-capture');
@@ -537,6 +566,7 @@ async function sendRunAndWait(
   encoded: string,
   message: string,
   agentId = 'codex',
+  extra: Record<string, unknown> = {},
 ): Promise<RunStatus> {
   const [projectId, conversationId] = encoded.split('::');
   const assistantMessageId = `assistant_codex_${randomUUID()}`;
@@ -556,6 +586,7 @@ async function sendRunAndWait(
       agentId,
       message,
       currentPrompt: message,
+      ...extra,
     }),
   });
   expect(runResponse.status).toBe(202);
