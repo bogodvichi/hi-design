@@ -1,0 +1,216 @@
+.dialog {
+  width: 700px;
+  max-width: calc(100vw - 48px);
+  max-height: min(620px, calc(100dvh - 48px));
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.infoBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 22px;
+}
+
+.barLeft {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.typeLabel {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong, var(--text));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.barActions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.linkBtn {
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue, #1a74ff);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.linkBtn:hover {
+  text-decoration: underline;
+}
+
+.linkBtn:is(:hover, :focus, :focus-visible, :active):not(:disabled) {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  transform: none;
+}
+
+.linkBtn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.linkBtn:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.field {
+  width: 100%;
+}
+
+.field label[data-required] {
+  display: inline-flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.field label[data-required]::after {
+  content: "*";
+  margin-left: 2px;
+  color: var(--red, #d94c4c);
+}
+
+.fieldError {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--red, #d94c4c);
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 144px;
+}
+
+.hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.gitEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 200px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.gitEmptyIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-subtle) 88%, transparent);
+  color: var(--text-faint, var(--text-muted));
+}
+
+.gitEmptyTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-strong, var(--text));
+}
+
+.error {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--red, #d94c4c) 32%, var(--border));
+  border-radius: var(--radius, 6px);
+  background: color-mix(in srgb, var(--red, #d94c4c) 14%, var(--bg-panel));
+  font-size: 12px;
+  color: var(--text);
+}
+
+.footerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cancelBtn,
+.saveBtn {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 120ms;
+}
+
+.cancelBtn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.saveBtn {
+  background: var(--text-strong);
+  border-color: var(--text-strong);
+  color: var(--accent-contrast, #fff);
+}
+
+.saveBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
+}
+
+.cancelBtn:disabled,
+.saveBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.field input[data-dialog-control]:focus-visible,
+.field textarea[data-dialog-control]:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent, #79a8ff) 44%, var(--border));
+}
+
+.field input::placeholder,
+.field textarea::placeholder {
+  color: var(--text-faint);
+}

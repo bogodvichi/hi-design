@@ -3,6 +3,8 @@ import type {
   AiResearchLaunchResponse,
   GetCurrentUserAvatarResponse,
   HiMindLaunchResponse,
+  IrdmsLaunchRequest,
+  IrdmsLaunchResponse,
   LoginRequest,
   LoginResponse,
   LogoutResponse,
@@ -20,6 +22,10 @@ import {
   hicooValidate,
   type SsoSession,
 } from '../http/hik_logins/hicoo.js';
+import {
+  createIrdmsLaunchUrl,
+  IrdmsUnauthorizedError,
+} from '../http/hik_logins/irdms.js';
 import {
   createUedroLaunchUrl,
   normalizeUedroLaunchTarget,
@@ -60,6 +66,7 @@ export interface RegisterAuthRoutesDeps {
   createHiMindLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createAiResearchLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createUedroLaunch?: (targetUrl: string) => Promise<{ launchUrl: string; expiresIn: number } | null>;
+  createIrdmsLaunch?: (projectNumber: string) => Promise<{ launchUrl: string; expiresIn: number } | null>;
   fetchUplusAvatar?: (username: string, password: string) => Promise<UplusAvatarResult>;
   syncCommunityAvatar?: (dataDir: string, username: string, avatarUrl: string) => Promise<boolean>;
 }
@@ -298,6 +305,46 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
     } catch (err) {
       console.warn('UEDRO SSO launch failed:', err instanceof Error ? err.message : String(err));
       return sendApiError(res, 502, 'BAD_GATEWAY', 'UEDRO login ticket could not be issued');
+    }
+  });
+
+  app.post('/api/auth/irdms/launch', requireLocalDaemonRequest, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = (req.body ?? {}) as Partial<IrdmsLaunchRequest>;
+    const projectNumber = typeof body.projectNumber === 'string' ? body.projectNumber.trim() : '';
+    if (!projectNumber || projectNumber.length > 128 || /[\u0000-\u001f\u007f]/.test(projectNumber)) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'valid projectNumber is required');
+    }
+
+    const session = readSsoConfigFile(dataDir);
+    if (!session?.cookies?.length) {
+      return sendApiError(res, 401, 'UNAUTHORIZED', 'OA login is required');
+    }
+    const cookies = session.cookies;
+
+    try {
+      const launch = await (
+        deps.createIrdmsLaunch
+        ?? ((project: string) => createIrdmsLaunchUrl(cookies, project).then((launchUrl) => ({
+          launchUrl,
+          expiresIn: 60,
+        })))
+      )(projectNumber);
+      if (!launch) {
+        return sendApiError(res, 502, 'BAD_GATEWAY', 'IRDMS login ticket could not be issued');
+      }
+      const response: IrdmsLaunchResponse = {
+        ok: true,
+        launchUrl: launch.launchUrl,
+        expiresIn: launch.expiresIn,
+      };
+      return res.json(response);
+    } catch (err) {
+      if (err instanceof IrdmsUnauthorizedError) {
+        return sendApiError(res, 401, 'UNAUTHORIZED', err.message);
+      }
+      console.warn('IRDMS SSO launch failed:', err instanceof Error ? err.message : String(err));
+      return sendApiError(res, 502, 'BAD_GATEWAY', 'IRDMS login ticket could not be issued');
     }
   });
 

@@ -1225,6 +1225,27 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.creating': string;
   'newTeam.createError': string;
   'newTeam.createSuccess': string;
+  // Project settings dialog ("项目配置"): the type bar above the tabs,
+  // the info/git tabs, the IRDMS read-only hint, the Git empty state and
+  // the save flow. Reuses newTeam.* field labels for name/description.
+  'projectConfig.tabsLabel': string;
+  'projectConfig.tabInfo': string;
+  'projectConfig.tabGit': string;
+  'projectConfig.changeLink': string;
+  'projectConfig.unlink': string;
+  'projectConfig.link': string;
+  'projectConfig.irdmsNameHint': string;
+  'projectConfig.gitEmpty': string;
+  'projectConfig.gitEmptyHint': string;
+  'projectConfig.save': string;
+  'projectConfig.saving': string;
+  'projectConfig.saved': string;
+  'projectConfig.saveFailed': string;
+  'projectConfig.namePlaceholder': string;
+  'projectConfig.nameRequired': string;
+  'projectConfig.projectNumber': string;
+  'projectConfig.openProjectFailed': string;
+  'projectConfig.linkNotAvailable': string;
  'personalFunc.all': string;
 'personalFunc.shared': string;
   'personalFunc.skill': string;
@@ -1784,6 +1805,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.recent': string;
   'homeWorkingDir.recentEmpty': string;
   'homeWorkingDir.clear': string;
+  'homeWorkingDir.searchProjects': string;
+  'homeWorkingDir.newProject': string;
+  'homeWorkingDir.spacesLoading': string;
+  'homeWorkingDir.spacesEmpty': string;
+  'homeWorkingDir.spacesError': string;
   'homeWorkingDir.hint': string;
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;

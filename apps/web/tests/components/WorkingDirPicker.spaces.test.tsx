@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../src/collab/useWorkspaceContext', () => ({
+  notifyTeamProjectsChanged: vi.fn(),
+  notifyWorkspaceBillingRefresh: vi.fn(),
+  notifyWorkspaceContextRefresh: vi.fn(),
+  readWorkspaceDirectoryForCurrentGeneration: vi.fn(),
+  useSharedSpaceTeamId: vi.fn(() => null),
+}));
+
+import { WorkingDirPicker } from '../../src/components/WorkingDirPicker';
+import {
+  readWorkspaceDirectoryForCurrentGeneration,
+  useSharedSpaceTeamId,
+} from '../../src/collab/useWorkspaceContext';
+
+const mockedReadDirectory = vi.mocked(readWorkspaceDirectoryForCurrentGeneration);
+const mockedSharedSpaceTeamId = vi.mocked(useSharedSpaceTeamId);
+
+function renderPicker() {
+  return render(
+    <WorkingDirPicker
+      workingDir={null}
+      recentDirs={[]}
+      enableProjectSelection
+      onPickDirectory={() => undefined}
+      onSelectRecent={() => undefined}
+    />,
+  );
+}
+
+describe('WorkingDirPicker spaces', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('marks the selected project, shows it on the trigger label, and stores the Home folder context', async () => {
+    mockedSharedSpaceTeamId.mockReturnValue(null);
+    mockedReadDirectory.mockResolvedValue({
+      activeWorkspaceId: 'project-b',
+      items: [
+        {
+          workspaceId: 'project-a',
+          workspaceName: 'Project A',
+          workspaceType: 'team',
+          workspaceMemberId: 'member-a',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        },
+        {
+          workspaceId: 'project-b',
+          workspaceName: 'Project B',
+          workspaceType: 'team',
+          workspaceMemberId: 'member-b',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        },
+      ],
+    } as never);
+
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    renderPicker();
+    const trigger = screen.getByTestId('working-dir-trigger');
+    fireEvent.click(trigger);
+    const spaceList = await screen.findByTestId('working-dir-space-list');
+    const selectedButton = within(spaceList)
+      .getByText('Project B')
+      .closest('[data-testid="working-dir-space-item"]') as HTMLButtonElement;
+    fireEvent.click(selectedButton);
+
+    expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toMatchObject({
+      workspaceId: 'project-b',
+      workspaceName: 'Project B',
+      folderId: null,
+      folderPath: 'Project B',
+      suppressFolderTag: true,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByTestId('working-dir-panel')).toBeNull();
+    });
+    expect(trigger).toHaveTextContent('Project B');
+
+    fireEvent.click(trigger);
+    const reopenedSpaceList = await screen.findByTestId('working-dir-space-list');
+    const selectedButtonAfterReopen = within(reopenedSpaceList)
+      .getByText('Project B')
+      .closest('[data-testid="working-dir-space-item"]') as HTMLButtonElement;
+    expect(selectedButtonAfterReopen).toHaveAttribute('aria-current', 'true');
+    expect(selectedButtonAfterReopen).toBeDisabled();
+    expect(selectedButtonAfterReopen.querySelectorAll('svg')).toHaveLength(2);
+    fireEvent.click(trigger);
+    expect(trigger).toHaveTextContent('Project B');
+  });
+
+  it('hides shared-space entries from the project list', async () => {
+    mockedSharedSpaceTeamId.mockReturnValue('shared-space');
+    mockedReadDirectory.mockResolvedValue({
+      activeWorkspaceId: 'project-a',
+      items: [
+        {
+          workspaceId: 'shared-space',
+          workspaceName: 'Shared Space',
+          workspaceType: 'team',
+          workspaceMemberId: 'shared-member',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        },
+        {
+          workspaceId: 'project-a',
+          workspaceName: 'Project A',
+          workspaceType: 'team',
+          workspaceMemberId: 'member-a',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        },
+      ],
+    } as never);
+
+    renderPicker();
+    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    await waitFor(() => {
+      expect(screen.getByText('Project A')).toBeTruthy();
+    });
+    expect(screen.queryByText('Shared Space')).toBeNull();
+  });
+});

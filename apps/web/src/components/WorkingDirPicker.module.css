@@ -123,11 +123,59 @@
   animation: wdpFadeUp 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.hint {
-  padding: 4px 9px 7px;
+.searchWrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border-soft, var(--border));
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+}
+.searchWrap:focus-within {
+  outline: none;
+  border-color: var(--accent, var(--border));
+}
+.searchIcon {
+  flex: 0 0 auto;
   color: var(--text-muted, var(--text));
-  font-size: 12px;
-  line-height: 1.45;
+}
+.searchInput {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 13px;
+}
+.searchInput:focus,
+.searchInput:focus-visible {
+  outline: none;
+}
+.searchInput::placeholder {
+  color: var(--text-muted, var(--text));
+}
+.searchInput::-webkit-search-cancel-button {
+  appearance: none;
+}
+.spaceList {
+  max-height: 202px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.itemActiveIcon {
+  color: var(--accent);
+  opacity: 1;
+}
+.divider {
+  height: 1px;
+  margin: 4px 1px;
+  background: var(--border-soft, var(--border));
+  color: var(--text-muted, var(--text));
 }
 
 @keyframes wdpFade {
@@ -175,6 +223,13 @@
 .item:focus-visible {
   outline: none;
   background: var(--bg-subtle);
+}
+.itemActive .itemIcon {
+  color: var(--accent);
+  opacity: 1;
+}
+.item:disabled {
+  cursor: default;
 }
 .itemIcon {
   flex: 0 0 auto;

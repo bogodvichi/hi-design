@@ -129,6 +129,11 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
   const projectName = activeTab === 'irdms' ? (irdmsProject?.projName ?? '') : name;
   const trimmedName = projectName.trim();
   const canSubmit = trimmedName.length > 0 && !submitting;
+  // The upstream info/team APIs use projnum; keep the workspace bound to the
+  // same reference that was used to load its source details.
+  const selectedIrdmsRef = activeTab === 'irdms' && irdmsProject
+    ? selectedIrdmsProjectRef(irdmsProject)
+    : '';
 
   useEffect(() => {
     const requestNo = ++irdmsProjectInfoRequestNo;
@@ -267,14 +272,8 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
           owner_username: ownerUsername,
           owner_displayname: owner.displayname || undefined,
           owner_email: owner.email || undefined,
-          irdms_project_id:
-            activeTab === 'irdms' && irdmsProject?.projId?.trim()
-              ? irdmsProject.projId.trim()
-              : null,
-          irdms_project_num:
-            activeTab === 'irdms' && irdmsProject?.projNum?.trim()
-              ? irdmsProject.projNum.trim()
-              : null,
+          irdms_project_id: selectedIrdmsRef || null,
+          irdms_project_num: selectedIrdmsRef || null,
           description: descriptions[activeTab].trim(),
           members: membersByTab[activeTab]
             .filter((person) => !isOwnerPerson(person, owner))
