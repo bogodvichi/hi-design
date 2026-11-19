@@ -58,12 +58,12 @@ export function FileViewerActionBar({ edit, comments, share, openWith, groups, o
       className={`viewer-action viewer-action-icon od-tooltip${edit.active ? ' active' : ''}`}
       aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)} disabled={edit.disabled}
       data-tooltip={edit.title ?? t('fileViewer.edit')} data-tooltip-placement="bottom"
-      onClick={event => { close(); edit.onClick(event.currentTarget); }}><RemixIcon name="edit-line" size={14} /></button> : null}
+      onClick={event => { close(); edit.onClick(event.currentTarget); }}><RemixIcon name="edit-line" size={16} /></button> : null}
     {comments ? <button type="button" ref={comments.ref} data-testid="chrome-comment-panel-toggle"
       className={`viewer-action viewer-comment-toggle od-tooltip${comments.active ? ' active' : ''}`}
       aria-label={`${t('chat.tabComments')} (${comments.count})`} aria-pressed={Boolean(comments.active)} disabled={comments.disabled}
       data-tooltip={comments.active ? t('fileViewer.exitComment') : comments.title ?? t('chat.tabComments')} data-tooltip-placement="bottom"
-      onClick={event => { close(); comments.onClick(event.currentTarget); }}><RemixIcon name="message-3-line" size={14} />
+      onClick={event => { close(); comments.onClick(event.currentTarget); }}><RemixIcon name="message-3-line" size={16} />
       <span className={styles.commentCount} aria-hidden="true">{comments.count}</span></button> : null}
     <button type="button" ref={anchorRef} className={`viewer-action viewer-action-icon od-tooltip${open ? ' active' : ''}`}
       aria-label={t('nextStep.more')} aria-haspopup="menu" aria-expanded={open}
@@ -73,11 +73,11 @@ export function FileViewerActionBar({ edit, comments, share, openWith, groups, o
         if (event.key !== 'ArrowDown') return;
         event.preventDefault(); onOpenChange(true);
         requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-action-menu-id]')?.focus());
-      }}><RemixIcon name="more-line" size={14} /></button>
+      }}><RemixIcon name="more-line" size={16} /></button>
     {share ? <div className="share-menu" ref={share.ref}><button type="button" className={`viewer-action ${styles.primary}`} aria-label={share.label}
       disabled={share.disabled} title={share.title}
       onClick={event => { close(); share.onClick(event.currentTarget); }}>
-      <RemixIcon name="share-forward-line" size={14} /><span>{share.label}</span>
+      <RemixIcon name="share-forward-line" size={16} /><span>{share.label}</span>
     </button>{share.panel}</div> : null}
     {active && open && typeof document !== 'undefined' ? createPortal(<ActionMenu label={t('nextStep.more')}
       groups={menuGroups} anchorRef={anchorRef} open={open} onClose={close}
