@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type {
   ModelConnection,
   SaveModelConnectionRequest,
@@ -7,9 +8,73 @@ import type {
 import { DEFAULT_CONFIG } from '../../src/state/config';
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
   localStorage.clear();
   vi.resetModules();
+});
+
+it('shares one availability check across observers and discards a stale result after credentials change', async () => {
+  const provider: ModelConnection = {
+    id: 'one',
+    name: 'One',
+    protocol: 'openai',
+    baseUrl: 'https://example.test/v1',
+    model: 'm',
+    requiresApiKey: true,
+    apiKeyConfigured: true,
+  };
+  const checks: Array<(value: unknown) => void> = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'POST')
+        return new Promise((resolve) => checks.push(resolve));
+      return {
+        ok: true,
+        json: async () => ({ connections: [{ ...provider }] }),
+      };
+    }),
+  );
+  const store = await import('../../src/state/model-connections');
+  const first = renderHook(() => store.useModelConnections());
+  const second = renderHook(() => store.useModelConnections());
+  await waitFor(() =>
+    expect(first.result.current[0]?.availability).toBe('checking'),
+  );
+  expect(second.result.current[0]?.availability).toBe('checking');
+  expect(checks).toHaveLength(1);
+  await act(async () => {
+    await store.refreshModelConnections();
+  });
+  expect(checks).toHaveLength(1);
+  expect(first.result.current[0]?.availability).toBe('checking');
+  await act(async () => {
+    await store.saveModelConnection('one', {
+      ...provider,
+      apiKey: 'replacement',
+    });
+  });
+  expect(checks).toHaveLength(2);
+  await act(async () => {
+    checks[1]!({
+      ok: true,
+      json: async () => ({ availability: 'available', checkedAt: Date.now() }),
+    });
+  });
+  expect(first.result.current[0]?.availability).toBe('available');
+  expect(second.result.current[0]?.availability).toBe('available');
+  await act(async () => {
+    checks[0]!({
+      ok: true,
+      json: async () => ({
+        availability: 'unavailable',
+        checkedAt: Date.now(),
+      }),
+    });
+  });
+  expect(first.result.current[0]?.availability).toBe('available');
+  expect(second.result.current[0]?.availability).toBe('available');
 });
 
 it('imports independent legacy providers and a keyless local endpoint once while retaining rollback config', async () => {
@@ -38,7 +103,13 @@ it('imports independent legacy providers and a keyless local endpoint once while
     apiKey: 'first-key',
     model: 'one',
     byokProviderConfigDrafts: {
-      'openai:unfinished': { apiConfig: { baseUrl: 'unfinished-url', apiKey: 'draft-key', model: '' } },
+      'openai:unfinished': {
+        apiConfig: {
+          baseUrl: 'unfinished-url',
+          apiKey: 'draft-key',
+          model: '',
+        },
+      },
       'openai:https://second.test/v1': {
         apiConfig: {
           baseUrl: 'https://second.test/v1',

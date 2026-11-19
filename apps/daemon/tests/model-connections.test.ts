@@ -10,6 +10,71 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 describe('model connection persistence', () => {
+  it('rejects incomplete configurations without changing saved connections and supports keyless providers', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'od-connections-'));
+    dirs.push(dir);
+    const store = new ModelConnectionStore(dir);
+    const input = {
+      name: 'OpenAI',
+      protocol: 'openai' as const,
+      baseUrl: 'https://example.test/v1',
+      model: 'm',
+      apiKey: 'test-key',
+    };
+    expect(() => store.save('new', { ...input, model: ' ' })).toThrow(/model/);
+    expect(() => store.save('new', { ...input, apiKey: '' })).toThrow(
+      /API key/,
+    );
+    expect(store.list()).toHaveLength(1);
+    store.save('new', input);
+    expect(() => store.save('new', { ...input, apiKey: '' })).toThrow(
+      /API key/,
+    );
+    expect(store.resolve('new').apiKey).toBe('test-key');
+    store.save('local', {
+      ...input,
+      protocol: 'ollama',
+      baseUrl: 'http://localhost:11434',
+      requiresApiKey: false,
+      apiKey: '',
+    });
+    expect(store.resolve('local').apiKey).toBe('');
+  });
+  it('persists and clears per-connection generation defaults without changing another connection', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'od-connections-'));
+    dirs.push(dir);
+    const store = new ModelConnectionStore(dir);
+    const input = {
+      name: 'Gateway',
+      protocol: 'aihubmix' as const,
+      baseUrl: 'https://aihubmix.com/v1',
+      model: 'chat-a',
+      apiKey: 'test-key',
+    };
+    store.save('one', {
+      ...input,
+      maxTokens: 8192,
+      byokImageModel: 'image-a',
+      byokSpeechVoice: 'nova',
+    });
+    store.save('two', { ...input, maxTokens: 4096, byokImageModel: 'image-b' });
+    const reopened = new ModelConnectionStore(dir);
+    expect(reopened.resolve('one')).toMatchObject({
+      maxTokens: 8192,
+      byokImageModel: 'image-a',
+      byokSpeechVoice: 'nova',
+    });
+    reopened.save('one', input);
+    expect(reopened.resolve('one').maxTokens).toBeUndefined();
+    expect(reopened.resolve('one').byokImageModel).toBeUndefined();
+    expect(reopened.resolve('two')).toMatchObject({
+      maxTokens: 4096,
+      byokImageModel: 'image-b',
+    });
+    expect(() => reopened.save('one', { ...input, maxTokens: -1 })).toThrow(
+      'Invalid maximum',
+    );
+  });
   it('cannot redirect the automatic Lanz connection to another credential destination', () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'od-connections-'));
     dirs.push(dir);

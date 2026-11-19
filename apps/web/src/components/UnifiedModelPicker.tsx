@@ -12,6 +12,8 @@ import {
   useModelConnections,
 } from '../state/model-connections';
 import { SearchableModelSelect } from './modelOptions';
+import { AgentIcon } from './AgentIcon';
+import { ModelConnectionIcon } from './ModelConnectionIcon';
 import {
   agentModelIsSelectable,
   defaultAgentModelId,
@@ -115,23 +117,67 @@ export function UnifiedModelPicker({
       : undefined;
   const model =
     selection.model ?? (agent ? defaultAgentModelId(agent) : '') ?? '';
+  const modelLabel =
+    !model || model === 'default'
+      ? t('inlineSwitcher.modelDefault')
+      : ((agent?.models ?? models).find((option) => option.id === model)
+          ?.label ?? model);
+  const availability =
+    selection.kind === 'cli'
+      ? agent?.available && agent.authStatus !== 'missing'
+        ? 'available'
+        : 'unavailable'
+      : (provider?.availability ?? 'unknown');
+  const connected = availability === 'available';
+  const connectionOptions = [
+    ...agents
+      .filter(
+        (a) =>
+          a.available &&
+          a.authStatus !== 'missing' &&
+          isVisibleLocalCliAgent(a),
+      )
+      .map((a) => ({ id: `cli:${a.id}`, label: a.name })),
+    ...providers
+      .filter((c) => c.apiKeyConfigured || !c.requiresApiKey)
+      .map((c) => ({ id: `api:${c.id}`, label: c.name })),
+  ];
+  if (!connectionOptions.some((c) => c.id === key))
+    connectionOptions.push({
+      id: key,
+      label: t('modelConnections.unavailable'),
+    });
   return (
     <div
       ref={rootRef}
-      className="inline-switcher"
+      className="inline-switcher inline-switcher--compact"
       data-testid="unified-model-picker"
     >
       <button
         type="button"
-        className="inline-switcher__chip"
+        className="inline-switcher__chip inline-switcher__chip--icon"
+        aria-label={modelLabel}
         aria-expanded={open}
         onClick={() => {
           setPending(null);
           setOpen(!open);
         }}
       >
-        {provider?.name ?? agent?.name ?? t('modelConnections.unavailable')} ·{' '}
-        {model || t('inlineSwitcher.modelDefault')}
+        <span className="inline-switcher__chip-icon" aria-hidden="true">
+          {selection.kind === 'cli' ? (
+            <AgentIcon id={selection.agentId} size={18} />
+          ) : (
+            <ModelConnectionIcon connection={provider} size={18} />
+          )}
+        </span>
+        <span className="inline-switcher__chip-divider" aria-hidden="true" />
+        <span
+          className="inline-switcher__chip-conn"
+          data-connected={connected ? 'true' : 'false'}
+          data-availability={availability}
+          aria-hidden="true"
+        />
+        <span className="inline-switcher__chip-model-name">{modelLabel}</span>
       </button>
       {open && (
         <div
@@ -139,70 +185,52 @@ export function UnifiedModelPicker({
         >
           <label className={styles.field}>
             {t('modelConnections.connection')}
-            <select
+            <SearchableModelSelect
+              className="inline-switcher__select"
               aria-label={t('modelConnections.connection')}
+              searchPlaceholder={t('modelConnections.connection')}
+              models={connectionOptions}
               value={key}
-              onChange={(e) => {
-                const [kind, id] = e.target.value.split(':');
-                if (kind === 'cli') {
-                  const a = agents.find((a) => a.id === id);
-                  if (a) {
-                    setPending(null);
-                    onChange({
-                      kind: 'cli',
-                      agentId: a.id,
-                      ...config.agentModels?.[a.id],
-                      model:
-                        config.agentModels?.[a.id]?.model ??
-                        defaultAgentModelId(a) ??
-                        undefined,
-                    });
-                  }
+              groupByCompany={false}
+              renderOptionIcon={(option) =>
+                option.id.startsWith('cli:') ? (
+                  <AgentIcon id={option.id.slice(4)} size={16} />
+                ) : (
+                  <ModelConnectionIcon
+                    connection={providers.find(
+                      (c) => c.id === option.id.slice(4),
+                    )}
+                    size={16}
+                  />
+                )
+              }
+              onChange={(value) => {
+                if (value.startsWith('cli:')) {
+                  const a = agents.find((a) => a.id === value.slice(4));
+                  if (!a) return;
+                  setPending(null);
+                  onChange({
+                    kind: 'cli',
+                    agentId: a.id,
+                    ...config.agentModels?.[a.id],
+                    model:
+                      config.agentModels?.[a.id]?.model ??
+                      defaultAgentModelId(a) ??
+                      undefined,
+                  });
                 } else {
-                  const c = providers.find((p) => p.id === id);
-                  if (c) {
-                    const next = {
-                      kind: 'api' as const,
-                      connectionId: c.id,
-                      model: c.model,
-                    };
-                    setPending(c.model ? null : next);
-                    if (c.model) onChange(next);
-                  }
+                  const c = providers.find((c) => c.id === value.slice(4));
+                  if (!c) return;
+                  const next = {
+                    kind: 'api' as const,
+                    connectionId: c.id,
+                    model: c.model,
+                  };
+                  setPending(c.model ? null : next);
+                  if (c.model) onChange(next);
                 }
               }}
-            >
-              <optgroup label="CLI">
-                {agents
-                  .filter(
-                    (a) =>
-                      a.available &&
-                      a.authStatus !== 'missing' &&
-                      isVisibleLocalCliAgent(a),
-                  )
-                  .map((a) => (
-                    <option key={a.id} value={`cli:${a.id}`}>
-                      {a.name}
-                    </option>
-                  ))}
-              </optgroup>
-              <optgroup label="API">
-                {providers
-                  .filter((c) => c.apiKeyConfigured || !c.requiresApiKey)
-                  .map((c) => (
-                    <option key={c.id} value={`api:${c.id}`}>
-                      {c.name}
-                    </option>
-                  ))}
-              </optgroup>
-              {(((!agent?.available || agent?.authStatus === 'missing') &&
-                !provider) ||
-                (provider &&
-                  !provider.apiKeyConfigured &&
-                  provider.requiresApiKey)) && (
-                <option value={key}>{t('modelConnections.unavailable')}</option>
-              )}
-            </select>
+            />
           </label>
           <label className={styles.field}>
             {t('inlineSwitcher.modelLabel')}
@@ -210,6 +238,8 @@ export function UnifiedModelPicker({
               className="inline-switcher__select"
               searchPlaceholder={t('inlineSwitcher.modelLabel')}
               models={agent?.models ?? models}
+              emptyValueLabel={t('inlineSwitcher.modelDefault')}
+              allowCustomValue={selection.kind === 'api'}
               value={model}
               aria-label={t('inlineSwitcher.modelLabel')}
               onChange={(value) => {
@@ -224,27 +254,6 @@ export function UnifiedModelPicker({
               }}
             />
           </label>
-          {selection.kind === 'api' && (
-            <label className={styles.field}>
-              {t('modelConnections.customModel')}
-              <input
-                aria-label={t('modelConnections.customModel')}
-                placeholder={t('modelConnections.customModel')}
-                defaultValue={model}
-                key={key}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && e.currentTarget.value.trim()) {
-                    onChange({
-                      ...selection,
-                      model: e.currentTarget.value.trim(),
-                    });
-                    setPending(null);
-                    setOpen(false);
-                  }
-                }}
-              />
-            </label>
-          )}
           {error && <span className={styles.error}>{error}</span>}
           <Button
             onClick={() => {

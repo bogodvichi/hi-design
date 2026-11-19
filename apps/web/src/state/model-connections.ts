@@ -3,6 +3,7 @@ import type {
   ConversationExecutionSelection,
   ModelConnection,
   SaveModelConnectionRequest,
+  ModelConnectionHealthResponse,
 } from '@open-design/contracts';
 import type { AppConfig } from '../types';
 import { KNOWN_PROVIDERS } from './config';
@@ -17,14 +18,100 @@ const subscribe = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
+const healthRequests = new Map<string, Promise<void>>();
+const healthRevisions = new Map<string, number>();
+const notifyConnections = () => listeners.forEach((listener) => listener());
+export function checkModelConnectionAvailability(id: string): Promise<void> {
+  const existing = healthRequests.get(id);
+  if (existing) return existing;
+  const connection = connections.find((connection) => connection.id === id);
+  if (!connection) return Promise.resolve();
+  connections = connections.map((connection) =>
+    connection.id === id
+      ? { ...connection, availability: 'checking' }
+      : connection,
+  );
+  notifyConnections();
+  const revision = healthRevisions.get(id) ?? 0;
+  const request: Promise<void> = (async () => {
+    let result: ModelConnectionHealthResponse;
+    try {
+      const response = await fetch(
+        `/api/model-connections/${encodeURIComponent(id)}/test`,
+        { method: 'POST' },
+      );
+      if (!response.ok) throw new Error('Cannot check connection');
+      result = await response.json();
+      if (!['available', 'unavailable'].includes(result.availability))
+        throw new Error('Invalid availability');
+    } catch {
+      result = { availability: 'unavailable', checkedAt: Date.now() };
+    }
+    if ((healthRevisions.get(id) ?? 0) !== revision) return;
+    connections = connections.map((connection) =>
+      connection.id === id ? { ...connection, ...result } : connection,
+    );
+    notifyConnections();
+  })().finally(() => {
+    if (healthRequests.get(id) === request) healthRequests.delete(id);
+  });
+  healthRequests.set(id, request);
+  return request;
+}
 export async function refreshModelConnections() {
   const response = await fetch('/api/model-connections');
   if (!response.ok) throw new Error('Cannot load model connections');
   const data = await response.json();
   if (!Array.isArray(data?.connections))
     throw new Error('Invalid model connection catalogue');
+  for (const next of data.connections as ModelConnection[]) {
+    const previous = connections.find(
+      (connection) => connection.id === next.id,
+    );
+    const identity = (connection: ModelConnection) => {
+      const { availability: _state, checkedAt: _at, ...config } = connection;
+      return JSON.stringify(config);
+    };
+    if (previous && identity(previous) !== identity(next)) {
+      healthRevisions.set(next.id, (healthRevisions.get(next.id) ?? 0) + 1);
+      healthRequests.delete(next.id);
+    } else if (healthRequests.has(next.id)) {
+      next.availability = 'checking';
+    }
+  }
+  for (const previous of connections) {
+    if (
+      !data.connections.some((next: ModelConnection) => next.id === previous.id)
+    ) {
+      healthRevisions.set(
+        previous.id,
+        (healthRevisions.get(previous.id) ?? 0) + 1,
+      );
+      healthRequests.delete(previous.id);
+    }
+  }
   connections = data.connections;
-  listeners.forEach((l) => l());
+  notifyConnections();
+  for (const connection of connections) {
+    if (
+      !connection.model.trim() ||
+      (connection.requiresApiKey && !connection.apiKeyConfigured)
+    ) {
+      connections = connections.map((item) =>
+        item.id === connection.id
+          ? { ...item, availability: 'unavailable' }
+          : item,
+      );
+    } else if (
+      connection.availability === undefined ||
+      connection.availability === 'unknown' ||
+      !connection.checkedAt ||
+      Date.now() - connection.checkedAt > 60_000
+    ) {
+      void checkModelConnectionAvailability(connection.id);
+    }
+  }
+  notifyConnections();
 }
 export function useModelConnections() {
   const result = useSyncExternalStore(
@@ -38,6 +125,15 @@ export function useModelConnections() {
       void refreshModelConnections().catch(() => {
         started = false;
       });
+    } else {
+      for (const connection of connections) {
+        if (
+          connection.model.trim() &&
+          (!connection.requiresApiKey || connection.apiKeyConfigured) &&
+          (!connection.checkedAt || Date.now() - connection.checkedAt > 60_000)
+        )
+          void checkModelConnectionAvailability(connection.id);
+      }
     }
   }, []);
   return result;
@@ -58,6 +154,8 @@ export async function saveModelConnection(
     throw new Error(
       (await response.json()).error?.message ?? 'Cannot save connection',
     );
+  healthRevisions.set(id, (healthRevisions.get(id) ?? 0) + 1);
+  healthRequests.delete(id);
   await refreshModelConnections();
 }
 export function configForExecution(
@@ -94,6 +192,11 @@ export function configForExecution(
         ? 'stored-connection'
         : '',
     apiVersion: c?.apiVersion,
+    maxTokens: c?.maxTokens,
+    byokImageModel: c?.byokImageModel,
+    byokVideoModel: c?.byokVideoModel,
+    byokSpeechModel: c?.byokSpeechModel,
+    byokSpeechVoice: c?.byokSpeechVoice,
     model: selection.model,
   };
 }
@@ -159,6 +262,7 @@ export async function migrateLegacyModelConnections(config: AppConfig) {
     );
     if (
       !c.baseUrl ||
+      !c.model?.trim() ||
       (requiresApiKey && !c.apiKey) ||
       c.apiKey === 'stored-connection' ||
       c.protocol === 'bedrock'
@@ -168,7 +272,12 @@ export async function migrateLegacyModelConnections(config: AppConfig) {
     let url: URL;
     try {
       url = new URL(c.baseUrl);
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue;
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password
+      )
+        continue;
     } catch {
       continue;
     }
@@ -188,6 +297,14 @@ export async function migrateLegacyModelConnections(config: AppConfig) {
       apiKey: c.apiKey,
       apiVersion: c.apiVersion,
       requiresApiKey,
+      maxTokens:
+        'maxTokens' in c && typeof c.maxTokens === 'number'
+          ? c.maxTokens
+          : undefined,
+      byokImageModel: c.byokImageModel,
+      byokVideoModel: c.byokVideoModel,
+      byokSpeechModel: c.byokSpeechModel,
+      byokSpeechVoice: c.byokSpeechVoice,
     });
   }
 }

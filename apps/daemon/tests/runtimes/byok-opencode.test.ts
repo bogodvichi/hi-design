@@ -10,6 +10,13 @@ import {
 import { byokOpenCodeAgentDef } from '../../src/runtimes/defs/byok-opencode.js';
 
 describe('byok-opencode runtime config', () => {
+  it('applies the selected connection output limit and falls back for invalid values', () => {
+    const provider = { protocol: 'openai' as const, apiKey: 'test-key', baseUrl: 'https://api.openai.com/v1' };
+    for (const [requested, expected] of [[8192, 8192], [-1, 16384]] as const) {
+      const result = buildOpenCodeByokProviderConfig({ ...provider, maxTokens: requested }, 'model-a');
+      expect(result?.config).toMatchObject({ provider: { [BYOK_OPENCODE_PROVIDER_ID]: { models: { 'model-a': { limit: { output: expected } } } } } });
+    }
+  });
   it('gates non-interactive permission bypass on the installed OpenCode capability', () => {
     agentCapabilities.delete('byok-opencode');
     expect(byokOpenCodeAgentDef.helpArgs).toEqual(['run', '--help']);

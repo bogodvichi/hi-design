@@ -30,6 +30,11 @@ export async function runModelConnectionCommand(
         throw new Error('Use --file <json> to configure a connection');
       body = JSON.parse(await readFile(flags.file, 'utf8'));
     }
+  } else if (subcommand === 'test') {
+    if (!id || id.startsWith('-'))
+      throw new Error('A connection ID is required');
+    route += `/${encodeURIComponent(id)}/test`;
+    method = 'POST';
   } else if (subcommand === 'select') {
     if (!flags.task || !flags.conversation)
       throw new Error('Both --task and --conversation are required');
@@ -51,7 +56,7 @@ export async function runModelConnectionCommand(
     if (id) route += `/${encodeURIComponent(id)}/models`;
   } else {
     console.log(
-      'od models list [connection-id] | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> | --connection <id> --model <id>) [--json]',
+      'od models list [connection-id] | test <id> | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> | --connection <id> --model <id>) [--json]',
     );
     return;
   }

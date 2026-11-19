@@ -11,7 +11,28 @@ export type ConversationExecutionSelection =
     }
   | { kind: 'api'; connectionId: string; model: string };
 
-export interface ModelConnection {
+/** Per-connection defaults shared by the composer, run API and CLI. */
+export interface ModelConnectionDefaults {
+  maxTokens?: number;
+  byokImageModel?: string;
+  byokVideoModel?: string;
+  byokSpeechModel?: string;
+  byokSpeechVoice?: string;
+}
+
+export type ModelConnectionAvailability =
+  | 'unknown'
+  | 'checking'
+  | 'available'
+  | 'unavailable';
+export interface ModelConnectionHealthResponse {
+  availability: 'available' | 'unavailable';
+  checkedAt: number;
+}
+
+export interface ModelConnection extends ModelConnectionDefaults {
+  availability?: ModelConnectionAvailability;
+  checkedAt?: number;
   id: string;
   name: string;
   protocol: ByokChatProtocol;
@@ -22,7 +43,7 @@ export interface ModelConnection {
   apiKeyConfigured: boolean;
 }
 
-export interface SaveModelConnectionRequest {
+export interface SaveModelConnectionRequest extends ModelConnectionDefaults {
   name: string;
   protocol: ByokChatProtocol;
   baseUrl: string;

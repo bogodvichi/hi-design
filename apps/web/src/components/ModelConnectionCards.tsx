@@ -5,194 +5,118 @@ import type {
   SaveModelConnectionRequest,
 } from '@open-design/contracts';
 import { useT } from '../i18n';
-import { KNOWN_PROVIDERS } from '../state/config';
 import {
   refreshModelConnections,
-  saveModelConnection,
   useModelConnections,
 } from '../state/model-connections';
-import styles from './UnifiedModelPicker.module.css';
+import { ModelConnectionForm } from './ModelConnectionForm';
+import { ModelConnectionIcon } from './ModelConnectionIcon';
+import { Icon } from './Icon';
+import styles from './ModelConnectionCards.module.css';
+
+export type ConnectionDraft = SaveModelConnectionRequest & { id: string };
 
 export function ModelConnectionCards() {
   const t = useT();
   const connections = useModelConnections();
-  const [draft, setDraft] = useState<
-    (SaveModelConnectionRequest & { id: string }) | null
-  >(null);
+  const [draft, setDraft] = useState<ConnectionDraft | null>(null);
   const [error, setError] = useState('');
+  const [removing, setRemoving] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const edit = (c: ModelConnection) => {
+  const orderedConnections = [...connections].sort(
+    (a, b) => Number(b.id === 'lanz') - Number(a.id === 'lanz'),
+  );
+  const edit = ({
+    apiKeyConfigured: _configured,
+    ...connection
+  }: ModelConnection) => {
     setError('');
-    setDraft({
-      id: c.id,
-      name: c.name,
-      protocol: c.protocol,
-      baseUrl: c.baseUrl,
-      model: c.model,
-      apiVersion: c.apiVersion,
-      requiresApiKey: c.requiresApiKey,
-    });
+    setDraft(connection);
   };
-  const renderForm = () =>
-    draft && (
-      <>
-        <label className={styles.field}>
-          {t('modelConnections.provider')}
-          <select
-            value={`${draft.protocol}:${draft.baseUrl}`}
-            disabled={draft.id === 'lanz'}
-            onChange={(e) => {
-              const p = KNOWN_PROVIDERS.find(
-                (p) => `${p.protocol}:${p.baseUrl}` === e.target.value,
-              );
-              if (p && p.protocol !== 'bedrock')
-                setDraft({
-                  ...draft,
-                  name: p.label,
-                  protocol: p.protocol,
-                  baseUrl: p.baseUrl,
-                  model: '',
-                  apiKey: '',
-                  requiresApiKey: p.requiresApiKey !== false,
-                });
-            }}
-          >
-            {!KNOWN_PROVIDERS.some(
-              (p) =>
-                p.protocol === draft.protocol && p.baseUrl === draft.baseUrl,
-            ) && (
-              <option value={`${draft.protocol}:${draft.baseUrl}`}>
-                {draft.name} ({draft.protocol})
-              </option>
-            )}
-            {KNOWN_PROVIDERS.filter((p) => p.protocol !== 'bedrock').map(
-              (p) => (
-                <option
-                  key={`${p.protocol}:${p.baseUrl}`}
-                  value={`${p.protocol}:${p.baseUrl}`}
-                >
-                  {p.label}
-                </option>
-              ),
-            )}
-          </select>
-        </label>
-        <label className={styles.field}>
-          {t('modelConnections.name')}
-          <input
-            value={draft.name}
-            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-          />
-        </label>
-        <label className={styles.field}>
-          Base URL
-          <input
-            value={draft.baseUrl}
-            disabled={draft.id === 'lanz'}
-            onChange={(e) =>
-              setDraft({ ...draft, baseUrl: e.target.value, apiKey: '' })
-            }
-          />
-        </label>
-        <label className={styles.field}>
-          API Key
-          <input
-            type="password"
-            autoComplete="new-password"
-            value={draft.apiKey ?? ''}
-            placeholder={t('modelConnections.keepKey')}
-            onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-          />
-        </label>
-        <label className={styles.field}>
-          {t('inlineSwitcher.modelLabel')}
-          <input
-            value={draft.model}
-            onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-          />
-        </label>
-        {draft.protocol === 'azure' && (
-          <label className={styles.field}>
-            API Version
-            <input
-              value={draft.apiVersion ?? ''}
-              onChange={(e) =>
-                setDraft({ ...draft, apiVersion: e.target.value })
-              }
-            />
-          </label>
-        )}
-        <div className={styles.actions}>
-          <Button onClick={() => setDraft(null)}>{t('common.cancel')}</Button>
-          <Button
-            disabled={saving}
-            onClick={async () => {
-              setSaving(true);
-              setError('');
-              try {
-                await saveModelConnection(draft.id, draft);
-                setDraft(null);
-              } catch (e) {
-                setError(e instanceof Error ? e.message : String(e));
-              } finally {
-                setSaving(false);
-              }
-            }}
-          >
-            {t('common.save')}
-          </Button>
-        </div>
-      </>
-    );
+  const remove = async (id: string) => {
+    setRemoving(id);
+    setError('');
+    try {
+      const response = await fetch(
+        `/api/model-connections/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+      );
+      if (!response.ok) throw new Error(t('modelConnections.saveFailed'));
+      await refreshModelConnections();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRemoving(null);
+    }
+  };
   return (
-    <div className={styles.cards}>
-      {connections.map((c) => (
-        <section className={styles.card} key={c.id}>
-          <div className={styles.summary}>
-            <strong>{c.name}</strong>
-            <Button onClick={() => edit(c)}>
-              {t('modelConnections.configure')}
-            </Button>
+    <div className={`agent-grid agent-grid-installed ${styles.cards}`}>
+      {orderedConnections.map((connection) => (
+        <section
+          className={`agent-card agent-card-installed ${connection.id === 'lanz' ? styles.presetCard : ''}`}
+          key={connection.id}
+        >
+          <div className="agent-card-main">
+            <div className={styles.identity}>
+              <ModelConnectionIcon connection={connection} size={26} />
+              <strong>{connection.name}</strong>
+              <span
+                className={styles.status}
+                data-availability={connection.availability ?? 'unknown'}
+              >
+                <span className={styles.statusDot} aria-hidden="true" />
+                {t(`modelConnections.${connection.availability ?? 'unknown'}`)}
+              </span>
+            </div>
+            <div className={styles.controls}>
+              <Button
+                className={styles.configure}
+                disabled={Boolean(removing) || saving}
+                onClick={() => edit(connection)}
+              >
+                {t('modelConnections.configure')}
+              </Button>
+              {connection.id !== 'lanz' && (
+                <Button
+                  className={styles.remove}
+                  disabled={Boolean(removing) || saving}
+                  onClick={() => void remove(connection.id)}
+                >
+                  {t('modelConnections.remove')}
+                </Button>
+              )}
+            </div>
           </div>
-          {draft?.id === c.id ? (
-            renderForm()
-          ) : (
-            <>
-              <span className={styles.meta}>
-                {c.baseUrl} · {c.model || t('inlineSwitcher.modelDefault')}
-              </span>
-              <span className={styles.meta}>
-                {c.apiKeyConfigured
-                  ? t('settings.mediaProviderConfigured')
-                  : t('settings.mediaProviderUnset')}
-              </span>
-            </>
-          )}
-          {c.id !== 'lanz' && draft?.id !== c.id && (
-            <Button
-              onClick={async () => {
-                const r = await fetch(
-                  `/api/model-connections/${encodeURIComponent(c.id)}`,
-                  { method: 'DELETE' },
-                );
-                if (r.ok) await refreshModelConnections();
-                else setError(t('modelConnections.saveFailed'));
-              }}
-            >
-              {t('modelConnections.remove')}
-            </Button>
+          {draft?.id === connection.id && (
+            <ModelConnectionForm
+              key={draft.id}
+              initial={draft}
+              apiKeyConfigured={connection.apiKeyConfigured}
+              onSavingChange={setSaving}
+              onClose={() => setDraft(null)}
+            />
           )}
         </section>
       ))}
-      {draft && !connections.some((c) => c.id === draft.id) && (
-        <section className={styles.card}>{renderForm()}</section>
-      )}
+      {draft &&
+        !connections.some((connection) => connection.id === draft.id) && (
+          <section className="agent-card agent-card-installed">
+            <ModelConnectionForm
+              key={draft.id}
+              initial={draft}
+              onSavingChange={setSaving}
+              onClose={() => setDraft(null)}
+            />
+          </section>
+        )}
       {error && (
         <div role="alert" className={styles.error}>
           {error}
         </div>
       )}
       <Button
+        className={styles.add}
+        disabled={Boolean(removing) || saving}
         onClick={() => {
           setError('');
           setDraft({
@@ -205,6 +129,7 @@ export function ModelConnectionCards() {
           });
         }}
       >
+        <Icon name="plus" size={18} />
         {t('modelConnections.add')}
       </Button>
     </div>

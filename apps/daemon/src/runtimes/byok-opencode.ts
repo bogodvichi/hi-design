@@ -8,7 +8,10 @@ export const BYOK_OPENCODE_PROVIDER_REQUIRED_MESSAGE =
 const DEFAULT_CONTEXT_TOKEN_LIMIT = 128_000;
 const DEFAULT_OUTPUT_TOKEN_LIMIT = 16_384;
 
-const DEFAULT_BASE_URL_BY_PROTOCOL: Record<ByokChatProviderConfig['protocol'], string> = {
+const DEFAULT_BASE_URL_BY_PROTOCOL: Record<
+  ByokChatProviderConfig['protocol'],
+  string
+> = {
   anthropic: 'https://api.anthropic.com/v1',
   openai: 'https://api.openai.com/v1',
   azure: '',
@@ -32,7 +35,9 @@ export interface OpenCodeByokProviderConfig {
   config: Record<string, unknown>;
 }
 
-export function opencodeByokModelId(model: string | null | undefined): string | null {
+export function opencodeByokModelId(
+  model: string | null | undefined,
+): string | null {
   const trimmed = typeof model === 'string' ? model.trim() : '';
   if (!trimmed || trimmed.toLowerCase() === 'default') return null;
   if (trimmed.startsWith(`${BYOK_OPENCODE_PROVIDER_ID}/`)) return trimmed;
@@ -45,10 +50,16 @@ export function buildOpenCodeByokProviderConfig(
 ): OpenCodeByokProviderConfig | null {
   if (!provider || typeof provider !== 'object') return null;
   const protocol = provider.protocol;
-  if (!Object.prototype.hasOwnProperty.call(DEFAULT_BASE_URL_BY_PROTOCOL, protocol)) {
+  if (
+    !Object.prototype.hasOwnProperty.call(
+      DEFAULT_BASE_URL_BY_PROTOCOL,
+      protocol,
+    )
+  ) {
     return null;
   }
-  const apiKey = typeof provider.apiKey === 'string' ? provider.apiKey.trim() : '';
+  const apiKey =
+    typeof provider.apiKey === 'string' ? provider.apiKey.trim() : '';
   const rawModel = typeof model === 'string' ? model.trim() : '';
   const defaultBaseUrl = DEFAULT_BASE_URL_BY_PROTOCOL[protocol];
   const baseUrl = normalizeProviderBaseUrl(
@@ -71,6 +82,7 @@ export function buildOpenCodeByokProviderConfig(
     provider.apiVersion,
     needsApiKey,
   );
+  const outputLimit = provider.maxTokens;
   const config = {
     provider: {
       [BYOK_OPENCODE_PROVIDER_ID]: {
@@ -81,7 +93,13 @@ export function buildOpenCodeByokProviderConfig(
             name: rawModel,
             limit: {
               context: DEFAULT_CONTEXT_TOKEN_LIMIT,
-              output: DEFAULT_OUTPUT_TOKEN_LIMIT,
+              output:
+                typeof outputLimit === 'number' &&
+                Number.isInteger(outputLimit) &&
+                outputLimit >= 1024 &&
+                outputLimit <= 200000
+                  ? outputLimit
+                  : DEFAULT_OUTPUT_TOKEN_LIMIT,
             },
           },
         },
@@ -106,14 +124,21 @@ function normalizeProviderBaseUrl(
   if (protocol === 'anthropic' && !hasVersionedApiPath(trimmed)) {
     return appendVersionedApiPath(trimmed);
   }
-  if (protocol === 'openai' && isExactOrigin(trimmed, 'https://api.openai.com')) {
+  if (
+    protocol === 'openai' &&
+    isExactOrigin(trimmed, 'https://api.openai.com')
+  ) {
     return 'https://api.openai.com/v1';
   }
-  if (protocol === 'google' && isExactOrigin(trimmed, 'https://generativelanguage.googleapis.com')) {
+  if (
+    protocol === 'google' &&
+    isExactOrigin(trimmed, 'https://generativelanguage.googleapis.com')
+  ) {
     return 'https://generativelanguage.googleapis.com/v1beta';
   }
   if (protocol === 'ollama') {
-    if (isExactOrigin(trimmed, 'https://ollama.com')) return 'https://ollama.com/v1';
+    if (isExactOrigin(trimmed, 'https://ollama.com'))
+      return 'https://ollama.com/v1';
     if (isLocalOllamaOriginPath(trimmed)) return `${trimmed}/v1`;
     if (trimmed.endsWith('/api')) return `${trimmed.slice(0, -4)}/v1`;
   }
@@ -133,7 +158,9 @@ function isLocalOllamaBaseUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
     const hostname = parsed.hostname.toLowerCase();
-    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+    return (
+      hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1'
+    );
   } catch {
     return false;
   }
@@ -154,7 +181,10 @@ function isLocalOllamaOriginPath(value: string): boolean {
 function isExactOrigin(value: string, origin: string): boolean {
   try {
     const parsed = new URL(value);
-    return parsed.origin === origin && (parsed.pathname === '' || parsed.pathname === '/');
+    return (
+      parsed.origin === origin &&
+      (parsed.pathname === '' || parsed.pathname === '/')
+    );
   } catch {
     return value === origin;
   }
@@ -179,7 +209,8 @@ function buildProviderEntry(
     ? { apiKey: `{env:${BYOK_OPENCODE_API_KEY_ENV}}` }
     : {};
   const usesAzureOpenAICompatiblePath =
-    protocol === 'azure' && /\/openai\/v\d+(?:$|\/)/.test(safeUrlPathname(baseUrl));
+    protocol === 'azure' &&
+    /\/openai\/v\d+(?:$|\/)/.test(safeUrlPathname(baseUrl));
   switch (protocol) {
     case 'anthropic':
       return {

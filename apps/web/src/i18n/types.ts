@@ -16,8 +16,13 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.connection': string;
   'modelConnections.unavailable': string;
+  'modelConnections.available': string;
+  'modelConnections.checking': string;
+  'modelConnections.unknown': string;
+  'modelConnections.incomplete': string;
   'modelConnections.modelsFailed': string;
   'modelConnections.customModel': string;
+  'modelConnections.useModel': string;
   'modelConnections.manage': string;
   'modelConnections.provider': string;
   'modelConnections.name': string;

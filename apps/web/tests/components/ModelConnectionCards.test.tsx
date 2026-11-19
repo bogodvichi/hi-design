@@ -3,22 +3,228 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ModelConnectionCards } from '../../src/components/ModelConnectionCards';
-const fixture = vi.hoisted(() => ({ save: vi.fn(), connections: [{ id: 'lanz', name: 'Lanz', protocol: 'openai', baseUrl: 'https://lanz.test/v1', model: 'original', requiresApiKey: true, apiKeyConfigured: true }] }));
-vi.mock('../../src/i18n', () => { const t = (key: string) => key; return { useT: () => t }; });
-vi.mock('../../src/state/model-connections', () => ({ useModelConnections: () => fixture.connections, saveModelConnection: fixture.save, refreshModelConnections: vi.fn() }));
-afterEach(() => { cleanup(); fixture.save.mockReset(); });
+import { ModelConnectionForm } from '../../src/components/ModelConnectionForm';
+vi.mock('../../src/media/aihubmix-image-models', () => ({
+  useByokImageModelOptions: () => [{ id: 'image-a', label: 'Image A' }],
+  useByokVideoModelOptions: () => [{ id: 'video-a', label: 'Video A' }],
+  useByokSpeechModelOptions: () => [{ id: 'speech-a', label: 'Speech A' }],
+}));
+const fixture = vi.hoisted(() => ({
+  save: vi.fn(),
+  connections: [
+    {
+      id: 'lanz',
+      name: 'Lanz',
+      protocol: 'openai',
+      baseUrl: 'https://lanz.test/v1',
+      model: 'original',
+      requiresApiKey: true,
+      apiKeyConfigured: true,
+      availability: 'available',
+    },
+  ],
+}));
+vi.mock('../../src/i18n', () => {
+  const t = (key: string) => key;
+  return { useT: () => t };
+});
+vi.mock('../../src/state/model-connections', () => ({
+  useModelConnections: () => fixture.connections,
+  saveModelConnection: fixture.save,
+  refreshModelConnections: vi.fn(),
+}));
+afterEach(() => {
+  cleanup();
+  fixture.save.mockReset();
+});
 it('retains an existing secret when editing the model and collapses only after save completes', async () => {
   let finish!: () => void;
-  fixture.save.mockImplementation(() => new Promise<void>(resolve => { finish = resolve; }));
+  fixture.save.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
   render(<ModelConnectionCards />);
-  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.configure' }));
-  fireEvent.change(screen.getByLabelText('inlineSwitcher.modelLabel'), { target: { value: 'replacement' } });
+  fireEvent.click(
+    screen.getByRole('button', { name: 'modelConnections.configure' }),
+  );
+  fireEvent.click(
+    screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }),
+  );
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'replacement' } });
+  fireEvent.keyDown(search, { key: 'Enter' });
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
   expect(screen.getByLabelText('inlineSwitcher.modelLabel')).toBeTruthy();
-  expect(fixture.save.mock.calls[0]?.[1]).toMatchObject({ id: 'lanz', model: 'replacement' });
+  expect(fixture.save.mock.calls[0]?.[1]).toMatchObject({
+    id: 'lanz',
+    model: 'replacement',
+  });
   expect(fixture.save.mock.calls[0]?.[1]).not.toHaveProperty('apiKey');
   finish();
   await screen.findByRole('button', { name: 'modelConnections.configure' });
   // The editor disappears only after persistence resolves.
-  await vi.waitFor(() => expect(screen.queryByLabelText('inlineSwitcher.modelLabel')).toBeNull());
+  await vi.waitFor(() =>
+    expect(screen.queryByLabelText('inlineSwitcher.modelLabel')).toBeNull(),
+  );
+});
+
+it('changes protocol-specific fields when switching provider presets and saves Azure deployment settings', async () => {
+  fixture.save.mockResolvedValue(undefined);
+  render(
+    <ModelConnectionForm
+      initial={{
+        id: 'new',
+        name: 'OpenAI',
+        protocol: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        model: '',
+      }}
+      onClose={() => {}}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole('combobox', { name: 'modelConnections.provider' }),
+  );
+  fireEvent.click(screen.getByRole('option', { name: 'Azure OpenAI' }));
+  expect(
+    screen.queryByRole('combobox', { name: 'inlineSwitcher.modelLabel' }),
+  ).toBeNull();
+  fireEvent.change(screen.getByLabelText('settings.baseUrl'), {
+    target: { value: 'https://resource.openai.azure.com' },
+  });
+  fireEvent.change(screen.getByLabelText('settings.apiKey'), {
+    target: { value: 'test-key' },
+  });
+  fireEvent.change(screen.getByLabelText('settings.azureDeploymentModel'), {
+    target: { value: 'deployment-one' },
+  });
+  fireEvent.change(screen.getByLabelText('settings.apiVersion'), {
+    target: { value: '2024-10-21' },
+  });
+  fireEvent.change(screen.getByLabelText('settings.maxTokens'), {
+    target: { value: '8192' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  expect(fixture.save).toHaveBeenCalledWith(
+    'new',
+    expect.objectContaining({
+      protocol: 'azure',
+      model: 'deployment-one',
+      apiVersion: '2024-10-21',
+      maxTokens: 8192,
+    }),
+  );
+});
+
+it('restores gateway media fields and retains independent defaults in the saved connection', () => {
+  fixture.save.mockResolvedValue(undefined);
+  render(
+    <ModelConnectionForm
+      initial={{
+        id: 'gateway',
+        name: 'AIHubMix',
+        protocol: 'aihubmix',
+        baseUrl: 'https://aihubmix.com/v1',
+        model: 'chat-a',
+        apiKey: 'test-key',
+        byokVideoModel: 'video-a',
+      }}
+      onClose={() => {}}
+    />,
+  );
+  expect(screen.queryByLabelText('settings.baseUrl')).toBeNull();
+  expect(
+    screen.getByRole('combobox', { name: 'settings.byokImageModel' }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole('combobox', { name: 'settings.byokVideoModel' })
+      .textContent,
+  ).toContain('Video A');
+  fireEvent.click(
+    screen.getByRole('combobox', { name: 'settings.byokSpeechVoice' }),
+  );
+  fireEvent.click(screen.getByRole('option', { name: 'nova' }));
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  expect(fixture.save).toHaveBeenCalledWith(
+    'gateway',
+    expect.objectContaining({
+      byokVideoModel: 'video-a',
+      byokSpeechVoice: 'nova',
+    }),
+  );
+});
+
+it('keeps failed edits open and shows a persistence error', async () => {
+  fixture.save.mockRejectedValue(new Error('Cannot save connection'));
+  render(<ModelConnectionCards />);
+  fireEvent.click(
+    screen.getByRole('button', { name: 'modelConnections.configure' }),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Cannot save connection',
+  );
+  expect(
+    screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }),
+  ).toBeTruthy();
+});
+
+it('shows availability rather than credential configuration', () => {
+  render(<ModelConnectionCards />);
+  expect(screen.getByText('modelConnections.available')).toHaveAttribute(
+    'data-availability',
+    'available',
+  );
+  expect(screen.queryByText('modelConnections.configured')).toBeNull();
+  expect(screen.getByText('modelConnections.available').querySelector('[aria-hidden="true"]')).toBeTruthy();
+  expect(screen.getByText('Lanz').nextElementSibling).toBe(screen.getByText('modelConnections.available'));
+});
+
+it('pins Lanz above subsequently configured providers regardless of storage order', () => {
+  const original = [...fixture.connections];
+  fixture.connections.unshift({ ...original[0]!, id: 'other', name: 'Other' });
+  try {
+    const { container } = render(<ModelConnectionCards />);
+    expect([...container.querySelectorAll('section strong')].map((node) => node.textContent))
+      .toEqual(['Lanz', 'Other']);
+  } finally {
+    fixture.connections.splice(0, fixture.connections.length, ...original);
+  }
+});
+
+it('cannot save an incomplete provider until a model and required credentials are entered', () => {
+  fixture.save.mockResolvedValue(undefined);
+  render(
+    <ModelConnectionForm
+      initial={{
+        id: 'new',
+        name: 'OpenAI',
+        protocol: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        model: '',
+      }}
+      onClose={() => {}}
+    />,
+  );
+  const save = screen.getByRole('button', { name: 'common.save' });
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('settings.apiKey'), {
+    target: { value: 'test-key' },
+  });
+  expect(save).toBeDisabled();
+  fireEvent.click(
+    screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }),
+  );
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'custom-model' } });
+  fireEvent.keyDown(search, { key: 'Enter' });
+  expect(save).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('settings.apiKey'), {
+    target: { value: '' },
+  });
+  expect(save).toBeDisabled();
+  fireEvent.click(save);
+  expect(fixture.save).not.toHaveBeenCalled();
 });

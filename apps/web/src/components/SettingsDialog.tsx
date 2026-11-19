@@ -1,3 +1,4 @@
+import { API_KEY_CONSOLE_LINKS } from '../state/apiProtocols';
 import { ModelConnectionCards } from './ModelConnectionCards';
 import { applyApiProtocolConfig, currentApiProtocolConfig, defaultApiProtocolConfig, switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 export { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
@@ -5,7 +6,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useAuth } from '../auth/LoginGate';
 import { applyLanzAccountConfig, isLanzBaseUrl } from '../state/lanz-account';
 import { Button, VisuallyHidden } from '@open-design/components';
-import styles from './SettingsDialog.module.css';
 import type {
   AmrWalletSnapshot,
   WorkspaceCollabContext,
@@ -774,40 +774,6 @@ function byokDraftBaseUrlHost(value: string): string | undefined {
   }
 }
 
-const API_KEY_CONSOLE_LINKS: Record<ApiProtocol, { host: string; url: string }> = {
-  anthropic: {
-    host: 'console.anthropic.com',
-    url: 'https://console.anthropic.com/settings/keys',
-  },
-  openai: {
-    host: 'platform.openai.com',
-    url: 'https://platform.openai.com/api-keys',
-  },
-  azure: {
-    host: 'portal.azure.com',
-    url: 'https://portal.azure.com/',
-  },
-  google: {
-    host: 'aistudio.google.com',
-    url: 'https://aistudio.google.com/apikey',
-  },
-  ollama: {
-    host: 'ollama.com',
-    url: 'https://ollama.com/settings/keys',
-  },
-  senseaudio: {
-    host: 'docs.senseaudio.cn',
-    url: 'https://docs.senseaudio.cn',
-  },
-  aihubmix: {
-    host: 'aihubmix.com',
-    url: 'https://aihubmix.com/?aff=JA1e',
-  },
-  bedrock: {
-    host: 'aws.amazon.com',
-    url: 'https://aws.amazon.com/bedrock/',
-  },
-};
 
 const AGENT_SHORT_DESCRIPTIONS: Record<string, string> = {
   claude: 'Anthropic official CLI',
@@ -1290,7 +1256,7 @@ export function SettingsDialog({
   initialSection = 'general',
   initialHighlight = null,
   persistedProjectWorkspaceId = null,
-  onPersist,
+  onPersist: persistConfiguration,
   onPersistComposioKey,
   composioConfigLoading = false,
  onClose,
@@ -1306,6 +1272,11 @@ export function SettingsDialog({
   onProviderModelsCacheChange,
   onDraftChange,
 }: Props) {
+  // Browsing CLI configuration must preserve the composer's new-chat default.
+  const onPersist = useCallback<Props['onPersist']>((next, options) =>
+    persistConfiguration({ ...next, mode: initial.mode, agentId: initial.agentId,
+      executionSelection: initial.executionSelection }, options),
+    [persistConfiguration, initial.mode, initial.agentId, initial.executionSelection]);
   const { t, locale, setLocale } = useI18n();
   const { lanzAccount } = useAuth();
   const analytics = useAnalytics();
@@ -1334,8 +1305,8 @@ export function SettingsDialog({
   });
 
   useEffect(() => {
-    onDraftChange?.(cfg);
-  }, [cfg, onDraftChange]);
+    onDraftChange?.({ ...cfg, mode: initial.mode, agentId: initial.agentId, executionSelection: initial.executionSelection });
+  }, [cfg, onDraftChange, initial.mode, initial.agentId, initial.executionSelection]);
 
   // settings_view — fire on dialog open and on every section switch so the
   // configuration funnel can see which section the user spent time in.
@@ -4137,9 +4108,6 @@ export function SettingsDialog({
                 >
                   <span className="seg-title">
                     {t('settings.localCli')}
-                    {cfg.mode === 'daemon' ? (
-                      <span className={styles.currentMode}>{t('settings.modeInUse')}</span>
-                    ) : null}
                   </span>
                   <span className="seg-meta">
                     {daemonLive
@@ -4159,9 +4127,6 @@ export function SettingsDialog({
                 >
                   <span className="seg-title">
                     {t('settings.modeApiMeta')}
-                    {cfg.mode === 'api' ? (
-                      <span className={styles.currentMode}>{t('settings.modeInUse')}</span>
-                    ) : null}
                   </span>
                   <span className="seg-meta">{t('settings.modeApi')}</span>
                 </button>

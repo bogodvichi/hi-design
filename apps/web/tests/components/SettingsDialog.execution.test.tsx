@@ -565,12 +565,11 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
     cleanup();
     vi.unstubAllGlobals();
   });
-  it.each(['daemon', 'api'] as const)('marks only the selected %s execution mode as currently in use', (mode) => {
+  it.each(['daemon', 'api'] as const)('shows the %s configuration tab without a current-use badge', (mode) => {
     renderSettingsDialog({ mode, agentId: 'codex' });
     const activeTab = screen.getByRole('tab', { name: mode === 'daemon' ? /Local CLI/i : /API providers/i });
 
-    expect(within(activeTab).getByText(en['settings.modeInUse'])).toBeTruthy();
-    expect(screen.getAllByText(en['settings.modeInUse'])).toHaveLength(1);
+    expect(screen.queryByText(en['settings.modeInUse'])).toBeNull();
   });
 
   it('browses API connections without replacing the current CLI selection', async () => {
@@ -578,8 +577,7 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
     fireEvent.click(screen.getByRole('tab', { name: /API providers/i }));
 
     expect(screen.getByRole('tab', { name: /API providers/i })).toHaveAttribute('aria-selected', 'true');
-    expect(within(screen.getByRole('tab', { name: /Local CLI/i })).getByText(en['settings.modeInUse'])).toBeTruthy();
-    expect(screen.getAllByText(en['settings.modeInUse'])).toHaveLength(1);
+    expect(screen.queryByText(en['settings.modeInUse'])).toBeNull();
     expect(screen.getByRole('button', { name: en['modelConnections.add'] })).toBeTruthy();
     expect(onPersist.mock.calls.every(([config]) => config.mode === 'daemon')).toBe(true);
   });
@@ -589,8 +587,7 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI/i }));
 
     const activeTab = screen.getByRole('tab', { name: /API providers/i });
-    expect(within(activeTab).getByText(en['settings.modeInUse'])).toBeTruthy();
-    expect(screen.getAllByText(en['settings.modeInUse'])).toHaveLength(1);
+    expect(screen.queryByText(en['settings.modeInUse'])).toBeNull();
     expect(screen.getByRole('tab', { name: /Local CLI/i })).toHaveAttribute('aria-selected', 'true');
     expect(onPersist.mock.calls.every(([config]) => config.mode === 'api')).toBe(true);
   });
@@ -638,7 +635,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     vi.unstubAllGlobals();
   });
 
-  it('lets users switch to Local CLI, select an installed agent, and autosave', async () => {
+  it('lets users configure an installed CLI while preserving the new-chat default', async () => {
     const installed = availableAgents[0]!;
     const unavailable: AgentInfo = {
       id: 'kimi',
@@ -692,7 +689,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
       onPersist,
       expect.objectContaining({
         mode: 'daemon',
-        agentId: 'codex',
+        agentId: null,
       }),
       {},
     );

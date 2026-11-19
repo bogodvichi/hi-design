@@ -1,5 +1,5 @@
 import type { ModelConnectionsResponse } from '@open-design/contracts';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import express from 'express';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -23,7 +23,11 @@ it('uses the same redacted HTTP connection catalogue for UI and CLI', async () =
   const app = express();
   app.use(express.json());
   let gates = 0;
+  const testConnection = vi
+    .fn()
+    .mockResolvedValue({ ok: true, kind: 'success' });
   registerModelConnectionRoutes(app, {
+    testConnection,
     paths: { RUNTIME_DATA_DIR: dir },
     http: {
       requireLocalDaemonRequest: (_req, _res, next) => {
@@ -67,6 +71,28 @@ it('uses the same redacted HTTP connection catalogue for UI and CLI', async () =
     }),
   });
   expect(invalid.status).toBe(400);
+  const incomplete = await fetch(`${base}/incomplete`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Incomplete',
+      protocol: 'openai',
+      baseUrl: 'https://example.test/v1',
+      model: '',
+      apiKey: 'key',
+    }),
+  });
+  expect(incomplete.status).toBe(400);
+  const checked = await (
+    await fetch(`${base}/custom/test`, { method: 'POST' })
+  ).json();
+  expect(checked).toMatchObject({
+    availability: 'available',
+    checkedAt: expect.any(Number),
+  });
+  expect(JSON.stringify(checked)).not.toContain('never-return-this');
+  await fetch(`${base}/custom/test`, { method: 'POST' });
+  expect(testConnection).toHaveBeenCalledTimes(1);
   const catalogue = (await (
     await fetch(base)
   ).json()) as ModelConnectionsResponse;
@@ -74,10 +100,35 @@ it('uses the same redacted HTTP connection catalogue for UI and CLI', async () =
     catalogue.connections.find((c: { id: string }) => c.id === 'custom')
       ?.apiKeyConfigured,
   ).toBe(true);
+  expect(
+    catalogue.connections.find((c) => c.id === 'custom')?.availability,
+  ).toBe('available');
+  await fetch(`${base}/custom`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Custom',
+      protocol: 'openai',
+      baseUrl: 'https://example.test/v1',
+      model: 'm',
+      apiKey: 'rotated-key',
+    }),
+  });
+  const invalidated = (await (
+    await fetch(base)
+  ).json()) as ModelConnectionsResponse;
+  expect(
+    invalidated.connections.find((c) => c.id === 'custom')?.availability,
+  ).toBe('unknown');
+  testConnection.mockResolvedValue({ ok: false, kind: 'auth_failed' });
+  expect(
+    await (await fetch(`${base}/custom/test`, { method: 'POST' })).json(),
+  ).toMatchObject({ availability: 'unavailable' });
+  expect(testConnection).toHaveBeenCalledTimes(2);
   expect((await fetch(`${base}/custom`, { method: 'DELETE' })).ok).toBe(true);
   expect(
     ((await (await fetch(base)).json()) as ModelConnectionsResponse)
       .connections,
   ).toHaveLength(1);
-  expect(gates).toBe(6);
+  expect(gates).toBe(12);
 });

@@ -20,35 +20,11 @@
   color: inherit;
   background: var(--bg);
 }
-.cards {
-  display: grid;
-  gap: 12px;
-  padding: 12px 0;
-}
-.card {
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 14px;
-  display: grid;
-  gap: 12px;
-}
-.summary {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-}
-.meta {
-  font-size: 12px;
-  opacity: 0.7;
-  overflow-wrap: anywhere;
-}
-.actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
 .error {
   color: var(--error, var(--text));
   font-size: 12px;
+}
+
+.picker :global(.model-select-searchable__value) {
+  justify-content: flex-start;
 }

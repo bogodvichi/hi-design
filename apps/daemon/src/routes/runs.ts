@@ -1766,8 +1766,16 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
             baseUrl: connection.baseUrl,
             apiKey,
             apiVersion: connection.apiVersion,
+            maxTokens: connection.maxTokens,
             requiresApiKey: connection.requiresApiKey,
             model: selection.model,
+          };
+          requestBody.byokMediaDefaults = {
+            imageModel: connection.byokImageModel,
+            videoModel: connection.byokVideoModel,
+            speechModel: connection.byokSpeechModel,
+            speechVoice: connection.byokSpeechVoice,
+            ...(requestBody.byokMediaDefaults ?? {}),
           };
         } catch {
           return sendApiError(res, 400, 'BAD_REQUEST', 'Selected API connection is unavailable or unconfigured');
