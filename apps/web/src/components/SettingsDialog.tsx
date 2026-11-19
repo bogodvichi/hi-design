@@ -1,5 +1,7 @@
 import { API_KEY_CONSOLE_LINKS } from '../state/apiProtocols';
 import { ModelConnectionCards } from './ModelConnectionCards';
+import connectionFormStyles from './ModelConnectionForm.module.css';
+import cliCardStyles from './SettingsCliCards.module.css';
 import { applyApiProtocolConfig, currentApiProtocolConfig, defaultApiProtocolConfig, switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 export { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -3598,7 +3600,8 @@ export function SettingsDialog({
     // and simply fills in, rather than popping in seconds later.
     if (selected.id === 'amr' && !hasModels && amrCardSignedIn) {
       return (
-        <div className="agent-card-config">
+        <div className={`${connectionFormStyles.form} ${cliCardStyles.form}`}>
+          <div className={connectionFormStyles.fields}>
           <label className="field">
             <span className="field-label">
               {t('settings.modelPicker')}
@@ -3621,6 +3624,7 @@ export function SettingsDialog({
               </div>
             </div>
           </label>
+          </div>
         </div>
       );
     }
@@ -3705,7 +3709,8 @@ export function SettingsDialog({
         ? t('settings.modelSourceLive')
         : t('settings.modelSourceFallback');
     return (
-      <div className="agent-card-config">
+      <div className={`${connectionFormStyles.form} ${cliCardStyles.form}`}>
+        <div className={connectionFormStyles.fields}>
         {hasModels ? (
           <>
             <label className="field">
@@ -3841,6 +3846,7 @@ export function SettingsDialog({
             </div>
           </label>
         ) : null}
+        </div>
       </div>
     );
   };
@@ -4371,7 +4377,7 @@ export function SettingsDialog({
                               ref={isAmrAgent ? amrCardRef : undefined}
                               data-testid={`settings-agent-card-${a.id}`}
                               className={
-                                'agent-card agent-card-installed' +
+                                `agent-card agent-card-installed ${cliCardStyles.card}` +
                                 (active ? ' active' : '') +
                                 (needsSetup ? ' agent-card-needs-setup' : '') +
                                 (amrHighlighted ? ' agent-card--amr-highlight' : '')
