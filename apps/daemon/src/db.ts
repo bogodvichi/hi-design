@@ -1242,6 +1242,29 @@ export function listWorkspaceProjects(db: SqliteDb, workspaceId: string) {
 }
 
 /**
+ * Latest live project activity for each workspace. Directory rows do not
+ * consistently carry a project timestamp, so the workspace search surface folds
+ * in this local aggregate as a fallback.
+ */
+export function listWorkspaceActivity(db: SqliteDb): Map<string, number> {
+  const rows = db
+    .prepare(
+      `SELECT wp.workspace_id AS workspaceId,
+              MAX(MAX(p.updated_at, wp.updated_at)) AS updatedAt
+         FROM workspace_projects wp
+         JOIN projects p ON p.id = wp.project_id
+        WHERE wp.resource_state <> 'deleted'
+        GROUP BY wp.workspace_id`,
+    )
+    .all() as Array<{ workspaceId: string; updatedAt: number }>;
+  return new Map(
+    rows
+      .filter((entry) => Number.isFinite(entry.updatedAt) && entry.updatedAt > 0)
+      .map((entry) => [entry.workspaceId, entry.updatedAt]),
+  );
+}
+
+/**
  * Every project's workspace, as one map. The bulk form of
  * {@link getWorkspaceProjectByProjectId}, for list endpoints that would
  * otherwise issue one lookup per project on a hot path.

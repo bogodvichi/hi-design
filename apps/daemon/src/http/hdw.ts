@@ -907,6 +907,11 @@ export interface HdwTeam {
   joined_at: string;
 }
 
+export interface HdwTeamDetail {
+  workspace_id: string;
+  updated_at?: string | null;
+}
+
 export class HdwTeamDirectoryUnavailableError extends Error {
   constructor() {
     super('Team directory is temporarily unavailable');
@@ -951,6 +956,29 @@ export async function fetchHdwTeams(dataDir: string | undefined): Promise<HdwTea
   // Let callers keep their last successful view and retry after recovery.
   if (!Array.isArray(data?.teams)) throw new HdwTeamDirectoryUnavailableError();
   return data.teams;
+}
+
+/**
+ * Read the authoritative workspace row timestamp. The membership list omits
+ * `workspaces.updated_at`, but the per-workspace detail endpoint exposes it.
+ * This is best-effort: callers can still fall back to task activity.
+ */
+export async function fetchHdwTeamUpdatedAt(
+  dataDir: string | undefined,
+  workspaceId: string,
+): Promise<number | null> {
+  if (!dataDir || !workspaceId.trim()) return null;
+  const session = readSsoConfigFile(dataDir);
+  const username = session?.username?.trim() ?? '';
+  if (!username) return null;
+  const data = await hdwGet<HdwTeamDetail>(
+    `/team/${encodeURIComponent(workspaceId)}`,
+    { username },
+    session?.cookies,
+  );
+  if (typeof data?.updated_at !== 'string') return null;
+  const updatedAt = Date.parse(data.updated_at);
+  return Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : null;
 }
 
 export interface HdwSharedSpaceInfo {

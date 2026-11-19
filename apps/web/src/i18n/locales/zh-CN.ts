@@ -1632,6 +1632,12 @@ export const zhCN: Dict = {
   "recentProjects.clearFilters": "清除筛选",
   "recentProjects.searchPlaceholder": "搜索最近任务",
   "recentProjects.noResults": "未找到任务",
+  "projectSearch.recentTasks": "最近任务",
+  "projectSearch.recentSearches": "最近搜索",
+  "projectSearch.searchResults": "搜索结果",
+  "projectSearch.task": "任务",
+  "projectSearch.project": "项目",
+  "projectSearch.irdms": "IRDMS",
   "pluginsHome.title": "社区",
   "pluginsHome.subtitle":
     "当前运行环境内置的 HiDesign 工作流。选择一个加载 starter prompt，或浏览插件市场查看更多。",

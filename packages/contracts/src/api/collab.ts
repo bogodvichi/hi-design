@@ -467,6 +467,8 @@ export interface WorkspaceDirectoryItem {
   isSharedSpace?: boolean;
   /** IRDMS/normal classification derived from the bound reference. */
   workspaceKind?: WorkspaceKind;
+  /** Latest workspace or project activity, epoch milliseconds. */
+  updatedAt?: number;
 }
 
 /** GET /api/workspace/directory. OD's local workspace switcher data source. */
