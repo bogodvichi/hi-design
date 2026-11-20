@@ -51,7 +51,7 @@ export function LibraryModal({ title, hint, children, footer, onClose }: {
   const rootRef = useLibraryDialogFocus();
   return createPortal(
     <div ref={rootRef}>
-      <Dialog className={styles.dialog} ariaLabelledBy={titleId} ariaDescribedBy={hint ? hintId : undefined} onClose={onClose} closeOnEscape>
+      <Dialog backdropClassName={styles.backdrop} className={styles.dialog} ariaLabelledBy={titleId} ariaDescribedBy={hint ? hintId : undefined} onClose={onClose} closeOnEscape>
         <DialogHeader>
           <div><DialogTitle id={titleId}>{title}</DialogTitle>{hint && <DialogDescription id={hintId}>{hint}</DialogDescription>}</div>
           <Button size="icon" variant="ghost" data-dialog-part="close" aria-label={t('workspaceLibrary.close')} onClick={onClose}><Icon name="close" size={18} /></Button>
