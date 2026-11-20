@@ -8768,6 +8768,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         // the run. The daemon consumes it for this request only.
         const byokChatProvider = byokOpenCodeProvider
           ? {
+              connectionId: config.executionSelection?.kind === 'api' ? config.executionSelection.connectionId : undefined,
               provider: byokOpenCodeProvider.protocol,
               apiKey: byokOpenCodeProvider.apiKey,
               baseUrl: byokOpenCodeProvider.baseUrl,
@@ -8784,7 +8785,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 userMessage: userText,
                 projectId: project.id,
                 conversationId: runConversationId,
-                byokChatProvider,
+                chatProvider: byokChatProvider,
               }),
             });
           } catch {

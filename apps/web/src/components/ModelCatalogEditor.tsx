@@ -1,29 +1,86 @@
+import { useRef, useState } from 'react';
 import type { ConnectionModelDefinition } from '@open-design/contracts';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
+import { Icon } from './Icon';
 import styles from './ModelCatalogEditor.module.css';
-export function ModelCatalogEditor({ models, onChange, onReset }: {
-  models: ConnectionModelDefinition[]; onChange: (models: ConnectionModelDefinition[]) => void; onReset: () => void;
+
+export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, onFetch, fetching, canFetch }: {
+  models: ConnectionModelDefinition[]; selectedModel: string;
+  onChange: (models: ConnectionModelDefinition[], selectedModel: string) => void;
+  onReset: () => void; onFetch?: () => void; fetching: boolean; canFetch: boolean;
 }) {
   const t = useT();
-  const update = (index: number, patch: Partial<ConnectionModelDefinition>) => onChange(models.map((m, i) => i === index ? { ...m, ...patch } : m));
-  const move = (index: number, offset: number) => { const next = [...models]; [next[index], next[index + offset]] = [next[index + offset]!, next[index]!]; onChange(next); };
+  const [expanded, setExpanded] = useState<number | null>(null);
+  const dragged = useRef<{ index: number; x: number; y: number; target: number | null } | null>(null);
+  const rows = useRef<(HTMLDivElement | null)[]>([]);
+  const [dropTarget, setDropTarget] = useState<number | null>(null);
+  const update = (index: number, patch: Partial<ConnectionModelDefinition>) => {
+    const next = models.map((m, i) => i === index ? { ...m, ...patch } : m);
+    onChange(next, models[index]?.id === selectedModel ? next[index]!.id : selectedModel);
+  };
+  const move = (index: number, target: number) => {
+    if (target < 0 || target >= models.length || target === index) return;
+    const next = [...models];
+    next.splice(target, 0, next.splice(index, 1)[0]!);
+    setExpanded(null); onChange(next, selectedModel);
+  };
   return <div className={styles.catalog}>
-    <div className={styles.header}><span>{t('modelConnections.catalog')}</span><Button onClick={onReset}>{t('modelConnections.restoreCatalog')}</Button></div>
-    {models.map((model, index) => <details className={styles.row} key={index}>
-      <summary>{model.label || model.id || t('modelConnections.newModel')}</summary>
-      <div className={styles.fields}>
-        <label className="field"><span>{t('modelConnections.modelId')}</span><input value={model.id} onChange={e => update(index, { id: e.target.value })} /></label>
-        <label className="field"><span>{t('modelConnections.displayName')}</span><input value={model.label} placeholder={model.id} onChange={e => update(index, { label: e.target.value })} /></label>
+    <div className={styles.header}>
+      <span>{t('modelConnections.catalog')}</span>
+      <div className={styles.actions}>
+        <Button onClick={onReset}>{t('modelConnections.restoreCatalog')}</Button>
+        {onFetch && <Button disabled={fetching || !canFetch} onClick={onFetch}>{t(fetching ? 'settings.fetchModelsRunning' : 'settings.fetchModels')}</Button>}
+      </div>
+    </div>
+    {models.map((model, index) => <div className={styles.row} key={index}
+      ref={element => { rows.current[index] = element; }}
+      data-drop-target={dropTarget === index || undefined}>
+      <div className={styles.line}>
+        <button type="button" className={styles.grip} aria-label={t('modelConnections.reorderModel')} title={t('modelConnections.reorderModel')}
+          onPointerDown={event => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            event.currentTarget.focus();
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            dragged.current = { index, x: event.clientX, y: event.clientY, target: null };
+          }}
+          onPointerMove={event => {
+            const drag = dragged.current;
+            if (!drag || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+            const target = rows.current.slice(0, models.length).findIndex(row => {
+              const rect = row?.getBoundingClientRect();
+              return rect && event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
+            });
+            drag.target = target < 0 ? null : target;
+            setDropTarget(drag.target);
+          }}
+          onPointerUp={event => {
+            const drag = dragged.current;
+            dragged.current = null; setDropTarget(null);
+            event.currentTarget.releasePointerCapture?.(event.pointerId);
+            if (drag?.target !== null && drag?.target !== undefined) move(drag.index, drag.target);
+          }}
+          onLostPointerCapture={() => { dragged.current = null; setDropTarget(null); }}
+          onPointerCancel={() => { dragged.current = null; setDropTarget(null); }}
+          onKeyDown={event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); move(index, index + (event.key === 'ArrowUp' ? -1 : 1)); } }}>
+          <Icon name="grip-dots" size={16} />
+        </button>
+        <input aria-label={t('modelConnections.modelId')} placeholder={t('modelConnections.modelId')} value={model.id} onChange={e => update(index, { id: e.target.value })} />
+        <input aria-label={t('modelConnections.displayName')} placeholder={t('modelConnections.displayName')} value={model.label} onChange={e => update(index, { label: e.target.value })} />
+        <button type="button" className={styles.default} aria-label={t('modelConnections.defaultModel')} title={t('modelConnections.defaultModel')} aria-pressed={model.id === selectedModel && Boolean(model.id)}
+          disabled={!model.id.trim()} onClick={() => onChange(models, model.id)}><Icon name="check" size={14} /><span>{t('modelConnections.defaultModel')}</span></button>
+        <button type="button" aria-label={t('modelConnections.modelLimits')} title={t('modelConnections.modelLimits')} aria-expanded={expanded === index} onClick={() => setExpanded(expanded === index ? null : index)}><Icon name={expanded === index ? 'chevron-down' : 'chevron-right'} size={16} /></button>
+        <button type="button" aria-label={t('modelConnections.remove')} title={t('modelConnections.remove')} onClick={() => {
+          const next = models.filter((_, i) => i !== index);
+          setExpanded(null); onChange(next, model.id === selectedModel ? next[0]?.id ?? '' : selectedModel);
+        }}><Icon name="trash" size={15} /></button>
+      </div>
+      {expanded === index && <div className={styles.fields}>
         <label className="field"><span>{t('modelConnections.contextWindow')}</span><input type="number" min={1} value={model.contextWindow ?? ''} onChange={e => update(index, { contextWindow: e.target.value ? Number(e.target.value) : undefined })} /></label>
         <label className="field"><span>{t('settings.maxTokens')}</span><input type="number" min={1} value={model.maxOutputTokens ?? ''} onChange={e => update(index, { maxOutputTokens: e.target.value ? Number(e.target.value) : undefined })} /></label>
-      </div>
-      <div className={styles.actions}>
-        <Button disabled={index === 0} onClick={() => move(index, -1)}>{t('modelConnections.moveUp')}</Button>
-        <Button disabled={index === models.length - 1} onClick={() => move(index, 1)}>{t('modelConnections.moveDown')}</Button>
-        <Button onClick={() => onChange(models.filter((_, i) => i !== index))}>{t('modelConnections.remove')}</Button>
-      </div>
-    </details>)}
-    <Button onClick={() => onChange([...models, { id: '', label: '' }])}>{t('modelConnections.addModel')}</Button>
+      </div>}
+    </div>)}
+    <Button className={styles.add} onClick={() => { setExpanded(null); onChange([...models, { id: '', label: '' }], selectedModel); }}><Icon name="plus" size={14} />{t('modelConnections.addModel')}</Button>
   </div>;
 }

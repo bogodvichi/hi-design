@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelConnectionCards } from '../../src/components/ModelConnectionCards';
+import { ModelCatalogEditor } from '../../src/components/ModelCatalogEditor';
 import { ModelConnectionForm } from '../../src/components/ModelConnectionForm';
 vi.mock('../../src/media/aihubmix-image-models', () => ({
   useByokImageModelOptions: () => [{ id: 'image-a', label: 'Image A' }],
@@ -33,7 +34,9 @@ vi.mock('../../src/state/model-connections', () => ({
   saveModelConnection: fixture.save,
   refreshModelConnections: vi.fn(),
 }));
+beforeEach(() => { vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ extraction: null, connectionModels: {} }) })); });
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   fixture.save.mockReset();
 });
@@ -49,14 +52,9 @@ it('retains an existing secret when editing the model and collapses only after s
   fireEvent.click(
     screen.getByRole('button', { name: 'modelConnections.configure' }),
   );
-  fireEvent.click(
-    screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }),
-  );
-  const search = screen.getByRole('searchbox');
-  fireEvent.change(search, { target: { value: 'replacement' } });
-  fireEvent.keyDown(search, { key: 'Enter' });
+  fireEvent.change(screen.getAllByLabelText('modelConnections.modelId')[0]!, { target: { value: 'replacement' } });
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
-  expect(screen.getByLabelText('inlineSwitcher.modelLabel')).toBeTruthy();
+  expect(screen.getAllByLabelText('modelConnections.modelId')[0]).toBeTruthy();
   expect(fixture.save.mock.calls[0]?.[1]).toMatchObject({
     id: 'lanz',
     model: 'replacement',
@@ -66,7 +64,7 @@ it('retains an existing secret when editing the model and collapses only after s
   await screen.findByRole('button', { name: 'modelConnections.configure' });
   // The editor disappears only after persistence resolves.
   await vi.waitFor(() =>
-    expect(screen.queryByLabelText('inlineSwitcher.modelLabel')).toBeNull(),
+    expect(screen.queryAllByLabelText('modelConnections.modelId')[0] ?? null).toBeNull(),
   );
 });
 
@@ -97,12 +95,15 @@ it('changes protocol-specific fields when switching provider presets and saves A
   fireEvent.change(screen.getByLabelText('settings.apiKey'), {
     target: { value: 'test-key' },
   });
-  fireEvent.change(screen.getByLabelText('settings.azureDeploymentModel'), {
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.addModel' }));
+  fireEvent.change(screen.getAllByLabelText('modelConnections.modelId').at(-1)!, {
     target: { value: 'deployment-one' },
   });
   fireEvent.change(screen.getByLabelText('settings.apiVersion'), {
     target: { value: '2024-10-21' },
   });
+  fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.defaultModel' }).at(-1)!);
+  fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.modelLimits' }).at(-1)!);
   fireEvent.change(screen.getByLabelText('settings.maxTokens'), {
     target: { value: '8192' },
   });
@@ -113,7 +114,7 @@ it('changes protocol-specific fields when switching provider presets and saves A
       protocol: 'azure',
       model: 'deployment-one',
       apiVersion: '2024-10-21',
-      maxTokens: 8192,
+      models: expect.arrayContaining([expect.objectContaining({ id: 'deployment-one', maxOutputTokens: 8192 })]),
     }),
   );
 });
@@ -167,7 +168,7 @@ it('keeps failed edits open and shows a persistence error', async () => {
     'Cannot save connection',
   );
   expect(
-    screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }),
+    screen.getAllByLabelText('modelConnections.modelId')[0],
   ).toBeTruthy();
 });
 
@@ -214,12 +215,7 @@ it('cannot save an incomplete provider until a model and required credentials ar
     target: { value: 'test-key' },
   });
   expect(save).toBeDisabled();
-  fireEvent.click(
-    screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }),
-  );
-  const search = screen.getByRole('searchbox');
-  fireEvent.change(search, { target: { value: 'custom-model' } });
-  fireEvent.keyDown(search, { key: 'Enter' });
+  fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.defaultModel' })[0]!);
   expect(save).toBeEnabled();
   fireEvent.change(screen.getByLabelText('settings.apiKey'), {
     target: { value: '' },
@@ -227,4 +223,18 @@ it('cannot save an incomplete provider until a model and required credentials ar
   expect(save).toBeDisabled();
   fireEvent.click(save);
   expect(fixture.save).not.toHaveBeenCalled();
+});
+
+it('drags a model row while preserving its token limits and the default selection', () => {
+  const models = [{ id: 'a', label: 'A', maxOutputTokens: 8192 }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }];
+  const change = vi.fn();
+  render(<ModelCatalogEditor models={models} selectedModel="a" onChange={change} onReset={() => {}} fetching={false} canFetch={false} />);
+  vi.stubGlobal('PointerEvent', MouseEvent);
+  const handle = screen.getAllByLabelText('modelConnections.reorderModel')[0]!;
+  const destination = screen.getAllByLabelText('modelConnections.modelId')[2]!.parentElement!.parentElement!;
+  destination.getBoundingClientRect = () => ({ left: 0, right: 500, top: 100, bottom: 150 } as DOMRect);
+  fireEvent.pointerDown(handle, { button: 0, clientX: 10, clientY: 10 });
+  fireEvent.pointerMove(handle, { clientX: 10, clientY: 120 });
+  fireEvent.pointerUp(handle, { clientX: 10, clientY: 120 });
+  expect(change).toHaveBeenCalledWith([models[1], models[2], models[0]], 'a');
 });

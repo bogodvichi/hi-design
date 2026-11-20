@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ProviderModelOption } from '@open-design/contracts';
+import type { ConnectionModelDefinition, ProviderModelOption } from '@open-design/contracts';
 import { fetchProviderModels } from '../providers/provider-models';
 import {
   useByokImageModelOptions,
   useByokVideoModelOptions,
   useByokSpeechModelOptions,
 } from '../media/aihubmix-image-models';
-import { MIN_MAX_TOKENS, MAX_MAX_TOKENS } from '../state/maxTokens';
+import { MemoryExecutionPicker, saveConnectionMemoryModel } from './MemoryExecutionPicker';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import { KNOWN_PROVIDERS } from '../state/config';
@@ -41,6 +41,7 @@ export function ModelConnectionForm({
 }) {
   const t = useT();
   const [draft, setDraft] = useState(initial);
+  const [memoryModel, setMemoryModel] = useState<string | null | undefined>(undefined);
   const [presetId, setPresetId] = useState(
     `${initial.protocol}:${initial.baseUrl}`,
   );
@@ -82,7 +83,13 @@ export function ModelConnectionForm({
       .filter((id) => !discoveredModels.some((model) => model.id === id))
       .map((id) => ({ id, label: id })),
   ];
-  const models = draft.models?.map(m => ({ ...m, label: m.label || m.id })) ?? discoveredOptions;
+  const catalog: ConnectionModelDefinition[] = draft.models ?? discoveredOptions.map(m => ({ id: m.id, label: m.label }));
+  // Preserve a custom selected model and its legacy limit when adopting the catalogue.
+  const models = catalog.some(m => m.id === draft.model) || !draft.model
+    ? catalog : [{ id: draft.model, label: draft.model }, ...catalog];
+  const editableModels = models.map(m => ({ ...m,
+    maxOutputTokens: m.maxOutputTokens ?? draft.maxTokens,
+  }));
   const savedKey =
     apiKeyConfigured &&
     initial.protocol === draft.protocol &&
@@ -141,23 +148,25 @@ export function ModelConnectionForm({
       draft.model.trim() &&
       (savedKey || draft.apiKey?.trim() || draft.requiresApiKey === false),
   );
-  const validMaxTokens =
-    draft.maxTokens === undefined ||
-    (Number.isInteger(draft.maxTokens) &&
-      draft.maxTokens >= MIN_MAX_TOKENS &&
-      draft.maxTokens <= MAX_MAX_TOKENS);
+  const validCatalog = editableModels.length > 0 && editableModels.every((m, i) =>
+    m.id.trim() && !editableModels.slice(0, i).some(other => other.id.trim() === m.id.trim())
+    && [m.contextWindow, m.maxOutputTokens].every(v => v === undefined || (Number.isInteger(v) && v > 0 && v <= 10000000))
+    && !(m.contextWindow && m.maxOutputTokens && m.maxOutputTokens > m.contextWindow));
   const save = async () => {
-    if (!complete || !validMaxTokens) return;
+    if (!complete || !validCatalog) return;
     setSaving(true);
     onSavingChange?.(true);
     setError('');
     try {
       await saveModelConnection(draft.id, {
         ...draft,
+        models: editableModels,
+        maxTokens: undefined,
         ...(draft.apiKey === undefined
           ? {}
           : { apiKey: cleanByokApiKey(draft.apiKey) }),
       });
+      if (memoryModel !== undefined) await saveConnectionMemoryModel('api', draft.id, memoryModel);
       onClose();
     } catch (error) {
       setError(error instanceof Error ? error.message : String(error));
@@ -209,6 +218,7 @@ export function ModelConnectionForm({
                   `${provider.protocol}:${provider.baseUrl}` === value,
               );
               if (!provider || provider.protocol === 'bedrock') return;
+              setMemoryModel(undefined);
               setPresetId(value);
               setCustomUrl(false);
               setError('');
@@ -311,62 +321,6 @@ export function ModelConnectionForm({
             />
           </div>
         )}
-        <div className="field">
-          <span className="field-label">
-            {t(
-              draft.protocol === 'azure'
-                ? 'settings.azureDeploymentModel'
-                : 'inlineSwitcher.modelLabel',
-            )}
-          </span>
-          <div className={styles.controlRow}>
-            {draft.protocol === 'azure' ? (
-              <input
-                aria-label={t('settings.azureDeploymentModel')}
-                value={draft.model}
-                onChange={(event) =>
-                  setDraft({ ...draft, model: event.target.value })
-                }
-              />
-            ) : (
-              <SearchableModelSelect
-                className="inline-switcher__select settings-model-select settings-model-select--byok"
-                searchPlaceholder={t('inlineSwitcher.modelLabel')}
-                aria-label={t('inlineSwitcher.modelLabel')}
-                models={models}
-                value={draft.model}
-                allowCustomValue
-                emptyValueLabel={t('inlineSwitcher.modelDefault')}
-                onChange={(model) => setDraft({ ...draft, model })}
-              />
-            )}
-            {draft.protocol !== 'azure' && (
-              <Button
-                className={styles.fetch}
-                disabled={
-                  loadingModels ||
-                  (!savedKey &&
-                    draft.requiresApiKey !== false &&
-                    !draft.apiKey?.trim())
-                }
-                onClick={() => void loadModels()}
-              >
-                {t(
-                  loadingModels
-                    ? 'settings.fetchModelsRunning'
-                    : 'settings.fetchModels',
-                )}
-              </Button>
-            )}
-          </div>
-          <span className="field-inline-status">
-            {t(
-              draft.protocol === 'azure'
-                ? 'settings.azureDeploymentModelHint'
-                : 'settings.suggestedModelsHint',
-            )}
-          </span>
-        </div>
         {draft.protocol === 'azure' && (
           <label className="field">
             <span className="field-label">{t('settings.apiVersion')}</span>
@@ -380,28 +334,6 @@ export function ModelConnectionForm({
             />
           </label>
         )}
-        <label className="field">
-          <span className="field-label">{t('settings.maxTokens')}</span>
-          <input
-            type="number"
-            aria-label={t('settings.maxTokens')}
-            min={MIN_MAX_TOKENS}
-            max={MAX_MAX_TOKENS}
-            step={1}
-            value={draft.maxTokens ?? ''}
-            onChange={(event) =>
-              setDraft({
-                ...draft,
-                maxTokens: event.target.value
-                  ? Number(event.target.value)
-                  : undefined,
-              })
-            }
-          />
-          <span className="field-inline-status">
-            {t('settings.maxTokensHint')}
-          </span>
-        </label>
         {(draft.protocol === 'senseaudio' || draft.protocol === 'aihubmix') && (
           <label className="field">
             <span className="field-label">{t('settings.byokImageModel')}</span>
@@ -481,9 +413,15 @@ export function ModelConnectionForm({
           </>
         )}
       </div>
-      <ModelCatalogEditor models={draft.models ?? discoveredOptions.map(m => ({ id: m.id, label: m.label }))}
-        onChange={models => setDraft({ ...draft, models })}
-        onReset={() => setDraft({ ...draft, models: null })} />
+      <ModelCatalogEditor models={editableModels} selectedModel={draft.model}
+        onChange={(models, selectedModel) => setDraft({ ...draft, models, model: selectedModel, maxTokens: undefined })}
+        onReset={() => setDraft({ ...draft, models: null, maxTokens: undefined })}
+        onFetch={draft.protocol === 'azure' ? undefined : () => void loadModels()}
+        fetching={loadingModels} canFetch={savedKey || draft.requiresApiKey === false || Boolean(draft.apiKey?.trim())} />
+      <div className={styles.fields}>
+        <MemoryExecutionPicker key={`${draft.id}:${presetId}`} kind="api" id={draft.id}
+          provider={draft.protocol} baseUrl={draft.baseUrl} models={models} onChange={setMemoryModel} />
+      </div>
       {error && (
         <div role="alert" className={styles.error}>
           {error}
@@ -499,7 +437,7 @@ export function ModelConnectionForm({
           <Button onClick={onClose}>{t('common.cancel')}</Button>
           <Button
             variant="primary"
-            disabled={saving || !complete || !validMaxTokens}
+            disabled={saving || !complete || !validCatalog}
             onClick={() => void save()}
           >
             {t('common.save')}

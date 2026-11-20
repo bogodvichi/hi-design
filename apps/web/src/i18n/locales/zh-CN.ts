@@ -2,6 +2,9 @@ import { feedbackZhCN } from '../feedback-copy';
 import type { Dict } from "../types";
 
 export const zhCN: Dict = {
+  'modelConnections.defaultModel': '默认',
+  'modelConnections.reorderModel': '拖拽排序，聚焦后也可使用方向键',
+  'modelConnections.modelLimits': '模型参数',
   'modelConnections.catalog': '模型目录',
   'modelConnections.restoreCatalog': '恢复默认目录',
   'modelConnections.newModel': '新模型',

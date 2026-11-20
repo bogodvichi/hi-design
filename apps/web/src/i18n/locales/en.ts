@@ -2,6 +2,9 @@ import { feedbackEn } from '../feedback-copy';
 import type { Dict } from '../types';
 
 export const en: Dict = {
+  'modelConnections.defaultModel': 'Default',
+  'modelConnections.reorderModel': 'Drag to reorder; use arrow keys when focused',
+  'modelConnections.modelLimits': 'Model limits',
   'modelConnections.catalog': 'Model catalogue',
   'modelConnections.restoreCatalog': 'Restore default catalogue',
   'modelConnections.newModel': 'New model',

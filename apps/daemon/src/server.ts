@@ -14283,6 +14283,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       // The raw secret never enters the persisted run body; it is held only by
       // this run closure while the child is alive.
       const memoryChatProvider: {
+        connectionId?: string;
         provider?: string;
         apiKey?: string;
         baseUrl?: string;
@@ -14291,6 +14292,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         requiresApiKey?: boolean;
       } | null = byokProvider
         ? {
+            connectionId: chatBody.executionSelection?.kind === 'api' ? chatBody.executionSelection.connectionId : undefined,
             provider: (byokProvider as { protocol?: string }).protocol ?? undefined,
             apiKey: (byokProvider as { apiKey?: string }).apiKey,
             baseUrl: (byokProvider as { baseUrl?: string }).baseUrl,

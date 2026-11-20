@@ -107,6 +107,7 @@ export interface MemoryHookFlags {
 
 // GET /api/memory
 export interface MemoryListResponse {
+  connectionModels?: Record<string, string | null>;
   /** True when the daemon will inject memory into the next system prompt. */
   enabled: boolean;
   /** True when new chat turns may create memory suggestions/extractions. */
@@ -220,6 +221,8 @@ export interface UpdateMemoryIndexRequest {
 // PATCH /api/memory/config — toggle whether memory is folded into prompts,
 // and/or override the LLM extraction provider.
 export interface UpdateMemoryConfigRequest {
+  /** Update only one connection. null follows that connection's chat model. */
+  connectionModel?: { kind: 'api' | 'cli'; id: string; model: string | null };
   enabled?: boolean;
   chatExtractionEnabled?: boolean;
   /** Per-hook toggles. Omit to leave unchanged; default-on when never set. */
@@ -232,6 +235,7 @@ export interface UpdateMemoryConfigRequest {
 }
 
 export interface MemoryConfigResponse {
+  connectionModels?: Record<string, string | null>;
   enabled: boolean;
   chatExtractionEnabled: boolean;
   profileEnabled: boolean;
@@ -298,6 +302,8 @@ export interface ExtractMemoryRequest {
    *  BYOK config" and falls through to the legacy provider chain so
    *  a half-configured BYOK form doesn't silently break extraction. */
   chatProvider?: {
+    connectionId?: string;
+    requiresApiKey?: boolean;
     provider: MemoryExtractionProvider;
     apiKey?: string;
     baseUrl?: string;
@@ -576,6 +582,8 @@ export interface SuggestRulesFromAnnotationsRequest {
    *  run against the user's live provider in API mode (same semantics as the
    *  `chatProvider` field on `ExtractMemoryRequest`). */
   chatProvider?: {
+    connectionId?: string;
+    requiresApiKey?: boolean;
     provider: MemoryExtractionProvider;
     apiKey?: string;
     baseUrl?: string;

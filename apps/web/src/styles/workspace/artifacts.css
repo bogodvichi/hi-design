@@ -1884,11 +1884,16 @@ button.agent-group-rescan-btn:hover:not(:disabled) {
   justify-content: center;
   width: 26px;
   height: 26px;
+  padding: 0;
+  flex: 0 0 26px;
   /* Borderless: the rescan control is a <button>, which picks up the global
      1px button border (primitives.css); drop it so docs + rescan read as
      quiet icon buttons as intended. */
   border: 0;
   border-radius: var(--radius-sm);
+}
+.agent-card-link--icon svg {
+  flex-shrink: 0;
 }
 .agent-card-link--icon:hover {
   background: var(--bg-subtle);

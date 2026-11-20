@@ -58,6 +58,7 @@ interface MemoryExtractionPatch {
 }
 
 interface MemoryConfigPatch {
+  connectionModel?: import('@open-design/contracts').UpdateMemoryConfigRequest['connectionModel'];
   enabled?: boolean;
   chatExtractionEnabled?: boolean;
   /** Two-loop memory per-hook toggles (default-on; omit to leave unchanged). */
@@ -135,6 +136,7 @@ export function registerMemoryRoutes(app: Express, ctx: RegisterMemoryRoutesDeps
         index,
         entries,
         extraction: maskMemoryExtractionConfig(config.extraction),
+        connectionModels: config.connectionModels,
       });
     } catch (err) {
       res.status(500).json({ error: String(err) });
@@ -191,6 +193,16 @@ export function registerMemoryRoutes(app: Express, ctx: RegisterMemoryRoutesDeps
     try {
       const body = asRecord(req.body);
       const patch: MemoryConfigPatch = {};
+      if (body.connectionModel !== undefined) {
+        const value = asRecord(body.connectionModel);
+        if (!['api', 'cli'].includes(String(value.kind)) || typeof value.id !== 'string'
+          || !/^[a-zA-Z0-9_-]{1,128}$/.test(value.id)
+          || (value.model !== null && (typeof value.model !== 'string' || !value.model.trim() || value.model.length > 512))) {
+          throw new Error('Invalid connection Memory model');
+        }
+        if (value.kind === 'cli' && !['claude', 'codex', 'opencode'].includes(value.id)) throw new Error('This CLI does not support Memory extraction');
+        patch.connectionModel = { kind: value.kind as 'api' | 'cli', id: value.id, model: typeof value.model === 'string' ? value.model.trim() : null };
+      }
       if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
       if (typeof body.chatExtractionEnabled === 'boolean') {
         patch.chatExtractionEnabled = body.chatExtractionEnabled;
@@ -280,6 +292,7 @@ export function registerMemoryRoutes(app: Express, ctx: RegisterMemoryRoutesDeps
         rewriteEnabled: next.rewriteEnabled,
         verifyEnabled: next.verifyEnabled,
         extraction: maskMemoryExtractionConfig(next.extraction),
+        connectionModels: next.connectionModels,
       });
     } catch (err) {
       res.status(400).json({ error: errorMessage(err) });
@@ -588,8 +601,12 @@ export function registerMemoryRoutes(app: Express, ctx: RegisterMemoryRoutesDeps
           || provider === 'azure'
           || provider === 'google'
           || provider === 'ollama'
+          || provider === 'senseaudio'
+          || provider === 'aihubmix'
         ) {
           chatProvider = {
+            connectionId: typeof chatConfig.connectionId === 'string' ? chatConfig.connectionId : undefined,
+            requiresApiKey: chatConfig.requiresApiKey !== false,
             provider,
             apiKey: typeof chatConfig.apiKey === 'string' ? chatConfig.apiKey : '',
             baseUrl: typeof chatConfig.baseUrl === 'string' ? chatConfig.baseUrl : '',

@@ -1,47 +1,49 @@
 import { useEffect, useState } from 'react';
-import type { ConversationExecutionSelection, MemoryExtractionMaskedConfig } from '@open-design/contracts';
-import type { AgentInfo, AppConfig } from '../types';
+import { memoryModelForConnection, type MemoryListResponse, type ProviderModelOption } from '@open-design/contracts';
 import { useT } from '../i18n';
-import { useModelConnections } from '../state/model-connections';
-import { UnifiedModelPicker } from './UnifiedModelPicker';
-import styles from './MemoryExecutionPicker.module.css';
-import { Button } from '@open-design/components';
+import { SearchableModelSelect } from './modelOptions';
 
-export function MemoryExecutionPicker({ config, agents }: { config: AppConfig; agents: AgentInfo[] }) {
+export async function saveConnectionMemoryModel(kind: 'api' | 'cli', id: string, model: string | null) {
+  const response = await fetch('/api/memory/config', { method: 'PATCH', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ connectionModel: { kind, id, model } }) });
+  if (!response.ok) throw new Error('Could not save Memory model');
+}
+
+/** API forms stage changes until Save; CLI cards save a selection immediately. */
+export function MemoryExecutionPicker({ kind, id, provider, baseUrl, models, onChange }: {
+  kind: 'api' | 'cli'; id: string; provider?: string; baseUrl?: string;
+  models: readonly ProviderModelOption[]; onChange?: (model: string | null) => void;
+}) {
   const t = useT();
-  const connections = useModelConnections();
-  const [saved, setSaved] = useState<MemoryExtractionMaskedConfig | null>(null);
-  const [ready, setReady] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [value, setValue] = useState<string | null>(null);
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
-    fetch('/api/memory').then(r => { if (!r.ok) throw new Error(t('modelConnections.saveFailed')); return r.json(); })
-      .then(data => { if (active) { setSaved(data.extraction); setReady(true); } })
-      .catch(e => { if (active) setError(String(e)); });
-    return () => { active = false; };
-  }, [t]);
-  const save = async (selection: ConversationExecutionSelection | null) => {
-    setBusy(true); setError('');
-    const provider = selection?.kind === 'api'
-      ? connections.find(c => c.id === selection.connectionId)?.protocol
-      : selection?.kind === 'cli' && selection.agentId === 'claude' ? 'anthropic' : 'openai';
-    try {
-      const response = await fetch('/api/memory/config', { method: 'PATCH', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ extraction: selection ? { provider, model: selection.model, executionSelection: selection, apiKey: '' } : null }) });
+    setBusy(true);
+    fetch('/api/memory').then(async response => {
       if (!response.ok) throw new Error(t('modelConnections.saveFailed'));
-      setSaved((await response.json()).extraction);
-    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+      const data: MemoryListResponse = await response.json();
+      if (active) setValue(memoryModelForConnection(data.connectionModels, data.extraction, { kind, id, provider, baseUrl }));
+    }).catch(() => { if (active) setError(t('modelConnections.saveFailed')); })
+      .finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [kind, id, provider, baseUrl, t]);
+  const change = async (model: string) => {
+    const next = model || null;
+    if (onChange) { setValue(next); onChange(next); return; }
+    setBusy(true); setError('');
+    try { await saveConnectionMemoryModel(kind, id, next); setValue(next); }
+    catch { setError(t('modelConnections.saveFailed')); }
+    finally { setBusy(false); }
   };
-  return <details className="agent-cli-env settings-memory-advanced">
-    <summary className="agent-cli-env-summary">{t('settings.memoryModelInlineLabel')}</summary>
-    <fieldset className={`agent-cli-env-body ${styles.body}`} disabled={!ready || busy}>
-      <p className="hint">{saved ? (saved.executionSelection ? t('modelConnections.memoryFixed') : `${saved.provider} / ${saved.model}`) : t('settings.memoryModelInlineSameAsChat')}</p>
-      <UnifiedModelPicker showManage={false} showReasoning={false} config={{ ...config, executionSelection: saved?.executionSelection ?? config.executionSelection }}
-        agents={agents.filter(a => ['claude', 'codex', 'opencode'].includes(a.id))}
-        onChange={selection => void save(selection)} onOpenSettings={() => {}} />
-      <Button onClick={() => void save(null)} disabled={!saved}>{t('settings.memoryModelInlineSameAsChat')}</Button>
-    </fieldset>
-    {error && <p role="alert">{error}</p>}
-  </details>;
+  return <div className="field">
+    <span className="field-label">{t('settings.memoryModelInlineLabel')}</span>
+    <SearchableModelSelect className="inline-switcher__select settings-model-select"
+      aria-label={t('settings.memoryModelInlineLabel')} searchPlaceholder={t('settings.memoryModelInlineLabel')}
+      models={[{ id: '', label: t('settings.memoryModelInlineSameAsChat') }, ...models.filter(m => m.id !== '' && m.id !== 'default')]}
+      value={value ?? ''} allowCustomValue disabled={busy} groupByCompany={false}
+      onChange={model => void change(model)} />
+    {error && <span role="alert">{error}</span>}
+  </div>;
 }

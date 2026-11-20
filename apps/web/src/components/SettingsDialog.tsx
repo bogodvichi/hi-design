@@ -3817,6 +3817,9 @@ export function SettingsDialog({
             />
           </label>
         ) : null}
+        {['claude', 'codex', 'opencode'].includes(selected.id) && (
+          <MemoryExecutionPicker key={selected.id} kind="cli" id={selected.id} models={selected.models ?? []} />
+        )}
         {hasReasoning ? (
           <label className="field">
             <span className="field-label">
@@ -4961,7 +4964,7 @@ export function SettingsDialog({
           ) : (
             <ModelConnectionCards />
           )}
-            <MemoryExecutionPicker config={cfg} agents={agents} />
+
             </>
           ) : null}
 
