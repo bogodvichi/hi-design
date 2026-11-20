@@ -2,6 +2,7 @@ import { feedbackZhCN } from '../feedback-copy';
 import type { Dict } from "../types";
 
 export const zhCN: Dict = {
+  'modelConnections.memoryFixed': '固定 Memory 连接与模型',
   'modelConnections.connection': "连接",
   'modelConnections.unavailable': '不可用',
   'modelConnections.available': '可用',

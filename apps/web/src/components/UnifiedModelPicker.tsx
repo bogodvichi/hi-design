@@ -25,11 +25,13 @@ export function UnifiedModelPicker({
   agents,
   onChange,
   onOpenSettings,
+  showManage = true,
 }: {
   config: AppConfig;
   agents: AgentInfo[];
   onChange: (value: ConversationExecutionSelection) => void;
   onOpenSettings: () => void;
+  showManage?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [up, setUp] = useState(false);
@@ -239,14 +241,14 @@ export function UnifiedModelPicker({
               searchPlaceholder={t('inlineSwitcher.modelLabel')}
               models={agent?.models ?? models}
               emptyValueLabel={t('inlineSwitcher.modelDefault')}
-              allowCustomValue={selection.kind === 'api'}
+              allowCustomValue={selection.kind === 'api' || agent?.supportsCustomModel !== false}
               value={model}
               aria-label={t('inlineSwitcher.modelLabel')}
               onChange={(value) => {
                 if (agent && !agentModelIsSelectable(agent, value)) return;
                 onChange(
                   selection.kind === 'cli'
-                    ? { ...selection, model: value, serviceTier: undefined }
+                    ? { ...selection, model: value, reasoning: undefined, serviceTier: undefined }
                     : { ...selection, model: value },
                 );
                 setPending(null);
@@ -254,8 +256,18 @@ export function UnifiedModelPicker({
               }}
             />
           </label>
+          {selection.kind === 'cli' && (agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions)?.length ? (
+            <label className={styles.field}>
+              {t('settings.reasoningPicker')}
+              <SearchableModelSelect className="inline-switcher__select" aria-label={t('settings.reasoningPicker')}
+                searchPlaceholder={t('settings.reasoningPicker')}
+                models={[{ id: '', label: t('inlineSwitcher.modelDefault') }, ...(agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions ?? [])]}
+                value={selection.reasoning ?? ''}
+                onChange={reasoning => onChange({ ...selection, reasoning: reasoning || undefined })} />
+            </label>
+          ) : null}
           {error && <span className={styles.error}>{error}</span>}
-          <Button
+          {showManage && <Button
             onClick={() => {
               setOpen(false);
               setPending(null);
@@ -263,7 +275,7 @@ export function UnifiedModelPicker({
             }}
           >
             {t('modelConnections.manage')}
-          </Button>
+          </Button>}
         </div>
       )}
     </div>

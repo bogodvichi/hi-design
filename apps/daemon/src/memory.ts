@@ -180,6 +180,7 @@ function normalizeExtractionPatch(input) {
   const provider = input.provider;
   if (!VALID_EXTRACTION_PROVIDERS.has(provider)) return null;
   const out = { provider };
+  if (input.executionSelection) out.executionSelection = input.executionSelection;
   if (typeof input.model === 'string' && input.model.trim()) {
     out.model = input.model.trim();
   }
@@ -302,6 +303,7 @@ export function maskMemoryExtractionConfig(extraction) {
   const apiKey = typeof extraction.apiKey === 'string' ? extraction.apiKey : '';
   return {
     provider: extraction.provider,
+    ...(extraction.executionSelection ? { executionSelection: extraction.executionSelection } : {}),
     model: typeof extraction.model === 'string' ? extraction.model : '',
     baseUrl: typeof extraction.baseUrl === 'string' ? extraction.baseUrl : '',
     apiVersion:

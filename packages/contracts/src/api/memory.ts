@@ -152,6 +152,7 @@ export type MemoryExtractionProvider =
  *  the api key field is replaced with a 4-char tail so the settings UI
  *  can render "•••• abcd" without echoing the secret back into the DOM. */
 export interface MemoryExtractionMaskedConfig {
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   provider: MemoryExtractionProvider;
   model: string;
   baseUrl: string;
@@ -249,6 +250,7 @@ export interface MemoryConfigResponse {
 // in (e.g., they pasted a model name but want to keep using the
 // ANTHROPIC_API_KEY in their env). Empty strings are treated as "not set".
 export interface MemoryExtractionConfig {
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   provider: MemoryExtractionProvider;
   /** Override model id. When empty, the daemon picks a provider default
    *  (`claude-haiku-4-5` for anthropic; `gpt-4o-mini` for openai/azure;

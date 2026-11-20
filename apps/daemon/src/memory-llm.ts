@@ -446,6 +446,21 @@ async function pickProvider(projectRoot, dataDir, chatAgentId, chatProvider, cha
       );
     }
   }
+  if (override?.executionSelection) {
+    const selection = override.executionSelection;
+    if (selection.kind === 'cli') return localCliProviderFor(selection.agentId, chatProtocolFromAgentId(selection.agentId), selection.model);
+    try {
+      const { ModelConnectionStore } = await import('./storage/model-connections.js');
+      const connection = new ModelConnectionStore(dataDir).resolve(selection.connectionId);
+      const { LanzAccountService } = await import('./integrations/lanz-account.js');
+      const account = connection.id === 'lanz' ? await new LanzAccountService(dataDir).load() : null;
+      const key = account?.ok ? account.apiKey : connection.apiKey;
+      if (connection.requiresApiKey && !key) return null;
+      return { kind: connection.protocol, model: selection.model, baseUrl: connection.baseUrl,
+        apiKey: key, apiVersion: connection.apiVersion ?? '', requiresApiKey: connection.requiresApiKey,
+        credentialSource: 'memory-config' };
+    } catch { return null; }
+  }
   if (override) {
     const defaults = PROVIDER_DEFAULTS[override.provider];
     const explicitKey =

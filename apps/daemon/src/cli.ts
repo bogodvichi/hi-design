@@ -12253,7 +12253,7 @@ Options:
 }
 
 async function runModelConnections(args) {
-  const stringFlags = new Set(['daemon-url', 'file', 'task', 'conversation', 'agent', 'connection', 'model', 'workspace', 'workspace-member']);
+  const stringFlags = new Set(['daemon-url', 'file', 'task', 'conversation', 'agent', 'connection', 'model', 'reasoning', 'workspace', 'workspace-member']);
   const flags = parseFlags(args.slice(1), {
     string: stringFlags,
     boolean: new Set(['json', 'help']),

@@ -1,3 +1,4 @@
+import { parseConversationExecutionSelection } from '@open-design/contracts';
 import type { Express } from 'express';
 import { MEMORY_TYPES } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
@@ -45,9 +46,10 @@ type MemoryType =
   | 'reference'
   | 'profile'
   | 'rule';
-type MemoryExtractionProvider = 'anthropic' | 'openai' | 'azure' | 'google' | 'ollama';
+type MemoryExtractionProvider = 'anthropic' | 'openai' | 'azure' | 'google' | 'ollama' | 'senseaudio' | 'aihubmix';
 
 interface MemoryExtractionPatch {
+  executionSelection?: import('@open-design/contracts').ConversationExecutionSelection;
   provider: MemoryExtractionProvider;
   model?: string;
   baseUrl?: string;
@@ -102,6 +104,8 @@ function isExtractionProvider(value: unknown): value is MemoryExtractionProvider
     || value === 'azure'
     || value === 'google'
     || value === 'ollama'
+    || value === 'senseaudio'
+    || value === 'aihubmix'
   );
 }
 
@@ -247,6 +251,13 @@ export function registerMemoryRoutes(app: Express, ctx: RegisterMemoryRoutesDeps
             provider: incoming.provider,
             apiKey: nextApiKey,
           };
+          if (incoming.executionSelection !== undefined) {
+            const selection = parseConversationExecutionSelection(incoming.executionSelection);
+            if (!selection) throw new Error('Invalid memory execution selection');
+            if (selection.kind === 'cli' && !['claude', 'codex', 'opencode'].includes(selection.agentId)) throw new Error('This CLI does not support Memory extraction');
+            nextExtraction.executionSelection = selection;
+            nextExtraction.apiKey = '';
+          }
           if (typeof incoming.model === 'string') nextExtraction.model = incoming.model;
           if (typeof incoming.baseUrl === 'string') nextExtraction.baseUrl = incoming.baseUrl;
           // Azure-only; ignored by the validator for the other providers.

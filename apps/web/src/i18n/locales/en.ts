@@ -2,6 +2,7 @@ import { feedbackEn } from '../feedback-copy';
 import type { Dict } from '../types';
 
 export const en: Dict = {
+  'modelConnections.memoryFixed': 'Fixed Memory connection and model',
   'modelConnections.connection': "Connection",
   'modelConnections.unavailable': 'Unavailable',
   'modelConnections.available': 'Available',

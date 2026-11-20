@@ -8,6 +8,7 @@ interface ModelCommandFlags {
   agent?: string;
   connection?: string;
   model?: string;
+  reasoning?: string;
 }
 
 export async function runModelConnectionCommand(
@@ -20,7 +21,11 @@ export async function runModelConnectionCommand(
   let route = '/api/model-connections';
   let method = 'GET';
   let body: unknown;
-  if (subcommand === 'save' || subcommand === 'remove') {
+  if (subcommand === 'memory') {
+    route = '/api/memory/config';
+    if (flags.file) { method = 'PATCH'; body = JSON.parse(await readFile(flags.file, 'utf8')); }
+    else route = '/api/memory';
+  } else if (subcommand === 'save' || subcommand === 'remove') {
     if (!id || id.startsWith('-'))
       throw new Error('A connection ID is required');
     route += `/${encodeURIComponent(id)}`;
@@ -47,6 +52,7 @@ export async function runModelConnectionCommand(
       : {
           kind: 'cli',
           agentId: flags.agent!,
+          ...(flags.reasoning ? { reasoning: flags.reasoning } : {}),
           ...(flags.model ? { model: flags.model } : {}),
         };
     route = `/api/projects/${encodeURIComponent(flags.task)}/conversations/${encodeURIComponent(flags.conversation)}`;
@@ -56,7 +62,7 @@ export async function runModelConnectionCommand(
     if (id) route += `/${encodeURIComponent(id)}/models`;
   } else {
     console.log(
-      'od models list [connection-id] | test <id> | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> | --connection <id> --model <id>) [--json]',
+      'od models memory [--file <json>] | list [connection-id] | test <id> | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> | --connection <id> --model <id>) [--json]',
     );
     return;
   }
