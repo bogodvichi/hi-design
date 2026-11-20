@@ -109,6 +109,8 @@ CREATE INDEX IF NOT EXISTS idx_community_plugin_versions_plugin
 -- Added after both tables exist. ON DELETE SET NULL so deleting a version
 -- (rare) doesn't cascade-delete the plugin; the plugin just loses its pointer.
 ALTER TABLE community_plugins
+    DROP CONSTRAINT IF EXISTS community_plugins_current_version_id_fkey;
+ALTER TABLE community_plugins
     ADD CONSTRAINT community_plugins_current_version_id_fkey
     FOREIGN KEY (current_version_id)
     REFERENCES community_plugin_versions(id)

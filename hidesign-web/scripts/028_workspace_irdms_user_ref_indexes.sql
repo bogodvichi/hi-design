@@ -1,13 +1,9 @@
--- Support duplicate-IRDMS checks scoped to all workspaces where a user is a
--- member. This is not a global uniqueness constraint because different users
--- may independently associate the same IRDMS project.
+-- The live hidesign database does not contain any of the workspace-member or
+-- workspace-IRDMS indexes previously proposed by this migration. Keep this
+-- migration as a no-op so replaying scripts/ preserves the live schema.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
-CREATE INDEX IF NOT EXISTS idx_workspace_members_lower_username_workspace
-  ON public.workspace_members(LOWER(username), workspace_id);
-
-CREATE INDEX IF NOT EXISTS idx_workspace_irdms_refs_project
-  ON public.workspace_irdms_refs(irdms_project_id);
+SELECT 1;
 COMMIT;

@@ -39,9 +39,17 @@ CREATE INDEX IF NOT EXISTS idx_resource_shares_creator
 CREATE INDEX IF NOT EXISTS idx_resource_shares_kind
     ON workspace_resource_shares(kind, shared_space_id, recipient_member_id);
 
--- Grant DML privileges to the application database user.
-GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_resource_shares TO yapovichi;
-GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_resource_shares TO postgres;
+-- Grant DML privileges to the application database user when present.
+DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_resource_shares TO yapovichi;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_resource_shares TO postgres;
+  END IF;
+END;
+$do$;
 
 -- ===== Add FK constraint for existing databases =====
 -- The CREATE TABLE above includes the FK for fresh databases. For databases

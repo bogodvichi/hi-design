@@ -21,17 +21,20 @@
 --      home workspace. The author_member_id uses a cross-team collaborator ID.
 
 CREATE TABLE IF NOT EXISTS workspace_project_shares (
-    id                      TEXT PRIMARY KEY,
+    id                      TEXT PRIMARY KEY DEFAULT gen_random_uuid(),
     project_id              TEXT NOT NULL,
     home_workspace_id       TEXT NOT NULL,
     shared_space_id         TEXT NOT NULL,
     recipient_member_id     TEXT NOT NULL,
-   recipient_username      TEXT NOT NULL,
-   created_by_member_id    TEXT,
-   created_by_username     TEXT,
-   created_by_displayname TEXT,
-   created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    recipient_username      TEXT NOT NULL,
+    created_by_member_id    TEXT,
+    created_by_username     TEXT,
+    created_by_displayname  TEXT,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE workspace_project_shares
+    ALTER COLUMN id SET DEFAULT gen_random_uuid();
 
 CREATE INDEX IF NOT EXISTS idx_shares_recipient
     ON workspace_project_shares(shared_space_id, recipient_member_id);
@@ -45,5 +48,13 @@ CREATE INDEX IF NOT EXISTS idx_shares_creator
 -- Grant DML privileges to the application database user.
 -- If this script was run as a superuser (e.g. postgres), the table owner
 -- is the superuser and the app user (yapovichi) has no implicit privileges.
-GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO yapovichi;
-GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO postgres;
+DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO yapovichi;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO postgres;
+  END IF;
+END;
+$do$;
