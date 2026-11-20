@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { DesignFilesToggle } from './DesignFilesToggle';
+import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import splitStyles from './ProjectView.module.css';
 import { Button } from '@open-design/components';
 import { createHtmlArtifactManifest, inferLegacyManifest } from '../artifacts/manifest';
@@ -2688,6 +2689,7 @@ export function ProjectView({
   );
   const designFilesCollapsed = collapsedDesignFilesProjectId === project.id && !workspaceFocused;
   const designFilesToggleFocusPending = useRef(false);
+  const fullViewToggleFocusPending = useRef(false);
   const toggleDesignFiles = useCallback(() => {
     designFilesToggleFocusPending.current = true;
     setCollapsedDesignFilesProjectId(current => current === project.id ? null : project.id);
@@ -10497,8 +10499,23 @@ const coalescedCoverRefresh = useCoalescedCallback(
       '[data-testid="design-files-toggle"]',
     )?.focus({ preventScroll: true });
   }, [designFilesCollapsed]);
+  useLayoutEffect(() => {
+    if (!fullViewToggleFocusPending.current) return;
+    fullViewToggleFocusPending.current = false;
+    splitRef.current?.querySelector<HTMLButtonElement>(
+      workspaceFocused
+        ? '[data-testid="workspace-focus-toggle"]'
+        : '[data-testid="design-files-full-view-toggle"]',
+    )?.focus({ preventScroll: true });
+  }, [workspaceFocused]);
   const designFilesToggle = !workspaceFocused && !projectViewerOnlyPresentation ? (
-    <DesignFilesToggle collapsed={designFilesCollapsed} onToggle={toggleDesignFiles} />
+    <>
+      <WorkspaceFullViewToggle onToggle={() => {
+        fullViewToggleFocusPending.current = true;
+        setWorkspaceFocused(true);
+      }} />
+      <DesignFilesToggle collapsed={designFilesCollapsed} onToggle={toggleDesignFiles} />
+    </>
   ) : null;
   const chatResizeLabel = t('project.resizeChatPanel');
   const workspacePanelTrack =
@@ -11906,7 +11923,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onPluginFolderAgentAction={handlePluginFolderAgentAction}
           activePluginActionPaths={activePluginActionPaths}
           focusMode={workspaceFocused}
-          onFocusModeChange={setWorkspaceFocused}
+          onFocusModeChange={next => {
+            fullViewToggleFocusPending.current = true;
+            setWorkspaceFocused(next);
+          }}
           personalProject={personalProject}
           designSystemProject={designSystemProject}
           designSystemBrandId={designSystemBrandId}

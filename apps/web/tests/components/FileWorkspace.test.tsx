@@ -1334,7 +1334,7 @@ describe('FileWorkspace upload input', () => {
     expect(markup).not.toContain('data-testid="workspace-focus-toggle"');
   });
 
-  it('renders the expand control on the LEFT of the tab bar while focused', () => {
+  it('pins the exit control to the RIGHT of the tab bar while focused', () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -1355,7 +1355,11 @@ describe('FileWorkspace upload input', () => {
     const document = new DOMParser().parseFromString(markup, 'text/html');
     const expand = document.querySelector('[data-testid="workspace-focus-toggle"]')!;
     const tabBar = document.querySelector('.ws-tabs-bar')!;
-    expect(expand.compareDocumentPosition(tabBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(expand.compareDocumentPosition(tabBar) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(document.querySelector('.ws-tabs-actions')?.contains(expand)).toBe(true);
+    expect(expand.textContent).toBe('Exit full view');
+    expect(expand.querySelector('svg')).not.toBeNull();
+    expect(document.querySelector('[data-testid="workspace-back-divider"]')).toBeNull();
   });
 
   it('keeps the pages switcher before opened file tabs', () => {
@@ -1378,7 +1382,7 @@ describe('FileWorkspace upload input', () => {
     );
   });
 
-  it('labels the same workspace control as chat restore while focused', () => {
+  it('labels the workspace control as exit full view while focused', () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -1394,7 +1398,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(markup).toContain('Expand conversation panel');
+    expect(markup).toContain('Exit full view');
   });
 
   it('omits the back control and divider for a read-only viewer', () => {
@@ -1459,9 +1463,9 @@ describe('FileWorkspace upload input', () => {
     );
 
     const control = screen.getByTestId('workspace-focus-toggle');
-    expect(control.getAttribute('aria-label')).toBe('Expand conversation panel');
-    expect(control.getAttribute('title')).toBe('Expand conversation panel');
-    expect(control.getAttribute('data-tooltip')).toBe('Expand conversation panel');
+    expect(control.getAttribute('aria-label')).toBe('Exit full view');
+    expect(control.getAttribute('title')).toBe('Exit full view');
+    expect(control.getAttribute('data-tooltip')).toBe('Exit full view');
     expect(screen.queryByRole('button', { name: 'Back to tasks' })).toBeNull();
     expect(screen.queryByTestId('workspace-back-popover')).toBeNull();
     fireEvent.click(control);

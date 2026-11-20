@@ -19,6 +19,7 @@ import { FileTabNavigation } from './workspace/file-tab-navigation';
 import fileTabStyles from './FileTab.module.css';
 import workspaceStyles from './FileWorkspace.module.css';
 import panelControls from './WorkspacePanelControls.module.css';
+import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import { createPortal } from 'react-dom';
 import type { DesignSystemEditClickProps, TrackingArtifactKind, TrackingProjectKind } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
@@ -4086,32 +4087,10 @@ export function FileWorkspace({
       )
     ) : null}
       <div className={`ws-tabs-shell ${workspaceStyles.tabsShell}`}>
-        {focusMode && !viewerOnly && onFocusModeChange ? (
-          <button
-            type="button"
-            className="icon-only ws-focus-expand od-tooltip"
-            data-testid="workspace-focus-toggle"
-            aria-pressed={focusMode}
-            title={t('workspace.showChat')}
-            data-tooltip={t('workspace.showChat')}
-            data-tooltip-placement="bottom"
-            aria-label={t('workspace.showChat')}
-            onClick={() => onFocusModeChange(false)}
-          >
-            <Icon name="panel-left" size={16} />
-          </button>
-        ) : null}
-        {focusMode && !viewerOnly && onFocusModeChange ? (
-          <span
-            aria-hidden="true"
-            data-testid="workspace-back-divider"
-            className="workspace-back-divider"
-          />
-        ) : null}
         {/* Focus mode keeps the project tab strip on this same row (the chat
             column — its usual dock — is collapsed): the strip portals in here,
-            between the expand-chat control and the file tabs, so the chrome
-            row above stays Home + account only. See workspaceTabsDock.ts. */}
+            before the file tabs, so the chrome row above stays Home + account
+            only. See workspaceTabsDock.ts. */}
         {focusMode ? (
           <div
             className="ws-tabs-project-dock"
@@ -4345,6 +4324,9 @@ export function FileWorkspace({
             <div className="ws-tabs-project-actions">{headerActions}</div>
           ) : null}
           {designFilesControl}
+          {focusMode && !viewerOnly && onFocusModeChange ? (
+            <WorkspaceFullViewToggle active onToggle={() => onFocusModeChange(false)} />
+          ) : null}
         </div>
       </div>
       {!collapsed && !initialMaterializationPending && launcherOpen ? (

@@ -3300,6 +3300,8 @@ export const en: Dict = {
   'workspace.showChat': 'Expand conversation panel',
   'workspace.collapseDesignFiles': 'Collapse design files',
   'workspace.expandDesignFiles': 'Expand design files',
+  'workspace.enterFullView': 'Enter full view',
+  'workspace.exitFullView': 'Exit full view',
   'workspace.closeTab': 'Close tab',
   'workspace.tabsPrevious': 'Scroll tabs left',
   'workspace.tabsNext': 'Scroll tabs right',

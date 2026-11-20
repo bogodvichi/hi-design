@@ -3491,6 +3491,8 @@ export const zhCN: Dict = {
   "workspace.showChat": "展开对话栏",
   "workspace.collapseDesignFiles": "收起设计文件",
   "workspace.expandDesignFiles": "展开设计文件",
+  "workspace.enterFullView": "进入完整视图",
+  "workspace.exitFullView": "退出完整视图",
   "workspace.closeTab": "关闭标签页",
   "workspace.tabsPrevious": "向左浏览页签",
   "workspace.tabsNext": "向右浏览页签",
