@@ -4080,8 +4080,9 @@ export function ProjectView({
 
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
+    setCollapsedDesignFilesProjectId(current => current === project.id ? null : current);
     setOpenRequest({ name, nonce: Date.now() });
-  }, []);
+  }, [project.id]);
 
   useEffect(() => {
     const designSystemId = brandReady?.designSystemId;

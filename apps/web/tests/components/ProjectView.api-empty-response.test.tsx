@@ -16,6 +16,7 @@ import {
 } from '../../src/providers/registry';
 import { listMessages, saveMessage } from '../../src/state/projects';
 import { playSound } from '../../src/utils/notifications';
+import { liveArtifactTabId } from '../../src/types';
 import type {
   AgentEvent,
   AgentInfo,
@@ -707,7 +708,29 @@ describe('ProjectView API empty response handling', () => {
     expect(mockedPlaySound).not.toHaveBeenCalledWith('success-sound');
   });
 
-  it('keeps API artifact completions on the succeeded path even when done text is empty', async () => {
+  it('expands design files and opens a live artifact before the run finishes', async () => {
+    mockedStreamViaDaemon.mockImplementation(async ({ handlers }: DaemonStreamOptions) => {
+      handlers.onAgentEvent({
+        kind: 'live_artifact',
+        action: 'created',
+        projectId: project.id,
+        artifactId: 'generated-report',
+        title: 'Generated report',
+      });
+    });
+    renderProjectView(project, undefined, true);
+    const workspace = screen.getByTestId('file-workspace');
+    expect(workspace).toHaveAttribute('aria-hidden', 'true');
+
+    await sendTestPrompt();
+
+    await waitFor(() => {
+      expect(workspace).not.toHaveAttribute('aria-hidden');
+      expect(workspace.dataset.openRequestName).toBe(liveArtifactTabId('generated-report'));
+    });
+  });
+
+  it('opens the generated HTML preview from collapsed design files even when done text is empty', async () => {
     const artifact =
       '<artifact identifier="landing-page" type="text/html" title="Landing Page">' +
       '<!doctype html><html><head><title>Landing</title></head><body><main><h1>Landing page</h1><p>Generated design artifact with enough structure to persist.</p></main></body></html>' +
@@ -717,7 +740,7 @@ describe('ProjectView API empty response handling', () => {
       handlers.onDelta(artifact);
       handlers.onDone('');
     });
-    renderProjectView();
+    renderProjectView(project, undefined, true);
 
     await sendTestPrompt();
 
@@ -727,6 +750,7 @@ describe('ProjectView API empty response handling', () => {
     await waitFor(() => expect(mockedWriteProjectTextFile).toHaveBeenCalled());
     expect(mockedWriteProjectTextFile.mock.calls[0]?.[1]).toBe('landing-page.html');
     await waitFor(() => {
+      expect(screen.getByTestId('file-workspace')).not.toHaveAttribute('aria-hidden');
       expect(screen.getByTestId('file-workspace').dataset.openRequestName).toBe(
         'landing-page.html',
       );
