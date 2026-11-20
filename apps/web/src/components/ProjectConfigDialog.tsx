@@ -9,7 +9,7 @@ import {
   DialogTitle,
   DialogToolbar,
 } from '@open-design/components';
-import type { WorkspaceCollabContext } from '@open-design/contracts';
+import type { GitRemoteBranchesResponse, WorkspaceCollabContext } from '@open-design/contracts';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { userFacingError } from '../utils/userFacingError';
@@ -62,10 +62,6 @@ interface GitRefsListPayload {
 
 interface GitRefMutationPayload {
   git_ref?: unknown;
-}
-
-interface GitBranchesPayload {
-  branches?: unknown;
 }
 
 interface GitRefCheckPayload {
@@ -136,6 +132,21 @@ async function readHdwResponse<TData>(response: Response, fallbackMessage: strin
     throw new Error(message);
   }
   return body.data as TData;
+}
+
+async function readRemoteBranches(
+  response: Response,
+  fallbackMessage: string,
+): Promise<GitRemoteBranchesResponse> {
+  const body = await response.json().catch(() => null) as Partial<GitRemoteBranchesResponse> | null;
+  if (!response.ok || !body?.ok || !Array.isArray(body.branches)) {
+    throw new Error(fallbackMessage);
+  }
+  return {
+    ok: true,
+    url: typeof body.url === 'string' ? body.url : '',
+    branches: parseGitBranches(body.branches),
+  };
 }
 
 function parseGitBranches(value: unknown): string[] {
@@ -276,8 +287,6 @@ export function ProjectConfigDialog({
   const newCanSave = Boolean(
     parsedNewGitRepository
     && newGitRepository.branch.trim()
-    && newBranches.status === 'ready'
-    && newBranches.options.includes(newGitRepository.branch.trim())
     && newRefCheck.status === 'available',
   );
   const parsedEditingGitRepository = editingGitRepositoryId
@@ -287,8 +296,6 @@ export function ProjectConfigDialog({
   const editingCanSave = Boolean(
     parsedEditingGitRepository
     && editingGitRepository.branch.trim()
-    && editingBranches.status === 'ready'
-    && editingBranches.options.includes(editingGitRepository.branch.trim())
     && editingRefCheck.status === 'available',
   );
 
@@ -646,10 +653,10 @@ export function ProjectConfigDialog({
     async function loadBranches() {
       try {
         const res = await fetch(
-          `/api/hdw/api/team/${encodeURIComponent(teamId)}/git-branches?git_url=${encodeURIComponent(repositoryUrl)}`,
+          `/api/git/remote-branches?url=${encodeURIComponent(repositoryUrl)}`,
           { signal: controller?.signal },
         );
-        const body = await readHdwResponse<GitBranchesPayload>(
+        const body = await readRemoteBranches(
           res,
           t('projectConfig.gitBranchFetchFailed'),
         );
@@ -676,7 +683,6 @@ export function ProjectConfigDialog({
     newBranchesRequest,
     isNewRepositoryUrlValid,
     newGitRepository.repositoryUrl,
-    teamId,
     t,
   ]);
 
@@ -702,19 +708,15 @@ export function ProjectConfigDialog({
     async function loadBranches() {
       try {
         const res = await fetch(
-          `/api/hdw/api/team/${encodeURIComponent(teamId)}/git-branches?git_url=${encodeURIComponent(repositoryUrl)}`,
+          `/api/git/remote-branches?url=${encodeURIComponent(repositoryUrl)}`,
           { signal: controller?.signal },
         );
-        const body = await readHdwResponse<GitBranchesPayload>(
+        const body = await readRemoteBranches(
           res,
           t('projectConfig.gitBranchFetchFailed'),
         );
         if (controller?.signal.aborted) return;
         const options = parseGitBranches(body.branches);
-        setEditingGitRepository((current) => ({
-          ...current,
-          branch: options.includes(current.branch) ? current.branch : '',
-        }));
         setEditingBranches({
           status: options.length > 0 ? 'ready' : 'empty',
           options,
@@ -736,7 +738,6 @@ export function ProjectConfigDialog({
     editingBranchesRequest,
     editingGitRepository.repositoryUrl,
     isEditingRepositoryUrlValid,
-    teamId,
     t,
   ]);
 
@@ -748,8 +749,6 @@ export function ProjectConfigDialog({
     const shouldCheck = Boolean(
       isNewRepositoryUrlValid
       && branchName
-      && newBranches.status === 'ready'
-      && newBranches.options.includes(branchName),
     );
     if (!shouldCheck) {
       setNewRefCheck({ status: 'idle' });
@@ -787,8 +786,6 @@ export function ProjectConfigDialog({
     activeTab,
     isAddingGitRepository,
     isNewRepositoryUrlValid,
-    newBranches.options,
-    newBranches.status,
     newGitRepository.branch,
     newGitRepository.repositoryUrl,
     teamId,
@@ -803,8 +800,6 @@ export function ProjectConfigDialog({
     const shouldCheck = Boolean(
       isEditingRepositoryUrlValid
       && branchName
-      && editingBranches.status === 'ready'
-      && editingBranches.options.includes(branchName),
     );
     if (!shouldCheck) {
       setEditingRefCheck({ status: 'idle' });
@@ -841,8 +836,6 @@ export function ProjectConfigDialog({
     return () => controller.abort();
   }, [
     activeTab,
-    editingBranches.options,
-    editingBranches.status,
     editingGitRepository.branch,
     editingGitRepository.repositoryUrl,
     editingGitRepositoryId,
@@ -1338,40 +1331,32 @@ export function ProjectConfigDialog({
                       {t('projectConfig.gitBranch')}
                     </label>
                     <div className={styles.gitBranchControl}>
-                      <select
+                      <input
                         data-dialog-control=""
                         id="project-config-git-branch"
+                        list="project-config-git-branch-options"
                         value={newGitRepository.branch}
                         onChange={(event) => setNewGitRepository((draft) => ({
                           ...draft,
                           branch: event.target.value,
                         }))}
-                        disabled={newBranches.status !== 'ready'}
-                      >
-                        <option value="" disabled>
-                          {newBranches.status === 'loading'
-                            ? t('projectConfig.gitBranchLoading')
-                            : newBranches.status === 'empty'
-                              ? t('projectConfig.gitBranchEmpty')
-                              : newBranches.status === 'error'
-                                ? t('projectConfig.gitBranchFetchFailed')
-                                : t('projectConfig.gitBranchPlaceholder')}
-                        </option>
+                        placeholder={t('projectConfig.gitBranchPlaceholder')}
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <datalist id="project-config-git-branch-options">
                         {newBranches.options.map((branch) => (
-                          <option key={branch} value={branch}>{branch}</option>
+                          <option key={branch} value={branch} />
                         ))}
-                      </select>
-                      <span className={styles.gitBranchChevron} aria-hidden>
-                        <Icon name="chevron-down" size={14} />
-                      </span>
+                      </datalist>
                     </div>
                   </div>
                   {newBranches.status === 'loading' || newBranches.status === 'empty' || newBranches.status === 'error' ? (
                     <p className={styles.hint} role="status">
-                      {newBranches.status === 'loading'
+                          {newBranches.status === 'loading'
                         ? t('projectConfig.gitBranchLoading')
                         : newBranches.status === 'empty'
-                          ? t('projectConfig.gitBranchEmpty')
+                              ? t('projectConfig.gitBranchEmptyManual')
                           : t('projectConfig.gitBranchFetchFailed')}
                     </p>
                   ) : null}
@@ -1426,12 +1411,11 @@ export function ProjectConfigDialog({
               const draft = isEditing ? editingGitRepository : repository;
               const parsedDraft = parseGitRepository(draft.repositoryUrl);
               const branches = isEditing ? editingBranches : { status: 'idle' as GitBranchesStatus, options: [] };
-              const isBranchReady = branches.status === 'ready';
-              const branchOptions = isBranchReady ? branches.options : [];
+              const branchOptions = branches.status === 'ready' ? branches.options : [];
               const branchStatusText = branches.status === 'loading'
                 ? t('projectConfig.gitBranchLoading')
                 : branches.status === 'empty'
-                  ? t('projectConfig.gitBranchEmpty')
+                  ? t('projectConfig.gitBranchEmptyManual')
                   : branches.status === 'error'
                     ? t('projectConfig.gitBranchFetchFailed')
                     : null;
@@ -1547,10 +1531,11 @@ export function ProjectConfigDialog({
                       </label>
                       {isEditing ? (
                         <div className={styles.gitBranchControl}>
-                          <select
+                          <input
                             data-dialog-control=""
                             id={`project-config-git-branch-${repository.id}`}
                             value={draft.branch}
+                            list={`project-config-git-branch-options-${repository.id}`}
                             onChange={(event) => {
                               if (!isEditing) return;
                               setEditingGitRepository((current) => ({
@@ -1558,24 +1543,15 @@ export function ProjectConfigDialog({
                                 branch: event.target.value,
                               }));
                             }}
-                            disabled={!isBranchReady}
-                          >
-                            <option value="" disabled>
-                              {branches.status === 'loading'
-                                ? t('projectConfig.gitBranchLoading')
-                                : branches.status === 'empty'
-                                  ? t('projectConfig.gitBranchEmpty')
-                                  : branches.status === 'error'
-                                    ? t('projectConfig.gitBranchFetchFailed')
-                                    : t('projectConfig.gitBranchPlaceholder')}
-                            </option>
+                            placeholder={t('projectConfig.gitBranchPlaceholder')}
+                            autoComplete="off"
+                            spellCheck={false}
+                          />
+                          <datalist id={`project-config-git-branch-options-${repository.id}`}>
                             {branchOptions.map((branch) => (
-                              <option key={branch} value={branch}>{branch}</option>
+                              <option key={branch} value={branch} />
                             ))}
-                          </select>
-                          <span className={styles.gitBranchChevron} aria-hidden>
-                            <Icon name="chevron-down" size={14} />
-                          </span>
+                          </datalist>
                         </div>
                       ) : (
                         <input

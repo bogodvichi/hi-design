@@ -206,9 +206,12 @@ describe('ProjectConfigDialog', () => {
           },
         });
       }
-      if (url.includes('/git-branches?')) {
-        expect(url).toBe('/api/hdw/api/team/team-1/git-branches?git_url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git');
-        return Response.json({ code: 0, data: { branches: ['main', 'dev'] } });
+      if (url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git') {
+        return Response.json({
+          ok: true,
+          url: 'https://gitlab.example.com/team/server.git',
+          branches: ['main', 'dev'],
+        });
       }
       if (url.endsWith('/git-refs/check?git_url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git&git_branch_name=dev')) {
         return Response.json({ code: 0, data: { available: true } });
@@ -245,12 +248,11 @@ describe('ProjectConfigDialog', () => {
     });
     expect(screen.getByText('team / server')).toBeTruthy();
 
-    const branchSelect = await waitFor(() => {
-      const element = screen.getByLabelText('分支') as HTMLSelectElement;
-      expect(element.disabled).toBe(false);
+    const branchInput = await waitFor(() => {
+      const element = screen.getByLabelText('分支') as HTMLInputElement;
       return element;
     });
-    fireEvent.change(branchSelect, { target: { value: 'dev' } });
+    fireEvent.change(branchInput, { target: { value: 'dev' } });
     await screen.findByText('该仓库分支可以保存。');
 
     const saveButton = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement;
@@ -276,8 +278,12 @@ describe('ProjectConfigDialog', () => {
       if (url.endsWith('/git-refs')) {
         return Response.json({ code: 0, data: { repository_count: 0, git_refs: [] } });
       }
-      if (url.includes('/git-branches?')) {
-        return Response.json({ code: 0, data: { branches: ['main', 'dev'] } });
+      if (url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git') {
+        return Response.json({
+          ok: true,
+          url: 'https://gitlab.example.com/team/server.git',
+          branches: ['main', 'dev'],
+        });
       }
       expect(url).toBe('/api/hdw/api/team/team-1/git-refs/check?git_url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git&git_branch_name=main');
       return Response.json({ code: 0, data: { available: false } });
@@ -292,16 +298,77 @@ describe('ProjectConfigDialog', () => {
     fireEvent.change(screen.getByLabelText('仓库地址'), {
       target: { value: 'https://gitlab.example.com/team/server.git' },
     });
-    const branchSelect = await waitFor(() => {
-      const element = document.getElementById('project-config-git-branch') as HTMLSelectElement;
-      expect(element.disabled).toBe(false);
+    const branchInput = await waitFor(() => {
+      const element = document.getElementById('project-config-git-branch') as HTMLInputElement;
       return element;
     });
-    fireEvent.change(branchSelect, { target: { value: 'main' } });
+    fireEvent.change(branchInput, { target: { value: 'main' } });
     await screen.findByText('该仓库分支已配置。');
 
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+  });
+
+  it('allows saving a manually entered branch when branch fetching fails', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: 'Loaded project', description: '' },
+        });
+      }
+      if (!init?.method && url.endsWith('/git-refs')) {
+        return Response.json({ code: 0, data: { repository_count: 0, git_refs: [] } });
+      }
+      if (url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git') {
+        return Response.json({ ok: false, error: 'GIT_COMMAND_FAILED' }, { status: 502 });
+      }
+      if (url.endsWith('/git-refs/check?git_url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git&git_branch_name=custom-branch')) {
+        return Response.json({ code: 0, data: { available: true } });
+      }
+      expect(init?.method).toBe('POST');
+      expect(url).toBe('/api/hdw/api/team/team-1/git-refs');
+      expect(JSON.parse(String(init?.body))).toEqual({
+        workspace_id: 'team-1',
+        operator_member_id: 'member-1',
+        git_url: 'https://gitlab.example.com/team/server.git',
+        git_branch_name: 'custom-branch',
+      });
+      return Response.json({
+        code: 0,
+        data: {
+          git_ref: {
+            id: 102,
+            workspace_id: 'team-1',
+            git_url: 'https://gitlab.example.com/team/server.git',
+            git_branch_name: 'custom-branch',
+          },
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderProjectConfig();
+    await screen.findByDisplayValue('Loaded project');
+    fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
+    await screen.findByTestId('project-config-git-empty');
+    fireEvent.click(screen.getByRole('button', { name: '添加仓库' }));
+    fireEvent.change(screen.getByLabelText('仓库地址'), {
+      target: { value: 'https://gitlab.example.com/team/server.git' },
+    });
+
+    expect(await screen.findByText('获取分支失败，请检查仓库地址和访问权限。')).toBeTruthy();
+    const branchInput = screen.getByLabelText('分支') as HTMLInputElement;
+    expect(branchInput.disabled).toBe(false);
+    fireEvent.change(branchInput, { target: { value: 'custom-branch' } });
+    await screen.findByText('该仓库分支可以保存。');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    });
+    expect(screen.getByText('已配置仓库（1个）')).toBeTruthy();
+    expect(screen.getByDisplayValue('custom-branch')).toBeTruthy();
   });
 
   it('updates and deletes repository rows by server id', async () => {
@@ -336,9 +403,12 @@ describe('ProjectConfigDialog', () => {
           },
         });
       }
-      if (!method && url.includes('/git-branches?')) {
-        expect(url).toBe('/api/hdw/api/team/team-1/git-branches?git_url=https%3A%2F%2Fgithub.example.com%2Fteam%2Fserver.git');
-        return Response.json({ code: 0, data: { branches: ['main', 'dev'] } });
+      if (!method && url === '/api/git/remote-branches?url=https%3A%2F%2Fgithub.example.com%2Fteam%2Fserver.git') {
+        return Response.json({
+          ok: true,
+          url: 'https://github.example.com/team/server.git',
+          branches: ['main', 'dev'],
+        });
       }
       if (!method && url.includes('/git-refs/check?')) {
         expect(url).toBe('/api/hdw/api/team/team-1/git-refs/check?git_url=https%3A%2F%2Fgithub.example.com%2Fteam%2Fserver.git&git_branch_name=main&git_ref_id=9');
@@ -378,9 +448,8 @@ describe('ProjectConfigDialog', () => {
 
     const editButtons = screen.getAllByRole('button', { name: '编辑仓库 team / server' });
     fireEvent.click(editButtons[0]!);
-    const branchSelect = await waitFor(() => {
-      const element = document.getElementById('project-config-git-branch-9') as HTMLSelectElement;
-      expect(element.disabled).toBe(false);
+    const branchInput = await waitFor(() => {
+      const element = document.getElementById('project-config-git-branch-9') as HTMLInputElement;
       expect(element.value).toBe('main');
       return element;
     });

@@ -367,22 +367,6 @@
   position: relative;
 }
 
-.gitBranchControl select[data-dialog-control] {
-  appearance: none;
-  padding-right: 30px;
-}
-
-.gitBranchChevron {
-  pointer-events: none;
-  position: absolute;
-  top: 50%;
-  right: 9px;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-faint, var(--text-muted));
-}
-
 .gitListStatus {
   display: flex;
   align-items: center;

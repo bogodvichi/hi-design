@@ -1300,7 +1300,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.gitBranchRequired': string;
   'projectConfig.gitBranchPlaceholder': string;
   'projectConfig.gitBranchLoading': string;
-  'projectConfig.gitBranchEmpty': string;
+  'projectConfig.gitBranchEmptyManual': string;
   'projectConfig.gitBranchFetchFailed': string;
   'projectConfig.gitRefChecking': string;
   'projectConfig.gitRefAvailable': string;

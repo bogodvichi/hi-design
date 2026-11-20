@@ -709,6 +709,7 @@ import { registerHikUedroRoutes } from './routes/hik/_routes/uedro.js';
 import { registerHikHikkeRoutes } from './routes/hik/_routes/hikke.js';
 import { registerHikIrdmsRoutes } from './routes/hik/_routes/irdms.js';
 import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
+import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
 import { registerGenuiRoutes } from './routes/genui.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
@@ -8350,6 +8351,10 @@ const teamResourceListByKind = {
     dataDir: RUNTIME_DATA_DIR,
     db,
     onWorkspaceMutation: workspaceDirectoryAuthority.refreshAfterMutation,
+  });
+
+  registerGitRemoteBranchRoutes(app, {
+    http: { requireLocalDaemonRequest },
   });
 
   registerModelConnectionRoutes(app, {
