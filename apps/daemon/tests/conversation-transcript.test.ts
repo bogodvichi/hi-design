@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildConversationHandoff } from '../src/prompts/conversation-transcript.js';
+import { buildConversationHandoff, conversationHandoffBudgetError } from '../src/prompts/conversation-transcript.js';
 
 describe('cross-runtime conversation history', () => {
   it('carries corrections across Codex, API and Claude without replaying tool calls or the current turn twice', () => {
@@ -45,22 +45,16 @@ describe('cross-runtime conversation history', () => {
     );
     expect(result.messageIds).toEqual(['1', '2', '3', '4']);
   });
-  it('retains long user corrections verbatim and fails visibly if history exceeds the handoff budget', () => {
+  it('retains corrections verbatim and uses the target window minus reserved output tokens', () => {
     const correction = 'A'.repeat(13_000) + ' FINAL REQUIREMENT';
-    expect(
-      buildConversationHandoff(
-        [{ id: '1', role: 'user', content: correction }],
-        null,
-        'Next',
-      ).priorTranscript,
-    ).toContain('FINAL REQUIREMENT');
-    expect(() =>
-      buildConversationHandoff(
-        [{ id: '1', role: 'user', content: correction }],
-        null,
-        'Next',
-        100,
-      ),
-    ).toThrow(/context/i);
+    const { message, priorTranscript } = buildConversationHandoff(
+      [{ id: '1', role: 'user', content: correction }],
+      null,
+      'Next',
+    );
+    expect(priorTranscript).toContain(correction);
+    expect(conversationHandoffBudgetError(message, { context: 8_192, output: 1_024 })).toBeNull();
+    expect(conversationHandoffBudgetError(message, { context: 8_192, output: 4_096 })).toMatch(/context window/);
+    expect(conversationHandoffBudgetError(message, { context: 4_096, output: 1_024 })).toMatch(/context window/);
   });
 });

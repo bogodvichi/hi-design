@@ -1,3 +1,5 @@
+import type { ModelTokenLimits } from '../runtimes/model-token-limits.js';
+
 interface Turn {
   id: string;
   role: string;
@@ -13,7 +15,6 @@ export function buildConversationHandoff(
   turns: Turn[],
   currentUserId: string | null,
   currentPrompt: string,
-  maxChars = 600_000,
 ) {
   const boundary = currentUserId
     ? turns.findIndex((t) => t.id === currentUserId)
@@ -47,9 +48,14 @@ export function buildConversationHandoff(
   const message = [priorTranscript, frame('user', currentPrompt)]
     .filter(Boolean)
     .join('\n\n');
-  if (message.length > maxChars)
-    throw new Error(
-      'Conversation context exceeds the handoff budget. Start a side conversation or compact the history before switching.',
-    );
   return { priorTranscript, message, messageIds: prior.map((t) => t.id) };
+}
+
+/** Estimate the complete text payload for heterogeneous model tokenizers. */
+export function conversationHandoffBudgetError(prompt: string, limits: ModelTokenLimits): string | null {
+  // UTF-8 length gives multilingual text more weight than UTF-16 character count.
+  const estimatedInput = Math.ceil(Buffer.byteLength(prompt, 'utf8') / 3);
+  const availableInput = Math.max(0, limits.context - limits.output);
+  if (estimatedInput <= availableInput) return null;
+  return `Conversation history exceeds the target model's context window. The prompt uses an estimated ${estimatedInput} tokens, with ${availableInput} tokens available after reserving ${limits.output} for output. Choose a model with a larger window, compact the history, or start a side conversation.`;
 }

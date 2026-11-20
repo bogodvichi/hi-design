@@ -171,6 +171,7 @@ import {
   spawnEnvForAgent,
 } from './agents.js';
 import {
+  findKnownModel,
   getRememberedLiveModels,
   preferFreshLiveModels,
   rememberLiveModels,
@@ -178,6 +179,7 @@ import {
   resolveModelForAgent,
   resolveModelForServiceTier,
 } from './runtimes/models.js';
+import { resolveModelTokenLimits } from './runtimes/model-token-limits.js';
 import { loadMmdRouteLaunchEnv } from './runtimes/mmd-routes.js';
 import { preflightCodexDefaultModel, resolveCodexDefaultCatalogConfig } from './runtimes/codex-model-preflight.js';
 import { CodexModelCatalog } from './runtimes/codex-model-catalog.js';
@@ -698,7 +700,7 @@ import { registerActiveContextRoutes } from './routes/active-context.js';
 import { registerAutomationRoutes } from './routes/automation.js';
 import { registerAttributionRoutes } from './routes/attribution.js';
 import { registerModelConnectionRoutes } from './routes/model-connections.js';
-import { buildConversationHandoff } from './prompts/conversation-transcript.js';
+import { buildConversationHandoff, conversationHandoffBudgetError } from './prompts/conversation-transcript.js';
 import { registerDaemonRoutes } from './routes/daemon.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerLanzAccountRoutes } from './routes/auth-lanz.js';
@@ -10837,19 +10839,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     let strategyProtocolResult = null;
     let strategyToolUseCount = 0;
     let pendingStrategyContinuation = null;
-    if (!strategyTaskAtStart && chatBody.executionSelection && run.conversationId) {
-      const current = typeof chatBody.currentPrompt === 'string' ? chatBody.currentPrompt : String(chatBody.message ?? '');
-      const history = listMessages(db, run.conversationId);
-      const assistantIndex = history.findIndex(m => m.id === run.assistantMessageId);
-      const bounded = assistantIndex >= 0 ? history.slice(0, assistantIndex) : history;
-      const userId = chatBody.userMessageId ?? bounded.findLast(m => m.role === 'user')?.id ?? null;
-      const handoff = buildConversationHandoff(bounded, userId, current);
-      chatBody = { ...chatBody, message: handoff.message, priorTranscript: handoff.priorTranscript, currentPrompt: current };
-    }
     const {
       agentId,
       message,
-      currentPrompt,
+      currentPrompt: suppliedCurrentPrompt,
       priorTranscript,
       systemPrompt,
       imagePaths = [],
@@ -10873,6 +10866,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
      byokProvider,
      byokMediaDefaults,
    } = chatBody;
+    const usePersistedHandoff = !strategyTaskAtStart && !!chatBody.executionSelection
+      && !!(run.conversationId || conversationId);
+    const currentPrompt = usePersistedHandoff && typeof suppliedCurrentPrompt !== 'string'
+      ? String(message ?? '')
+      : suppliedCurrentPrompt;
     const nativePromptCore =
       resolvePromptCoreVariant(process.env.OD_PROMPT_CORE) === 'native';
    lifecycle.mark('prompt_build_start');
@@ -11802,7 +11800,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               currentPrompt,
               hasCurrentPrompt: hasExplicitCurrentPrompt,
             })
-          : message,
+          : usePersistedHandoff ? currentPrompt : message,
       );
    // Resume-capable adapters continue their own upstream session so they
     // keep working memory across turns. Decide once per run; reuse for the
@@ -11986,6 +11984,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     });
     publishNativeSessionRecoveryMetadata();
     const agentResumePromptPolicy = resolveAgentResumePromptPolicy(agentResumeCtx);
+    let handoffMessage: string | null = null;
+    if (usePersistedHandoff && run.conversationId && agentResumePromptPolicy.requiresFullTranscript) {
+      // Native continuation already carries its context. Read and frame the
+      // stored turns only on a fresh attempt, including after a stale resume.
+      const history = listMessages(db, run.conversationId);
+      const assistantIndex = history.findIndex(turn => turn.id === run.assistantMessageId);
+      const priorTurns = assistantIndex >= 0 ? history.slice(0, assistantIndex) : history;
+      const userId = chatBody.userMessageId ?? priorTurns.findLast(turn => turn.role === 'user')?.id ?? null;
+      handoffMessage = buildConversationHandoff(priorTurns, userId, currentPrompt).message;
+    }
     const userRequestPrompt = isOdNextRequestStage
       ? resolveOdNextRequestUserPrompt({
           message,
@@ -11993,7 +12001,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           hasCurrentPrompt: hasExplicitCurrentPrompt,
         })
       : composeChatUserRequestForAgent(
-          message,
+          handoffMessage ?? message,
           currentPrompt,
           // Only trim to the latest turn when we are actually resuming an
           // existing session. A create turn still sends the full transcript so
@@ -12155,6 +12163,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       composedPrompt: composed,
       clientInstructionPrompt,
     } = composedResult;
+    if (handoffMessage !== null) {
+      const cliModel = byokOpenCodeProvider ? null : findKnownModel(def, safeModel, requestedLiveModelScope);
+      const limits = byokOpenCodeProvider?.limits
+        ?? resolveModelTokenLimits(cliModel?.contextWindow, cliModel?.maxOutputTokens);
+      const budgetError = conversationHandoffBudgetError(composed, limits);
+      if (budgetError) return failRun('AGENT_PROMPT_TOO_LARGE', budgetError);
+    }
     if (strategyTaskAtStart?.inputStage === 'request') {
       assertOdNextSemanticRequestFactProducerCoverage('request', {
         prior_transcript: typeof priorTranscript === 'string' ? priorTranscript : '',

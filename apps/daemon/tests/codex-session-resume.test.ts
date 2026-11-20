@@ -235,8 +235,63 @@ process.stdin.on('end', () => {
     };
     expect(messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(turns.map(t => t.prompt));
     expect(messages.filter(m => m.role === 'assistant').map(m => m.runStatus)).toEqual(turns.map(() => 'succeeded'));
+
+    const historyId = `user_${randomUUID()}`;
+    const savedHistory = await fetch(`${conversationUrl}/messages/${historyId}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: historyId, role: 'user', content: '保存历史。'.repeat(8_000), createdAt: Date.now() }),
+    });
+    expect(savedHistory.status).toBe(200);
+    const tooLarge = await sendRunAndWait(url, encoded, 'Continue on the smaller API model.', 'codex', {
+      executionSelection: turns[2]!.selection,
+      userMessageId: `user_${randomUUID()}`,
+    });
+    expect(tooLarge.status).toBe('failed');
+    expect(tooLarge.errorCode).toBe('AGENT_PROMPT_TOO_LARGE');
+    expect(tooLarge.error).toContain('30976 tokens');
+    expect((await readFile(apiLog, 'utf8')).trim().split('\n')).toHaveLength(2);
   // Five sequential turns exercise actual process launch and SSE completion.
   }, 45_000);
+
+  it('continues an unchanged native selection even when its saved history exceeds the handoff budget', async () => {
+    binDir = await mkdtemp(path.join(os.tmpdir(), 'od-long-native-resume-'));
+    const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-long-resume');
+    clearTelemetryEnv();
+    started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    const { url } = started;
+    await putConfig(url, { agentId: 'codex', agentCliEnv: { codex: { CODEX_BIN: bin, CODEX_HOME: binDir } } });
+    const encoded = await createConversation(url);
+    const [projectId, conversationId] = encoded.split('::');
+    const executionSelection = { kind: 'cli', agentId: 'codex', model: 'gpt-5.5' };
+    const first = await sendRunAndWait(url, encoded, 'First turn.', 'codex', {
+      executionSelection, userMessageId: `user_${randomUUID()}`,
+    });
+    expect(first.status).toBe('succeeded');
+
+    // Expand the first user turn without changing the captured assistant cursor.
+    const messagesUrl = `${url}/api/projects/${projectId}/conversations/${conversationId}/messages`;
+    const { messages } = await (await fetch(messagesUrl)).json() as {
+      messages: { id: string; role: string; createdAt: number }[];
+    };
+    const firstUser = messages.find(message => message.role === 'user')!;
+    const saved = await fetch(`${messagesUrl}/${firstUser.id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...firstUser, content: 'Saved history. '.repeat(45_000) }),
+    });
+    expect(saved.status).toBe(200);
+
+    const next = await sendRunAndWait(url, encoded, 'Continue the same task.', 'codex', {
+      executionSelection, userMessageId: `user_${randomUUID()}`,
+    });
+    expect(next.status, next.error ?? undefined).toBe('succeeded');
+    const calls = await readChatTurnExecs(logPath, encoded);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.argv).toContain('resume');
+    expect(calls[1]?.stdin).toContain('Continue the same task.');
+    expect(calls[1]?.stdin).not.toContain('Saved history.');
+  });
 
   it('captures the thread id on turn 1 and resumes it (without resending history) on turn 2', async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-codex-resume-bin-'));
@@ -304,15 +359,22 @@ process.stdin.on('end', () => {
 
     const conversationId = await createConversation(started.url);
 
+    const selection = { kind: 'cli', agentId: 'codex', model: 'gpt-5.5' };
     // Turn 1 creates + persists the thread.
-    const turn1 = await sendRunAndWait(started.url, conversationId, 'first request');
+    const turn1 = await sendRunAndWait(started.url, conversationId, 'first request', 'codex', {
+      executionSelection: selection,
+      userMessageId: `user_${randomUUID()}`,
+    });
     expect(turn1.status).toBe('succeeded');
 
     // Turn 2 resumes, but the rollout is gone (`no rollout found`). The daemon
     // must NOT surface an error: it clears the dead thread and TRANSPARENTLY
     // re-runs the same turn as a fresh `exec` (full transcript), within this one
     // run. The user sees a succeeded turn — no "resend" prompt, no turn 3.
-    const turn2 = await sendRunAndWait(started.url, conversationId, 'second request');
+    const turn2 = await sendRunAndWait(started.url, conversationId, 'second request', 'codex', {
+      executionSelection: selection,
+      userMessageId: `user_${randomUUID()}`,
+    });
     expect(turn2.status).toBe('succeeded');
 
     const events = await readRunEvents(turn2.eventsLogPath);
@@ -334,7 +396,10 @@ process.stdin.on('end', () => {
     ];
     expect(create.argv).not.toContain('resume');
     expect(deadResume.argv.slice(0, 2)).toEqual(['exec', 'resume']);
+    expect(deadResume.stdin).not.toContain('Created reply.');
     expect(fresh.argv).not.toContain('resume');
+    expect(fresh.stdin).toContain('Created reply.');
+    expect(fresh.stdin.match(/second request/g)).toHaveLength(1);
   });
 
   it('starts fresh on turn 2 when turn 1 succeeds without a captured thread id', async () => {

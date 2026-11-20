@@ -18,6 +18,9 @@ export interface AgentModelOption {
   inputPriceUsdPerMillion?: number;
   /** USD price per 1M output tokens when reported by the provider/catalog. */
   outputPriceUsdPerMillion?: number;
+  /** Model-advertised context and output capacities, in tokens. */
+  contextWindow?: number;
+  maxOutputTokens?: number;
   /** Provider/catalog-owned model picker metadata. */
   metadata?: ModelMetadata;
   /** Raw Codex `additional_speed_tiers` values, when the CLI catalog exposes them. */

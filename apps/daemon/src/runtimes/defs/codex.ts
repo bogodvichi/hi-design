@@ -1,6 +1,7 @@
 import { DEFAULT_MODEL_OPTION, clampCodexReasoning } from './shared.js';
 import type { RuntimeContext, RuntimeModelOption } from '../types.js';
 import type { RuntimeAgentDef } from '../types.js';
+import { parseModelTokenLimit } from '../model-token-limits.js';
 
 export const CODEX_PROJECT_CONTEXT_VERSION = 'codex-project-root-v1';
 export const CODEX_PROJECT_ROOT_ARGS = ['-c', 'project_root_markers=[]'] as const;
@@ -82,6 +83,7 @@ export function parseCodexDebugModels(stdout: string): RuntimeModelOption[] | nu
       visibility?: unknown;
       additional_speed_tiers?: unknown;
       service_tiers?: unknown;
+      context_window?: unknown;
     };
     if (entry.visibility === 'hidden') continue;
     const id =
@@ -99,6 +101,8 @@ export function parseCodexDebugModels(stdout: string): RuntimeModelOption[] | nu
           ? entry.name.trim()
           : id;
     const model: RuntimeModelOption = { id, label };
+    const contextWindow = parseModelTokenLimit(entry.context_window);
+    if (contextWindow !== undefined) model.contextWindow = contextWindow;
     const additionalSpeedTiers = parseCodexStringList(
       entry.additional_speed_tiers,
     );

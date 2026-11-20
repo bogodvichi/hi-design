@@ -1,12 +1,11 @@
 import type { ByokChatProviderConfig } from '@open-design/contracts';
+import { resolveModelTokenLimits, type ModelTokenLimits } from './model-token-limits.js';
 
 export const BYOK_OPENCODE_AGENT_ID = 'byok-opencode';
 export const BYOK_OPENCODE_PROVIDER_ID = 'open-design-byok';
 export const BYOK_OPENCODE_API_KEY_ENV = 'OPEN_DESIGN_BYOK_API_KEY';
 export const BYOK_OPENCODE_PROVIDER_REQUIRED_MESSAGE =
   'BYOK OpenCode requires a complete provider configuration for this run.';
-const DEFAULT_CONTEXT_TOKEN_LIMIT = 128_000;
-const DEFAULT_OUTPUT_TOKEN_LIMIT = 16_384;
 
 const DEFAULT_BASE_URL_BY_PROTOCOL: Record<
   ByokChatProviderConfig['protocol'],
@@ -31,6 +30,7 @@ type ProviderPackage =
 export interface OpenCodeByokProviderConfig {
   providerId: string;
   modelId: string;
+  limits: ModelTokenLimits;
   env: Record<string, string>;
   config: Record<string, unknown>;
 }
@@ -82,7 +82,7 @@ export function buildOpenCodeByokProviderConfig(
     provider.apiVersion,
     needsApiKey,
   );
-  const outputLimit = provider.maxTokens;
+  const limits = resolveModelTokenLimits(provider.contextWindow, provider.maxTokens);
   const config = {
     provider: {
       [BYOK_OPENCODE_PROVIDER_ID]: {
@@ -91,16 +91,7 @@ export function buildOpenCodeByokProviderConfig(
         models: {
           [rawModel]: {
             name: rawModel,
-            limit: {
-              context: Number.isInteger(provider.contextWindow) && provider.contextWindow! > 0 && provider.contextWindow! <= 10000000 ? provider.contextWindow : DEFAULT_CONTEXT_TOKEN_LIMIT,
-              output:
-                typeof outputLimit === 'number' &&
-                Number.isInteger(outputLimit) &&
-                outputLimit >= 1 &&
-                outputLimit <= 10000000
-                  ? outputLimit
-                  : DEFAULT_OUTPUT_TOKEN_LIMIT,
-            },
+            limit: limits,
           },
         },
       },
@@ -110,6 +101,7 @@ export function buildOpenCodeByokProviderConfig(
   return {
     providerId: BYOK_OPENCODE_PROVIDER_ID,
     modelId,
+    limits,
     env: needsApiKey ? { [BYOK_OPENCODE_API_KEY_ENV]: apiKey } : {},
     config,
   };
