@@ -4,6 +4,7 @@ import type { AgentInfo, AppConfig } from '../types';
 import { useT } from '../i18n';
 import { useModelConnections } from '../state/model-connections';
 import { UnifiedModelPicker } from './UnifiedModelPicker';
+import styles from './MemoryExecutionPicker.module.css';
 import { Button } from '@open-design/components';
 
 export function MemoryExecutionPicker({ config, agents }: { config: AppConfig; agents: AgentInfo[] }) {
@@ -34,9 +35,9 @@ export function MemoryExecutionPicker({ config, agents }: { config: AppConfig; a
   };
   return <details className="agent-cli-env settings-memory-advanced">
     <summary className="agent-cli-env-summary">{t('settings.memoryModelInlineLabel')}</summary>
-    <fieldset className="agent-cli-env-body" disabled={!ready || busy}>
+    <fieldset className={`agent-cli-env-body ${styles.body}`} disabled={!ready || busy}>
       <p className="hint">{saved ? (saved.executionSelection ? t('modelConnections.memoryFixed') : `${saved.provider} / ${saved.model}`) : t('settings.memoryModelInlineSameAsChat')}</p>
-      <UnifiedModelPicker showManage={false} config={{ ...config, executionSelection: saved?.executionSelection ?? config.executionSelection }}
+      <UnifiedModelPicker showManage={false} showReasoning={false} config={{ ...config, executionSelection: saved?.executionSelection ?? config.executionSelection }}
         agents={agents.filter(a => ['claude', 'codex', 'opencode'].includes(a.id))}
         onChange={selection => void save(selection)} onOpenSettings={() => {}} />
       <Button onClick={() => void save(null)} disabled={!saved}>{t('settings.memoryModelInlineSameAsChat')}</Button>

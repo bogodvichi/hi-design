@@ -24,6 +24,7 @@ import { SearchableModelSelect } from './modelOptions';
 import { ModelConnectionIcon } from './ModelConnectionIcon';
 import type { ConnectionDraft } from './ModelConnectionCards';
 import styles from './ModelConnectionForm.module.css';
+import { ModelCatalogEditor } from './ModelCatalogEditor';
 
 export function ModelConnectionForm({
   initial,
@@ -75,12 +76,13 @@ export function ModelConnectionForm({
   }));
   if (!options.some((option) => option.id === presetId))
     options.unshift({ id: presetId, label: initial.name });
-  const models = [
+  const discoveredOptions = [
     ...discoveredModels,
     ...(preset?.preferredModels ?? SUGGESTED_MODELS_BY_PROTOCOL[draft.protocol])
       .filter((id) => !discoveredModels.some((model) => model.id === id))
       .map((id) => ({ id, label: id })),
   ];
+  const models = draft.models?.map(m => ({ ...m, label: m.label || m.id })) ?? discoveredOptions;
   const savedKey =
     apiKeyConfigured &&
     initial.protocol === draft.protocol &&
@@ -99,7 +101,7 @@ export function ModelConnectionForm({
     try {
       const data = savedKey
         ? await fetch(
-            `/api/model-connections/${encodeURIComponent(draft.id)}/models`,
+            `/api/model-connections/${encodeURIComponent(draft.id)}/models?discover=1`,
             { signal: controller.signal },
           ).then((response) => response.json())
         : await fetchProviderModels(
@@ -115,6 +117,7 @@ export function ModelConnectionForm({
       if (!data.ok || !Array.isArray(data.models))
         throw new Error(t('modelConnections.modelsFailed'));
       setDiscoveredModels(data.models);
+      setDraft(current => ({ ...current, models: [...(current.models ?? []), ...data.models.filter((m: ProviderModelOption) => !current.models?.some(saved => saved.id === m.id)).map((m: ProviderModelOption) => ({ id: m.id, label: m.label }))] }));
     } catch {
       if (!controller.signal.aborted)
         setError(t('modelConnections.modelsFailed'));
@@ -478,6 +481,9 @@ export function ModelConnectionForm({
           </>
         )}
       </div>
+      <ModelCatalogEditor models={draft.models ?? discoveredOptions.map(m => ({ id: m.id, label: m.label }))}
+        onChange={models => setDraft({ ...draft, models })}
+        onReset={() => setDraft({ ...draft, models: null })} />
       {error && (
         <div role="alert" className={styles.error}>
           {error}

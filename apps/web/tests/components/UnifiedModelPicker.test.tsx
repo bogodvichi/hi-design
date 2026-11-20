@@ -113,3 +113,17 @@ it('can stage a provider without a default model and apply its model without cha
     model: 'lanz-model',
   });
 });
+
+it('accepts a custom CLI model and exposes per-conversation reasoning', () => {
+  const onChange = vi.fn();
+  render(<UnifiedModelPicker config={{ ...DEFAULT_CONFIG, executionSelection: { kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'high' } }}
+    agents={[{ id: 'codex', name: 'Codex', bin: 'codex', available: true, models: [{ id: 'default', label: 'Default' }], reasoningOptions: [{ id: 'high', label: 'High' }] }]}
+    onChange={onChange} onOpenSettings={() => {}} />);
+  fireEvent.click(screen.getByRole('button', { name: 'inlineSwitcher.modelDefault' }));
+  expect(screen.getByRole('combobox', { name: 'settings.reasoningPicker' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }));
+  const search = screen.getByRole('searchbox');
+  fireEvent.change(search, { target: { value: 'private-cli-model' } });
+  fireEvent.keyDown(search, { key: 'Enter' });
+  expect(onChange).toHaveBeenCalledWith({ kind: 'cli', agentId: 'codex', model: 'private-cli-model', reasoning: undefined, serviceTier: undefined });
+});

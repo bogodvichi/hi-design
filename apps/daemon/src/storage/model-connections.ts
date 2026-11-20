@@ -128,9 +128,26 @@ export class ModelConnectionStore {
       !(id === 'lanz' && automaticCredentialAvailable)
     )
       throw new Error('An API key is required before saving the connection');
+    const catalog = input.models === null ? undefined : input.models ?? old?.models;
+    if (catalog !== undefined) {
+      if (!Array.isArray(catalog) || catalog.length > 500) throw new Error('Invalid model catalogue');
+      const ids = new Set<string>();
+      for (const model of catalog) {
+        if (!model || typeof model.id !== 'string' || !model.id.trim() || model.id.length > 512 || typeof model.label !== 'string' || model.label.length > 512 || ids.has(model.id.trim())) throw new Error('Invalid or duplicate model ID');
+        ids.add(model.id.trim());
+        for (const field of ['contextWindow', 'maxOutputTokens'] as const) {
+          const value = model[field];
+          if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 10000000)) throw new Error('Invalid model token limit');
+        }
+        if (model.contextWindow && model.maxOutputTokens && model.maxOutputTokens > model.contextWindow) throw new Error('Output limit exceeds context window');
+      }
+    }
     const value: Stored = {
       id,
       ...mediaDefaults,
+      ...(catalog === undefined ? {} : { models: catalog.map(m => ({ id: m.id.trim(), label: m.label.trim(),
+        ...(m.contextWindow === undefined ? {} : { contextWindow: m.contextWindow }),
+        ...(m.maxOutputTokens === undefined ? {} : { maxOutputTokens: m.maxOutputTokens }) })) }),
       ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
       name: input.name.trim(),
       protocol: input.protocol,

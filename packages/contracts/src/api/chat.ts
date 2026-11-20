@@ -55,6 +55,7 @@ export type ByokChatProtocol =
   | 'aihubmix';
 
 export interface ByokChatProviderConfig {
+  contextWindow?: number;
   maxTokens?: number;
   protocol: ByokChatProtocol;
   apiKey: string;

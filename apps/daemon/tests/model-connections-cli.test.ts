@@ -1,0 +1,20 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { runModelConnectionCommand } from '../src/services/model-connections-cli.js';
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+it('sends model catalogues and Memory overrides to their own endpoints', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'model-command-'));
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+  vi.stubGlobal('fetch', fetchMock); vi.spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    const file = path.join(dir, 'config.json');
+    await writeFile(file, JSON.stringify({ models: [{ id: 'one', label: 'One' }] }));
+    await runModelConnectionCommand('save', 'test', { file }, async () => 'http://localhost');
+    expect(fetchMock).toHaveBeenLastCalledWith('http://localhost/api/model-connections/test', expect.objectContaining({ method: 'PUT' }));
+    await writeFile(file, JSON.stringify({ extraction: null }));
+    await runModelConnectionCommand('memory', undefined, { file }, async () => 'http://localhost');
+    expect(fetchMock).toHaveBeenLastCalledWith('http://localhost/api/memory/config', expect.objectContaining({ method: 'PATCH', body: '{"extraction":null}' }));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

@@ -10,6 +10,10 @@ import {
 import { byokOpenCodeAgentDef } from '../../src/runtimes/defs/byok-opencode.js';
 
 describe('byok-opencode runtime config', () => {
+  it('applies model-specific context and output limits', () => {
+    const result = buildOpenCodeByokProviderConfig({ protocol: 'openai', apiKey: 'test-key', contextWindow: 1000000, maxTokens: 128000 }, 'custom');
+    expect(result?.config).toMatchObject({ provider: { [BYOK_OPENCODE_PROVIDER_ID]: { models: { custom: { limit: { context: 1000000, output: 128000 } } } } } });
+  });
   it('applies the selected connection output limit and falls back for invalid values', () => {
     const provider = { protocol: 'openai' as const, apiKey: 'test-key', baseUrl: 'https://api.openai.com/v1' };
     for (const [requested, expected] of [[8192, 8192], [-1, 16384]] as const) {

@@ -2,6 +2,15 @@ import { feedbackEn } from '../feedback-copy';
 import type { Dict } from '../types';
 
 export const en: Dict = {
+  'modelConnections.catalog': 'Model catalogue',
+  'modelConnections.restoreCatalog': 'Restore default catalogue',
+  'modelConnections.newModel': 'New model',
+  'modelConnections.modelId': 'Model ID',
+  'modelConnections.displayName': 'Display name',
+  'modelConnections.contextWindow': 'Context window (tokens)',
+  'modelConnections.moveUp': 'Move up',
+  'modelConnections.moveDown': 'Move down',
+  'modelConnections.addModel': 'Add model',
   'modelConnections.memoryFixed': 'Fixed Memory connection and model',
   'modelConnections.connection': "Connection",
   'modelConnections.unavailable': 'Unavailable',

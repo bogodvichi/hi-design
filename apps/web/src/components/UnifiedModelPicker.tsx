@@ -26,12 +26,14 @@ export function UnifiedModelPicker({
   onChange,
   onOpenSettings,
   showManage = true,
+  showReasoning = true,
 }: {
   config: AppConfig;
   agents: AgentInfo[];
   onChange: (value: ConversationExecutionSelection) => void;
   onOpenSettings: () => void;
   showManage?: boolean;
+  showReasoning?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [up, setUp] = useState(false);
@@ -51,10 +53,13 @@ export function UnifiedModelPicker({
       : `api:${selection.connectionId}`;
   const [models, setModels] = useState<ProviderModelOption[]>([]);
   const [error, setError] = useState('');
+  const catalogSignature = JSON.stringify(selection.kind === 'api' ? providers.find(p => p.id === selection.connectionId)?.models : null);
   useEffect(() => {
     setModels([]);
     setError('');
     if (!open || selection.kind !== 'api') return;
+    const catalog = providers.find(p => p.id === selection.connectionId)?.models;
+    if (catalog != null) { setModels(catalog.map(m => ({ ...m, label: m.label || m.id }))); return; }
     const controller = new AbortController();
     void fetch(
       `/api/model-connections/${encodeURIComponent(selection.connectionId)}/models`,
@@ -72,7 +77,7 @@ export function UnifiedModelPicker({
           setError(t('modelConnections.modelsFailed'));
       });
     return () => controller.abort();
-  }, [key, open, t]);
+  }, [key, open, t, catalogSignature]);
   useEffect(() => {
     if (!open) return;
     const close = (e: KeyboardEvent) => {
@@ -122,8 +127,8 @@ export function UnifiedModelPicker({
   const modelLabel =
     !model || model === 'default'
       ? t('inlineSwitcher.modelDefault')
-      : ((agent?.models ?? models).find((option) => option.id === model)
-          ?.label ?? model);
+      : ((agent?.models ?? provider?.models ?? models).find((option) => option.id === model)
+          ?.label || model);
   const availability =
     selection.kind === 'cli'
       ? agent?.available && agent.authStatus !== 'missing'
@@ -256,7 +261,7 @@ export function UnifiedModelPicker({
               }}
             />
           </label>
-          {selection.kind === 'cli' && (agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions)?.length ? (
+          {showReasoning && selection.kind === 'cli' && (agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions)?.length ? (
             <label className={styles.field}>
               {t('settings.reasoningPicker')}
               <SearchableModelSelect className="inline-switcher__select" aria-label={t('settings.reasoningPicker')}

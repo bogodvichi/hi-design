@@ -1766,7 +1766,8 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
             baseUrl: connection.baseUrl,
             apiKey,
             apiVersion: connection.apiVersion,
-            maxTokens: connection.maxTokens,
+            contextWindow: connection.models?.find(m => m.id === selection.model)?.contextWindow,
+            maxTokens: connection.models?.find(m => m.id === selection.model)?.maxOutputTokens ?? connection.maxTokens,
             requiresApiKey: connection.requiresApiKey,
             model: selection.model,
           };

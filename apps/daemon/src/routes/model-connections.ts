@@ -129,6 +129,7 @@ export function registerModelConnectionRoutes(
   app.get('/api/model-connections/:id/models', local, async (req, res) => {
     try {
       const connection = store.resolve(String(req.params.id));
+      if (req.query.discover !== '1' && connection.models != null) return res.json({ ok: true, models: connection.models.map(m => ({ ...m, label: m.label || m.id })) });
       const account = connection.id === 'lanz' ? await lanz.load() : null;
       res.json(
         await listProviderModels({

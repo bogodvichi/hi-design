@@ -92,12 +92,12 @@ export function buildOpenCodeByokProviderConfig(
           [rawModel]: {
             name: rawModel,
             limit: {
-              context: DEFAULT_CONTEXT_TOKEN_LIMIT,
+              context: Number.isInteger(provider.contextWindow) && provider.contextWindow! > 0 && provider.contextWindow! <= 10000000 ? provider.contextWindow : DEFAULT_CONTEXT_TOKEN_LIMIT,
               output:
                 typeof outputLimit === 'number' &&
                 Number.isInteger(outputLimit) &&
-                outputLimit >= 1024 &&
-                outputLimit <= 200000
+                outputLimit >= 1 &&
+                outputLimit <= 10000000
                   ? outputLimit
                   : DEFAULT_OUTPUT_TOKEN_LIMIT,
             },

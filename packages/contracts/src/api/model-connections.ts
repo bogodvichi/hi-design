@@ -11,8 +11,16 @@ export type ConversationExecutionSelection =
     }
   | { kind: 'api'; connectionId: string; model: string };
 
+export interface ConnectionModelDefinition {
+  id: string;
+  label: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+}
+
 /** Per-connection defaults shared by the composer, run API and CLI. */
 export interface ModelConnectionDefaults {
+  models?: ConnectionModelDefinition[] | null;
   maxTokens?: number;
   byokImageModel?: string;
   byokVideoModel?: string;

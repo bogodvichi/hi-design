@@ -146,3 +146,18 @@ describe('model connection persistence', () => {
     expect(store.resolve('one').baseUrl).toBe('https://one.test/v1');
   });
 });
+
+it('persists ordered catalogues, retains overrides for older clients and validates IDs', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'od-catalog-')); dirs.push(dir);
+  const store = new ModelConnectionStore(dir);
+  const input = { name: 'Local', protocol: 'openai' as const, baseUrl: 'http://localhost:8000/v1', model: 'one', requiresApiKey: false };
+  const models = [{ id: 'two', label: 'Second', contextWindow: 1000000, maxOutputTokens: 128000 }, { id: 'one', label: '' }];
+  store.save('local', { ...input, models });
+  expect(new ModelConnectionStore(dir).resolve('local').models).toEqual(models);
+  store.save('local', input);
+  expect(store.resolve('local').models).toEqual(models);
+  expect(() => store.save('local', { ...input, models: [models[0]!, models[0]!] })).toThrow(/duplicate/);
+  expect(store.resolve('local').models).toEqual(models);
+  store.save('local', { ...input, models: null });
+  expect(store.resolve('local').models).toBeUndefined();
+});

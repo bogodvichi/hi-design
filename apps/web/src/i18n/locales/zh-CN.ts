@@ -2,6 +2,15 @@ import { feedbackZhCN } from '../feedback-copy';
 import type { Dict } from "../types";
 
 export const zhCN: Dict = {
+  'modelConnections.catalog': '模型目录',
+  'modelConnections.restoreCatalog': '恢复默认目录',
+  'modelConnections.newModel': '新模型',
+  'modelConnections.modelId': '模型 ID',
+  'modelConnections.displayName': '显示名称',
+  'modelConnections.contextWindow': '上下文窗口（tokens）',
+  'modelConnections.moveUp': '上移',
+  'modelConnections.moveDown': '下移',
+  'modelConnections.addModel': '添加模型',
   'modelConnections.memoryFixed': '固定 Memory 连接与模型',
   'modelConnections.connection': "连接",
   'modelConnections.unavailable': '不可用',
