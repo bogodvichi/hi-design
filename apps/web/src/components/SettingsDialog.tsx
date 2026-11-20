@@ -4405,7 +4405,7 @@ export function SettingsDialog({
                       className="agent-install-collapse"
                       open={installedAgents.length > 0 ? undefined : true}
                     >
-                      <summary className="agent-install-collapse-summary">
+                      <summary className={`${cliCardStyles.disclosureSummary} ${cliCardStyles.installSummary}`}>
                         <span>
                           {t('settings.agentInstallGroup', {
                             count: unavailableAgents.length,

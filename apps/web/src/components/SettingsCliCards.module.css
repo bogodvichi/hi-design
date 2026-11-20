@@ -36,18 +36,42 @@
   border-radius: var(--radius-pill, 999px);
 }
 .advanced {
-  margin: 0 0 20px;
+  margin: 0;
   border-top: 1px solid var(--border);
-  padding-top: 14px;
+  padding: 14px 0;
 }
-.advanced summary {
+.disclosureSummary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
   cursor: pointer;
   color: var(--text-muted);
   font-size: 13px;
+  line-height: 20px;
+  user-select: none;
+}
+.disclosureSummary::-webkit-details-marker {
+  display: none;
+}
+.disclosureSummary::before {
+  content: '';
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  transition: transform 0.15s var(--ease-out);
+}
+details[open] > .disclosureSummary::before {
+  transform: rotate(90deg);
+}
+.installSummary {
+  font-weight: 600;
 }
 .advanced p {
-  margin: 12px 0;
+  margin: 12px 0 0;
 }
 .advanced > div {
-  padding-top: 12px;
+  padding: 12px 0 0;
 }

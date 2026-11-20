@@ -80,7 +80,7 @@ export function CliConnectionForm({ agent, value, memoryModel, onChange, onMemor
       </label>}
     </div>
     {fields.length > 0 && <details className={cliStyles.advanced} data-testid="settings-cli-env">
-      <summary>{t('settings.cliEnvTitle')}</summary>
+      <summary className={cliStyles.disclosureSummary}>{t('settings.cliEnvTitle')}</summary>
       {fields.some(field => field.secret) && <p className={styles.hint}>{t('settings.cliEnvHint')}</p>}
       <div className={styles.fields}>{fields.map(field => <label className="field" key={field.envKey}>
         <span className="field-label">{t(field.labelKey)}{field.labelSuffix ? ` (${field.labelSuffix})` : ''}</span>
