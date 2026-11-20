@@ -1638,6 +1638,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      // Design Files stays the managed `.od/projects/<id>` artifact store,
      // independent of the user's local files.
      ...(linkedDirs.length > 0 ? { linkedDirs } : {}),
+    ...(payload.defaultGitBranch ? { defaultGitBranch: payload.defaultGitBranch } : {}),
      ...(payload.examplePromptContext ? {
        examplePrompt: true,
        examplePromptTitle: payload.examplePromptContext.title,

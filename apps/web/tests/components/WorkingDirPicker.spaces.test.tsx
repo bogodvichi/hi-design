@@ -144,4 +144,60 @@ describe('WorkingDirPicker spaces', () => {
     });
     expect(screen.queryByText('Shared Space')).toBeNull();
   });
+
+  it('clears a selected local directory when a project is selected', async () => {
+    mockedReadDirectory.mockResolvedValue({
+      activeWorkspaceId: null,
+      items: [
+        {
+          workspaceId: 'project-a',
+          workspaceName: 'Project A',
+          workspaceType: 'team',
+          workspaceMemberId: 'member-a',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        },
+      ],
+    } as never);
+    const onClear = vi.fn();
+    render(
+      <WorkingDirPicker
+        workingDir="C:/code/project"
+        recentDirs={[]}
+        enableProjectSelection
+        onPickDirectory={() => undefined}
+        onSelectRecent={() => undefined}
+        onClear={onClear}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(await screen.findByText('Project A'));
+
+    expect(onClear).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a selected project when a recent directory is selected', async () => {
+    localStorage.setItem('od:home-folder-context', JSON.stringify({
+      workspaceId: 'project-a',
+      workspaceName: 'Project A',
+    }));
+    mockedReadDirectory.mockResolvedValue({ activeWorkspaceId: null, items: [] } as never);
+    render(
+      <WorkingDirPicker
+        workingDir={null}
+        recentDirs={['C:/code/recent']}
+        enableProjectSelection
+        onPickDirectory={() => undefined}
+        onSelectRecent={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(screen.getByTestId('working-dir-recent'));
+    fireEvent.click(screen.getByText('C:/code/recent'));
+
+    expect(localStorage.getItem('od:home-folder-context')).toBeNull();
+    await waitFor(() => expect(mockedActivateDefaultWorkspace).toHaveBeenCalledTimes(1));
+  });
 });

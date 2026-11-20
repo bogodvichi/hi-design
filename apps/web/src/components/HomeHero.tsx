@@ -31,6 +31,7 @@ import type {
   InputFieldSpec,
   InstalledPluginRecord,
   McpServerConfig,
+  ProjectDefaultGitBranch,
   WorkspaceCollabContext,
   WorkspaceContextItem,
 } from '@open-design/contracts';
@@ -99,6 +100,7 @@ import { assetTitle } from './LibraryAssetMeta';
 import { libraryAssetRawUrl } from '../providers/registry';
 import type { LibraryAsset } from '@open-design/contracts';
 import { WorkingDirPicker } from './WorkingDirPicker';
+import { GitBranchPicker } from './GitBranchPicker';
 import {
   ProjectReferenceModal,
   type ProjectReferenceSelection,
@@ -129,6 +131,8 @@ import {
   PLACEHOLDER_BASE_HINT_KEY,
   type PlaceholderScenario,
 } from './home-hero/placeholderScenarios';
+
+const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
 
 export interface HomeHeroSubmitHandler {
   (): void;
@@ -266,6 +270,10 @@ interface Props {
   showActivePluginChip?: boolean;
   workingDir?: string | null;
   recentDirs?: string[];
+  /** Default branch picked on Home; rides into the new project's metadata. */
+  defaultGitBranch?: ProjectDefaultGitBranch | null;
+  /** HomeView owns the state; the picker only reports selections and clears. */
+  onChangeDefaultGitBranch?: (value: ProjectDefaultGitBranch | null) => void;
   /** Opens the existing create-team / new-project dialog from the working-directory panel. */
   onOpenNewTeam?: () => void;
   onPickWorkingDir?: () => Promise<string | null> | string | null | void;
@@ -455,6 +463,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     showActivePluginChip = true,
     workingDir = null,
     recentDirs = [],
+    defaultGitBranch = null,
+    onChangeDefaultGitBranch,
     onOpenNewTeam,
     onPickWorkingDir,
     onPickLocalCodeDir,
@@ -479,6 +489,28 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const homeHeroRef = useRef<HTMLElement | null>(null);
   const [animationsRequested, setAnimationsRequested] = useState(false);
+  // The Home project picker writes the chosen team to `od:home-folder-context`;
+  // git refs are per-team, so the branch panel reads that id (falling back to
+  // the current workspace) the same way the working-dir picker does.
+  const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
+  useEffect(() => {
+    function syncHomeFolderWorkspaceId() {
+      try {
+        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+        const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
+        setHomeFolderWorkspaceId(parsed?.workspaceId?.trim() || workspaceContext?.workspaceId || null);
+      } catch {
+        setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
+      }
+    }
+    syncHomeFolderWorkspaceId();
+    window.addEventListener('storage', syncHomeFolderWorkspaceId);
+    window.addEventListener('od:folder-context-changed', syncHomeFolderWorkspaceId);
+    return () => {
+      window.removeEventListener('storage', syncHomeFolderWorkspaceId);
+      window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspaceId);
+    };
+  }, [workspaceContext?.workspaceId]);
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
@@ -1922,7 +1954,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         </ComposerSurfaceFooter>
       </ComposerSurfaceInput>
 
-      {onDesignSystemChange || onPickWorkingDir ? (
+      {onDesignSystemChange || onPickWorkingDir || onChangeDefaultGitBranch ? (
         <div className="home-hero__workdir-row">
 
           {onPickWorkingDir ? (
@@ -1958,6 +1990,14 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 onClearWorkingDir?.();
               }}
            />
+        ) : null}
+        {onChangeDefaultGitBranch ? (
+          <GitBranchPicker
+            className="home-hero__git-branch-picker"
+            value={defaultGitBranch}
+            teamId={homeFolderWorkspaceId ?? ''}
+            onChange={onChangeDefaultGitBranch}
+          />
         ) : null}
         {onDesignSystemChange && onPickWorkingDir ? (
             <span className="home-hero__workdir-divider" aria-hidden />

@@ -1176,6 +1176,33 @@
 .home-hero__composer-card:has(.home-hero__working-dir-picker [data-testid='working-dir-panel']) {
   z-index: 40;
 }
+/* Git-branch picker — borderless chip trigger matching the working-directory
+   picker beside it. Same overlay behavior: float the panel instead of
+   reserving space, and lift the card's stacking context while open. */
+.home-hero__git-branch-picker {
+  position: relative;
+  align-self: center;
+}
+.home-hero__git-branch-picker [data-testid='git-branch-trigger'] {
+  box-sizing: border-box;
+  height: var(--home-hero__folder-chip-height);
+  min-height: var(--home-hero__folder-chip-height);
+  gap: var(--home-hero__folder-chip-gap);
+  padding: 0 var(--home-hero__folder-chip-padding-inline-end) 0
+    var(--home-hero__folder-chip-padding-inline-start);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: var(--home-hero__folder-chip-font-size);
+  line-height: 1;
+}
+.home-hero__git-branch-picker [data-testid='git-branch-trigger']:hover,
+.home-hero__git-branch-picker [data-testid='git-branch-trigger']:focus-visible {
+  background: var(--bg-subtle);
+  color: var(--text-strong);
+}
+.home-hero__composer-card:has(.home-hero__git-branch-picker [data-testid='git-branch-panel']) {
+  z-index: 40;
+}
 /* Persistent design-system picker — borderless trigger mirroring the
    working-directory picker so the two read as one row of leading accessories
    below the composer. The shared popover (search + preview) is unchanged. */

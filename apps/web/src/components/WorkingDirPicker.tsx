@@ -183,6 +183,7 @@ export function WorkingDirPicker({
   function selectSpace(item: WorkspaceDirectoryItem) {
     if (!enableProjectSelection) return;
     if (selectedSpace?.workspaceId === item.workspaceId) return;
+    if (workingDir && onClear) onClear();
     setSelectedSpace({
       workspaceId: item.workspaceId,
       workspaceName: item.workspaceName,

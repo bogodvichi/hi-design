@@ -34,7 +34,6 @@ BEGIN
     ALTER TABLE public.workspace_project_shares OWNER TO postgres;
     ALTER TABLE public.workspace_resource_shares OWNER TO postgres;
     ALTER SEQUENCE public.project_comments_seq_seq OWNER TO postgres;
-    ALTER SEQUENCE public.workspace_git_refs_id_seq OWNER TO postgres;
     ALTER SEQUENCE public.project_comments_seq_seq
       OWNED BY public.project_comments.seq;
   END IF;

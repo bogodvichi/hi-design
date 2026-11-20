@@ -59,7 +59,6 @@ DROP TABLE IF EXISTS public.blobs CASCADE;
 -- Sequences
 -- ============================================================
 DROP SEQUENCE IF EXISTS public.project_comments_seq_seq;
-DROP SEQUENCE IF EXISTS public.workspace_git_refs_id_seq;
 
 CREATE SEQUENCE public.project_comments_seq_seq
     AS bigint
@@ -380,7 +379,7 @@ CREATE TABLE public.workspace_blob_refs (
 
 -- Table: public.workspace_git_refs
 CREATE TABLE public.workspace_git_refs (
-    id bigint GENERATED ALWAYS AS IDENTITY,
+    id character varying(64) NOT NULL DEFAULT gen_random_uuid(),
     workspace_id character varying(64) NOT NULL,
     git_url text NOT NULL,
     git_branch_name text NOT NULL,
@@ -613,7 +612,6 @@ BEGIN
     ALTER TABLE public.workspace_project_shares OWNER TO postgres;
     ALTER TABLE public.workspace_resource_shares OWNER TO postgres;
     ALTER SEQUENCE public.project_comments_seq_seq OWNER TO postgres;
-    ALTER SEQUENCE public.workspace_git_refs_id_seq OWNER TO postgres;
   END IF;
 
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi') THEN

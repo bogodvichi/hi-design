@@ -87,6 +87,7 @@ import {
   PLUGIN_PREVIEWS_ROUTE,
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
+import { renderDefaultGitWorkspaceHint, resolveDefaultGitWorkspaceDir } from './git-workspace-hint.js';
 import {
   buildBrowserUseRunState,
   isBrowserUseRequested,
@@ -11205,6 +11206,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
          linkedDirs.map((d) => `- \`${d}\``).join('\n')
        }`
      : '';
+   const defaultGitWorkspaceHint = renderDefaultGitWorkspaceHint(
+      projectRecord?.metadata,
+      RUNTIME_DATA_DIR,
+   );
+   const defaultGitWorkspaceDir = resolveDefaultGitWorkspaceDir(
+      projectRecord?.metadata,
+      RUNTIME_DATA_DIR,
+   );
+   const linkedDirectoryReferences = [
+      linkedDirsHint,
+      defaultGitWorkspaceHint,
+   ].filter(Boolean).join('');
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
     // so the connector execute route can re-validate the §5.3
@@ -11790,12 +11803,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         resolveRunArtifactOutcomeBeforeFinish();
       }
     };
-    const extraAllowedDirs = [
+   const extraAllowedDirs = [
       ...resolveChatExtraAllowedDirs({
         agentId,
         skillsDir: SKILLS_DIR,
         linkedDirs,
       }),
+      ...(defaultGitWorkspaceDir ? [defaultGitWorkspaceDir] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -12161,7 +12175,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       titleGenerationDirective: titleGenerationPrompt,
       clientSystemPrompt: includeStableForPayload && !nativePromptCore ? systemPrompt : '',
      cwdReference: cwdHint,
-      linkedDirectoryReferences: linkedDirsHint,
+      linkedDirectoryReferences,
       echoGuard: agentEchoGuard,
       requestOrStageText: userRequestPrompt,
       projectAttachmentReferences: attachmentHint,
@@ -12236,6 +12250,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               kind: 'linkedDirsHint',
               content: linkedDirsHint,
               metadata: linkedDirs,
+            },
+            {
+              kind: 'defaultGitWorkspaceHint',
+              content: defaultGitWorkspaceHint,
+              metadata: projectRecord?.metadata?.defaultGitBranch?.gitRefId
+                ? [projectRecord.metadata.defaultGitBranch.gitRefId]
+                : [],
             },
             {
               kind: 'attachments',

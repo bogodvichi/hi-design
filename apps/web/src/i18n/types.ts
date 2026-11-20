@@ -1903,6 +1903,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.hint': string;
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
+  'homeGitBranch.trigger': string;
+  'homeGitBranch.clear': string;
+  'homeGitBranch.reposLoading': string;
+  'homeGitBranch.reposLoadFailed': string;
+  'homeGitBranch.reposEmpty': string;
+  'homeGitBranch.branchesLoading': string;
+  'homeGitBranch.branchesLoadFailed': string;
+  'homeGitBranch.branchesEmpty': string;
+  'homeGitBranch.applyFailed': string;
   'composer.skillApplyFailed': string;
   'workingDirPicker.title': string;
   'workingDirPicker.homeTitle': string;

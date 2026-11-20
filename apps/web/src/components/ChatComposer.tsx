@@ -2,7 +2,7 @@
 
 import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
-import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, LibraryAsset, LibraryElementMeta, PluginSourceKind, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, LibraryAsset, LibraryElementMeta, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
   Fragment,
   forwardRef,
@@ -62,6 +62,7 @@ import {
 } from './ProjectReferenceModal';
 import { assetTitle, elementMetaOf } from './LibraryAssetMeta';
 import { WorkingDirPicker } from './WorkingDirPicker';
+import { GitBranchPicker } from './GitBranchPicker';
 import {
   DESIGN_TOOLBOX_ACTIONS,
   designToolboxActionBadge,
@@ -2590,6 +2591,20 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         onProjectMetadataChange?.(result);
       }
     }
+    // Pin (or clear) the default git branch on project metadata so every new
+    // session starts from the same branch. PATCH replaces metadata wholesale,
+    // so the snapshot spread keeps unrelated keys intact.
+    async function setDefaultGitBranch(value: ProjectDefaultGitBranch | null) {
+      if (!projectId) return;
+      const base = projectMetadata ?? { kind: 'prototype' as const };
+      const metadata: ProjectMetadata = { ...base, defaultGitBranch: value };
+      const result = await patchProject(projectId, { metadata }, workspaceContext);
+      if (!result?.metadata) {
+        onShowToast?.(t('homeGitBranch.applyFailed'));
+        return;
+      }
+      onProjectMetadataChange?.(result);
+    }
 
     // Lexical drives every text change through this callback. `present` is the
     // entity list the editor's text currently references (MentionNodes plus
@@ -3549,6 +3564,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 void clearWorkingDir();
               }}
             />
+            {projectId ? (
+              <GitBranchPicker
+                className="composer-git-branch-picker"
+                value={projectMetadata?.defaultGitBranch ?? null}
+                teamId={workspaceContext?.workspaceId ?? ''}
+                placement="up"
+                onChange={(value) => void setDefaultGitBranch(value)}
+              />
+            ) : null}
           </div>
         </ComposerSurface>
         {uploadError ? <span className="composer-hint">{uploadError}</span> : null}

@@ -25,6 +25,7 @@ import type {
   InstalledPluginRecord,
   LocalCatalogScope,
   ProjectKind,
+  ProjectDefaultGitBranch,
  WorkspaceCollabContext,
  WorkspaceProjectSummary,
  AudioVoiceOption,
@@ -438,6 +439,7 @@ interface HomeComposerTransientDraft {
   communityReference: { title: string } | null;
   workingDir: string | null;
   workingDirToken: string | null;
+  defaultGitBranch: ProjectDefaultGitBranch | null;
 }
 
 // File objects and live catalogue records cannot safely round-trip through
@@ -471,6 +473,7 @@ function writeHomeComposerTransientDraft(draft: HomeComposerTransientDraft | nul
       || draft.stagedFiles.length > 0
       || draft.communityReference
       || draft.workingDir
+      || draft.defaultGitBranch
     )
   );
   homeComposerTransientDraft = hasSelection ? draft : null;
@@ -837,6 +840,11 @@ export function HomeView({
   const [workingDirToken, setWorkingDirToken] = useState<string | null>(
     () => restoredTransientDraft?.workingDirToken ?? null,
   );
+  // Default git branch picked beside the working-directory trigger. Rides
+  // into the created project's metadata so every new session starts there.
+  const [defaultGitBranch, setDefaultGitBranch] = useState<ProjectDefaultGitBranch | null>(
+    () => restoredTransientDraft?.defaultGitBranch ?? null,
+  );
   // Read the persisted composer draft exactly once per mount (see the module
   // note above). Restoring here is what makes the prompt survive a tab switch,
   // since the whole view is torn down on every switch.
@@ -918,6 +926,7 @@ export function HomeView({
       communityReference,
       workingDir,
       workingDirToken,
+      defaultGitBranch,
     });
   }, [
     selectedSkills,
@@ -931,6 +940,7 @@ export function HomeView({
     stagedFiles,
     workingDir,
     workingDirToken,
+    defaultGitBranch,
   ]);
   // Persist the active chip/plugin identity the same way — only the
   // serializable fields, not `active` itself (see the module note above).
@@ -3334,6 +3344,7 @@ const handleMcpOpen = useCallback(() => {
         attachments: stagedFiles,
         ...(workingDir ? { workingDir } : {}),
         ...(workingDirToken ? { workingDirToken } : {}),
+        ...(defaultGitBranch ? { defaultGitBranch } : {}),
         ...(contextLinkedDirs.length > 0 ? { linkedDirs: contextLinkedDirs } : {}),
         conversationMode: sessionMode,
         ...(examplePromptToSend ? { examplePromptContext: examplePromptToSend } : {}),
@@ -3366,6 +3377,7 @@ const handleMcpOpen = useCallback(() => {
       setCommunityReference(null);
       setWorkingDir(null);
       setWorkingDirToken(null);
+      setDefaultGitBranch(null);
     } catch (err) {
       // A submit handler that throws (instead of resolving false) lands on
       // the same recovery path as a rejected creation.
@@ -3625,6 +3637,8 @@ const handleMcpOpen = useCallback(() => {
         error={error}
         workingDir={workingDir}
         recentDirs={recentDirs}
+        defaultGitBranch={defaultGitBranch}
+        onChangeDefaultGitBranch={setDefaultGitBranch}
         onOpenNewTeam={() => onOpenNewTeam?.()}
         onPickWorkingDir={handlePickWorkingDir}
         onPickLocalCodeDir={handlePickLocalCodeDir}

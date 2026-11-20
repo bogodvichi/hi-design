@@ -198,6 +198,20 @@ export interface DesignSystemReviewEntry {
   agentTask?: DesignSystemReviewAgentTask;
 }
 
+/**
+ * Default git branch the user pinned for this project's sessions. Stored in
+ * project metadata (not per-conversation) so every new session in the project
+ * starts from the same branch until the user actively clears it.
+ */
+export interface ProjectDefaultGitBranch {
+  /** Git repository URL from the team's configured git refs. */
+  repositoryUrl: string;
+  /** Branch name within {@link ProjectDefaultGitBranch.repositoryUrl}. */
+  branch: string;
+  /** HDW git-ref row id the branch was picked from, when known. */
+  gitRefId?: string;
+}
+
 export interface ProjectMetadata {
   kind: ProjectKind;
   // `live-artifact`: the data-backed live dashboard flow (drives the
@@ -286,6 +300,8 @@ export interface ProjectMetadata {
   promptTemplate?: PromptTemplateMetadata;
   // Absolute paths to local code folders the agent can read via --add-dir.
   linkedDirs?: string[];
+  /** Default git branch selected for new sessions in this project. */
+  defaultGitBranch?: ProjectDefaultGitBranch | null;
   // Batch/API-created projects can opt out of the initial discovery form so
   // the first agent turn builds immediately from the submitted brief.
   skipDiscoveryBrief?: boolean;

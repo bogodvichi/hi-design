@@ -38,6 +38,7 @@ import {
   resolveResearchCommandContract,
 } from '../../runtimes/chat-prompt-inputs.js';
 import { renderRunContextPrompt, resolveProjectMcpReferences, projectMetadataContextSelection } from '../../runtimes/chat-run-context.js';
+import { renderDefaultGitWorkspaceHint } from '../../git-workspace-hint.js';
 import { buildRunMcpPlan } from '../../runtimes/run-mcp-plan.js';
 import type { RunWorkspaceScope } from '../../runtimes/project-amr-trace-env.js';
 import type { RuntimeAgentDef } from '../../runtimes/types.js';
@@ -432,12 +433,20 @@ export function createOdNextInitialPromptBundleService(
         'OD Next request Bundle requires a verified strategy recipe; refusing to compose an untyped payload.',
       );
     }
+    const defaultGitWorkspaceHint = renderDefaultGitWorkspaceHint(
+      project?.metadata,
+      deps.runtimeDataDir,
+    );
+    const requestRunContextPrompt = [
+      runContextPrompt,
+      defaultGitWorkspaceHint,
+    ].filter(Boolean).join('\n\n');
     const result = composeChatAgentTextPayload({
       formOverride,
       daemonSystemPrompt: '',
       runtimeToolPrompt,
       researchCommandContract,
-      runContextPrompt,
+      runContextPrompt: requestRunContextPrompt,
       connectedExternalMcpReference: renderConnectedExternalMcpDirective(connectedExternalMcp),
       browserUnavailableGuard: renderBrowserUseUnavailablePrompt(browserUse),
       titleGenerationDirective,
