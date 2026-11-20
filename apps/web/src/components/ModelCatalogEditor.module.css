@@ -18,5 +18,5 @@
 .default[aria-pressed='true'] svg { opacity: 1; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 2px 2px; }
 .fields label { min-width: 0; font-size: 12px; color: var(--text-muted); }
-.add { justify-self: start; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; font-size: 12px; }
+.catalog .add { justify-self: start; display: flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; font-size: 12px; }
 @container (max-width: 420px) { .line { grid-template-columns: 16px minmax(0, 1.2fr) minmax(0, 1fr) 26px 24px 24px; gap: 4px; } .default span { display: none; } .default svg { opacity: .25; } }

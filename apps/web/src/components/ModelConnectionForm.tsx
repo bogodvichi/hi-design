@@ -85,8 +85,10 @@ export function ModelConnectionForm({
   ];
   const catalog: ConnectionModelDefinition[] = draft.models ?? discoveredOptions.map(m => ({ id: m.id, label: m.label }));
   // Preserve a custom selected model and its legacy limit when adopting the catalogue.
-  const models = catalog.some(m => m.id === draft.model) || !draft.model
-    ? catalog : [{ id: draft.model, label: draft.model }, ...catalog];
+  const explicitModel = draft.model.trim() ? draft.model : '';
+  const models = !explicitModel || catalog.some(model => model.id === explicitModel)
+    ? catalog : [{ id: explicitModel, label: explicitModel }, ...catalog];
+  const selectedModel = explicitModel || (models.find(model => model.id.trim())?.id ?? '');
   const editableModels = models.map(m => ({ ...m,
     maxOutputTokens: m.maxOutputTokens ?? draft.maxTokens,
   }));
@@ -145,7 +147,7 @@ export function ModelConnectionForm({
   const complete = Boolean(
     draft.name.trim() &&
       validUrl &&
-      draft.model.trim() &&
+      selectedModel &&
       (savedKey || draft.apiKey?.trim() || draft.requiresApiKey === false),
   );
   const validCatalog = editableModels.length > 0 && editableModels.every((m, i) =>
@@ -160,6 +162,7 @@ export function ModelConnectionForm({
     try {
       await saveModelConnection(draft.id, {
         ...draft,
+        model: selectedModel,
         models: editableModels,
         maxTokens: undefined,
         ...(draft.apiKey === undefined
@@ -413,7 +416,7 @@ export function ModelConnectionForm({
           </>
         )}
       </div>
-      <ModelCatalogEditor models={editableModels} selectedModel={draft.model}
+      <ModelCatalogEditor models={editableModels} selectedModel={selectedModel}
         onChange={(models, selectedModel) => setDraft({ ...draft, models, model: selectedModel, maxTokens: undefined })}
         onReset={() => setDraft({ ...draft, models: null, maxTokens: undefined })}
         onFetch={draft.protocol === 'azure' ? undefined : () => void loadModels()}

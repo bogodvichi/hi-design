@@ -73,7 +73,11 @@ export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, o
         <button type="button" aria-label={t('modelConnections.modelLimits')} title={t('modelConnections.modelLimits')} aria-expanded={expanded === index} onClick={() => setExpanded(expanded === index ? null : index)}><Icon name={expanded === index ? 'chevron-down' : 'chevron-right'} size={16} /></button>
         <button type="button" aria-label={t('modelConnections.remove')} title={t('modelConnections.remove')} onClick={() => {
           const next = models.filter((_, i) => i !== index);
-          setExpanded(null); onChange(next, model.id === selectedModel ? next[0]?.id ?? '' : selectedModel);
+          const nextDefault = model.id === selectedModel
+            ? next.find(candidate => candidate.id.trim())?.id ?? ''
+            : selectedModel;
+          setExpanded(null);
+          onChange(next, nextDefault);
         }}><Icon name="trash" size={15} /></button>
       </div>
       {expanded === index && <div className={styles.fields}>

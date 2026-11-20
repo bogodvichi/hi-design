@@ -102,7 +102,9 @@ it('changes protocol-specific fields when switching provider presets and saves A
   fireEvent.change(screen.getByLabelText('settings.apiVersion'), {
     target: { value: '2024-10-21' },
   });
-  fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.defaultModel' }).at(-1)!);
+  expect(screen.getByRole('button', { name: 'modelConnections.defaultModel', pressed: true })).toBe(
+    screen.getAllByRole('button', { name: 'modelConnections.defaultModel' }).at(-1),
+  );
   fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.modelLimits' }).at(-1)!);
   fireEvent.change(screen.getByLabelText('settings.maxTokens'), {
     target: { value: '8192' },
@@ -117,6 +119,30 @@ it('changes protocol-specific fields when switching provider presets and saves A
       models: expect.arrayContaining([expect.objectContaining({ id: 'deployment-one', maxOutputTokens: 8192 })]),
     }),
   );
+});
+
+it('preselects the first preset model and persists it without a separate selection click', () => {
+  fixture.save.mockResolvedValue(undefined);
+  render(
+    <ModelConnectionForm
+      initial={{
+        id: 'new-openai',
+        name: 'OpenAI',
+        protocol: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKey: 'fixture-key',
+        model: '',
+      }}
+      onClose={() => {}}
+    />,
+  );
+  const firstId = (screen.getAllByLabelText('modelConnections.modelId')[0] as HTMLInputElement).value;
+  expect(firstId).not.toBe('');
+  expect(screen.getByRole('button', { name: 'modelConnections.defaultModel', pressed: true })).toBe(
+    screen.getAllByRole('button', { name: 'modelConnections.defaultModel' })[0],
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  expect(fixture.save).toHaveBeenCalledWith('new-openai', expect.objectContaining({ model: firstId }));
 });
 
 it('restores gateway media fields and retains independent defaults in the saved connection', () => {
@@ -205,6 +231,7 @@ it('cannot save an incomplete provider until a model and required credentials ar
         protocol: 'openai',
         baseUrl: 'https://api.openai.com/v1',
         model: '',
+        models: [],
       }}
       onClose={() => {}}
     />,
@@ -215,7 +242,11 @@ it('cannot save an incomplete provider until a model and required credentials ar
     target: { value: 'test-key' },
   });
   expect(save).toBeDisabled();
-  fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.defaultModel' })[0]!);
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.addModel' }));
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('modelConnections.modelId'), {
+    target: { value: 'custom-model' },
+  });
   expect(save).toBeEnabled();
   fireEvent.change(screen.getByLabelText('settings.apiKey'), {
     target: { value: '' },

@@ -30,7 +30,7 @@
   gap: 8px;
   padding-right: 16px;
 }
-.configure {
+.controls .configure {
   height: 36px;
   padding: 0 16px;
   border-radius: var(--radius-pill, 999px);

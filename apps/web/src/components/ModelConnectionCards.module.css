@@ -58,22 +58,22 @@
 .status[data-availability="unavailable"] .statusDot {
   background: var(--danger, #d44545);
 }
-.configure,
-.remove {
+.controls .configure,
+.controls .remove {
   height: 36px;
   padding: 0 16px;
   border-radius: var(--radius-pill, 999px);
 }
-.remove {
+.controls .remove:not(:disabled) {
   color: var(--danger, #d44545);
   border-color: var(--border);
   background: transparent;
 }
-.remove:hover {
+.controls .remove:hover:not(:disabled) {
   color: var(--danger, #d44545);
   background: var(--bg-subtle);
 }
-.add {
+.cards .add {
   width: 100%;
   min-height: 64px;
   display: flex;
@@ -85,8 +85,12 @@
   background: var(--bg-panel);
   color: var(--text-secondary);
 }
-.add:hover {
+.cards .add:hover:not(:disabled) {
   background: var(--bg-subtle);
+  border-color: transparent;
+}
+.cards .add:disabled {
+  color: var(--text-faint);
 }
 .error {
   font-size: 12px;
@@ -97,8 +101,8 @@
     gap: 4px;
     padding-right: 8px;
   }
-  .configure,
-  .remove {
+  .controls .configure,
+  .controls .remove {
     padding: 0 10px;
   }
   .identity {
