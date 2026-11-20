@@ -5,6 +5,9 @@
 .popover > :global(.model-select-searchable__search-row) {
   padding: 14px;
 }
+.popover > :global(.model-select-searchable__search-row) + :global(.model-select-searchable__list) {
+  padding-top: 8px;
+}
 .popover :global(.model-select-searchable__option-label) {
   display: inline-flex;
   align-items: center;
