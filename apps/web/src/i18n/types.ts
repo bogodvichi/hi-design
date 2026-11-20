@@ -1944,6 +1944,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
  'recentProjects.sharedBadge': string;
  'recentProjects.personalBadge': string;
  'recentProjects.teamBadge': string;
+ 'recentProjects.taskBadge': string;
  'recentProjects.sharedWithMeBadge': string;
  'recentProjects.sharedProjectFallbackName': string;
   'recentProjects.creatorLine': string;

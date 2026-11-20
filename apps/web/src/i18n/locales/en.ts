@@ -1561,6 +1561,7 @@ export const en: Dict = {
   'recentProjects.viewList': 'List view',
   'recentProjects.personalBadge': "Personal",
   'recentProjects.teamBadge': "Project",
+  'recentProjects.taskBadge': "Task",
   'recentProjects.sharedWithMeBadge': "Shared with me",
   'recentProjects.sharedBadge': 'Shared',
   'recentProjects.sharedProjectFallbackName': 'Shared task',

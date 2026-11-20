@@ -2667,7 +2667,7 @@ function requestDelete(project: Project) {
                      {projectType === 'personal'
                        ? t('recentProjects.personalBadge')
                        : projectType === 'team'
-                         ? t('recentProjects.teamBadge')
+                         ? t('recentProjects.taskBadge')
                          : t('recentProjects.sharedBadge')}
                    </span>
                  ) : null}
@@ -2686,7 +2686,7 @@ function requestDelete(project: Project) {
                        {projectType === 'personal'
                          ? t('recentProjects.personalBadge')
                          : projectType === 'team'
-                           ? t('recentProjects.teamBadge')
+                          ? t('recentProjects.taskBadge')
                            : t('recentProjects.sharedBadge')}
                      </span>
                    ) : null}

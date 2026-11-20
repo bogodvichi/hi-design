@@ -1575,6 +1575,7 @@ export const zhCN: Dict = {
   "recentProjects.viewList": "列表视图",
   'recentProjects.personalBadge': "个人",
   'recentProjects.teamBadge': "项目",
+  'recentProjects.taskBadge': "任务",
   'recentProjects.sharedWithMeBadge': "共享给我",
   "recentProjects.sharedBadge": "共享",
   "recentProjects.sharedProjectFallbackName": "共享任务",
