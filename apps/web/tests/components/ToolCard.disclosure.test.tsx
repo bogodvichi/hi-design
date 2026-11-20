@@ -153,10 +153,24 @@ describe('ToolCard secondary result disclosures', () => {
     const disclosure = container.querySelector('.op-bash .accordion-collapsible');
     expect(head?.getAttribute('aria-expanded')).toBe('false');
     expect(disclosure?.classList.contains('open')).toBe(false);
+    expect(head?.querySelector('.op-title')?.textContent).toBe('Check types');
 
     fireEvent.click(head as HTMLButtonElement);
     expect(disclosure?.classList.contains('open')).toBe(true);
     expect(container.textContent).toContain('pnpm typecheck');
     expect(container.textContent).toContain('Done');
+  });
+
+  it.each([
+    ['"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "Get-Content -LiteralPath \'src\\test file.ts\'"', 'Read file', 'test file.ts'],
+    ['C:\\Program Files\\PowerShell\\7\\pwsh.exe -Command "Get-ChildItem src"', 'List files', undefined],
+    ['/bin/zsh -lc \'rg -n "private-search-term" src\'', 'Search code', undefined],
+    ['/bin/bash -lc \'rg --files\'', 'List files', undefined],
+    ['pnpm --filter @open-design/web test', 'Run tests', 'pnpm'],
+    ['some-program --key private-argument', 'Run command', undefined],
+  ])('summarizes persisted Bash command %s without exposing its arguments in the header', (command, title, detail) => {
+    const { container } = renderTool({ kind: 'tool_use', id: 'saved-command', name: 'Bash', input: { command } });
+    expect(container.querySelector('.op-card-head .op-title')?.textContent).toBe(title);
+    expect(container.querySelector('.op-card-head .op-meta')?.textContent).toBe(detail);
   });
 });

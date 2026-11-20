@@ -10176,6 +10176,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const systemPromptInputs = {
         skillBody,
         skillName,
+        locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
       };
       return {

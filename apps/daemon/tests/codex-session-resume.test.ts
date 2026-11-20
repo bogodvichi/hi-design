@@ -107,6 +107,7 @@ describe('codex native session resume', () => {
   });
 
   it('keeps turns and request parameters separate when switching models and connections in one conversation', async () => {
+    process.env.OD_PROMPT_CORE = 'native';
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-execution-switch-'));
     const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-switch');
     const apiLog = path.join(binDir, 'api-turns.jsonl');
@@ -177,7 +178,7 @@ process.stdin.on('end', () => {
       expect(saved.conversation.executionSelection).toEqual(selection);
       const accepted = await fetch(`${url}/api/runs`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ projectId, conversationId, message: prompt, currentPrompt: prompt,
+        body: JSON.stringify({ projectId, conversationId, message: prompt, currentPrompt: prompt, locale: 'zh-CN',
           userMessageId: `user_${randomUUID()}`, assistantMessageId: `assistant_${randomUUID()}` }),
       });
       const result = await accepted.text();
@@ -220,12 +221,15 @@ process.stdin.on('end', () => {
       models: { 'mock-a': { limit: { context: 32000, output: 1024 } } },
     });
     expect(apiA.stdin).toContain(turns[1]!.prompt);
+    expect(apiA.stdin).toContain('## Reply language');
+    expect(apiA.stdin).toContain('interface locale (zh-CN, Simplified Chinese)');
     expect(apiB.argv).toContain('open-design-byok/mock-b');
     expect(apiB.provider).toMatchObject({ npm: '@ai-sdk/anthropic',
       options: { baseURL: 'https://anthropic.example.test/v1' },
       models: { 'mock-b': { limit: { context: 64000, output: 2048 } } },
     });
     expect(apiB.stdin).toContain('Reply from open-design-byok/mock-a');
+    expect(apiB.stdin).toContain('interface locale (zh-CN, Simplified Chinese)');
     expect(last!.stdin).toContain('Reply from open-design-byok/mock-b');
     for (const [stdin, prompt] of [[apiA.stdin, turns[2]!.prompt], [apiB.stdin, turns[3]!.prompt], [last!.stdin, turns[4]!.prompt]] as const) {
       expect(stdin.split(prompt).length - 1).toBe(1);
@@ -705,6 +709,7 @@ setTimeout(finish, 1500);
 
 function snapshotEnv(): Record<string, string | undefined> {
   return {
+    OD_PROMPT_CORE: process.env.OD_PROMPT_CORE,
     LANGFUSE_PUBLIC_KEY: process.env.LANGFUSE_PUBLIC_KEY,
     LANGFUSE_SECRET_KEY: process.env.LANGFUSE_SECRET_KEY,
     LANGFUSE_BASE_URL: process.env.LANGFUSE_BASE_URL,

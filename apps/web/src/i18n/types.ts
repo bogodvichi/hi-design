@@ -4891,7 +4891,13 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'tool.edit': string;
   'tool.read': string;
   'tool.delete': string;
-  'tool.bash': string;
+  'tool.runCommand': string;
+  'tool.listFiles': string;
+  'tool.searchCode': string;
+  'tool.readFile': string;
+  'tool.runTests': string;
+  'tool.checkTypes': string;
+  'tool.inspectGit': string;
   'tool.glob': string;
   'tool.grep': string;
   'tool.fetch': string;

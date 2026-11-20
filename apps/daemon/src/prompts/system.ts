@@ -896,8 +896,17 @@ export function composeSystemPrompt({
  }
   if (promptCoreVariant === 'native') {
     const activeSkillBody = skillBody?.trim();
-    if (!activeSkillBody) return '';
-    return `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nFollow this skill for the current request.\n\n${activeSkillBody}`;
+    const skillPrompt = activeSkillBody
+      ? `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nFollow this skill for the current request.\n\n${activeSkillBody}`
+      : '';
+    const uiLocale = locale?.trim();
+    const interfaceLanguage = uiLocale?.toLowerCase() === 'zh-cn'
+      ? 'zh-CN, Simplified Chinese'
+      : uiLocale?.toLowerCase() === 'zh-tw' ? 'zh-TW, Traditional Chinese' : uiLocale;
+    const replyLanguage = uiLocale && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(uiLocale)
+      ? `## Reply language\n\nHonor the user's explicit language preference. Otherwise reply in the language of the latest user message. If that message is too brief or ambiguous to identify a language, continue in the language established by the user in this conversation. If there is no established language, use the interface locale (${interfaceLanguage}). Apply this to progress updates and final replies, and keep code and technical identifiers unchanged.`
+      : '';
+    return [replyLanguage, skillPrompt].filter(Boolean).join('\n\n');
   }
 
  // Slim core collapses the discovery layer + designer charter + their tail

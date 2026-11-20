@@ -12,6 +12,7 @@ import { useState } from 'react';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import { isTodoWriteToolName, parseTodoWriteInput } from '../runtime/todos';
+import { summarizeShellCommand } from '../runtime/shell-command-summary';
 import { getToolRenderer, toRenderProps } from '../runtime/tool-renderers';
 import type { AgentEvent } from '../types';
 import { Icon, type IconName } from './Icon';
@@ -498,9 +499,12 @@ function FileReadCard({
 function BashCard({ input, result, runStreaming, runSucceeded }: { input: unknown; result?: Props['result']; runStreaming: boolean; runSucceeded: boolean }) {
   const t = useT();
   const obj = (input ?? {}) as { command?: string; description?: string };
-  const command = obj.command ?? '';
+  const command = typeof obj.command === 'string' ? obj.command : '';
   const mediaSummary = mediaGenerateCommandSummary(command);
-  const desc = obj.description?.trim() || mediaSummary;
+  const summary = summarizeShellCommand(command);
+  const description = typeof obj.description === 'string' ? obj.description.trim() : '';
+  const desc = description || mediaSummary || summary.detail;
+  const label = mediaSummary ? 'media generate' : t(summary.label);
   const [open, setOpen] = useState(false);
   const isRunning = runStreaming && !result;
   return (
@@ -508,9 +512,9 @@ function BashCard({ input, result, runStreaming, runSucceeded }: { input: unknow
       <button type="button" className="op-card-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <ResultBadge category="run" result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />
         <span className={`op-title${isRunning ? ' shimmer-text' : ''}`}>
-          {mediaSummary ? 'media generate' : t('tool.bash')}
+          {label}
         </span>
-        {desc ? <span className="op-meta op-desc">{desc}</span> : null}
+        {desc && desc !== label ? <span className="op-meta op-desc">{truncate(desc, 100)}</span> : null}
         <span className="op-expand-chev" aria-hidden>
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
