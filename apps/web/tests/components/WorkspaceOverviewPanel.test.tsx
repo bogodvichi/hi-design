@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { NativeScrollbars } from '@open-design/components';
 import { WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
 import { I18nProvider } from '../../src/i18n';
 import { TooltipLayer } from '../../src/components/TooltipLayer';
@@ -55,6 +56,22 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('project overview frontend', () => {
+  it('reuses global native scrollbar styles inside isolated previews after switching files', () => {
+    const { container } = render(<>{view()}<NativeScrollbars /></>);
+    const globalStyles = document.head.querySelector('[data-od-native-scrollbars-style]')!.textContent;
+    for (const name of ['Project workspace', 'Mobile interaction design']) {
+      select(name);
+      const frame = container.querySelector('iframe')!;
+      const preview = new DOMParser().parseFromString(frame.getAttribute('srcdoc')!, 'text/html');
+      expect(preview.documentElement.hasAttribute('data-od-native-scrollbars')).toBe(true);
+      expect(preview.head.querySelector('[data-od-native-scrollbars-style]')?.textContent).toBe(globalStyles);
+      expect(preview.querySelector('h1')).not.toBeNull();
+      expect(preview.querySelector('script')).toBeNull();
+      expect(frame.getAttribute('sandbox')).toBe('');
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('previews a linked file in a sandbox and links a pending reference without network requests', () => {
     const { container } = render(view());
     expect(container.querySelector('iframe')?.getAttribute('sandbox')).toBe('');

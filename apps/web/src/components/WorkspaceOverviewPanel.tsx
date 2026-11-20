@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView } from '@open-design/components';
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
 import { getStoredUsername } from '../auth/auth';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
@@ -241,7 +241,7 @@ function OverviewContent({ scope, workspaceId, workspaceName }: { scope: string;
           <Button variant="ghost" size="icon" className={styles.headerMore} aria-label={t('workspaceOverview.more', { name: selected.name })} aria-haspopup="menu" onClick={event => openMenu(selected, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
         </header>}
         <div className={styles.stage}>
-          {source?.html ? <iframe key={source.id} title={source.name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" srcDoc={source.html} />
+          {source?.html ? <OverviewHtmlPreview key={source.id} html={source.html} name={source.name} />
             : source ? <div className={styles.document}><div className={styles.documentType}><Icon name={SOURCE_ICONS[source.kind]} size={22} />{sourceName(source.kind)}</div><h3>{source.name}</h3><pre>{source.text}</pre></div>
               : <div className={styles.empty}><div className={styles.emptyIcon}><Icon name={selected?.kind === 'folder' ? 'folder' : 'file'} size={28} /></div><h3>{t(selected?.kind === 'folder' ? 'workspaceOverview.folderTitle' : 'workspaceOverview.emptyTitle')}</h3><p>{t(selected?.kind === 'folder' ? 'workspaceOverview.folderHint' : 'workspaceOverview.emptyHint')}</p>
                 <Button onClick={() => selected?.kind === 'reference' ? begin({ kind: 'associate', item: selected }) : begin({ kind: 'reference', parentId: selected?.id ?? null })}><Icon name="link" size={16} />{t('workspaceOverview.associate')}</Button>
@@ -267,6 +267,17 @@ function OverviewContent({ scope, workspaceId, workspaceName }: { scope: string;
       else if (!next.items.some(item => item.id === selectedId)) setSelectedId(next.items.find(item => item.kind === 'reference')?.id ?? next.items[0]?.id ?? '');
     }} />, portalTarget)}
   </div>;
+}
+
+function OverviewHtmlPreview({ html, name }: { html: string; name: string }) {
+  const [srcDoc, setSrcDoc] = useState('');
+  useEffect(() => {
+    const preview = new DOMParser().parseFromString(html, 'text/html');
+    // Install CSS before serialization: the isolated frame does not run scripts.
+    installNativeScrollbars(preview.documentElement);
+    setSrcDoc(`<!doctype html>${preview.documentElement.outerHTML}`);
+  }, [html]);
+  return <iframe title={name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" srcDoc={srcDoc} />;
 }
 
 function OverviewActionDialog({ action, session, workspaceId, workspaceName, onClose, onSave }: { action: Action; session: OverviewSession; workspaceId: string; workspaceName?: string; onClose: () => void; onSave: (next: OverviewSession, selectedId?: string) => void }) {
