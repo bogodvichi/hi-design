@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
@@ -65,5 +65,69 @@ describe('TeamSpaceView workspace subtitle', () => {
 
     await screen.findByText('Design Team');
     expect(screen.getByText('其他项目')).toBeInTheDocument();
+  });
+
+  it('updates the subtitle when a workspace mutation only changes its kind', async () => {
+    renderTeamSpace('normal');
+
+    await screen.findByText('Design Team');
+    expect(screen.getByText('其他项目')).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('hdw:team-renamed', {
+        detail: { teamId: 'team-1', workspaceKind: 'irdms' },
+      }));
+    });
+
+    expect(screen.getByText('IRDMS项目')).toBeInTheDocument();
+    expect(screen.queryByText('其他项目')).toBeNull();
+  });
+
+  it('keeps project settings open while the link-project dialog is active', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/workspace/directory') {
+        return Response.json({ items: [{
+          workspaceId: 'team-1',
+          workspaceName: 'Design Team',
+          workspaceType: 'team',
+          workspaceMemberId: 'member-1',
+          role: 'owner',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+          workspaceKind: 'normal',
+        }] });
+      }
+      if (url === '/api/hdw/api/team/team-1/member/member-1') {
+        return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'owner' } });
+      }
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: 'Design Team', description: '' },
+        });
+      }
+      return Response.json({ code: 0, data: { folders: [], projects: [] }, projects: [] });
+    }));
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <TeamSpaceView teamId="team-1" />
+      </I18nProvider>,
+    );
+
+    await screen.findByText('Design Team');
+    fireEvent.click(screen.getByRole('button', { name: '项目配置' }));
+    const configDialog = await screen.findByRole('dialog', { name: '项目配置' });
+    fireEvent.click(await within(configDialog).findByRole('button', { name: '关联项目' }));
+
+    const linkDialog = await screen.findByRole('dialog', { name: '关联项目' });
+    expect(configDialog).toBeInTheDocument();
+    expect((within(configDialog).getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled)
+      .toBe(true);
+
+    fireEvent.click(within(linkDialog).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '关联项目' })).toBeNull());
+    expect(configDialog).toBeInTheDocument();
   });
 });

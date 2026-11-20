@@ -38,11 +38,17 @@ const rows = Array.from({ length: 7 }, (_, index) => ({
   projName: index === 6 ? '核心平台项目' : `项目${index + 1}`,
 }));
 
+function storeAuthenticatedSession(username = 'alice') {
+  sessionStorage.setItem('open-design:auth-session', JSON.stringify({
+    version: 1,
+    username,
+    userInfo: {},
+    loginAt: 1,
+  }));
+}
+
 function renderModal() {
   const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
-    if (String(url).startsWith('/api/hdw/api/team/check-name')) {
-      return Response.json({ code: 0, data: { available: true } });
-    }
     if (String(url) === '/api/hik/irdms/teamGroupTree') {
       return Response.json({ ok: true, data: { members: [] } });
     }
@@ -100,6 +106,95 @@ describe('NewTeamModal IRDMS picker', () => {
     });
   });
 
+  it('filters projects already associated by the user and continues paging to fill the result limit', async () => {
+    storeAuthenticatedSession();
+    const secondPage = Array.from({ length: 6 }, (_, index) => ({
+      projNum: `IR-${index + 7}`,
+      projName: `项目${index + 7}`,
+    }));
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl === '/api/hdw/api/team/my?username=alice') {
+        return Response.json({
+          code: 0,
+          data: {
+            teams: Array.from({ length: 5 }, (_, index) => ({
+              irdms_project_id: `IR-${index + 1}`,
+            })),
+          },
+        });
+      }
+      if (requestUrl === '/api/hik/irdms/projectList') {
+        const body = JSON.parse(String(init?.body)) as { page: number };
+        return Response.json({
+          ok: true,
+          data: { rows: body.page === 1 ? rows.slice(0, 6) : secondPage },
+        });
+      }
+      throw new Error(`Unexpected request: ${requestUrl}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal open onClose={() => {}} />
+      </I18nProvider>,
+    );
+
+    fireEvent.focus(screen.getByPlaceholderText('搜索IRDMS项目'));
+    const dropdown = await screen.findByRole('listbox', { name: '项目名称' });
+    await waitFor(() => {
+      expect(within(dropdown).getAllByRole('option')).toHaveLength(6);
+    });
+
+    expect(within(dropdown).getByText('（IR-6）项目6')).toBeTruthy();
+    expect(within(dropdown).getByText('（IR-7）项目7')).toBeTruthy();
+    expect(within(dropdown).getByText('（IR-11）项目11')).toBeTruthy();
+    expect(within(dropdown).queryByText('（IR-1）项目1')).toBeNull();
+    expect(within(dropdown).queryByText('（IR-5）项目5')).toBeNull();
+
+    const projectListCalls = fetchMock.mock.calls.filter(([url]) => (
+      String(url) === '/api/hik/irdms/projectList'
+    ));
+    expect(projectListCalls.map(([, init]) => (
+      (JSON.parse(String(init?.body)) as { page: number }).page
+    ))).toEqual([1, 2]);
+  });
+
+  it('does not show projects when the user association list cannot be loaded', async () => {
+    storeAuthenticatedSession();
+    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      expect(String(url)).toBe('/api/hdw/api/team/my?username=alice');
+      return Response.json(
+        { code: -1, msg: 'FAIL', error: 'temporary failure' },
+        { status: 500 },
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal open onClose={() => {}} />
+      </I18nProvider>,
+    );
+
+    fireEvent.focus(screen.getByPlaceholderText('搜索IRDMS项目'));
+    expect(await screen.findByText('IRDMS项目加载失败，请重试。')).toBeTruthy();
+    expect(screen.queryByRole('option')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows duplicate project names without name validation', () => {
+    renderModal();
+
+    fireEvent.click(screen.getByRole('tab', { name: '其他项目' }));
+    const input = screen.getByPlaceholderText('请输入项目名称');
+    fireEvent.change(input, { target: { value: '重复项目名称' } });
+
+    expect(screen.queryByText('项目名称已存在，请更换。')).toBeNull();
+    expect(screen.getByRole('button', { name: '创建' })).not.toBeDisabled();
+  });
+
   it('links empty IRDMS results to the other-project tab', async () => {
     renderModal();
     const input = screen.getByPlaceholderText('搜索IRDMS项目');
@@ -126,11 +221,11 @@ describe('NewTeamModal IRDMS picker', () => {
       loginAt: 1,
     }));
     const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url) === '/api/hdw/api/team/my?username=alice') {
+        return Response.json({ code: 0, data: { teams: [] } });
+      }
       if (String(url) === '/api/hik/irdms/projectList') {
         return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
-      }
-      if (String(url).startsWith('/api/hdw/api/team/check-name')) {
-        return Response.json({ code: 0, data: { available: true } });
       }
       if (String(url) === '/api/hik/irdms/projectInfo') {
         return Response.json({ ok: true, data: { introDuction: '项目描述' } });
@@ -222,70 +317,6 @@ describe('NewTeamModal IRDMS picker', () => {
     }));
   });
 
-  it('blocks creation when a selected IRDMS project name is duplicate', async () => {
-    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
-      if (String(url) === '/api/hik/irdms/projectList') {
-        return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
-      }
-      if (String(url).startsWith('/api/hdw/api/team/check-name')) {
-        return Response.json({ code: 0, data: { available: false } });
-      }
-      if (String(url) === '/api/hik/irdms/projectInfo') {
-        return Response.json({ ok: true, data: { introDuction: '' } });
-      }
-      if (String(url) === '/api/hik/irdms/teamGroupTree') {
-        return Response.json({ ok: true, data: { members: [] } });
-      }
-      throw new Error(`Unexpected request: ${String(url)}`);
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    render(
-      <I18nProvider initial="zh-CN">
-        <NewTeamModal open onClose={() => {}} />
-      </I18nProvider>,
-    );
-
-    const input = screen.getByPlaceholderText('搜索IRDMS项目');
-    fireEvent.focus(input);
-    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
-
-    expect(await screen.findByText('项目名称已存在，请更换。')).toBeTruthy();
-    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled();
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/api/hdw/api/team/check-name'))).toHaveLength(1);
-  });
-
-  it('validates other project names while the input changes', async () => {
-    const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
-      expect(String(url)).toMatch(/^\/api\/hdw\/api\/team\/check-name\?workspace_name=/);
-      const name = new URL(String(url), 'http://localhost').searchParams.get('workspace_name');
-      return Response.json({ code: 0, data: { available: name !== '已存在项目' } });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    render(
-      <I18nProvider initial="zh-CN">
-        <NewTeamModal open onClose={() => {}} />
-      </I18nProvider>,
-    );
-
-    fireEvent.click(screen.getByRole('tab', { name: '其他项目' }));
-    const input = screen.getByPlaceholderText('请输入项目名称');
-    const createButton = screen.getByRole('button', { name: '创建' });
-
-    fireEvent.change(input, { target: { value: '已存在项目' } });
-    expect(await screen.findByText('项目名称已存在，请更换。')).toBeTruthy();
-    expect(createButton).toBeDisabled();
-
-    fireEvent.click(screen.getByRole('button', { name: '清除输入' }));
-    fireEvent.change(input, { target: { value: '唯一项目' } });
-    await waitFor(() => {
-      expect(createButton).not.toBeDisabled();
-    });
-    expect(screen.queryByText('项目名称已存在，请更换。')).toBeNull();
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).startsWith('/api/hdw/api/team/check-name'))).toHaveLength(2);
-  });
-
   it('waits for the caller to activate the created workspace before resetting', async () => {
     sessionStorage.setItem('open-design:auth-session', JSON.stringify({
       version: 1,
@@ -297,11 +328,11 @@ describe('NewTeamModal IRDMS picker', () => {
       releaseActivation = resolve;
     });
     const fetchMock = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url) === '/api/hdw/api/team/my?username=alice') {
+        return Response.json({ code: 0, data: { teams: [] } });
+      }
       if (String(url) === '/api/hik/irdms/projectList') {
         return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
-      }
-      if (String(url).startsWith('/api/hdw/api/team/check-name')) {
-        return Response.json({ code: 0, data: { available: true } });
       }
       if (String(url) === '/api/hik/irdms/projectInfo') {
         return Response.json({ ok: true, data: { introDuction: '项目描述' } });
@@ -351,9 +382,6 @@ describe('NewTeamModal IRDMS picker', () => {
     const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (String(url) === '/api/hik/irdms/projectList') {
         return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
-      }
-      if (String(url).startsWith('/api/hdw/api/team/check-name')) {
-        return Response.json({ code: 0, data: { available: true } });
       }
       expect(String(url)).toBe('/api/hik/irdms/projectInfo');
       expect(JSON.parse(String(init?.body))).toEqual({ irdmsProjectId: 'IR-1' });
@@ -411,9 +439,6 @@ describe('NewTeamModal IRDMS picker', () => {
       if (String(url) === '/api/hik/irdms/projectList') {
         return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
       }
-      if (String(url).startsWith('/api/hdw/api/team/check-name')) {
-        return Response.json({ code: 0, data: { available: true } });
-      }
       expect(String(url)).toBe('/api/hik/irdms/projectInfo');
       return Response.json({ ok: true, data: { introDuction: '  ' } });
     });
@@ -442,9 +467,6 @@ describe('NewTeamModal IRDMS picker', () => {
     const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (String(url) === '/api/hik/irdms/projectList') {
         return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
-      }
-      if (String(url).startsWith('/api/hdw/api/team/check-name')) {
-        return Response.json({ code: 0, data: { available: true } });
       }
       if (String(url) === '/api/hik/irdms/projectInfo') {
         return Response.json({ ok: true, data: { introDuction: '' } });
@@ -512,5 +534,266 @@ describe('NewTeamModal IRDMS picker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Duplicate member' }));
 
     expect(screen.getByText('该成员已添加。')).toBeTruthy();
+  });
+
+  it('changes IRDMS projects without carrying over the previous description or members', async () => {
+    let resolveChangedDescription!: (response: Response) => void;
+    const changedDescription = new Promise<Response>((resolve) => {
+      resolveChangedDescription = resolve;
+    });
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: '项目1', irdms_project_id: 'IR-1' },
+        });
+      }
+      if (requestUrl === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 2) } });
+      }
+      if (requestUrl === '/api/hik/irdms/projectInfo') {
+        const body = JSON.parse(String(init?.body)) as { irdmsProjectId: string };
+        if (body.irdmsProjectId === 'IR-2') return changedDescription;
+        return Response.json({
+          ok: true,
+          data: {
+            projName: body.irdmsProjectId === 'IR-1' ? '项目1' : '项目2',
+            introDuction: body.irdmsProjectId === 'IR-1' ? '旧项目描述' : '',
+          },
+        });
+      }
+      if (requestUrl === '/api/hik/irdms/teamGroupTree') {
+        const body = JSON.parse(String(init?.body)) as { irdmsProjectId: string };
+        return Response.json({
+          ok: true,
+          data: {
+            members: [{
+              id: body.irdmsProjectId === 'IR-1' ? 'member-old' : 'member-new',
+              name: body.irdmsProjectId === 'IR-1' ? 'Alice' : 'Bob',
+              englishName: body.irdmsProjectId === 'IR-1' ? 'alice' : 'bob',
+              email: body.irdmsProjectId === 'IR-1'
+                ? 'alice@example.com'
+                : 'bob@example.com',
+            }],
+          },
+        });
+      }
+      if (requestUrl === '/api/hdw/api/team/change-irdms') {
+        return Response.json({
+          code: 0,
+          data: {
+            changed: true,
+            member_count: 1,
+            irdms_project_id: 'IR-2',
+            workspace_kind: 'irdms',
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${requestUrl}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal
+          open
+          mode="change"
+          workspaceId="team-1"
+          operatorMemberId="member-1"
+          onClose={() => {}}
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByRole('heading', { name: '更换项目' })).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    await waitFor(() => expect(input).not.toBeDisabled());
+    expect(fetchMock.mock.calls.some(([, init]) => (
+      String(init?.body) === JSON.stringify({ irdmsProjectId: 'IR-1' })
+    ))).toBe(true);
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole('listbox');
+    expect(within(listbox).queryByText('（IR-1）项目1')).toBeNull();
+    expect(within(listbox).getAllByRole('option')).toHaveLength(1);
+
+    fireEvent.mouseDown(within(listbox).getByText('（IR-2）项目2'));
+    const description = screen.getByLabelText('项目描述') as HTMLTextAreaElement;
+    const changeButton = screen.getByRole('button', { name: '更换' });
+    await waitFor(() => {
+      expect(description.value).toBe('');
+      expect(screen.getByTestId('member-picker').textContent).toContain('Bob');
+    });
+    expect(changeButton).toBeDisabled();
+
+    resolveChangedDescription(Response.json({ ok: true, data: { introDuction: '' } }));
+    await waitFor(() => expect(changeButton).not.toBeDisabled());
+    fireEvent.click(changeButton);
+
+    const changeCall = await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => String(url) === '/api/hdw/api/team/change-irdms');
+      expect(call).toBeTruthy();
+      return call!;
+    });
+    expect(JSON.parse(String(changeCall[1]?.body))).toEqual({
+      workspace_id: 'team-1',
+      operator_member_id: 'member-1',
+      workspace_name: '项目2',
+      irdms_project_id: 'IR-2',
+      irdms_project_num: 'IR-2',
+      description: '',
+      members: [{
+        username: 'bob',
+        displayname: 'Bob',
+        email: 'bob@example.com',
+      }],
+    });
+  });
+
+  it('keeps a custom project name when changing IRDMS projects', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: '自定义名称', irdms_project_id: 'IR-1' },
+        });
+      }
+      if (requestUrl === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 2) } });
+      }
+      if (requestUrl === '/api/hik/irdms/projectInfo') {
+        const body = JSON.parse(String(init?.body)) as { irdmsProjectId: string };
+        return Response.json({
+          ok: true,
+          data: {
+            projName: body.irdmsProjectId === 'IR-1' ? '项目1' : '项目2',
+            introDuction: body.irdmsProjectId === 'IR-1' ? '旧项目描述' : '新项目描述',
+          },
+        });
+      }
+      if (requestUrl === '/api/hik/irdms/teamGroupTree') {
+        return Response.json({ ok: true, data: { members: [] } });
+      }
+      if (requestUrl === '/api/hdw/api/team/change-irdms') {
+        return Response.json({
+          code: 0,
+          data: {
+            changed: true,
+            member_count: 0,
+            irdms_project_id: 'IR-2',
+            workspace_kind: 'irdms',
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${requestUrl}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal
+          open
+          mode="change"
+          workspaceId="team-1"
+          currentName="自定义名称"
+          operatorMemberId="member-1"
+          onClose={() => {}}
+        />
+      </I18nProvider>,
+    );
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    await waitFor(() => expect(input).not.toBeDisabled());
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole('listbox');
+    fireEvent.mouseDown(within(listbox).getByText('（IR-2）项目2').closest('button[role="option"]')!);
+
+    const changeButton = screen.getByRole('button', { name: '更换' });
+    await waitFor(() => expect(changeButton).not.toBeDisabled());
+    fireEvent.click(changeButton);
+
+    const changeCall = await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => String(url) === '/api/hdw/api/team/change-irdms');
+      expect(call).toBeTruthy();
+      return call!;
+    });
+    expect(JSON.parse(String(changeCall[1]?.body))).toEqual(expect.objectContaining({
+      workspace_name: '自定义名称',
+      irdms_project_id: 'IR-2',
+      irdms_project_num: 'IR-2',
+      description: '新项目描述',
+    }));
+    expect(fetchMock.mock.calls.some(([, init]) => (
+      String(init?.body) === JSON.stringify({ irdmsProjectId: 'IR-1' })
+    ))).toBe(true);
+  });
+
+  it('links an ordinary project through the link endpoint without showing type tabs', async () => {
+    const fetchMock = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const requestUrl = String(url);
+      if (requestUrl === '/api/hik/irdms/projectList') {
+        return Response.json({ ok: true, data: { rows: rows.slice(0, 1) } });
+      }
+      if (requestUrl === '/api/hik/irdms/projectInfo') {
+        return Response.json({ ok: true, data: { introDuction: '' } });
+      }
+      if (requestUrl === '/api/hik/irdms/teamGroupTree') {
+        return Response.json({ ok: true, data: { members: [] } });
+      }
+      if (requestUrl === '/api/hdw/api/team/link-irdms') {
+        return Response.json({
+          code: 0,
+          data: {
+            linked: true,
+            member_count: 0,
+            irdms_project_id: 'IR-1',
+            workspace_kind: 'irdms',
+          },
+        });
+      }
+      throw new Error(`Unexpected request: ${requestUrl}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <NewTeamModal
+          open
+          mode="link"
+          workspaceId="team-1"
+          operatorMemberId="member-1"
+          onClose={() => {}}
+        />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByRole('heading', { name: '关联项目' })).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
+
+    const input = screen.getByPlaceholderText('搜索IRDMS项目');
+    fireEvent.focus(input);
+    fireEvent.mouseDown((await screen.findByRole('listbox')).querySelector('button[role="option"]')!);
+
+    const linkButton = screen.getByRole('button', { name: '关联' });
+    await waitFor(() => expect(linkButton).not.toBeDisabled());
+    fireEvent.click(linkButton);
+
+    const linkCall = await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([url]) => String(url) === '/api/hdw/api/team/link-irdms');
+      expect(call).toBeTruthy();
+      return call!;
+    });
+    expect(JSON.parse(String(linkCall[1]?.body))).toEqual(expect.objectContaining({
+      workspace_id: 'team-1',
+      operator_member_id: 'member-1',
+      workspace_name: '项目1',
+      irdms_project_id: 'IR-1',
+      irdms_project_num: 'IR-1',
+      description: '',
+      members: [],
+    }));
   });
 });

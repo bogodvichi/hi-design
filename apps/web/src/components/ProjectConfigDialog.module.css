@@ -7,6 +7,10 @@
   height: 80dvh;
 }
 
+.confirmBackdrop:global(.modal-backdrop) {
+  z-index: 1800;
+}
+
 .toolbar {
   display: flex;
   flex-direction: column;
@@ -147,6 +151,39 @@
 
 .sourceNumberField label {
   white-space: nowrap;
+}
+
+.sourceNumberValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.sourceNumberCopyButton {
+  appearance: none;
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.sourceNumberCopyButton:hover {
+  background: var(--bg-subtle);
+  color: var(--text-strong, var(--text));
+}
+
+.sourceNumberCopyButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
 }
 
 .field label[data-required] {

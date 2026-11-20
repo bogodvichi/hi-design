@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Dialog,
   DialogBody,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -9,6 +11,7 @@ import {
 } from '@open-design/components';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { useT } from '../i18n';
+import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { userFacingError } from '../utils/userFacingError';
 import { openIrdmsProject } from './irdmsLaunch';
 import { notifyToast } from './toast-context';
@@ -195,7 +198,11 @@ interface Props {
   title: string;
   workspaceContext: WorkspaceCollabContext | null;
   operator: { memberId: string; role: ProjectConfigOperatorRole } | null;
-  existingProjectNames?: readonly string[];
+  onChangeProject?: () => void;
+  onLinkProject?: () => void;
+  onUnlinked?: () => void | Promise<void>;
+  nestedDialogOpen?: boolean;
+  refreshKey?: number;
 }
 
 
@@ -205,7 +212,11 @@ export function ProjectConfigDialog({
   title,
   workspaceContext,
   operator,
-  existingProjectNames,
+  onChangeProject,
+  onLinkProject,
+  onUnlinked,
+  nestedDialogOpen = false,
+  refreshKey = 0,
 }: Props) {
   const t = useT();
   const nameRef = useRef<HTMLInputElement | null>(null);
@@ -221,6 +232,9 @@ export function ProjectConfigDialog({
   const [saving, setSaving] = useState(false);
   const [irdmsInfoLoading, setIrdmsInfoLoading] = useState(false);
   const [irdmsOpening, setIrdmsOpening] = useState(false);
+  const [showUnlinkConfirm, setShowUnlinkConfirm] = useState(false);
+  const [unlinking, setUnlinking] = useState(false);
+  const [unlinkError, setUnlinkError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gitRepositories, setGitRepositories] = useState<GitRepository[]>([]);
@@ -248,6 +262,7 @@ export function ProjectConfigDialog({
   const canEdit = operator?.role === 'owner' || operator?.role === 'admin';
   const gitRepositoryCount = gitRepositories.length;
   const isGitMutating = isSavingGitRepository || isDeletingGitRepositoryId !== null;
+  const actionDisabled = !canEdit || saving || isGitMutating || unlinking;
   const parsedNewGitRepository = isAddingGitRepository
     ? parseGitRepository(newGitRepository.repositoryUrl)
     : null;
@@ -279,23 +294,42 @@ export function ProjectConfigDialog({
   }
 
   function handleClose() {
-    if (!saving && !isGitMutating) onClose();
+    if (!saving && !isGitMutating && !unlinking && !showUnlinkConfirm && !nestedDialogOpen) onClose();
   }
 
   function validateName(value: string) {
     const trimmed = value.trim();
     if (!trimmed) return t('projectConfig.nameRequired');
-    const isDuplicate = (existingProjectNames ?? []).some(
-      (existingName) => existingName.trim().toLowerCase() === trimmed.toLowerCase(),
-    );
-    return isDuplicate ? t('projectConfig.nameDuplicate') : null;
+    return null;
   }
 
-  // Link/unlink flows need an upstream workspace mutation that does not
-  // exist yet; surface an honest notice instead of faking a save.
-  function handleLinkAction() {
-    if (!canEdit) return;
-    notifyToast({ message: t('projectConfig.linkNotAvailable'), tone: 'default' });
+  function openUnlinkConfirm() {
+    if (!canEdit || saving || isGitMutating) return;
+    setUnlinkError(null);
+    setShowUnlinkConfirm(true);
+  }
+
+  async function unlinkIrdms() {
+    if (!operator || unlinking) return;
+    setUnlinking(true);
+    setUnlinkError(null);
+    try {
+      const res = await fetch('/api/hdw/api/team/unlink-irdms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workspace_id: teamId,
+          operator_member_id: operator.memberId,
+        }),
+      });
+      await readHdwResponse<unknown>(res, t('projectConfig.unlinkFailed'));
+      await onUnlinked?.();
+      setShowUnlinkConfirm(false);
+    } catch (err) {
+      setUnlinkError(userFacingError(err, t, 'projectConfig.unlinkFailed'));
+    } finally {
+      setUnlinking(false);
+    }
   }
 
   function startAddGitRepository() {
@@ -489,6 +523,19 @@ export function ProjectConfigDialog({
     } catch {
       notifyToast({ message: t('projectConfig.gitCopyFailed'), tone: 'default' });
     }
+  }
+
+  async function copySourceProjectNumber() {
+    if (!projectNumber) return;
+    const copied = await copyToClipboard(projectNumber);
+    notifyToast({
+      message: t(
+        copied
+          ? 'projectConfig.sourceProjectNumberCopied'
+          : 'projectConfig.sourceProjectNumberCopyFailed',
+      ),
+      tone: copied ? 'success' : 'default',
+    });
   }
 
   async function handleOpenIrdmsProject() {
@@ -775,6 +822,11 @@ export function ProjectConfigDialog({
 
   useEffect(() => {
     let cancelled = false;
+    setDetailLoaded(false);
+    setIrdmsInfoLoading(false);
+    setSourceName('');
+    setProjectNumber('');
+    setError(null);
 
     async function loadDetail() {
       try {
@@ -834,7 +886,7 @@ export function ProjectConfigDialog({
               ? sourceBody.data.projName.trim()
               : '';
             setSourceName(sourceProjectName);
-            nextDescription = sourceDescription;
+            nextDescription = sourceDescription || detailDescription;
             setDescription(nextDescription);
             setInitialDescription(nextDescription);
           } catch (sourceError) {
@@ -857,7 +909,7 @@ export function ProjectConfigDialog({
     return () => {
       cancelled = true;
     };
-  }, [teamId, title, t, isIrdms]);
+  }, [teamId, title, t, isIrdms, workspaceContext?.irdmsProjectId, refreshKey]);
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -908,11 +960,12 @@ export function ProjectConfigDialog({
   }
 
   return (
+    <>
     <Dialog
       as="form"
       className={styles.dialog}
       onClose={handleClose}
-      closeOnEscape
+      closeOnEscape={!showUnlinkConfirm && !nestedDialogOpen}
       ariaLabelledBy="project-config-title"
       onSubmit={handleSubmit}
     >
@@ -923,7 +976,7 @@ export function ProjectConfigDialog({
           data-dialog-part="close"
           aria-label={t('newTeam.close')}
           onClick={handleClose}
-          disabled={saving}
+          disabled={saving || nestedDialogOpen}
         >
           <Icon name="close" size={16} />
         </button>
@@ -965,16 +1018,16 @@ export function ProjectConfigDialog({
                     <button
                       type="button"
                       className={styles.linkBtn}
-                      onClick={handleLinkAction}
-                      disabled={!canEdit}
+                      onClick={onChangeProject}
+                      disabled={actionDisabled}
                     >
                       {t('projectConfig.changeLink')}
                     </button>
                     <button
                       type="button"
                       className={styles.linkBtn}
-                      onClick={handleLinkAction}
-                      disabled={!canEdit}
+                      onClick={openUnlinkConfirm}
+                      disabled={actionDisabled}
                     >
                       {t('projectConfig.unlink')}
                     </button>
@@ -983,8 +1036,8 @@ export function ProjectConfigDialog({
                     <button
                       type="button"
                       className={styles.linkBtn}
-                      onClick={handleLinkAction}
-                      disabled={!canEdit}
+                      onClick={onLinkProject}
+                      disabled={actionDisabled}
                     >
                     {t('projectConfig.link')}
                   </button>
@@ -1055,15 +1108,26 @@ export function ProjectConfigDialog({
             {isIrdms && projectNumber ? (
               <div data-dialog-field="" className={`${styles.field} ${styles.sourceNumberField}`}>
                 <span>{t('projectConfig.sourceProjectNumber')}</span>
-                <button
-                  type="button"
-                  className={styles.linkBtn}
-                  onClick={() => void handleOpenIrdmsProject()}
-                  disabled={irdmsOpening}
-                  aria-label={`${t('projectConfig.sourceProjectNumber')} ${projectNumber}`}
-                >
-                  {projectNumber}
-                </button>
+                <span className={styles.sourceNumberValue}>
+                  <button
+                    type="button"
+                    className={styles.linkBtn}
+                    onClick={() => void handleOpenIrdmsProject()}
+                    disabled={irdmsOpening}
+                    aria-label={`${t('projectConfig.sourceProjectNumber')} ${projectNumber}`}
+                  >
+                    {projectNumber}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.sourceNumberCopyButton}
+                    onClick={() => void copySourceProjectNumber()}
+                    aria-label={t('projectConfig.copySourceProjectNumber')}
+                    title={t('projectConfig.copySourceProjectNumber')}
+                  >
+                    <Icon name="copy" size={14} aria-hidden />
+                  </button>
+                </span>
               </div>
             ) : null}
             {isIrdms ? <p className={styles.hint}>{t('projectConfig.irdmsNameHint')}</p> : null}
@@ -1441,7 +1505,12 @@ export function ProjectConfigDialog({
       {activeTab !== 'git' ? (
         <DialogFooter>
           <div data-dialog-part="actions" className={styles.footerActions}>
-            <button type="button" className={styles.cancelBtn} onClick={handleClose} disabled={saving}>
+            <button
+              type="button"
+              className={styles.cancelBtn}
+              onClick={handleClose}
+              disabled={saving || nestedDialogOpen}
+            >
               {t('newTeam.cancel')}
             </button>
             <button
@@ -1461,6 +1530,67 @@ export function ProjectConfigDialog({
           </div>
         </DialogFooter>
       ) : null}
+    </Dialog>
+    {showUnlinkConfirm ? createPortal(
+      <UnlinkIrdmsConfirmDialog
+        busy={unlinking}
+        error={unlinkError}
+        onCancel={() => {
+          if (!unlinking) {
+            setShowUnlinkConfirm(false);
+            setUnlinkError(null);
+          }
+        }}
+        onConfirm={() => void unlinkIrdms()}
+      />,
+      document.body,
+    ) : null}
+    </>
+  );
+}
+
+function UnlinkIrdmsConfirmDialog({
+  busy,
+  error,
+  onCancel,
+  onConfirm,
+}: {
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+  const titleId = useId();
+  const descriptionId = useId();
+  return (
+    <Dialog
+      className="modal-confirm"
+      backdropClassName={styles.confirmBackdrop}
+      role="alertdialog"
+      onClose={onCancel}
+      closeOnEscape
+      ariaLabelledBy={titleId}
+      ariaDescribedBy={descriptionId}
+      data-testid="unlink-irdms-confirm-dialog"
+    >
+      <DialogHeader>
+        <DialogTitle id={titleId}>{t('projectConfig.unlinkConfirmTitle')}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>
+        <DialogDescription id={descriptionId}>
+          {t('projectConfig.unlinkConfirmMessage')}
+        </DialogDescription>
+        {error ? <p className={styles.fieldError} role="alert">{error}</p> : null}
+      </DialogBody>
+      <DialogFooter className="row">
+        <button type="button" onClick={onCancel} disabled={busy}>
+          {t('newTeam.cancel')}
+        </button>
+        <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
+          {busy ? t('projectConfig.unlinking') : t('projectConfig.unlinkConfirmAction')}
+        </button>
+      </DialogFooter>
     </Dialog>
   );
 }

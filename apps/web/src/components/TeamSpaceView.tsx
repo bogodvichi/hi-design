@@ -23,6 +23,7 @@ import { avatarColorForDisplayName } from '../utils/avatarColor';
 import { FolderCardMenu } from './FolderCardMenu';
 import { ShareFolderDialog } from './ShareFolderDialog';
 import { ProjectConfigDialog } from './ProjectConfigDialog';
+import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
@@ -30,6 +31,9 @@ import { PageEmptyState } from './PageEmptyState';
 import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import {
+  invalidateWorkspaceDirectory,
+  notifyTeamProjectsChanged,
+  notifyWorkspaceContextRefresh,
   readWorkspaceDirectoryForCurrentGeneration,
   workspaceContextFromDirectoryItem,
 } from '../collab/useWorkspaceContext';
@@ -130,6 +134,8 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
   const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
+  const [projectConfigRefreshKey, setProjectConfigRefreshKey] = useState(0);
+  const [projectMutationMode, setProjectMutationMode] = useState<'change' | 'link' | null>(null);
   const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
   const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
   const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
@@ -185,11 +191,31 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
  useEffect(() => {
    if (!teamId) return;
    function onTeamRenamed(e: Event) {
-     const detail = (e as CustomEvent).detail;
-     if (detail?.teamId === teamId && detail?.newName) {
-       setTeamName(detail.newName);
+     const detail = (e as CustomEvent<{
+       teamId?: unknown;
+       newName?: unknown;
+       workspaceKind?: unknown;
+     }>).detail;
+     const newName = typeof detail?.newName === 'string' ? detail.newName.trim() : '';
+     const workspaceKind =
+       detail?.workspaceKind === 'irdms' || detail?.workspaceKind === 'normal'
+         ? detail.workspaceKind
+         : undefined;
+     if (detail?.teamId === teamId && (newName || workspaceKind)) {
+       if (newName) setTeamName(newName);
+       if (workspaceKind) {
+         setTeamWorkspaceContext((current) => (
+           current ? { ...current, workspaceKind } : current
+         ));
+       }
        setWorkspaceDirectoryItems((items) => items.map((item) => (
-         item.workspaceId === teamId ? { ...item, workspaceName: detail.newName } : item
+         item.workspaceId === teamId
+           ? {
+               ...item,
+               ...(newName ? { workspaceName: newName } : {}),
+               ...(workspaceKind ? { workspaceKind } : {}),
+             }
+           : item
        )));
      }
    }
@@ -265,10 +291,91 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
     return () => { cancelled = true; };
   }, [teamId]);
 
+  async function refreshWorkspaceAfterProjectMutation(next: {
+    workspaceName?: string;
+    workspaceKind: 'irdms' | 'normal';
+    irdmsProjectId?: string | null;
+  }) {
+    if (!teamId) return;
+    invalidateWorkspaceDirectory();
+
+    let nextName = next.workspaceName?.trim() || teamName?.trim() || titleFallback();
+    let nextWorkspaceKind = next.workspaceKind;
+    let nextIrdmsProjectId = next.irdmsProjectId !== undefined
+      ? next.irdmsProjectId
+      : teamWorkspaceContext?.irdmsProjectId;
+    let nextContext: WorkspaceCollabContext | null = teamWorkspaceContext
+      ? {
+          ...teamWorkspaceContext,
+          workspaceName: nextName,
+          workspaceKind: nextWorkspaceKind,
+          irdmsProjectId: nextIrdmsProjectId,
+        }
+      : null;
+
+    try {
+      const body = await readWorkspaceDirectoryForCurrentGeneration({ fresh: true });
+      setWorkspaceDirectoryItems(body.items ?? []);
+      const match = body.items?.find((item) => item.workspaceId === teamId);
+      if (match) {
+        nextName = match.workspaceName;
+        nextWorkspaceKind = match.workspaceKind ?? nextWorkspaceKind;
+        nextContext = workspaceContextFromDirectoryItem(match);
+        if (nextIrdmsProjectId !== undefined) {
+          nextContext.irdmsProjectId = nextIrdmsProjectId;
+        }
+        setTeamName(match.workspaceName);
+        setTeamWorkspaceContext(nextContext);
+      }
+    } catch {
+      if (nextContext) {
+        setTeamName(nextName);
+        setTeamWorkspaceContext(nextContext);
+      }
+    }
+
+    if (nextContext) {
+      notifyWorkspaceContextRefresh({ context: nextContext });
+    } else {
+      notifyWorkspaceContextRefresh();
+    }
+    notifyTeamProjectsChanged();
+    window.dispatchEvent(new CustomEvent('hdw:team-renamed', {
+      detail: {
+        teamId,
+        newName: nextName,
+        workspaceKind: nextWorkspaceKind,
+      },
+    }));
+  }
+
+  async function handleProjectMutationCompleted(result: NewTeamCreatedResult) {
+    await refreshWorkspaceAfterProjectMutation({
+      workspaceName: result.workspace_name,
+      workspaceKind: result.workspace_kind ?? 'irdms',
+      irdmsProjectId: result.irdms_project_id ?? null,
+    });
+    setProjectConfigRefreshKey((current) => current + 1);
+    if (teamId && activeTab === 'members') {
+      window.dispatchEvent(new CustomEvent('hdw:members-updated', {
+        detail: { teamId },
+      }));
+    }
+  }
+
+  async function handleProjectUnlinked() {
+    await refreshWorkspaceAfterProjectMutation({
+      workspaceKind: 'normal',
+      irdmsProjectId: null,
+    });
+    setProjectConfigRefreshKey((current) => current + 1);
+  }
+
+  function titleFallback() {
+    return t('teamSpace.defaultTitle');
+  }
+
  const title = teamName?.trim() || t('teamSpace.defaultTitle');
- const existingProjectNames = useMemo(() => workspaceDirectoryItems
-   .filter((item) => item.workspaceId !== teamId && item.workspaceName?.trim())
-   .map((item) => item.workspaceName.trim()), [workspaceDirectoryItems, teamId]);
   const operatorRole = operator?.role ?? null;
   const canCreateWorkspaceContent =
     operatorRole === 'owner' || operatorRole === 'admin' || operatorRole === 'member';
@@ -453,7 +560,27 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
           title={title}
           workspaceContext={teamWorkspaceContext}
           operator={operator}
-          existingProjectNames={existingProjectNames}
+          nestedDialogOpen={projectMutationMode != null}
+          refreshKey={projectConfigRefreshKey}
+          onChangeProject={() => {
+            setProjectMutationMode('change');
+          }}
+          onLinkProject={() => {
+            setProjectMutationMode('link');
+          }}
+          onUnlinked={handleProjectUnlinked}
+        />
+      ) : null}
+      {teamId ? (
+        <NewTeamModal
+          open={projectMutationMode != null}
+          mode={projectMutationMode ?? 'change'}
+          workspaceId={teamId}
+          currentName={title}
+          operatorMemberId={operator?.memberId}
+          stacked
+          onClose={() => setProjectMutationMode(null)}
+          onCreated={handleProjectMutationCompleted}
         />
       ) : null}
     </section>
@@ -1843,9 +1970,22 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
  useEffect(() => {
    if (!teamId) return;
    function onTeamRenamed(e: Event) {
-     const detail = (e as CustomEvent).detail;
-     if (detail?.teamId === teamId && detail?.newName) {
-       setTeamName(detail.newName);
+     const detail = (e as CustomEvent<{
+       teamId?: unknown;
+       newName?: unknown;
+       workspaceKind?: unknown;
+     }>).detail;
+     const newName = typeof detail?.newName === 'string' ? detail.newName.trim() : '';
+     const workspaceKind =
+       detail?.workspaceKind === 'irdms' || detail?.workspaceKind === 'normal'
+         ? detail.workspaceKind
+         : undefined;
+     if (detail?.teamId !== teamId || (!newName && !workspaceKind)) return;
+     if (newName) setTeamName(newName);
+     if (workspaceKind) {
+       setTeamWorkspaceContext((current) => (
+         current ? { ...current, workspaceKind } : current
+       ));
      }
    }
    window.addEventListener('hdw:team-renamed', onTeamRenamed);

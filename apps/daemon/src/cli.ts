@@ -269,6 +269,7 @@ const WORKSPACE_STRING_FLAGS = new Set([
   'member-status', 'can-share-projects', 'can-write-synced-files',
   'workspace-type',
   'target-workspace', 'target-folder',
+  'name', 'description', 'irdms-project-id', 'irdms-project-num', 'members-json',
 ]);
 const WORKSPACE_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
 // `od templates …` mirrors NewProjectPanel / ExamplesTab. Same surface,
@@ -7738,6 +7739,9 @@ async function runWorkspace(args) {
   od workspace projects move <projectId> --workspace <id> --member <id> --visibility personal|team [--target-workspace <id>] [--target-folder <id|root>] [--json]
   od workspace projects batch-delete --workspace <id> --member <id> --project <id> [--project <id> ...] [--json]
   od workspace projects batch-move --workspace <id> --member <id> --visibility personal|team --project <id> [--project <id> ...] [--target-workspace <id>] [--target-folder <id|root>] [--json]
+  od workspace projects change-irdms --workspace <id> --member <id> --name <name> --irdms-project-id <id> [--irdms-project-num <num>] [--description <text>] [--members-json <json-array>] [--json]
+  od workspace projects link-irdms --workspace <id> --member <id> --name <name> --irdms-project-id <id> [--irdms-project-num <num>] [--description <text>] [--members-json <json-array>] [--json]
+  od workspace projects unlink-irdms --workspace <id> --member <id> [--json]
   od workspace members list --workspace <id> --member <id> [--json]
   od workspace billing [--workspace-type personal|team --workspace <id>] [--json]
 
@@ -7940,6 +7944,35 @@ Common options:
     }
     return data;
   }
+  function parseWorkspaceMembersJson() {
+    if (flags['members-json'] == null) return undefined;
+    try {
+      const members = JSON.parse(String(flags['members-json']));
+      if (!Array.isArray(members)) throw new Error('not an array');
+      return members;
+    } catch {
+      console.error('--members-json must be a JSON array');
+      process.exit(2);
+    }
+  }
+  async function hdwWorkspaceMutation(path, body) {
+    const resp = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data?.code !== 0) {
+      const detail = typeof data?.error === 'string'
+        ? data.error
+        : typeof data?.msg === 'string'
+          ? data.msg
+          : JSON.stringify(data);
+      console.error(`POST ${path} failed: ${resp.status} ${detail}`);
+      process.exit(1);
+    }
+    return data;
+  }
   switch (sub) {
     case 'list': {
       const params = new URLSearchParams();
@@ -8008,6 +8041,42 @@ Common options:
       });
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       console.log(`[workspace] moved ${projectIds.length} project(s) to ${visibility}`);
+      return;
+    }
+    case 'change-irdms':
+    case 'link-irdms': {
+      const workspaceName = typeof flags.name === 'string' ? flags.name.trim() : '';
+      const irdmsProjectIdFlag =
+        typeof flags['irdms-project-id'] === 'string' ? flags['irdms-project-id'].trim() : '';
+      const irdmsProjectNumFlag =
+        typeof flags['irdms-project-num'] === 'string' ? flags['irdms-project-num'].trim() : '';
+      const irdmsProjectId = irdmsProjectIdFlag || irdmsProjectNumFlag;
+      const irdmsProjectNum = irdmsProjectNumFlag || irdmsProjectIdFlag;
+      if (!workspaceName || !irdmsProjectId) {
+        console.error(`Usage: od workspace projects ${sub} --workspace <id> --member <id> --name <name> --irdms-project-id <id> [--members-json <json-array>] [--json]`);
+        process.exit(2);
+      }
+      const members = parseWorkspaceMembersJson();
+      const data = await hdwWorkspaceMutation(`/api/hdw/api/team/${sub}`, {
+        workspace_id: workspaceId,
+        operator_member_id: workspaceMemberId,
+        workspace_name: workspaceName,
+        irdms_project_id: irdmsProjectId,
+        irdms_project_num: irdmsProjectNum,
+        description: typeof flags.description === 'string' ? flags.description.trim() : '',
+        ...(members === undefined ? {} : { members }),
+      });
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      console.log(`[workspace] ${sub === 'change-irdms' ? 'changed' : 'linked'} ${workspaceId} to IRDMS ${irdmsProjectId}`);
+      return;
+    }
+    case 'unlink-irdms': {
+      const data = await hdwWorkspaceMutation('/api/hdw/api/team/unlink-irdms', {
+        workspace_id: workspaceId,
+        operator_member_id: workspaceMemberId,
+      });
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      console.log(`[workspace] unlinked ${workspaceId} from IRDMS`);
       return;
     }
     default:
