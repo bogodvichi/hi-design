@@ -224,12 +224,20 @@
   outline: none;
   background: var(--bg-subtle);
 }
+.itemActive,
+.itemActive:hover,
+.itemActive:focus-visible {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--text-strong);
+}
 .itemActive .itemIcon {
   color: var(--accent);
   opacity: 1;
 }
 .item:disabled {
   cursor: default;
+  color: var(--text-strong);
+  opacity: 1;
 }
 .itemIcon {
   flex: 0 0 auto;

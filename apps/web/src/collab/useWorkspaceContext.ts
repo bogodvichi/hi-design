@@ -5,6 +5,7 @@ import type {
   WorkspaceBillingRuntimeState,
   WorkspaceBillingSnapshot,
   WorkspaceBillingSummary,
+  WorkspaceActiveResponse,
   WorkspaceCollabContext,
   WorkspaceContextResponse,
   WorkspaceDirectoryItem,
@@ -1233,6 +1234,42 @@ export function notifyWorkspaceContextRefresh(
       // The in-window event is enough when localStorage is unavailable.
     }
   }
+}
+
+/**
+ * Return the Home composer's no-target creation scope to the account's default
+ * Workspace. Project-route authority is independent, so this is safe to call
+ * while a project remains open; it only changes the ambient shell selection.
+ */
+export async function activateDefaultWorkspace(): Promise<void> {
+  const directory = await readWorkspaceDirectoryForCurrentGeneration({ fresh: true });
+  const target = (directory.items ?? []).find((item) => (
+    item.isDefaultTeam === true
+    && item.workspaceMemberId.trim().length > 0
+    && item.memberStatus === 'active'
+    && item.lifecycleState !== 'deleted'
+  ));
+  if (!target) return;
+
+  const selected = readWorkspaceSelection();
+  if (
+    selected?.workspaceId === target.workspaceId
+    && selected.workspaceMemberId === target.workspaceMemberId
+  ) return;
+
+  const response = await fetch('/api/workspace/active', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      workspaceId: target.workspaceId,
+      workspaceMemberId: target.workspaceMemberId,
+    }),
+  });
+  if (!response.ok) throw new Error(`workspace-active ${response.status}`);
+  const body = (await response.json()) as WorkspaceActiveResponse;
+  notifyWorkspaceContextRefresh(
+    body?.context ? { context: body.context } : null,
+  );
 }
 
 function workspaceContextIdentity(context: WorkspaceCollabContext | null): string {

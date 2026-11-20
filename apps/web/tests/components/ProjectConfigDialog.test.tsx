@@ -379,7 +379,7 @@ describe('ProjectConfigDialog', () => {
     expect(await screen.findByText('已配置仓库（1个）')).toBeTruthy();
   });
 
-  it('counts configured repository URLs instead of branch rows', async () => {
+  it('counts git refs without deduplication', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/hdw/api/team/team-1') {
@@ -416,7 +416,7 @@ describe('ProjectConfigDialog', () => {
     await screen.findByDisplayValue('Loaded project');
     fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
 
-    expect(await screen.findByText('已配置仓库（1个）')).toBeTruthy();
+    expect(await screen.findByText('已配置仓库（2个）')).toBeTruthy();
     expect(screen.getAllByText('team / server')).toHaveLength(2);
     expect(screen.getAllByDisplayValue('https://gitlab.example.com/team/server.git')).toHaveLength(2);
     expect(screen.getByDisplayValue('main')).toBeTruthy();

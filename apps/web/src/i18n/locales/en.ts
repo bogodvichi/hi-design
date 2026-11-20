@@ -1458,6 +1458,7 @@ export const en: Dict = {
   'homeWorkingDir.recent': 'Recent folders',
   'homeWorkingDir.recentEmpty': 'No recent folders',
   'homeWorkingDir.clear': 'Stop reading this folder',
+  'homeWorkingDir.stopProject': 'Stop using this project',
   'homeWorkingDir.searchProjects': 'Search projects',
   'homeWorkingDir.newProject': 'New project',
   'homeWorkingDir.spacesLoading': 'Loading workspaces',

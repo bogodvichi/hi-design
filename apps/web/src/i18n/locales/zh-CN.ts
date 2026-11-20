@@ -1468,6 +1468,7 @@ export const zhCN: Dict = {
   "homeWorkingDir.recent": "最近使用的目录",
   "homeWorkingDir.recentEmpty": "暂无最近使用的目录",
   "homeWorkingDir.clear": "停止读取此目录",
+  "homeWorkingDir.stopProject": "停止使用此项目",
   "homeWorkingDir.searchProjects": "搜索项目",
   "homeWorkingDir.newProject": "新建项目",
   "homeWorkingDir.spacesLoading": "空间加载中",

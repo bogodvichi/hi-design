@@ -246,9 +246,7 @@ export function ProjectConfigDialog({
 
   const isIrdms = workspaceContext?.workspaceKind === 'irdms';
   const canEdit = operator?.role === 'owner' || operator?.role === 'admin';
-  const gitRepositoryCount = new Set(
-    gitRepositories.map(repository => repository.repositoryUrl),
-  ).size;
+  const gitRepositoryCount = gitRepositories.length;
   const isGitMutating = isSavingGitRepository || isDeletingGitRepositoryId !== null;
   const parsedNewGitRepository = isAddingGitRepository
     ? parseGitRepository(newGitRepository.repositoryUrl)
