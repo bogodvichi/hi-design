@@ -17,8 +17,7 @@ export interface WorkspaceLibraryItem {
   deletedAt?: number;
 }
 
-export type LibraryIssue = 'duplicate' | 'invalidName' | 'batchLimit' | 'sizeLimit' | 'invalidMove';
-export const LIBRARY_MAX_FILES = 10;
+export type LibraryIssue = 'duplicate' | 'invalidName' | 'sizeLimit' | 'invalidMove';
 export const LIBRARY_MAX_BYTES = 100 * 1024 * 1024;
 export const LIBRARY_ACCEPT = '.ppt,.pptx,.xls,.xlsx,.doc,.docx,.pdf,.html,.htm,.jpg,.jpeg,.png,.gif,.webp,.svg,.md,.txt,.csv,.json,.zip';
 
@@ -88,7 +87,6 @@ export function moveLibraryItems(items: WorkspaceLibraryItem[], ids: string[], p
 }
 
 export function importLibraryFiles(items: WorkspaceLibraryItem[], files: File[], parentId: string | null, ownerId: string, updatedBy: string): WorkspaceLibraryItem[] | LibraryIssue {
-  if (files.length > LIBRARY_MAX_FILES) return 'batchLimit';
   if (files.some(file => file.size > LIBRARY_MAX_BYTES)) return 'sizeLimit';
   const next = [...items];
   const now = Date.now();
