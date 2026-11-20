@@ -10,6 +10,21 @@ import { DesignFilesToggle } from '../../src/components/DesignFilesToggle';
 afterEach(() => cleanup());
 
 describe('TooltipLayer', () => {
+  it('renders a tooltip inside the native fullscreen surface containing its trigger', () => {
+    const { container } = render(<><section><button className="od-tooltip" data-tooltip="Complete file name">File</button></section><TooltipLayer /></>);
+    const surface = container.querySelector('section')!;
+    const descriptor = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: surface });
+    try {
+      fireEvent.pointerOver(screen.getByRole('button', { name: 'File' }));
+      expect(surface.contains(screen.getByRole('tooltip'))).toBe(true);
+      expect(screen.getByRole('tooltip').textContent).toBe('Complete file name');
+    } finally {
+      if (descriptor) Object.defineProperty(document, 'fullscreenElement', descriptor);
+      else Reflect.deleteProperty(document, 'fullscreenElement');
+    }
+  });
+
   it('shows the design-files action tooltip in both expanded and collapsed layouts', () => {
     const { rerender } = render(<>
       <DesignFilesToggle collapsed={false} onToggle={() => undefined} />

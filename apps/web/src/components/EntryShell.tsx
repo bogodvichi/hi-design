@@ -1864,7 +1864,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            onClose={() => setProjectSearchOpen(false)}
          />
        ) : null}
-       <main className={`entry-main entry-main--scroll${view === 'team-space' && entryRoute.tab === 'library' ? ' entry-main--library' : ''}`} ref={entryMainScrollRef}>
+       <main className={`entry-main entry-main--scroll${view === 'team-space' && entryRoute.tab === 'library' ? ' entry-main--library' : ''}${view === 'team-space' && entryRoute.tab === 'deliverables' ? ' entry-main--overview' : ''}`} ref={entryMainScrollRef}>
          {/* #5517: no entry topbar. The rail toggle is the pinned Home tab in
              the workspace tabs bar (entryRailBridge), the updater popup host
              lives in the rail footer, and everything below is fixed-position

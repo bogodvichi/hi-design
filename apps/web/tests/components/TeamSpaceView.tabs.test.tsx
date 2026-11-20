@@ -112,7 +112,7 @@ describe('team space tab navigation', () => {
     });
 
     expect(window.location.pathname).toBe('/team/team-1/deliverables');
-    expect(screen.getByTestId('deliverables-panel-placeholder')).toBeTruthy();
+    expect(screen.getByTestId('workspace-overview-panel')).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Deliverables preview' }).getAttribute('aria-selected')).toBe('true');
   });
 
@@ -138,7 +138,7 @@ describe('team space tab navigation', () => {
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
 
-    const panel = await screen.findByTestId('deliverables-panel-placeholder');
+    const panel = await screen.findByTestId('workspace-overview-panel');
     const surface = panel.parentElement as HTMLDivElement;
     Object.defineProperty(surface, 'requestFullscreen', {
       configurable: true,
@@ -155,6 +155,22 @@ describe('team space tab navigation', () => {
     expect(screen.getByRole('button', { name: 'Fullscreen' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Exit fullscreen' })).toBeNull();
     expect(screen.queryByText('Press Esc to exit fullscreen')).toBeNull();
+  });
+
+  it('keeps overview dialogs inside fullscreen without a type filter and closes the dialog before exiting', async () => {
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    const panel = await screen.findByTestId('workspace-overview-panel');
+    const surface = panel.parentElement as HTMLDivElement;
+    fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
+    expect(screen.queryByRole('combobox', { name: 'Filter by source' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
+    expect(surface.contains(screen.getByRole('dialog'))).toBe(true);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(surface.className).toContain('deliverablesSurfaceFullscreen');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(surface.className).not.toContain('deliverablesSurfaceFullscreen');
   });
 
   it('lets a member enter and exit project multiselect without management permissions', async () => {

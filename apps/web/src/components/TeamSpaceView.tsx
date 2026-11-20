@@ -27,7 +27,7 @@ import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
-import { PageEmptyState } from './PageEmptyState';
+import { WorkspaceOverviewPanel } from './WorkspaceOverviewPanel';
 import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import {
@@ -237,6 +237,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
     if (!deliverablesFullscreen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (deliverablesPanelRef.current?.querySelector('[role="dialog"], [role="menu"]')) return;
       if (document.fullscreenElement === deliverablesPanelRef.current) {
         if (typeof document.exitFullscreen === 'function') {
           void document.exitFullscreen().catch(() => undefined);
@@ -415,7 +416,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   }
 
   return (
-    <section className={styles.view} aria-labelledby="team-space-title">
+    <section className={activeTab === 'deliverables' ? `${styles.view} ${styles.overviewView}` : styles.view} aria-labelledby="team-space-title">
      <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
@@ -520,11 +521,12 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
         {activeTab === 'deliverables' ? (
           <div
             ref={deliverablesPanelRef}
+            data-overview-surface=""
             className={deliverablesFullscreen
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
-            <DeliverablesPanel />
+            {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} /> : null}
             {deliverablesFullscreen ? (
               <>
                 {showDeliverablesEscHint ? (
@@ -584,14 +586,6 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
         />
       ) : null}
     </section>
-  );
-}
-
-function DeliverablesPanel() {
-  return (
-    <div className={styles.panel} data-testid="deliverables-panel-placeholder">
-      <PageEmptyState />
-    </div>
   );
 }
 
@@ -2052,6 +2046,10 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
           <h1 id="folder-view-title" className={styles.title}>{title}</h1>
       </div>
     <div className={styles.headerActions}>
+       {teamId ? <button type="button" className={styles.outlineBtn} onClick={() => navigate({ kind: 'home', view: 'team-space', teamId, tab: 'deliverables' })}>
+         <Icon name="layers-filled" size={16} aria-hidden />
+         <span>{t('workspaceOverview.title')}</span>
+       </button> : null}
        {canCreateProjects ? (
           <button
             type="button"

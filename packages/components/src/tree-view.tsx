@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 import styles from './tree-view.module.css';
 
 export interface TreeViewItem {
@@ -17,13 +17,16 @@ export interface TreeViewProps {
   expandLabel: (name: string) => string;
   collapseLabel: (name: string) => string;
   renderIcon?: (item: TreeViewItem) => ReactNode;
+  renderLabel?: (item: TreeViewItem) => ReactNode;
+  /** Pointer/drag behavior belongs to the caller; selection and layout stay with the tree. */
+  getRowProps?: (item: TreeViewItem) => Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'className' | 'style' | 'onClick'>;
   renderActions?: (item: TreeViewItem) => ReactNode;
   renderChild?: (item: TreeViewItem) => ReactNode;
   autoFocus?: boolean;
 }
 
 /** Controlled single-selection tree. Business actions and inline editors stay with the caller. */
-export function TreeView({ label, items, value, expanded, onExpandedChange, onSelect, expandLabel, collapseLabel, renderIcon, renderActions, renderChild, autoFocus = false }: TreeViewProps) {
+export function TreeView({ label, items, value, expanded, onExpandedChange, onSelect, expandLabel, collapseLabel, renderIcon, renderLabel, getRowProps, renderActions, renderChild, autoFocus = false }: TreeViewProps) {
   const [focused, setFocused] = useState(value);
   const nodes = useRef(new Map<string, HTMLDivElement>());
   const children = new Map<string | null, TreeViewItem[]>();
@@ -74,11 +77,11 @@ export function TreeView({ label, items, value, expanded, onExpandedChange, onSe
       aria-expanded={hasChildren ? expanded.has(item.id) : undefined} tabIndex={focused === item.id ? 0 : -1}
       ref={node => { if (node) nodes.current.set(item.id, node); else nodes.current.delete(item.id); }}
       onFocus={event => { if (event.target === event.currentTarget) setFocused(item.id); }} onKeyDown={event => keyDown(event, item)} className={styles.item}>
-      <div data-tree-row="" className={styles.row} style={{ paddingInlineStart: 8 + level * 16 }} onClick={() => onSelect(item.id)}>
+      <div {...getRowProps?.(item)} data-tree-row="" className={styles.row} style={{ paddingInlineStart: 8 + level * 16 }} onClick={() => onSelect(item.id)}>
         {hasChildren ? <button type="button" className={styles.toggle} tabIndex={-1} aria-label={expanded.has(item.id) ? collapseLabel(item.label) : expandLabel(item.label)}
           onClick={event => { event.stopPropagation(); focus(item.id); toggle(item.id); }}><span className={`${styles.caret} ${expanded.has(item.id) ? styles.expanded : ''}`} /></button> : <span className={styles.spacer} />}
         {renderIcon && <span className={styles.icon} aria-hidden>{renderIcon(item)}</span>}
-        <span data-tree-label="" className={styles.label}>{item.label}</span>
+        <span data-tree-label="" className={styles.label}>{renderLabel ? renderLabel(item) : item.label}</span>
         {renderActions && <span className={styles.actions} data-root={level === 0 || undefined} onClick={event => event.stopPropagation()}>{renderActions(item)}</span>}
       </div>
       {hasChildren && expanded.has(item.id) && <div role="group">
