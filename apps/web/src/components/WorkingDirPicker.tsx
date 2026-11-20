@@ -5,6 +5,7 @@ import type {
 } from '@open-design/contracts';
 import { useT } from '../i18n';
 import {
+  activateDefaultWorkspace,
   readWorkspaceDirectoryForCurrentGeneration,
   useSharedSpaceTeamId,
 } from '../collab/useWorkspaceContext';
@@ -165,11 +166,18 @@ export function WorkingDirPicker({
 
   function clearSelectedSpace() {
     if (!enableProjectSelection) return;
+    const hadProjectSelection = Boolean(selectedSpace?.workspaceId);
     setSelectedSpace(null);
     try {
       localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
     } catch { /* ignore */ }
     window.dispatchEvent(new Event('od:folder-context-changed'));
+    if (hadProjectSelection) {
+      void activateDefaultWorkspace().catch(() => {
+        // The App-level route effect remains the fallback if the explicit
+        // revert is unavailable.
+      });
+    }
   }
 
   function selectSpace(item: WorkspaceDirectoryItem) {
@@ -389,6 +397,22 @@ export function WorkingDirPicker({
             >
               <Icon name="close" size={14} className={styles.itemIcon} />
               <span>{t('homeWorkingDir.clear')}</span>
+            </button>
+          ) : null}
+
+          {enableProjectSelection && selectedSpace?.workspaceId ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="working-dir-stop-project"
+              onClick={() => {
+                clearSelectedSpace();
+                setOpen(false);
+              }}
+            >
+              <Icon name="close" size={14} className={styles.itemIcon} />
+              <span>{t('homeWorkingDir.stopProject')}</span>
             </button>
           ) : null}
         </div>

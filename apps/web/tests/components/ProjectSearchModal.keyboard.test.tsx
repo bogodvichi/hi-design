@@ -154,6 +154,20 @@ describe('ProjectSearchModal keyboard navigation', () => {
     ).toEqual([renamedTask]);
   });
 
+  it('omits unmaterialized shared-project placeholders from search caches', () => {
+    const placeholder = {
+      ...project('shared-placeholder', '共享项目', 5_000),
+      metadata: { kind: 'other' as const, sharedProjectPlaceholderAt: 5_000 },
+    };
+    const realTask = project('real-task', 'Real task', 4_000);
+
+    expect(buildProjectSearchCatalog([placeholder], [])).toEqual([]);
+    expect(buildProjectSearchCatalog([], [], [placeholder])).toEqual([]);
+    expect(
+      buildStableProjectSearchCatalog([realTask], [placeholder]),
+    ).toEqual([realTask]);
+  });
+
   it('uses the same section title style for recent searches and recent tasks', () => {
     window.localStorage.setItem(
       PROJECT_SEARCH_RECENT_QUERIES_STORAGE_KEY,

@@ -168,7 +168,7 @@ class TeamController extends Controller {
           { column: 'git_url', order: 'asc' },
           { column: 'git_branch_name', order: 'asc' },
         ]);
-      const repositoryCount = new Set(refs.map(ref => ref.git_url)).size;
+      const repositoryCount = refs.length;
       ctx.body = {
         code: 0,
         msg: 'SUCCESS',

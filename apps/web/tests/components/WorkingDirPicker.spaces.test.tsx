@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/collab/useWorkspaceContext', () => ({
+  activateDefaultWorkspace: vi.fn(),
   notifyTeamProjectsChanged: vi.fn(),
   notifyWorkspaceBillingRefresh: vi.fn(),
   notifyWorkspaceContextRefresh: vi.fn(),
@@ -13,10 +14,12 @@ vi.mock('../../src/collab/useWorkspaceContext', () => ({
 
 import { WorkingDirPicker } from '../../src/components/WorkingDirPicker';
 import {
+  activateDefaultWorkspace,
   readWorkspaceDirectoryForCurrentGeneration,
   useSharedSpaceTeamId,
 } from '../../src/collab/useWorkspaceContext';
 
+const mockedActivateDefaultWorkspace = vi.mocked(activateDefaultWorkspace);
 const mockedReadDirectory = vi.mocked(readWorkspaceDirectoryForCurrentGeneration);
 const mockedSharedSpaceTeamId = vi.mocked(useSharedSpaceTeamId);
 
@@ -35,6 +38,7 @@ function renderPicker() {
 describe('WorkingDirPicker spaces', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockedActivateDefaultWorkspace.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -99,8 +103,14 @@ describe('WorkingDirPicker spaces', () => {
     expect(selectedButtonAfterReopen).toHaveAttribute('aria-current', 'true');
     expect(selectedButtonAfterReopen).toBeDisabled();
     expect(selectedButtonAfterReopen.querySelectorAll('svg')).toHaveLength(2);
-    fireEvent.click(trigger);
-    expect(trigger).toHaveTextContent('Project B');
+
+    fireEvent.click(screen.getByTestId('working-dir-stop-project'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('working-dir-panel')).toBeNull();
+    });
+    expect(mockedActivateDefaultWorkspace).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('od:home-folder-context')).toBeNull();
+    expect(screen.queryByText('Project B')).toBeNull();
   });
 
   it('hides shared-space entries from the project list', async () => {

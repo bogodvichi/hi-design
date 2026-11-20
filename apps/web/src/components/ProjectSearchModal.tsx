@@ -46,6 +46,15 @@ const RECENT_SEARCH_LIMIT = 10;
 const RECENT_SEARCH_DEBOUNCE_MS = 400;
 const RECENT_TASK_LIMIT = 6;
 
+/**
+ * A daemon placeholder is not user-visible task content; it exists only while
+ * a hub-shared project is being materialized. It must never seed the stable
+ * search cache or appear as a "recent task".
+ */
+function isUnmaterializedSharedSearchPlaceholder(project: Project): boolean {
+  return project.metadata?.sharedProjectPlaceholderAt != null;
+}
+
 export const PROJECT_SEARCH_RECENT_QUERIES_STORAGE_KEY =
   'od:project-search-recent-queries';
 
@@ -135,11 +144,17 @@ export function buildProjectSearchCatalog(
   fallbackProjects: readonly Project[] = [],
 ): Project[] {
   const projectsById = new Map<string, Project>();
-  for (const project of draftProjects) projectsById.set(project.id, project);
-  for (const project of sharedProjects) projectsById.set(project.id, project);
+  for (const project of draftProjects) {
+    if (!isUnmaterializedSharedSearchPlaceholder(project)) projectsById.set(project.id, project);
+  }
+  for (const project of sharedProjects) {
+    if (!isUnmaterializedSharedSearchPlaceholder(project)) projectsById.set(project.id, project);
+  }
   if (projectsById.size === 0) {
     for (const project of fallbackProjects) {
-      if (!projectsById.has(project.id)) projectsById.set(project.id, project);
+      if (!projectsById.has(project.id) && !isUnmaterializedSharedSearchPlaceholder(project)) {
+        projectsById.set(project.id, project);
+      }
     }
   }
   return [...projectsById.values()];
@@ -150,8 +165,12 @@ export function buildStableProjectSearchCatalog(
   cachedProjects: readonly Project[],
 ): Project[] {
   const projectsById = new Map<string, Project>();
-  for (const project of cachedProjects) projectsById.set(project.id, project);
-  for (const project of projects) projectsById.set(project.id, project);
+  for (const project of cachedProjects) {
+    if (!isUnmaterializedSharedSearchPlaceholder(project)) projectsById.set(project.id, project);
+  }
+  for (const project of projects) {
+    if (!isUnmaterializedSharedSearchPlaceholder(project)) projectsById.set(project.id, project);
+  }
   return [...projectsById.values()];
 }
 
