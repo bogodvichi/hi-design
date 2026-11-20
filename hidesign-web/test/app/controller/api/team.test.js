@@ -4,29 +4,44 @@ const assert = require('assert');
 const TeamController = require('../../../../app/controller/api/team');
 
 describe('test/app/controller/api/team.test.js', () => {
-  function createIrdmsRefController(body, hasDuplicateName = false) {
+  function createIrdmsRefController(body, { associationConflict = false } = {}) {
     const inserted = [];
-    const expectedWorkspaceName = typeof body.workspace_name === 'string'
-      ? body.workspace_name.trim()
-      : body.workspace_name;
-    const trx = (table) => ({
-      where(condition) {
-        return {
-          async first() {
-            if (table === 'workspaces'
-              && hasDuplicateName
-              && condition.workspace_name === expectedWorkspaceName
-              && condition.owner_username === body.owner_username) {
-              return { workspace_id: 'existing-workspace' };
-            }
-            return null;
-          },
-        };
-      },
-      async insert(row) {
-        inserted.push({ table, row });
-      },
-    });
+    const locks = [];
+    const associationQueries = [];
+    const trx = (table) => {
+      const builder = {
+        join(tableName, leftColumn, rightColumn) {
+          if (table === 'workspace_members as m') {
+            associationQueries.push({ tableName, leftColumn, rightColumn });
+          }
+          return builder;
+        },
+        where(condition, value) {
+          associationQueries.push({ method: 'where', condition, value });
+          return builder;
+        },
+        whereRaw(sql, bindings) {
+          associationQueries.push({ sql, bindings });
+          return builder;
+        },
+        whereNot() {
+          return builder;
+        },
+        async first() {
+          if (table === 'workspace_members as m') {
+            return associationConflict ? { workspace_id: 'existing-workspace' } : null;
+          }
+          return null;
+        },
+        async insert(row) {
+          inserted.push({ table, row });
+        },
+      };
+      return builder;
+    };
+    trx.raw = async (sql, bindings) => {
+      locks.push({ sql, bindings });
+    };
     const controller = Object.create(TeamController.prototype);
     controller.ctx = {
       request: { body },
@@ -37,7 +52,7 @@ describe('test/app/controller/api/team.test.js', () => {
         return callback(trx);
       },
     });
-    return { controller, inserted };
+    return { controller, inserted, locks, associationQueries };
   }
 
   it('only lets owner and admin reach the invite mutation', async () => {
@@ -125,7 +140,7 @@ describe('test/app/controller/api/team.test.js', () => {
     assert.strictEqual(controller.ctx.body.data.workspace_kind, 'normal');
   });
 
-  it('rejects duplicate workspace names regardless of kind', async () => {
+  it('allows duplicate workspace names regardless of kind', async () => {
     const bodies = [
       {
         workspace_name: 'Duplicated name',
@@ -140,68 +155,48 @@ describe('test/app/controller/api/team.test.js', () => {
     ];
 
     for (const body of bodies) {
-      const { controller, inserted } = createIrdmsRefController(body, true);
+      const { controller, inserted } = createIrdmsRefController(body);
       await controller.add();
-      assert.strictEqual(inserted.length, 0);
-      assert.strictEqual(controller.ctx.body.error, '项目名称已存在');
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert(inserted.some((call) => (
+        call.table === 'workspaces'
+        && call.row.workspace_name === 'Duplicated name'
+      )));
     }
   });
 
-  it('checks workspace name availability for live validation', async () => {
-    const builderFor = (rows) => () => ({
-      where: (condition) => ({
-        first: async () => {
-          assert.strictEqual(condition.owner_username, 'alice');
-          return rows.length > 0 ? rows[0] : null;
-        },
-      }),
-    });
-    const controller = Object.create(TeamController.prototype);
-    controller.ctx = {
-      query: { workspace_name: '  Available workspace  ' },
-      state: { user: { username: 'alice' } },
-      logger: { error: () => {} },
-    };
-    controller.getKnex = () => builderFor([]);
+  it('rejects creating a second workspace for the same user and IRDMS project', async () => {
+    const { controller, inserted, locks, associationQueries } = createIrdmsRefController({
+      workspace_name: 'Duplicate IRDMS',
+      owner_username: 'alice',
+      irdms_project_id: 'IRDMS-ID',
+    }, { associationConflict: true });
 
-    await controller.checkName();
-
-    assert.strictEqual(controller.ctx.body.code, 0);
-    assert.strictEqual(controller.ctx.body.data.available, true);
-
-    controller.ctx = {
-      query: { workspace_name: 'Existing workspace' },
-      state: { user: { username: 'alice' } },
-      logger: { error: () => {} },
-    };
-    controller.getKnex = () => builderFor([{ workspace_id: 'workspace-1' }]);
-
-    await controller.checkName();
-
-    assert.strictEqual(controller.ctx.body.code, 0);
-    assert.strictEqual(controller.ctx.body.data.available, false);
-  });
-
-  it('requires a workspace name for availability checks', async () => {
-    const controller = Object.create(TeamController.prototype);
-    controller.ctx = {
-      query: { workspace_name: '   ' },
-      logger: { error: () => {} },
-    };
-    controller.getKnex = () => {
-      throw new Error('should not query an empty workspace name');
-    };
-
-    await controller.checkName();
+    await controller.add();
 
     assert.strictEqual(controller.ctx.body.code, -1);
-    assert.strictEqual(controller.ctx.body.error, '缺少必要参数 workspace_name');
+    assert.strictEqual(controller.ctx.body.error, '该 IRDMS 项目已被您关联');
+    assert.strictEqual(inserted.length, 0);
+    assert.deepStrictEqual(locks, [{
+      sql: 'SELECT pg_advisory_xact_lock(hashtext(?))',
+      bindings: ['alice:IRDMS-ID'],
+    }]);
+    assert(associationQueries.some((query) => (
+      query.tableName === 'workspace_irdms_refs as ir'
+      && query.leftColumn === 'ir.workspace_id'
+      && query.rightColumn === 'm.workspace_id'
+    )));
+    assert(associationQueries.some((query) => (
+      query.method === 'where'
+      && query.condition === 'ir.irdms_project_id'
+      && query.value === 'IRDMS-ID'
+    )));
   });
 
   it('returns the IRDMS project reference with team directory reads', async () => {
     const queryCalls = [];
     const builder = {};
-    for (const method of ['join', 'leftJoin', 'select', 'where', 'whereNot', 'orderBy']) {
+    for (const method of ['join', 'leftJoin', 'select', 'where', 'whereRaw', 'whereNot', 'orderBy']) {
       builder[method] = (...args) => {
         queryCalls.push({ method, args });
         return builder;
@@ -213,7 +208,7 @@ describe('test/app/controller/api/team.test.js', () => {
     }];
     const controller = Object.create(TeamController.prototype);
     controller.ctx = {
-      query: { username: 'alice' },
+      query: { username: ' Alice ' },
       logger: { error: () => {} },
     };
     controller.getKnex = () => () => builder;
@@ -226,6 +221,14 @@ describe('test/app/controller/api/team.test.js', () => {
       && call.args[2] === 'w.workspace_id');
     assert(hasIrdmsJoin);
     assert(queryCalls.find((call) => call.method === 'select').args.includes('ir.irdms_project_id'));
+    assert.deepStrictEqual(
+      queryCalls.find((call) => call.method === 'whereRaw'),
+      { method: 'whereRaw', args: ['LOWER(m.username) = ?', ['alice']] },
+    );
+    assert(!queryCalls.some((call) => (
+      call.method === 'where'
+      && call.args[0] === 'm.username'
+    )));
   });
 
   it('returns the bound IRDMS description with team details', async () => {
@@ -256,21 +259,12 @@ describe('test/app/controller/api/team.test.js', () => {
   });
 
   describe('rename', () => {
-    function createRenameController(body, irdmsRef = null, duplicateWorkspace = null) {
+    function createRenameController(body, irdmsRef = null) {
       let patch;
       const workspace = { workspace_id: 'workspace-1', owner_username: 'alice' };
       const builderFor = (table) => ({
         where(condition) {
           return {
-            whereNot() {
-              return {
-                async first() {
-                  return condition.owner_username === workspace.owner_username
-                    ? duplicateWorkspace
-                    : null;
-                },
-              };
-            },
             async first() {
               if (table === 'workspaces') return workspace;
               return table === 'workspace_irdms_refs' ? irdmsRef : null;
@@ -294,19 +288,18 @@ describe('test/app/controller/api/team.test.js', () => {
       return { controller, patch: () => patch };
     }
 
-    it('rejects a duplicate name and skips the update', async () => {
+    it('allows renaming a workspace to a duplicate name', async () => {
       const { controller, patch } = createRenameController({
         workspace_id: 'workspace-1',
         workspace_name: 'Duplicated workspace',
         operator_member_id: 'member-1',
         description: 'Updated description',
-      }, null, { workspace_id: 'workspace-2' });
+      });
 
       await controller.rename();
 
-      assert.strictEqual(controller.ctx.body.code, -1);
-      assert.strictEqual(controller.ctx.body.error, '项目名称已存在');
-      assert(!patch());
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().workspace_name, 'Duplicated workspace');
     });
 
     it('trims a workspace name before checking and updating', async () => {
@@ -378,6 +371,398 @@ describe('test/app/controller/api/team.test.js', () => {
 
       assert.strictEqual(controller.ctx.body.code, 0);
       assert(!('description' in patch()));
+    });
+  });
+
+  describe('IRDMS workspace mutations', () => {
+    const existingMembers = [
+      {
+        workspace_member_id: 'owner-member',
+        username: 'Alice',
+        displayname: 'Alice Old',
+        email: 'alice-old@example.com',
+        role: 'owner',
+      },
+      {
+        workspace_member_id: 'existing-member',
+        username: 'Bob',
+        displayname: 'Bob Old',
+        email: 'bob-old@example.com',
+        role: 'admin',
+      },
+    ];
+
+    function createMutationController({
+      method,
+      body,
+      workspace = {
+        workspace_id: 'workspace-1',
+        owner_username: 'alice',
+        description: '原其他项目描述',
+      },
+      currentRef = { workspace_id: 'workspace-1' },
+      associationConflict = false,
+      members = existingMembers,
+    }) {
+      const calls = {
+        workspaceUpdates: [],
+        refUpdates: [],
+        refInserts: [],
+        refDeletes: [],
+        memberUpdates: [],
+        memberDeletes: [],
+        memberInserts: [],
+        atomicLocks: [],
+        associationQueries: [],
+      };
+
+      const knex = (table) => {
+        let whereCondition = {};
+        const builder = {
+          where(condition, value) {
+            const nextCondition = typeof condition === 'string'
+              ? { [condition]: value }
+              : condition;
+            whereCondition = { ...whereCondition, ...nextCondition };
+            if (table === 'workspace_members as m') {
+              calls.associationQueries.push({
+                method: 'where',
+                condition: nextCondition,
+              });
+            }
+            return builder;
+          },
+          whereRaw(sql, bindings) {
+            calls.associationQueries.push({ method: 'whereRaw', sql, bindings });
+            return builder;
+          },
+          whereNot(column, value) {
+            calls.associationQueries.push({ method: 'whereNot', column, value });
+            return builder;
+          },
+          join(tableName, leftColumn, rightColumn) {
+            calls.associationQueries.push({
+              method: 'join',
+              tableName,
+              leftColumn,
+              rightColumn,
+            });
+            return builder;
+          },
+          async first() {
+            if (table === 'workspace_members as m') {
+              return associationConflict ? { workspace_id: 'workspace-2' } : null;
+            }
+            if (table === 'workspaces') {
+              return workspace;
+            }
+            if (table === 'workspace_irdms_refs') return currentRef;
+            return null;
+          },
+          async select() {
+            return table === 'workspace_members' ? members : [];
+          },
+          async update(row) {
+            if (table === 'workspaces') calls.workspaceUpdates.push(row);
+            if (table === 'workspace_irdms_refs') calls.refUpdates.push(row);
+            if (table === 'workspace_members') calls.memberUpdates.push(row);
+            return 1;
+          },
+          async del() {
+            if (table === 'workspace_irdms_refs') calls.refDeletes.push(whereCondition);
+            if (table === 'workspace_members') calls.memberDeletes.push(whereCondition);
+            return currentRef ? 1 : 0;
+          },
+          async insert(rows) {
+            const normalized = Array.isArray(rows) ? rows : [rows];
+            if (table === 'workspace_irdms_refs') calls.refInserts.push(...normalized);
+            if (table === 'workspace_members') calls.memberInserts.push(...normalized);
+            return normalized.length;
+          },
+        };
+        return builder;
+      };
+      knex.raw = async (sql, bindings) => {
+        calls.atomicLocks.push({ sql, bindings });
+      };
+      knex.transaction = async (callback) => callback(knex);
+
+      const controller = Object.create(TeamController.prototype);
+      controller.ctx = {
+        request: { body },
+        state: { user: { username: 'Operator' } },
+        logger: { error: () => {} },
+      };
+      controller.getKnex = () => knex;
+      controller._checkOperator = async () => ({ member: { role: 'owner' } });
+
+      return { controller, calls, run: () => controller[method]() };
+    }
+
+    function changeBody(overrides = {}) {
+      return {
+        workspace_id: 'workspace-1',
+        workspace_name: '更换后的项目',
+        operator_member_id: 'operator-1',
+        irdms_project_id: 'IRDMS-2',
+        description: '新项目描述',
+        ...overrides,
+      };
+    }
+
+    it('changes the IRDMS ref without inheriting an old description', async () => {
+      const { run, calls, controller } = createMutationController({
+        method: 'changeIrdms',
+        body: changeBody({ description: '   ' }),
+      });
+
+      await run();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(calls.refUpdates.length, 1);
+      assert.strictEqual(calls.refUpdates[0].irdms_project_id, 'IRDMS-2');
+      assert.strictEqual(calls.refUpdates[0].description, null);
+      assert.strictEqual(calls.workspaceUpdates.length, 1);
+      assert.strictEqual(calls.workspaceUpdates[0].workspace_name, '更换后的项目');
+      assert(!('description' in calls.workspaceUpdates[0]));
+      assert.deepStrictEqual(calls.refDeletes, []);
+      assert.deepStrictEqual(calls.refInserts, []);
+    });
+
+    it('rejects changing a workspace that is not bound to IRDMS', async () => {
+      const { run, calls, controller } = createMutationController({
+        method: 'changeIrdms',
+        body: changeBody(),
+        currentRef: null,
+      });
+
+      await run();
+
+      assert.strictEqual(controller.ctx.body.code, -1);
+      assert.strictEqual(controller.ctx.body.error, '该项目未关联 IRDMS 项目');
+      assert.deepStrictEqual(calls.workspaceUpdates, []);
+      assert.deepStrictEqual(calls.refUpdates, []);
+      assert.deepStrictEqual(calls.memberInserts, []);
+    });
+
+    it('links a normal workspace with the IRDMS description or the original project description', async () => {
+      const withIrdmsDescription = createMutationController({
+        method: 'linkIrdms',
+        body: changeBody({ description: '  IRDMS 描述  ' }),
+        currentRef: null,
+      });
+      await withIrdmsDescription.run();
+
+      assert.strictEqual(withIrdmsDescription.controller.ctx.body.code, 0);
+      assert.strictEqual(withIrdmsDescription.calls.refInserts[0].description, 'IRDMS 描述');
+      assert.strictEqual(withIrdmsDescription.calls.refInserts[0].irdms_project_id, 'IRDMS-2');
+      assert(!('description' in withIrdmsDescription.calls.workspaceUpdates[0]));
+
+      const withoutIrdmsDescription = createMutationController({
+        method: 'linkIrdms',
+        body: changeBody({ description: '' }),
+        currentRef: null,
+      });
+      await withoutIrdmsDescription.run();
+
+      assert.strictEqual(withoutIrdmsDescription.controller.ctx.body.code, 0);
+      assert.strictEqual(withoutIrdmsDescription.calls.refInserts[0].description, '原其他项目描述');
+      assert(!('description' in withoutIrdmsDescription.calls.workspaceUpdates[0]));
+    });
+
+    it('rejects linking a workspace that already has an IRDMS ref', async () => {
+      const { run, calls, controller } = createMutationController({
+        method: 'linkIrdms',
+        body: changeBody(),
+      });
+
+      await run();
+
+      assert.strictEqual(controller.ctx.body.code, -1);
+      assert.strictEqual(controller.ctx.body.error, '该项目已关联 IRDMS 项目');
+      assert.deepStrictEqual(calls.refInserts, []);
+      assert.deepStrictEqual(calls.workspaceUpdates, []);
+    });
+
+    it('allows duplicate workspace names while binding IRDMS projects', async () => {
+      for (const method of ['changeIrdms', 'linkIrdms']) {
+        const { run, calls, controller } = createMutationController({
+          method,
+          body: changeBody(),
+          currentRef: method === 'changeIrdms' ? { workspace_id: 'workspace-1' } : null,
+        });
+
+        await run();
+
+        assert.strictEqual(controller.ctx.body.code, 0);
+        assert.strictEqual(calls.workspaceUpdates[0].workspace_name, '更换后的项目');
+      }
+    });
+
+    it('rejects IRDMS projects already associated by the operator', async () => {
+      for (const method of ['changeIrdms', 'linkIrdms']) {
+        const { run, calls, controller } = createMutationController({
+          method,
+          body: changeBody(),
+          currentRef: method === 'changeIrdms' ? { workspace_id: 'workspace-1' } : null,
+          associationConflict: true,
+        });
+
+        await run();
+
+        assert.strictEqual(controller.ctx.body.code, -1);
+        assert.strictEqual(controller.ctx.body.error, '该 IRDMS 项目已被您关联');
+        assert.deepStrictEqual(calls.workspaceUpdates, []);
+        assert.deepStrictEqual(calls.refUpdates, []);
+        assert.deepStrictEqual(calls.refInserts, []);
+        assert.deepStrictEqual(calls.memberInserts, []);
+      }
+    });
+
+    it('locks and checks the operator association while excluding the current workspace', async () => {
+      for (const method of ['changeIrdms', 'linkIrdms']) {
+        const { run, calls, controller } = createMutationController({
+          method,
+          body: changeBody(),
+          currentRef: method === 'changeIrdms' ? { workspace_id: 'workspace-1' } : null,
+        });
+
+        await run();
+
+        assert.strictEqual(controller.ctx.body.code, 0);
+        assert.deepStrictEqual(calls.atomicLocks, [{
+          sql: 'SELECT pg_advisory_xact_lock(hashtext(?))',
+          bindings: ['operator:IRDMS-2'],
+        }]);
+        assert(calls.associationQueries.some((query) => (
+          query.method === 'whereRaw'
+          && query.sql === 'LOWER(m.username) = ?'
+          && query.bindings[0] === 'operator'
+        )));
+        assert(calls.associationQueries.some((query) => (
+          query.method === 'where'
+          && query.condition['ir.irdms_project_id'] === 'IRDMS-2'
+        )));
+        assert(calls.associationQueries.some((query) => (
+          query.method === 'whereNot'
+          && query.column === 'm.workspace_id'
+          && query.value === 'workspace-1'
+        )));
+      }
+    });
+
+    for (const [label, members] of [
+      ['omitted', undefined],
+      ['empty', []],
+    ]) {
+      it(`preserves every existing member when members is ${label}`, async () => {
+        const { run, calls, controller } = createMutationController({
+          method: 'changeIrdms',
+          body: changeBody(members === undefined ? {} : { members }),
+        });
+
+        await run();
+
+        assert.strictEqual(controller.ctx.body.code, 0);
+        assert.strictEqual(controller.ctx.body.data.member_count, existingMembers.length);
+        assert.deepStrictEqual(calls.memberUpdates, []);
+        assert.deepStrictEqual(calls.memberDeletes, []);
+        assert.deepStrictEqual(calls.memberInserts, []);
+      });
+    }
+
+    it('only inserts normalized usernames that are not already members', async () => {
+      const { run, calls, controller } = createMutationController({
+        method: 'changeIrdms',
+        body: changeBody({
+          members: [
+            {
+              username: ' bob ',
+              displayname: 'Bob New',
+              email: 'bob-new@example.com',
+              role: 'owner',
+            },
+            {
+              username: 'CHARLIE',
+              displayname: 'Charlie',
+              email: 'charlie@example.com',
+              role: 'guest',
+            },
+            {
+              username: 'charlie',
+              displayname: 'Charlie Duplicate',
+              email: 'charlie-duplicate@example.com',
+              role: 'admin',
+            },
+            {
+              username: '   ',
+              displayname: 'Missing username',
+            },
+            {
+              username: 'Dana',
+              displayname: 'Dana',
+              role: 'owner',
+            },
+          ],
+        }),
+      });
+
+      await run();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(controller.ctx.body.data.member_count, existingMembers.length + 2);
+      assert.deepStrictEqual(calls.memberUpdates, []);
+      assert.deepStrictEqual(calls.memberDeletes, []);
+      assert.strictEqual(calls.memberInserts.length, 2);
+      assert.strictEqual(calls.memberInserts[0].username, 'charlie');
+      assert.strictEqual(calls.memberInserts[0].displayname, 'Charlie');
+      assert.strictEqual(calls.memberInserts[0].email, 'charlie@example.com');
+      assert.strictEqual(calls.memberInserts[0].role, 'guest');
+      assert.strictEqual(calls.memberInserts[1].username, 'dana');
+      assert.strictEqual(calls.memberInserts[1].role, 'member');
+    });
+
+    it('unlinks only the IRDMS ref and keeps workspace description and members', async () => {
+      const { run, calls, controller } = createMutationController({
+        method: 'unlinkIrdms',
+        body: {
+          workspace_id: 'workspace-1',
+          operator_member_id: 'operator-1',
+        },
+      });
+
+      await run();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.deepStrictEqual(calls.refDeletes, [{ workspace_id: 'workspace-1' }]);
+      assert.strictEqual(calls.workspaceUpdates.length, 1);
+      assert(!('description' in calls.workspaceUpdates[0]));
+      assert(!('workspace_name' in calls.workspaceUpdates[0]));
+      assert.deepStrictEqual(calls.memberUpdates, []);
+      assert.deepStrictEqual(calls.memberDeletes, []);
+      assert.deepStrictEqual(calls.memberInserts, []);
+    });
+
+    it('rejects non-array members without starting a transaction', async () => {
+      for (const method of ['changeIrdms', 'linkIrdms']) {
+        const controller = Object.create(TeamController.prototype);
+        controller.ctx = {
+          request: {
+            body: changeBody({
+              members: { username: 'not-an-array' },
+            }),
+          },
+          logger: { error: () => {} },
+        };
+        controller.getKnex = () => {
+          throw new Error('should not query');
+        };
+
+        await controller[method]();
+
+        assert.strictEqual(controller.ctx.body.code, -1);
+        assert.strictEqual(controller.ctx.body.error, '参数 members 格式不正确');
+      }
     });
   });
 });

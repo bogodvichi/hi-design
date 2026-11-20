@@ -1,5 +1,13 @@
 .cards {
-  padding: 12px 0;
+  padding: 0;
+}
+.groupHead {
+  flex-wrap: wrap;
+}
+.headActions {
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .cards .presetCard:has(~ section) {
   position: relative;
@@ -75,7 +83,8 @@
 }
 .cards .add {
   width: 100%;
-  min-height: 64px;
+  height: 36px;
+  min-height: 36px;
   display: flex;
   align-items: center;
   justify-content: center;

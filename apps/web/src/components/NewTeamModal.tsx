@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { modalOverlay, modalContent } from '../motion';
@@ -18,7 +18,7 @@ export interface NewTeamFormValue {
 export interface NewTeamCreatedResult {
   workspace_id: string;
   workspace_name: string;
-  workspace_member_id: string;
+  workspace_member_id?: string;
   member_count: number;
   irdms_project_id?: string | null;
   workspace_kind?: 'irdms' | 'normal';
@@ -31,17 +31,45 @@ interface IrdmsProject {
   [key: string]: unknown;
 }
 
+interface TeamDetailPayload {
+  code?: number;
+  data?: {
+    workspace_name?: unknown;
+    irdms_project_id?: unknown;
+  };
+}
+
+interface MyTeamsPayload {
+  code?: number;
+  data?: {
+    teams?: unknown;
+  };
+}
+
 type ProjectTab = 'irdms' | 'other';
-type NameCheckState = 'idle' | 'checking' | 'available' | 'duplicate' | 'error';
+type NewTeamMode = 'create' | 'change' | 'link';
+const IRDMS_PROJECT_PAGE_SIZE = 6;
+const IRDMS_PROJECT_MAX_PAGES = 20;
 
 function selectedIrdmsProjectRef(project: IrdmsProject): string {
   return project.projNum?.trim() || project.projId?.trim() || '';
+}
+
+function toProjectRef(value: unknown): string {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
 }
 
 interface Props {
   open: boolean;
   onClose: () => void;
   onCreated?: (result: NewTeamCreatedResult) => void | Promise<void>;
+  mode?: NewTeamMode;
+  workspaceId?: string;
+  currentName?: string;
+  operatorMemberId?: string;
+  stacked?: boolean;
 }
 
 function formatIrdmsProject(project: IrdmsProject): string {
@@ -94,20 +122,55 @@ function isOwnerPerson(person: Person, owner: OwnerIdentity): boolean {
     .some((value) => identityText(value) === ownerDisplayName));
 }
 
-export function NewTeamModal({ open, onClose, onCreated }: Props) {
+export function NewTeamModal({
+  open,
+  onClose,
+  onCreated,
+  mode = 'create',
+  workspaceId,
+  currentName,
+  operatorMemberId,
+  stacked = false,
+}: Props) {
   return (
     <AnimatePresence>
-      {open ? <NewTeamModalBody onClose={onClose} onCreated={onCreated} /> : null}
+      {open ? (
+        <NewTeamModalBody
+          onClose={onClose}
+          onCreated={onCreated}
+          mode={mode}
+          workspaceId={workspaceId}
+          currentName={currentName}
+          operatorMemberId={operatorMemberId}
+          stacked={stacked}
+        />
+      ) : null}
     </AnimatePresence>
   );
 }
 
-function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
+function NewTeamModalBody({
+  onClose,
+  onCreated,
+  mode = 'create',
+  workspaceId,
+  currentName,
+  operatorMemberId,
+  stacked = false,
+}: Omit<Props, 'open'>) {
   const t = useT();
   const nameRef = useRef<HTMLInputElement | null>(null);
+  const sourceIdentityRequestNoRef = useRef(0);
+  const currentProjectNameRef = useRef(currentName?.trim() ?? '');
+  const currentSourceNameRef = useRef('');
+  const latestNameValueRef = useRef(currentName?.trim() ?? '');
+  const nameEditedRef = useRef(false);
   const [activeTab, setActiveTab] = useState<ProjectTab>('irdms');
   const [irdmsProject, setIrdmsProject] = useState<IrdmsProject | null>(null);
-  const [name, setName] = useState('');
+  const [name, setName] = useState(mode === 'change' ? currentName?.trim() ?? '' : '');
+  const [sourceIdentityReady, setSourceIdentityReady] = useState(mode !== 'change');
+  const [followsSourceName, setFollowsSourceName] = useState(false);
+  const [currentIrdmsProjectRef, setCurrentIrdmsProjectRef] = useState('');
   const [descriptions, setDescriptions] = useState<Record<ProjectTab, string>>({
     irdms: '',
     other: '',
@@ -118,33 +181,135 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
   });
   const [irdmsMembersLoading, setIrdmsMembersLoading] = useState(false);
   const [irdmsMembersLoadFailed, setIrdmsMembersLoadFailed] = useState(false);
+  const [irdmsDescriptionLoading, setIrdmsDescriptionLoading] = useState(false);
   const [irdmsDescriptionEditable, setIrdmsDescriptionEditable] = useState(true);
   const [memberDuplicate, setMemberDuplicate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [nameCheckState, setNameCheckState] = useState<NameCheckState>('idle');
-  const nameCheckRequestNoRef = useRef(0);
+  const isMutation = mode !== 'create';
+  const mutationReady = !isMutation || Boolean(workspaceId?.trim() && operatorMemberId?.trim());
 
   const description = descriptions[activeTab];
   const members = membersByTab[activeTab];
   const isIrdmsSelected = activeTab === 'irdms' && irdmsProject != null;
   const owner = buildOwnerIdentity(getStoredUsername() ?? '', getStoredUserInfo());
-  const projectName = activeTab === 'irdms' ? (irdmsProject?.projName ?? '') : name;
+  const projectName = activeTab === 'irdms'
+    ? mode === 'change'
+      ? name
+      : irdmsProject?.projName ?? ''
+    : name;
   const trimmedName = projectName.trim();
-  const canSubmit = trimmedName.length > 0 && nameCheckState === 'available' && !submitting;
   // The upstream info/team APIs use projnum; keep the workspace bound to the
   // same reference that was used to load its source details.
   const selectedIrdmsRef = activeTab === 'irdms' && irdmsProject
     ? selectedIrdmsProjectRef(irdmsProject)
     : '';
+  const sourceDetailsReady = !isMutation
+    || (
+      !irdmsMembersLoading
+      && !irdmsDescriptionLoading
+      && (mode !== 'change' || sourceIdentityReady)
+    );
+  const selectedProjectReady = mode === 'create' || Boolean(irdmsProject && selectedIrdmsRef);
+  const canSubmit = mutationReady
+    && selectedProjectReady
+    && trimmedName.length > 0
+    && sourceDetailsReady
+    && !submitting;
+
+  const updateProjectName = useCallback((value: string) => {
+    latestNameValueRef.current = value;
+    setName(value);
+  }, []);
+
+  useEffect(() => {
+    const requestNo = ++sourceIdentityRequestNoRef.current;
+    const fallbackName = currentName?.trim() ?? '';
+    if (mode !== 'change') {
+      setSourceIdentityReady(true);
+      return;
+    }
+
+    currentProjectNameRef.current = fallbackName;
+    currentSourceNameRef.current = '';
+    nameEditedRef.current = false;
+    updateProjectName(fallbackName);
+    setFollowsSourceName(false);
+    setCurrentIrdmsProjectRef('');
+    setSourceIdentityReady(false);
+    if (!workspaceId?.trim()) {
+      setSourceIdentityReady(true);
+      return;
+    }
+
+    async function loadSourceIdentity() {
+      try {
+        const teamRes = await fetch(`/api/hdw/api/team/${encodeURIComponent(workspaceId!.trim())}`);
+        const teamBody = await teamRes.json().catch(() => null) as TeamDetailPayload | null;
+        if (!teamRes.ok || teamBody?.code !== 0) return;
+        if (requestNo !== sourceIdentityRequestNoRef.current) return;
+
+        const workspaceName = typeof teamBody.data?.workspace_name === 'string'
+          ? teamBody.data.workspace_name.trim()
+          : '';
+        const nextCurrentName = workspaceName || fallbackName;
+        currentProjectNameRef.current = nextCurrentName;
+        if (!nameEditedRef.current) {
+          updateProjectName(nextCurrentName);
+        }
+
+        const currentIrdmsRef = toProjectRef(teamBody.data?.irdms_project_id);
+        if (!currentIrdmsRef) return;
+        setCurrentIrdmsProjectRef(currentIrdmsRef);
+        const sourceRes = await fetch('/api/hik/irdms/projectInfo', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ irdmsProjectId: currentIrdmsRef }),
+        });
+        const sourceBody = await sourceRes.json().catch(() => null) as {
+          ok?: boolean;
+          data?: { projName?: unknown };
+        } | null;
+        if (requestNo !== sourceIdentityRequestNoRef.current || !sourceRes.ok || !sourceBody?.ok) {
+          return;
+        }
+        const sourceName = typeof sourceBody.data?.projName === 'string'
+          ? sourceBody.data.projName.trim()
+          : '';
+        currentSourceNameRef.current = sourceName;
+        const currentNameForComparison = latestNameValueRef.current.trim();
+        setFollowsSourceName(Boolean(
+          currentNameForComparison
+          && sourceName
+          && currentNameForComparison === sourceName
+        ));
+      } catch {
+        // Without a reliable source comparison, preserve the current custom name.
+      } finally {
+        if (requestNo === sourceIdentityRequestNoRef.current) {
+          setSourceIdentityReady(true);
+        }
+      }
+    }
+
+    void loadSourceIdentity();
+  }, [currentName, mode, updateProjectName, workspaceId]);
 
   useEffect(() => {
     const requestNo = ++irdmsProjectInfoRequestNo;
-    if (activeTab !== 'irdms' || !irdmsProject) return;
+    if (activeTab !== 'irdms' || !irdmsProject) {
+      setIrdmsDescriptionLoading(false);
+      return;
+    }
     const projectRef = selectedIrdmsProjectRef(irdmsProject);
-    if (!projectRef) return;
+    if (!projectRef) {
+      setIrdmsDescriptionLoading(false);
+      return;
+    }
 
+    setDescriptions((current) => ({ ...current, irdms: '' }));
     setIrdmsDescriptionEditable(true);
+    setIrdmsDescriptionLoading(true);
 
     async function loadDescription() {
       try {
@@ -168,42 +333,16 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
           }));
         }
       } catch {
-        // Description is supplementary; leave the current value intact.
+        // A failed lookup leaves the newly selected project description empty.
+      } finally {
+        if (requestNo === irdmsProjectInfoRequestNo) {
+          setIrdmsDescriptionLoading(false);
+        }
       }
     }
 
     void loadDescription();
-  }, [irdmsProject]);
-
-  useEffect(() => {
-    if (!trimmedName) {
-      setNameCheckState('idle');
-      return;
-    }
-
-    setNameCheckState('checking');
-    const timer = setTimeout(() => {
-      const requestNo = ++nameCheckRequestNoRef.current;
-      fetch(`/api/hdw/api/team/check-name?workspace_name=${encodeURIComponent(trimmedName)}`)
-        .then(async (resp) => {
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          return resp.json() as Promise<{ code?: number; data?: { available?: boolean } }>;
-        })
-        .then((payload) => {
-          if (requestNo !== nameCheckRequestNoRef.current) return;
-          if (payload.code !== 0 || typeof payload.data?.available !== 'boolean') {
-            throw new Error('INVALID_RESPONSE');
-          }
-          setNameCheckState(payload.data.available ? 'available' : 'duplicate');
-        })
-        .catch(() => {
-          if (requestNo !== nameCheckRequestNoRef.current) return;
-          setNameCheckState('error');
-        });
-    }, 250);
-
-    return () => clearTimeout(timer);
-  }, [trimmedName]);
+  }, [activeTab, irdmsProject]);
 
   useEffect(() => {
     if (!irdmsProject) {
@@ -273,7 +412,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !submitting) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     setMemberDuplicate(false);
@@ -281,15 +420,50 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [activeTab, onClose]);
+  }, [activeTab, onClose, submitting]);
+
+  function handleIrdmsProjectChange(next: IrdmsProject | null) {
+    setDescriptions((current) => ({ ...current, irdms: '' }));
+    setMembersByTab((current) => ({ ...current, irdms: [] }));
+    setIrdmsDescriptionLoading(Boolean(next));
+    setIrdmsDescriptionEditable(true);
+    setIrdmsMembersLoading(Boolean(next));
+    setIrdmsMembersLoadFailed(false);
+    setMemberDuplicate(false);
+    if (mode === 'change') {
+      if (next && followsSourceName) {
+        updateProjectName(next.projName?.trim() ?? '');
+      } else if (!next && followsSourceName) {
+        updateProjectName(currentProjectNameRef.current);
+      }
+    }
+    setIrdmsProject(next);
+  }
+
+  function handleProjectNameChange(value: string) {
+    nameEditedRef.current = true;
+    updateProjectName(value);
+    if (mode === 'change') {
+      const sourceName = currentSourceNameRef.current;
+      setFollowsSourceName(Boolean(
+        sourceName
+        && value.trim()
+        && value.trim() === sourceName
+      ));
+    }
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!canSubmit) return;
 
     const ownerUsername = getStoredUsername();
-    if (!ownerUsername) {
+    if (!isMutation && !ownerUsername) {
       setError(t('newTeam.createError'));
+      return;
+    }
+    if (isMutation && !mutationReady) {
+      setError(t(mode === 'change' ? 'newTeam.changeError' : 'newTeam.linkError'));
       return;
     }
 
@@ -297,29 +471,46 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
     setError(null);
 
     try {
-      const resp = await fetch('/api/hdw/api/team/add', {
+      const memberPayload = membersByTab[activeTab]
+        .filter((person) => !isOwnerPerson(person, owner))
+        .map((person) => ({
+          username:
+            (person.englishName as string | undefined)?.trim()
+            || (person.email as string | undefined)?.split('@')[0]
+            || person.name,
+          displayname:
+            (person.chineseName as string | undefined)?.trim() || person.name,
+          email: person.email || null,
+        }));
+      const endpoint = mode === 'change'
+        ? '/api/hdw/api/team/change-irdms'
+        : mode === 'link'
+          ? '/api/hdw/api/team/link-irdms'
+          : '/api/hdw/api/team/add';
+      const requestBody = isMutation
+        ? {
+            workspace_id: workspaceId?.trim(),
+            operator_member_id: operatorMemberId?.trim(),
+            workspace_name: trimmedName,
+            irdms_project_id: selectedIrdmsRef || null,
+            irdms_project_num: selectedIrdmsRef || null,
+            description: descriptions.irdms.trim(),
+            ...(irdmsMembersLoadFailed ? {} : { members: memberPayload }),
+          }
+        : {
+            workspace_name: trimmedName,
+            owner_username: ownerUsername,
+            owner_displayname: owner.displayname || undefined,
+            owner_email: owner.email || undefined,
+            irdms_project_id: selectedIrdmsRef || null,
+            irdms_project_num: selectedIrdmsRef || null,
+            description: descriptions[activeTab].trim(),
+            members: memberPayload,
+          };
+      const resp = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace_name: trimmedName,
-          owner_username: ownerUsername,
-          owner_displayname: owner.displayname || undefined,
-          owner_email: owner.email || undefined,
-          irdms_project_id: selectedIrdmsRef || null,
-          irdms_project_num: selectedIrdmsRef || null,
-          description: descriptions[activeTab].trim(),
-          members: membersByTab[activeTab]
-            .filter((person) => !isOwnerPerson(person, owner))
-            .map((person) => ({
-              username:
-                (person.englishName as string | undefined)?.trim()
-                || (person.email as string | undefined)?.split('@')[0]
-                || person.name,
-              displayname:
-                (person.chineseName as string | undefined)?.trim() || person.name,
-              email: person.email || null,
-            })),
-        }),
+        body: JSON.stringify(requestBody),
       });
 
       const data = await resp.json().catch(() => null);
@@ -328,16 +519,29 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
         return;
       }
 
-      await onCreated?.(data?.data ?? {});
+      await onCreated?.({
+        workspace_name: trimmedName,
+        irdms_project_id: selectedIrdmsRef || null,
+        workspace_kind: activeTab === 'irdms' && selectedIrdmsRef ? 'irdms' : 'normal',
+        ...(data?.data ?? {}),
+      });
 
       setIrdmsProject(null);
-      setName('');
+      updateProjectName('');
       setDescriptions({ irdms: '', other: '' });
       setMembersByTab({ irdms: [], other: [] });
       setMemberDuplicate(false);
       onClose();
     } catch (err) {
-      setError(userFacingError(err, t, 'feedback.saveFailed'));
+      setError(userFacingError(
+        err,
+        t,
+        mode === 'change'
+          ? 'newTeam.changeError'
+          : mode === 'link'
+            ? 'newTeam.linkError'
+            : 'feedback.saveFailed',
+      ));
     } finally {
       setSubmitting(false);
     }
@@ -346,7 +550,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
   return (
     <motion.div
       data-dialog-backdrop=""
-      className={styles.backdrop}
+      className={`${styles.backdrop} ${stacked ? styles.backdropStacked : ''}`}
       variants={modalOverlay}
       initial="hidden"
       animate="visible"
@@ -366,7 +570,11 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
         <header data-dialog-part="header" className={styles.head}>
           <div className={styles.headTop}>
             <h2 data-dialog-part="title" id="new-team-title" className={styles.title}>
-              {t('newTeam.title')}
+              {mode === 'change'
+                ? t('newTeam.changeTitle')
+                : mode === 'link'
+                  ? t('newTeam.linkTitle')
+                  : t('newTeam.title')}
             </h2>
             <button
               data-dialog-part="close"
@@ -379,7 +587,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
               <Icon name="close" size={16} />
             </button>
           </div>
-          <div className={styles.tabs} role="tablist" aria-label={t('newTeam.tabsLabel')}>
+          {mode === 'create' ? <div className={styles.tabs} role="tablist" aria-label={t('newTeam.tabsLabel')}>
             <button
               type="button"
               className={activeTab === 'irdms' ? styles.tabActive : styles.tab}
@@ -400,7 +608,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
             >
               {t('newTeam.tabOther')}
             </button>
-          </div>
+          </div> : null}
         </header>
 
         <form data-dialog-part="form" onSubmit={handleSubmit}>
@@ -413,27 +621,12 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
                 </label>
                 <IrdmsProjectPicker
                   value={irdmsProject}
-                  onChange={setIrdmsProject}
-                  disabled={submitting}
-                  onCreateOtherProject={() => setActiveTab('other')}
+                  onChange={handleIrdmsProjectChange}
+                  disabled={submitting || (mode === 'change' && !sourceIdentityReady)}
+                  excludedProjectRef={mode === 'change' ? currentIrdmsProjectRef : ''}
+                  username={owner.username}
+                  onCreateOtherProject={mode === 'create' ? () => setActiveTab('other') : undefined}
                 />
-                {nameCheckState !== 'idle' ? (
-                  <p
-                    className={nameCheckState === 'duplicate' || nameCheckState === 'error'
-                      ? styles.nameHintError
-                      : styles.nameHint}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {nameCheckState === 'checking'
-                      ? t('newTeam.nameChecking')
-                      : nameCheckState === 'duplicate'
-                        ? t('newTeam.nameDuplicate')
-                        : nameCheckState === 'error'
-                          ? t('newTeam.nameCheckFailed')
-                          : ''}
-                  </p>
-                ) : null}
               </div>
             ) : (
               <div data-dialog-field="" className={styles.field}>
@@ -449,7 +642,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
                     type="text"
                     className={styles.input}
                     value={name}
-                    onChange={(event) => setName(event.target.value)}
+                    onChange={(event) => handleProjectNameChange(event.target.value)}
                     placeholder={t('newTeam.namePlaceholder')}
                     maxLength={64}
                     autoComplete="off"
@@ -460,7 +653,7 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
                       type="button"
                       className={styles.inputIconButton}
                       onClick={() => {
-                        setName('');
+                        handleProjectNameChange('');
                         nameRef.current?.focus();
                       }}
                       aria-label={t('newTeam.clearInput')}
@@ -470,23 +663,6 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
                     </button>
                   ) : null}
                 </div>
-                {nameCheckState !== 'idle' ? (
-                  <p
-                    className={nameCheckState === 'duplicate' || nameCheckState === 'error'
-                      ? styles.nameHintError
-                      : styles.nameHint}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {nameCheckState === 'checking'
-                      ? t('newTeam.nameChecking')
-                      : nameCheckState === 'duplicate'
-                        ? t('newTeam.nameDuplicate')
-                        : nameCheckState === 'error'
-                          ? t('newTeam.nameCheckFailed')
-                          : ''}
-                  </p>
-                ) : null}
               </div>
             )}
 
@@ -531,13 +707,15 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
               <p className={memberDuplicate ? styles.duplicateHint : styles.hint}>
                 {memberDuplicate
                   ? t('newTeam.memberDuplicate')
-                  : isIrdmsSelected
-                    ? t('newTeam.irdmsMembersHint')
-                    : irdmsMembersLoading
+                  : irdmsMembersLoading
                     ? t('newTeam.irdmsMembersLoading')
                     : irdmsMembersLoadFailed
                       ? t('newTeam.irdmsMembersLoadFailed')
-                      : t('newTeam.inviteHint')}
+                      : isMutation
+                        ? t('newTeam.mutationMembersHint')
+                        : isIrdmsSelected
+                          ? t('newTeam.irdmsMembersHint')
+                          : t('newTeam.inviteHint')}
               </p>
             </div>
 
@@ -545,13 +723,29 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
           </div>
 
           <div data-dialog-part="footer" className={styles.foot}>
-            <span className={styles.ownerHint}>{t('newTeam.ownerHint')}</span>
+            <span className={styles.ownerHint}>
+              {isMutation ? t('newTeam.mutationMembersHint') : t('newTeam.ownerHint')}
+            </span>
             <div data-dialog-part="actions" className={styles.actions}>
               <button type="button" className={styles.cancel} onClick={onClose} disabled={submitting}>
                 {t('newTeam.cancel')}
               </button>
               <button type="submit" className={styles.submit} disabled={!canSubmit}>
-                {submitting ? t('newTeam.creating') : t('newTeam.create')}
+                {submitting
+                  ? t(
+                      mode === 'change'
+                        ? 'newTeam.changing'
+                        : mode === 'link'
+                          ? 'newTeam.linking'
+                          : 'newTeam.creating',
+                    )
+                  : t(
+                      mode === 'change'
+                        ? 'newTeam.change'
+                        : mode === 'link'
+                          ? 'newTeam.link'
+                          : 'newTeam.create',
+                    )}
               </button>
             </div>
           </div>
@@ -569,12 +763,16 @@ function IrdmsProjectPicker({
   value,
   onChange,
   disabled,
+  excludedProjectRef,
+  username,
   onCreateOtherProject,
 }: {
   value: IrdmsProject | null;
   onChange: (project: IrdmsProject | null) => void;
   disabled: boolean;
-  onCreateOtherProject: () => void;
+  excludedProjectRef: string;
+  username: string;
+  onCreateOtherProject?: () => void;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -587,7 +785,51 @@ function IrdmsProjectPicker({
   const [loadFailed, setLoadFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
+  const [linkedProjectRefs, setLinkedProjectRefs] = useState<Set<string>>(new Set());
+  const [linkedRefsState, setLinkedRefsState] = useState<'loading' | 'ready' | 'error'>('loading');
   const shouldFocusInputRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const normalizedUsername = username.trim();
+    if (!normalizedUsername) {
+      setLinkedProjectRefs(new Set());
+      setLinkedRefsState('ready');
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setLinkedRefsState('loading');
+    async function loadLinkedProjectRefs() {
+      try {
+        const resp = await fetch(
+          `/api/hdw/api/team/my?username=${encodeURIComponent(normalizedUsername)}`,
+        );
+        const payload = await resp.json().catch(() => null) as MyTeamsPayload | null;
+        if (!resp.ok || payload?.code !== 0 || !Array.isArray(payload.data?.teams)) {
+          throw new Error('INVALID_RESPONSE');
+        }
+        const refs = new Set<string>();
+        for (const team of payload.data.teams) {
+          if (!team || typeof team !== 'object') continue;
+          const ref = toProjectRef((team as { irdms_project_id?: unknown }).irdms_project_id);
+          if (ref) refs.add(ref);
+        }
+        if (!cancelled) {
+          setLinkedProjectRefs(refs);
+          setLinkedRefsState('ready');
+        }
+      } catch {
+        if (!cancelled) setLinkedRefsState('error');
+      }
+    }
+
+    void loadLinkedProjectRefs();
+    return () => {
+      cancelled = true;
+    };
+  }, [username]);
 
   useEffect(() => {
     const timer = setTimeout(() => setDebounced(query.trim()), 300);
@@ -596,38 +838,84 @@ function IrdmsProjectPicker({
 
   useEffect(() => {
     if (disabled || (!focused && !debounced)) return;
+    if (linkedRefsState === 'loading') {
+      setLoading(true);
+      setLoadFailed(false);
+      return;
+    }
+    if (linkedRefsState === 'error') {
+      setLoading(false);
+      setLoadFailed(true);
+      setOpen(true);
+      return;
+    }
 
     const requestNo = ++irdmsProjectRequestNo;
     setLoading(true);
     setLoadFailed(false);
-    fetch('/api/hik/irdms/projectList', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ searchText: debounced, page: 1, rows: 6 }),
-    })
-      .then(async (resp) => {
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        return resp.json() as Promise<{ ok?: boolean; data?: { rows?: unknown } }>;
-      })
-      .then((payload) => {
-        if (requestNo !== irdmsProjectRequestNo) return;
-        if (!payload.ok || !Array.isArray(payload.data?.rows)) {
-          throw new Error(payload.ok === false ? 'IRDMS_ERROR' : 'INVALID_RESPONSE');
+    const excludedRefs = new Set(
+      [excludedProjectRef.trim(), ...linkedProjectRefs].filter(Boolean),
+    );
+
+    async function loadProjects() {
+      try {
+        const nextResults: IrdmsProject[] = [];
+        const seenProjects = new Set<string>();
+        let page = 1;
+
+        while (page <= IRDMS_PROJECT_MAX_PAGES && nextResults.length < IRDMS_PROJECT_PAGE_SIZE) {
+          const resp = await fetch('/api/hik/irdms/projectList', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              searchText: debounced,
+              page,
+              rows: IRDMS_PROJECT_PAGE_SIZE,
+            }),
+          });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const payload = await resp.json() as { ok?: boolean; data?: { rows?: unknown } };
+          if (requestNo !== irdmsProjectRequestNo) return;
+          if (!payload.ok || !Array.isArray(payload.data?.rows)) {
+            throw new Error(payload.ok === false ? 'IRDMS_ERROR' : 'INVALID_RESPONSE');
+          }
+
+          const pageRows = payload.data.rows as IrdmsProject[];
+          for (const project of pageRows) {
+            const projectRefs = [
+              project.projNum?.trim(),
+              project.projId?.trim(),
+              selectedIrdmsProjectRef(project),
+            ].filter(Boolean) as string[];
+            if (projectRefs.some((ref) => excludedRefs.has(ref))) continue;
+
+            const projectKey = project.projNum?.trim() || project.projId?.trim() || '';
+            if (projectKey && seenProjects.has(projectKey)) continue;
+            if (projectKey) seenProjects.add(projectKey);
+            nextResults.push(project);
+            if (nextResults.length >= IRDMS_PROJECT_PAGE_SIZE) break;
+          }
+
+          if (pageRows.length < IRDMS_PROJECT_PAGE_SIZE) break;
+          page += 1;
         }
-        setResults((payload.data.rows as IrdmsProject[]).slice(0, 6));
+
+        if (requestNo !== irdmsProjectRequestNo) return;
+        setResults(nextResults.slice(0, IRDMS_PROJECT_PAGE_SIZE));
         setActiveIdx(0);
         setOpen(true);
-      })
-      .catch(() => {
+      } catch {
         if (requestNo !== irdmsProjectRequestNo) return;
         setResults([]);
         setLoadFailed(true);
         setOpen(true);
-      })
-      .finally(() => {
+      } finally {
         if (requestNo === irdmsProjectRequestNo) setLoading(false);
-      });
-  }, [debounced, disabled, focused]);
+      }
+    }
+
+    void loadProjects();
+  }, [debounced, disabled, excludedProjectRef, focused, linkedProjectRefs, linkedRefsState]);
 
   useEffect(() => {
     if (!value && shouldFocusInputRef.current) {
@@ -750,7 +1038,7 @@ function IrdmsProjectPicker({
               {!loading && loadFailed ? (
                 <div className={styles.pickerEmpty}>{t('newTeam.irdmsLoadFailed')}</div>
               ) : null}
-              {showEmpty ? (
+              {showEmpty && onCreateOtherProject ? (
                 <div className={styles.pickerEmpty}>
                   {t('newTeam.irdmsEmptyPrefix')}
                   <button

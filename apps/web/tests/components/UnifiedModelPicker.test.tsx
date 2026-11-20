@@ -36,6 +36,7 @@ vi.mock('../../src/state/model-connections', async (importOriginal) => ({
 }));
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -114,14 +115,52 @@ it('can stage a provider without a default model and apply its model without cha
   });
 });
 
-it('accepts a custom CLI model and exposes per-conversation reasoning', () => {
+it('fits composer menus to their parent, with search for custom models and a plain reasoning list', () => {
+  const parentRect = new DOMRect(120, 160, 260, 210);
+  const fieldRect = new DOMRect(132, 210, 236, 36);
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    return this.classList.contains('inline-switcher__popover') ? parentRect : fieldRect;
+  });
+  const reasoningOptions = Array.from({ length: 7 }, (_, index) => ({
+    id: `level-${index}`,
+    label: `Level ${index}`,
+  }));
   const onChange = vi.fn();
-  render(<UnifiedModelPicker config={{ ...DEFAULT_CONFIG, executionSelection: { kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'high' } }}
-    agents={[{ id: 'codex', name: 'Codex', bin: 'codex', available: true, models: [{ id: 'default', label: 'Default' }], reasoningOptions: [{ id: 'high', label: 'High' }] }]}
-    onChange={onChange} onOpenSettings={() => {}} />);
+  render(
+    <UnifiedModelPicker
+      config={{
+        ...DEFAULT_CONFIG,
+        executionSelection: { kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'level-0' },
+      }}
+      agents={[{
+        id: 'codex',
+        name: 'Codex',
+        bin: 'codex',
+        available: true,
+        models: [{ id: 'default', label: 'Default' }],
+        reasoningOptions,
+      }]}
+      onChange={onChange}
+      onOpenSettings={() => {}}
+    />,
+  );
   fireEvent.click(screen.getByRole('button', { name: 'inlineSwitcher.modelDefault' }));
-  expect(screen.getByRole('combobox', { name: 'settings.reasoningPicker' })).toBeTruthy();
-  fireEvent.click(screen.getByRole('combobox', { name: 'inlineSwitcher.modelLabel' }));
+  const openMenu = (name: string) => {
+    fireEvent.click(screen.getByRole('combobox', { name }));
+    expect(screen.getByRole('listbox').parentElement).toHaveStyle({
+      left: '132px',
+      top: '252px',
+      width: '260px',
+      minWidth: '0px',
+    });
+  };
+  openMenu('modelConnections.connection');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  openMenu('settings.reasoningPicker');
+  expect(screen.queryByRole('searchbox')).toBeNull();
+  fireEvent.click(screen.getByRole('option', { name: 'Level 1' }));
+  expect(onChange).toHaveBeenLastCalledWith({ kind: 'cli', agentId: 'codex', model: 'default', reasoning: 'level-1' });
+  openMenu('inlineSwitcher.modelLabel');
   const search = screen.getByRole('searchbox');
   fireEvent.change(search, { target: { value: 'private-cli-model' } });
   fireEvent.keyDown(search, { key: 'Enter' });

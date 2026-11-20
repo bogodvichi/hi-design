@@ -352,8 +352,7 @@ CREATE TABLE public.workspaces (
     description text NULL,
     created_at timestamp with time zone NOT NULL DEFAULT now(),
     updated_at timestamp with time zone NOT NULL DEFAULT now(),
-    CONSTRAINT workspaces_pkey PRIMARY KEY (workspace_id),
-    CONSTRAINT workspaces_owner_username_workspace_name_key UNIQUE (owner_username, workspace_name)
+    CONSTRAINT workspaces_pkey PRIMARY KEY (workspace_id)
 );
 
 -- Table: public.workspace_irdms_refs
@@ -447,6 +446,9 @@ CREATE INDEX idx_team_projects_owner ON public.team_projects USING btree (worksp
 CREATE INDEX idx_team_projects_workspace ON public.team_projects USING btree (workspace_id, updated_at DESC);
 CREATE INDEX idx_workspace_blob_refs_digest ON public.workspace_blob_refs USING btree (digest);
 CREATE INDEX idx_workspace_members_member_id ON public.workspace_members USING btree (workspace_member_id);
+CREATE INDEX idx_workspace_members_username_workspace ON public.workspace_members USING btree (username, workspace_id);
+CREATE INDEX idx_workspace_members_lower_username_workspace ON public.workspace_members USING btree (LOWER(username), workspace_id);
+CREATE INDEX idx_workspace_irdms_refs_project ON public.workspace_irdms_refs USING btree (irdms_project_id);
 CREATE INDEX idx_shares_creator ON public.workspace_project_shares USING btree (shared_space_id, created_by_member_id);
 CREATE INDEX idx_shares_project ON public.workspace_project_shares USING btree (project_id);
 CREATE INDEX idx_shares_recipient ON public.workspace_project_shares USING btree (shared_space_id, recipient_member_id);

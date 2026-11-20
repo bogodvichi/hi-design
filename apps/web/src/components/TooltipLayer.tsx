@@ -306,6 +306,6 @@ export function TooltipLayer() {
     >
       {state.text}
     </div>,
-    document.body,
+    document.fullscreenElement?.contains(state.target) ? document.fullscreenElement : document.body,
   );
 }

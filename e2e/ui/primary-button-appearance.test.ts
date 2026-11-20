@@ -62,6 +62,34 @@ const appearance = (button: Locator) => button.evaluate(element => {
   ].map(property => [property, style[property as keyof CSSStyleDeclaration]]));
 });
 
+test('Home send stays circular when shared primary styles load after the composer', async ({ page }) => {
+  await page.setContent(`
+    <style>
+      ${css('apps/web/src/styles/tokens.css')}
+      ${css('apps/web/src/styles/primitives.css')}
+      ${css('apps/web/src/styles/home/home-hero.css')}
+      ${css('apps/web/src/styles/viewer/routines.css')}
+    </style>
+    <div class="home-hero__foot-right">
+      <button id="home-send" class="primary primary-icon home-hero__submit" aria-label="Send">↑</button>
+    </div>
+    <div class="app"><button id="chat-send" class="primary primary-icon composer-send" aria-label="Chat send">↑</button></div>
+  `);
+  // Settings and other lazy surfaces can bring the public stylesheet in later.
+  await page.addStyleTag({ content: css('packages/components/src/primary-button.css') });
+  for (const width of [1440, 900, 480]) {
+    await page.setViewportSize({ width, height: 800 });
+    const sizes = await page.locator('#home-send, #chat-send').evaluateAll(buttons => buttons.map(button => {
+      const rect = button.getBoundingClientRect();
+      return { width: rect.width, height: rect.height, radius: getComputedStyle(button).borderRadius };
+    }));
+    expect(sizes).toEqual([
+      { width: 40, height: 40, radius: '999px' },
+      { width: 36, height: 36, radius: '999px' },
+    ]);
+  }
+});
+
 test.use({ viewport: { width: 1440, height: 1100 } });
 
 for (const theme of ['light', 'dark'] as const) {

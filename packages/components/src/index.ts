@@ -1,4 +1,6 @@
 export { Button } from './button';
+export { ConfigurationCard } from './configuration-card';
+export type { ConfigurationCardProps } from './configuration-card';
 export { ActionMenu } from './action-menu';
 export type { ActionMenuEntry, ActionMenuProps } from './action-menu';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './button';

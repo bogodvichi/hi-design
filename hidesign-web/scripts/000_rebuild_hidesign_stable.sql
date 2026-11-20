@@ -21,8 +21,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
     owner_email         VARCHAR(255),
     created_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (workspace_id),
-    UNIQUE (owner_username, workspace_name)
+    PRIMARY KEY (workspace_id)
 );
 DROP TRIGGER IF EXISTS trg_workspaces_updated ON workspaces;
 CREATE TRIGGER trg_workspaces_updated BEFORE UPDATE ON workspaces
@@ -44,6 +43,10 @@ CREATE TABLE IF NOT EXISTS workspace_members (
 );
 CREATE INDEX IF NOT EXISTS idx_workspace_members_member_id_stable
     ON workspace_members(workspace_member_id);
+CREATE INDEX IF NOT EXISTS idx_workspace_members_username_workspace_stable
+    ON workspace_members(username, workspace_id);
+CREATE INDEX IF NOT EXISTS idx_workspace_members_lower_username_workspace_stable
+    ON workspace_members(LOWER(username), workspace_id);
 DROP TRIGGER IF EXISTS trg_workspace_members_updated ON workspace_members;
 CREATE TRIGGER trg_workspace_members_updated BEFORE UPDATE ON workspace_members
     FOR EACH ROW EXECUTE FUNCTION update_updated_at();

@@ -4,12 +4,13 @@ import { CliConnectionForm } from './CliConnectionForm';
 import { mergeCliConfiguration, updateAgentCliEnvValue } from '../state/cli-configuration';
 export { updateAgentCliEnvValue } from '../state/cli-configuration';
 import cliCardStyles from './SettingsCliCards.module.css';
+import configurationStyles from './SettingsConfiguration.module.css';
 import { applyApiProtocolConfig, currentApiProtocolConfig, defaultApiProtocolConfig, switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 export { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/LoginGate';
 import { applyLanzAccountConfig, isLanzBaseUrl } from '../state/lanz-account';
-import { Button, VisuallyHidden } from '@open-design/components';
+import { Button, ConfigurationCard, VisuallyHidden } from '@open-design/components';
 import type {
   AmrWalletSnapshot,
   WorkspaceCollabContext,
@@ -3680,17 +3681,7 @@ export function SettingsDialog({
                 <small>{t('settings.memoryHint')}</small>
               </span>
             </button>
-            <button
-              type="button"
-              className={`settings-nav-item${activeSection === 'media' ? ' active' : ''}`}
-              onClick={() => setActiveSection('media')}
-            >
-              <Icon name="image" size={18} />
-              <span>
-                <strong>{t('settings.mediaProviders')}</strong>
-                <small>Image / video / audio</small>
-              </span>
-            </button>
+            {/* Media provider configuration is temporarily hidden from navigation. */}
             {/* HiDesign MCP nav item hidden — kept for future re-enable.
             <button
               type="button"
@@ -3871,29 +3862,25 @@ export function SettingsDialog({
                               : t('settings.rescanFailed')}
                           </span>
                         ) : null}
-                        <button
-                          type="button"
-                          className={
-                            'ghost icon-btn settings-rescan-btn agent-group-rescan-btn' +
-                            (agentRescanRunning ? ' loading' : '')
-                          }
+                        <Button
+                          className={configurationStyles.actionButton}
                           onClick={() => void handleRefreshAgents()}
                           disabled={agentRescanRunning}
                           title={t('settings.rescanTitle')}
                         >
-                          {agentRescanRunning ? (
-                            <>
-                              <Icon
-                                name="spinner"
-                                size={13}
-                                className="icon-spin"
-                              />
-                              <span>{t('settings.rescanRunning')}</span>
-                            </>
-                          ) : (
-                            t('settings.rescan')
+                          <Icon
+                            name={agentRescanRunning ? 'spinner' : 'refresh'}
+                            size={14}
+                            className={
+                              agentRescanRunning ? 'icon-spin' : undefined
+                            }
+                          />
+                          {t(
+                            agentRescanRunning
+                              ? 'settings.rescanRunning'
+                              : 'settings.rescanButton',
                           )}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                     {installedAgents.length > 0 ? (
@@ -4017,7 +4004,7 @@ export function SettingsDialog({
                             !amrCardSignedIn &&
                             amrCardStatus?.loginInFlight === true;
                           const cardEl = (
-                            <div
+                            <ConfigurationCard
                               key={a.id}
                               ref={isAmrAgent ? amrCardRef : undefined}
                               data-testid={`settings-agent-card-${a.id}`}
@@ -4256,7 +4243,7 @@ export function SettingsDialog({
                                   ))
                                 : null}
                               {renderCliConfiguration(a)}
-                            </div>
+                            </ConfigurationCard>
                           );
                           if (agentTestTargetId === a.id && agentTestState.status !== 'idle') {
                             const resultRow = (
@@ -4266,7 +4253,7 @@ export function SettingsDialog({
                               >
                                 {agentTestState.status === 'running' ? (
                                   <p
-                                    className="settings-test-status running"
+                                    className={`settings-test-status running ${cliCardStyles.testResult}`}
                                     role="status"
                                     aria-live="polite"
                                   >
@@ -4274,10 +4261,11 @@ export function SettingsDialog({
                                   </p>
                                 ) : (
                                   <>
-                                    <p
+                                    <div
                                       className={
                                         'settings-test-status ' +
-                                        testStatusVariant(agentTestState.result)
+                                        testStatusVariant(agentTestState.result) +
+                                        ' ' + cliCardStyles.testResult
                                       }
                                       role={
                                         agentTestState.result.ok
@@ -4285,25 +4273,22 @@ export function SettingsDialog({
                                           : 'alert'
                                       }
                                     >
-                                      {renderTestMessage(
-                                        agentTestState.result,
-                                        'cli',
-                                      )}
-                                    </p>
-                                    {!agentTestState.result.ok ? (
-                                      <div className="settings-test-actions">
-                                        <div className="settings-test-actions-row">
-                                          <button
-                                            type="button"
-                                            className="ghost icon-btn settings-test-btn"
-                                            onClick={() => void handleTestAgent(a)}
-                                          >
-                                            <Icon name="reload" size={13} />
-                                            <span>{t('settings.testRetry')}</span>
-                                          </button>
-                                        </div>
+                                      <div className={cliCardStyles.testMessage}>
+                                        {renderTestMessage(
+                                          agentTestState.result,
+                                          'cli',
+                                        )}
                                       </div>
-                                    ) : null}
+                                      {!agentTestState.result.ok ? (
+                                        <Button
+                                          className={configurationStyles.actionButton}
+                                          onClick={() => void handleTestAgent(a)}
+                                        >
+                                          <Icon name="refresh" size={14} />
+                                          {t('settings.testRetry')}
+                                        </Button>
+                                      ) : null}
+                                    </div>
                                     {a.id === 'codex' && (() => {
                                       const repair = codexPathRepairState(
                                         agentTestState.result,
@@ -4628,7 +4613,7 @@ export function SettingsDialog({
           ) : null}
 
           {activeSection === 'instructions' ? (
-            <section className="settings-section settings-section-card instructions-rules-section">
+            <ConfigurationCard as="section" className="settings-section instructions-rules-section">
               <div className="memory-field-block instructions-rules-card">
                 <div className="memory-block-head">
                   <div>
@@ -4652,7 +4637,7 @@ export function SettingsDialog({
                   }
                 />
               </div>
-            </section>
+            </ConfigurationCard>
           ) : null}
 
           {activeSection === 'memory' ? (
@@ -4777,13 +4762,13 @@ export function SettingsDialog({
                   )}
                 </div>
               ) : null}
-              <div className="settings-about-diagnostics">
+              <ConfigurationCard className="settings-about-diagnostics">
                 <div className="settings-about-diagnostics-text">
                   <h4>{t('diagnostics.exportTitle')}</h4>
                   <p className="hint">{t('diagnostics.exportHint')}</p>
                 </div>
                <ExportDiagnosticsRow />
-             </div>
+             </ConfigurationCard>
            </section>
           ) : null}
 
@@ -7484,10 +7469,7 @@ function CritiqueTheaterSectionContent({
           <p className="hint">{t('critiqueTheater.settingsNavHint')}</p>
         </div>
       </div>
-      {/* Renders as the same `toggle-row` switch the rest of General uses, per
-          #5517 — the bare checkbox this replaces floated free of the label
-          because `.settings-general-block` hides the section-head that used to
-          anchor it. The .critique-theater-toggle styles were already shipped. */}
+      <ConfigurationCard className={configurationStyles.toggleCard}>
       <button
         type="button"
         className={`toggle-row critique-theater-toggle${enabled ? ' on' : ''}`}
@@ -7510,6 +7492,7 @@ function CritiqueTheaterSectionContent({
         </span>
         <span className="toggle-row-switch" aria-hidden="true" />
       </button>
+      </ConfigurationCard>
     </section>
   );
 }
@@ -7634,8 +7617,7 @@ function NotificationsSection({
 
   return (
     <section className="settings-section">
-      <div className="settings-subsection">
-        <div className="settings-notify-card">
+      <ConfigurationCard className={`settings-subsection ${configurationStyles.notificationCard}`}>
           <div className="settings-notify-card-header">
             <h4>{t('settings.notifyCompletionSound')}</h4>
             <div className="section-head-actions">
@@ -7659,8 +7641,6 @@ function NotificationsSection({
               </div>
             </div>
           </div>
-        </div>
-
         {notif.soundEnabled ? (
           <>
             <div className="settings-field">
@@ -7718,10 +7698,9 @@ function NotificationsSection({
             </div>
           </>
         ) : null}
-      </div>
+      </ConfigurationCard>
 
-      <div className="settings-subsection">
-        <div className="settings-notify-card">
+      <ConfigurationCard className={`settings-subsection ${configurationStyles.notificationCard}`}>
           <div className="settings-notify-card-header">
             <h4>{t('settings.notifyDesktop')}</h4>
             <div className="section-head-actions">
@@ -7747,7 +7726,6 @@ function NotificationsSection({
               </div>
             </div>
           </div>
-        </div>
         {permission === 'unsupported' ? (
           <p className="hint">{t('settings.notifyDesktopUnsupported')}</p>
         ) : null}
@@ -7755,8 +7733,8 @@ function NotificationsSection({
           <p className="hint">{t('settings.notifyDesktopBlocked')}</p>
         ) : null}
         {notif.desktopEnabled && permission === 'granted' ? (
-          <>
-            <Button variant="ghost" onClick={() => {
+          <div className={`${configurationStyles.actionRow} ${configurationStyles.notificationActions}`}>
+            <Button className={configurationStyles.actionButton} onClick={() => {
               trackSettingsNotificationsClick(analytics.track, {
                 page_name: 'settings',
                 area: 'notifications',
@@ -7764,12 +7742,13 @@ function NotificationsSection({
               });
               void sendTestNotification();
             }}>
+              <Icon name="bell" size={14} />
               {t('settings.notifyTest')}
             </Button>
-            {testStatus ? <p className="hint" role="status">{t(testStatus)}</p> : null}
-          </>
+            {testStatus ? <p className={`hint ${configurationStyles.feedback}`} role="status">{t(testStatus)}</p> : null}
+          </div>
         ) : null}
-      </div>
+      </ConfigurationCard>
     </section>
   );
 }

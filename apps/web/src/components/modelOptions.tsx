@@ -1,5 +1,16 @@
 import { createPortal } from 'react-dom';
-import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { AgentModelOption } from '../types';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
@@ -166,6 +177,8 @@ interface SearchableModelSelectProps
   groupByCompany?: boolean;
   minSearchableOptions?: number;
   popoverMinWidth?: number;
+  /** Uses the containing panel's width and keeps the field as the positioning anchor. */
+  popoverWidthAnchor?: RefObject<HTMLElement>;
   getPopoverBoundary?: () => {
     top?: number;
     right?: number;
@@ -195,6 +208,7 @@ export const SearchableModelSelect = forwardRef<
     groupByCompany = false,
     minSearchableOptions = 8,
     popoverMinWidth,
+    popoverWidthAnchor,
     getPopoverBoundary,
     className,
     ...buttonProps
@@ -374,7 +388,8 @@ export const SearchableModelSelect = forwardRef<
       // the two-level company/model browse and the widest model rows; a
       // caller-provided popoverMinWidth beyond that still wins.
       const POPOVER_MAX_WIDTH = 560;
-      const desiredWidth = Math.min(
+      const widthAnchor = popoverWidthAnchor?.current?.getBoundingClientRect();
+      const desiredWidth = widthAnchor?.width ?? Math.min(
         Math.max(rect.width, popoverMinWidth ?? 0),
         Math.max(POPOVER_MAX_WIDTH, popoverMinWidth ?? 0),
       );
@@ -433,7 +448,7 @@ export const SearchableModelSelect = forwardRef<
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [getPopoverBoundary, open, popoverMinWidth, shouldShowSearch]);
+  }, [getPopoverBoundary, open, popoverMinWidth, popoverWidthAnchor, shouldShowSearch]);
 
   useEffect(() => {
     if (!open || !shouldShowSearch) return;
@@ -628,6 +643,7 @@ export const SearchableModelSelect = forwardRef<
                     : 'auto',
                 left: `${popoverStyle.left}px`,
                 width: `${popoverStyle.width}px`,
+                minWidth: popoverWidthAnchor ? 0 : undefined,
                 maxHeight: `${popoverStyle.maxHeight}px`,
               }}
             >

@@ -58,7 +58,9 @@ export function checkModelConnectionAvailability(id: string): Promise<void> {
   healthRequests.set(id, request);
   return request;
 }
-export async function refreshModelConnections() {
+export async function refreshModelConnections(
+  { forceCheck = false }: { forceCheck?: boolean } = {},
+) {
   const response = await fetch('/api/model-connections');
   if (!response.ok) throw new Error('Cannot load model connections');
   const data = await response.json();
@@ -92,6 +94,7 @@ export async function refreshModelConnections() {
   }
   connections = data.connections;
   notifyConnections();
+  const checks: Promise<void>[] = [];
   for (const connection of connections) {
     if (
       !connection.model.trim() ||
@@ -103,15 +106,18 @@ export async function refreshModelConnections() {
           : item,
       );
     } else if (
+      forceCheck ||
       connection.availability === undefined ||
       connection.availability === 'unknown' ||
       !connection.checkedAt ||
       Date.now() - connection.checkedAt > 60_000
     ) {
-      void checkModelConnectionAvailability(connection.id);
+      checks.push(checkModelConnectionAvailability(connection.id));
     }
   }
   notifyConnections();
+  // Manual rechecks bypass the freshness cache and stay busy until results arrive.
+  if (forceCheck) await Promise.all(checks);
 }
 export function useModelConnections() {
   const result = useSyncExternalStore(

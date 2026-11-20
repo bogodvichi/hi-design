@@ -77,6 +77,42 @@ it('shares one availability check across observers and discards a stale result a
   expect(second.result.current[0]?.availability).toBe('available');
 });
 
+it('forces fresh providers to recheck, skips incomplete ones, and waits for shared results', async () => {
+  const provider: ModelConnection = {
+    id: 'fresh', name: 'Fresh', protocol: 'openai', baseUrl: 'https://example.test/v1',
+    model: 'm', requiresApiKey: true, apiKeyConfigured: true,
+    availability: 'available', checkedAt: Date.now(),
+  };
+  let finish!: (value: unknown) => void;
+  const request = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') return new Promise((resolve) => { finish = resolve; });
+    return { ok: true, json: async () => ({ connections: [
+      { ...provider }, { ...provider, id: 'no-key', apiKeyConfigured: false },
+      { ...provider, id: 'no-model', model: '' },
+    ] }) };
+  });
+  vi.stubGlobal('fetch', request);
+  const store = await import('../../src/state/model-connections');
+  const hook = renderHook(() => store.useModelConnections());
+  await waitFor(() => expect(hook.result.current).toHaveLength(3));
+  expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0);
+  let completed = false;
+  let refresh!: Promise<void>;
+  await act(async () => { refresh = store.refreshModelConnections({ forceCheck: true }).then(() => { completed = true; }); });
+  expect(completed).toBe(false);
+  expect(hook.result.current[0]?.availability).toBe('checking');
+  const shared = store.checkModelConnectionAvailability('fresh');
+  expect(request.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([
+    ['/api/model-connections/fresh/test', { method: 'POST' }],
+  ]);
+  await act(async () => {
+    finish({ ok: true, json: async () => ({ availability: 'unavailable', checkedAt: Date.now() }) });
+    await Promise.all([refresh, shared]);
+  });
+  expect(completed).toBe(true);
+  expect(hook.result.current.map((c) => c.availability)).toEqual(['unavailable', 'unavailable', 'unavailable']);
+});
+
 it('imports independent legacy providers and a keyless local endpoint once while retaining rollback config', async () => {
   const catalogue: ModelConnection[] = [];
   const saved: SaveModelConnectionRequest[] = [];

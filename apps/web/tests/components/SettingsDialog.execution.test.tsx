@@ -1199,6 +1199,40 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     expect(onPersist).toHaveBeenLastCalledWith(expect.objectContaining({ agentCliEnv: { qoder: { QODER_BIN: '/tools/qodercli' } } }), {});
   });
 
+  it('keeps CLI retry inside the failure card and reruns the same agent', async () => {
+    const fetchMock = vi.mocked(fetch);
+    const fallback = fetchMock.getMockImplementation()!;
+    const pending = deferred<Response>();
+    let attempts = 0;
+    fetchMock.mockImplementation((...args) => {
+      if (args[0] !== '/api/test/connection') return fallback(...args);
+      attempts += 1;
+      return attempts === 1
+        ? Promise.resolve(new Response(JSON.stringify({ ok: false, kind: 'auth_failed', latencyMs: 1, model: 'default' })))
+        : pending.promise;
+    });
+    renderSettingsDialog({ mode: 'daemon', agentId: 'qoder' }, {
+      agents: [{ ...availableAgents[0]!, id: 'qoder', name: 'Qoder CLI' }],
+    });
+    fireEvent.click(screen.getByTestId('settings-agent-test-qoder'));
+    const retry = await screen.findByRole('button', { name: en['settings.testRetry'] });
+    const failureCard = screen.getByRole('alert');
+    expect(failureCard).toContainElement(retry);
+    expect(failureCard).toHaveTextContent(en['settings.testAuthFailed']);
+    fireEvent.click(retry);
+    expect(attempts).toBe(2);
+    expect(screen.queryByRole('button', { name: en['settings.testRetry'] })).toBeNull();
+    expect(screen.getByTestId('settings-agent-test-qoder')).toBeDisabled();
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/test/connection', expect.objectContaining({
+      body: JSON.stringify({ mode: 'agent', agentId: 'qoder', agentCliEnv: {} }),
+    }));
+    await act(async () => {
+      pending.resolve(new Response(JSON.stringify({ ok: true, latencyMs: 1, model: 'default' })));
+    });
+    expect(screen.getByTestId('settings-agent-test-qoder')).not.toBeDisabled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('tests the clicked CLI using its saved configuration, or its own open draft', async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ ok: true, latencyMs: 1, model: 'model' })));

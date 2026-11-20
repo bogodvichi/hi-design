@@ -21,6 +21,73 @@ function normalizeIrdmsProjectRef(value) {
   return null;
 }
 
+function normalizeUsername(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+async function hasIrdmsAssociationConflict(trx, username, irdmsProjectId, excludedWorkspaceId) {
+  const normalizedUsername = normalizeUsername(username);
+  if (!normalizedUsername || !irdmsProjectId) return false;
+
+  await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [
+    `${normalizedUsername}:${irdmsProjectId}`,
+  ]);
+
+  let query = trx('workspace_members as m')
+    .join('workspace_irdms_refs as ir', 'ir.workspace_id', 'm.workspace_id')
+    .where('ir.irdms_project_id', irdmsProjectId)
+    .whereRaw('LOWER(m.username) = ?', [normalizedUsername]);
+  if (excludedWorkspaceId) {
+    query = query.whereNot('m.workspace_id', excludedWorkspaceId);
+  }
+  const existing = await query.first('ir.workspace_id');
+  return Boolean(existing);
+}
+
+async function mergeWorkspaceMembers(trx, workspaceId, members, now) {
+  const existingMembers = await trx('workspace_members')
+    .where({ workspace_id: workspaceId })
+    .select('workspace_member_id', 'username');
+
+  const incomingMembers = new Map();
+  for (const member of members || []) {
+    const username = normalizeUsername(member?.username);
+    if (!username || incomingMembers.has(username)) continue;
+    incomingMembers.set(username, {
+      username,
+      displayname: typeof member.displayname === 'string' ? member.displayname.trim() : '',
+      email: typeof member.email === 'string' ? member.email.trim() : '',
+      role: ALLOWED_ROLES.includes(member.role) ? member.role : DEFAULT_ROLE,
+    });
+  }
+
+  const existingUsernames = new Set(
+    existingMembers
+      .map(existing => normalizeUsername(existing.username))
+      .filter(Boolean),
+  );
+
+  const memberRows = [];
+  for (const incoming of incomingMembers.values()) {
+    if (existingUsernames.has(incoming.username)) continue;
+    memberRows.push({
+      workspace_id: workspaceId,
+      workspace_member_id: getTeamMemberId(workspaceId, incoming.username),
+      username: incoming.username,
+      displayname: incoming.displayname || null,
+      email: incoming.email || null,
+      role: incoming.role,
+      created_at: now,
+      updated_at: now,
+    });
+  }
+  if (memberRows.length > 0) {
+    await trx('workspace_members').insert(memberRows);
+  }
+
+  return { memberCount: existingMembers.length + memberRows.length };
+}
+
 function normalizeGitRepositoryUrl(value) {
   if (typeof value !== 'string') return null;
   const repositoryUrl = value.trim();
@@ -108,38 +175,6 @@ class TeamController extends Controller {
       this._knex = createKnex(this.app.config.db);
     }
     return this._knex;
-  }
-
-  // 名称在同一 owner 下唯一；创建前跟随输入变化实时调用。
-  async checkName() {
-    const { ctx } = this;
-    const workspaceNameRaw = ctx.query.workspace_name;
-    const workspaceName = typeof workspaceNameRaw === 'string'
-      ? workspaceNameRaw.trim()
-      : workspaceNameRaw;
-
-    if (!workspaceName) {
-      ctx.body = { code: -1, msg: 'FAIL', error: '缺少必要参数 workspace_name' };
-      return;
-    }
-
-    try {
-      const ownerUsername = ctx.state?.user?.username;
-      const existing = await this.getKnex()('workspaces')
-        .where({
-          workspace_name: workspaceName,
-          owner_username: ownerUsername,
-        })
-        .first();
-      ctx.body = {
-        code: 0,
-        msg: 'SUCCESS',
-        data: { available: !existing },
-      };
-    } catch (err) {
-      ctx.logger.error('Team checkName error:', err);
-      ctx.body = { code: -1, msg: 'FAIL', error: err.message };
-    }
   }
 
   async _runGitLsRemote(repositoryUrl) {
@@ -455,13 +490,16 @@ class TeamController extends Controller {
 
     try {
       const result = await this.getKnex().transaction(async trx => {
-        const duplicate = await trx('workspaces')
-          .where({
-            workspace_name: workspaceName,
-            owner_username: ownerUsername,
-          })
-          .first();
-        if (duplicate) return { duplicate: true };
+        if (irdmsProjectId) {
+          const associationUsername = normalizeUsername(ctx.state?.user?.username)
+            || normalizeUsername(ownerUsername);
+          const alreadyLinked = await hasIrdmsAssociationConflict(
+            trx,
+            associationUsername,
+            irdmsProjectId,
+          );
+          if (alreadyLinked) return { irdmsAlreadyLinked: true };
+        }
 
         // 1. 写入团队主表
         await trx('workspaces').insert({
@@ -517,8 +555,8 @@ class TeamController extends Controller {
         return memberRows.length;
       });
 
-      if (result?.duplicate) {
-        ctx.body = { code: -1, msg: 'FAIL', error: '项目名称已存在' };
+      if (result?.irdmsAlreadyLinked) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '该 IRDMS 项目已被您关联' };
         return;
       }
 
@@ -536,6 +574,279 @@ class TeamController extends Controller {
       };
     } catch (err) {
       ctx.logger.error('Team add error:', err);
+      ctx.body = { code: -1, msg: 'FAIL', error: err.message };
+    }
+  }
+
+  // 将现有项目更换到另一个 IRDMS 项目，同时同步名称、来源引用，并仅补充缺失成员。
+  async changeIrdms() {
+    const { ctx } = this;
+    const {
+      workspace_id: workspaceId,
+      workspace_name: workspaceNameRaw,
+      operator_member_id: operatorId,
+      irdms_project_id: irdmsProjectIdRaw,
+      irdms_project_num: irdmsProjectNumRaw,
+      description,
+      members,
+    } = ctx.request.body;
+    const workspaceName = typeof workspaceNameRaw === 'string'
+      ? workspaceNameRaw.trim()
+      : workspaceNameRaw;
+    const irdmsProjectId = normalizeIrdmsProjectRef(irdmsProjectIdRaw)
+      || normalizeIrdmsProjectRef(irdmsProjectNumRaw);
+    const irdmsDescription = typeof description === 'string' ? description.trim() : '';
+
+    if (!workspaceId || !workspaceName || !irdmsProjectId) {
+      ctx.body = {
+        code: -1,
+        msg: 'FAIL',
+        error: '缺少必要参数 workspace_id、workspace_name 或 irdms_project_id',
+      };
+      return;
+    }
+    if (members != null && !Array.isArray(members)) {
+      ctx.body = { code: -1, msg: 'FAIL', error: '参数 members 格式不正确' };
+      return;
+    }
+
+    try {
+      const check = await this._checkOperator(operatorId, workspaceId, ['owner', 'admin']);
+      if (check.error) {
+        ctx.body = { code: -1, msg: 'FAIL', error: check.error };
+        return;
+      }
+
+      const result = await this.getKnex().transaction(async trx => {
+        const workspace = await trx('workspaces')
+          .where({ workspace_id: workspaceId })
+          .first('workspace_id', 'owner_username');
+        if (!workspace) return { missingWorkspace: true };
+
+        const currentRef = await trx('workspace_irdms_refs')
+          .where({ workspace_id: workspaceId })
+          .first('workspace_id');
+        if (!currentRef) return { missingIrdmsRef: true };
+
+        const associationUsername = normalizeUsername(ctx.state?.user?.username)
+          || normalizeUsername(check.member?.username);
+        const alreadyLinked = await hasIrdmsAssociationConflict(
+          trx,
+          associationUsername,
+          irdmsProjectId,
+          workspaceId,
+        );
+        if (alreadyLinked) return { irdmsAlreadyLinked: true };
+
+        const now = new Date();
+        await trx('workspaces')
+          .where({ workspace_id: workspaceId })
+          .update({
+            workspace_name: workspaceName,
+            updated_at: now,
+          });
+        await trx('workspace_irdms_refs')
+          .where({ workspace_id: workspaceId })
+          .update({
+            irdms_project_id: irdmsProjectId,
+            description: irdmsDescription || null,
+            updated_at: now,
+          });
+
+        return mergeWorkspaceMembers(trx, workspaceId, members, now);
+      });
+
+      if (result?.missingWorkspace) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '团队不存在' };
+        return;
+      }
+      if (result?.missingIrdmsRef) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '该项目未关联 IRDMS 项目' };
+        return;
+      }
+      if (result?.irdmsAlreadyLinked) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '该 IRDMS 项目已被您关联' };
+        return;
+      }
+      ctx.body = {
+        code: 0,
+        msg: 'SUCCESS',
+        data: {
+          changed: true,
+          member_count: result.memberCount,
+          irdms_project_id: irdmsProjectId,
+          workspace_kind: 'irdms',
+        },
+      };
+    } catch (err) {
+      ctx.logger.error('Team changeIrdms error:', err);
+      ctx.body = {
+        code: -1,
+        msg: 'FAIL',
+        error: err.message,
+      };
+    }
+  }
+
+  // 将普通项目关联到 IRDMS 项目，仅补充缺失成员，并保留项目原描述作为回退值。
+  async linkIrdms() {
+    const { ctx } = this;
+    const {
+      workspace_id: workspaceId,
+      workspace_name: workspaceNameRaw,
+      operator_member_id: operatorId,
+      irdms_project_id: irdmsProjectIdRaw,
+      irdms_project_num: irdmsProjectNumRaw,
+      description,
+      members,
+    } = ctx.request.body;
+    const workspaceName = typeof workspaceNameRaw === 'string'
+      ? workspaceNameRaw.trim()
+      : workspaceNameRaw;
+    const irdmsProjectId = normalizeIrdmsProjectRef(irdmsProjectIdRaw)
+      || normalizeIrdmsProjectRef(irdmsProjectNumRaw);
+    const irdmsDescription = typeof description === 'string' ? description.trim() : '';
+
+    if (!workspaceId || !workspaceName || !irdmsProjectId) {
+      ctx.body = {
+        code: -1,
+        msg: 'FAIL',
+        error: '缺少必要参数 workspace_id、workspace_name 或 irdms_project_id',
+      };
+      return;
+    }
+    if (members != null && !Array.isArray(members)) {
+      ctx.body = { code: -1, msg: 'FAIL', error: '参数 members 格式不正确' };
+      return;
+    }
+
+    try {
+      const check = await this._checkOperator(operatorId, workspaceId, ['owner', 'admin']);
+      if (check.error) {
+        ctx.body = { code: -1, msg: 'FAIL', error: check.error };
+        return;
+      }
+
+      const result = await this.getKnex().transaction(async trx => {
+        const workspace = await trx('workspaces')
+          .where({ workspace_id: workspaceId })
+          .first('workspace_id', 'owner_username', 'description');
+        if (!workspace) return { missingWorkspace: true };
+
+        const currentRef = await trx('workspace_irdms_refs')
+          .where({ workspace_id: workspaceId })
+          .first('workspace_id');
+        if (currentRef) return { alreadyLinked: true };
+
+        const associationUsername = normalizeUsername(ctx.state?.user?.username)
+          || normalizeUsername(check.member?.username);
+        const alreadyLinked = await hasIrdmsAssociationConflict(
+          trx,
+          associationUsername,
+          irdmsProjectId,
+          workspaceId,
+        );
+        if (alreadyLinked) return { irdmsAlreadyLinked: true };
+
+        const now = new Date();
+        await trx('workspaces')
+          .where({ workspace_id: workspaceId })
+          .update({
+            workspace_name: workspaceName,
+            updated_at: now,
+          });
+        await trx('workspace_irdms_refs').insert({
+          workspace_id: workspaceId,
+          irdms_project_id: irdmsProjectId,
+          description: irdmsDescription || workspace.description || null,
+          created_at: now,
+          updated_at: now,
+        });
+
+        return mergeWorkspaceMembers(trx, workspaceId, members, now);
+      });
+
+      if (result?.missingWorkspace) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '团队不存在' };
+        return;
+      }
+      if (result?.alreadyLinked) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '该项目已关联 IRDMS 项目' };
+        return;
+      }
+      if (result?.irdmsAlreadyLinked) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '该 IRDMS 项目已被您关联' };
+        return;
+      }
+      ctx.body = {
+        code: 0,
+        msg: 'SUCCESS',
+        data: {
+          linked: true,
+          member_count: result.memberCount,
+          irdms_project_id: irdmsProjectId,
+          workspace_kind: 'irdms',
+        },
+      };
+    } catch (err) {
+      ctx.logger.error('Team linkIrdms error:', err);
+      ctx.body = {
+        code: -1,
+        msg: 'FAIL',
+        error: err.message,
+      };
+    }
+  }
+
+  // 仅解除项目与 IRDMS 项目的引用，不删除项目内容、成员或评论。
+  async unlinkIrdms() {
+    const { ctx } = this;
+    const {
+      workspace_id: workspaceId,
+      operator_member_id: operatorId,
+    } = ctx.request.body;
+
+    if (!workspaceId) {
+      ctx.body = { code: -1, msg: 'FAIL', error: '缺少必要参数 workspace_id' };
+      return;
+    }
+
+    try {
+      const check = await this._checkOperator(operatorId, workspaceId, ['owner', 'admin']);
+      if (check.error) {
+        ctx.body = { code: -1, msg: 'FAIL', error: check.error };
+        return;
+      }
+
+      const result = await this.getKnex().transaction(async trx => {
+        const workspace = await trx('workspaces')
+          .where({ workspace_id: workspaceId })
+          .first('workspace_id');
+        if (!workspace) return { missingWorkspace: true };
+
+        const now = new Date();
+        const deleted = await trx('workspace_irdms_refs')
+          .where({ workspace_id: workspaceId })
+          .del();
+        if (deleted === 0) return { missingIrdmsRef: true };
+
+        await trx('workspaces')
+          .where({ workspace_id: workspaceId })
+          .update({ updated_at: now });
+        return { unlinked: true };
+      });
+
+      if (result?.missingWorkspace) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '团队不存在' };
+        return;
+      }
+      if (result?.missingIrdmsRef) {
+        ctx.body = { code: -1, msg: 'FAIL', error: '该项目未关联 IRDMS 项目' };
+        return;
+      }
+      ctx.body = { code: 0, msg: 'SUCCESS', data: { unlinked: true } };
+    } catch (err) {
+      ctx.logger.error('Team unlinkIrdms error:', err);
       ctx.body = { code: -1, msg: 'FAIL', error: err.message };
     }
   }
@@ -604,15 +915,6 @@ class TeamController extends Controller {
           .first('workspace_id', 'owner_username');
         if (!workspace) return { count: 0 };
 
-        const duplicate = await trx('workspaces')
-          .where({
-            workspace_name: workspaceName,
-            owner_username: workspace.owner_username,
-          })
-          .whereNot('workspace_id', workspaceId)
-          .first();
-        if (duplicate) return { duplicate: true };
-
         const now = new Date();
         const irdmsRef = await trx('workspace_irdms_refs')
           .where({ workspace_id: workspaceId })
@@ -631,10 +933,6 @@ class TeamController extends Controller {
         return { count: updated.length };
       });
 
-      if (result?.duplicate) {
-        ctx.body = { code: -1, msg: 'FAIL', error: '项目名称已存在' };
-        return;
-      }
       if (result?.count === 0) {
         ctx.body = { code: -1, msg: 'FAIL', error: '团队不存在' };
         return;
@@ -741,8 +1039,9 @@ class TeamController extends Controller {
   async myTeams() {
     const { ctx } = this;
     const username = ctx.query.username;
+    const normalizedUsername = normalizeUsername(username);
 
-    if (!username) {
+    if (!normalizedUsername) {
       ctx.body = { code: -1, msg: 'FAIL', error: '缺少必要参数 username' };
       return;
     }
@@ -763,7 +1062,7 @@ class TeamController extends Controller {
           'm.created_at as joined_at',
           'ir.irdms_project_id'
         )
-        .where('m.username', username)
+        .whereRaw('LOWER(m.username) = ?', [normalizedUsername])
         .whereNot('w.workspace_id', getSharedSpaceTeamId())
         .orderBy('w.created_at', 'asc'))
         .map(team => ({

@@ -1,0 +1,11 @@
+.card {
+  /* Based on the installed CLI configuration cards. Consumers keep their layout. */
+  --configuration-card-background: var(--bg-panel);
+  --configuration-card-radius: 14px;
+  min-width: 0;
+  padding: 16px;
+  border: 0;
+  border-radius: var(--configuration-card-radius);
+  background: var(--configuration-card-background);
+  box-shadow: none;
+}

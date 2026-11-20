@@ -318,13 +318,6 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.settings-notify-card {
-  padding: 12px;
-  /* Borderless: the panel fill alone separates the card from the page. */
-  background: var(--bg-panel);
-  border: 0;
-  border-radius: var(--radius-sm);
-}
 .settings-notify-card-header {
   display: flex;
   align-items: center;
@@ -532,10 +525,6 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px;
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
 }
 .settings-about-diagnostics-text {
   display: flex;
@@ -1496,21 +1485,6 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
-/* button.… specificity so it beats `button.icon-btn` (radius) in primitives. */
-button.agent-group-rescan-btn {
-  min-width: 92px;
-  min-height: 32px;
-  height: auto;
-  /* Gray capsule (matches the composer footer pill family). */
-  border-radius: var(--radius-pill);
-  border-color: transparent;
-  background: var(--bg-subtle);
-  color: var(--text);
-}
-button.agent-group-rescan-btn:hover:not(:disabled) {
-  border-color: transparent;
-  background: var(--bg-muted);
 }
 .agent-install-collapse {
   margin-top: 10px;
@@ -3940,9 +3914,8 @@ button.agent-group-rescan-btn:hover:not(:disabled) {
 }
 .toggle-row.disabled:hover,
 .toggle-row:disabled:hover { border-color: var(--border); }
-/* Critique-theater setting reads as a flat section row, not a filled card:
-   drop the panel background + border (incl. the .on tinted fill) so it sits
-   inline with the surrounding settings instead of looking like a module. */
+/* ConfigurationCard owns the review setting's surface; its inner toggle row
+   stays transparent, including in hover and selected states. */
 .toggle-row.critique-theater-toggle,
 .toggle-row.critique-theater-toggle:hover,
 .toggle-row.critique-theater-toggle.on {

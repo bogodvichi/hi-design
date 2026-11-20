@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ModelConnectionCards } from '../../src/components/ModelConnectionCards';
 import { ModelCatalogEditor } from '../../src/components/ModelCatalogEditor';
@@ -12,6 +12,7 @@ vi.mock('../../src/media/aihubmix-image-models', () => ({
 }));
 const fixture = vi.hoisted(() => ({
   save: vi.fn(),
+  refresh: vi.fn(),
   connections: [
     {
       id: 'lanz',
@@ -26,20 +27,52 @@ const fixture = vi.hoisted(() => ({
   ],
 }));
 vi.mock('../../src/i18n', () => {
-  const t = (key: string) => key;
+  const t = (key: string, values?: { count?: number }) =>
+    values?.count === undefined ? key : `${key} (${values.count})`;
   return { useT: () => t };
 });
 vi.mock('../../src/state/model-connections', () => ({
   useModelConnections: () => fixture.connections,
   saveModelConnection: fixture.save,
-  refreshModelConnections: vi.fn(),
+  refreshModelConnections: fixture.refresh,
 }));
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ extraction: null, connectionModels: {} }) })); });
 afterEach(() => {
   vi.unstubAllGlobals();
   cleanup();
   fixture.save.mockReset();
+  fixture.refresh.mockReset();
 });
+it('shows the saved provider count and prevents duplicate rechecks until results arrive', async () => {
+  let finish!: () => void;
+  fixture.refresh.mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+  render(<ModelConnectionCards />);
+  expect(screen.getByText('modelConnections.hint')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'modelConnections.yourProviders (1)' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.add' }));
+  expect(screen.getByRole('heading', { name: 'modelConnections.yourProviders (1)' })).toBeTruthy();
+  const button = screen.getByRole('button', { name: 'modelConnections.recheck' }) as HTMLButtonElement;
+  fireEvent.click(button);
+  expect(fixture.refresh).toHaveBeenCalledWith({ forceCheck: true });
+  expect(button.disabled).toBe(true);
+  expect(button.textContent).toBe('modelConnections.rechecking');
+  fireEvent.click(button);
+  expect(fixture.refresh).toHaveBeenCalledTimes(1);
+  await act(async () => { finish(); });
+  expect(screen.getByRole('status').textContent).toBe('modelConnections.recheckComplete');
+  expect(button.disabled).toBe(false);
+});
+
+it('allows retrying a failed provider recheck', async () => {
+  fixture.refresh.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+  render(<ModelConnectionCards />);
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.recheck' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('modelConnections.recheckFailed');
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.recheck' }));
+  expect((await screen.findByRole('status')).textContent).toBe('modelConnections.recheckComplete');
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('retains an existing secret when editing the model and collapses only after save completes', async () => {
   let finish!: () => void;
   fixture.save.mockImplementation(

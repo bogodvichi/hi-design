@@ -4,7 +4,9 @@
 .card:global(.agent-card-installed):hover:not(:global(.disabled)),
 .card:global(.agent-card-installed.active):hover:not(:global(.disabled)) {
   border: 0;
-  background: var(--bg-panel);
+  padding: 0;
+  border-radius: var(--configuration-card-radius);
+  background: var(--configuration-card-background);
   box-shadow: none;
 }
 /* Reuse the provider form's fields and dropdowns. */
@@ -34,6 +36,23 @@
   height: 36px;
   padding: 0 16px;
   border-radius: var(--radius-pill, 999px);
+}
+.testResult:global(.settings-test-status) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+}
+.testMessage {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.testResult > button {
+  align-self: center;
+  margin-inline-start: auto;
 }
 .advanced {
   margin: 0;

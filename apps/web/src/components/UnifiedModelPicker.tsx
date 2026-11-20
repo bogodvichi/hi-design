@@ -36,6 +36,7 @@ export function UnifiedModelPicker({
   showReasoning?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const [up, setUp] = useState(false);
   const t = useT();
   const providers = useModelConnections();
@@ -188,6 +189,7 @@ export function UnifiedModelPicker({
       </button>
       {open && (
         <div
+          ref={pickerRef}
           className={`inline-switcher__popover ${up ? 'inline-switcher__popover--up' : ''} ${styles.picker}`}
         >
           <label className={styles.field}>
@@ -196,6 +198,7 @@ export function UnifiedModelPicker({
               className="inline-switcher__select"
               aria-label={t('modelConnections.connection')}
               searchPlaceholder={t('modelConnections.connection')}
+              popoverWidthAnchor={pickerRef}
               models={connectionOptions}
               value={key}
               groupByCompany={false}
@@ -244,6 +247,7 @@ export function UnifiedModelPicker({
             <SearchableModelSelect
               className="inline-switcher__select"
               searchPlaceholder={t('inlineSwitcher.modelLabel')}
+              popoverWidthAnchor={pickerRef}
               models={agent?.models ?? models}
               emptyValueLabel={t('inlineSwitcher.modelDefault')}
               allowCustomValue={selection.kind === 'api' || agent?.supportsCustomModel !== false}
@@ -266,6 +270,8 @@ export function UnifiedModelPicker({
               {t('settings.reasoningPicker')}
               <SearchableModelSelect className="inline-switcher__select" aria-label={t('settings.reasoningPicker')}
                 searchPlaceholder={t('settings.reasoningPicker')}
+                minSearchableOptions={Number.POSITIVE_INFINITY}
+                popoverWidthAnchor={pickerRef}
                 models={[{ id: '', label: t('inlineSwitcher.modelDefault') }, ...(agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions ?? [])]}
                 value={selection.reasoning ?? ''}
                 onChange={reasoning => onChange({ ...selection, reasoning: reasoning || undefined })} />
