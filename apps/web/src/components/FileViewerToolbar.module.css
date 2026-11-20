@@ -1,7 +1,9 @@
 /* File-viewer chrome only: popup menus and the view switch own their sizing. */
+.toolbar.toolbar { padding-inline: 4px; }
+
 .toolbar.toolbar.toolbar :where(button, a):not(:where(
   [data-view-mode-switch] *, [role='menu'] *, [role='listbox'] *, [role='dialog'] *,
-  :global(.share-menu-popover) *, :global(.present-menu) *, :global(.zoom-menu-popover) *
+  :global(.share-menu-popover) *, :global(.present-menu) *, :global(.zoom-menu-popover) *, :global(.handoff-wrap) *
 )) {
   box-sizing: border-box;
   display: inline-flex;
@@ -21,7 +23,7 @@
   line-height: 1;
   text-decoration: none;
 
-  & > svg { width: 14px; height: 14px; flex-shrink: 0; }
+  & > svg { width: 16px; height: 16px; flex-shrink: 0; }
 
   &:is(:global(.active), [aria-pressed='true']) {
     background: var(--accent-tint);
@@ -33,7 +35,7 @@
     outline-offset: 2px;
   }
 
-  &:hover:not(:disabled):not([aria-disabled='true']) {
+  &:hover:not(:disabled):not(:where([aria-disabled='true'], :global(.active), [aria-pressed='true'], .primary)) {
     background: var(--bg-subtle);
     border-color: transparent;
     color: var(--text);
@@ -47,6 +49,48 @@
 
 .toolbar :global(.viewer-toolbar-left) { min-width: 0; flex-shrink: 0; }
 .toolbar :global(.viewer-toolbar-actions) { min-width: 0; margin-left: auto; gap: 4px; }
+.commentCount { font-variant-numeric: tabular-nums; }
+.submenuList { display: flex; flex-direction: column; gap: 2px; padding: 0; }
+
+.toolbar.toolbar.toolbar .primary.primary {
+  background: var(--text-strong);
+  border-color: var(--text-strong);
+  color: var(--accent-contrast, #fff);
+  &:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--text-strong) 88%, #fff);
+    border-color: color-mix(in srgb, var(--text-strong) 88%, #fff);
+    color: var(--accent-contrast, #fff);
+  }
+  &:active:not(:disabled) {
+    background: color-mix(in srgb, var(--text-strong) 92%, #fff);
+    border-color: color-mix(in srgb, var(--text-strong) 92%, #fff);
+    color: var(--accent-contrast, #fff);
+  }
+}
+.zoomRow {
+  display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  min-height: var(--action-menu-row-height, 34px); color: var(--text);
+  font-family: inherit; font-size: var(--action-menu-font-size, 13px); font-weight: 400; line-height: 20px;
+}
+.zoomLabel { display: inline-flex; align-items: center; gap: 10px; }
+.zoomLabel > svg { width: var(--action-menu-icon-size, 15px); height: var(--action-menu-icon-size, 15px); color: var(--text-muted); flex-shrink: 0; }
+.zoomControls { display: flex; align-items: center; gap: 6px; }
+.zoomStepper { display: flex; align-items: center; height: 28px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.zoomStepper button, .zoomReset {
+  box-sizing: border-box;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-muted);
+  &:hover:not(:disabled) { background: var(--bg-subtle); color: var(--text); }
+  &:disabled { opacity: .35; cursor: default; }
+}
+.zoomReset { height: 28px; }
+.zoomStepper input {
+  width: 58px; height: 26px; padding: 0 2px; border: 0;
+  border-inline: 1px solid var(--border); border-radius: 0;
+  background: transparent; color: var(--text); text-align: center; font: inherit; font-variant-numeric: tabular-nums;
+}
+.pixsoBridge { position: absolute; left: -10000px; top: -10000px; border: 0; pointer-events: none; }
 
 @container (max-width: 600px) {
   .toolbar :global(.viewer-toolbar-actions > .viewer-meta) { display: none; }

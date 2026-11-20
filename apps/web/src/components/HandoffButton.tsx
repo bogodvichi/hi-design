@@ -22,6 +22,7 @@ import { Icon } from './Icon';
 import { EditorIcon } from './EditorIcon';
 import { AgentIcon } from './AgentIcon';
 import { useProjectCollabContext } from '../collab/collab-context';
+import menuStyles from './HandoffMenu.module.css';
 
 const PREFERRED_EDITOR_KEY = 'open-design:preferred-editor';
 const PREFERRED_FRAMEWORK_KEY = 'open-design:handoff-framework';
@@ -120,6 +121,8 @@ interface Props {
   metricsConsent?: boolean;
   installationId?: string | null;
   embedded?: boolean;
+  presentation?: 'button' | 'menu';
+  onMenuComplete?: () => void;
   // Optional fallback "always open in OS file manager" — falls back to the
   // existing shell.openPath bridge in case the daemon catalogue is empty
   // (highly unlikely on macOS / Win / Linux but harmless to support).
@@ -338,6 +341,8 @@ export function HandoffButton({
   artifactId,
   artifactKind,
   embedded = false,
+  presentation = 'button',
+  onMenuComplete,
   onRequestRevealInFinder,
 }: Props) {
   const t = useT();
@@ -399,6 +404,7 @@ export function HandoffButton({
   }, []);
 
   useEffect(() => {
+    if (presentation === 'menu') return;
     if (embedded) {
       setOpen(true);
       return;
@@ -417,7 +423,7 @@ export function HandoffButton({
       document.removeEventListener('mousedown', onPointer);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open, embedded]);
+  }, [open, embedded, presentation]);
 
   useEffect(() => {
     return () => {
@@ -459,6 +465,7 @@ export function HandoffButton({
     try {
       await openProjectInEditor(projectId, editor.id, workspaceContext);
       setOpen(false);
+      onMenuComplete?.();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
@@ -570,6 +577,20 @@ export function HandoffButton({
       window.clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = null;
     }
+  }
+
+  if (presentation === 'menu') {
+    if (!loaded) return <div className={menuStyles.status} role="status">{t('common.loading')}</div>;
+    return <div data-testid="handoff-open-menu">
+      {available.map(editor => <button key={editor.id} type="button" role="menuitem"
+        className="share-menu-item" data-testid={`handoff-menu-item-${editor.id}`} disabled={busy !== null}
+        onClick={event => { event.preventDefault(); void launch(editor); }}>
+        {busy === editor.id ? <Icon name="spinner" size={15} /> : <EditorIcon editorId={editor.id} size={15} />}
+        <span>{editor.label}</span>
+      </button>)}
+      {!available.length ? <div className={menuStyles.status}>{t('handoff.noAvailableOpenTargets')}</div> : null}
+      {error ? <div className={menuStyles.error} role="alert">{error}</div> : null}
+    </div>;
   }
 
   if (!loaded) {

@@ -1,0 +1,3 @@
+.status, .error { padding: 8px 10px; font-size: 13px; line-height: 20px; }
+.status { color: var(--text-muted); }
+.error { color: var(--text); overflow-wrap: anywhere; }

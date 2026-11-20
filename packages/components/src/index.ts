@@ -1,4 +1,6 @@
 export { Button } from './button';
+export { ActionMenu } from './action-menu';
+export type { ActionMenuEntry, ActionMenuProps } from './action-menu';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './button';
 export { FileTabsViewport } from './file-tabs-viewport';
 export type { FileTabsViewportProps } from './file-tabs-viewport';

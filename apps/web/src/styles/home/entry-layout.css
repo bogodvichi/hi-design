@@ -1272,6 +1272,24 @@
      topbar's vertical footprint (12px top + 32px chip). */
   --entry-topbar-h: 44px;
 }
+/* Keep both axes on the page so the library header can stick during scrolling. */
+.entry-main--library {
+  overflow-x: auto;
+}
+.entry-main--library::after {
+  content: '';
+  position: sticky;
+  bottom: 0;
+  z-index: 22;
+  display: block;
+  flex: 0 0 24px;
+  margin-top: -24px;
+  background: var(--app-wash, var(--bg));
+  background-attachment: fixed;
+}
+.entry-main--library > .entry-main__inner {
+  flex-shrink: 0;
+}
 .entry-main__inner {
   width: 100%;
   --module-content-bottom-padding: 72px;

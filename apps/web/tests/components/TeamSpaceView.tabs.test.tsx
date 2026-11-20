@@ -51,6 +51,23 @@ afterEach(() => {
 });
 
 describe('team space tab navigation', () => {
+  it('places library creation actions in the shared project header and clears them when switching tabs', async () => {
+    window.history.replaceState(null, '', '/team/team-1/library');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    const upload = await screen.findByRole('button', { name: 'Upload materials' });
+    const header = upload.closest('header');
+    expect(header).not.toBeNull();
+    expect(within(header!).getByRole('button', { name: 'New folder' })).toBeTruthy();
+    expect(within(screen.getByTestId('workspace-library-panel')).queryByRole('button', { name: 'Upload materials' })).toBeNull();
+    const tabRow = screen.getByRole('tablist').parentElement!;
+    expect(within(tabRow).getByRole('searchbox')).toBeTruthy();
+    expect(within(screen.getByTestId('workspace-library-panel')).queryByRole('searchbox')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+    expect(screen.queryByRole('button', { name: 'Upload materials' })).toBeNull();
+    expect(within(tabRow).queryByRole('searchbox')).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Invite member' })).toBeTruthy();
+  });
+
   it.each(['skill', 'mcp'])('redirects the retired %s team tab to Community', async (tab) => {
     window.history.replaceState(null, '', `/team/team-1/${tab}`);
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
@@ -75,11 +92,11 @@ describe('team space tab navigation', () => {
     expect(await screen.findByText('Design teammate')).toBeTruthy();
   });
 
-  it('opens the reserved tabs directly from their routes', async () => {
+  it('opens the library and deliverables directly from their routes', async () => {
     window.history.replaceState(null, '', '/team/team-1/library');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
 
-    expect(await screen.findByTestId('library-panel-placeholder')).toBeTruthy();
+    expect(await screen.findByTestId('workspace-library-panel')).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Library' }).getAttribute('aria-selected')).toBe('true');
 
     await act(async () => {
