@@ -7,38 +7,47 @@
   background: var(--bg-panel);
   box-shadow: none;
 }
-.card :global(.agent-card-select),
-.card:global(.active) :global(.agent-card-select),
-.card :global(.agent-card-select):hover:not(:disabled),
-.card :global(.agent-card-select):active:not(:disabled) {
-  min-height: 72px;
-  padding: 10px 14px 10px 18px;
-  background: transparent;
-  border: 0;
-  transform: none;
-}
-.card :global(.agent-card-select):focus-visible {
-  outline: 1px solid var(--border-strong);
-  outline-offset: -3px;
-}
-/* Reuse provider fields and dropdowns; preserve the model-catalog loading placeholder. */
+/* Reuse the provider form's fields and dropdowns. */
 .form :global(.field-label) {
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 20px;
 }
-.form :global(.agent-model-select-loading) {
-  box-sizing: border-box;
-  width: 100%;
+.identity {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 12px;
   min-width: 0;
-  height: 40px;
-  padding: 8px 32px 8px 12px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background-color: var(--bg-app, var(--bg));
-  color: var(--text);
-  font: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  min-height: 72px;
+  padding: 10px 14px 10px 18px;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  padding-right: 16px;
+}
+.configure {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill, 999px);
+}
+.advanced {
+  margin: 0 0 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+}
+.advanced summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.advanced p {
+  margin: 12px 0;
+}
+.advanced > div {
+  padding-top: 12px;
 }

@@ -9,10 +9,11 @@ export async function saveConnectionMemoryModel(kind: 'api' | 'cli', id: string,
   if (!response.ok) throw new Error('Could not save Memory model');
 }
 
-/** API forms stage changes until Save; CLI cards save a selection immediately. */
-export function MemoryExecutionPicker({ kind, id, provider, baseUrl, models, onChange }: {
+/** Connection forms stage changes until their explicit Save action. */
+export function MemoryExecutionPicker({ kind, id, provider, baseUrl, models, draftValue, onChange }: {
   kind: 'api' | 'cli'; id: string; provider?: string; baseUrl?: string;
-  models: readonly ProviderModelOption[]; onChange?: (model: string | null) => void;
+  draftValue?: string | null;
+  models: readonly ProviderModelOption[]; onChange: (model: string | null) => void;
 }) {
   const t = useT();
   const [value, setValue] = useState<string | null>(null);
@@ -21,6 +22,7 @@ export function MemoryExecutionPicker({ kind, id, provider, baseUrl, models, onC
   useEffect(() => {
     let active = true;
     setBusy(true);
+    setError('');
     fetch('/api/memory').then(async response => {
       if (!response.ok) throw new Error(t('modelConnections.saveFailed'));
       const data: MemoryListResponse = await response.json();
@@ -29,20 +31,17 @@ export function MemoryExecutionPicker({ kind, id, provider, baseUrl, models, onC
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
   }, [kind, id, provider, baseUrl, t]);
-  const change = async (model: string) => {
+  const change = (model: string) => {
     const next = model || null;
-    if (onChange) { setValue(next); onChange(next); return; }
-    setBusy(true); setError('');
-    try { await saveConnectionMemoryModel(kind, id, next); setValue(next); }
-    catch { setError(t('modelConnections.saveFailed')); }
-    finally { setBusy(false); }
+    setValue(next);
+    onChange(next);
   };
   return <div className="field">
     <span className="field-label">{t('settings.memoryModelInlineLabel')}</span>
     <SearchableModelSelect className="inline-switcher__select settings-model-select"
       aria-label={t('settings.memoryModelInlineLabel')} searchPlaceholder={t('settings.memoryModelInlineLabel')}
       models={[{ id: '', label: t('settings.memoryModelInlineSameAsChat') }, ...models.filter(m => m.id !== '' && m.id !== 'default')]}
-      value={value ?? ''} allowCustomValue disabled={busy} groupByCompany={false}
+      value={(draftValue === undefined ? value : draftValue) ?? ''} allowCustomValue disabled={busy} groupByCompany={false}
       onChange={model => void change(model)} />
     {error && <span role="alert">{error}</span>}
   </div>;

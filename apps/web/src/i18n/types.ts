@@ -626,6 +626,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'settings.modelPickerLiveHint': string;
   'settings.modelPickerLiveCatalogOnlyHint': string;
   'settings.modelPickerFallbackHint': string;
+  'settings.cliExecutablePath': string;
+  'settings.cliEnvClaudeAuthToken': string;
+  'settings.cliEnvClaudeRoutesFile': string;
+  'settings.cliServiceTier': string;
   'settings.cliEnvTitle': string;
   'settings.cliEnvHint': string;
   'settings.cliEnvClaudeConfigDir': string;

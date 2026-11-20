@@ -630,8 +630,14 @@ describe('SettingsDialog execution settings BYOK interactions', () => {
 });
 
 describe('SettingsDialog execution settings Local CLI interactions', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      enabled: true, memories: [], extraction: null, connectionModels: {},
+    }), { status: 200 })));
+  });
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -658,9 +664,10 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     expect(screen.getByText('Installed CLIs (1)')).toBeTruthy();
     const installGroupSummary = screen.getByText('Available CLIs (1)');
     expect(installGroupSummary.closest('details')?.hasAttribute('open')).toBe(false);
-    const codexCard = screen.getByRole('button', { name: /Codex CLI/i }) as HTMLButtonElement;
+    const codexCard = screen.getByTestId('settings-agent-configure-codex');
     fireEvent.click(installGroupSummary);
     const kimiGroup = screen.getByRole('group', { name: /Kimi CLI/i });
+    expect(within(kimiGroup).queryByRole('button', { name: 'Configure' })).toBeNull();
     expect(within(kimiGroup).getByText('Moonshot Kimi CLI')).toBeTruthy();
     expect(
       (within(kimiGroup).getByRole('link', { name: en['settings.agentInstall.install'] }) as HTMLAnchorElement).getAttribute('href'),
@@ -685,6 +692,8 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
       selectedCard.compareDocumentPosition(installGroupSummary) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(onPersist).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitForPersist(
       onPersist,
       expect.objectContaining({
@@ -704,12 +713,15 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
         { id: 'high', label: 'High' },
       ] }] },
     );
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
     const picker = screen.getByRole('combobox', { name: en['settings.reasoningPicker'] });
     expect(picker.tagName).toBe('BUTTON');
     fireEvent.click(picker);
     fireEvent.click(screen.getByRole('option', { name: 'High' }));
     expect(picker).toHaveTextContent('High');
     expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onPersist).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitForPersist(onPersist, expect.objectContaining({
       agentModels: { codex: { reasoning: 'high' } },
     }), {});
@@ -740,7 +752,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI/i }));
-    const codexCard = screen.getByRole('button', { name: /Codex CLI/i });
+    const codexCard = screen.getByTestId('settings-agent-configure-codex');
     fireEvent.click(codexCard);
 
     const modelPicker = screen.getByRole('combobox', {
@@ -769,6 +781,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI/i }));
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
     fireEvent.click(screen.getByRole('combobox', {
       name: en['settings.modelPicker'],
     }));
@@ -807,6 +820,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI/i }));
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
     expect(screen.getByText('Synced from CLI')).toBeTruthy();
     // The badge is the only source label; the explanatory hint under the
     // picker was removed.
@@ -827,6 +841,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI/i }));
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
     expect(screen.getByText('Built-in list')).toBeTruthy();
     // The badge is the only source label; the explanatory hint under the
     // picker was removed.
@@ -843,7 +858,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     expect(screen.getByText(/No agents detected yet/i)).toBeTruthy();
   });
 
-  it('labels the memory model default with the selected Local CLI', async () => {
+  it('shows the memory model inside the configured Local CLI card', async () => {
     const agents: AgentInfo[] = [
       ...availableAgents,
       {
@@ -878,10 +893,11 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI.*2 installed/i }));
+    fireEvent.click(screen.getByTestId('settings-agent-configure-claude'));
 
     const memoryModel = await screen.findByRole('combobox', { name: 'Memory model' });
-    expect(memoryModel.textContent).toBe('Same as chat (Claude Code)');
-    expect(screen.getByText(/anthropic is only the fallback provider family/i)).toBeTruthy();
+    expect(memoryModel.textContent).toBe(en['settings.memoryModelInlineSameAsChat']);
+    expect(memoryModel.closest('[data-testid="settings-agent-card-claude"]')).toBeTruthy();
   });
 
   it('shows rescan loading, avoids duplicate rescans, and renders the success notice', async () => {
@@ -969,8 +985,8 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     );
 
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI.*1 installed/i }));
-    const codexCard = screen.getByRole('button', { name: /Codex CLI/i })
-      .closest('.agent-card') as HTMLElement;
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
+    const codexCard = screen.getByTestId('settings-agent-card-codex');
 
     expect(
       within(codexCard).getByText('Codex CLI is installed but not authenticated.'),
@@ -1024,12 +1040,15 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     });
   });
 
-  it('autosaves CLI env overrides from the execution form', async () => {
+  it('saves CLI env overrides only with the card Save button', async () => {
     const { onPersist } = renderSettingsDialog(
       { mode: 'daemon', agentId: 'codex' },
       { agents: availableAgents },
     );
 
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
+    expect(screen.getByTestId('settings-cli-env')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText(en['settings.cliEnvTitle']));
     expect(
       screen.getByLabelText('Codex/OpenAI CLI API key (CODEX_API_KEY)'),
     ).toBeTruthy();
@@ -1041,6 +1060,8 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
       target: { value: ' ~/.codex-team ' },
     });
 
+    expect(onPersist).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitForPersist(
       onPersist,
       expect.objectContaining({
@@ -1066,7 +1087,7 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
     expect(screen.getByRole('tab', { name: /API providers.*API provider/i }).getAttribute('aria-selected')).toBe('true');
   });
 
-  it('renders a Local CLI connection test for selected installed agents', () => {
+  it('renders a Local CLI connection test beside Configure even when collapsed', () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = input.toString();
       if (url === '/api/workspace/context') {
@@ -1092,8 +1113,110 @@ describe('SettingsDialog execution settings Local CLI interactions', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: /Local CLI.*1 installed/i }));
 
-    expect(screen.getByRole('button', { name: /Codex CLI/i })).toBeTruthy();
+    expect(screen.getByTestId('settings-agent-card-codex')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Test' })).toBeTruthy();
+    expect(screen.getByTestId('settings-agent-test-codex').parentElement)
+      .toBe(screen.getByTestId('settings-agent-configure-codex').parentElement);
+  });
+
+  it('discards CLI model, env and Memory drafts on Cancel and does not flush them on close', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.mocked(fetch);
+    const { onPersist, unmount } = renderSettingsDialog({ mode: 'daemon', agentId: 'codex' }, {
+      agents: [{ ...availableAgents[0]!, models: [{ id: 'default', label: 'Default' }, { id: 'custom-mini', label: 'Mini' }] }],
+    });
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.click(screen.getByRole('combobox', { name: en['settings.modelPicker'] }));
+    fireEvent.click(screen.getByRole('option', { name: 'Mini' }));
+    fireEvent.click(screen.getByRole('combobox', { name: 'Memory model' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Mini' }));
+    fireEvent.click(screen.getByText(en['settings.cliEnvTitle']));
+    fireEvent.change(screen.getByLabelText('Codex home'), { target: { value: '~/.draft-only' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(onPersist).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/memory/config')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByTestId('settings-agent-configure-codex'));
+    expect(screen.getByRole('combobox', { name: en['settings.modelPicker'] })).toHaveTextContent('CLI default');
+    expect(screen.getByLabelText('Codex home')).toHaveValue('');
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByRole('combobox', { name: 'Memory model' })).toHaveTextContent(en['settings.memoryModelInlineSameAsChat']);
+    fireEvent.change(screen.getByLabelText('Codex home'), { target: { value: '~/.not-flushed' } });
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(onPersist).not.toHaveBeenCalled();
+  });
+
+  it.each(['claude', 'opencode'])('saves model, Memory and advanced fields for installed %s without replacing another CLI', async (id) => {
+    const agent: AgentInfo = { ...availableAgents[0]!, id, name: id, available: true,
+      models: [{ id: 'default', label: 'Default' }, { id: 'small', label: 'Small' }] };
+    const { onPersist } = renderSettingsDialog({ mode: 'daemon', agentId: 'codex',
+      agentModels: { codex: { model: 'kept' } }, agentCliEnv: { codex: { CODEX_HOME: '~/.kept' } },
+      executionSelection: { kind: 'cli', agentId: 'codex', model: 'kept' },
+    }, { agents: [availableAgents[0]!, agent] });
+    fireEvent.click(screen.getByTestId(`settings-agent-configure-${id}`));
+    const memory = screen.getByRole('combobox', { name: 'Memory model' });
+    await waitFor(() => expect(memory).not.toBeDisabled());
+    fireEvent.click(memory);
+    fireEvent.click(screen.getByRole('option', { name: 'Small' }));
+    fireEvent.click(screen.getByRole('tab', { name: /API providers/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /Local CLI/i }));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Memory model' })).not.toBeDisabled());
+    expect(screen.getByRole('combobox', { name: 'Memory model' })).toHaveTextContent('Small');
+    fireEvent.click(screen.getByRole('combobox', { name: en['settings.modelPicker'] }));
+    fireEvent.click(screen.getByRole('option', { name: 'Small' }));
+    expect(screen.getByTestId('settings-cli-env')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText(en['settings.cliEnvTitle']));
+    fireEvent.change(screen.getByLabelText('Executable path'), { target: { value: `/tools/${id}` } });
+    expect(onPersist).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/memory/config', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ connectionModel: { kind: 'cli', id, model: 'small' } }),
+    })));
+    expect(onPersist).toHaveBeenCalledWith(expect.objectContaining({
+      agentId: 'codex', executionSelection: { kind: 'cli', agentId: 'codex', model: 'kept' },
+      agentModels: { codex: { model: 'kept' }, [id]: expect.objectContaining({ model: 'small' }) },
+      agentCliEnv: { codex: { CODEX_HOME: '~/.kept' }, [id]: { [`${id.toUpperCase()}_BIN`]: `/tools/${id}` } },
+    }), {});
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull());
+  });
+
+  it('keeps a failed CLI save editable for retry and omits unsupported Memory settings', async () => {
+    const { onPersist } = renderSettingsDialog({ mode: 'daemon', agentId: 'codex' }, {
+      agents: [{ ...availableAgents[0]!, id: 'qoder', name: 'Qoder CLI', available: true }],
+    });
+    onPersist.mockRejectedValueOnce(new Error('Save unavailable'));
+    fireEvent.click(screen.getByTestId('settings-agent-configure-qoder'));
+    expect(screen.queryByRole('combobox', { name: 'Memory model' })).toBeNull();
+    fireEvent.click(screen.getByText(en['settings.cliEnvTitle']));
+    fireEvent.change(screen.getByLabelText('Executable path'), { target: { value: '/tools/qodercli' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Save unavailable');
+    expect(screen.getByLabelText('Executable path')).toHaveValue('/tools/qodercli');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Save' })).toBeNull());
+    expect(onPersist).toHaveBeenLastCalledWith(expect.objectContaining({ agentCliEnv: { qoder: { QODER_BIN: '/tools/qodercli' } } }), {});
+  });
+
+  it('tests the clicked CLI using its saved configuration, or its own open draft', async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ ok: true, latencyMs: 1, model: 'model' })));
+    const { onPersist } = renderSettingsDialog({ mode: 'daemon', agentId: 'codex',
+      agentModels: { qoder: { model: 'qoder-saved' } },
+    }, { agents: [availableAgents[0]!, { ...availableAgents[0]!, id: 'qoder', name: 'Qoder CLI' }] });
+    fireEvent.click(screen.getByTestId('settings-agent-test-qoder'));
+    await waitFor(() => expect(screen.getByTestId('settings-agent-test-qoder')).not.toBeDisabled());
+    expect(fetchMock).toHaveBeenCalledWith('/api/test/connection', expect.objectContaining({
+      body: JSON.stringify({ mode: 'agent', agentId: 'qoder', model: 'qoder-saved', agentCliEnv: {} }),
+    }));
+    fireEvent.click(screen.getByTestId('settings-agent-configure-qoder'));
+    fireEvent.change(screen.getByLabelText(en['settings.modelCustomLabel']), { target: { value: 'qoder-draft' } });
+    fireEvent.click(screen.getByTestId('settings-agent-test-qoder'));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/test/connection', expect.objectContaining({
+      body: JSON.stringify({ mode: 'agent', agentId: 'qoder', model: 'qoder-draft', agentCliEnv: {} }),
+    })));
+    expect(onPersist).not.toHaveBeenCalled();
   });
 
 });
