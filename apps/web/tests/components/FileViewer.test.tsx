@@ -4826,9 +4826,10 @@ describe('FileViewer SVG artifacts', () => {
         exports: ['html'],
       },
     });
-    const css = readExpandedIndexCss();
+    // Only overlay placement participates in this presentation portal contract.
+    const overlayCss = readExpandedIndexCss().match(/\.present-overlay\s*\{[^}]+\}/)?.[0] ?? '';
     const style = document.createElement('style');
-    style.textContent = css;
+    style.textContent = overlayCss;
     document.head.appendChild(style);
     const workspaceShell = document.createElement('div');
     workspaceShell.className = 'workspace-shell';
@@ -4845,8 +4846,9 @@ describe('FileViewer SVG artifacts', () => {
       { container: workspaceBody },
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /present/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /in this tab/i }));
+    const presentButton = screen.getByTestId('present-in-tab-button');
+    expect(presentButton.nextElementSibling).toBe(screen.getByTestId('manual-edit-mode-toggle'));
+    fireEvent.click(presentButton);
 
     await waitFor(() => {
       const frame = document.body.querySelector('.present-overlay iframe');
@@ -4896,8 +4898,7 @@ describe('FileViewer SVG artifacts', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /present/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /in this tab/i }));
+    fireEvent.click(screen.getByTestId('present-in-tab-button'));
 
     const frame = await waitFor(() => {
       const nextFrame = document.body.querySelector<HTMLIFrameElement>('.present-overlay iframe');

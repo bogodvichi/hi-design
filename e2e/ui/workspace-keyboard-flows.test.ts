@@ -109,7 +109,9 @@ test('[P0] workspace tab launcher creates a Browser tab on the reference board h
 
   await page.getByTestId('workspace-add-tab').click();
   await expect(page.getByTestId('tab-launcher-menu')).toBeVisible();
-  await expect(page.getByTestId('tab-launcher-search')).toBeFocused();
+  await expect(page.getByTestId('tab-launcher-search')).toHaveCount(0);
+  await expect(page.getByTestId('tab-launcher-empty')).toHaveCount(0);
+  await expect(page.getByTestId('tab-launcher-menu').getByRole('button', { name: /New Browser/i })).toBeFocused();
   // Scope to the launcher menu: the reference-board home now also renders a
   // "New Browser" empty-state CTA (design-files-empty-open-browser), so an
   // unscoped /New Browser/i matches two buttons.

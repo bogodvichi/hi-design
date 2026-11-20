@@ -16,6 +16,7 @@ import {
 } from 'react';
 import { AnimatePresence } from 'motion/react';
 import { DesignFilesToggle } from './DesignFilesToggle';
+import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import splitStyles from './ProjectView.module.css';
 import { Button } from '@open-design/components';
 import { createHtmlArtifactManifest, inferLegacyManifest } from '../artifacts/manifest';
@@ -1654,7 +1655,7 @@ function useProjectLocationLabel(
   context: WorkspaceCollabContext | null,
   personalLabel: string,
   teamFallbackLabel: string,
-): string {
+): { locationLabel: string; workspaceName: string } {
   const workspaceLookupKey = context?.workspaceId.trim() || null;
   const [resolvedWorkspace, setResolvedWorkspace] = useState<{
     key: string;
@@ -1707,7 +1708,10 @@ function useProjectLocationLabel(
     return () => controller.abort();
   }, [context, folderId, isDefaultWorkspace, lookupKey]);
 
-  return resolvedFolder?.key === lookupKey ? resolvedFolder.name : rootLabel;
+  return {
+    locationLabel: resolvedFolder?.key === lookupKey ? resolvedFolder.name : rootLabel,
+    workspaceName: rootLabel,
+  };
 }
 
 /**
@@ -2414,7 +2418,7 @@ export function ProjectView({
     detailedProject,
     authoritativeProjectName,
   );
-  const projectLocationLabel = useProjectLocationLabel(
+  const { locationLabel: projectLocationLabel, workspaceName } = useProjectLocationLabel(
     projectDetail.folderId,
     projectRunWorkspaceContext,
     t('workspaceSwitcher.draftsTooltip'),
@@ -2715,6 +2719,7 @@ export function ProjectView({
   );
   const designFilesCollapsed = collapsedDesignFilesProjectId === project.id && !workspaceFocused;
   const designFilesToggleFocusPending = useRef(false);
+  const fullViewToggleFocusPending = useRef(false);
   const toggleDesignFiles = useCallback(() => {
     designFilesToggleFocusPending.current = true;
     setCollapsedDesignFilesProjectId(current => current === project.id ? null : project.id);
@@ -10528,8 +10533,23 @@ const coalescedCoverRefresh = useCoalescedCallback(
       '[data-testid="design-files-toggle"]',
     )?.focus({ preventScroll: true });
   }, [designFilesCollapsed]);
+  useLayoutEffect(() => {
+    if (!fullViewToggleFocusPending.current) return;
+    fullViewToggleFocusPending.current = false;
+    splitRef.current?.querySelector<HTMLButtonElement>(
+      workspaceFocused
+        ? '[data-testid="workspace-focus-toggle"]'
+        : '[data-testid="design-files-full-view-toggle"]',
+    )?.focus({ preventScroll: true });
+  }, [workspaceFocused]);
   const designFilesToggle = !workspaceFocused && !projectViewerOnlyPresentation ? (
-    <DesignFilesToggle collapsed={designFilesCollapsed} onToggle={toggleDesignFiles} />
+    <>
+      {!designFilesCollapsed && <WorkspaceFullViewToggle onToggle={() => {
+        fullViewToggleFocusPending.current = true;
+        setWorkspaceFocused(true);
+      }} />}
+      <DesignFilesToggle collapsed={designFilesCollapsed} onToggle={toggleDesignFiles} />
+    </>
   ) : null;
   const chatResizeLabel = t('project.resizeChatPanel');
   const workspacePanelTrack =
@@ -11615,6 +11635,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         >
           {activeConversationId || conversationLoadError || emptyConversationReadOnlySettled ? (
             <ChatPane
+              workspaceName={workspaceName}
               centered={designFilesCollapsed}
               composerVisible={!workspaceFocused && chatTransitionSettled}
               // The conversation id is part of the key so switching conversations
@@ -11937,7 +11958,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onPluginFolderAgentAction={handlePluginFolderAgentAction}
           activePluginActionPaths={activePluginActionPaths}
           focusMode={workspaceFocused}
-          onFocusModeChange={setWorkspaceFocused}
+          onFocusModeChange={next => {
+            fullViewToggleFocusPending.current = true;
+            setWorkspaceFocused(next);
+          }}
           personalProject={personalProject}
           designSystemProject={designSystemProject}
           designSystemBrandId={designSystemBrandId}

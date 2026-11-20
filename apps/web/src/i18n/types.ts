@@ -3564,6 +3564,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.forkedConversationTitle': string;
   'chat.forkConversationFailed': string;
   'chat.startTitle': string;
+  'chat.workspaceWelcome': string;
   'chat.startHint': string;
   'chat.brandBrowserAssistDesktopOnly': string;
   'chat.brandBrowserAssistReadFailed': string;
@@ -4173,6 +4174,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspace.showChat': string;
   'workspace.collapseDesignFiles': string;
   'workspace.expandDesignFiles': string;
+  'workspace.enterFullView': string;
+  'workspace.exitFullView': string;
   'workspace.closeTab': string;
   'workspace.tabsPrevious': string;
   'workspace.tabsNext': string;
