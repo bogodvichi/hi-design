@@ -96,6 +96,17 @@ describe('listLatestProjectRunStatuses incomplete derivation (#1247)', () => {
     expect(listLatestProjectRunStatuses(db).get('text-only')?.value).toBe('succeeded');
   });
 
+  it('shows an incomplete project for a denied write after the physical run succeeded', () => {
+    const db = openDatabase(tempDir, { dataDir: tempDir });
+    seed(db, 'denied-write', 'succeeded', [
+      { kind: 'tool_use', id: 'fix-script', name: 'write' },
+      { kind: 'tool_result', toolUseId: 'fix-script', isError: true },
+      { kind: 'text', text: 'I will write the fix script.' },
+    ]);
+
+    expect(listLatestProjectRunStatuses(db).get('denied-write')?.value).toBe('incomplete');
+  });
+
   it('does not reclassify a failed run with unfinished todos (stays failed)', () => {
     const db = openDatabase(tempDir, { dataDir: tempDir });
     seed(db, 'failed', 'failed', todoWriteEvent([

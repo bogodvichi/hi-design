@@ -191,6 +191,10 @@ import {
   BYOK_OPENCODE_PROVIDER_REQUIRED_MESSAGE,
 } from './runtimes/byok-opencode.js';
 import {
+  configureOpenCodeProjectTemp,
+  WINDOWS_OPENCODE_FILE_SCRIPT_HINT,
+} from './runtimes/opencode-project-temp.js';
+import {
   extractPlainStreamArtifacts,
   persistPlainStreamArtifactList,
   plainStdoutFromRunEvents,
@@ -10182,6 +10186,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const systemPromptInputs = {
         skillBody,
         skillName,
+        streamFormat,
         locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
       };
@@ -11198,9 +11203,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const v = validateLinkedDirs(projectRecord.metadata.linkedDirs);
       return v.dirs ?? [];
     })();
-    const cwdHint = !nativePromptCore && cwd
-     ? formatDesignFilesWorkspaceHint(cwd, existingProjectFiles, existingProjectFolders)
-     : '';
+    const windowsOpenCodeProject = process.platform === 'win32' && Boolean(cwd) &&
+      (def.id === 'opencode' || def.id === 'byok-opencode');
+    const cwdHint = [
+      !nativePromptCore && cwd
+        ? formatDesignFilesWorkspaceHint(cwd, existingProjectFiles, existingProjectFolders)
+        : '',
+      windowsOpenCodeProject ? WINDOWS_OPENCODE_FILE_SCRIPT_HINT : '',
+    ].filter(Boolean).join('\n\n');
    const linkedDirsHint = linkedDirs.length > 0
       ? `\n\n${nativePromptCore ? 'Linked directories' : 'Linked code folders (read-only reference code the user wants you to see)'}:\n${
          linkedDirs.map((d) => `- \`${d}\``).join('\n')
@@ -14155,6 +14165,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }, agentLaunch);
       if (def.id === 'codex') {
         env.GIT_CEILING_DIRECTORIES = path.dirname(effectiveCwd);
+      }
+      if (windowsOpenCodeProject && !run.cancelRequested && !design.runs.isTerminal(run.status)) {
+        const removeProjectTemp = configureOpenCodeProjectTemp(effectiveCwd, env);
+        const finalize = run.onFinalize;
+        run.onFinalize = () => {
+          try {
+            finalize?.();
+          } finally {
+            void removeProjectTemp().catch((error) => {
+              console.warn('[opencode] could not clean the run temporary directory:', error);
+            });
+          }
+        };
       }
       spawnedAgentEnv = env;
       lifecycle.mark('launch_preflight_end');

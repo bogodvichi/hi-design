@@ -55,6 +55,20 @@ describe('resolveDesignDeliveryOutcome', () => {
     }
   });
 
+  it('treats a failed native write as missing delivery even when the agent replied', () => {
+    expect(resolveDesignDeliveryOutcome({
+      sessionMode: 'design',
+      runStatus: 'succeeded',
+      content: 'I will write the repair script.',
+      events: [
+        { kind: 'tool_use', id: 'fix', name: 'write', input: { filePath: 'fix.cjs' } },
+        { kind: 'tool_result', toolUseId: 'fix', isError: true, content: 'Permission rejected' },
+      ],
+      producedFileCount: 0,
+      traceObjectFileCount: 0,
+    })).toBe('no_result');
+  });
+
   it('does not accept an empty answer as a report-only result', () => {
     expect(
       resolveDesignDeliveryOutcome({

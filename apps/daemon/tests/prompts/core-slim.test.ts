@@ -370,6 +370,43 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
     expect(out).toContain('interface locale (zh-CN, Simplified Chinese)');
   });
 
+  it('asks native OpenCode runs to sync a used task list before the final reply', () => {
+    const out = composeSystemPrompt({
+      promptCoreVariant: 'native',
+      agentId: 'byok-opencode',
+      streamFormat: 'json-event-stream',
+    });
+    expect(out).toContain('If you used a task-list tool this turn');
+    expect(out).toContain('record any status changes with the same tool before your final reply');
+    expect(out).toContain('completed only when the available evidence supports it');
+    expect(out).toContain('Confirm the update succeeded');
+  });
+
+  it('keeps user-facing updates concise on native OpenCode runs', () => {
+    const out = composeSystemPrompt({
+      promptCoreVariant: 'native',
+      agentId: 'byok-opencode',
+      streamFormat: 'json-event-stream',
+      locale: 'zh-CN',
+      skillBody: '# Edit the existing prototype',
+    });
+    expect(out).toContain('Share a brief progress update only for a decision, milestone, or blocker that matters to the user.');
+    expect(out).toContain('Do not narrate routine reads, edits, commands, or checks step by step.');
+    expect(out).toContain('Keep the final reply focused on the result, relevant verification, and any remaining issues.');
+    expect(out).toContain('interface locale (zh-CN, Simplified Chinese)');
+    expect(out).toContain('# Edit the existing prototype');
+  });
+
+  it('omits tool activity instructions for plain native runs', () => {
+    const out = composeSystemPrompt({
+      promptCoreVariant: 'native',
+      locale: 'zh-CN',
+      streamFormat: 'plain',
+    });
+    expect(out).not.toContain('task-list tool');
+    expect(out).not.toContain('## User-facing updates');
+  });
+
   it('injects only the selected skill body', () => {
     const out = composeSystemPrompt({
       promptCoreVariant: 'native',

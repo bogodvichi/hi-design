@@ -708,12 +708,11 @@ export interface ChatRunStatusResponse {
   resumable?: boolean;
   /** True when a terminal `succeeded` run ended with its declared work
    *  unfinished — the agent left a TodoWrite task in a non-`completed` state
-   *  (pending / in_progress / stopped) or the turn was truncated mid-generation
-   *  (max_tokens). Lets every status surface (Pet task center, project pill, CLI
+   *  (pending / in_progress / stopped), generation was truncated, or the last
+   *  file write/edit failed without a delivered artifact. Lets every status
+   *  surface (Pet task center, project pill, CLI
    *  --json) avoid reading an incomplete run as "Completed" (#1247 / #1060).
-   *  Absent/false = finished, so older daemons stay "Completed" (backward-compat).
-   *  Judged by the canonical `todoSnapshotHasUnfinishedWork` predicate so it can
-   *  never diverge from the chat footer's `unfinishedTodosFromEvents`. */
+   *  Absent/false = finished, so older daemons stay "Completed" (backward-compat). */
   endedWithUnfinishedWork?: boolean;
   /** Authoritative artifact files created or modified by this run. Mirrors
    *  ChatSseEndPayload.artifactCount and run_finished.artifact_count. */

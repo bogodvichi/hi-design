@@ -1601,6 +1601,7 @@
   font-variant-numeric: tabular-nums;
 }
 .task-activity .action-card-body {
+  --task-activity-axis: 16px;
   position: relative;
   padding: 8px 0;
   gap: 6px;
@@ -1611,7 +1612,7 @@
   z-index: 0;
   top: 20px;
   bottom: 20px;
-  left: 15.5px;
+  left: calc(var(--task-activity-axis) - 0.5px);
   width: 1px;
   background: var(--border-soft);
 }
