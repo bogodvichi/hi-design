@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.primaryAction { composes: primary from global; }
+
 .root {
   position: relative;
   display: inline-flex;
@@ -114,7 +117,6 @@
 .syncStatus button:focus-visible,
 .itemSummary:focus-visible,
 .itemActions button:focus-visible,
-.primaryAction:focus-visible,
 .toast button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -315,22 +317,7 @@
 
 .itemActions .primaryAction {
   min-height: 30px;
-  padding: 0 12px;
-  border: 1px solid color-mix(in srgb, var(--accent) 72%, var(--border));
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-contrast, #fff);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.14);
-  white-space: nowrap;
-}
-
-.itemActions .primaryAction:hover {
-  border-color: color-mix(in srgb, var(--accent) 72%, var(--border));
-  background: color-mix(in srgb, var(--accent) 86%, var(--text-strong));
-  color: var(--accent-contrast, #fff);
 }
 
 .empty {

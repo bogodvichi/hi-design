@@ -5,10 +5,30 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { TooltipLayer } from '../../src/components/TooltipLayer';
+import { DesignFilesToggle } from '../../src/components/DesignFilesToggle';
 
 afterEach(() => cleanup());
 
 describe('TooltipLayer', () => {
+  it('shows the design-files action tooltip in both expanded and collapsed layouts', () => {
+    const { rerender } = render(<>
+      <DesignFilesToggle collapsed={false} onToggle={() => undefined} />
+      <TooltipLayer />
+    </>);
+    const button = screen.getByTestId('design-files-toggle');
+    fireEvent.pointerOver(button);
+    expect(screen.getByRole('tooltip').textContent).toBe(button.getAttribute('data-tooltip'));
+    fireEvent.pointerOut(button, { relatedTarget: document.body });
+    rerender(<>
+      <DesignFilesToggle collapsed onToggle={() => undefined} />
+      <TooltipLayer />
+    </>);
+    fireEvent.pointerOver(screen.getByTestId('design-files-toggle'));
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      screen.getByTestId('design-files-toggle').getAttribute('data-tooltip'),
+    );
+  });
+
   it('dismisses a hovered icon tooltip when the icon is activated', () => {
     render(
       <>

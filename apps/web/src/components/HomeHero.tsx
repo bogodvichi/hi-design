@@ -266,6 +266,8 @@ interface Props {
   showActivePluginChip?: boolean;
   workingDir?: string | null;
   recentDirs?: string[];
+  /** Opens the existing create-team / new-project dialog from the working-directory panel. */
+  onOpenNewTeam?: () => void;
   onPickWorkingDir?: () => Promise<string | null> | string | null | void;
   onPickLocalCodeDir?: () => Promise<string | null> | string | null | void;
   onSelectRecentWorkingDir?: (dir: string) => void;
@@ -321,7 +323,7 @@ const EMPTY_WORKSPACE_ITEMS: WorkspaceContextItem[] = [];
 const FOLDER_CONTEXT_KEY = 'od:home-folder-context';
 
 function FolderContextTag({ active }: { active: boolean }) {
-  const [ctx, setCtx] = useState<{ folderId?: string; folderPath?: string; workspaceId?: string; workspaceName?: string } | null>(null);
+  const [ctx, setCtx] = useState<{ folderId?: string; folderPath?: string; suppressFolderTag?: boolean; workspaceId?: string; workspaceName?: string } | null>(null);
   useEffect(() => {
     try {
       const raw = localStorage.getItem(FOLDER_CONTEXT_KEY);
@@ -347,7 +349,7 @@ function FolderContextTag({ active }: { active: boolean }) {
      window.removeEventListener('od:folder-context-changed', onFolderContextChanged);
    };
  }, [active]);
-  if (!ctx) return null;
+  if (!ctx || ctx.suppressFolderTag) return null;
   return (
     <div className="home-hero__folder-tag">
       <Icon name="folder" size={14} aria-hidden />
@@ -453,6 +455,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     showActivePluginChip = true,
     workingDir = null,
     recentDirs = [],
+    onOpenNewTeam,
     onPickWorkingDir,
     onPickLocalCodeDir,
     onSelectRecentWorkingDir,
@@ -1903,7 +1906,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             ) : null}
             <button
               type="button"
-              className={`home-hero__submit od-tooltip${sendAttention ? ' home-hero__attention-sheen' : ''}${submitting ? ' is-sending' : ''}`}
+              className={`primary primary-icon home-hero__submit od-tooltip${sendAttention ? ' home-hero__attention-sheen' : ''}${submitting ? ' is-sending' : ''}`}
               data-testid="home-hero-submit"
               onClick={handleSend}
               onAnimationEnd={() => setSendAttention(false)}
@@ -1928,6 +1931,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               emptyLabel={t('homeWorkingDir.triggerShort')}
               workingDir={workingDir}
               recentDirs={recentDirs}
+              enableProjectSelection
+              onOpenNewTeam={onOpenNewTeam}
               onPickDirectory={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',

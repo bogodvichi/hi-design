@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.primaryBtn { composes: primary from global; }
+
  .backdrop {
    position: fixed;
    inset: 0;
@@ -153,34 +156,10 @@
  }
 
  .primaryBtn {
-   appearance: none;
-   display: inline-flex;
-   align-items: center;
-   justify-content: center;
-   gap: 7px;
    min-height: 36px;
-   padding: 0 16px;
-   border: 0;
    border-radius: var(--radius, 8px);
-   background: var(--text-strong, #1a1a1a);
-   color: var(--accent-contrast, #fff);
-   font: inherit;
-   font-size: 13px;
-   font-weight: 600;
-   cursor: pointer;
-   transition: background-color 140ms var(--ease-out, ease);
    flex: 0 0 auto;
-   white-space: nowrap;
  }
-
- .primaryBtn:hover:not(:disabled) {
-   background: color-mix(in srgb, var(--text-strong, #1a1a1a) 88%, #fff);
- }
-
-.primaryBtn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
 
 .tabBar {
   display: flex;

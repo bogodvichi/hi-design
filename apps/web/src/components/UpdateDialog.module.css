@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.primaryButton { composes: primary from global; }
+
 .backdrop {
   position: fixed;
   inset: 0;
@@ -47,7 +50,6 @@
 .close:focus-visible,
 .releaseLink:focus-visible,
 .secondaryButton:focus-visible,
-.primaryButton:focus-visible,
 .dangerButton:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -156,9 +158,13 @@
 .primaryButton,
 .dangerButton {
   min-height: 34px;
+  border-radius: 9px;
+}
+
+.secondaryButton,
+.dangerButton {
   padding: 0 15px;
   border: 1px solid var(--border);
-  border-radius: 9px;
   font: inherit;
   font-size: 13px;
   font-weight: 550;
@@ -174,20 +180,6 @@
   background: var(--bg-subtle);
 }
 
-.primaryButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border-color: var(--accent);
-  color: #fff;
-  background: var(--accent);
-}
-
-.primaryButton:hover:not(:disabled) {
-  filter: brightness(0.96);
-}
-
 .dangerButton {
   border-color: color-mix(in srgb, #c1583c 38%, var(--border));
   color: #a74631;
@@ -199,7 +191,6 @@
 }
 
 .close:disabled,
-.primaryButton:disabled,
 .dangerButton:disabled {
   cursor: default;
   opacity: 0.55;

@@ -20,7 +20,6 @@ import {
   FileWorkspace,
   projectFileDeletePath,
   settleManualEditFiles,
-  scrollWorkspaceTabsWithWheel,
   settleManualEditExit,
 } from '../../src/components/FileWorkspace';
 import { ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT } from '../../src/components/workspace/tab-launcher';
@@ -34,7 +33,6 @@ import {
   projectSplitClassName,
   projectSplitStyle,
   projectWorkspaceFocusIsForced,
-  projectChatCollapseControlVisible,
   stableWorkspacePanelMinWidthForSplit,
   stableProjectReadOnlyPresentation,
   stickyPersonalProjectPresentation,
@@ -1289,6 +1287,28 @@ describe('FileWorkspace upload input', () => {
     expect(onUploadFiles).not.toHaveBeenCalled();
   });
 
+  it('keeps the design-files control outside the scrolling tabs and preserves the workspace when hidden', () => {
+    const props = {
+      projectId: 'collapse-test', projectKind: 'prototype' as const,
+      files: [], liveArtifacts: [], onRefreshFiles: vi.fn(), isDeck: false,
+      tabsState: { tabs: [], active: null }, onTabsStateChange: vi.fn(),
+      designFilesControl: <button>Collapse design files</button>,
+    };
+    const { rerender } = render(<FileWorkspace {...props} />);
+    const workspace = screen.getByTestId('file-workspace');
+    const tabs = workspace.querySelector('.ws-tabs-bar');
+    const control = screen.getByRole('button', { name: 'Collapse design files' });
+    expect(workspace.querySelector('.ws-tabs-actions')?.lastElementChild).toBe(control);
+    expect(tabs?.contains(control)).toBe(false);
+    rerender(<FileWorkspace {...props} collapsed designFilesControl={null} />);
+    expect(screen.getByTestId('file-workspace')).toBe(workspace);
+    expect(workspace).toHaveAttribute('aria-hidden', 'true');
+    expect(workspace.querySelector('.ws-tabs-bar')).toBe(tabs);
+    rerender(<FileWorkspace {...props} />);
+    expect(workspace).not.toHaveAttribute('aria-hidden');
+    expect(workspace.querySelector('.ws-tabs-bar')).toBe(tabs);
+  });
+
   it('hides the workspace focus control while the chat pane is open', () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
@@ -1305,8 +1325,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    // While chat is visible the collapse trigger lives in ChatPane.
-    // FileWorkspace only renders an expand control once chat is hidden.
+    // Shared-task focus mode retains its chat restore control only while focused.
     expect(markup).not.toContain('data-testid="workspace-focus-toggle"');
   });
 
@@ -1326,15 +1345,12 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(markup).toContain('class="ws-tabs-shell"');
+    expect(markup).toContain('class="ws-tabs-shell ');
     expect(markup).toContain('data-testid="workspace-focus-toggle"');
-    // The expand control sits before the tabs bar (left side) so its
-    // direction matches where the chat pane re-emerges from. In focus mode
-    // the project tab strip's dock host sits between them (the strip portals
-    // into it — see workspaceTabsDock.ts), so allow it in the order check.
-    expect(markup).toMatch(
-      /<div class="ws-tabs-shell">\s*<button[^>]*data-testid="workspace-focus-toggle"[\s\S]*?<\/button>\s*(?:<div class="ws-tabs-project-dock"[^>]*><\/div>\s*)?<div class="ws-tabs-bar"/,
-    );
+    const document = new DOMParser().parseFromString(markup, 'text/html');
+    const expand = document.querySelector('[data-testid="workspace-focus-toggle"]')!;
+    const tabBar = document.querySelector('.ws-tabs-bar')!;
+    expect(expand.compareDocumentPosition(tabBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('keeps the pages switcher before opened file tabs', () => {
@@ -1351,7 +1367,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(markup).toContain('class="ws-tabs-bar"');
+    expect(new DOMParser().parseFromString(markup, 'text/html').querySelector('.ws-tabs-bar')).not.toBeNull();
     expect(markup).toMatch(
       /role="tablist"[\s\S]*data-testid="design-files-tab"[\s\S]*artifact\.html/,
     );
@@ -1451,6 +1467,39 @@ describe('FileWorkspace upload input', () => {
 });
 
 describe('FileWorkspace launcher tab creation', () => {
+  function TabInteractionHarness() {
+    const [state, setState] = useState<OpenTabsState>({ tabs: ['a.html', 'b.html', 'c.html'], active: 'b.html' });
+    return <FileWorkspace projectId="tab-interaction-test" projectKind="prototype"
+      files={['a.html', 'b.html', 'c.html'].map(name => workspaceFile(name))}
+      liveArtifacts={[]} isDeck={false} onRefreshFiles={vi.fn()}
+      tabsState={state} onTabsStateChange={setState} />;
+  }
+
+  it('closes toward the right, reopens at the former position, and returns to Design Files after the final close', async () => {
+    render(<TabInteractionHarness />);
+    fireEvent.click(within(screen.getByRole('tab', { name: /b\.html/ })).getByRole('button', { name: 'Close tab' }));
+    expect(screen.getByRole('tab', { name: /c\.html/ }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(window, { key: 't', ctrlKey: true, shiftKey: true });
+    expect(within(screen.getByRole('tablist', { name: 'Pages' })).getAllByRole('tab').map(tab => tab.dataset.fileTabId)).toEqual([DESIGN_FILES_TAB, 'a.html', 'b.html', 'c.html']);
+    expect(screen.getByRole('tab', { name: /b\.html/ }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /b\.html/ }), { clientX: 100, clientY: 50 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }));
+    await waitFor(() => expect(within(screen.getByRole('tablist', { name: 'Pages' })).getAllByRole('tab')).toHaveLength(1));
+    expect(screen.getByTestId('design-files-tab').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps the active file when closing another tab and never converts a vertical wheel gesture', () => {
+    const { container } = render(<TabInteractionHarness />);
+    fireEvent.click(within(screen.getByRole('tab', { name: /a\.html/ })).getByRole('button', { name: 'Close tab' }));
+    expect(screen.getByRole('tab', { name: /b\.html/ }).getAttribute('aria-selected')).toBe('true');
+    const bar = container.querySelector<HTMLElement>('.ws-tabs-bar')!;
+    Object.defineProperties(bar, { clientWidth: { value: 200 }, scrollWidth: { value: 600 } });
+    const event = new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true });
+    bar.dispatchEvent(event);
+    expect(bar.scrollLeft).toBe(0);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
     const file = workspaceFile('artifact.html');
     mockedFetchProjectFileText.mockResolvedValue('<html><body>artifact</body></html>');
@@ -3552,15 +3601,6 @@ describe('projectSplitClassName', () => {
     expect(projectFileDeletePath(files, 'missing.txt')).toBe('missing.txt');
   });
 
-  it('does not flash the project chat-collapse control while ownership is pending', () => {
-    expect(projectChatCollapseControlVisible(false, false, 'pending')).toBe(false);
-    expect(projectChatCollapseControlVisible(false, false, 'allowed')).toBe(true);
-    expect(projectChatCollapseControlVisible(false, false, 'denied')).toBe(true);
-    expect(projectChatCollapseControlVisible(false, true, 'pending')).toBe(false);
-    expect(projectChatCollapseControlVisible(false, true, 'allowed')).toBe(false);
-    expect(projectChatCollapseControlVisible(true, false, 'allowed')).toBe(false);
-  });
-
   it('disables the toolbar until initial writer authority is confirmed', () => {
     let state = stableProjectReadOnlyPresentation(null, 'shared-project', 'pending');
     expect(state.readOnly).toBe(true);
@@ -3709,162 +3749,6 @@ describe('projectSplitClassName', () => {
     expect(projectSplitStyle(true, 512, 'minmax(420px, 1fr)')).toEqual({
       '--project-chat-content-width': '512px',
     });
-  });
-});
-
-describe('scrollWorkspaceTabsWithWheel', () => {
-  function makeTabBar(scrollLeft: number, scrollWidth = 400, clientWidth = 200) {
-    return { scrollLeft, scrollWidth, clientWidth } as HTMLDivElement;
-  }
-
-  function makeClampedTabBar(scrollLeft: number, scrollWidth = 400, clientWidth = 200) {
-    let value = scrollLeft;
-    return {
-      scrollWidth,
-      clientWidth,
-      get scrollLeft() {
-        return value;
-      },
-      set scrollLeft(next: number) {
-        value = Math.min(Math.max(next, 0), scrollWidth - clientWidth);
-      },
-    } as HTMLDivElement;
-  }
-
-  it('maps vertical mouse wheel movement to horizontal tab scrolling', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(52);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('supports reverse vertical wheel movement', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(52);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: -40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('normalizes line-based wheel deltas to useful pixel movement', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 1,
-      deltaX: 0,
-      deltaY: 3,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(60);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('normalizes page-based wheel deltas to useful pixel movement', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12, 600, 200);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 2,
-      deltaX: 0,
-      deltaY: 1,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(172);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('leaves native horizontal wheel gestures alone', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 50,
-      deltaY: 10,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it('leaves ctrl-wheel zoom gestures alone', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: true,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it('does not intercept vertical wheel movement when tabs do not overflow', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12, 200, 200);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it('lets page scrolling continue when the tab bar is already at the wheel boundary', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeClampedTabBar(200, 400, 200);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(200);
-    expect(preventDefault).not.toHaveBeenCalled();
   });
 });
 

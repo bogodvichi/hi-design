@@ -1,0 +1,146 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import type { Locator } from '@playwright/test';
+import { clusterTest as test, expect } from '@/playwright/suite';
+
+const root = resolve(import.meta.dirname, '../..');
+const css = (path: string) => readFileSync(resolve(root, path), 'utf8')
+  .replace(/composes:\s*[^;]+;/g, '')
+  .replace(/:global\(([^)]+)\)/g, '$1');
+const components = 'apps/web/src/components/';
+const cases = [
+  { id: 'task', file: 'TeamSpaceView.module.css', parent: '', button: 'solidBtn', height: '36px', radius: '999px' },
+  { id: 'share', file: 'FileViewerToolbar.module.css', parent: 'toolbar', button: 'viewer-action', height: '32px', radius: '8px' },
+  { id: 'upgrade', file: 'AmrArtifactUpgradeDialog.module.css', parent: 'panel', button: 'cta', height: '44px', radius: '999px' },
+  { id: 'balance', file: 'AmrBalanceDialog.module.css', parent: '', button: 'cta', height: '40px', radius: '999px' },
+  { id: 'home-offer', file: 'AmrArtifactUpgradeHomeCard.module.css', parent: 'card', button: 'cta', height: '32px', radius: '999px' },
+  { id: 'whats-new', file: 'WhatsNewPopup.module.css', parent: '', button: 'cta', height: '36px', radius: '999px' },
+  { id: 'survey', file: 'ExperienceSurvey.module.css', parent: '', button: 'submit', height: '36px', radius: '999px' },
+] as const;
+
+// A CSS integration seam: actual page styles load after the public component,
+// as they do in the app. No daemon or agent run is needed to observe the cascade.
+const fixture = `
+<style>
+${css('apps/web/src/styles/tokens.css')}
+${css('apps/web/src/styles/primitives.css')}
+${css('packages/components/src/button.module.css')}
+${css('packages/components/src/primary-button.css')}
+body { padding: 24px; font-family: sans-serif; }
+.sample { margin-block: 12px; }
+${cases.map(item => `@scope (.sample-${item.id}) { ${css(components + item.file)} }`).join('\n')}
+@scope (.sample-icon) { ${css('apps/web/src/styles/home/home-hero.css')} }
+/* Represents a legacy caller trying to override the protected appearance. */
+.sample-legacy .legacy.primary {
+  height: 48px; border-radius: 10px; padding: 12px 28px;
+  color: green; background: brown; border: 3px dashed red;
+  font-size: 20px; font-weight: 700; letter-spacing: 2px;
+  box-shadow: 0 8px 20px #0008; opacity: .5;
+  transition: all 1s; transform: scale(.98);
+}
+.sample-legacy .legacy.primary:hover { background: orange; transform: translateY(-1px); }
+.sample-legacy .legacy.primary:active { background: pink; transform: scale(.9); }
+</style>
+<button id="reference" class="button primary">Primary <svg width="16" height="16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg></button>
+<button id="native-reference" class="primary">Native primary</button>
+<button id="icon-reference" class="button primary icon-btn" aria-label="Reference icon"><svg width="16" height="16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg></button>
+<section class="sample sample-icon"><button id="home-send" class="primary primary-icon home-hero__submit" aria-label="Send"><svg width="20" height="20"><path fill="currentColor" d="M0 0h16v16H0z"/></svg></button></section>
+${cases.map(item => `<section class="sample sample-${item.id}"><div class="${item.parent}"><button id="${item.id}" class="button primary ${item.button}">${item.id}<svg width="16" height="16"><path fill="currentColor" d="M0 0h16v16H0z"/></svg></button></div></section>`).join('\n')}
+<section class="sample sample-legacy"><button id="legacy" class="button primary legacy">Legacy</button></section>
+<button id="secondary" class="button">Secondary</button>
+`;
+
+const appearance = (button: Locator) => button.evaluate(element => {
+  const style = getComputedStyle(element);
+  return Object.fromEntries([
+    'backgroundColor', 'color', 'borderTopColor', 'borderTopWidth', 'borderTopStyle',
+    'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
+    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'gap',
+    'boxShadow', 'filter', 'opacity', 'transform', 'cursor',
+    'transitionProperty', 'transitionDuration', 'transitionTimingFunction',
+    'outlineStyle', 'outlineWidth', 'outlineColor', 'outlineOffset',
+  ].map(property => [property, style[property as keyof CSSStyleDeclaration]]));
+});
+
+test.use({ viewport: { width: 1440, height: 1100 } });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`primary appearance stays shared across callers and states (${theme})`, async ({ page }, testInfo) => {
+    await page.setContent(fixture);
+    await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
+    const reference = page.locator('#reference');
+    const buttons = [...cases.map(item => ({ id: item.id, button: page.locator(`#${item.id}`) })), { id: 'legacy', button: page.locator('#legacy') }];
+    // Share's approved 12px padding exception must not fork any other appearance/state.
+    const expectedAppearance = (id: string, shared: Awaited<ReturnType<typeof appearance>>) => id === 'share'
+      ? { ...shared, paddingLeft: '12px', paddingRight: '12px' }
+      : shared;
+    const foreground = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(32, 32, 32)';
+
+    await expect(reference).toHaveCSS('font-size', '14px');
+    await expect(reference).toHaveCSS('font-weight', '500');
+    await expect(reference).toHaveCSS('color', foreground);
+    await expect(page.locator('#native-reference')).toHaveCSS('height', '36px');
+    await expect(page.locator('#native-reference')).toHaveCSS('border-radius', '999px');
+    await expect(page.locator('#secondary')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    const normal = await appearance(reference);
+    for (const { id, button } of buttons) {
+      await expect.poll(() => appearance(button)).toEqual(expectedAppearance(id, normal));
+      const icon = button.locator('svg');
+      if (await icon.count()) {
+        await expect(icon).toHaveCSS('color', foreground);
+        await expect(icon).toHaveCSS('width', '16px');
+        await expect(icon).toHaveCSS('height', '16px');
+      }
+    }
+    for (const item of cases) {
+      await expect(page.locator(`#${item.id}`)).toHaveCSS('height', item.height);
+      await expect(page.locator(`#${item.id}`)).toHaveCSS('border-radius', item.radius);
+    }
+    await expect(page.locator('#legacy')).toHaveCSS('height', '48px');
+    await expect(page.locator('#legacy')).toHaveCSS('border-radius', '10px');
+    await expect.poll(() => appearance(page.locator('#home-send'))).toEqual(await appearance(page.locator('#icon-reference')));
+    await expect(page.locator('#home-send')).toHaveCSS('height', '40px');
+    await expect(page.locator('#home-send')).toHaveCSS('border-radius', '999px');
+    await expect(page.locator('#home-send svg')).toHaveCSS('width', '16px');
+
+    await reference.hover();
+    await expect(reference).toHaveCSS('background-color', 'rgb(53, 53, 53)');
+    const hover = await appearance(reference);
+    for (const { id, button } of buttons) {
+      await button.hover();
+      await expect.poll(() => appearance(button)).toEqual(expectedAppearance(id, hover));
+    }
+
+    await reference.hover();
+    await page.mouse.down();
+    await expect(reference).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 1)');
+    const pressed = await appearance(reference);
+    await page.mouse.up();
+    for (const { id, button } of buttons) {
+      await button.hover();
+      await page.mouse.down();
+      try { await expect.poll(() => appearance(button)).toEqual(expectedAppearance(id, pressed)); }
+      finally { await page.mouse.up(); }
+    }
+
+    await page.mouse.move(0, 0);
+    await page.keyboard.press('Tab');
+    await reference.focus();
+    await expect(reference).toHaveCSS('outline-style', 'solid');
+    await expect(reference).toHaveCSS('background-color', theme === 'light' ? 'rgb(32, 32, 32)' : 'rgb(250, 250, 250)');
+    const focused = await appearance(reference);
+    for (const { id, button } of buttons) {
+      await button.focus();
+      await expect.poll(() => appearance(button)).toEqual(expectedAppearance(id, focused));
+    }
+    await page.screenshot({ path: testInfo.outputPath(`primary-${theme}.png`), fullPage: true });
+
+    await page.evaluate(() => document.querySelectorAll<HTMLButtonElement>('button.primary').forEach(button => { button.disabled = true; }));
+    await expect(reference).toHaveCSS('color', theme === 'light' ? 'rgb(189, 189, 189)' : 'rgb(92, 92, 92)');
+    const disabled = await appearance(reference);
+    for (const { id, button } of buttons) {
+      await button.hover({ force: true });
+      await expect.poll(() => appearance(button)).toEqual(expectedAppearance(id, disabled));
+    }
+  });
+}

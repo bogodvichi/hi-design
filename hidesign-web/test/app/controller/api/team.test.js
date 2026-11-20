@@ -6,9 +6,6 @@ const TeamController = require('../../../../app/controller/api/team');
 describe('test/app/controller/api/team.test.js', () => {
   function createIrdmsRefController(body, hasDuplicateName = false) {
     const inserted = [];
-    const expectedOwnerUsername = typeof body.owner_username === 'string'
-      ? body.owner_username.trim()
-      : body.owner_username;
     const expectedWorkspaceName = typeof body.workspace_name === 'string'
       ? body.workspace_name.trim()
       : body.workspace_name;
@@ -18,8 +15,8 @@ describe('test/app/controller/api/team.test.js', () => {
           async first() {
             if (table === 'workspaces'
               && hasDuplicateName
-              && condition.owner_username === expectedOwnerUsername
-              && condition.workspace_name === expectedWorkspaceName) {
+              && condition.workspace_name === expectedWorkspaceName
+              && condition.owner_username === body.owner_username) {
               return { workspace_id: 'existing-workspace' };
             }
             return null;
@@ -128,7 +125,7 @@ describe('test/app/controller/api/team.test.js', () => {
     assert.strictEqual(controller.ctx.body.data.workspace_kind, 'normal');
   });
 
-  it('rejects duplicate workspace names for the same owner regardless of kind', async () => {
+  it('rejects duplicate workspace names regardless of kind', async () => {
     const bodies = [
       {
         workspace_name: 'Duplicated name',
@@ -146,8 +143,59 @@ describe('test/app/controller/api/team.test.js', () => {
       const { controller, inserted } = createIrdmsRefController(body, true);
       await controller.add();
       assert.strictEqual(inserted.length, 0);
-      assert.strictEqual(controller.ctx.body.error, '同一用户下项目名称已存在');
+      assert.strictEqual(controller.ctx.body.error, '项目名称已存在');
     }
+  });
+
+  it('checks workspace name availability for live validation', async () => {
+    const builderFor = (rows) => () => ({
+      where: (condition) => ({
+        first: async () => {
+          assert.strictEqual(condition.owner_username, 'alice');
+          return rows.length > 0 ? rows[0] : null;
+        },
+      }),
+    });
+    const controller = Object.create(TeamController.prototype);
+    controller.ctx = {
+      query: { workspace_name: '  Available workspace  ' },
+      state: { user: { username: 'alice' } },
+      logger: { error: () => {} },
+    };
+    controller.getKnex = () => builderFor([]);
+
+    await controller.checkName();
+
+    assert.strictEqual(controller.ctx.body.code, 0);
+    assert.strictEqual(controller.ctx.body.data.available, true);
+
+    controller.ctx = {
+      query: { workspace_name: 'Existing workspace' },
+      state: { user: { username: 'alice' } },
+      logger: { error: () => {} },
+    };
+    controller.getKnex = () => builderFor([{ workspace_id: 'workspace-1' }]);
+
+    await controller.checkName();
+
+    assert.strictEqual(controller.ctx.body.code, 0);
+    assert.strictEqual(controller.ctx.body.data.available, false);
+  });
+
+  it('requires a workspace name for availability checks', async () => {
+    const controller = Object.create(TeamController.prototype);
+    controller.ctx = {
+      query: { workspace_name: '   ' },
+      logger: { error: () => {} },
+    };
+    controller.getKnex = () => {
+      throw new Error('should not query an empty workspace name');
+    };
+
+    await controller.checkName();
+
+    assert.strictEqual(controller.ctx.body.code, -1);
+    assert.strictEqual(controller.ctx.body.error, '缺少必要参数 workspace_name');
   });
 
   it('returns the IRDMS project reference with team directory reads', async () => {
@@ -178,5 +226,158 @@ describe('test/app/controller/api/team.test.js', () => {
       && call.args[2] === 'w.workspace_id');
     assert(hasIrdmsJoin);
     assert(queryCalls.find((call) => call.method === 'select').args.includes('ir.irdms_project_id'));
+  });
+
+  it('returns the bound IRDMS description with team details', async () => {
+    const builderFor = (table) => ({
+      where: () => ({
+        first: async () => (table === 'workspaces' ? {
+          workspace_id: 'workspace-1',
+          workspace_name: 'IRDMS workspace',
+          description: null,
+        } : {
+          irdms_project_id: 'IRDMS-ID',
+          description: 'Bound IRDMS description',
+        }),
+      }),
+    });
+    const controller = Object.create(TeamController.prototype);
+    controller.ctx = {
+      params: { workspace_id: 'workspace-1' },
+      logger: { error: () => {} },
+    };
+    controller.getKnex = () => builderFor;
+
+    await controller.detail();
+
+    assert.strictEqual(controller.ctx.body.code, 0);
+    assert.strictEqual(controller.ctx.body.data.description, 'Bound IRDMS description');
+    assert.strictEqual(controller.ctx.body.data.irdms_project_id, 'IRDMS-ID');
+  });
+
+  describe('rename', () => {
+    function createRenameController(body, irdmsRef = null, duplicateWorkspace = null) {
+      let patch;
+      const workspace = { workspace_id: 'workspace-1', owner_username: 'alice' };
+      const builderFor = (table) => ({
+        where(condition) {
+          return {
+            whereNot() {
+              return {
+                async first() {
+                  return condition.owner_username === workspace.owner_username
+                    ? duplicateWorkspace
+                    : null;
+                },
+              };
+            },
+            async first() {
+              if (table === 'workspaces') return workspace;
+              return table === 'workspace_irdms_refs' ? irdmsRef : null;
+            },
+            async update(row) {
+              patch = row;
+              return [{ workspace_id: condition.workspace_id }];
+            },
+          };
+        },
+      });
+      const knex = (table) => builderFor(table);
+      knex.transaction = async (callback) => callback(knex);
+      const controller = Object.create(TeamController.prototype);
+      controller.ctx = {
+        request: { body },
+        logger: { error: () => {} },
+      };
+      controller.getKnex = () => knex;
+      controller._checkOperator = async () => ({ member: { role: 'owner' } });
+      return { controller, patch: () => patch };
+    }
+
+    it('rejects a duplicate name and skips the update', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Duplicated workspace',
+        operator_member_id: 'member-1',
+        description: 'Updated description',
+      }, null, { workspace_id: 'workspace-2' });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, -1);
+      assert.strictEqual(controller.ctx.body.error, '项目名称已存在');
+      assert(!patch());
+    });
+
+    it('trims a workspace name before checking and updating', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: '  Renamed workspace  ',
+        operator_member_id: 'member-1',
+      });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().workspace_name, 'Renamed workspace');
+    });
+
+    it('updates the description and name of another project', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed workspace',
+        operator_member_id: 'member-1',
+        description: '  Updated description  ',
+      });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().workspace_name, 'Renamed workspace');
+      assert.strictEqual(patch().description, 'Updated description');
+      assert(patch().updated_at instanceof Date);
+    });
+
+    it('clears the description of another project', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed workspace',
+        operator_member_id: 'member-1',
+        description: '   ',
+      });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().description, null);
+    });
+
+    it('does not move an IRDMS description to workspaces', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed IRDMS workspace',
+        operator_member_id: 'member-1',
+        description: 'Do not store here',
+      }, { irdms_project_id: 'IRDMS-ID' });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert.strictEqual(patch().workspace_name, 'Renamed IRDMS workspace');
+      assert(!('description' in patch()));
+    });
+
+    it('preserves an omitted description for another project', async () => {
+      const { controller, patch } = createRenameController({
+        workspace_id: 'workspace-1',
+        workspace_name: 'Renamed workspace',
+        operator_member_id: 'member-1',
+      });
+
+      await controller.rename();
+
+      assert.strictEqual(controller.ctx.body.code, 0);
+      assert(!('description' in patch()));
+    });
   });
 });

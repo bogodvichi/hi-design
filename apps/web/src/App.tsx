@@ -1156,6 +1156,7 @@ function AppInner() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [pendingProjectCreation, setPendingProjectCreation] =
     useState<PendingProjectCreation | null>(null);
+  const newTaskChatEntryRef = useRef<string | null>(null);
   const [appliedProjectListWitness, setAppliedProjectListWitness] = useState<{
     scopeKey: string;
     generation: number;
@@ -1418,6 +1419,13 @@ function AppInner() {
   const route = useRoute();
   const routeRef = useRef(route);
   routeRef.current = route;
+  const layoutRouteProjectId = route.kind === 'project' ? route.projectId : null;
+  useEffect(() => {
+    // This hint belongs to the first creation visit, not later task opens.
+    if (newTaskChatEntryRef.current !== layoutRouteProjectId) {
+      newTaskChatEntryRef.current = null;
+    }
+  }, [layoutRouteProjectId]);
   const projectReturnRouteRef = useRef<Route>(
     route.kind === 'project' ? { kind: 'home', view: 'home' } : route,
   );
@@ -3019,6 +3027,7 @@ function AppInner() {
               : {}),
           };
           rememberLocalProject(optimisticProjectId);
+          newTaskChatEntryRef.current = optimisticProjectId;
           flushSync(() => {
             setPendingProjectCreation({
               projectId: optimisticProjectId!,
@@ -3368,6 +3377,7 @@ function AppInner() {
       // backed out while creation finished, reopening the project would steal
       // focus. Non-optimistic creation paths retain the existing navigation.
      if (!optimisticProjectId) {
+       newTaskChatEntryRef.current = project.id;
        openWorkspaceTab(projectRoute);
        navigate(projectRoute);
      }
@@ -5594,6 +5604,7 @@ if (fetchedProject) {
             activeProject.workspaceId,
          )}
           project={activeProject}
+          initialDesignFilesCollapsed={newTaskChatEntryRef.current === activeProject.id}
           initialSharedWithMe={
             recentlyOpenedSharedWithMeWorkspaceId(activeProject.id) !== null
           }

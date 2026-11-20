@@ -1,5 +1,9 @@
 export { Button } from './button';
+export { ActionMenu } from './action-menu';
+export type { ActionMenuEntry, ActionMenuProps } from './action-menu';
 export type { ButtonProps, ButtonSize, ButtonVariant } from './button';
+export { FileTabsViewport } from './file-tabs-viewport';
+export type { FileTabsViewportProps } from './file-tabs-viewport';
 export { FilterChip, FilterChipCount } from './filter-chip';
 export type { FilterChipProps } from './filter-chip';
 export {
@@ -24,3 +28,5 @@ export { VisuallyHidden } from './visually-hidden';
 export type { VisuallyHiddenProps } from './visually-hidden';
 export { ViewModeSwitch } from './view-mode-switch';
 export type { ViewModeOption, ViewModeSwitchProps } from './view-mode-switch';
+export { TreeView } from './tree-view';
+export type { TreeViewItem, TreeViewProps } from './tree-view';

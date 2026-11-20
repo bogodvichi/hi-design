@@ -192,7 +192,6 @@ export function WhatsNewPopup({ active }: { active: boolean }) {
           {t('common.close')}
         </Button>
         <Button
-          className={styles.cta}
           data-testid="whats-new-cta"
           variant="primary"
           onClick={openLink}

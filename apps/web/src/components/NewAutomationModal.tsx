@@ -881,7 +881,7 @@ export function NewAutomationModal({
             <button type="button" className="automation-modal__cancel" onClick={onClose}>
               {t('common.cancel')}
             </button>
-            <button type="submit" className="automation-modal__submit" disabled={submitting}>
+            <button type="submit" className="primary automation-modal__submit" disabled={submitting}>
               {editingId
                 ? submitting
                   ? t('common.loading')
@@ -1166,7 +1166,7 @@ function SchedulePopover({
       <div className="automation-popover__done">
         <button
           type="button"
-          className="automation-popover__done-btn"
+          className="primary automation-popover__done-btn"
           onClick={onDone}
         >
           {t('tasks.filter.done')}

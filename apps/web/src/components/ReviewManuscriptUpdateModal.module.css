@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.btnPrimary { composes: primary from global; }
+
 /* ReviewManuscriptUpdateModal — 更新评审稿小 Modal 自包含样式。
    复用 ReviewAddModal 的画框结构与全局 token / 关键帧，但更窄（小弹窗）。
    表单两项从上到下排列：评审稿（上传）、备注（textarea）。
@@ -290,15 +293,6 @@
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-.btnPrimary {
-  background: var(--text);
-  color: var(--bg-elevated);
-  border-color: var(--text);
-}
-.btnPrimary:hover:not(:disabled) {
-  background: var(--text);
-  opacity: 0.9;
 }
 
 /* 评审稿来源容器：来源切换 + 内容 */

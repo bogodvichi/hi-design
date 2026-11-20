@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.submit { composes: primary from global; }
+
 /*
  * Login gate — covers the whole SPA until the built-in account signs in.
  * Uses the app's design tokens so it follows the active theme automatically.
@@ -38,6 +41,19 @@
   flex-direction: row;
   background: var(--bg-app);
   overflow: hidden;
+}
+
+/* Match the desktop header while keeping the updater above the drag band. */
+.bootSurface::before,
+.backdrop::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 52px;
+  z-index: 2;
+  -webkit-app-region: drag;
 }
 
 /* Left panel: full-height image, golden-ratio split (~38%). */
@@ -519,67 +535,10 @@ background-position: right bottom;
   position: relative;
   height: 44px;
   margin-top: 4px;
-  border: 1px solid var(--accent);
   border-radius: var(--radius);
-  background: var(--accent);
-  color: #fff;
-  font-size: 14.5px;
-  font-weight: 600;
-  cursor: pointer;
   overflow: hidden;
-  transition:
-    background-color 150ms var(--ease-out),
-    border-color 150ms var(--ease-out),
-    transform 150ms var(--ease-out),
-    box-shadow 150ms var(--ease-out);
 }
 
-/* Shimmer sweep on hover. */
-.submit::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: -100%;
-  width: 100%;
-  height: 100%;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, #fff 15%, transparent),
-    transparent
-  );
-  transition: left 600ms var(--ease-out);
-}
-
-.submit:hover {
-  background: var(--accent-hover) !important;
-  border-color: var(--accent-hover) !important;
-  box-shadow: 0 4px 16px color-mix(in srgb, var(--accent) 25%, transparent);
-}
-
-.submit:hover::before {
-  left: 100%;
-}
-
-.submit:active {
-  transform: translateY(1px) scale(0.99);
-}
-
-.submit:focus-visible {
-  outline: 2px solid var(--accent-soft);
-  outline-offset: 2px;
-}
-
-.submit:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .submit::before {
-    display: none;
-  }
-}
 
 .hint {
   margin: 18px 0 0;

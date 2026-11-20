@@ -90,9 +90,3 @@
 .close.close {
   border-radius: var(--radius-pill, 999px);
 }
-
-/* Dark solid fill comes from the shared primary variant; the brand green
-   lands on the label via currentColor. */
-.cta.cta {
-  color: var(--brand);
-}

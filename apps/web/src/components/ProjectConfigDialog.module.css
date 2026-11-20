@@ -1,0 +1,531 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.saveBtn { composes: primary from global; }
+
+.dialog {
+  width: 700px;
+  max-width: calc(100vw - 48px);
+  height: 80dvh;
+}
+
+.toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.infoBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 22px;
+}
+
+.barLeft {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.typeLabel {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong, var(--text));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gitCountIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.barActions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.gitAddButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  cursor: pointer;
+  height: 28px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.gitAddButton:hover:not(:disabled),
+.gitAddButton:focus-visible:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-strong, var(--text));
+}
+
+.gitAddButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.gitAddButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.linkBtn {
+  appearance: none;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--blue, #1a74ff);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.linkBtn:hover {
+  text-decoration: underline;
+}
+
+.linkBtn:is(:hover, :focus, :focus-visible, :active):not(:disabled) {
+  background: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  transform: none;
+}
+
+.linkBtn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.dialog .linkBtn:disabled,
+.dialog .linkBtn[disabled] {
+  background: transparent;
+  background-color: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  transform: none;
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.field {
+  width: 100%;
+}
+
+.field.sourceNumberField[data-dialog-field][data-dialog-field] {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.sourceNumberField label {
+  white-space: nowrap;
+}
+
+.field label[data-required] {
+  display: inline-flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.field label[data-required]::after {
+  content: "*";
+  margin-left: 2px;
+  color: var(--red, #d94c4c);
+}
+
+.fieldError {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--red, #d94c4c);
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 144px;
+}
+
+.hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.iconButton:hover:not(:disabled),
+.iconButton:focus-visible:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-strong, var(--text));
+}
+
+.iconButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.iconButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gitPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.gitCard {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.gitNewCard {
+  background: color-mix(in srgb, var(--accent) 3%, var(--bg-panel));
+}
+
+.gitCardHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.gitCardIdentity {
+  display: inline-flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.gitCardIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.gitCardMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gitCardTitle {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-strong, var(--text));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gitCardSubtitle {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint, var(--text-muted));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gitCardActions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.gitTextButton {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0 10px;
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gitTextButton:hover:not(:disabled) {
+  color: var(--text-strong, var(--text));
+}
+
+.gitTextButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.gitFields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 132px;
+  gap: 14px;
+}
+
+.gitUrlControl {
+  position: relative;
+}
+
+.field .gitUrlControl input[data-dialog-control] {
+  padding-right: 40px;
+}
+
+.gitBranchControl {
+  position: relative;
+}
+
+.gitBranchControl select[data-dialog-control] {
+  appearance: none;
+  padding-right: 30px;
+}
+
+.gitBranchChevron {
+  pointer-events: none;
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.gitListStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.gitRetryButton {
+  appearance: none;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.gitRetryButton:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.gitRetryButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.gitCopyButton {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.gitCopyButton:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-strong, var(--text));
+}
+
+.gitCopyButton:active:not(:disabled) {
+  transform: translateY(calc(-50% + 1px));
+}
+
+.gitCopyButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.gitCopyButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gitEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 200px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.gitEmptyIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-subtle) 88%, transparent);
+  color: var(--text-faint, var(--text-muted));
+}
+
+.gitEmptyTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-strong, var(--text));
+}
+
+.error {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--red, #d94c4c) 32%, var(--border));
+  border-radius: var(--radius, 6px);
+  background: color-mix(in srgb, var(--red, #d94c4c) 14%, var(--bg-panel));
+  font-size: 12px;
+  color: var(--text);
+}
+
+.footerActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.saveBtn {
+  border-radius: 6px;
+}
+
+.cancelBtn {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 120ms;
+}
+
+.cancelBtn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.field input[data-dialog-control]:focus-visible,
+.field textarea[data-dialog-control]:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent, #79a8ff) 44%, var(--border));
+}
+
+.field input[data-dialog-control]:disabled,
+.field textarea[data-dialog-control]:disabled,
+.field select[data-dialog-control]:disabled {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-faint, var(--text-muted));
+  cursor: not-allowed;
+}
+
+.gitUrlControl input[data-dialog-control]:disabled {
+  color: var(--text-muted);
+}
+
+.field select[data-dialog-control]:focus-visible {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent, #79a8ff) 44%, var(--border));
+}
+
+.field input::placeholder,
+.field textarea::placeholder {
+  color: var(--text-faint);
+}
+
+.cancelBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

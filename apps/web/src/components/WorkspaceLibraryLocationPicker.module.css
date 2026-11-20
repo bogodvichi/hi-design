@@ -1,0 +1,11 @@
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fieldLabel { font-size: 13px; font-weight: 500; color: var(--text); }
+.trigger.trigger { justify-content: flex-start; gap: 8px; width: 100%; min-height: 40px; height: 40px; padding: 8px 12px; border-radius: 6px; font-size: 14px; font-weight: 400; background: var(--bg-panel); }
+.trigger > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; white-space: nowrap; }
+.trigger > svg { flex-shrink: 0; color: var(--text-muted); }
+.trigger[aria-expanded='true'] { border-color: var(--border-strong); }
+.panel { position: fixed; z-index: 250; overflow: auto; box-sizing: border-box; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated, var(--bg-panel)); box-shadow: var(--shadow-lg); }
+.rowAction.rowAction { width: 26px; height: 26px; min-height: 26px; padding: 0; border: 0; border-radius: 4px; }
+.editorRow { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.editorRow > input { flex: 1; min-width: 0; height: 34px; padding: 6px 8px; font-size: 13px; }
+.error { margin: 4px 0 0; color: var(--red); font-size: 12px; line-height: 1.5; }

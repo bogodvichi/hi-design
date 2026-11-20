@@ -1,0 +1,4 @@
+/* Mirror the sidebar glyph to identify the right-hand panel. */
+.icon {
+  transform: scaleX(-1);
+}

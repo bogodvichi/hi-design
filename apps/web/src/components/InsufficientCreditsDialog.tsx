@@ -253,7 +253,7 @@ export function InsufficientCreditsDialog({
           {isTopTier ? (
             <button
               type="button"
-              className="entry-invite__btn is-primary"
+              className="entry-invite__btn is-primary primary"
               onClick={() => onBuyPack(t('entry.upgradeAutoRechargeSaved'))}
             >
               {t('common.save')}
@@ -261,7 +261,7 @@ export function InsufficientCreditsDialog({
           ) : (
             <button
               type="button"
-              className="entry-invite__btn is-primary"
+              className="entry-invite__btn is-primary primary"
               onClick={() => {
                 const tier = targets.find((option) => option.plan === selectedTier);
                 onUpgrade(selectedTier, tier?.teamPlanId, tier?.minSeats);

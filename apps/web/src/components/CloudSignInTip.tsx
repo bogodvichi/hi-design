@@ -227,7 +227,7 @@ export function CloudSignInTip() {
               </span>
               <div className="amr-login-activation__actions">
                 <a
-                  className="amr-login-activation__open"
+                  className="primary amr-login-activation__open"
                   href={status.activationUrl}
                   target="_blank"
                   rel="noopener noreferrer"

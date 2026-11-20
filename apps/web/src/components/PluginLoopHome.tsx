@@ -272,7 +272,7 @@ export function PluginLoopHome({ onSubmit }: Props) {
           />
           <button
             type="button"
-            className="plugin-loop-home__submit"
+            className="primary plugin-loop-home__submit"
             data-testid="plugin-loop-submit"
             onClick={submit}
             disabled={!canSubmit}

@@ -32,6 +32,7 @@ interface IrdmsProject {
 }
 
 type ProjectTab = 'irdms' | 'other';
+type NameCheckState = 'idle' | 'checking' | 'available' | 'duplicate' | 'error';
 
 function selectedIrdmsProjectRef(project: IrdmsProject): string {
   return project.projNum?.trim() || project.projId?.trim() || '';
@@ -121,6 +122,8 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
   const [memberDuplicate, setMemberDuplicate] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nameCheckState, setNameCheckState] = useState<NameCheckState>('idle');
+  const nameCheckRequestNoRef = useRef(0);
 
   const description = descriptions[activeTab];
   const members = membersByTab[activeTab];
@@ -128,7 +131,12 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
   const owner = buildOwnerIdentity(getStoredUsername() ?? '', getStoredUserInfo());
   const projectName = activeTab === 'irdms' ? (irdmsProject?.projName ?? '') : name;
   const trimmedName = projectName.trim();
-  const canSubmit = trimmedName.length > 0 && !submitting;
+  const canSubmit = trimmedName.length > 0 && nameCheckState === 'available' && !submitting;
+  // The upstream info/team APIs use projnum; keep the workspace bound to the
+  // same reference that was used to load its source details.
+  const selectedIrdmsRef = activeTab === 'irdms' && irdmsProject
+    ? selectedIrdmsProjectRef(irdmsProject)
+    : '';
 
   useEffect(() => {
     const requestNo = ++irdmsProjectInfoRequestNo;
@@ -166,6 +174,36 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
 
     void loadDescription();
   }, [irdmsProject]);
+
+  useEffect(() => {
+    if (!trimmedName) {
+      setNameCheckState('idle');
+      return;
+    }
+
+    setNameCheckState('checking');
+    const timer = setTimeout(() => {
+      const requestNo = ++nameCheckRequestNoRef.current;
+      fetch(`/api/hdw/api/team/check-name?workspace_name=${encodeURIComponent(trimmedName)}`)
+        .then(async (resp) => {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          return resp.json() as Promise<{ code?: number; data?: { available?: boolean } }>;
+        })
+        .then((payload) => {
+          if (requestNo !== nameCheckRequestNoRef.current) return;
+          if (payload.code !== 0 || typeof payload.data?.available !== 'boolean') {
+            throw new Error('INVALID_RESPONSE');
+          }
+          setNameCheckState(payload.data.available ? 'available' : 'duplicate');
+        })
+        .catch(() => {
+          if (requestNo !== nameCheckRequestNoRef.current) return;
+          setNameCheckState('error');
+        });
+    }, 250);
+
+    return () => clearTimeout(timer);
+  }, [trimmedName]);
 
   useEffect(() => {
     if (!irdmsProject) {
@@ -267,14 +305,8 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
           owner_username: ownerUsername,
           owner_displayname: owner.displayname || undefined,
           owner_email: owner.email || undefined,
-          irdms_project_id:
-            activeTab === 'irdms' && irdmsProject?.projId?.trim()
-              ? irdmsProject.projId.trim()
-              : null,
-          irdms_project_num:
-            activeTab === 'irdms' && irdmsProject?.projNum?.trim()
-              ? irdmsProject.projNum.trim()
-              : null,
+          irdms_project_id: selectedIrdmsRef || null,
+          irdms_project_num: selectedIrdmsRef || null,
           description: descriptions[activeTab].trim(),
           members: membersByTab[activeTab]
             .filter((person) => !isOwnerPerson(person, owner))
@@ -385,6 +417,23 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
                   disabled={submitting}
                   onCreateOtherProject={() => setActiveTab('other')}
                 />
+                {nameCheckState !== 'idle' ? (
+                  <p
+                    className={nameCheckState === 'duplicate' || nameCheckState === 'error'
+                      ? styles.nameHintError
+                      : styles.nameHint}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {nameCheckState === 'checking'
+                      ? t('newTeam.nameChecking')
+                      : nameCheckState === 'duplicate'
+                        ? t('newTeam.nameDuplicate')
+                        : nameCheckState === 'error'
+                          ? t('newTeam.nameCheckFailed')
+                          : ''}
+                  </p>
+                ) : null}
               </div>
             ) : (
               <div data-dialog-field="" className={styles.field}>
@@ -421,6 +470,23 @@ function NewTeamModalBody({ onClose, onCreated }: Omit<Props, 'open'>) {
                     </button>
                   ) : null}
                 </div>
+                {nameCheckState !== 'idle' ? (
+                  <p
+                    className={nameCheckState === 'duplicate' || nameCheckState === 'error'
+                      ? styles.nameHintError
+                      : styles.nameHint}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {nameCheckState === 'checking'
+                      ? t('newTeam.nameChecking')
+                      : nameCheckState === 'duplicate'
+                        ? t('newTeam.nameDuplicate')
+                        : nameCheckState === 'error'
+                          ? t('newTeam.nameCheckFailed')
+                          : ''}
+                  </p>
+                ) : null}
               </div>
             )}
 

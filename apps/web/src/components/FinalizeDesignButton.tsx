@@ -47,7 +47,7 @@ export function FinalizeDesignButton({
   let variantClass: string;
   if (!designMdState.exists) {
     label = 'Finalize design package';
-    variantClass = 'project-actions-button-primary';
+    variantClass = 'project-actions-button-primary primary';
   } else if (designMdState.isStale) {
     label = 'Re-finalize (spec is stale)';
     variantClass = 'project-actions-button-warning';

@@ -1,3 +1,13 @@
+.collapsed.collapsed {
+  display: none;
+}
+
+/* Match the viewer toolbar's 4px inset so the toggle and Share align. */
+.tabsShell.tabsShell.tabsShell {
+  padding-inline-end: 4px;
+  gap: 4px;
+}
+
 .syncError {
   display: flex;
   align-items: center;
@@ -7,4 +17,46 @@
   background: var(--bg-subtle);
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.tabMenu {
+  position: fixed;
+  z-index: 2000;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-md);
+}
+.tabMenu button {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: start;
+}
+.tabMenu button:hover, .tabMenu button:focus-visible { background: var(--bg-subtle); }
+.tabMenu button:disabled { opacity: .4; }
+.tabMenu kbd { font: inherit; color: var(--text-muted); }
+
+/* Do not accumulate launcher margins and empty action-slot gaps. */
+.addTab.addTab {
+  margin-inline: 0;
+  padding-inline: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.tabsShell :global(.ws-tabs-file-actions:empty),
+.tabsShell :global(.ws-tabs-file-actions-before:empty),
+.tabsShell :global(.ws-tabs-project-actions:empty) {
+  display: none;
 }

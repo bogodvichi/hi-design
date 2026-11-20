@@ -7,10 +7,27 @@
 | `Dialog layout="scrollable"` | 固定头部、工具区、操作区，主体独立滚动 | [dialog.tsx](../packages/components/src/dialog.tsx) |
 | `DialogToolbar` | 类型切换等固定控件，底部保留 `4px` 安全间距 | [dialog.tsx](../packages/components/src/dialog.tsx) |
 | `DialogBody` | 内容滚动区，支持 `ref` 读取或重置滚动位置 | [dialog.tsx](../packages/components/src/dialog.tsx) |
+| `TreeView` | 受控单选树、层级展开与方向键导航，支持业务操作和行内编辑插槽 | [tree-view.tsx](../packages/components/src/tree-view.tsx) |
 | `FieldGroup` | 常规左对齐标签、原生字段分组与禁用语义 | [field-group.tsx](../packages/components/src/field-group.tsx) |
 | `VisualChoiceGroup` | 带统一外框状态的受控图形选项组 | [visual-choice-group.tsx](../packages/components/src/visual-choice-group.tsx) |
 | `NativeScrollbars` / `installNativeScrollbars` | 原生滚动条样式的挂载与清理 | [overlay-scrollbars.tsx](../packages/components/src/overlay-scrollbars.tsx) |
 | `FilterChip` / `FilterChipCount` | 列表分类筛选与计数，保留调用方状态和事件 | [filter-chip.tsx](../packages/components/src/filter-chip.tsx) |
+
+## 主操作按钮
+
+新增或修改黑色主操作按钮时，默认使用 `@open-design/components` 的 `<Button variant="primary">`，包括新建任务、分享、提交、保存、使用插件等入口。除本节明确列出的场景例外外，局部外观差异仅限高度与圆角；字体、文字与图标颜色、图标尺寸、内边距、间距及默认、悬停、按下、聚焦、禁用状态全部遵循公共样式。
+
+`<Button variant="primary">` 和原生 `.primary` 控件共用 `packages/components/src/primary-button.css`。需要保留现有原生控件结构时，也接入同一公共样式；CSS Modules 按钮通过 `composes: primary from global` 接入。业务页面通过复用公共规则实现外观，不另写一套黑色主按钮样式。
+
+- 默认背景与边框为 `--text-strong`，文字及图标为 `--bg`；悬停背景与边框为 `#353535`，按下为 `--text`，并下移 1px。
+- 字号 14px、字重 500、行高 1；文字按钮左右内边距 16px、上下 0，图标与文字间距 8px，图标 16px。纯图标按钮使用 `size="icon"`，原生纯图标入口使用 `.primary-icon`，内边距为 0。
+- 不增加局部阴影、滤镜、透明度、上浮、缩放或装饰动画。颜色与阴影过渡 50ms，位移过渡 100ms，缓动使用公共 Token。
+- 禁用时背景为 `--bg-subtle`、文字及图标为 `--text-faint`、边框透明，不触发悬停与按下效果。键盘焦点使用产品统一中性描边。
+- 业务可保留高度、最小/最大高度和圆角；宽度、外边距与 flex/grid 占位继续由页面布局管理。默认高度为 36px、圆角为胶囊。
+
+公共规则中的 `!important` 仅用于保护上述主操作外观，确保已有高优先级业务选择器不会继续分叉颜色、文字或交互状态。高度与圆角没有保护声明，可由局部样式设置。普通、次要、危险色专用按钮及选中态导航不因颜色相似而自动接入；已使用 `primary` 的控件遵守同一外观合同。
+
+场景例外：[设计文件查看工具栏](viewer-toolbars.md#操作按钮)的分享按钮左右内边距各为 12px，由 `FileViewerToolbar.module.css` 的分享按钮类覆盖；其余外观与交互状态仍使用公共规则。此例外不改变其他主按钮的默认内边距。
 
 ## 可滚动对话框
 

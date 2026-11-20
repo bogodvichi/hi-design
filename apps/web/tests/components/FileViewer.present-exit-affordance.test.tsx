@@ -117,10 +117,10 @@ function overlay(): HTMLElement | null {
 }
 
 async function enterPresentation() {
-  const trigger = document.querySelector('.present-trigger');
+  const trigger = document.querySelector('button[aria-label="More"]');
   if (!(trigger instanceof HTMLButtonElement)) throw new Error('present trigger not rendered');
   fireEvent.click(trigger);
-  const inTab = await screen.findByRole('menuitem', { name: /In this tab|在当前标签页/i });
+  const inTab = await screen.findByRole('menuitem', { name: /Present in current tab|当前标签页演示/i });
   fireEvent.click(inTab);
   await waitFor(() => expect(overlay()).not.toBeNull());
 }
@@ -168,7 +168,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
 
     // The overlay covers everything; without a control of its own the user is
@@ -187,7 +187,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
 
     // Reproduce the state the user is actually stuck in: they clicked a slide
@@ -229,7 +229,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
 
     const exit = overlay()!.querySelector('button');

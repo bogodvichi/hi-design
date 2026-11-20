@@ -2768,7 +2768,7 @@
   border-radius: var(--radius);
 }
 .app .ws-tabs-bar {
-  gap: 6px;
+  gap: 4px;
   height: auto;
   min-height: 38px;
   padding-block: 4px;
@@ -2803,7 +2803,7 @@
   box-shadow: none;
 }
 /* Light separator between adjacent unselected tabs (Chrome tab-strip
-   pattern). Drawn by the trailing tab at the centre of the 6px gap so a
+   pattern). Drawn by the trailing tab at the centre of the 4px gap so a
    line only ever appears BETWEEN two tabs, and faded out whenever either
    neighbour shows a pill background (active / hover / drag) so it never
    abuts a pill. */

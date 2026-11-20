@@ -3,6 +3,7 @@ import type { ButtonHTMLAttributes } from 'react';
 
 import { joinClassNames } from './class-names';
 import styles from './button.module.css';
+import './primary-button.css';
 
 export type ButtonVariant = 'default' | 'primary' | 'primary-ghost' | 'ghost' | 'subtle' | 'link-text';
 export type ButtonSize = 'default' | 'icon';

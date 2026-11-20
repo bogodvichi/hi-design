@@ -1,3 +1,7 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.btnPrimary { composes: primary from global; }
+.dtpFootBtnPrimary { composes: primary from global; }
+
 ﻿/* ReviewAddModal — 发起评审 Modal 自包含样式。
  *
  * 复用 ReviewListModal 的画框结构与全局 token / 关键帧。
@@ -796,15 +800,6 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
-.btnPrimary {
-  background: var(--text);
-  color: var(--bg-elevated);
-  border-color: var(--text);
-}
-.btnPrimary:hover:not(:disabled) {
-  background: var(--text);
-  opacity: 0.9;
-}
 
 /* ── 提交中遮罩：覆在 .shell 之上，居中 spinner + 文案 ── */
 .loadingOverlay {
@@ -1075,12 +1070,4 @@
 }
 .dtpFootBtn:hover {
   background: var(--bg-subtle);
-}
-.dtpFootBtnPrimary {
-  background: var(--accent);
-  color: var(--bg-elevated);
-  border-color: var(--accent);
-}
-.dtpFootBtnPrimary:hover {
-  background: var(--accent-strong);
 }

@@ -224,7 +224,7 @@ function ConsentCard({ onShare, onDecline, sharingEnabled }: ConsentProps): JSX.
         </button>
         <button
           type="button"
-          className={`privacy-consent-action privacy-consent-action--primary${sharingEnabled === true ? ' is-active' : ''}`}
+          className={`primary privacy-consent-action privacy-consent-action--primary${sharingEnabled === true ? ' is-active' : ''}`}
           aria-pressed={sharingEnabled === true}
           onClick={onShare}
         >

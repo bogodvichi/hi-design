@@ -38,20 +38,6 @@ button:focus-visible {
   outline-color: var(--border-strong) !important;
 }
 
-button.primary {
-  background: var(--text-strong);
-  border-color: var(--text-strong);
-  border-radius: var(--radius-pill);
-  color: var(--bg);
-}
-button.primary:hover:not(:disabled) {
-  background: #353535;
-  border-color: #353535;
-}
-button.primary:active:not(:disabled) {
-  background: var(--text);
-  border-color: var(--text);
-}
 button.primary-ghost {
   background: var(--bg-subtle);
   border-color: transparent;

@@ -1,4 +1,4 @@
-import { rawRequest, UA, type Cookie } from '../http.js';
+import { rawRequest, UA, type Cookie, type RawRequestOptions, type RawResult } from '../http.js';
 import { readSsoConfigFile, writeSsoConfigFile, type SsoSession } from './hicoo.js';
 
 /** IRDMS 上游基址，可用环境变量覆盖。 */
@@ -14,6 +14,10 @@ const IRDMS_HOST = 'irdmspro.hikvision.com.cn';
  * 弹回 SSO 登录页；业务请求随后仍可继续使用 HTTPS。
  */
 const IRDMS_CAS_SERVICE_URL = IRDMS_CURRENT_USER_URL.replace(/^https:/i, 'http:');
+
+const IRDMS_PROJECT_PAGE_ORIGIN = IRDMS_BASE;
+const IRDMS_PROJECT_PAGE_PATH = '/singleProject/';
+const IRDMS_PROJECT_CAS_SERVICE_URL = `${IRDMS_PROJECT_PAGE_ORIGIN.replace(/^https:/i, 'http:')}${IRDMS_PROJECT_PAGE_PATH}`;
 
 /** hicoo SSO session 存在但无法建立 IRDMS 会话时抛出。 */
 export class IrdmsUnauthorizedError extends Error {
@@ -32,6 +36,74 @@ export interface IrdmsRawResult {
   body: string;
   finalUrl: string;
   contentType: string;
+}
+
+type IrdmsRequest = (
+  method: string,
+  urlStr: string,
+  cookies: Cookie[],
+  opts?: RawRequestOptions,
+) => Promise<RawResult>;
+
+function projectNumberFromInput(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const projectNumber = value.trim();
+  if (!projectNumber || projectNumber.length > 128 || /[\u0000-\u001f\u007f]/.test(projectNumber)) {
+    return null;
+  }
+  return projectNumber;
+}
+
+/** Build the exact browser route for an IRDMS project number. */
+export function buildIrdmsProjectUrl(value: unknown): string | null {
+  const projectNumber = projectNumberFromInput(value);
+  if (!projectNumber) return null;
+  return `${IRDMS_PROJECT_PAGE_ORIGIN}${IRDMS_PROJECT_PAGE_PATH}#/angle/angle_project?routeName=angle_project&projNum=${encodeURIComponent(projectNumber)}`;
+}
+
+/** True only for a CAS redirect back to the IRDMS single-project entry page. */
+export function isIrdmsProjectTicketUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const expectedOrigin = new URL(IRDMS_PROJECT_CAS_SERVICE_URL).origin;
+    return url.protocol === 'http:'
+      && url.origin === expectedOrigin
+      && url.pathname === IRDMS_PROJECT_PAGE_PATH
+      && !url.username
+      && !url.password
+      && !url.hash
+      && url.searchParams.getAll('ticket').length === 1
+      && Boolean(url.searchParams.get('ticket')?.startsWith('ST-'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mint a one-time IRDMS browser login URL without consuming its CAS ticket.
+ * The returned HTTP URL is intentional: IRDMS only accepts HTTP CAS service
+ * callbacks. The hash route is client-side and does not affect CAS validation.
+ */
+export async function createIrdmsLaunchUrl(
+  cookies: Cookie[],
+  projectNumber: string,
+  request: IrdmsRequest = rawRequest,
+): Promise<string> {
+  const projectUrl = buildIrdmsProjectUrl(projectNumber);
+  if (!projectUrl) throw new Error('invalid IRDMS project number');
+  if (!cookies?.length) throw new Error('hicoo login is required');
+
+  const casLoginUrl = `https://sso.hikvision.com/login?service=${encodeURIComponent(IRDMS_PROJECT_CAS_SERVICE_URL)}&anchor_32768=`;
+  const result = await request('GET', casLoginUrl, cookies, {
+    stopRedirect: (nextUrl) => isIrdmsProjectTicketUrl(nextUrl),
+  });
+  if (!isIrdmsProjectTicketUrl(result.finalUrl)) {
+    throw new Error('IRDMS login ticket could not be issued');
+  }
+
+  const ticketUrl = new URL(result.finalUrl);
+  ticketUrl.hash = new URL(projectUrl).hash;
+  return ticketUrl.toString();
 }
 
 const irdmsSessionLocks = new Map<string, Promise<unknown>>();

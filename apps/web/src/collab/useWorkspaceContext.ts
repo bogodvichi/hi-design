@@ -5,6 +5,7 @@ import type {
   WorkspaceBillingRuntimeState,
   WorkspaceBillingSnapshot,
   WorkspaceBillingSummary,
+  WorkspaceActiveResponse,
   WorkspaceCollabContext,
   WorkspaceContextResponse,
   WorkspaceDirectoryItem,
@@ -219,6 +220,17 @@ export type { WorkspaceScopedRead } from './workspace-identity';
 let workspaceContextRequestToken = 'initial';
 let localIdentityChangeSeq = 0;
 let workspaceDirectoryInvalidationPending = false;
+type WorkspaceDirectoryCacheEntry = {
+  response: WorkspaceDirectoryResponse;
+  fetchedAt: number;
+  failedAt?: number;
+};
+const workspaceDirectoryStableCache = new Map<
+  string,
+  WorkspaceDirectoryCacheEntry
+>();
+const WORKSPACE_DIRECTORY_CACHE_TTL_MS = 30_000;
+const WORKSPACE_DIRECTORY_FAILURE_COOLDOWN_MS = 5_000;
 
 function advanceWorkspaceContextRequestToken(sharedToken?: string | null): void {
   const next = sharedToken?.trim() || `local:${++localIdentityChangeSeq}`;
@@ -260,6 +272,46 @@ async function fetchWorkspaceDirectory(): Promise<WorkspaceDirectoryResponse> {
   return (await response.json()) as WorkspaceDirectoryResponse;
 }
 
+function workspaceDirectoryCacheKey(): string {
+  return `workspace-directory-selection:${workspaceContextRequestToken}`;
+}
+
+function directoryResponseChanged(
+  previous: WorkspaceDirectoryResponse | undefined,
+  next: WorkspaceDirectoryResponse,
+): boolean {
+  return !previous || JSON.stringify(previous) !== JSON.stringify(next);
+}
+
+function rememberWorkspaceDirectory(
+  key: string,
+  previous: WorkspaceDirectoryResponse | undefined,
+  response: WorkspaceDirectoryResponse,
+): WorkspaceDirectoryResponse {
+  const next = directoryResponseChanged(previous, response)
+    ? response
+    : previous ?? response;
+  workspaceDirectoryStableCache.set(key, {
+    response: next,
+    fetchedAt: performance.now(),
+  });
+  return next;
+}
+
+function handleWorkspaceDirectoryFailure(key: string, error: unknown): WorkspaceDirectoryResponse {
+  const status = (error as { status?: number } | null)?.status;
+  if (status === 401 || status === 403) throw error;
+  const cache = workspaceDirectoryStableCache.get(key);
+  if (cache) {
+    workspaceDirectoryStableCache.set(key, {
+      ...cache,
+      failedAt: performance.now(),
+    });
+    return cache.response;
+  }
+  throw error;
+}
+
 /**
  * Read the signed-in account's Workspace directory for the current identity
  * generation.
@@ -274,7 +326,19 @@ async function fetchWorkspaceDirectory(): Promise<WorkspaceDirectoryResponse> {
 export function readWorkspaceDirectoryForCurrentGeneration(
   options: { fresh?: boolean } = {},
 ): Promise<WorkspaceDirectoryResponse> {
-  const key = `workspace-directory-selection:${workspaceContextRequestToken}`;
+  const key = workspaceDirectoryCacheKey();
+  const cache = workspaceDirectoryStableCache.get(key);
+  if (
+    !options.fresh
+    && cache
+    && performance.now()
+      - (cache.failedAt ?? cache.fetchedAt)
+      < (cache.failedAt
+        ? WORKSPACE_DIRECTORY_FAILURE_COOLDOWN_MS
+        : WORKSPACE_DIRECTORY_CACHE_TTL_MS)
+  ) {
+    return Promise.resolve(cache.response);
+  }
   if (options.fresh && workspaceDirectoryInvalidationPending) {
     // A pushed directory change is not just another consumer joining the same
     // revalidation burst: the in-flight answer may predate the change. Consume
@@ -284,8 +348,15 @@ export function readWorkspaceDirectoryForCurrentGeneration(
     evictCoalescedGet(key);
   }
   return options.fresh
-    ? forceCoalescedGet(key, fetchWorkspaceDirectory)
-    : coalescedGet(key, fetchWorkspaceDirectory);
+    ? forceCoalescedGet(key, fetchWorkspaceDirectory).then((response) => {
+    return rememberWorkspaceDirectory(key, cache?.response, response);
+      })
+      .catch((error: unknown) => handleWorkspaceDirectoryFailure(key, error))
+    : coalescedGet(key, fetchWorkspaceDirectory).then((response) => {
+        return rememberWorkspaceDirectory(key, cache?.response, response);
+      }).catch((error: unknown) => {
+        return handleWorkspaceDirectoryFailure(key, error);
+      });
 }
 
 /**
@@ -606,6 +677,7 @@ export function resetWorkspaceContextCache(): void {
   workspaceContextRequestToken = 'initial';
   localIdentityChangeSeq = 0;
   workspaceDirectoryInvalidationPending = false;
+  workspaceDirectoryStableCache.clear();
   seededWorkspaceContext = null;
   workspaceContextIdentityChangePending = false;
   workspaceAccountGeneration = 0;
@@ -1162,6 +1234,42 @@ export function notifyWorkspaceContextRefresh(
       // The in-window event is enough when localStorage is unavailable.
     }
   }
+}
+
+/**
+ * Return the Home composer's no-target creation scope to the account's default
+ * Workspace. Project-route authority is independent, so this is safe to call
+ * while a project remains open; it only changes the ambient shell selection.
+ */
+export async function activateDefaultWorkspace(): Promise<void> {
+  const directory = await readWorkspaceDirectoryForCurrentGeneration({ fresh: true });
+  const target = (directory.items ?? []).find((item) => (
+    item.isDefaultTeam === true
+    && item.workspaceMemberId.trim().length > 0
+    && item.memberStatus === 'active'
+    && item.lifecycleState !== 'deleted'
+  ));
+  if (!target) return;
+
+  const selected = readWorkspaceSelection();
+  if (
+    selected?.workspaceId === target.workspaceId
+    && selected.workspaceMemberId === target.workspaceMemberId
+  ) return;
+
+  const response = await fetch('/api/workspace/active', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      workspaceId: target.workspaceId,
+      workspaceMemberId: target.workspaceMemberId,
+    }),
+  });
+  if (!response.ok) throw new Error(`workspace-active ${response.status}`);
+  const body = (await response.json()) as WorkspaceActiveResponse;
+  notifyWorkspaceContextRefresh(
+    body?.context ? { context: body.context } : null,
+  );
 }
 
 function workspaceContextIdentity(context: WorkspaceCollabContext | null): string {

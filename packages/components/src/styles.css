@@ -1,3 +1,5 @@
+@import './primary-button.css';
+
 /* -------- Buttons --------------------------------------------------- */
 button {
   display: inline-flex;
@@ -27,20 +29,6 @@ button:hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--
 button:active:not(:disabled) { transform: translateY(1px); }
 button:focus-visible { outline: var(--stroke-thin, 1px) solid var(--blue); outline-offset: 2px; }
 
-button.primary {
-  background: var(--text-strong);
-  border-color: var(--text-strong);
-  border-radius: var(--radius-pill);
-  color: var(--bg);
-}
-button.primary:hover:not(:disabled) {
-  background: #353535;
-  border-color: #353535;
-}
-button.primary:active:not(:disabled) {
-  background: var(--text);
-  border-color: var(--text);
-}
 button.primary-ghost {
   background: var(--bg-subtle);
   border-color: transparent;

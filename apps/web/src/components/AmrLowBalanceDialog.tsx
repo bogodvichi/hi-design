@@ -122,7 +122,7 @@ export function AmrLowBalanceDialog({
           </Button>
           <Button
             variant="primary"
-            className={`${styles.action} ${styles.cta}`}
+            className={styles.action}
             onClick={openConsoleAndPark}
             data-testid="amr-low-balance-dialog-recharge"
           >

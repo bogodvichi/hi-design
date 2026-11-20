@@ -1,3 +1,9 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.solidBtn { composes: primary from global; }
+.inviteBtn { composes: primary from global; }
+.confirmOk { composes: primary from global; }
+.pluginCardActionPrimary { composes: primary from global; }
+
 .view {
   width: 100%;
   margin: 0;
@@ -22,6 +28,10 @@
   gap: 8px;
   flex: 0 0 auto;
   padding-top: 2px;
+}
+
+.headerActionSlot {
+  display: contents;
 }
 
 .titleBlock {
@@ -218,6 +228,26 @@
   gap: 16px;
 }
 
+.headerGroup {
+  display: contents;
+}
+
+.libraryHeader {
+  position: sticky;
+  top: 0;
+  /* Keep the pinned title above the entry page's scroll-blur band (20). */
+  z-index: 21;
+  display: flow-root;
+  margin-top: -24px;
+  padding: 24px 0 18px;
+  background: var(--app-wash, var(--bg));
+  background-attachment: fixed;
+}
+
+.libraryHeader > .typeTabsRow {
+  margin-bottom: 0;
+}
+
 .panel {
   display: flex;
   flex-direction: column;
@@ -246,32 +276,8 @@
 }
 
 .inviteBtn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
   min-height: 36px;
-  padding: 0 22px;
-  border: 0;
   border-radius: var(--radius-pill);
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--ease-out),
-    transform 140ms var(--ease-out);
-}
-
-.inviteBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
-}
-
-.inviteBtn:active:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 92%, #fff);
-  transform: translateY(1px);
 }
 
 .refreshBtn {
@@ -346,40 +352,10 @@
 
 /* Black-fill button — used for primary header actions like "新建发布". */
 .solidBtn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   height: 36px;
   min-height: 36px;
   flex-shrink: 0;
-  padding: 0 18px;
-  border: 0;
   border-radius: var(--radius-pill);
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--ease-out),
-    transform 140ms var(--ease-out);
-}
-
-.solidBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
-}
-
-.solidBtn:active:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 92%, #fff);
-  transform: translateY(1px);
-}
-
-.solidBtn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .tableScroll {
@@ -638,24 +614,7 @@
 }
 
 .confirmOk {
-  padding: 7px 18px;
-  border: 0;
   border-radius: var(--radius-pill, 999px);
-  background: var(--accent, var(--text-strong));
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.confirmOk:hover:not(:disabled) {
-  background: var(--accent-strong, #353535);
-}
-
-.confirmOk:active:not(:disabled) {
-  background: var(--text, #202020);
 }
 
 .confirmDanger,
@@ -1319,16 +1278,6 @@
 .pluginCardAction:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.pluginCardActionPrimary {
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  border-color: var(--text-strong);
-}
-
-.pluginCardActionPrimary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
 }
 
 .pluginCardError {

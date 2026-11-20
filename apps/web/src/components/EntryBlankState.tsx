@@ -40,7 +40,7 @@ export function EntryBlankState({
       <div className="entry-blank">
         <BlankMark />
         <p className="entry-blank__desc">{description}</p>
-        <button type="button" className="entry-blank__cta" onClick={onCreate}>
+        <button type="button" className="primary entry-blank__cta" onClick={onCreate}>
           <Icon name="plus" size={15} /> {actionLabel}
         </button>
       </div>

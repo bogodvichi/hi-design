@@ -32,6 +32,7 @@ import {
  type RunContextSelection,
  type ProjectScenarioTaskProfile,
  type WorkspaceCollabContext,
+  type WorkspaceDirectoryItem,
  type WorkspaceProjectSummary,
 } from '@open-design/contracts';
 import type { OpenDesignHostProjectImportSuccess } from '@open-design/host';
@@ -86,7 +87,9 @@ import { DesignsTab } from './DesignsTab';
 import { EntryNavRail, type EntryView as EntryViewKind } from './EntryNavRail';
 import {
  buildProjectSearchCatalog,
+ buildWorkspaceSearchCatalog,
  ProjectSearchModal,
+useStableProjectSearchCatalog,
 } from './ProjectSearchModal';
 import {
  CloudSignInTip,
@@ -142,10 +145,12 @@ notifyTeamProjectsChanged,
 notifyWorkspaceBillingRefresh,
 notifyWorkspaceContextRefresh,
 currentWorkspaceAccountGeneration,
+readWorkspaceDirectoryForCurrentGeneration,
 resolveBoundProjectWorkspaceContext,
 useTeamProjects,
 useWorkspaceBillingResponse,
 useWorkspaceContext,
+workspaceDirectoryItemFromContext,
 workspaceResourceReadContext,
 workspaceBillingBalanceUsd,
 workspaceBillingSummaryForContext,
@@ -776,7 +781,6 @@ const amrAuthRequired =
    sharedFallbackName: t('recentProjects.sharedProjectFallbackName'),
    isShared: isSharedProject,
  });
- const projectSearchProjects = buildProjectSearchCatalog(draftProjectsList, allProjectsList);
  // Bump this counter after enriching localStorage recent metadata so
  // `homeProjectsList` re-reads localStorage and re-renders the strip.
  const [recentlyOpenedVersion, bumpRecentlyOpened] = useState(0);
@@ -914,6 +918,23 @@ const homeProjectsList = useMemo(
   },
   [projects, teamProjects.projects, workspaceContext, selfSharedSpaceMemberId, sharedSpaceTeamId, recentlyOpenedVersion],
 );
+ // "Recent tasks" means the newest project records, not recently-opened
+ // records. The fallback only covers a workspace scope with no local rows yet.
+ const projectSearchProjects = useMemo(
+  () => buildProjectSearchCatalog(
+    draftProjectsList,
+    allProjectsList,
+    projects,
+  ),
+  [draftProjectsList, allProjectsList, projects],
+ );
+ // Route and Workspace switches can legitimately empty the active list while
+ // it reloads. Keep the authoritative catalogs already observed for this
+ // account so ⌘K remains a task catalog, not a view-dependent catalog.
+ const stableProjectSearchProjects = useStableProjectSearchCatalog(
+  projectSearchProjects,
+  currentWorkspaceAccountGeneration(),
+ );
  // projectId → sharing member id, so a card in the 全部项目 / 草稿 grids can
  // resolve "{creator}创建" against the member directory. A project absent here
  // is the member's own local project → "我创建".
@@ -1204,7 +1225,45 @@ const homeProjectsList = useMemo(
  // App now also keeps this shell mounted behind project/tool tabs.
  const [railOpen, setRailOpen] = useState<boolean>(readStoredRailOpen);
  const [projectSearchOpen, setProjectSearchOpen] = useState(false);
+ const [projectSearchWorkspaceItems, setProjectSearchWorkspaceItems] = useState<
+   WorkspaceDirectoryItem[]
+ >(() => (
+   workspaceContext ? [workspaceDirectoryItemFromContext(workspaceContext)] : []
+ ));
  const [inviteOpen, setInviteOpen] = useState(false);
+
+ const openProjectSearch = useCallback(() => {
+   const read = beginWorkspaceScopedRead(workspaceContextRef.current);
+   const current = read.context
+     ? workspaceDirectoryItemFromContext(read.context)
+     : null;
+   setProjectSearchWorkspaceItems(current ? [current] : []);
+   setProjectSearchOpen(true);
+   if (!read.context) return;
+
+   void readWorkspaceDirectoryForCurrentGeneration()
+     .then((directory) => {
+       if (!current || !read.isStillCurrent(workspaceContextRef.current)) return;
+       setProjectSearchWorkspaceItems(
+        buildWorkspaceSearchCatalog(
+          [current, ...(directory.items ?? [])],
+          sharedSpaceTeamId,
+        ),
+       );
+     })
+     .catch(() => {
+       // The current Workspace seed already keeps the search usable offline.
+     });
+ }, [sharedSpaceTeamId]);
+
+ const openWorkspaceFromSearch = useCallback((workspace: WorkspaceDirectoryItem) => {
+   if (workspace.isSharedSpace === true) return;
+   if (workspace.workspaceType === 'team') {
+     navigate({ kind: 'home', view: 'team-space', teamId: workspace.workspaceId });
+     return;
+   }
+   navigate({ kind: 'home', view: 'personal-all' });
+ }, []);
 
  // ⌘K / Ctrl+K opens the project search palette — same as clicking the rail
  // search box. ⌘B / Ctrl+B toggles the nav rail — same as the pinned Home
@@ -1226,7 +1285,7 @@ const homeProjectsList = useMemo(
      }
      if ((event.metaKey || event.ctrlKey) && (event.key === 'k' || event.key === 'K')) {
        event.preventDefault();
-       setProjectSearchOpen(true);
+       openProjectSearch();
        return;
      }
      const primary = isMacPlatform()
@@ -1244,7 +1303,7 @@ const homeProjectsList = useMemo(
    };
    document.addEventListener('keydown', onKey);
    return () => document.removeEventListener('keydown', onKey);
- }, [active]);
+ }, [active, openProjectSearch]);
  useEffect(() => {
    if (!active) return;
    writeStoredRailOpen(railOpen);
@@ -1765,7 +1824,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            });
            openNewProject();
          }}
-         onOpenSearch={() => setProjectSearchOpen(true)}
+         onOpenSearch={openProjectSearch}
          open={railOpen}
          topRightActive={active}
          topRightSlot={
@@ -1800,13 +1859,16 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          <ProjectSearchModal
            // Search spans personal drafts plus the shared workspace catalog.
            // The pull-first handler still opens not-yet-local shared projects.
-           projects={projectSearchProjects}
+           projects={stableProjectSearchProjects}
+           workspaceItems={projectSearchWorkspaceItems}
            workspaceContext={workspaceContext}
+          sharedSpaceTeamId={sharedSpaceTeamId}
            onOpenProject={handleOpenAllProjects}
+           onOpenWorkspace={openWorkspaceFromSearch}
            onClose={() => setProjectSearchOpen(false)}
          />
        ) : null}
-       <main className="entry-main entry-main--scroll" ref={entryMainScrollRef}>
+       <main className={`entry-main entry-main--scroll${view === 'team-space' && entryRoute.tab === 'library' ? ' entry-main--library' : ''}`} ref={entryMainScrollRef}>
          {/* #5517: no entry topbar. The rail toggle is the pinned Home tab in
              the workspace tabs bar (entryRailBridge), the updater popup host
              lives in the rail footer, and everything below is fixed-position
@@ -1859,7 +1921,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
                onOpenNewProject={(tab) => {
                  openNewProject(tab);
                }}
-               onStartBlankProject={() => startBlankProjectFromRail()}
+                onOpenNewTeam={() => {
+                  window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
+                }}
+               onStartBlankProject={startBlankProjectFromRail}
                promptHandoff={homePromptHandoff}
                isSharedProject={isSharedProject}
                onProjectShared={markProjectShared}
@@ -3437,7 +3502,7 @@ function OnboardingView({
            <p className="onboarding-cloud__body">{t('settings.onboardingCloudBody')}</p>
            <button
              type="button"
-             className="onboarding-cloud__primary"
+             className="primary onboarding-cloud__primary"
              onClick={() => {
                if (amrStatusResolving) return;
                if (amrSignedIn) {
@@ -3491,7 +3556,7 @@ function OnboardingView({
                </span>
                <div className="amr-login-activation__actions">
                  <a
-                   className="amr-login-activation__open"
+                   className="primary amr-login-activation__open"
                    href={amrStatus.activationUrl}
                    target="_blank"
                    rel="noopener noreferrer"
@@ -3641,7 +3706,7 @@ function OnboardingView({
            </div>
            <button
              type="button"
-             className="onboarding-cloud__primary"
+             className="primary onboarding-cloud__primary"
              onClick={continueWithModelSource}
            >
              {t('settings.onboardingContinue')}
@@ -3774,7 +3839,7 @@ function OnboardingView({
            ) : null}
            <button
              type="button"
-             className={`onboarding-view__primary${connectGateTooltip ? ' od-tooltip' : ''}`}
+             className={`primary onboarding-view__primary${connectGateTooltip ? ' od-tooltip' : ''}`}
              onClick={handlePrimaryAction}
              disabled={amrLoginPending || amrLoginCancelPending || connectStepTestRunning}
              aria-disabled={connectStepBlocked || undefined}

@@ -87,11 +87,11 @@ function presentationFrame(): HTMLIFrameElement {
 }
 
 async function enterPresentation(mode: 'tab' | 'fullscreen' = 'tab') {
-  const trigger = document.querySelector('.present-trigger');
+  const trigger = document.querySelector('button[aria-label="More"]');
   if (!(trigger instanceof HTMLButtonElement)) throw new Error('present trigger not rendered');
   fireEvent.click(trigger);
   const menuItem = await screen.findByRole('menuitem', {
-    name: mode === 'tab' ? /In this tab|在当前标签页/i : /Fullscreen|全屏/i,
+    hidden: true, name: /Present in current tab|当前标签页演示/i,
   });
   fireEvent.click(menuItem);
   await waitFor(() => expect(document.querySelector('.present-overlay')).not.toBeNull());
@@ -178,7 +178,7 @@ describe('FileViewer presentation comments', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
 
     const buttons = overlay().querySelectorAll('button');
@@ -218,7 +218,6 @@ describe('FileViewer presentation comments', () => {
 
   it.each([
     ['in-tab', 'tab'],
-    ['fullscreen', 'fullscreen'],
   ] as const)(
     'renders %s presentation targets, locks current-page filtering, and ignores competing messages from the background preview',
     async (_modeName, mode) => {
@@ -260,7 +259,7 @@ describe('FileViewer presentation comments', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation(mode);
     fireEvent.click(screen.getByTestId('present-comment-toggle'));
 
@@ -342,7 +341,7 @@ describe('FileViewer presentation comments', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
     fireEvent.click(screen.getByTestId('present-comment-toggle'));
     await waitFor(() => expect(screen.getByTestId('comment-side-dock')).toBeTruthy());

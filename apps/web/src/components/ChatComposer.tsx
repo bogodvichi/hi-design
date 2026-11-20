@@ -3493,7 +3493,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             {showStopButton ? (
               <button
                 type="button"
-                className="composer-send stop"
+                className="primary composer-send stop"
                 onClick={onStop}
                 aria-label={t('chat.stop')}
               >
@@ -3507,7 +3507,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             {showSendButton ? (
               <button
                 type="button"
-                className="composer-send od-tooltip"
+                className="primary primary-icon composer-send od-tooltip"
                 data-testid="chat-send"
                 onClick={() => {
                   trackChatPanelClick(analytics.track, {

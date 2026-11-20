@@ -17,12 +17,19 @@ module.exports = app => {
   router.post('/hdw/api/auth/sso-credential/decrypt', controller.api.ssoCredential.decrypt);
   router.all('/hdw/api/mcp/himind', controller.api.himindMcpProxy.forward);
   // api:team // 团队管理
+  router.get('/hdw/api/team/check-name', access('team', 'checkName'), controller.api.team.checkName);
   router.post('/hdw/api/team/add', access('team', 'add'), controller.api.team.add);
   router.del('/hdw/api/team/:workspace_id', access('team', 'del'), controller.api.team.del);
   router.post('/hdw/api/team/rename', access('team', 'rename'), controller.api.team.rename);
   router.post('/hdw/api/team/invite', access('team', 'invite'), controller.api.team.invite);
   router.get('/hdw/api/team/my', access('team', 'myTeams'), controller.api.team.myTeams);
   router.get('/hdw/api/team/:workspace_id', access('team', 'detail'), controller.api.team.detail);
+  router.get('/hdw/api/team/:workspace_id/git-refs', access('team', 'listGitRefs'), controller.api.team.listGitRefs);
+  router.get('/hdw/api/team/:workspace_id/git-refs/check', access('team', 'checkGitRef'), controller.api.team.checkGitRef);
+  router.post('/hdw/api/team/:workspace_id/git-refs', access('team', 'addGitRef'), controller.api.team.addGitRef);
+  router.post('/hdw/api/team/:workspace_id/git-refs/update', access('team', 'updateGitRef'), controller.api.team.updateGitRef);
+  router.del('/hdw/api/team/:workspace_id/git-refs', access('team', 'deleteGitRef'), controller.api.team.deleteGitRef);
+  router.get('/hdw/api/team/:workspace_id/git-branches', access('team', 'listGitBranches'), controller.api.team.listGitBranches);
   router.get('/hdw/api/team/:workspace_id/members', access('team', 'members'), controller.api.team.members);
   router.get('/hdw/api/team/:workspace_id/member/check', access('team', 'checkMember'), controller.api.team.checkMember);
   router.get('/hdw/api/team/:workspace_id/member/:workspace_member_id', access('team', 'memberDetail'), controller.api.team.memberDetail);

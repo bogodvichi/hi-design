@@ -1025,6 +1025,16 @@ function createPendingHtml(): string {
         display: flex;
         justify-content: center;
       }
+      body::before {
+        content: "";
+        position: fixed;
+        top: 0;
+        right: 0;
+        left: 0;
+        height: 52px;
+        z-index: 1;
+        -webkit-app-region: drag;
+      }
       video {
         background: #f2f4f5;
         height: auto;

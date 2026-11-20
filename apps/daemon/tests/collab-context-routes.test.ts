@@ -428,6 +428,37 @@ describe('collab context routes', () => {
     });
   });
 
+  it('adds local task activity to directory rows without replacing newer upstream time', async () => {
+    const readWorkspaceActivity = vi.fn(() => new Map([
+      ['wm-1', 2_000],
+      ['ws-local-only', 3_000],
+    ]));
+    const api = await startContextServer({
+      fetchWorkspaceDirectory: async () => ({
+        ok: true,
+        items: [
+          { ...TEAM_DIRECTORY_ITEM, updatedAt: 5_000 },
+          {
+            ...TEAM_DIRECTORY_ITEM,
+            workspaceId: 'ws-local-only',
+            workspaceName: 'Local activity',
+            workspaceMemberId: 'wm-local-only',
+          },
+        ],
+      }),
+      readWorkspaceActivity,
+    });
+
+    const response = await api.req('/api/workspace/directory');
+
+    expect(response.status).toBe(200);
+    expect(response.body.items).toEqual([
+      expect.objectContaining({ workspaceId: 'wm-1', updatedAt: 5_000 }),
+      expect.objectContaining({ workspaceId: 'ws-local-only', updatedAt: 3_000 }),
+    ]);
+    expect(readWorkspaceActivity).toHaveBeenCalledOnce();
+  });
+
   it('returns AMR_AUTH_REQUIRED when workspace selection encounters expired credentials', async () => {
     const api = await startContextServer({
       fetchWorkspaceDirectory: async () => ({

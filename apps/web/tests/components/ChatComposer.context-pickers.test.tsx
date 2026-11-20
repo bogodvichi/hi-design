@@ -857,7 +857,7 @@ describe('ChatComposer context pickers', () => {
 
     fireEvent.click(screen.getByTestId('working-dir-trigger'));
     expect(screen.getByTestId('working-dir-panel')).toHaveAttribute('data-placement', 'up');
-    expect(screen.getByRole('note').textContent).toMatch(/read|读取/i);
+    expect(screen.queryByRole('note')).toBeNull();
     fireEvent.click(screen.getByTestId('working-dir-clear'));
 
     await waitFor(() => {
