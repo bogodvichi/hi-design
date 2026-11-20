@@ -88,6 +88,7 @@ import {
  buildProjectSearchCatalog,
  buildWorkspaceSearchCatalog,
  ProjectSearchModal,
+useStableProjectSearchCatalog,
 } from './ProjectSearchModal';
 import {
  CloudSignInTip,
@@ -777,7 +778,6 @@ const amrAuthRequired =
    sharedFallbackName: t('recentProjects.sharedProjectFallbackName'),
    isShared: isSharedProject,
  });
- const projectSearchProjects = buildProjectSearchCatalog(draftProjectsList, allProjectsList);
  // Bump this counter after enriching localStorage recent metadata so
  // `homeProjectsList` re-reads localStorage and re-renders the strip.
  const [recentlyOpenedVersion, bumpRecentlyOpened] = useState(0);
@@ -915,6 +915,23 @@ const homeProjectsList = useMemo(
   },
   [projects, teamProjects.projects, workspaceContext, selfSharedSpaceMemberId, sharedSpaceTeamId, recentlyOpenedVersion],
 );
+ // "Recent tasks" means the newest project records, not recently-opened
+ // records. The fallback only covers a workspace scope with no local rows yet.
+ const projectSearchProjects = useMemo(
+  () => buildProjectSearchCatalog(
+    draftProjectsList,
+    allProjectsList,
+    projects,
+  ),
+  [draftProjectsList, allProjectsList, projects],
+ );
+ // Route and Workspace switches can legitimately empty the active list while
+ // it reloads. Keep the authoritative catalogs already observed for this
+ // account so ⌘K remains a task catalog, not a view-dependent catalog.
+ const stableProjectSearchProjects = useStableProjectSearchCatalog(
+  projectSearchProjects,
+  currentWorkspaceAccountGeneration(),
+ );
  // projectId → sharing member id, so a card in the 全部项目 / 草稿 grids can
  // resolve "{creator}创建" against the member directory. A project absent here
  // is the member's own local project → "我创建".
@@ -1225,13 +1242,16 @@ const homeProjectsList = useMemo(
      .then((directory) => {
        if (!current || !read.isStillCurrent(workspaceContextRef.current)) return;
        setProjectSearchWorkspaceItems(
-         buildWorkspaceSearchCatalog([current, ...(directory.items ?? [])]),
+        buildWorkspaceSearchCatalog(
+          [current, ...(directory.items ?? [])],
+          sharedSpaceTeamId,
+        ),
        );
      })
      .catch(() => {
        // The current Workspace seed already keeps the search usable offline.
      });
- }, []);
+ }, [sharedSpaceTeamId]);
 
  const openWorkspaceFromSearch = useCallback((workspace: WorkspaceDirectoryItem) => {
    if (workspace.isSharedSpace === true) return;
@@ -1835,9 +1855,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          <ProjectSearchModal
            // Search spans personal drafts plus the shared workspace catalog.
            // The pull-first handler still opens not-yet-local shared projects.
-           projects={projectSearchProjects}
+           projects={stableProjectSearchProjects}
            workspaceItems={projectSearchWorkspaceItems}
            workspaceContext={workspaceContext}
+          sharedSpaceTeamId={sharedSpaceTeamId}
            onOpenProject={handleOpenAllProjects}
            onOpenWorkspace={openWorkspaceFromSearch}
            onClose={() => setProjectSearchOpen(false)}

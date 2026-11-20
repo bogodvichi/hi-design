@@ -10,6 +10,7 @@ import {
   fireEvent,
   render,
   screen,
+  renderHook,
   waitFor,
   within,
 } from '@testing-library/react';
@@ -17,8 +18,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildProjectSearchCatalog,
+  buildStableProjectSearchCatalog,
   PROJECT_SEARCH_RECENT_QUERIES_STORAGE_KEY,
   ProjectSearchModal,
+  useStableProjectSearchCatalog,
 } from '../../src/components/ProjectSearchModal';
 import { I18nProvider } from '../../src/i18n';
 import type { Project } from '../../src/types';
@@ -89,6 +92,7 @@ function renderPalette(
   workspaceContext: WorkspaceCollabContext | null = null,
   workspaceItems: WorkspaceDirectoryItem[] = [],
   onOpenWorkspace = vi.fn(),
+  sharedSpaceTeamId: string | null = null,
 ) {
   render(
     <I18nProvider>
@@ -96,6 +100,7 @@ function renderPalette(
         projects={projects}
         workspaceItems={workspaceItems}
         workspaceContext={workspaceContext}
+        sharedSpaceTeamId={sharedSpaceTeamId}
         onOpenProject={onOpenProject}
         onOpenWorkspace={onOpenWorkspace}
         onClose={onClose}
@@ -111,6 +116,44 @@ function activeName(): string | undefined {
 }
 
 describe('ProjectSearchModal keyboard navigation', () => {
+  it('keeps the last authoritative task catalog while a route reloads the list', () => {
+    const cachedTask = project('cached-task', 'Cached task', 3_000);
+    const freshTask = project('fresh-task', 'Fresh task', 4_000);
+    const { rerender, result } = renderHook(
+      (props: { projects: Project[]; identityKey: number }) =>
+        useStableProjectSearchCatalog(props.projects, props.identityKey),
+      { initialProps: { projects: [cachedTask], identityKey: 1 } },
+    );
+
+    expect(result.current.map((item) => item.id)).toEqual(['cached-task']);
+
+    rerender({ projects: [], identityKey: 1 });
+    expect(result.current.map((item) => item.id)).toEqual(['cached-task']);
+
+    rerender({ projects: [freshTask], identityKey: 1 });
+    expect(result.current.map((item) => item.id)).toEqual(
+      expect.arrayContaining(['cached-task', 'fresh-task']),
+    );
+
+    rerender({ projects: [], identityKey: 2 });
+    expect(result.current).toEqual([]);
+  });
+
+  it('merges cached task catalogs without relying on opened-project records', () => {
+    const cachedTask = project('cached-task', 'Cached task', 3_000);
+    const renamedTask = { ...cachedTask, name: 'Renamed task' };
+    const freshTask = project('fresh-task', 'Fresh task', 4_000);
+
+    expect(
+      buildStableProjectSearchCatalog([freshTask], [cachedTask]).map(
+        (item) => item.id,
+      ),
+    ).toEqual(['cached-task', 'fresh-task']);
+    expect(
+      buildStableProjectSearchCatalog([renamedTask], [cachedTask]),
+    ).toEqual([renamedTask]);
+  });
+
   it('uses the same section title style for recent searches and recent tasks', () => {
     window.localStorage.setItem(
       PROJECT_SEARCH_RECENT_QUERIES_STORAGE_KEY,
@@ -219,7 +262,30 @@ describe('ProjectSearchModal keyboard navigation', () => {
     expect(buildProjectSearchCatalog([localCard], [sharedCard])).toEqual([sharedCard]);
   });
 
-  it('puts projects before tasks and excludes Shared Space results', () => {
+  it('falls back to the project catalog, not opened-project records', () => {
+    const scopedCard = project('scoped-task', 'Scoped task', 2_000);
+    const fallbackCard = project('fallback-task', 'Fallback task', 1_000);
+
+    expect(
+      buildProjectSearchCatalog([], [], [fallbackCard]),
+    ).toEqual([fallbackCard]);
+    expect(buildProjectSearchCatalog([scopedCard], [], [fallbackCard])).toEqual([
+      scopedCard,
+    ]);
+  });
+
+  it('shows no-match feedback only after a query', () => {
+    renderPalette(vi.fn(), vi.fn(), []);
+
+    expect(screen.queryByText('No matches')).toBeNull();
+
+    fireEvent.change(screen.getByTestId('project-search-input'), {
+      target: { value: 'no-such-project' },
+    });
+    expect(screen.getByText('No matches')).toBeTruthy();
+  });
+
+  it('excludes Shared Space by its flag even when the directory omits the ID', () => {
     const workspaceItems = [
       workspace('workspace-normal', 'Design operations'),
       workspace('workspace-irdms', 'Design IRDMS project', {
@@ -264,6 +330,31 @@ describe('ProjectSearchModal keyboard navigation', () => {
     expect(
       screen.queryByTestId('project-search-workspace-workspace-shared'),
     ).toBeNull();
+  });
+
+  it('excludes Shared Space by its workspace ID even when the flag is missing', () => {
+    const workspaceItems = [
+      workspace('workspace-normal', 'Design operations'),
+      workspace('workspace-shared-id', 'Design Shared Space'),
+    ];
+    renderPalette(
+      vi.fn(),
+      vi.fn(),
+      PROJECTS,
+      WORKSPACE_CONTEXT,
+      workspaceItems,
+      vi.fn(),
+      'workspace-shared-id',
+    );
+
+    fireEvent.change(screen.getByTestId('project-search-input'), {
+      target: { value: 'Design' },
+    });
+
+    expect(screen.getAllByRole('option').map((result) =>
+      result.getAttribute('data-testid'))).toEqual([
+      'project-search-workspace-workspace-normal',
+    ]);
   });
 
   it('shows a relative updated time for projects when one is available', () => {

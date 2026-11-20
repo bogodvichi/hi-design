@@ -30,7 +30,7 @@ function renderProjectConfig(overrides: Partial<Parameters<typeof ProjectConfigD
         teamId="team-1"
         title="Loaded project"
         workspaceContext={workspaceContext}
-        operator={{ memberId: 'member-1' }}
+        operator={{ memberId: 'member-1', role: 'owner' }}
         {...overrides}
       />
     </I18nProvider>,
@@ -129,6 +129,30 @@ describe('ProjectConfigDialog', () => {
     expect(nameInput.getAttribute('aria-invalid')).toBe('true');
     expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('locks editing for non-admin members', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      code: 0,
+      data: { workspace_name: 'Loaded project', description: '' },
+    })));
+
+    renderProjectConfig({
+      operator: { memberId: 'member-1', role: 'member' },
+    });
+
+    const nameInput = await screen.findByLabelText('项目名称');
+    const descriptionInput = screen.getByLabelText('项目描述');
+    const linkButton = screen.getByRole('button', { name: '关联项目' });
+    const saveButton = screen.getByRole('button', { name: '保存' });
+    expect((nameInput as HTMLInputElement).disabled).toBe(true);
+    expect((descriptionInput as HTMLTextAreaElement).disabled).toBe(true);
+    expect((linkButton as HTMLButtonElement).disabled).toBe(true);
+    expect((saveButton as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
+    expect(await screen.findByTestId('project-config-git-empty')).toBeTruthy();
+    expect((screen.getByRole('button', { name: '添加仓库' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('fetches remote branches after URL change and saves a validated repository', async () => {

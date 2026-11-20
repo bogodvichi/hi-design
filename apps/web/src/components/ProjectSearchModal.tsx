@@ -31,6 +31,7 @@ interface Props {
   projects: Project[];
   workspaceItems?: readonly WorkspaceDirectoryItem[];
   workspaceContext?: WorkspaceCollabContext | null;
+  sharedSpaceTeamId?: string | null;
   onOpenProject: (id: string) => Promise<boolean> | Promise<void> | boolean | void;
   onOpenWorkspace: (workspace: WorkspaceDirectoryItem) => void;
   onClose: () => void;
@@ -103,11 +104,13 @@ function withRecentSearch(searches: readonly string[], value: string): string[] 
  */
 export function buildWorkspaceSearchCatalog(
   items: readonly WorkspaceDirectoryItem[],
+  sharedSpaceTeamId?: string | null,
 ): WorkspaceDirectoryItem[] {
   const byId = new Map<string, WorkspaceDirectoryItem>();
   for (const item of items) {
     if (
       item.isSharedSpace === true
+      || (Boolean(sharedSpaceTeamId) && item.workspaceId === sharedSpaceTeamId)
       || item.memberStatus !== 'active'
       || item.lifecycleState === 'deleted'
       || !item.workspaceId.trim()
@@ -123,21 +126,61 @@ export function buildWorkspaceSearchCatalog(
  * Search spans both personal drafts and the shared workspace catalog. Shared
  * cards win if a project temporarily appears in both lists because they carry
  * the authoritative workspace-facing title and metadata.
+ * Fallback project records keep the newest tasks visible when the scoped
+ * workspace catalogs have no local rows yet.
  */
 export function buildProjectSearchCatalog(
   draftProjects: readonly Project[],
   sharedProjects: readonly Project[],
+  fallbackProjects: readonly Project[] = [],
 ): Project[] {
   const projectsById = new Map<string, Project>();
   for (const project of draftProjects) projectsById.set(project.id, project);
   for (const project of sharedProjects) projectsById.set(project.id, project);
+  if (projectsById.size === 0) {
+    for (const project of fallbackProjects) {
+      if (!projectsById.has(project.id)) projectsById.set(project.id, project);
+    }
+  }
   return [...projectsById.values()];
+}
+
+export function buildStableProjectSearchCatalog(
+  projects: readonly Project[],
+  cachedProjects: readonly Project[],
+): Project[] {
+  const projectsById = new Map<string, Project>();
+  for (const project of cachedProjects) projectsById.set(project.id, project);
+  for (const project of projects) projectsById.set(project.id, project);
+  return [...projectsById.values()];
+}
+
+export function useStableProjectSearchCatalog(
+  projects: readonly Project[],
+  identityKey: string | number,
+): Project[] {
+  const cacheRef = useRef<{ identityKey: string | number; projects: Project[] }>({
+    identityKey,
+    projects: [],
+  });
+  const stableProjects = useMemo(() => {
+    const cache = cacheRef.current;
+    const cachedProjects = cache.identityKey === identityKey ? cache.projects : [];
+    return buildStableProjectSearchCatalog(projects, cachedProjects);
+  }, [identityKey, projects]);
+
+  useEffect(() => {
+    cacheRef.current = { identityKey, projects: stableProjects };
+  });
+
+  return stableProjects;
 }
 
 export function ProjectSearchModal({
   projects,
   workspaceItems = EMPTY_WORKSPACE_ITEMS,
   workspaceContext = null,
+  sharedSpaceTeamId = null,
   onOpenProject,
   onOpenWorkspace,
   onClose,
@@ -200,8 +243,8 @@ export function ProjectSearchModal({
   }, [close]);
 
   const searchableWorkspaces = useMemo(
-    () => buildWorkspaceSearchCatalog(workspaceItems),
-    [workspaceItems],
+    () => buildWorkspaceSearchCatalog(workspaceItems, sharedSpaceTeamId),
+    [sharedSpaceTeamId, workspaceItems],
   );
 
   const searchResults = useMemo<ProjectSearchResult[]>(() => {
@@ -357,9 +400,11 @@ export function ProjectSearchModal({
                 : t('projectSearch.recentTasks')
             }
           >
-            {searchResults.length === 0 ? (
-              <div className="project-search-empty">{t('quickSwitcher.noMatches')}</div>
-            ) : (
+            {searchResults.length === 0 && isSearching ? (
+              <div className="project-search-empty">
+                {t('quickSwitcher.noMatches')}
+              </div>
+            ) : searchResults.length > 0 ? (
               searchResults.map((result, index) => {
                 const active = index === activeIndex;
                 if (result.kind === 'workspace') {
@@ -451,7 +496,7 @@ export function ProjectSearchModal({
                   </button>
                 );
               })
-            )}
+            ) : null}
           </div>
         </div>
       </div>
