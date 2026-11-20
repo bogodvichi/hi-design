@@ -30,11 +30,13 @@ export function ModelConnectionForm({
   apiKeyConfigured = false,
   onClose,
   onSavingChange,
+  standalone = false,
 }: {
   initial: ConnectionDraft;
   apiKeyConfigured?: boolean;
   onClose: () => void;
   onSavingChange?: (saving: boolean) => void;
+  standalone?: boolean;
 }) {
   const t = useT();
   const [draft, setDraft] = useState(initial);
@@ -162,7 +164,10 @@ export function ModelConnectionForm({
     }
   };
   return (
-    <fieldset disabled={saving} className={styles.form}>
+    <fieldset
+      disabled={saving}
+      className={`${styles.form} ${standalone ? styles.standalone : ''}`}
+    >
       <div className={styles.fields}>
         <label className="field">
           <span className="field-label">{t('modelConnections.provider')}</span>

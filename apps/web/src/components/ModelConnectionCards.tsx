@@ -23,6 +23,9 @@ export function ModelConnectionCards() {
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const creating = Boolean(
+    draft && !connections.some((connection) => connection.id === draft.id),
+  );
   const orderedConnections = [...connections].sort(
     (a, b) => Number(b.id === 'lanz') - Number(a.id === 'lanz'),
   );
@@ -98,40 +101,42 @@ export function ModelConnectionCards() {
           )}
         </section>
       ))}
-      {draft &&
-        !connections.some((connection) => connection.id === draft.id) && (
-          <section className="agent-card agent-card-installed">
-            <ModelConnectionForm
-              key={draft.id}
-              initial={draft}
-              onSavingChange={setSaving}
-              onClose={() => setDraft(null)}
-            />
-          </section>
-        )}
+      {creating && draft && (
+        <section className="agent-card agent-card-installed">
+          <ModelConnectionForm
+            key={draft.id}
+            initial={draft}
+            standalone
+            onSavingChange={setSaving}
+            onClose={() => setDraft(null)}
+          />
+        </section>
+      )}
       {error && (
         <div role="alert" className={styles.error}>
           {error}
         </div>
       )}
-      <Button
-        className={styles.add}
-        disabled={Boolean(removing) || saving}
-        onClick={() => {
-          setError('');
-          setDraft({
-            id: crypto.randomUUID(),
-            name: 'OpenAI',
-            protocol: 'openai',
-            baseUrl: 'https://api.openai.com/v1',
-            apiKey: '',
-            model: '',
-          });
-        }}
-      >
-        <Icon name="plus" size={18} />
-        {t('modelConnections.add')}
-      </Button>
+      {!creating && (
+        <Button
+          className={styles.add}
+          disabled={Boolean(removing) || saving}
+          onClick={() => {
+            setError('');
+            setDraft({
+              id: crypto.randomUUID(),
+              name: 'OpenAI',
+              protocol: 'openai',
+              baseUrl: 'https://api.openai.com/v1',
+              apiKey: '',
+              model: '',
+            });
+          }}
+        >
+          <Icon name="plus" size={18} />
+          {t('modelConnections.add')}
+        </Button>
+      )}
     </div>
   );
 }
