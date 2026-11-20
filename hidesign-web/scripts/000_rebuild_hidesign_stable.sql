@@ -1,438 +1,813 @@
--- hidesign-stable 建表脚本 (20 张表, 索引均带 _stable 标识)
--- 源: hidesign @ 10.15.68.102:5432 / 合并 001-012 SQL + JS 建表脚本最终状态
+-- hidesign 全量重建脚本
+-- 目标数据库结构以 2026-11-20 的实际 public schema 快照为准。
+-- 仅用于空库或明确允许重建的隔离环境；不包含业务初始化数据。
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '120s';
+SET client_encoding = 'UTF8';
+SET search_path = public;
 
-CREATE OR REPLACE FUNCTION update_updated_at()
-RETURNS TRIGGER AS $$
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
+
+CREATE OR REPLACE FUNCTION public.update_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $function$
 BEGIN
     NEW.updated_at = NOW();
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$function$;
 
--- workspaces
-CREATE TABLE IF NOT EXISTS workspaces (
-    workspace_id        VARCHAR(64)  NOT NULL,
-    workspace_name      VARCHAR(255) NOT NULL,
-    owner_username      VARCHAR(128) NOT NULL,
-    owner_displayname   VARCHAR(128),
-    description         TEXT,
-    owner_email         VARCHAR(255),
-    created_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (workspace_id)
-);
-DROP TRIGGER IF EXISTS trg_workspaces_updated ON workspaces;
-CREATE TRIGGER trg_workspaces_updated BEFORE UPDATE ON workspaces
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+DROP TABLE IF EXISTS public.workspaces CASCADE;
+DROP TABLE IF EXISTS public.workspace_resource_shares CASCADE;
+DROP TABLE IF EXISTS public.workspace_project_shares CASCADE;
+DROP TABLE IF EXISTS public.workspace_members CASCADE;
+DROP TABLE IF EXISTS public.workspace_irdms_refs CASCADE;
+DROP TABLE IF EXISTS public.workspace_git_refs CASCADE;
+DROP TABLE IF EXISTS public.workspace_blob_refs CASCADE;
+DROP TABLE IF EXISTS public.team_projects CASCADE;
+DROP TABLE IF EXISTS public.share_links CASCADE;
+DROP TABLE IF EXISTS public.resources CASCADE;
+DROP TABLE IF EXISTS public.resource_versions CASCADE;
+DROP TABLE IF EXISTS public.resource_version_blobs CASCADE;
+DROP TABLE IF EXISTS public.resource_refs CASCADE;
+DROP TABLE IF EXISTS public.resource_name_registry_state CASCADE;
+DROP TABLE IF EXISTS public.resource_name_registry CASCADE;
+DROP TABLE IF EXISTS public.project_transfers CASCADE;
+DROP TABLE IF EXISTS public.project_comments CASCADE;
+DROP TABLE IF EXISTS public.pending_version_uploads CASCADE;
+DROP TABLE IF EXISTS public.folders CASCADE;
+DROP TABLE IF EXISTS public.folder_shares CASCADE;
+DROP TABLE IF EXISTS public.folder_projects CASCADE;
+DROP TABLE IF EXISTS public.community_user_organizations CASCADE;
+DROP TABLE IF EXISTS public.community_resource_stats CASCADE;
+DROP TABLE IF EXISTS public.community_resource_migrations CASCADE;
+DROP TABLE IF EXISTS public.community_resource_actor_stats CASCADE;
+DROP TABLE IF EXISTS public.community_publisher_profiles CASCADE;
+DROP TABLE IF EXISTS public.community_plugins CASCADE;
+DROP TABLE IF EXISTS public.community_plugin_versions CASCADE;
+DROP TABLE IF EXISTS public.blobs CASCADE;
+DROP SEQUENCE IF EXISTS public.project_comments_seq_seq;
+DROP SEQUENCE IF EXISTS public.workspace_git_refs_id_seq;
 
--- workspace_members
-CREATE TABLE IF NOT EXISTS workspace_members (
-    workspace_id        VARCHAR(64)  NOT NULL,
-    workspace_member_id VARCHAR(64)  NOT NULL,
-    workspace_name      VARCHAR(255) NOT NULL,
-    username            VARCHAR(128) NOT NULL,
-    displayname         VARCHAR(128),
-    email               VARCHAR(255),
-    role                VARCHAR(32)  NOT NULL CHECK (role IN ('owner','admin','member','guest')),
-    created_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    updated_at          TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (workspace_id, workspace_member_id),
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_workspace_members_member_id_stable
-    ON workspace_members(workspace_member_id);
-CREATE INDEX IF NOT EXISTS idx_workspace_members_username_workspace_stable
-    ON workspace_members(username, workspace_id);
-CREATE INDEX IF NOT EXISTS idx_workspace_members_lower_username_workspace_stable
-    ON workspace_members(LOWER(username), workspace_id);
-DROP TRIGGER IF EXISTS trg_workspace_members_updated ON workspace_members;
-CREATE TRIGGER trg_workspace_members_updated BEFORE UPDATE ON workspace_members
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+CREATE SEQUENCE public.project_comments_seq_seq
+    AS bigint
+    INCREMENT BY 1
+    MINVALUE 1
+    MAXVALUE 9223372036854775807
+    START WITH 1
+    CACHE 1
+    NO CYCLE;
 
--- folders
-CREATE TABLE IF NOT EXISTS folders (
-    folder_id        UUID         NOT NULL DEFAULT gen_random_uuid(),
-    folder_pid       UUID,
-    workspace_id     VARCHAR(64)  NOT NULL,
-    folder_name      VARCHAR(255) NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (folder_id),
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-    FOREIGN KEY (folder_pid) REFERENCES folders(folder_id) ON DELETE CASCADE
+CREATE TABLE public.blobs (
+    digest text NOT NULL,
+    size bigint NOT NULL,
+    storage_path text NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT blobs_pkey PRIMARY KEY (digest)
 );
 
--- folder_projects
-CREATE TABLE IF NOT EXISTS folder_projects (
-    folder_id        UUID         NOT NULL,
-    project_id       VARCHAR(64)  NOT NULL,
-    workspace_id     VARCHAR(64)  NOT NULL,
-    created_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (folder_id, project_id),
-    FOREIGN KEY (folder_id) REFERENCES folders(folder_id) ON DELETE CASCADE,
-    FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
+CREATE TABLE public.community_plugin_versions (
+    id text NOT NULL,
+    plugin_id text NOT NULL,
+    version text NOT NULL,
+    archive_digest text NOT NULL,
+    archive_size bigint NOT NULL,
+    archive_integrity text,
+    manifest_digest text,
+    changelog text,
+    deprecated boolean NOT NULL DEFAULT false,
+    yanked boolean NOT NULL DEFAULT false,
+    yank_reason text,
+    yanked_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT community_plugin_versions_pkey PRIMARY KEY (id)
 );
 
--- blobs
-CREATE TABLE IF NOT EXISTS blobs (
-    digest       TEXT PRIMARY KEY,
-    size         BIGINT NOT NULL,
-    storage_path TEXT NOT NULL,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE TABLE public.community_plugins (
+    id text NOT NULL,
+    name text NOT NULL,
+    source text NOT NULL DEFAULT 'hdw-community'::text,
+    publisher_username text NOT NULL,
+    publisher_displayname text,
+    publisher_github text,
+    publisher_url text,
+    homepage text,
+    license text,
+    title text,
+    title_i18n jsonb,
+    description text,
+    description_i18n jsonb,
+    icon text,
+    tags text[] NOT NULL DEFAULT '{}'::text[],
+    capabilities_summary text[] NOT NULL DEFAULT '{}'::text[],
+    prompt text,
+    current_version_id text,
+    status text NOT NULL DEFAULT 'published'::text,
+    deleted_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    cover_digest text,
+    CONSTRAINT community_plugins_pkey PRIMARY KEY (id)
 );
 
--- workspace_blob_refs
-CREATE TABLE IF NOT EXISTS workspace_blob_refs (
-    workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-    digest       TEXT NOT NULL REFERENCES blobs(digest) ON DELETE CASCADE,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (workspace_id, digest)
-);
-CREATE INDEX IF NOT EXISTS idx_workspace_blob_refs_digest_stable
-    ON workspace_blob_refs(digest);
-
--- resources
-CREATE TABLE IF NOT EXISTS resources (
-    id               TEXT PRIMARY KEY,
-    workspace_id     TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-    kind             TEXT NOT NULL DEFAULT 'project',
-    owner_member_id  TEXT NOT NULL,
-    metadata         JSONB,
-    scope            TEXT,
-    deleted_at       TIMESTAMPTZ,
-    created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_resources_workspace_stable
-    ON resources(workspace_id, kind, updated_at DESC) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_resources_owner_stable
-    ON resources(workspace_id, owner_member_id, updated_at DESC) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_resources_scope_stable
-    ON resources(workspace_id, kind, scope, updated_at DESC) WHERE deleted_at IS NULL;
-DROP TRIGGER IF EXISTS trg_resources_updated ON resources;
-CREATE TRIGGER trg_resources_updated BEFORE UPDATE ON resources
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
-
--- resource_versions
-CREATE TABLE IF NOT EXISTS resource_versions (
-    id              TEXT PRIMARY KEY,
-    resource_id     TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
-    manifest_digest TEXT NOT NULL REFERENCES blobs(digest),
-    version         INTEGER NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(resource_id, version)
-);
-CREATE INDEX IF NOT EXISTS idx_resource_versions_resource_stable
-    ON resource_versions(resource_id, version DESC);
-
--- resource_version_blobs
-CREATE TABLE IF NOT EXISTS resource_version_blobs (
-    version_id TEXT NOT NULL REFERENCES resource_versions(id) ON DELETE CASCADE,
-    digest     TEXT NOT NULL REFERENCES blobs(digest) ON DELETE CASCADE,
-    PRIMARY KEY (version_id, digest)
+CREATE TABLE public.community_publisher_profiles (
+    username text NOT NULL,
+    avatar_digest text NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT community_publisher_profiles_pkey PRIMARY KEY (username)
 );
 
--- resource_refs
-CREATE TABLE IF NOT EXISTS resource_refs (
-    resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
-    ref         TEXT NOT NULL DEFAULT 'published',
-    version_id  TEXT NOT NULL REFERENCES resource_versions(id) ON DELETE CASCADE,
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (resource_id, ref)
+CREATE TABLE public.community_resource_actor_stats (
+    resource_type text NOT NULL,
+    resource_id text NOT NULL,
+    actor_key text NOT NULL,
+    preview_count bigint NOT NULL DEFAULT 0,
+    first_preview_at timestamp with time zone,
+    last_preview_at timestamp with time zone,
+    action_count bigint NOT NULL DEFAULT 0,
+    first_action_at timestamp with time zone,
+    last_action_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT community_resource_actor_stats_pkey
+        PRIMARY KEY (resource_type, resource_id, actor_key)
 );
-DROP TRIGGER IF EXISTS trg_resource_refs_updated ON resource_refs;
-CREATE TRIGGER trg_resource_refs_updated BEFORE UPDATE ON resource_refs
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 
--- team_projects
-CREATE TABLE IF NOT EXISTS team_projects (
-    id                      TEXT PRIMARY KEY,
-    workspace_id            TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-    project_id              TEXT NOT NULL,
-    resource_id             TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
-    owner_member_id         TEXT NOT NULL,
-    display_name            TEXT,
-    cover_digest            TEXT,
-    sync_state              TEXT NOT NULL DEFAULT 'pending_upload'
-                            CHECK (sync_state IN ('pending_upload', 'syncing', 'synced', 'failed')),
-    last_synced_version_id  TEXT REFERENCES resource_versions(id),
-    metadata                JSONB,
-    uedro_review_id         TEXT,
-    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(workspace_id, project_id)
+CREATE TABLE public.community_resource_migrations (
+    resource_id text NOT NULL,
+    source_workspace_id text NOT NULL,
+    source_owner_member_id text NOT NULL,
+    target_workspace_id text NOT NULL,
+    target_owner_member_id text NOT NULL,
+    owner_username text NOT NULL,
+    department_id text NOT NULL,
+    department_name text NOT NULL,
+    plan_id text NOT NULL,
+    operator_username text NOT NULL,
+    migrated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT community_resource_migrations_pkey PRIMARY KEY (resource_id)
 );
--- Older installs predate this column; add it idempotently.
-ALTER TABLE team_projects ADD COLUMN IF NOT EXISTS uedro_review_id TEXT;
-CREATE INDEX IF NOT EXISTS idx_team_projects_workspace_stable
-    ON team_projects(workspace_id, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_team_projects_owner_stable
-    ON team_projects(workspace_id, owner_member_id, updated_at DESC);
-DROP TRIGGER IF EXISTS trg_team_projects_updated ON team_projects;
-CREATE TRIGGER trg_team_projects_updated BEFORE UPDATE ON team_projects
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 
--- pending_version_uploads
-CREATE TABLE IF NOT EXISTS pending_version_uploads (
-    id              TEXT PRIMARY KEY,
-    resource_id     TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
-    workspace_id    TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
-    manifest_digest TEXT NOT NULL REFERENCES blobs(digest),
-    version         INTEGER NOT NULL,
-    missing_digests TEXT[] NOT NULL DEFAULT '{}',
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    expires_at      TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '1 hour')
+CREATE TABLE public.community_resource_stats (
+    resource_type text NOT NULL,
+    resource_id text NOT NULL,
+    preview_count bigint NOT NULL DEFAULT 0,
+    preview_user_count bigint NOT NULL DEFAULT 0,
+    action_count bigint NOT NULL DEFAULT 0,
+    action_user_count bigint NOT NULL DEFAULT 0,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT community_resource_stats_pkey PRIMARY KEY (resource_type, resource_id)
 );
-CREATE INDEX IF NOT EXISTS idx_pending_uploads_resource_stable
-    ON pending_version_uploads(resource_id);
-CREATE INDEX IF NOT EXISTS idx_pending_uploads_expires_stable
-    ON pending_version_uploads(expires_at);
 
--- project_transfers
-CREATE TABLE IF NOT EXISTS project_transfers (
-    id                   TEXT PRIMARY KEY,
-    project_id           TEXT NOT NULL,
-    source_workspace_id  TEXT NOT NULL REFERENCES workspaces(workspace_id),
-    target_workspace_id  TEXT NOT NULL REFERENCES workspaces(workspace_id),
-    source_resource_id   TEXT NOT NULL,
-    target_resource_id  TEXT NOT NULL,
-    version_id           TEXT NOT NULL REFERENCES resource_versions(id),
-    transferred_by       TEXT NOT NULL,
-    transferred_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE TABLE public.community_user_organizations (
+    username text NOT NULL,
+    department_id text NOT NULL,
+    department_name text NOT NULL,
+    verified_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT community_user_organizations_pkey PRIMARY KEY (username)
 );
-CREATE INDEX IF NOT EXISTS idx_project_transfers_project_stable
-    ON project_transfers(project_id, transferred_at DESC);
-CREATE INDEX IF NOT EXISTS idx_project_transfers_source_stable
-    ON project_transfers(source_workspace_id, transferred_at DESC);
-CREATE INDEX IF NOT EXISTS idx_project_transfers_target_stable
-    ON project_transfers(target_workspace_id, transferred_at DESC);
--- 审计日志持久化: 移除 FK 约束, 不阻止工作空间删除
-ALTER TABLE project_transfers DROP CONSTRAINT IF EXISTS project_transfers_source_workspace_id_fkey;
-ALTER TABLE project_transfers DROP CONSTRAINT IF EXISTS project_transfers_target_workspace_id_fkey;
-ALTER TABLE project_transfers DROP CONSTRAINT IF EXISTS project_transfers_version_id_fkey;
 
--- community_plugins
-CREATE TABLE IF NOT EXISTS community_plugins (
-    id                      TEXT PRIMARY KEY,
-    name                    TEXT NOT NULL,
-    source                  TEXT NOT NULL DEFAULT 'hdw-community',
-    publisher_username      TEXT NOT NULL,
-    publisher_displayname   TEXT,
-    publisher_github        TEXT,
-    publisher_url           TEXT,
-    homepage                TEXT,
-    license                 TEXT,
-    title                   TEXT,
-    title_i18n              JSONB,
-    description             TEXT,
-    description_i18n        JSONB,
-    icon                    TEXT,
-    tags                    TEXT[] NOT NULL DEFAULT '{}',
-    capabilities_summary    TEXT[] NOT NULL DEFAULT '{}',
-    prompt                  TEXT,
-    current_version_id      TEXT,
-    status                  TEXT NOT NULL DEFAULT 'published'
-                            CHECK (status IN ('published', 'unlisted', 'yanked')),
-    deleted_at              TIMESTAMPTZ,
-    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE TABLE public.folder_shares (
+    folder_id character varying(64) NOT NULL,
+    recipient_member_id character varying(64) NOT NULL,
+    shared_by_username character varying(255),
+    shared_by_member_id character varying(64),
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT folder_shares_pkey PRIMARY KEY (folder_id, recipient_member_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_community_plugins_name_stable
-    ON community_plugins(name) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_community_plugins_tags_stable
-    ON community_plugins USING GIN (tags)
-    WHERE deleted_at IS NULL AND status = 'published';
-CREATE INDEX IF NOT EXISTS idx_community_plugins_publisher_stable
-    ON community_plugins(publisher_username, created_at DESC) WHERE deleted_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_community_plugins_updated_stable
-    ON community_plugins(updated_at DESC)
-    WHERE deleted_at IS NULL AND status = 'published';
-DROP TRIGGER IF EXISTS trg_community_plugins_updated ON community_plugins;
-CREATE TRIGGER trg_community_plugins_updated BEFORE UPDATE ON community_plugins
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
 
--- Durable public avatar for each community publisher. Avatar bytes live in
--- the shared content-addressed blob store and remain available after logout.
-CREATE TABLE IF NOT EXISTS community_publisher_profiles (
-    username        TEXT PRIMARY KEY,
-    avatar_digest   TEXT NOT NULL REFERENCES blobs(digest),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE TABLE public.folders (
+    folder_id character varying(64) NOT NULL DEFAULT gen_random_uuid(),
+    folder_pid character varying(64),
+    workspace_id character varying(64) NOT NULL,
+    folder_name character varying(255) NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    recipient_member_id text,
+    owner_member_id text,
+    CONSTRAINT workspace_folders_pkey PRIMARY KEY (folder_id)
 );
-CREATE INDEX IF NOT EXISTS idx_community_publisher_profiles_avatar_stable
-    ON community_publisher_profiles(avatar_digest);
 
--- community_plugin_versions
-CREATE TABLE IF NOT EXISTS community_plugin_versions (
-    id                  TEXT PRIMARY KEY,
-    plugin_id           TEXT NOT NULL REFERENCES community_plugins(id) ON DELETE CASCADE,
-    version             TEXT NOT NULL,
-    archive_digest      TEXT NOT NULL REFERENCES blobs(digest),
-    archive_size        BIGINT NOT NULL,
-    archive_integrity   TEXT,
-    manifest_digest     TEXT,
-    changelog           TEXT,
-    deprecated          BOOLEAN NOT NULL DEFAULT FALSE,
-    yanked              BOOLEAN NOT NULL DEFAULT FALSE,
-    yank_reason         TEXT,
-    yanked_at           TIMESTAMPTZ,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(plugin_id, version)
+CREATE TABLE public.pending_version_uploads (
+    id text NOT NULL,
+    resource_id text NOT NULL,
+    workspace_id text NOT NULL,
+    manifest_digest text NOT NULL,
+    version integer NOT NULL,
+    missing_digests text[] NOT NULL DEFAULT '{}'::text[],
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    expires_at timestamp with time zone NOT NULL DEFAULT (now() + '01:00:00'::interval),
+    CONSTRAINT pending_version_uploads_pkey PRIMARY KEY (id)
 );
-CREATE INDEX IF NOT EXISTS idx_community_plugin_versions_plugin_stable
-    ON community_plugin_versions(plugin_id, created_at DESC);
--- 循环 FK: community_plugins.current_version_id -> community_plugin_versions.id
-ALTER TABLE community_plugins
-    DROP CONSTRAINT IF EXISTS community_plugins_current_version_id_fkey;
-ALTER TABLE community_plugins
+
+CREATE TABLE public.project_comments (
+    id text NOT NULL,
+    team_id text NOT NULL,
+    project_id text NOT NULL,
+    conversation_id text NOT NULL,
+    member_id text NOT NULL,
+    seq bigint NOT NULL DEFAULT nextval('project_comments_seq_seq'::regclass),
+    note text NOT NULL,
+    file_path text NOT NULL,
+    element_id text NOT NULL,
+    selector text NOT NULL,
+    label text NOT NULL,
+    text text NOT NULL,
+    html_hint text NOT NULL,
+    position jsonb NOT NULL,
+    style jsonb,
+    selection_kind text,
+    member_count integer,
+    pod_members jsonb,
+    slide_index integer,
+    attachments jsonb,
+    status text NOT NULL,
+    anchor_state text,
+    anchored_version integer,
+    last_good_position jsonb,
+    created_at bigint NOT NULL,
+    updated_at bigint NOT NULL,
+    deleted boolean NOT NULL DEFAULT false,
+    parent_id text,
+    root_comment_id text,
+    displayname text,
+    username text,
+    CONSTRAINT project_comments_pkey PRIMARY KEY (team_id, project_id, id)
+);
+
+ALTER SEQUENCE public.project_comments_seq_seq
+    OWNED BY public.project_comments.seq;
+
+CREATE TABLE public.project_transfers (
+    id text NOT NULL,
+    project_id text NOT NULL,
+    source_workspace_id text NOT NULL,
+    target_workspace_id text NOT NULL,
+    source_resource_id text NOT NULL,
+    target_resource_id text NOT NULL,
+    version_id text NOT NULL,
+    transferred_by text NOT NULL,
+    transferred_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT project_transfers_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.resource_name_registry (
+    resource_id text NOT NULL,
+    kind text NOT NULL,
+    normalized_name text NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT resource_name_registry_pkey PRIMARY KEY (resource_id)
+);
+
+CREATE TABLE public.resource_name_registry_state (
+    id text NOT NULL,
+    ready boolean NOT NULL DEFAULT false,
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT resource_name_registry_state_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.resource_refs (
+    resource_id text NOT NULL,
+    ref text NOT NULL DEFAULT 'published'::text,
+    version_id text NOT NULL,
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT resource_refs_pkey PRIMARY KEY (resource_id, ref)
+);
+
+CREATE TABLE public.resource_version_blobs (
+    version_id text NOT NULL,
+    digest text NOT NULL,
+    CONSTRAINT resource_version_blobs_pkey PRIMARY KEY (version_id, digest)
+);
+
+CREATE TABLE public.resource_versions (
+    id text NOT NULL,
+    resource_id text NOT NULL,
+    manifest_digest text NOT NULL,
+    version integer NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT resource_versions_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.resources (
+    id text NOT NULL,
+    workspace_id text NOT NULL,
+    kind text NOT NULL DEFAULT 'project'::text,
+    owner_member_id text NOT NULL,
+    metadata jsonb,
+    deleted_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    scope text,
+    CONSTRAINT resources_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.share_links (
+    id text NOT NULL,
+    token text NOT NULL,
+    project_id text NOT NULL,
+    workspace_id text NOT NULL,
+    resource_id text NOT NULL,
+    version_id text NOT NULL,
+    html_digest text NOT NULL,
+    display_name text,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT share_links_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.team_projects (
+    id text NOT NULL,
+    workspace_id text NOT NULL,
+    project_id text NOT NULL,
+    resource_id text NOT NULL,
+    owner_member_id text NOT NULL,
+    display_name text,
+    sync_state text NOT NULL DEFAULT 'pending_upload'::text,
+    last_synced_version_id text,
+    metadata jsonb,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    cover_digest text,
+    folder_id character varying(64),
+    uedro_review_id text,
+    CONSTRAINT team_projects_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.workspace_blob_refs (
+    workspace_id text NOT NULL,
+    digest text NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT workspace_blob_refs_pkey PRIMARY KEY (workspace_id, digest)
+);
+
+CREATE TABLE public.workspace_git_refs (
+    id bigint GENERATED ALWAYS AS IDENTITY,
+    workspace_id character varying(64) NOT NULL,
+    git_url text NOT NULL,
+    git_branch_name text NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT workspace_git_refs_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.workspace_irdms_refs (
+    workspace_id character varying(64) NOT NULL,
+    irdms_project_id text NOT NULL,
+    description text,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT workspace_irdms_refs_pkey PRIMARY KEY (workspace_id)
+);
+
+CREATE TABLE public.workspace_members (
+    workspace_id character varying(64) NOT NULL,
+    workspace_member_id character varying(64) NOT NULL,
+    username character varying(128) NOT NULL,
+    displayname character varying(128),
+    email character varying(255),
+    role character varying(32) NOT NULL,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT workspace_members_pkey PRIMARY KEY (workspace_id, workspace_member_id)
+);
+
+CREATE TABLE public.workspace_project_shares (
+    id text NOT NULL DEFAULT gen_random_uuid(),
+    project_id text NOT NULL,
+    home_workspace_id text NOT NULL,
+    shared_space_id text NOT NULL,
+    recipient_member_id text NOT NULL,
+    recipient_username text NOT NULL,
+    created_by_member_id text,
+    created_by_username text,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    created_by_displayname text,
+    folder_id text,
+    CONSTRAINT workspace_project_shares_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.workspace_resource_shares (
+    id text NOT NULL,
+    resource_id text NOT NULL,
+    kind text NOT NULL DEFAULT 'skill'::text,
+    home_workspace_id text NOT NULL,
+    shared_space_id text NOT NULL,
+    recipient_member_id text NOT NULL,
+    recipient_username text NOT NULL,
+    created_by_member_id text,
+    created_by_username text,
+    created_by_displayname text,
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    CONSTRAINT workspace_resource_shares_pkey PRIMARY KEY (id)
+);
+
+CREATE TABLE public.workspaces (
+    workspace_id character varying(64) NOT NULL,
+    workspace_name character varying(255) NOT NULL,
+    owner_username character varying(128) NOT NULL,
+    owner_displayname character varying(128),
+    created_at timestamp with time zone NOT NULL DEFAULT now(),
+    updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    description text,
+    CONSTRAINT workspaces_pkey PRIMARY KEY (workspace_id)
+);
+
+ALTER TABLE public.community_plugin_versions
+    ADD CONSTRAINT community_plugin_versions_archive_digest_fkey
+    FOREIGN KEY (archive_digest) REFERENCES public.blobs(digest);
+ALTER TABLE public.community_plugin_versions
+    ADD CONSTRAINT community_plugin_versions_plugin_id_fkey
+    FOREIGN KEY (plugin_id) REFERENCES public.community_plugins(id) ON DELETE CASCADE;
+ALTER TABLE public.community_plugin_versions
+    ADD CONSTRAINT community_plugin_versions_plugin_id_version_key
+    UNIQUE (plugin_id, version);
+ALTER TABLE public.community_plugins
+    ADD CONSTRAINT community_plugins_status_check
+    CHECK (status = ANY (ARRAY['published'::text, 'unlisted'::text, 'yanked'::text]));
+ALTER TABLE public.community_plugins
     ADD CONSTRAINT community_plugins_current_version_id_fkey
-    FOREIGN KEY (current_version_id) REFERENCES community_plugin_versions(id)
+    FOREIGN KEY (current_version_id) REFERENCES public.community_plugin_versions(id)
     ON DELETE SET NULL;
-
--- workspace_project_shares
-CREATE TABLE IF NOT EXISTS workspace_project_shares (
-    id                      TEXT PRIMARY KEY,
-    project_id              TEXT NOT NULL,
-    home_workspace_id       TEXT NOT NULL,
-    shared_space_id         TEXT NOT NULL,
-    recipient_member_id     TEXT NOT NULL,
-    recipient_username      TEXT NOT NULL,
-    created_by_member_id    TEXT,
-    created_by_username     TEXT,
-    created_by_displayname  TEXT,
-    folder_id               UUID,
-    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_shares_recipient_stable
-    ON workspace_project_shares(shared_space_id, recipient_member_id);
-CREATE INDEX IF NOT EXISTS idx_shares_project_stable
-    ON workspace_project_shares(project_id);
-CREATE INDEX IF NOT EXISTS idx_shares_creator_stable
-    ON workspace_project_shares(shared_space_id, created_by_member_id);
-
--- workspace_resource_shares
-CREATE TABLE IF NOT EXISTS workspace_resource_shares (
-    id                       TEXT PRIMARY KEY,
-    resource_id              TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
-    kind                      TEXT NOT NULL DEFAULT 'skill'
-                             CHECK (kind IN ('skill', 'mcp')),
-    home_workspace_id        TEXT NOT NULL,
-    shared_space_id          TEXT NOT NULL,
-    recipient_member_id      TEXT NOT NULL,
-    recipient_username       TEXT NOT NULL,
-    created_by_member_id     TEXT,
-    created_by_username      TEXT,
-    created_by_displayname  TEXT,
-    created_at               TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_resource_shares_recipient_stable
-    ON workspace_resource_shares(shared_space_id, recipient_member_id);
-CREATE INDEX IF NOT EXISTS idx_resource_shares_resource_stable
-    ON workspace_resource_shares(resource_id);
-CREATE INDEX IF NOT EXISTS idx_resource_shares_creator_stable
-    ON workspace_resource_shares(shared_space_id, created_by_member_id);
-CREATE INDEX IF NOT EXISTS idx_resource_shares_kind_stable
-    ON workspace_resource_shares(kind, shared_space_id, recipient_member_id);
-ALTER TABLE workspace_resource_shares
-    DROP CONSTRAINT IF EXISTS uq_resource_shares_resource_space_recipient_stable;
-ALTER TABLE workspace_resource_shares
-    ADD CONSTRAINT uq_resource_shares_resource_space_recipient_stable
+ALTER TABLE public.community_publisher_profiles
+    ADD CONSTRAINT community_publisher_profiles_avatar_digest_fkey
+    FOREIGN KEY (avatar_digest) REFERENCES public.blobs(digest);
+ALTER TABLE public.community_resource_actor_stats
+    ADD CONSTRAINT community_resource_actor_stats_action_count_check
+    CHECK (action_count >= 0);
+ALTER TABLE public.community_resource_actor_stats
+    ADD CONSTRAINT community_resource_actor_stats_preview_count_check
+    CHECK (preview_count >= 0);
+ALTER TABLE public.community_resource_actor_stats
+    ADD CONSTRAINT community_resource_actor_stats_resource_type_check
+    CHECK (resource_type = ANY (ARRAY['project'::text, 'skill'::text, 'mcp'::text, 'tool'::text]));
+ALTER TABLE public.community_resource_migrations
+    ADD CONSTRAINT community_resource_migrations_resource_id_fkey
+    FOREIGN KEY (resource_id) REFERENCES public.resources(id);
+ALTER TABLE public.community_resource_stats
+    ADD CONSTRAINT community_resource_stats_action_count_check
+    CHECK (action_count >= 0);
+ALTER TABLE public.community_resource_stats
+    ADD CONSTRAINT community_resource_stats_action_user_count_check
+    CHECK (action_user_count >= 0);
+ALTER TABLE public.community_resource_stats
+    ADD CONSTRAINT community_resource_stats_preview_count_check
+    CHECK (preview_count >= 0);
+ALTER TABLE public.community_resource_stats
+    ADD CONSTRAINT community_resource_stats_preview_user_count_check
+    CHECK (preview_user_count >= 0);
+ALTER TABLE public.community_resource_stats
+    ADD CONSTRAINT community_resource_stats_resource_type_check
+    CHECK (resource_type = ANY (ARRAY['project'::text, 'skill'::text, 'mcp'::text, 'tool'::text]));
+ALTER TABLE public.folders
+    ADD CONSTRAINT workspace_folders_folder_pid_fkey
+    FOREIGN KEY (folder_pid) REFERENCES public.folders(folder_id) ON DELETE CASCADE;
+ALTER TABLE public.folders
+    ADD CONSTRAINT workspace_folders_workspace_id_fkey
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.pending_version_uploads
+    ADD CONSTRAINT pending_version_uploads_manifest_digest_fkey
+    FOREIGN KEY (manifest_digest) REFERENCES public.blobs(digest);
+ALTER TABLE public.pending_version_uploads
+    ADD CONSTRAINT pending_version_uploads_resource_id_fkey
+    FOREIGN KEY (resource_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+ALTER TABLE public.pending_version_uploads
+    ADD CONSTRAINT pending_version_uploads_workspace_id_fkey
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.project_comments
+    ADD CONSTRAINT project_comments_selection_kind_check
+    CHECK (selection_kind = ANY (ARRAY['element'::text, 'pod'::text]));
+ALTER TABLE public.project_comments
+    ADD CONSTRAINT project_comments_status_check
+    CHECK (status = ANY (ARRAY['open'::text, 'resolved'::text, 'archived'::text]));
+ALTER TABLE public.project_comments
+    ADD CONSTRAINT project_comments_team_id_fkey
+    FOREIGN KEY (team_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.resource_name_registry
+    ADD CONSTRAINT resource_name_registry_kind_check
+    CHECK (kind = ANY (ARRAY['skill'::text, 'mcp'::text]));
+ALTER TABLE public.resource_name_registry
+    ADD CONSTRAINT resource_name_registry_resource_id_fkey
+    FOREIGN KEY (resource_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+ALTER TABLE public.resource_name_registry_state
+    ADD CONSTRAINT resource_name_registry_state_id_check
+    CHECK (id = 'global'::text);
+ALTER TABLE public.resource_refs
+    ADD CONSTRAINT resource_refs_resource_id_fkey
+    FOREIGN KEY (resource_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+ALTER TABLE public.resource_refs
+    ADD CONSTRAINT resource_refs_version_id_fkey
+    FOREIGN KEY (version_id) REFERENCES public.resource_versions(id) ON DELETE CASCADE;
+ALTER TABLE public.resource_version_blobs
+    ADD CONSTRAINT resource_version_blobs_digest_fkey
+    FOREIGN KEY (digest) REFERENCES public.blobs(digest) ON DELETE CASCADE;
+ALTER TABLE public.resource_version_blobs
+    ADD CONSTRAINT resource_version_blobs_version_id_fkey
+    FOREIGN KEY (version_id) REFERENCES public.resource_versions(id) ON DELETE CASCADE;
+ALTER TABLE public.resource_versions
+    ADD CONSTRAINT resource_versions_manifest_digest_fkey
+    FOREIGN KEY (manifest_digest) REFERENCES public.blobs(digest);
+ALTER TABLE public.resource_versions
+    ADD CONSTRAINT resource_versions_resource_id_fkey
+    FOREIGN KEY (resource_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+ALTER TABLE public.resource_versions
+    ADD CONSTRAINT resource_versions_resource_id_version_key
+    UNIQUE (resource_id, version);
+ALTER TABLE public.resources
+    ADD CONSTRAINT resources_workspace_id_fkey
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.share_links
+    ADD CONSTRAINT share_links_html_digest_fkey
+    FOREIGN KEY (html_digest) REFERENCES public.blobs(digest);
+ALTER TABLE public.share_links
+    ADD CONSTRAINT share_links_token_key UNIQUE (token);
+ALTER TABLE public.team_projects
+    ADD CONSTRAINT team_projects_sync_state_check
+    CHECK (sync_state = ANY (ARRAY['pending_upload'::text, 'syncing'::text, 'synced'::text, 'failed'::text]));
+ALTER TABLE public.team_projects
+    ADD CONSTRAINT team_projects_last_synced_version_id_fkey
+    FOREIGN KEY (last_synced_version_id) REFERENCES public.resource_versions(id);
+ALTER TABLE public.team_projects
+    ADD CONSTRAINT team_projects_resource_id_fkey
+    FOREIGN KEY (resource_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+ALTER TABLE public.team_projects
+    ADD CONSTRAINT team_projects_workspace_id_fkey
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.team_projects
+    ADD CONSTRAINT team_projects_workspace_id_project_id_key
+    UNIQUE (workspace_id, project_id);
+ALTER TABLE public.workspace_blob_refs
+    ADD CONSTRAINT workspace_blob_refs_digest_fkey
+    FOREIGN KEY (digest) REFERENCES public.blobs(digest) ON DELETE CASCADE;
+ALTER TABLE public.workspace_blob_refs
+    ADD CONSTRAINT workspace_blob_refs_workspace_id_fkey
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.workspace_git_refs
+    ADD CONSTRAINT workspace_git_refs_workspace_id_fkey
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.workspace_git_refs
+    ADD CONSTRAINT workspace_git_refs_unique_key
+    UNIQUE (workspace_id, git_url, git_branch_name);
+ALTER TABLE public.workspace_irdms_refs
+    ADD CONSTRAINT workspace_irdms_refs_workspace_id_fkey
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.workspace_members
+    ADD CONSTRAINT workspace_members_role_check
+    CHECK (role::text = ANY (
+        ARRAY['owner'::character varying, 'admin'::character varying,
+              'member'::character varying, 'guest'::character varying]::text[]
+    ));
+ALTER TABLE public.workspace_members
+    ADD CONSTRAINT fk_workspace_members_workspace
+    FOREIGN KEY (workspace_id) REFERENCES public.workspaces(workspace_id) ON DELETE CASCADE;
+ALTER TABLE public.workspace_resource_shares
+    ADD CONSTRAINT workspace_resource_shares_kind_check
+    CHECK (kind = ANY (ARRAY['skill'::text, 'mcp'::text]));
+ALTER TABLE public.workspace_resource_shares
+    ADD CONSTRAINT workspace_resource_shares_resource_id_fkey
+    FOREIGN KEY (resource_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+ALTER TABLE public.workspace_resource_shares
+    ADD CONSTRAINT uq_resource_shares_resource_space_recipient
     UNIQUE (resource_id, shared_space_id, recipient_member_id);
 
--- share_links
-CREATE TABLE IF NOT EXISTS share_links (
-    id              TEXT PRIMARY KEY,
-    token           TEXT NOT NULL UNIQUE,
-    project_id      TEXT NOT NULL,
-    workspace_id    TEXT NOT NULL,
-    resource_id     TEXT NOT NULL,
-    version_id      TEXT NOT NULL,
-    html_digest     TEXT NOT NULL REFERENCES blobs(digest),
-    display_name    TEXT,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-CREATE INDEX IF NOT EXISTS idx_share_links_project_stable
-    ON share_links(workspace_id, project_id);
-CREATE INDEX IF NOT EXISTS idx_share_links_token_stable
-    ON share_links(token);
-DROP TRIGGER IF EXISTS trg_share_links_updated ON share_links;
-CREATE TRIGGER trg_share_links_updated BEFORE UPDATE ON share_links
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at();
+CREATE INDEX idx_community_plugin_versions_plugin
+    ON public.community_plugin_versions USING btree (plugin_id, created_at DESC);
+CREATE UNIQUE INDEX idx_community_plugins_name
+    ON public.community_plugins USING btree (name) WHERE deleted_at IS NULL;
+CREATE INDEX idx_community_plugins_publisher
+    ON public.community_plugins USING btree (publisher_username, created_at DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX idx_community_plugins_tags
+    ON public.community_plugins USING gin (tags)
+    WHERE deleted_at IS NULL AND status = 'published'::text;
+CREATE INDEX idx_community_plugins_updated
+    ON public.community_plugins USING btree (updated_at DESC)
+    WHERE deleted_at IS NULL AND status = 'published'::text;
+CREATE INDEX idx_community_publisher_profiles_avatar
+    ON public.community_publisher_profiles USING btree (avatar_digest);
+CREATE INDEX idx_community_resource_actor_stats_actor
+    ON public.community_resource_actor_stats USING btree (actor_key, updated_at DESC);
+CREATE INDEX community_resource_migrations_plan
+    ON public.community_resource_migrations USING btree (plan_id, operator_username);
+CREATE INDEX idx_community_resource_stats_updated
+    ON public.community_resource_stats USING btree (updated_at DESC);
+CREATE INDEX idx_folder_shares_recipient
+    ON public.folder_shares USING btree (recipient_member_id);
+CREATE INDEX idx_folders_workspace_owner
+    ON public.folders USING btree (workspace_id, owner_member_id);
+CREATE INDEX idx_pending_uploads_expires
+    ON public.pending_version_uploads USING btree (expires_at);
+CREATE INDEX idx_pending_uploads_resource
+    ON public.pending_version_uploads USING btree (resource_id);
+CREATE INDEX idx_project_comments_parent
+    ON public.project_comments USING btree (team_id, project_id, parent_id);
+CREATE INDEX idx_project_comments_root
+    ON public.project_comments USING btree (team_id, project_id, root_comment_id);
+CREATE INDEX idx_project_comments_seq
+    ON public.project_comments USING btree (team_id, project_id, seq);
+CREATE INDEX idx_project_transfers_project
+    ON public.project_transfers USING btree (project_id, transferred_at DESC);
+CREATE INDEX idx_project_transfers_source
+    ON public.project_transfers USING btree (source_workspace_id, transferred_at DESC);
+CREATE INDEX idx_project_transfers_target
+    ON public.project_transfers USING btree (target_workspace_id, transferred_at DESC);
+CREATE INDEX idx_resource_name_registry_kind_name
+    ON public.resource_name_registry USING btree (kind, normalized_name);
+CREATE INDEX idx_resource_versions_resource
+    ON public.resource_versions USING btree (resource_id, version DESC);
+CREATE INDEX idx_resources_owner
+    ON public.resources USING btree (workspace_id, owner_member_id, updated_at DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX idx_resources_public_reference_source
+    ON public.resources USING btree (
+        kind,
+        ((metadata ->> 'communitySourceResourceId'::text))
+    )
+    WHERE deleted_at IS NULL
+      AND scope = 'public'::text
+      AND (metadata ->> 'communitySourceResourceId'::text) IS NOT NULL;
+CREATE INDEX idx_resources_scope
+    ON public.resources USING btree (workspace_id, kind, scope, updated_at DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX idx_resources_skill_category
+    ON public.resources USING btree (
+        workspace_id,
+        ((metadata ->> 'category'::text)),
+        updated_at DESC
+    )
+    WHERE deleted_at IS NULL AND kind = 'skill'::text;
+CREATE INDEX idx_resources_workspace
+    ON public.resources USING btree (workspace_id, kind, updated_at DESC)
+    WHERE deleted_at IS NULL;
+CREATE INDEX idx_share_links_project
+    ON public.share_links USING btree (workspace_id, project_id);
+CREATE INDEX idx_share_links_token
+    ON public.share_links USING btree (token);
+CREATE INDEX idx_team_projects_folder_stable
+    ON public.team_projects USING btree (workspace_id, folder_id);
+CREATE INDEX idx_team_projects_owner
+    ON public.team_projects USING btree (workspace_id, owner_member_id, updated_at DESC);
+CREATE INDEX idx_team_projects_workspace
+    ON public.team_projects USING btree (workspace_id, updated_at DESC);
+CREATE INDEX idx_workspace_blob_refs_digest
+    ON public.workspace_blob_refs USING btree (digest);
+CREATE INDEX idx_workspace_members_member_id
+    ON public.workspace_members USING btree (workspace_member_id);
+CREATE INDEX idx_shares_creator
+    ON public.workspace_project_shares USING btree (shared_space_id, created_by_member_id);
+CREATE INDEX idx_shares_project
+    ON public.workspace_project_shares USING btree (project_id);
+CREATE INDEX idx_shares_recipient
+    ON public.workspace_project_shares USING btree (shared_space_id, recipient_member_id);
+CREATE INDEX idx_resource_shares_creator
+    ON public.workspace_resource_shares USING btree (shared_space_id, created_by_member_id);
+CREATE INDEX idx_resource_shares_kind
+    ON public.workspace_resource_shares USING btree (kind, shared_space_id, recipient_member_id);
+CREATE INDEX idx_resource_shares_recipient
+    ON public.workspace_resource_shares USING btree (shared_space_id, recipient_member_id);
+CREATE INDEX idx_resource_shares_resource
+    ON public.workspace_resource_shares USING btree (resource_id);
 
--- project_comments (由 comment.js INSERT 语句逆向重建; created_at/updated_at 为 epoch 毫秒)
-CREATE TABLE IF NOT EXISTS project_comments (
-    id                  TEXT NOT NULL,
-    team_id             TEXT NOT NULL,
-    project_id          TEXT NOT NULL,
-    conversation_id     TEXT NOT NULL DEFAULT '',
-    member_id           TEXT NOT NULL DEFAULT '',
-    username            TEXT,
-    displayname         TEXT,
-    parent_id           TEXT,
-    root_comment_id     TEXT,
-    note                TEXT NOT NULL DEFAULT '',
-    file_path           TEXT NOT NULL DEFAULT '',
-    element_id          TEXT NOT NULL DEFAULT '',
-    selector            TEXT NOT NULL DEFAULT '',
-    label               TEXT NOT NULL DEFAULT '',
-    text                TEXT NOT NULL DEFAULT '',
-    html_hint           TEXT NOT NULL DEFAULT '',
-    position            JSONB,
-    style               JSONB,
-    selection_kind      TEXT,
-    member_count        INTEGER,
-    pod_members         JSONB,
-    slide_index         INTEGER,
-    attachments         JSONB,
-    status              TEXT NOT NULL DEFAULT 'open'
-                        CHECK (status IN ('open', 'resolved', 'archived')),
-    anchor_state        TEXT,
-    anchored_version    INTEGER,
-    last_good_position  JSONB,
-    created_at          BIGINT NOT NULL,
-    updated_at          BIGINT NOT NULL,
-    deleted             BOOLEAN NOT NULL DEFAULT FALSE,
-    seq                 BIGSERIAL,
-    PRIMARY KEY (team_id, project_id, id)
-);
-CREATE INDEX IF NOT EXISTS idx_project_comments_parent_stable
-    ON project_comments(team_id, project_id, parent_id);
-CREATE INDEX IF NOT EXISTS idx_project_comments_root_stable
-    ON project_comments(team_id, project_id, root_comment_id);
-CREATE INDEX IF NOT EXISTS idx_project_comments_seq_stable
-    ON project_comments(team_id, project_id, seq);
+CREATE TRIGGER trg_community_plugins_updated
+    BEFORE UPDATE ON public.community_plugins
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER trg_resource_refs_updated
+    BEFORE UPDATE ON public.resource_refs
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER trg_resources_updated
+    BEFORE UPDATE ON public.resources
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER trg_share_links_updated
+    BEFORE UPDATE ON public.share_links
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER trg_team_projects_updated
+    BEFORE UPDATE ON public.team_projects
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER trg_workspace_members_updated
+    BEFORE UPDATE ON public.workspace_members
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
+CREATE TRIGGER trg_workspaces_updated
+    BEFORE UPDATE ON public.workspaces
+    FOR EACH ROW EXECUTE FUNCTION public.update_updated_at();
 
--- community_resource_stats
-CREATE TABLE IF NOT EXISTS community_resource_stats (
-    resource_type       TEXT NOT NULL CHECK (resource_type IN ('project', 'skill', 'mcp', 'tool')),
-    resource_id         TEXT NOT NULL,
-    preview_count       BIGINT NOT NULL DEFAULT 0 CHECK (preview_count >= 0),
-    preview_user_count  BIGINT NOT NULL DEFAULT 0 CHECK (preview_user_count >= 0),
-    action_count        BIGINT NOT NULL DEFAULT 0 CHECK (action_count >= 0),
-    action_user_count   BIGINT NOT NULL DEFAULT 0 CHECK (action_user_count >= 0),
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (resource_type, resource_id)
-);
-CREATE INDEX IF NOT EXISTS idx_community_resource_stats_updated_stable
-    ON community_resource_stats(updated_at DESC);
+COMMENT ON TABLE public.resource_name_registry IS
+    'One indexed name claim per logical Skill/MCP source. Historic duplicates are preserved.';
+COMMENT ON TABLE public.resource_name_registry_state IS
+    'Backfill readiness gate. Do not enable HDW name enforcement until ready is true.';
+COMMENT ON COLUMN public.team_projects.uedro_review_id IS '羽点评审ID';
+COMMENT ON TABLE public.workspace_git_refs IS
+    'Git repository and branch references configured for a workspace.';
+COMMENT ON TABLE public.workspace_irdms_refs IS
+    'One IRDMS project reference per workspace. The id/number sent at creation is normalized into irdms_project_id.';
+COMMENT ON COLUMN public.workspaces.description IS
+    'User-entered workspace description for normal projects.';
 
--- community_resource_actor_stats
-CREATE TABLE IF NOT EXISTS community_resource_actor_stats (
-    resource_type       TEXT NOT NULL CHECK (resource_type IN ('project', 'skill', 'mcp', 'tool')),
-    resource_id         TEXT NOT NULL,
-    actor_key           TEXT NOT NULL,
-    preview_count       BIGINT NOT NULL DEFAULT 0 CHECK (preview_count >= 0),
-    first_preview_at    TIMESTAMPTZ,
-    last_preview_at     TIMESTAMPTZ,
-    action_count        BIGINT NOT NULL DEFAULT 0 CHECK (action_count >= 0),
-    first_action_at     TIMESTAMPTZ,
-    last_action_at      TIMESTAMPTZ,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (resource_type, resource_id, actor_key)
-);
-CREATE INDEX IF NOT EXISTS idx_community_resource_actor_stats_actor_stable
-    ON community_resource_actor_stats(actor_key, updated_at DESC);
+DO $do$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi')
+       AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres')
+       AND NOT pg_has_role(current_user, 'postgres', 'MEMBER')
+       AND NOT EXISTS (
+           SELECT 1
+           FROM pg_roles
+           WHERE rolname = current_user
+             AND rolsuper
+       ) THEN
+        RAISE EXCEPTION
+            '000_rebuild_hidesign_stable.sql must run as postgres or another superuser';
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+        ALTER SCHEMA public OWNER TO postgres;
+        SET LOCAL ROLE postgres;
+        REVOKE ALL PRIVILEGES ON SCHEMA public FROM PUBLIC;
+        GRANT USAGE, CREATE ON SCHEMA public TO PUBLIC;
+        RESET ROLE;
+
+        ALTER TABLE public.project_comments OWNER TO postgres;
+        ALTER TABLE public.workspace_git_refs OWNER TO postgres;
+        ALTER TABLE public.workspace_irdms_refs OWNER TO postgres;
+        ALTER TABLE public.workspace_project_shares OWNER TO postgres;
+        ALTER TABLE public.workspace_resource_shares OWNER TO postgres;
+        ALTER SEQUENCE public.project_comments_seq_seq OWNER TO postgres;
+        ALTER SEQUENCE public.workspace_git_refs_id_seq OWNER TO postgres;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi') THEN
+        ALTER TABLE public.blobs OWNER TO yapovichi;
+        ALTER TABLE public.community_plugin_versions OWNER TO yapovichi;
+        ALTER TABLE public.community_plugins OWNER TO yapovichi;
+        ALTER TABLE public.community_publisher_profiles OWNER TO yapovichi;
+        ALTER TABLE public.community_resource_actor_stats OWNER TO yapovichi;
+        ALTER TABLE public.community_resource_migrations OWNER TO yapovichi;
+        ALTER TABLE public.community_resource_stats OWNER TO yapovichi;
+        ALTER TABLE public.community_user_organizations OWNER TO yapovichi;
+        ALTER TABLE public.folder_shares OWNER TO yapovichi;
+        ALTER TABLE public.folders OWNER TO yapovichi;
+        ALTER TABLE public.pending_version_uploads OWNER TO yapovichi;
+        ALTER TABLE public.project_transfers OWNER TO yapovichi;
+        ALTER TABLE public.resource_name_registry OWNER TO yapovichi;
+        ALTER TABLE public.resource_name_registry_state OWNER TO yapovichi;
+        ALTER TABLE public.resource_refs OWNER TO yapovichi;
+        ALTER TABLE public.resource_version_blobs OWNER TO yapovichi;
+        ALTER TABLE public.resource_versions OWNER TO yapovichi;
+        ALTER TABLE public.resources OWNER TO yapovichi;
+        ALTER TABLE public.share_links OWNER TO yapovichi;
+        ALTER TABLE public.team_projects OWNER TO yapovichi;
+        ALTER TABLE public.workspace_blob_refs OWNER TO yapovichi;
+        ALTER TABLE public.workspace_members OWNER TO yapovichi;
+        ALTER TABLE public.workspaces OWNER TO yapovichi;
+        ALTER FUNCTION public.update_updated_at() OWNER TO yapovichi;
+    END IF;
+END;
+$do$;
+
+DO $do$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi')
+       AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+        SET LOCAL ROLE yapovichi;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.blobs TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_plugin_versions TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.community_plugins TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.folders TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pending_version_uploads TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.project_transfers TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.resource_refs TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.resource_version_blobs TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.resource_versions TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.resources TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.share_links TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.team_projects TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.workspace_blob_refs TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.workspace_members TO postgres;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.workspaces TO postgres;
+
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.resource_name_registry TO yapovichi;
+        GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+            ON TABLE public.resource_name_registry_state TO yapovichi;
+        RESET ROLE;
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+        SET LOCAL ROLE postgres;
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi') THEN
+            GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+                ON TABLE public.project_comments TO yapovichi;
+            GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER
+                ON TABLE public.workspace_project_shares TO yapovichi;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.workspace_git_refs TO yapovichi;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.workspace_irdms_refs TO yapovichi;
+            GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.workspace_resource_shares TO yapovichi;
+            GRANT USAGE, SELECT ON SEQUENCE public.project_comments_seq_seq TO yapovichi;
+        END IF;
+        RESET ROLE;
+    END IF;
+END;
+$do$;
+
+COMMIT;
