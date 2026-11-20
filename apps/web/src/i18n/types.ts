@@ -1193,6 +1193,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceSwitcher.allProjectsTooltip': string;
   'entry.primaryNavAria': string;
   'newTeam.title': string;
+  'newTeam.changeTitle': string;
+  'newTeam.linkTitle': string;
   'newTeam.close': string;
   'newTeam.tabsLabel': string;
   'newTeam.tabIrdms': string;
@@ -1211,9 +1213,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.clearSelection': string;
   'newTeam.nameLabel': string;
   'newTeam.namePlaceholder': string;
-  'newTeam.nameChecking': string;
-  'newTeam.nameDuplicate': string;
-  'newTeam.nameCheckFailed': string;
   'newTeam.descriptionLabel': string;
   'newTeam.descriptionPlaceholder': string;
   'newTeam.inviteLabel': string;
@@ -1223,11 +1222,18 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'newTeam.emailDuplicate': string;
   'newTeam.removeMember': string;
   'newTeam.ownerHint': string;
+  'newTeam.mutationMembersHint': string;
   'newTeam.cancel': string;
   'newTeam.create': string;
   'newTeam.creating': string;
   'newTeam.createError': string;
   'newTeam.createSuccess': string;
+  'newTeam.change': string;
+  'newTeam.changing': string;
+  'newTeam.changeError': string;
+  'newTeam.link': string;
+  'newTeam.linking': string;
+  'newTeam.linkError': string;
   // Project settings dialog ("项目配置"): the type bar above the tabs,
   // the info/git tabs, the IRDMS read-only hint, the Git empty state and
   // the save flow. Reuses newTeam.* field labels for name/description.
@@ -1274,13 +1280,19 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.saveFailed': string;
   'projectConfig.namePlaceholder': string;
   'projectConfig.nameRequired': string;
-  'projectConfig.nameDuplicate': string;
   'projectConfig.projectNumber': string;
   'projectConfig.sourceProjectName': string;
   'projectConfig.sourceProjectNumber': string;
+  'projectConfig.copySourceProjectNumber': string;
+  'projectConfig.sourceProjectNumberCopied': string;
+  'projectConfig.sourceProjectNumberCopyFailed': string;
   'projectConfig.sourceProjectDescription': string;
   'projectConfig.openProjectFailed': string;
-  'projectConfig.linkNotAvailable': string;
+  'projectConfig.unlinkConfirmTitle': string;
+  'projectConfig.unlinkConfirmMessage': string;
+  'projectConfig.unlinkConfirmAction': string;
+  'projectConfig.unlinking': string;
+  'projectConfig.unlinkFailed': string;
  'personalFunc.all': string;
 'personalFunc.shared': string;
   'personalFunc.skill': string;
