@@ -32,10 +32,9 @@ describe('project library file operations', () => {
     expect(importLibraryFiles(existing, [nested], null, 'member', 'Ada')).toBe('duplicate');
   });
 
-  it('enforces batch and single-file limits at their boundaries', () => {
-    const files = Array.from({ length: 10 }, (_, i) => new File(['x'], `${i}.png`));
+  it('accepts more than ten files and enforces the single-file size boundary', () => {
+    const files = Array.from({ length: 25 }, (_, i) => new File(['x'], `${i}.png`));
     expect(Array.isArray(importLibraryFiles([], files, null, 'member', 'Ada'))).toBe(true);
-    expect(importLibraryFiles([], [...files, new File(['x'], '11.png')], null, 'member', 'Ada')).toBe('batchLimit');
     const file = new File(['x'], 'large.png');
     Object.defineProperty(file, 'size', { value: LIBRARY_MAX_BYTES, configurable: true });
     expect(Array.isArray(importLibraryFiles([], [file], null, 'member', 'Ada'))).toBe(true);

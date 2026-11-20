@@ -6,7 +6,7 @@ import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { useT } from '../i18n';
 import { notifyToast } from './toast-context';
 import { WorkspaceLibraryDialog, type LibraryAction } from './WorkspaceLibraryDialogs';
-import { LIBRARY_MAX_BYTES, LIBRARY_MAX_FILES, readLibrarySession, writeLibrarySession } from './workspace-library-model';
+import { LIBRARY_MAX_BYTES, readLibrarySession, writeLibrarySession } from './workspace-library-model';
 
 /** Project-task shortcuts share the library's preview session and dialogs. */
 export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | null) {
@@ -28,7 +28,6 @@ export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | nul
   async function importTaskFiles(taskId: string, names: string[]) {
     if (!available || !context || importing || !names.length) return;
     const report = (message: string) => notifyToast({ key: `workspace-library:${scope}`, message, tone: 'error' });
-    if (names.length > LIBRARY_MAX_FILES) { report(t('workspaceLibrary.issue.batchLimit')); return; }
     const request = new AbortController();
     controller.current = request;
     setImporting(true);

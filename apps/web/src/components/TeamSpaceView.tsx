@@ -273,6 +273,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   const canCreateWorkspaceContent =
     operatorRole === 'owner' || operatorRole === 'admin' || operatorRole === 'member';
   const canManageWorkspace = operatorRole === 'owner' || operatorRole === 'admin';
+  const canViewProjectConfig = Boolean(operator);
   const deliverablesFullscreenLabel = deliverablesFullscreen
     ? t('common.exitFullscreen')
     : t('common.fullscreen');
@@ -351,7 +352,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
             <span>{t('teamSpace.inviteMember')}</span>
           </button>
         ) : null}
-        {canManageWorkspace ? (
+        {canViewProjectConfig ? (
           <button
             type="button"
             className={styles.outlineBtn}

@@ -4,7 +4,7 @@
 .dialog {
   width: 700px;
   max-width: calc(100vw - 48px);
-  height: 50dvh;
+  height: 80dvh;
 }
 
 .toolbar {
@@ -92,7 +92,7 @@
 
 .linkBtn {
   appearance: none;
-  padding: 0;
+  padding: 0 4px;
   border: 0;
   background: none;
   color: var(--blue, #1a74ff);
@@ -123,8 +123,15 @@
   border-radius: 2px;
 }
 
-.linkBtn:disabled {
-  cursor: wait;
+.dialog .linkBtn:disabled,
+.dialog .linkBtn[disabled] {
+  background: transparent;
+  background-color: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  transform: none;
+  cursor: not-allowed;
   opacity: 0.6;
 }
 
@@ -288,7 +295,7 @@
   appearance: none;
   border: 0;
   background: none;
-  padding: 0;
+  padding: 0 10px;
   color: var(--text-muted);
   cursor: pointer;
   font: inherit;

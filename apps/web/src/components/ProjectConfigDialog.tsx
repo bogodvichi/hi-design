@@ -16,6 +16,7 @@ import { Icon } from './Icon';
 import styles from './ProjectConfigDialog.module.css';
 
 type ProjectConfigTab = 'info' | 'git';
+type ProjectConfigOperatorRole = 'owner' | 'admin' | 'member' | 'guest';
 
 interface TeamDetailPayload {
   code?: number;
@@ -27,6 +28,7 @@ interface TeamDetailPayload {
     irdms_project_id?: unknown;
   };
 }
+
 
 interface IrdmsProjectInfoPayload {
   ok?: boolean;
@@ -192,9 +194,10 @@ interface Props {
   teamId: string;
   title: string;
   workspaceContext: WorkspaceCollabContext | null;
-  operator: { memberId: string } | null;
+  operator: { memberId: string; role: ProjectConfigOperatorRole } | null;
   existingProjectNames?: readonly string[];
 }
+
 
 export function ProjectConfigDialog({
   onClose,
@@ -242,6 +245,7 @@ export function ProjectConfigDialog({
   const [editingBranchesRequest, setEditingBranchesRequest] = useState<GitBranchesRequest | null>(null);
 
   const isIrdms = workspaceContext?.workspaceKind === 'irdms';
+  const canEdit = operator?.role === 'owner' || operator?.role === 'admin';
   const gitRepositoryCount = new Set(
     gitRepositories.map(repository => repository.repositoryUrl),
   ).size;
@@ -292,10 +296,12 @@ export function ProjectConfigDialog({
   // Link/unlink flows need an upstream workspace mutation that does not
   // exist yet; surface an honest notice instead of faking a save.
   function handleLinkAction() {
+    if (!canEdit) return;
     notifyToast({ message: t('projectConfig.linkNotAvailable'), tone: 'default' });
   }
 
   function startAddGitRepository() {
+    if (!canEdit) return;
     if (newBranchesTimerRef.current) clearTimeout(newBranchesTimerRef.current);
     newBranchesTimerRef.current = null;
     setIsAddingGitRepository(true);
@@ -338,7 +344,7 @@ export function ProjectConfigDialog({
   }
 
   async function saveNewGitRepository() {
-    if (!parsedNewGitRepository || !newCanSave || isSavingGitRepository) return;
+    if (!canEdit || !parsedNewGitRepository || !newCanSave || isSavingGitRepository) return;
     const repositoryUrl = newGitRepository.repositoryUrl.trim();
     const branch = newGitRepository.branch.trim();
     setIsSavingGitRepository(true);
@@ -370,6 +376,7 @@ export function ProjectConfigDialog({
   }
 
   function startEditGitRepository(repository: GitRepository) {
+    if (!canEdit) return;
     if (editingBranchesTimerRef.current) clearTimeout(editingBranchesTimerRef.current);
     editingBranchesTimerRef.current = null;
     setIsAddingGitRepository(false);
@@ -418,7 +425,7 @@ export function ProjectConfigDialog({
   }
 
   async function saveEditedGitRepository() {
-    if (!editingGitRepositoryId || !parsedEditingGitRepository || !editingCanSave || isSavingGitRepository) return;
+    if (!canEdit || !editingGitRepositoryId || !parsedEditingGitRepository || !editingCanSave || isSavingGitRepository) return;
     const source = gitRepositories.find(repository => repository.id === editingGitRepositoryId);
     if (!source) return;
     const repositoryUrl = editingGitRepository.repositoryUrl.trim();
@@ -455,7 +462,7 @@ export function ProjectConfigDialog({
   }
 
   async function deleteGitRepository(repository: GitRepository) {
-    if (isDeletingGitRepositoryId) return;
+    if (!canEdit || isDeletingGitRepositoryId) return;
     if (editingGitRepositoryId === repository.id) cancelEditGitRepository();
     setIsDeletingGitRepositoryId(repository.id);
     setGitError(null);
@@ -957,15 +964,30 @@ export function ProjectConfigDialog({
               <div className={styles.barActions}>
                 {isIrdms ? (
                   <>
-                    <button type="button" className={styles.linkBtn} onClick={handleLinkAction}>
+                    <button
+                      type="button"
+                      className={styles.linkBtn}
+                      onClick={handleLinkAction}
+                      disabled={!canEdit}
+                    >
                       {t('projectConfig.changeLink')}
                     </button>
-                    <button type="button" className={styles.linkBtn} onClick={handleLinkAction}>
+                    <button
+                      type="button"
+                      className={styles.linkBtn}
+                      onClick={handleLinkAction}
+                      disabled={!canEdit}
+                    >
                       {t('projectConfig.unlink')}
                     </button>
                   </>
                 ) : (
-                  <button type="button" className={styles.linkBtn} onClick={handleLinkAction}>
+                    <button
+                      type="button"
+                      className={styles.linkBtn}
+                      onClick={handleLinkAction}
+                      disabled={!canEdit}
+                    >
                     {t('projectConfig.link')}
                   </button>
                 )}
@@ -991,7 +1013,7 @@ export function ProjectConfigDialog({
                 placeholder={t('newTeam.namePlaceholder')}
                 maxLength={64}
                 autoComplete="off"
-                disabled={saving}
+                disabled={saving || !canEdit}
                 aria-required
                 aria-invalid={nameError ? true : undefined}
                 aria-describedby={nameError ? 'project-config-name-error' : undefined}
@@ -1029,7 +1051,7 @@ export function ProjectConfigDialog({
                 placeholder={isIrdms ? undefined : t('newTeam.descriptionPlaceholder')}
                 maxLength={isIrdms ? undefined : 280}
                 rows={6}
-                disabled={saving || isIrdms}
+                disabled={saving || !canEdit || isIrdms}
               />
             </div>
             {isIrdms && projectNumber ? (
@@ -1064,7 +1086,7 @@ export function ProjectConfigDialog({
                   type="button"
                   className={styles.gitAddButton}
                   onClick={startAddGitRepository}
-                  disabled={isAddingGitRepository || editingGitRepositoryId !== null}
+                  disabled={!canEdit || isAddingGitRepository || editingGitRepositoryId !== null}
                 >
                   <Icon name="plus" size={14} />
                   <span>{t('projectConfig.gitAddRepository')}</span>
@@ -1093,7 +1115,7 @@ export function ProjectConfigDialog({
                       type="button"
                       className={styles.saveBtn}
                       onClick={saveNewGitRepository}
-                      disabled={!newCanSave || isSavingGitRepository}
+                      disabled={!canEdit || !newCanSave || isSavingGitRepository}
                     >
                       {t('projectConfig.save')}
                     </button>
@@ -1265,7 +1287,7 @@ export function ProjectConfigDialog({
                             type="button"
                             className={styles.saveBtn}
                             onClick={saveEditedGitRepository}
-                            disabled={!editingCanSave || isSavingGitRepository}
+                            disabled={!canEdit || !editingCanSave || isSavingGitRepository}
                           >
                             {t('projectConfig.save')}
                           </button>
@@ -1283,7 +1305,7 @@ export function ProjectConfigDialog({
                             type="button"
                             className={styles.iconButton}
                             onClick={() => startEditGitRepository(repository)}
-                            disabled={isAddingGitRepository || editingGitRepositoryId !== null}
+                            disabled={!canEdit || isAddingGitRepository || editingGitRepositoryId !== null}
                             aria-label={`${t('projectConfig.gitEditRepository')} ${repository.name}`}
                           >
                             <Icon name="pencil" size={14} />
@@ -1292,7 +1314,7 @@ export function ProjectConfigDialog({
                             type="button"
                             className={styles.iconButton}
                           onClick={() => void deleteGitRepository(repository)}
-                          disabled={isAddingGitRepository || editingGitRepositoryId !== null || isGitMutating}
+                          disabled={!canEdit || isAddingGitRepository || editingGitRepositoryId !== null || isGitMutating}
                             aria-label={`${t('projectConfig.gitDeleteRepository')} ${repository.name}`}
                           >
                             <Icon name="trash" size={14} />
@@ -1427,7 +1449,14 @@ export function ProjectConfigDialog({
             <button
               type="submit"
               className={styles.saveBtn}
-              disabled={saving || irdmsInfoLoading || !detailLoaded || !name.trim() || Boolean(nameError)}
+              disabled={
+                saving
+                || !canEdit
+                || irdmsInfoLoading
+                || !detailLoaded
+                || !name.trim()
+                || Boolean(nameError)
+              }
             >
               {saving ? t('projectConfig.saving') : t('projectConfig.save')}
             </button>

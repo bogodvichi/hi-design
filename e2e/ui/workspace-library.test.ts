@@ -42,7 +42,7 @@ test('[P1] project library supports local materials and responsive file operatio
   const panel = page.getByTestId('workspace-library-panel');
   await expect(panel).toBeVisible();
   const header = page.locator('section[aria-labelledby="team-space-title"] header');
-  await expect(header.getByRole('button', { name: '新建文件夹', exact: true })).toBeEnabled();
+  await expect(header.getByRole('button', { name: '新建文件夹', exact: true })).toHaveCount(0);
   await expect(panel.getByRole('navigation', { name: '当前位置' })).toHaveCount(0);
   await expect(panel.getByRole('table')).toBeVisible();
   await expect(panel.getByRole('button', { name: '项目协作流程.svg', exact: true })).toBeVisible();
@@ -51,7 +51,7 @@ test('[P1] project library supports local materials and responsive file operatio
     const style = getComputedStyle(button);
     return { height: style.height, radius: style.borderRadius, fontSize: style.fontSize };
   });
-  await expect(panel.getByRole('columnheader').filter({ has: panel.getByRole('button', { name: '按类型筛选' }) })).toBeVisible();
+  await expect(panel.getByRole('columnheader').filter({ has: page.getByRole('button', { name: '按类型筛选' }) })).toBeVisible();
 
   await page.getByRole('tab', { name: '任务', exact: true }).click();
   await expect(header.getByRole('button', { name: '新建任务', exact: true })).toBeVisible();
@@ -61,9 +61,21 @@ test('[P1] project library supports local materials and responsive file operatio
     return { height: style.height, radius: style.borderRadius, fontSize: style.fontSize };
   })).toEqual(uploadStyle);
   await page.getByRole('tab', { name: '资料库', exact: true }).click();
-  await header.getByRole('button', { name: '新建文件夹', exact: true }).click();
+  await header.getByRole('button', { name: '上传资料', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('combobox')).toHaveAttribute('title', '资料库（根目录）');
+  await expect(page.getByRole('dialog').locator('[data-dialog-part=header]')).not.toContainText('每次最多');
+  await expect(page.getByRole('dialog')).not.toContainText('目录可不选');
+  await expect(page.getByRole('dialog').getByText(/单文件不超过 100 MB/)).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('button', { name: '新建文件夹', exact: true })).toHaveCount(0);
+  await page.getByRole('dialog').getByRole('combobox', { name: '存放位置', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('tree', { name: '存放位置', exact: true })).toBeVisible();
+  await testInfo.attach('library-location-tree', { body: await page.screenshot(), contentType: 'image/png' });
+  await page.getByRole('dialog').getByRole('button', { name: '在「项目评审」下新建文件夹', exact: true }).click();
   await page.getByRole('dialog').getByLabel('文件夹名称').fill('集成测试资料');
-  await page.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '创建并选中', exact: true }).click();
+  await expect(page.getByRole('dialog').getByRole('tree')).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByRole('combobox')).toHaveAttribute('title', '项目评审 / 集成测试资料');
+  await page.getByRole('dialog').getByRole('button', { name: '添加', exact: true }).click();
   await expect(panel.getByRole('button', { name: '集成测试资料', exact: true })).toBeVisible();
 
   await header.getByRole('button', { name: '上传资料', exact: true }).click();
@@ -79,7 +91,8 @@ test('[P1] project library supports local materials and responsive file operatio
   await expect(page.getByRole('button', { name: '更多操作', exact: true })).toHaveCount(0);
   await expect(panel.getByText('置顶', { exact: true })).toBeVisible();
   await page.locator('.od-toast-close').evaluateAll(buttons => buttons.forEach(button => (button as HTMLButtonElement).click()));
-  const uploadedRow = panel.getByRole('row').filter({ has: panel.getByRole('button', { name: 'uploaded-role-collaboration-and-flow.md', exact: true }) });
+  await page.getByRole('searchbox').fill('阶段依据');
+  const uploadedRow = panel.getByRole('row').filter({ has: page.getByRole('button', { name: 'uploaded-role-collaboration-and-flow.md', exact: true }) });
   for (const name of ['添加到任务', '查看', '操作 uploaded-role-collaboration-and-flow.md']) {
     await expect(uploadedRow.getByRole('button', { name, exact: true })).toBeVisible();
   }
@@ -88,7 +101,6 @@ test('[P1] project library supports local materials and responsive file operatio
     await expect(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
   }
   await page.keyboard.press('Escape');
-  await page.getByRole('searchbox').fill('阶段依据');
   await expect(panel.getByRole('button', { name: 'uploaded-role-collaboration-and-flow.md', exact: true })).toBeVisible();
   await expect(panel.getByRole('button', { name: 'uploaded-memory-management-analysis.md', exact: true })).toHaveCount(0);
   await page.getByRole('searchbox').clear();
@@ -98,23 +110,28 @@ test('[P1] project library supports local materials and responsive file operatio
 
   await panel.getByRole('checkbox', { name: '选择 uploaded-role-collaboration-and-flow.md', exact: true }).check();
   await panel.getByRole('toolbar', { name: '已选择 1 项' }).getByRole('button', { name: '移动到', exact: true }).click();
-  await page.getByRole('dialog').getByRole('combobox').selectOption({ label: '集成测试资料' });
+  await page.getByRole('dialog').getByRole('combobox').selectOption({ label: '项目评审 / 集成测试资料' });
   await page.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'uploaded-role-collaboration-and-flow.md', exact: true })).toBeVisible();
-  await expect(uploadedRow).toHaveAttribute('data-depth', '1');
+  await expect(uploadedRow).toHaveAttribute('data-depth', '2');
   await expect(panel.getByRole('navigation', { name: '当前位置' })).toHaveCount(0);
   await panel.getByRole('checkbox', { name: '选择 uploaded-role-collaboration-and-flow.md', exact: true }).check();
   await panel.getByRole('toolbar', { name: '已选择 1 项' }).getByRole('button', { name: '删除', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();
   await expect(panel.getByRole('button', { name: 'uploaded-role-collaboration-and-flow.md', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '更多操作', exact: true }).click();
-  await expect(page.getByRole('menuitem', { name: '回收站', exact: true })).toHaveCount(0);
-  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '更多操作', exact: true })).toHaveCount(0);
   await page.locator('.od-toast-close').evaluateAll(buttons => buttons.forEach(button => (button as HTMLButtonElement).click()));
   await page.setViewportSize({ width: 720, height: 900 });
   await expect.poll(() => panel.evaluate(element => element.getBoundingClientRect().right <= window.innerWidth)).toBe(true);
   await header.getByRole('button', { name: '上传资料', exact: true }).click();
-  await expect(page.getByRole('dialog').getByRole('button', { name: '选择文件夹', exact: true })).toBeInViewport();
+  await expect(page.getByRole('dialog').getByRole('button', { name: '选择文件夹', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByRole('button', { name: /拖拽文件或文件夹/ })).toBeInViewport();
+  await testInfo.attach('library-upload-dialog', { body: await page.screenshot(), contentType: 'image/png' });
+  await page.getByRole('dialog').getByLabel('Pixso 地址', { exact: false }).fill('https://pixso.cn/design/library-preview');
+  await page.getByRole('dialog').getByLabel('链接名称（选填）', { exact: true }).fill('Pixso 设计稿');
+  await testInfo.attach('library-upload-pixso', { body: await page.screenshot(), contentType: 'image/png' });
+  await page.getByRole('dialog').getByRole('button', { name: '添加', exact: true }).click();
+  await expect(panel.getByRole('button', { name: 'Pixso 设计稿', exact: true })).toBeVisible();
   await testInfo.attach('browser-console', { body: JSON.stringify(consoleErrors), contentType: 'application/json' });
   expect(errors).toEqual([]);
 });

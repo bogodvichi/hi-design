@@ -28,3 +28,5 @@ export { VisuallyHidden } from './visually-hidden';
 export type { VisuallyHiddenProps } from './visually-hidden';
 export { ViewModeSwitch } from './view-mode-switch';
 export type { ViewModeOption, ViewModeSwitchProps } from './view-mode-switch';
+export { TreeView } from './tree-view';
+export type { TreeViewItem, TreeViewProps } from './tree-view';

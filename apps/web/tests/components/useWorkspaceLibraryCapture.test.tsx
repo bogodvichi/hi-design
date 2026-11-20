@@ -78,10 +78,11 @@ describe('project library capture shortcuts', () => {
     expect(readLibrarySession(JSON.stringify([identity.account, next.workspaceId]))).toHaveLength(0);
   });
 
-  it('rejects batches over ten before fetching any task files', () => {
-    render(view(workspace(), Array.from({ length: 11 }, (_, i) => `${i}.png`)));
+  it('prepares more than ten task files for confirmation', async () => {
+    render(view(workspace(), Array.from({ length: 25 }, (_, i) => `${i}.png`)));
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
-    expect(fetch).not.toHaveBeenCalled();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    const dialog = within(await screen.findByRole('dialog'));
+    expect(fetch).toHaveBeenCalledTimes(25);
+    expect(dialog.getByText('25 files ready')).toBeTruthy();
   });
 });
