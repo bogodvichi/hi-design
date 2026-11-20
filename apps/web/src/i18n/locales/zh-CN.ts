@@ -3513,7 +3513,7 @@ export const zhCN: Dict = {
   "workspace.designFilesLink": "设计文件",
   "workspace.loadingSketch": "正在加载草图…",
   "workspace.newTab": "新建标签页",
-  "workspace.searchFilesPlaceholder": "搜索标签页或文件…",
+  "workspace.searchFilesPlaceholder": "搜索文件…",
   "workspace.openTabs": "打开标签页",
   "workspace.searchTabs": "搜索标签页",
   "workspace.noTabsFound": "没有匹配的标签页",

@@ -1,24 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { FilterChip } from '@open-design/components';
 import { useT } from '../../i18n';
 import type { Dict } from '../../i18n/types';
 import { Icon, type IconName } from '../Icon';
 import type { ProjectFile, ProjectFileKind } from '../../types';
-import type { WorkspaceContextItem } from '@open-design/contracts';
 import type { TabLauncherClickProps } from '@open-design/contracts/analytics';
 import type { LauncherAction, LauncherContext } from './tab-launcher';
 import styles from './TabLauncherMenu.module.css';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
-
-// Create-new rows cycle through a small hue palette (one color per row) so
-// the icon column reads as a colorful menu instead of a uniform gray strip.
-const ACTION_ICON_COLORS = [
-  styles.iconBlue,
-  styles.iconGreen,
-  styles.iconAmber,
-  styles.iconRed,
-];
 
 // Page/area/project_id are filled by the host (FileWorkspace); the menu only
 // supplies the event-specific fields.
@@ -32,8 +23,6 @@ interface Props {
   anchor: HTMLElement | null;
   /** Project files to search; the caller passes `visibleFiles`. */
   files: ProjectFile[];
-  /** Open workspace tabs to search and focus. */
-  workspaceContexts?: WorkspaceContextItem[];
   /** Tab names already open, so matching rows can show an "open" marker. */
   openTabNames: string[];
   /** "Create new" actions from the launcher registry (empty in Stage 1). */
@@ -42,7 +31,6 @@ interface Props {
   launcherContext: LauncherContext;
   /** Open the chosen file in a new tab (wired to FileWorkspace.openFile). */
   onOpenFile: (name: string) => void;
-  onOpenTab?: (tabId: string) => void;
   /** Fire a tab-launcher ui_click (host fills page/area/project_id). */
   onTrack?: (input: TabLauncherTrackInput) => void;
   onClose: () => void;
@@ -56,16 +44,15 @@ interface Props {
 export function TabLauncherMenu({
   anchor,
   files,
-  workspaceContexts = [],
   openTabNames,
   actions,
   launcherContext,
   onOpenFile,
-  onOpenTab,
   onTrack,
   onClose,
 }: Props) {
   const t = useT();
+  const hasFiles = files.length > 0;
   const menuRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -96,20 +83,29 @@ export function TabLauncherMenu({
 
   // Outside-click / Escape to dismiss.
   useEffect(() => {
-    function onDown(e: MouseEvent) {
+    function onDown(e: PointerEvent) {
       const target = e.target as Node;
       if (anchor?.contains(target)) return;
       if (menuRef.current?.contains(target)) return;
       onClose();
     }
+    function onBlur() {
+      // Pointer events inside a preview frame never reach the parent document.
+      const focused = document.activeElement;
+      if (focused instanceof HTMLIFrameElement && !menuRef.current?.contains(focused)) {
+        onClose();
+      }
+    }
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
     }
-    document.addEventListener('mousedown', onDown);
+    document.addEventListener('pointerdown', onDown, true);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
     return () => {
-      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('pointerdown', onDown, true);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
     };
   }, [anchor, onClose]);
 
@@ -129,16 +125,7 @@ export function TabLauncherMenu({
     });
   }, [files, query, kindFilter]);
 
-  const tabResults = useMemo(() => {
-    if (kindFilter !== 'all') return [] as WorkspaceContextItem[];
-    const q = query.trim().toLowerCase();
-    return workspaceContexts
-      .filter((item) => item.tabId)
-      .filter((item) => !q || workspaceContextSearchText(item).toLowerCase().includes(q))
-      .slice(0, 20);
-  }, [kindFilter, query, workspaceContexts]);
-
-  const selectableCount = results.length + tabResults.length;
+  const selectableCount = results.length;
 
   // Clamp the selection whenever the result set shrinks.
   useEffect(() => {
@@ -166,12 +153,6 @@ export function TabLauncherMenu({
     onClose();
   }
 
-  function chooseTab(item: WorkspaceContextItem) {
-    onTrack?.({ element: 'open_tab', tab_kind: item.kind });
-    if (item.tabId) onOpenTab?.(item.tabId);
-    onClose();
-  }
-
   function runLauncherAction(action: LauncherAction) {
     onTrack?.({ element: 'create', action_id: action.id });
     action.run(launcherContext);
@@ -192,11 +173,7 @@ export function TabLauncherMenu({
         chooseFile(file);
         return;
       }
-      const tabIndex = selected - results.length;
-      const tab = tabResults[tabIndex] ?? null;
-      if (tab) {
-        chooseTab(tab);
-      } else if (actions[0]) {
+      if (actions[0]) {
         // No file matches the query but "Create new" actions exist — Enter
         // triggers the first action so the keyboard path is never a dead end.
         runLauncherAction(actions[0]);
@@ -215,47 +192,46 @@ export function TabLauncherMenu({
       aria-label={t('workspace.newTab')}
       data-testid="tab-launcher-menu"
     >
-      <div className={styles.searchRow}>
-        <span className={styles.searchIcon} aria-hidden>
-          <Icon name="search" size={15} />
-        </span>
-        <input
-          ref={inputRef}
-          autoFocus
-          className={styles.searchInput}
-          type="text"
-          value={query}
-          placeholder={t('workspace.searchFilesPlaceholder')}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={onInputKeyDown}
-          data-testid="tab-launcher-search"
-        />
-      </div>
+      {hasFiles ? (
+        <div className="plus-menu__search">
+          <Icon name="search" size={14} aria-hidden />
+          <input
+            ref={inputRef}
+            autoFocus
+            type="text"
+            value={query}
+            placeholder={t('workspace.searchFilesPlaceholder')}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={onInputKeyDown}
+            data-testid="tab-launcher-search"
+          />
+        </div>
+      ) : null}
 
       {presentKinds.length > 0 ? (
         <div className={styles.chips}>
-          <button
-            type="button"
-            className={`${styles.chip} ${kindFilter === 'all' ? styles.chipActive : ''}`}
+          <FilterChip
+            size="compact"
+            aria-pressed={kindFilter === 'all'}
             onClick={() => {
               onTrack?.({ element: 'filter', kind_filter: 'all' });
               setKindFilter('all');
             }}
           >
             {t('workspace.allFiles')}
-          </button>
+          </FilterChip>
           {presentKinds.map((kind) => (
-            <button
+            <FilterChip
               key={kind}
-              type="button"
-              className={`${styles.chip} ${kindFilter === kind ? styles.chipActive : ''}`}
+              size="compact"
+              aria-pressed={kindFilter === kind}
               onClick={() => {
                 onTrack?.({ element: 'filter', kind_filter: kind });
                 setKindFilter(kind);
               }}
             >
               {kindLabel(kind, t)}
-            </button>
+            </FilterChip>
           ))}
         </div>
       ) : null}
@@ -269,11 +245,12 @@ export function TabLauncherMenu({
                 <li key={action.id}>
                   <button
                     type="button"
+                    autoFocus={!hasFiles && index === 0}
                     className={styles.row}
                     onClick={() => runLauncherAction(action)}
                   >
                     <span
-                      className={`${styles.rowIcon} ${ACTION_ICON_COLORS[index % ACTION_ICON_COLORS.length]}`}
+                      className={styles.rowIcon}
                       aria-hidden
                     >
                       <Icon name={action.iconName} size={15} />
@@ -290,7 +267,7 @@ export function TabLauncherMenu({
 
         {results.length > 0 ? (
           <section className={styles.section}>
-            <div className={styles.sectionHeader}>{t('workspace.openFile')}</div>
+            <div className={styles.sectionHeader}>{t('workspace.designFiles')}</div>
             <ul className={styles.list} ref={listRef}>
               {results.map((file, index) => {
                 const isOpen = openSet.has(file.name);
@@ -324,38 +301,7 @@ export function TabLauncherMenu({
           </section>
         ) : null}
 
-        {tabResults.length > 0 ? (
-          <section className={styles.section}>
-            <div className={styles.sectionHeader}>{t('workspace.openTabs')}</div>
-            <ul className={styles.list}>
-              {tabResults.map((item, index) => {
-                const selectableIndex = results.length + index;
-                return (
-                  <li key={`${item.kind}:${item.id}`}>
-                    <button
-                      type="button"
-                      className={`${styles.row} ${selectableIndex === selected ? styles.rowSelected : ''}`}
-                      onMouseEnter={() => setSelected(selectableIndex)}
-                      onClick={() => chooseTab(item)}
-                      data-selectable-idx={selectableIndex}
-                      data-testid="tab-launcher-tab-result"
-                    >
-                      <span className={styles.rowIcon} aria-hidden>
-                        <Icon name={workspaceContextIconName(item.kind)} size={15} />
-                      </span>
-                      <span className={styles.rowBody}>
-                        <span className={styles.rowName}>{item.label}</span>
-                      </span>
-                      <span className={styles.rowOpen}>{t('workspace.tabOpen')}</span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        ) : null}
-
-        {results.length === 0 && tabResults.length === 0 ? (
+        {hasFiles && results.length === 0 ? (
           <div className={styles.empty} data-testid="tab-launcher-empty">
             {t('workspace.noFilesMatch')}
           </div>
@@ -391,29 +337,3 @@ function kindLabel(kind: ProjectFileKind, t: TranslateFn): string {
   if (kind === 'spreadsheet') return t('designFiles.kindSpreadsheet');
   return t('designFiles.kindBinary');
 }
-
-function workspaceContextIconName(kind: WorkspaceContextItem['kind']): IconName {
-  if (kind === 'browser') return 'globe';
-  if (kind === 'design-files' || kind === 'folder') return 'folder';
-  if (kind === 'project') return 'folder';
-  if (kind === 'local-code') return 'terminal';
-  if (kind === 'design-system') return 'blocks';
-  if (kind === 'terminal') return 'terminal';
-  if (kind === 'side-chat') return 'comment';
-  if (kind === 'live-artifact') return 'file-code';
-  return 'file';
-}
-
-function workspaceContextSearchText(item: WorkspaceContextItem): string {
-  return [
-    item.id,
-    item.kind,
-    item.label,
-    item.tabId ?? '',
-    item.path ?? '',
-    item.absolutePath ?? '',
-    item.url ?? '',
-    item.title ?? '',
-  ].join(' ');
-}
-

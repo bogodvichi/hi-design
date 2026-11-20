@@ -4349,7 +4349,7 @@ describe('FileWorkspace add-module menu', () => {
     expect(addButton.closest('.ws-add-tab')).not.toBeNull();
   });
 
-  it('orders launcher sections as create new, files, then tabs in one scroll body', () => {
+  it('shows create new then files without a tab-switching section', () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4379,15 +4379,17 @@ describe('FileWorkspace add-module menu', () => {
     });
 
     const scrollBody = screen.getByTestId('tab-launcher-scroll-body');
-    const createHeader = screen.getByText('Create new');
-    const fileHeader = screen.getByText('Open a file');
-    const tabsHeader = screen.getByText('Open tabs');
+    const launcher = within(screen.getByTestId('tab-launcher-menu'));
+    const createHeader = launcher.getByText('Create new');
+    const fileHeader = launcher.getByText('Design Files');
 
     expect(scrollBody.contains(createHeader)).toBe(true);
     expect(scrollBody.contains(fileHeader)).toBe(true);
-    expect(scrollBody.contains(tabsHeader)).toBe(true);
     expect(createHeader.compareDocumentPosition(fileHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(fileHeader.compareDocumentPosition(tabsHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(launcher.queryByText('Open tabs')).toBeNull();
+    expect(launcher.queryByTestId('tab-launcher-tab-result')).toBeNull();
+    expect(launcher.queryByText('Behance')).toBeNull();
+    expect(launcher.getAllByTestId('tab-launcher-result')).toHaveLength(1);
   });
 
   it('adds a new browser tab every time the Browser module is selected', () => {

@@ -4333,12 +4333,10 @@ export function FileWorkspace({
         <TabLauncherMenu
           anchor={launcherBtnRef.current}
           files={visibleFiles}
-          workspaceContexts={workspaceContexts}
           openTabNames={tabNames}
           actions={launcherActions}
           launcherContext={launcherContext}
           onOpenFile={openFile}
-          onOpenTab={focusWorkspaceTab}
           onTrack={(input) =>
             trackTabLauncherClick(analytics.track, {
               page_name: 'file_manager',

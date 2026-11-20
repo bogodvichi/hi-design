@@ -3321,7 +3321,7 @@ export const en: Dict = {
   'workspace.designFilesLink': 'Design Files',
   'workspace.loadingSketch': 'Loading sketch…',
   'workspace.newTab': 'New tab',
-  'workspace.searchFilesPlaceholder': 'Search tabs or files…',
+  'workspace.searchFilesPlaceholder': 'Search files…',
   'workspace.openTabs': 'Open tabs',
   'workspace.searchTabs': 'Search tabs',
   'workspace.noTabsFound': 'No tabs found',

@@ -205,6 +205,8 @@
   min-width: 0;
   max-width: 100%;
 }
+/* Shared search field for ComposerPlusMenu (home/task) and TabLauncherMenu.
+   Keep both consumers on this contract instead of adding local search chrome. */
 .plus-menu__search {
   display: flex;
   align-items: center;
