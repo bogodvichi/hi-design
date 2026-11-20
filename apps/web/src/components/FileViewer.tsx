@@ -17058,6 +17058,9 @@ async function openReviewListModal() {
           edit={showPreviewToolbarControls ? { active: manualEditMode,
             disabled: viewerOnly || isTeamGuest || (!manualEditMode && !manualEditEntryAllowed),
             title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
+          present={showPreviewToolbarControls && showPresent ? {
+            onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
+          } : undefined}
           comments={showPreviewToolbarControls ? { active: boardMode && commentCreateMode, count: allProjectTopLevelComments.length,
             ref: commentPanelToggleRef, onClick: activateCommentCreateTool } : undefined}
           share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog,

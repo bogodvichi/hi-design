@@ -17,6 +17,7 @@ interface ToolbarAction {
 
 export interface FileViewerActionBarProps {
   edit?: ToolbarAction;
+  present?: ToolbarAction;
   comments?: ToolbarAction & { count: number; ref?: RefObject<HTMLButtonElement> };
   share?: ToolbarAction & { label: string; panel?: ReactNode; ref?: RefObject<HTMLDivElement> };
   openWith?: (onComplete: () => void) => ReactNode;
@@ -28,7 +29,7 @@ export interface FileViewerActionBarProps {
   triggerRef?: RefObject<HTMLButtonElement>;
 }
 
-export function FileViewerActionBar({ edit, comments, share, openWith, groups, open: controlledOpen, onOpenChange: controlledOnOpenChange, submenuId: controlledSubmenuId, onSubmenuChange: controlledOnSubmenuChange, triggerRef }: FileViewerActionBarProps) {
+export function FileViewerActionBar({ edit, present, comments, share, openWith, groups, open: controlledOpen, onOpenChange: controlledOnOpenChange, submenuId: controlledSubmenuId, onSubmenuChange: controlledOnSubmenuChange, triggerRef }: FileViewerActionBarProps) {
   const t = useT();
   const active = useContext(FileViewerActionsActiveContext);
   const ownRef = useRef<HTMLButtonElement>(null);
@@ -54,6 +55,11 @@ export function FileViewerActionBar({ edit, comments, share, openWith, groups, o
     if (!active) { onOpenChange(false); onSubmenuChange(null); }
   }, [active]);
   return <div className="viewer-toolbar-actions">
+    {present ? <button type="button" data-testid="present-in-tab-button"
+      className="viewer-action viewer-action-icon od-tooltip"
+      aria-label={t('fileViewer.presentInCurrentTab')} disabled={present.disabled}
+      data-tooltip={present.title ?? t('fileViewer.presentInCurrentTab')} data-tooltip-placement="bottom"
+      onClick={event => { close(); present.onClick(event.currentTarget); }}><RemixIcon name="slideshow-3-line" size={16} /></button> : null}
     {edit ? <button type="button" data-testid="manual-edit-mode-toggle"
       className={`viewer-action viewer-action-icon od-tooltip${edit.active ? ' active' : ''}`}
       aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)} disabled={edit.disabled}
