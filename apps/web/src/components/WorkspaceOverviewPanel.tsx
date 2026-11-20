@@ -1,0 +1,416 @@
+import { useEffect, useId, useRef, useState, type DragEvent } from 'react';
+import { createPortal } from 'react-dom';
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView } from '@open-design/components';
+import { getStoredUsername } from '../auth/auth';
+import { useT } from '../i18n';
+import type { Dict } from '../i18n/types';
+import { randomUUID } from '../utils/uuid';
+import { Icon, type IconName } from './Icon';
+import { TeamIcon } from './TeamTreeSection';
+import { createOverviewDemo } from './workspace-overview-demo';
+import { OVERVIEW_DEMO_REVISION, addOverviewReferences, filterOverviewItems, moveOverviewItem, overviewDescendants, overviewNameIssue, overviewPath, overviewSession, overviewSourcePath, overviewSourcesAt, overviewTasksAt, ungroupOverviewFolder, writeOverviewSession, type OverviewFileKind, type OverviewItem, type OverviewPlacement, type OverviewSession, type OverviewSourceKind, type OverviewSourceNode } from './workspace-overview-model';
+import styles from './WorkspaceOverviewPanel.module.css';
+import pickerStyles from './PublishDialog.module.css';
+
+type Action = { kind: 'reference'; parentId: string | null } | { kind: 'remove' | 'associate'; item: OverviewItem };
+type DropTarget = { parentId: string | null; placement?: OverviewPlacement };
+const SOURCE_ICONS: Record<OverviewSourceKind, IconName> = { hidesign: 'layout', pixso: 'layers-filled', ai: 'file' };
+const FILE_TYPES: Record<OverviewFileKind, { label: keyof Dict; icon: IconName }> = {
+  html: { label: 'designFiles.sectionPages', icon: 'layout' },
+  stylesheet: { label: 'designFiles.sectionStylesheets', icon: 'file-code' },
+  code: { label: 'designFiles.sectionScripts', icon: 'file-code' },
+  text: { label: 'designFiles.kindText', icon: 'file-text' },
+  image: { label: 'designFiles.sectionImages', icon: 'image' },
+  sketch: { label: 'designFiles.sectionSketches', icon: 'draw' },
+  document: { label: 'designFiles.sectionDocuments', icon: 'file-text' },
+  pdf: { label: 'designFiles.kindPdf', icon: 'file' },
+  presentation: { label: 'designFiles.kindPresentation', icon: 'file' },
+  spreadsheet: { label: 'designFiles.kindSpreadsheet', icon: 'file' },
+  video: { label: 'project.typeVideo', icon: 'file' },
+  audio: { label: 'project.typeAudio', icon: 'file' },
+  binary: { label: 'designFiles.sectionOther', icon: 'file' },
+};
+
+export function WorkspaceOverviewPanel({ workspaceId, workspaceName }: { workspaceId: string; workspaceName?: string }) {
+  const scope = JSON.stringify([getStoredUsername(), workspaceId, OVERVIEW_DEMO_REVISION]);
+  return <OverviewContent key={scope} scope={scope} workspaceId={workspaceId} workspaceName={workspaceName} />;
+}
+
+function OverviewContent({ scope, workspaceId, workspaceName }: { scope: string; workspaceId: string; workspaceName?: string }) {
+  const t = useT();
+  const [session, setSession] = useState(() => overviewSession(scope, () => createOverviewDemo(t)));
+  const { items, sources } = session;
+  const [selectedId, setSelectedId] = useState(items.find(item => item.kind === 'reference')?.id ?? '');
+  const [expanded, setExpanded] = useState(new Set(items.filter(item => item.kind === 'folder').map(item => item.id)));
+  const [query, setQuery] = useState('');
+  const [action, setAction] = useState<Action | null>(null);
+  const [editing, setEditing] = useState<{ id: string; name: string; error: string } | null>(null);
+  const renameInput = useRef<HTMLInputElement>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [interactionError, setInteractionError] = useState('');
+  const [menu, setMenu] = useState<{ item: OverviewItem; left: number; top: number } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuTrigger = useRef<HTMLElement | null>(null);
+  const selected = items.find(item => item.id === selectedId);
+  const source = sources.find(candidate => candidate.id === selected?.sourceId);
+  const filtered = filterOverviewItems(items, sources, query, 'all');
+  const filtering = Boolean(query.trim());
+  const treeExpanded = filtering ? new Set(filtered.filter(item => item.kind === 'folder').map(item => item.id)) : expanded;
+  const sourceName = (value: OverviewSourceKind) => t(`workspaceOverview.source.${value}`);
+  const updated = (item: OverviewItem) => Boolean(item.sourceId && (sources.find(candidate => candidate.id === item.sourceId)?.updatedAt ?? 0) > (item.linkedAt ?? 0));
+  const formatDate = (value: number) => {
+    const date = new Date(value);
+    const pad = (part: number) => String(part).padStart(2, '0');
+    return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  };
+  const parentId = selected?.kind === 'folder' ? selected.id : selected?.parentId ?? null;
+  const portalTarget = root.current?.closest<HTMLElement>('[data-overview-surface]') ?? root.current;
+
+  useEffect(() => { renameInput.current?.focus(); renameInput.current?.select(); }, [editing?.id]);
+
+  useEffect(() => {
+    if (!menu) return;
+    menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    const close = (event: Event) => {
+      if (event.target instanceof Node && (menuRef.current?.contains(event.target) || menuTrigger.current?.contains(event.target))) return;
+      setMenu(null);
+    };
+    document.addEventListener('pointerdown', close, true);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    return () => { document.removeEventListener('pointerdown', close, true); window.removeEventListener('resize', close); window.removeEventListener('scroll', close, true); };
+  }, [menu]);
+
+  function commit(next: OverviewSession) { writeOverviewSession(scope, next); setSession(next); }
+  function revealItem(id: string, nextItems: OverviewItem[]) {
+    const ancestors = new Set(expanded);
+    let item = nextItems.find(candidate => candidate.id === id);
+    while (item?.parentId) { ancestors.add(item.parentId); item = nextItems.find(candidate => candidate.id === item?.parentId); }
+    setExpanded(ancestors);
+  }
+  function finishRename() {
+    if (!editing) return items;
+    const item = items.find(candidate => candidate.id === editing.id)!;
+    const issue = overviewNameIssue(items, item.parentId, editing.name, item.id);
+    if (issue) { setEditing({ ...editing, error: t(`workspaceOverview.issue.${issue}`) }); return null; }
+    const renamed = items.map(candidate => candidate.id === item.id ? { ...candidate, name: editing.name.trim() } : candidate);
+    commit({ ...session, items: renamed });
+    setEditing(null);
+    return renamed;
+  }
+  function startRename(item: OverviewItem) {
+    if (!finishRename()) return;
+    setMenu(null); setQuery(''); setSelectedId(item.id);
+    revealItem(item.id, items);
+    setEditing({ id: item.id, name: item.name, error: '' });
+  }
+  function createFolder(targetId: string | null) {
+    const currentItems = finishRename();
+    if (!currentItems) return;
+    const target = currentItems.find(item => item.id === targetId);
+    const destination = target?.parentId ?? null;
+    let number = (session.folderSequence ?? 0) + 1;
+    while (overviewNameIssue(currentItems, destination, t('workspaceOverview.defaultFolderName', { n: number }), target?.id)) number++;
+    const folder: OverviewItem = { id: randomUUID(), parentId: destination, name: t('workspaceOverview.defaultFolderName', { n: number }), kind: 'folder' };
+    const nextItems = target
+      ? currentItems.flatMap(item => item.id === target.id ? [folder, { ...item, parentId: folder.id }] : [item])
+      : [...currentItems, folder];
+    commit({ ...session, items: nextItems, folderSequence: number });
+    setSelectedId(folder.id); setMenu(null); setQuery(''); setInteractionError('');
+    revealItem(target?.id ?? folder.id, nextItems);
+  }
+  function ungroupFolder(folder: OverviewItem) {
+    const currentItems = finishRename();
+    if (!currentItems) return;
+    const nextItems = ungroupOverviewFolder(currentItems, folder.id);
+    setMenu(null);
+    if (typeof nextItems === 'string') { setInteractionError(t('workspaceOverview.issue.duplicate')); return; }
+    const nextSelectedId = selectedId === folder.id
+      ? currentItems.find(item => item.parentId === folder.id)?.id ?? folder.parentId ?? nextItems[0]?.id ?? ''
+      : selectedId;
+    commit({ ...session, items: nextItems });
+    setSelectedId(nextSelectedId); setQuery(''); setInteractionError('');
+    revealItem(nextSelectedId, nextItems);
+  }
+  function rowDropTarget(event: DragEvent<HTMLDivElement>, item: OverviewItem): DropTarget {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const offset = rect.height ? (event.clientY - rect.top) / rect.height : 0.5;
+    if (item.kind === 'folder' && offset > 0.25 && offset < 0.75) return { parentId: item.id };
+    return { parentId: item.parentId, placement: { id: item.id, position: offset < 0.5 ? 'before' : 'after' } };
+  }
+  function dragOver(event: DragEvent, destination: DropTarget) {
+    event.stopPropagation();
+    if (!draggingId) return;
+    const moving = items.find(item => item.id === draggingId);
+    const result = moveOverviewItem(items, draggingId, destination.parentId, destination.placement);
+    if ((!destination.placement && moving?.parentId === destination.parentId) || result === 'invalidMove') { event.dataTransfer.dropEffect = 'none'; setDropTarget(null); return; }
+    event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget(destination);
+  }
+  function drop(event: DragEvent, destination: DropTarget) {
+    event.stopPropagation();
+    if (!draggingId) return;
+    event.preventDefault();
+    const result = moveOverviewItem(items, draggingId, destination.parentId, destination.placement);
+    if (typeof result === 'string') setInteractionError(t(`workspaceOverview.issue.${result}`));
+    else {
+      commit({ ...session, items: result }); setSelectedId(draggingId); setInteractionError(''); setQuery('');
+      revealItem(draggingId, result);
+    }
+    setDraggingId(null); setDropTarget(null);
+  }
+  function openMenu(item: OverviewItem, trigger: HTMLElement, position?: { left: number; top: number }) {
+    menuTrigger.current = trigger;
+    const rect = trigger.getBoundingClientRect();
+    setMenu({ item, left: Math.max(8, Math.min(position?.left ?? rect.right - 144, window.innerWidth - 152)), top: Math.max(8, Math.min(position?.top ?? rect.bottom + 4, window.innerHeight - 190)) });
+  }
+  function begin(next: Action) {
+    if (!finishRename()) return;
+    if (menu) {
+      const trigger = menuTrigger.current;
+      (trigger?.matches('button') ? trigger : trigger?.closest<HTMLElement>('[role="treeitem"]'))?.focus();
+    }
+    setMenu(null); setAction(next);
+  }
+  function status(item: OverviewItem, includeTime = false) {
+    if (item.kind !== 'reference' || (item.sourceId && !updated(item))) return null;
+    const itemSource = sources.find(candidate => candidate.id === item.sourceId);
+    const time = itemSource ? t('workspaceOverview.updatedAt', { time: formatDate(itemSource.updatedAt) }) : '';
+    return <span className={item.sourceId ? styles.updated : styles.pending} title={itemSource ? `${t('workspaceOverview.updated')}${time}` : undefined}>{t(item.sourceId ? 'workspaceOverview.updated' : 'workspaceOverview.pending')}{includeTime && itemSource && <time dateTime={new Date(itemSource.updatedAt).toISOString()}>{time}</time>}</span>;
+  }
+  return <div ref={root} className={styles.overview} data-testid="workspace-overview-panel">
+    <div className={styles.workspace}>
+      <aside className={styles.sidebar} aria-label={t('workspaceOverview.directory')} onDragOver={event => dragOver(event, { parentId: null })} onDrop={event => drop(event, { parentId: null })}
+        onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null); }}>
+        <div className={styles.directoryHeader}><strong>{t('workspaceOverview.directory')}</strong><div>
+          <Button variant="ghost" size="icon" className="od-tooltip" data-tooltip={t('workspaceOverview.newFolder')} data-tooltip-placement="bottom" title={t('workspaceOverview.newFolder')} aria-label={t('workspaceOverview.newFolder')} onClick={() => createFolder(selectedId || null)}><Icon name="folder" size={16} /></Button>
+          <Button variant="ghost" size="icon" className="od-tooltip" data-tooltip={t('workspaceOverview.newReference')} data-tooltip-placement="bottom" title={t('workspaceOverview.newReference')} aria-label={t('workspaceOverview.newReference')} onClick={() => begin({ kind: 'reference', parentId })}><Icon name="plus" size={16} /></Button>
+        </div></div>
+        <div className={styles.search}><Icon name="search" size={15} /><Input type="search" aria-label={t('workspaceOverview.search')} placeholder={t('workspaceOverview.search')} value={query} onChange={event => setQuery(event.target.value)} /></div>
+        <div className={styles.tree}>
+          <TreeView label={t('workspaceOverview.directory')} items={filtered.map(item => ({ ...item, label: item.name }))} value={selectedId} expanded={treeExpanded} onExpandedChange={setExpanded} onSelect={setSelectedId}
+            expandLabel={name => t('workspaceOverview.expand', { name })} collapseLabel={name => t('workspaceOverview.collapse', { name })}
+            getRowProps={node => {
+              const item = items.find(candidate => candidate.id === node.id)!;
+              return {
+                draggable: !editing,
+                'data-dragging': draggingId === item.id || undefined,
+                'data-drop-target': dropTarget && !dropTarget.placement && dropTarget.parentId === item.id || undefined,
+                'data-drop-position': dropTarget?.placement?.id === item.id ? dropTarget.placement.position : undefined,
+                onContextMenu: event => {
+                  if (event.target instanceof Element && event.target.closest('input')) return;
+                  event.preventDefault(); event.stopPropagation(); setSelectedId(item.id);
+                  openMenu(item, event.currentTarget, { left: event.clientX, top: event.clientY });
+                },
+                onDoubleClick: event => { if (!(event.target instanceof Element) || event.target.closest('button, input')) return; event.stopPropagation(); startRename(item); },
+                onDragStart: event => {
+                  if (editing || (event.target instanceof Element && event.target.closest('button, input'))) { event.preventDefault(); return; }
+                  event.stopPropagation(); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', item.id);
+                  setDraggingId(item.id); setMenu(null); setInteractionError('');
+                },
+                onDragOver: event => dragOver(event, rowDropTarget(event, item)), onDrop: event => drop(event, rowDropTarget(event, item)),
+                onDragEnd: () => { setDraggingId(null); setDropTarget(null); },
+              };
+            }}
+            renderLabel={node => editing?.id === node.id ? <Input ref={renameInput} className={styles.renameInput} aria-label={t('workspaceOverview.rename')} aria-invalid={Boolean(editing.error)} aria-describedby={editing.error ? 'overview-rename-error' : undefined} value={editing.name} maxLength={200}
+              onClick={event => event.stopPropagation()} onChange={event => setEditing({ ...editing, name: event.target.value, error: '' })} onBlur={finishRename}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); finishRename(); }
+                if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditing(null); }
+              }} /> : <span className={`${styles.itemName} od-tooltip`} data-tooltip-placement="bottom" data-tooltip-align="start" onPointerOverCapture={event => {
+                const label = event.currentTarget;
+                if (!draggingId && label.scrollWidth > label.clientWidth) label.dataset.tooltip = node.label;
+                else delete label.dataset.tooltip;
+              }}>{node.label}</span>}
+            renderIcon={node => { const item = items.find(candidate => candidate.id === node.id)!; return <Icon name={item.kind === 'folder' ? 'folder' : 'file'} size={16} />; }}
+            renderActions={node => { const item = items.find(candidate => candidate.id === node.id)!; return <>{status(item)}<Button variant="ghost" size="icon" className={styles.more} aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} aria-label={t('workspaceOverview.more', { name: item.name })} onClick={event => openMenu(item, event.currentTarget)}><Icon name="more-horizontal" size={15} /></Button></>; }} />
+          {filtered.length === 0 && <p className={styles.noResults}>{t('workspaceOverview.noResults')}</p>}
+        </div>
+        {editing?.error && <p id="overview-rename-error" className={styles.error} role="alert">{editing.error}</p>}
+        {interactionError && <p className={styles.error} role="alert">{interactionError}</p>}
+        <div className={styles.directoryFooter} data-root-drop-target={dropTarget && !dropTarget.placement && dropTarget.parentId === null || undefined}>{draggingId ? t('workspaceOverview.rootDropHint') : t('workspaceOverview.count', { n: items.filter(item => item.kind === 'reference').length })}</div>
+      </aside>
+      <section className={styles.preview} aria-label={t('workspaceOverview.preview')}>
+        {selected && <header className={styles.previewHeader}>
+          <div className={styles.previewHeading}><h2>{selected.name}</h2>{status(selected, true)}</div>
+          {source && <div className={styles.metadata}>
+            <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.owningTask')}</span><Button variant="link-text" className={styles.metadataLink}>{source.conversation}</Button></span>
+            <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.originalFileName')}</span><Button variant="link-text" className={styles.metadataLink}>{source.name}</Button></span>
+          </div>}
+          <Button variant="ghost" size="icon" className={styles.headerMore} aria-label={t('workspaceOverview.more', { name: selected.name })} aria-haspopup="menu" onClick={event => openMenu(selected, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
+        </header>}
+        <div className={styles.stage}>
+          {source?.html ? <iframe key={source.id} title={source.name} className={styles.frame} sandbox="" referrerPolicy="no-referrer" srcDoc={source.html} />
+            : source ? <div className={styles.document}><div className={styles.documentType}><Icon name={SOURCE_ICONS[source.kind]} size={22} />{sourceName(source.kind)}</div><h3>{source.name}</h3><pre>{source.text}</pre></div>
+              : <div className={styles.empty}><div className={styles.emptyIcon}><Icon name={selected?.kind === 'folder' ? 'folder' : 'file'} size={28} /></div><h3>{t(selected?.kind === 'folder' ? 'workspaceOverview.folderTitle' : 'workspaceOverview.emptyTitle')}</h3><p>{t(selected?.kind === 'folder' ? 'workspaceOverview.folderHint' : 'workspaceOverview.emptyHint')}</p>
+                <Button onClick={() => selected?.kind === 'reference' ? begin({ kind: 'associate', item: selected }) : begin({ kind: 'reference', parentId: selected?.id ?? null })}><Icon name="link" size={16} />{t('workspaceOverview.associate')}</Button>
+              </div>}
+        </div>
+      </section>
+    </div>
+    {menu && portalTarget && createPortal(<div ref={menuRef} className={`recent-projects__card-menu ${styles.menu}`} role="menu" aria-label={menu.item.name} style={{ left: menu.left, top: menu.top }} onKeyDown={event => {
+      const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
+      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      if (event.key === 'Escape' || event.key === 'Tab') { setMenu(null); if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); const trigger = menuTrigger.current; (trigger?.matches('button') ? trigger : trigger?.closest<HTMLElement>('[role="treeitem"]'))?.focus(); } }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus(); }
+    }}>
+      {menu.item.kind === 'reference' ? <button role="menuitem" onClick={() => begin({ kind: 'associate', item: menu.item })}><Icon name="link" size={15} />{t(menu.item.sourceId ? 'workspaceOverview.replace' : 'workspaceOverview.associate')}</button>
+        : <button role="menuitem" onClick={() => createFolder(menu.item.id)}><Icon name="folder" size={15} />{t('workspaceOverview.newFolder')}</button>}
+      <button role="menuitem" onClick={() => startRename(menu.item)}><Icon name="pencil" size={15} />{t('workspaceOverview.rename')}</button>
+      {menu.item.kind === 'folder' && <button role="menuitem" onClick={() => ungroupFolder(menu.item)}><Icon name="minus-circle" size={15} />{t('workspaceOverview.ungroupFolder')}</button>}
+      <button role="menuitem" onClick={() => begin({ kind: 'remove', item: menu.item })}><Icon name="trash" size={15} />{t(menu.item.kind === 'folder' ? 'workspaceOverview.removeFolder' : 'workspaceOverview.removeReference')}</button>
+    </div>, portalTarget)}
+    {action && portalTarget && createPortal(<OverviewActionDialog key={JSON.stringify(action)} action={action} session={session} workspaceId={workspaceId} workspaceName={workspaceName} onClose={() => setAction(null)} onSave={(next, id) => {
+      commit(next); setAction(null); setQuery('');
+      if (id) { setSelectedId(id); setExpanded(new Set(next.items.filter(item => item.kind === 'folder').map(item => item.id))); }
+      else if (!next.items.some(item => item.id === selectedId)) setSelectedId(next.items.find(item => item.kind === 'reference')?.id ?? next.items[0]?.id ?? '');
+    }} />, portalTarget)}
+  </div>;
+}
+
+function OverviewActionDialog({ action, session, workspaceId, workspaceName, onClose, onSave }: { action: Action; session: OverviewSession; workspaceId: string; workspaceName?: string; onClose: () => void; onSave: (next: OverviewSession, selectedId?: string) => void }) {
+  const t = useT();
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const item = 'item' in action ? action.item : undefined;
+  const [destination, setDestination] = useState(item?.parentId ?? ('parentId' in action ? action.parentId : null) ?? '');
+  const [sourceIds, setSourceIds] = useState<string[]>(item?.sourceId ? [item.sourceId] : []);
+  const [error, setError] = useState('');
+  const excluded = item ? overviewDescendants(session.items, item.id) : new Set<string>();
+  const folders = session.items.filter(candidate => candidate.kind === 'folder');
+  const title = action.kind === 'remove' ? t(item?.kind === 'folder' ? 'workspaceOverview.removeFolder' : 'workspaceOverview.removeReference') : t(`workspaceOverview.action.${action.kind}`);
+  const sourceSelection = action.kind === 'associate' || action.kind === 'reference';
+  const multiple = action.kind === 'reference' || !item?.sourceId;
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const node = root.current;
+    (node?.querySelector<HTMLElement>('input[type="search"]') ?? node?.querySelector<HTMLElement>('input, select') ?? node?.querySelector<HTMLElement>('button'))?.focus();
+    return () => { if (previous?.isConnected) previous.focus(); };
+  }, []);
+  function save() {
+    let items = session.items;
+    const sourceId = sourceIds[0];
+    if (action.kind === 'remove' && item) items = items.filter(candidate => !excluded.has(candidate.id));
+    else if (action.kind === 'associate' && item) {
+      if (!sourceId) return;
+      items = items.map(candidate => candidate.id === item.id ? { ...candidate, sourceId, linkedAt: Date.now() } : candidate);
+      if (sourceIds.length > 1) {
+        const next = addOverviewReferences(items, sourceIds.slice(1).map(id => session.sources.find(source => source.id === id)!), item.parentId, Date.now());
+        if (typeof next === 'string') { setError(t(`workspaceOverview.issue.${next}`)); return; }
+        items = next;
+      }
+    } else {
+      if (!sourceIds.length) return;
+      const next = addOverviewReferences(items, sourceIds.map(id => session.sources.find(source => source.id === id)!), destination || null, Date.now());
+      if (typeof next === 'string') { setError(t(`workspaceOverview.issue.${next}`)); return; }
+      onSave({ ...session, items: next }, next[items.length]?.id); return;
+    }
+    onSave({ ...session, items }, action.kind === 'remove' ? undefined : item?.id);
+  }
+  return <div ref={root} onKeyDown={event => {
+    if (event.key !== 'Tab') return;
+    const nodes = Array.from(root.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input, select, [role="treeitem"][tabindex="0"]') ?? []);
+    if (event.shiftKey && document.activeElement === nodes[0]) { event.preventDefault(); nodes.at(-1)?.focus(); }
+    else if (!event.shiftKey && document.activeElement === nodes.at(-1)) { event.preventDefault(); nodes[0]?.focus(); }
+  }}><Dialog as="form" ariaLabelledBy={id} className={`${styles.dialog}${sourceSelection ? ` ${styles.sourceDialog}` : ''}`} backdropClassName={styles.dialogBackdrop} onClose={onClose} closeOnEscape onSubmit={event => { event.preventDefault(); save(); }}>
+    <DialogHeader><DialogTitle id={id}>{title}</DialogTitle><Button variant="ghost" size="icon" data-dialog-part="close" aria-label={t('common.close')} onClick={onClose}><Icon name="close" size={18} /></Button></DialogHeader>
+    <DialogBody><div className={styles.form}>
+      {action.kind === 'reference' && <FieldGroup label={t('workspaceOverview.location')}><Select aria-label={t('workspaceOverview.location')} value={destination} onChange={event => { setDestination(event.target.value); setError(''); }}><option value="">{t('workspaceOverview.root')}</option>{folders.map(folder => <option key={folder.id} value={folder.id}>{overviewPath(session.items, folder)}</option>)}</Select></FieldGroup>}
+      {sourceSelection && <OverviewSourcePicker session={session} workspaceId={workspaceId} workspaceName={workspaceName} sourceIds={sourceIds} multiple={multiple} onChange={values => {
+        setSourceIds(values); setError('');
+      }} />}
+      {action.kind === 'remove' && <p className={styles.confirmText}>{t(item?.kind === 'folder' ? 'workspaceOverview.removeFolderHint' : 'workspaceOverview.removeReferenceHint', { name: item?.name ?? '', n: excluded.size - 1 })}</p>}
+      {error && <p className={styles.error} role="alert">{error}</p>}
+    </div></DialogBody>
+    <DialogFooter><Button onClick={onClose}>{t('common.cancel')}</Button><Button type="submit" variant="primary" disabled={sourceSelection && !sourceIds.length}>{t(action.kind === 'remove' ? 'common.delete' : 'common.save')}</Button></DialogFooter>
+  </Dialog></div>;
+}
+
+function OverviewSourceIcon({ workspaceId, node }: { workspaceId: string; node?: OverviewSourceNode }) {
+  if (!node) return <TeamIcon workspaceId={workspaceId} />;
+  if (node.kind === 'folder') return <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+    <path d="M1.5 1L7.11362 1C7.75952 1 8.36567 1.31193 8.74109 1.83752L11 5L0 5L0 2.5C0 1.67157 0.671573 1 1.5 1Z" fill="rgb(253,153,52)" fillRule="evenodd" />
+    <path d="M0 3L14 3C15.1046 3 16 3.89543 16 5L16 13C16 14.1046 15.1046 15 14 15L2 15C0.89543 15 0 14.1046 0 13L0 3Z" fill="rgb(255,197,15)" fillRule="evenodd" />
+  </svg>;
+  return node.coverUrl ? <img className={styles.sourceTaskCover} src={node.coverUrl} alt="" /> : <Icon name="image" size={16} />;
+}
+
+function OverviewSourcePicker({ session, workspaceId, workspaceName, sourceIds, multiple, onChange }: { session: OverviewSession; workspaceId: string; workspaceName?: string; sourceIds: string[]; multiple: boolean; onChange: (ids: string[]) => void }) {
+  const t = useT();
+  const id = useId();
+  const rootId = `${id}-root`;
+  const { sources, sourceNodes } = session;
+  const first = sources.find(source => source.id === sourceIds[0]);
+  const initialTaskId = first?.conversationId ?? sourceNodes.find(node => node.kind === 'conversation')?.id ?? null;
+  const [query, setQuery] = useState('');
+  const [locationId, setLocationId] = useState<string | null>(initialTaskId);
+  const [category, setCategory] = useState<OverviewFileKind | 'all'>(first?.fileKind ?? 'all');
+  const [expanded, setExpanded] = useState(() => {
+    const ids = new Set([rootId]);
+    let node = sourceNodes.find(node => node.id === initialTaskId);
+    while (node?.parentId) { ids.add(node.parentId); node = sourceNodes.find(candidate => candidate.id === node?.parentId); }
+    return ids;
+  });
+  const list = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const task = sourceNodes.find(node => node.id === locationId && node.kind === 'conversation');
+  const scoped = overviewSourcesAt(session, locationId);
+  const matching = scoped.filter(source => `${source.name} ${source.path ?? ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const visible = matching.filter(source => category === 'all' || source.fileKind === category);
+  const categories = (Object.keys(FILE_TYPES) as OverviewFileKind[]).filter(kind => scoped.some(source => source.fileKind === kind));
+  const tasks = overviewTasksAt(session, locationId).filter(node => overviewSourcePath(sourceNodes, node.id).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const projectName = workspaceName || t('workspaceOverview.currentProject');
+
+  useEffect(() => { if (list.current) list.current.scrollTop = 0; }, [locationId, category, query]);
+
+  function selectLocation(value: string) {
+    setLocationId(value === rootId ? null : value);
+    setQuery(''); setCategory('all');
+    setExpanded(current => {
+      const next = new Set([...current, rootId, value]);
+      let node = sourceNodes.find(node => node.id === value);
+      while (node?.parentId) { next.add(node.parentId); node = sourceNodes.find(candidate => candidate.id === node?.parentId); }
+      return next;
+    });
+  }
+
+  return <FieldGroup className={styles.sourcePicker} label={<>{t('workspaceOverview.selectSource')}{' '}<span className={styles.selectedCount} aria-live="polite">{t('workspaceOverview.selectedCount', { n: sourceIds.length })}</span></>}>
+    <div className={`${pickerStyles.projectBrowser} ${styles.sourceBrowser}`}>
+      <div className={`${pickerStyles.projectWorkspaceTree} ${styles.sourceTree}`}>
+        <TreeView label={t('workspaceOverview.sourceLocations')}
+          items={[{ id: rootId, parentId: null, label: projectName }, ...sourceNodes.map(node => ({ id: node.id, parentId: node.parentId ?? rootId, label: node.name }))]}
+          value={locationId ?? rootId} expanded={expanded} onExpandedChange={setExpanded} onSelect={selectLocation}
+          expandLabel={name => t('workspaceOverview.expand', { name })} collapseLabel={name => t('workspaceOverview.collapse', { name })}
+          renderIcon={node => <OverviewSourceIcon workspaceId={workspaceId} node={sourceNodes.find(candidate => candidate.id === node.id)} />}
+          renderLabel={node => <span className={`${styles.itemName} od-tooltip`} data-tooltip-placement="bottom" onPointerOverCapture={event => {
+            const label = event.currentTarget;
+            if (label.scrollWidth > label.clientWidth) label.dataset.tooltip = node.label;
+            else delete label.dataset.tooltip;
+          }}>{node.label}</span>} />
+      </div>
+      <div className={pickerStyles.projectBrowserMain}>
+        <div className={`${pickerStyles.projectSearchBox} ${styles.sourceSearchBox}`}><Icon name="search" size={16} aria-hidden /><Input ref={search} type="search" aria-label={t(task ? 'workspaceOverview.searchSource' : 'workspaceOverview.searchTasks')} value={query} onChange={event => setQuery(event.target.value)} placeholder={t(task ? 'workspaceOverview.searchSource' : 'workspaceOverview.searchTasks')} />
+          {query && <button type="button" aria-label={t('workspaceOverview.clearSearch')} onClick={() => { setQuery(''); search.current?.focus(); }}><Icon name="close" size={13} /></button>}
+        </div>
+        {task ? <><div className={styles.sourceFilters} role="group" aria-label={t('workspaceOverview.fileCategories')}>
+          <FilterChip size="compact" selected={category === 'all'} aria-pressed={category === 'all'} onClick={() => setCategory('all')}>{t('workspaceOverview.allTypes')}{' '}<FilterChipCount>{matching.length}</FilterChipCount></FilterChip>
+          {categories.map(kind => <FilterChip key={kind} size="compact" selected={category === kind} aria-pressed={category === kind} onClick={() => setCategory(kind)}>{t(FILE_TYPES[kind].label)}{' '}<FilterChipCount>{matching.filter(source => source.fileKind === kind).length}</FilterChipCount></FilterChip>)}
+        </div>
+        <div ref={list} className={`${pickerStyles.projectOptions} ${styles.sourceList}`} role={multiple ? 'group' : 'radiogroup'} aria-label={t('workspaceOverview.selectSource')}>
+            {visible.map(source => <label key={source.id} className={`${pickerStyles.projectOption} ${sourceIds.includes(source.id) ? pickerStyles.projectOptionActive : ''} ${styles.sourceOption}`}>
+              <span className={pickerStyles.projectOptionCover}><Icon name={FILE_TYPES[source.fileKind].icon} size={20} /></span>
+              <span className={styles.sourceDetails}><strong>{source.name}</strong>{' '}<small>{t(FILE_TYPES[source.fileKind].label)} · {source.path ?? source.name}</small></span>
+              <input type={multiple ? 'checkbox' : 'radio'} name={`${id}-source`} value={source.id} checked={sourceIds.includes(source.id)} onChange={() => onChange(multiple ? sourceIds.includes(source.id) ? sourceIds.filter(id => id !== source.id) : [...sourceIds, source.id] : [source.id])} />
+            </label>)}
+          {!visible.length && <p className={styles.noResults}>{t(scoped.length ? 'workspaceOverview.noResults' : 'workspaceOverview.noFiles')}</p>}
+        </div></> : <div className={`${pickerStyles.projectOptions} ${styles.sourceList}`} role="list" aria-label={t('workspaceOverview.chooseTask')}>
+          {tasks.map(node => <div role="listitem" key={node.id}><Button variant="ghost" className={`${pickerStyles.projectOption} ${styles.sourceTask}`} onClick={() => { selectLocation(node.id); search.current?.focus(); }}>
+            <OverviewSourceIcon workspaceId={workspaceId} node={node} /><span><strong>{node.name}</strong><small>{overviewSourcePath(sourceNodes, node.id)} · {t('workspaceOverview.fileCount', { n: overviewSourcesAt(session, node.id).length })}</small></span><Icon name="chevron-right" size={14} />
+          </Button></div>)}
+          {!tasks.length && <p className={styles.noResults}>{t(query ? 'workspaceOverview.noResults' : 'workspaceOverview.noTasks')}</p>}
+        </div>}
+      </div>
+    </div>
+  </FieldGroup>;
+}

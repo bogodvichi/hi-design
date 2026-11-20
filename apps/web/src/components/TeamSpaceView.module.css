@@ -11,6 +11,24 @@
   color: var(--text);
 }
 
+.overviewView {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 0;
+}
+
+.overviewView > .content {
+  flex: 1;
+  min-height: 0;
+}
+
+.overviewView .header,
+.overviewView .typeTabsRow {
+  flex-shrink: 0;
+}
+
 .header {
   display: flex;
   flex-wrap: wrap;
@@ -95,7 +113,8 @@
 .deliverablesSurface {
   display: flex;
   flex-direction: column;
-  min-height: 48vh;
+  flex: 1;
+  min-height: 0;
 }
 
 /* Keep a usable overlay for environments where requestFullscreen is denied
@@ -108,7 +127,7 @@
   width: 100vw;
   height: 100dvh;
   padding: 24px;
-  overflow: auto;
+  overflow: hidden;
   background: var(--bg);
 }
 

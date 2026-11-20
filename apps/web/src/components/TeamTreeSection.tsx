@@ -57,7 +57,7 @@ function teamIconColor(workspaceId: string): string {
 }
 
 /** Team avatar icon — a person silhouette in a rounded square, tinted per workspace. */
-function TeamIcon({ workspaceId, className }: { workspaceId: string; className?: string }) {
+export function TeamIcon({ workspaceId, className }: { workspaceId: string; className?: string }) {
   const fill = teamIconColor(workspaceId);
   return (
     <svg className={className} width="16" height="16" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
