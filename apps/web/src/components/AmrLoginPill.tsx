@@ -242,7 +242,7 @@ export function AmrAccountControl({
       {canSignIn ? (
         <button
           type="button"
-          className="amr-account-control__action"
+          className="amr-account-control__action primary"
           disabled={signInDisabled}
           onClick={onSignIn}
         >
@@ -264,7 +264,7 @@ export function AmrAccountControl({
           </span>
           <div className="amr-login-activation__actions">
             <a
-              className="amr-login-activation__open"
+              className="primary amr-login-activation__open"
               href={activationUrl}
               target="_blank"
               rel="noopener noreferrer"

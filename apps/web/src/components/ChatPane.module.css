@@ -1,0 +1,20 @@
+/* Use the same 740px content width for the transcript and composer. Their
+   different internal padding is included in each outer limit. */
+.centered {
+  --chat-centered-content-width: 740px;
+}
+
+.centered :global(.chat-log) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(var(--chat-centered-content-width) + 36px);
+  margin-inline: auto;
+}
+
+/* The same class follows the composer into its body portal. */
+.centered :global(.composer) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
+  margin-inline: auto;
+}

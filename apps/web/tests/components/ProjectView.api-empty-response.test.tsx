@@ -53,6 +53,14 @@ vi.mock('../../src/providers/daemon', () => ({
   streamViaDaemon: vi.fn(),
 }));
 
+vi.mock('../../src/collab/useProjectWorkspaceScope', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/collab/useProjectWorkspaceScope')>()),
+  useProjectWorkspaceScope: (projectId: string) => ({
+    loading: false,
+    scope: { kind: 'unbound', projectId, workspaceId: null, context: null },
+  }),
+}));
+
 vi.mock('../../src/providers/project-events', () => ({
   useProjectFileEvents: vi.fn(),
 }));
@@ -127,8 +135,12 @@ vi.mock('../../src/components/FileWorkspace', () => ({
     openRequest,
     focusMode = false,
     onFocusModeChange,
+    collapsed,
+    designFilesControl,
   }: {
     openRequest?: { name: string; nonce: number } | null;
+    collapsed?: boolean;
+    designFilesControl?: ReactNode;
     focusMode?: boolean;
     onFocusModeChange?: (focused: boolean) => void;
   }) => {
@@ -140,7 +152,8 @@ vi.mock('../../src/components/FileWorkspace', () => ({
     }, [focusMode]);
 
     return (
-      <div data-testid="file-workspace" data-open-request-name={openRequest?.name ?? ''}>
+      <div data-testid="file-workspace" aria-hidden={collapsed || undefined} data-open-request-name={openRequest?.name ?? ''}>
+        {designFilesControl}
         {focusMode ? (
           <button
             type="button"
@@ -166,8 +179,7 @@ vi.mock('../../src/components/ChatPane', () => ({
     onRetry,
     error,
     projectHeader,
-    onCollapse,
-    collapseControlLifted,
+    designFilesControl,
   }: {
     messages: ChatMessage[];
     onSend: (
@@ -178,8 +190,7 @@ vi.mock('../../src/components/ChatPane', () => ({
     onRetry?: (assistantMessage: ChatMessage) => void;
     error?: string | null;
     projectHeader?: ReactNode;
-    onCollapse?: () => void;
-    collapseControlLifted?: boolean;
+    designFilesControl?: ReactNode;
   }) => {
     const lastMessage = messages[messages.length - 1];
     const retryMessage =
@@ -206,14 +217,8 @@ vi.mock('../../src/components/ChatPane', () => ({
       >
         send
       </button>
-      {/* Mirrors the real ChatPane: when the collapse control is lifted into
-          the tabs dock, the header slot renders nothing — otherwise two
-          controls would share this testid. */}
-      {collapseControlLifted ? null : (
-        <button type="button" data-testid="chat-collapse-toggle" onClick={onCollapse}>
-          collapse chat
-        </button>
-      )}
+      {designFilesControl}
+      <input aria-label="draft" defaultValue="unfinished prompt" />
       {messages.map((message) => (
         <article key={message.id} data-testid={`message-${message.role}`}>
           <span>{message.content}</span>
@@ -278,9 +283,11 @@ function renderProjectView(
       models: [],
     } as AgentInfo,
   ],
+  initialDesignFilesCollapsed = false,
 ) {
   return render(
     <ProjectView
+      initialDesignFilesCollapsed={initialDesignFilesCollapsed}
       project={renderProject}
       routeFileName={null}
       config={config}
@@ -406,44 +413,44 @@ describe('ProjectView API empty response handling', () => {
     expect(screen.queryByRole('button', { name: 'Continue in CLI' })).toBeNull();
   });
 
-  it('keeps an empty project workspace visible across repeated chat collapse cycles', async () => {
-    class MockResizeObserver implements ResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        chatPaneMockState.resizeObserverCallbacks.push(callback);
-      }
+  it('starts a newly created task with design files hidden and allows expansion', async () => {
+    renderProjectView(project, [], true);
+    const control = await screen.findByRole('button', { name: 'Expand design files' });
+    expect(control).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByTestId('file-workspace')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByRole('separator')).toBeNull();
+    fireEvent.click(control);
+    expect(screen.getByTestId('file-workspace')).not.toHaveAttribute('aria-hidden');
+    expect(screen.getByRole('button', { name: 'Collapse design files' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Collapse design files' })).toHaveAttribute('aria-pressed', 'true');
+  });
 
-      disconnect() {}
-      observe() {}
-      unobserve() {}
-    }
-
-    vi.stubGlobal('ResizeObserver', MockResizeObserver);
-    chatPaneMockState.fireResizeObserverOnFocusedLayout = true;
+  it('moves the design-files toggle between panes without remounting their content', async () => {
     renderProjectView();
-
-    await waitFor(() => expect(chatPaneMockState.resizeObserverCallbacks.length).toBeGreaterThan(0));
+    const workspace = screen.getByTestId('file-workspace');
+    const draft = await screen.findByRole('textbox', { name: 'draft' });
+    fireEvent.change(draft, { target: { value: 'Keep this draft' } });
+    expect(screen.queryByTestId('chat-collapse-toggle')).toBeNull();
 
     for (let round = 0; round < 3; round += 1) {
-      fireEvent.click(screen.getByTestId('chat-collapse-toggle'));
+      let control = screen.getByRole('button', { name: 'Collapse design files' });
+      expect(workspace.contains(control)).toBe(true);
+      control.focus();
+      fireEvent.click(control);
+      expect(workspace).toHaveAttribute('aria-hidden', 'true');
+      expect(document.querySelector('.split')?.classList.contains('split-focus')).toBe(false);
+      expect(screen.queryByRole('separator')).toBeNull();
+      control = screen.getByRole('button', { name: 'Expand design files' });
+      expect(workspace.contains(control)).toBe(false);
+      expect(document.activeElement).toBe(control);
+      expect(screen.getByRole('textbox', { name: 'draft' })).toBe(draft);
+      expect(draft).toHaveValue('Keep this draft');
 
-      const split = document.querySelector<HTMLDivElement>('.split');
-      expect(split).not.toBeNull();
-      expect(split?.classList.contains('split-focus')).toBe(true);
-      expect(screen.getByTestId('file-workspace')).toBeTruthy();
-      expect(screen.getByTestId('workspace-focus-toggle')).toBeTruthy();
-      expect(split?.style.getPropertyValue('--project-chat-panel-width')).toBe('');
-      expect(split?.style.getPropertyValue('--project-chat-handle-width')).toBe('');
-      expect(split?.style.getPropertyValue('--project-workspace-panel-track')).toBe('');
-
-      const chatSlot = split?.querySelector<HTMLDivElement>('.split-chat-slot');
-      expect(chatSlot).not.toBeNull();
-      fireEvent.transitionEnd(split!, { propertyName: '--project-chat-panel-width' });
-      await waitFor(() => expect(chatSlot).toHaveAttribute('aria-hidden', 'true'));
-      expect(chatSlot).not.toHaveAttribute('hidden');
-
-      fireEvent.click(screen.getByTestId('workspace-focus-toggle'));
-      expect(split?.classList.contains('split-focus')).toBe(false);
-      expect(chatSlot).not.toHaveAttribute('aria-hidden');
+      fireEvent.click(control);
+      expect(workspace).not.toHaveAttribute('aria-hidden');
+      expect(screen.getByTestId('file-workspace')).toBe(workspace);
+      expect(screen.getByRole('separator')).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse design files' }));
     }
   });
 

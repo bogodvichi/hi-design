@@ -348,7 +348,7 @@ export function InviteDialog({
         <div data-dialog-part="footer">
           <button
             type="button"
-            className="entry-invite__submit"
+            className="primary entry-invite__submit"
             onClick={handleConfirm}
             disabled={validCount === 0 || submitting || success}
           >

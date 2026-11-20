@@ -91,6 +91,7 @@ Read [`DEVELOPMENT.md`](DEVELOPMENT.md) before product, API, schema, migration, 
 ## Web conventions
 
 - Reuse `@open-design/components` primitives when available. Add a focused primitive to `packages/components` rather than expanding app-local raw classes.
+- Black primary actions, including new-task and share buttons, default to `<Button variant="primary">` from `@open-design/components`. Follow the [shared primary-button rules](standards/components.md#主操作按钮): local appearance variations are limited to height and border radius, except for the scenario exceptions explicitly listed there; typography, icons, padding, spacing, colors, and interaction states otherwise use the shared contract.
 - `apps/web/src/index.css` is import-only. Shared globals live under `apps/web/src/styles/`; new component styles use CSS Modules next to the component.
 - Preserve cascade semantics during CSS moves. Keep global class names only for deliberate shared contracts and document their owner.
 - Typed i18n keys are defined first in `apps/web/src/i18n/types.ts` and then in both `en` and `zh-CN` locale files.

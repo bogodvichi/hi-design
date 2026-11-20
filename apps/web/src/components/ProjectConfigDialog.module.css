@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.saveBtn { composes: primary from global; }
+
 .dialog {
   width: 700px;
   max-width: calc(100vw - 48px);
@@ -460,8 +463,11 @@
   gap: 8px;
 }
 
-.cancelBtn,
 .saveBtn {
+  border-radius: 6px;
+}
+
+.cancelBtn {
   appearance: none;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -481,22 +487,6 @@
   background: var(--bg-subtle);
   border-color: var(--border-strong);
   color: var(--text);
-}
-
-.saveBtn {
-  background: var(--text-strong);
-  border-color: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-}
-
-.saveBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
-}
-
-.cancelBtn:disabled,
-.saveBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .field input[data-dialog-control]:focus-visible,
@@ -526,4 +516,9 @@
 .field input::placeholder,
 .field textarea::placeholder {
   color: var(--text-faint);
+}
+
+.cancelBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

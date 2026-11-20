@@ -18,6 +18,7 @@ import { Button, FileTabsViewport } from '@open-design/components';
 import { FileTabNavigation } from './workspace/file-tab-navigation';
 import fileTabStyles from './FileTab.module.css';
 import workspaceStyles from './FileWorkspace.module.css';
+import panelControls from './WorkspacePanelControls.module.css';
 import { createPortal } from 'react-dom';
 import type { DesignSystemEditClickProps, TrackingArtifactKind, TrackingProjectKind } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
@@ -283,6 +284,8 @@ interface Props {
   ) => Promise<{ message?: string; url?: string } | void> | { message?: string; url?: string } | void;
   activePluginActionPaths?: Set<string>;
   hiddenPluginActionPaths?: Set<string>;
+  collapsed?: boolean;
+  designFilesControl?: ReactNode;
   focusMode?: boolean;
   onFocusModeChange?: (next: boolean) => void;
   /** In personal-project focus mode, keep the return action available
@@ -1350,6 +1353,8 @@ export function FileWorkspace({
   onPluginFolderAgentAction,
   activePluginActionPaths,
   hiddenPluginActionPaths,
+  collapsed = false,
+  designFilesControl,
   focusMode = false,
   onFocusModeChange,
   personalProject = false,
@@ -3514,7 +3519,7 @@ export function FileWorkspace({
       artifactKind={handoffArtifactKind}
       metricsConsent={metricsConsent}
       installationId={installationId}
-      workspaceActive={workspaceActive}
+      workspaceActive={workspaceActive && !collapsed}
       onRetainActivityChange={handleHtmlViewerRetainActivityChange}
       onManualEditExitHandlerChange={handleManualEditExitHandlerChange}
       manualEditEntryAllowed={
@@ -4034,9 +4039,11 @@ export function FileWorkspace({
     <div
       className={[
         'workspace',
+        collapsed ? workspaceStyles.collapsed : '',
         designSystemProject ? 'has-design-system-tab' : '',
         browserSnapshotToast ? 'has-browser-snapshot-toast' : '',
       ].filter(Boolean).join(' ')}
+      aria-hidden={collapsed || undefined}
       data-testid="file-workspace"
     >
     {tabMenu && createPortal(
@@ -4078,7 +4085,7 @@ export function FileWorkspace({
         />
       )
     ) : null}
-      <div className="ws-tabs-shell">
+      <div className={`ws-tabs-shell ${workspaceStyles.tabsShell}`}>
         {focusMode && !viewerOnly && onFocusModeChange ? (
           <button
             type="button"
@@ -4299,11 +4306,12 @@ export function FileWorkspace({
             );
           }) : null}
         </FileTabsViewport>
-        {!initialMaterializationPending ? <div className="ws-add-tab">
-          <button
+        {!initialMaterializationPending ? <div className={`ws-add-tab ${workspaceStyles.addTab}`}>
+          <Button
             ref={launcherBtnRef}
-            type="button"
-            className="icon-only ws-tab-add od-tooltip"
+            variant="ghost"
+            size="icon"
+            className={`${panelControls.button} od-tooltip`}
             data-testid="workspace-add-tab"
             aria-haspopup="dialog"
             aria-expanded={launcherOpen}
@@ -4313,8 +4321,8 @@ export function FileWorkspace({
             aria-label={t('workspace.newTab')}
             onClick={() => setLauncherOpen((v) => !v)}
           >
-            <Icon name="plus" size={15} />
-          </button>
+            <Icon name="plus" size={16} />
+          </Button>
         </div> : null}
         {/* Pinned to the right for project/file actions; the tab launcher sits
             next to the file tabs so its spatial relationship stays clear. */}
@@ -4336,9 +4344,10 @@ export function FileWorkspace({
           {!initialMaterializationPending && headerActions ? (
             <div className="ws-tabs-project-actions">{headerActions}</div>
           ) : null}
+          {designFilesControl}
         </div>
       </div>
-      {!initialMaterializationPending && launcherOpen ? (
+      {!collapsed && !initialMaterializationPending && launcherOpen ? (
         <TabLauncherMenu
           anchor={launcherBtnRef.current}
           files={visibleFiles}
@@ -8459,7 +8468,7 @@ function PageCreatorDialog({
                           </button>
                           <button
                             type="button"
-                            className="page-creator-use"
+                            className="primary page-creator-use"
                             onClick={() => onCreate(preset.id)}
                             disabled={creating}
                           >

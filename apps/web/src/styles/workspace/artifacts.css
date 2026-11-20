@@ -108,6 +108,8 @@
 }
 
 .orbit-artifact-open {
+  /* Preserve the old inherited body line box plus 14px padding and 2px border. */
+  height: calc(var(--font-size-14, 14px) * 1.25 + 16px);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1173,31 +1175,27 @@
   font-size: 13px;
   line-height: 1.45;
 }
-/* Solid pill mirroring the community selected-tab treatment: black fill,
-   green ink (icon + label share currentColor). */
+/* The inner sign-in action owns the shared primary appearance. */
 .settings-cloud-signin-callout__button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   min-height: 34px;
-  padding: 0 14px;
-  border: 1px solid transparent;
+  padding: 0;
+  border: 0;
   border-radius: var(--radius-large, 8px);
-  background: var(--text-strong);
-  color: var(--brand, #87ea5c);
+  background: transparent;
   font: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
-.settings-cloud-signin-callout__button:hover {
-  background: color-mix(in srgb, var(--text-strong) 88%, var(--brand, #87ea5c));
+/* Keep the old 34px control height and corner shape on the actual button. */
+.settings-cloud-signin-callout__button .amr-account-control__action.primary {
+  height: 34px;
+  border-radius: inherit;
 }
-/* The pill wrapper (AmrLoginPill's .amr-account-control root) carries the
-   callout button's border + fill; the inner action <button> would otherwise
-   add the global button primitive's own border/fill as a second box around
-   the label. Flatten it so only the outer shell paints. */
 .settings-cloud-signin-callout__button .amr-account-control__action,
 .settings-cloud-signin-callout__button .amr-account-control__action:hover:not(:disabled) {
   display: inline-flex;
@@ -2315,6 +2313,8 @@ button.agent-group-rescan-btn:hover:not(:disabled) {
   gap: 8px;
 }
 .amr-login-activation__open {
+  /* Preserve the old inherited body line box plus 8px vertical padding. */
+  height: calc(var(--font-size-14, 14px) * 1.25 + 8px);
   display: inline-flex;
   align-items: center;
   padding: 4px 10px;

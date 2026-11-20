@@ -2073,7 +2073,7 @@ function AssistantFeedback({
           <div className="assistant-feedback-actions">
             <button
               type="button"
-              className="assistant-feedback-submit"
+              className="primary assistant-feedback-submit"
               disabled={!canSubmit}
               onClick={submitReasons}
             >
@@ -2273,7 +2273,7 @@ function PluginActionPanel({
               <div className="plugin-action-card__actions">
                 <button
                   type="button"
-                  className="plugin-action-button plugin-action-button--primary"
+                  className="primary plugin-action-button plugin-action-button--primary"
                   data-testid={`assistant-plugin-install-${folder.path}`}
                   disabled={actionBusy || busyKey !== null || !onRequestPluginFolderAgentAction}
                   onClick={() => void runAction(folder, "install")}

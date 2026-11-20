@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.cropButtonPrimary { composes: primary from global; }
+
 /* Selection chrome for manual edit mode. Sits inside .manual-edit-workspace
    (position: relative); everything is display-only except the handles and
    action bar, so canvas clicks keep flowing into the preview iframe. */
@@ -248,17 +251,6 @@
   color: var(--text);
   font-size: 12px;
   cursor: pointer;
-}
-
-.cropButtonPrimary {
-  background: #2563eb;
-  border-color: #2563eb;
-  color: #fff;
-}
-
-.cropButtonPrimary:disabled {
-  opacity: 0.6;
-  cursor: default;
 }
 
 @keyframes manual-edit-overlay-in {

@@ -2037,7 +2037,7 @@ function requestDelete(project: Project) {
            inviteTarget.kind !== 'unavailable' ? (
              <button
                type="button"
-               className="recent-projects__invite"
+               className="primary recent-projects__invite"
                onClick={() => {
                  trackCollection('invite_teammates');
                  if (inviteTarget.kind === 'vela') {

@@ -16,6 +16,8 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
+import styles from './ChatPane.module.css';
+import panelControls from './WorkspacePanelControls.module.css';
 import { hasOdCard, OD_NEXT_STRATEGY_ID, isContextSizeError, parseCompactCommand } from '@open-design/contracts';
 import { useAnalytics } from '../analytics/provider';
 import { getResolvedDeviceId } from '../analytics/client';
@@ -769,14 +771,9 @@ interface Props {
   // into the top of the chat pane. ProjectView owns the project record so it
   // renders these as slots rather than ChatPane re-deriving the data.
   onBack?: () => void;
-  /** Collapse the conversation pane into workspace-focused mode (#5517's
-   *  panel-left control). Takes precedence over onBack in the header. */
-  onCollapse?: () => void;
-  /** True when the collapse control renders OUTSIDE this pane (lifted into
-   *  the tabs dock row) — suppresses the header's collapse/back slot. */
-  collapseControlLifted?: boolean;
-  /** Keep the personal-project collapse control and divider in this header. */
-  personalProjectNavigation?: boolean;
+  designFilesControl?: ReactNode;
+  /** Center the transcript and composer when design files are hidden. */
+  centered?: boolean;
   backLabel?: string;
   projectHeader?: ReactNode;
   designSystemPicker?: ReactNode;
@@ -1065,9 +1062,8 @@ export function ChatPane({
   onShowToast,
   chatLogTray,
   onBack,
-  onCollapse,
-  collapseControlLifted,
-  personalProjectNavigation = false,
+  designFilesControl,
+  centered = false,
   backLabel,
   projectHeader,
   designSystemPicker,
@@ -2545,38 +2541,27 @@ export function ChatPane({
   const composerSlotStyle: CSSProperties | undefined = shouldPortalComposer
     ? { minHeight: composerSlotHeight > 0 ? composerSlotHeight : undefined }
     : undefined;
+  const historyTooltip = activeConversation?.title
+    ? `${t('chat.conversationsTitle')} · ${activeConversation.title}`
+    : t('chat.conversationsTitle');
+  const backTooltip = backLabel ?? t('project.backToProjects');
 
   return (
-    <div className="pane">
+    <div className={`pane${centered ? ` ${styles.centered}` : ''}`}>
       <div className="chat-project-header">
-        {(personalProjectNavigation || !collapseControlLifted) && onCollapse ? (
-          <>
-            <button
-              type="button"
-              className="chat-project-back od-tooltip"
-              onClick={onCollapse}
-              title={t('chat.collapsePane')}
-              aria-label={t('chat.collapsePane')}
-              data-tooltip={t('chat.collapsePane')}
-              data-tooltip-placement="bottom"
-              data-testid="chat-collapse-toggle"
-            >
-              <Icon name="panel-left" size={16} />
-            </button>
-            {personalProjectNavigation ? (
-              <span className="personal-project-header-divider" aria-hidden="true" />
-            ) : null}
-          </>
-        ) : collapseControlLifted ? null : onBack ? (
-          <button
-            type="button"
-            className="chat-project-back"
+        {onBack ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`chat-project-back ${panelControls.button} od-tooltip`}
             onClick={onBack}
-            title={backLabel}
-            aria-label={backLabel}
+            title={backTooltip}
+            aria-label={backTooltip}
+            data-tooltip={backTooltip}
+            data-tooltip-placement="bottom"
           >
             <Icon name="arrow-left" size={16} />
-          </button>
+          </Button>
         ) : null}
         {projectHeader ? (
           <span className="chat-project-header-title">{projectHeader}</span>
@@ -2585,15 +2570,14 @@ export function ChatPane({
           className={`chat-history-wrap chat-session-switcher${showConvList ? ' open' : ''}`}
           ref={historyWrapRef}
         >
-          <button
-            type="button"
-            className="chat-session-trigger icon-only"
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`chat-session-trigger ${panelControls.button} od-tooltip`}
             data-testid="conversation-history-trigger"
-            title={
-              activeConversation?.title
-                ? `${t('chat.conversationsTitle')} · ${activeConversation.title}`
-                : t('chat.conversationsTitle')
-            }
+            title={historyTooltip}
+            data-tooltip={historyTooltip}
+            data-tooltip-placement="bottom"
             aria-label={t('chat.conversationsAria')}
             aria-haspopup="menu"
             aria-expanded={showConvList}
@@ -2612,7 +2596,7 @@ export function ChatPane({
             }}
           >
             <Icon name="comment" size={16} />
-          </button>
+          </Button>
           {showConvList ? (
             <div className="chat-history-menu" role="menu" data-testid="conversation-history-menu">
               <div className="chat-history-menu-head">
@@ -2703,6 +2687,7 @@ export function ChatPane({
             </div>
           ) : null}
         </div>
+        {designFilesControl}
       </div>
       {tab === 'chat' ? (
         <>
@@ -2887,7 +2872,7 @@ export function ChatPane({
                       {showByokRecoveryCta ? (
                         <button
                           type="button"
-                          className="chat-error-action"
+                          className="primary chat-error-action"
                           onClick={onSwitchToLocalCli}
                         >
                           {t('avatar.useLocal')}
@@ -2939,7 +2924,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'launch-terminal-auth' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 onLaunchAntigravityOauth?.();
                               }}
@@ -2949,7 +2934,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'launch-terminal-switch-model' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 onLaunchAntigravityOauth?.();
                               }}
@@ -2959,7 +2944,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'recharge' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 const attribution = recordAmrEntry(
                                   analytics.track,
@@ -2999,7 +2984,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'upgrade' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 const attribution = recordAmrEntry(
                                   analytics.track,
@@ -3040,7 +3025,7 @@ export function ChatPane({
                             // re-sending Retry path, which would resume + repeat.
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() =>
                                 {
                                   trackRecoveryClick(retryAssistant, 'resume_run');
@@ -3055,7 +3040,7 @@ export function ChatPane({
                             runFailureUi.secondaryRetry ? (
                             <button
                               type="button"
-                              className="chat-error-action chat-error-retry"
+                              className="primary chat-error-action chat-error-retry"
                               onClick={() => {
                                 trackRecoveryClick(retryAssistant, 'manual_retry');
                                 onRetry(retryAssistant, 'manual_retry');
@@ -3188,7 +3173,7 @@ export function ChatPane({
           {shouldPortalComposer && composerPortalTarget && composerPortalRect
             ? createPortal(
                 <div
-                  className="chat-composer-fixed-layer"
+                  className={`chat-composer-fixed-layer${centered ? ` ${styles.centered}` : ''}`}
                   ref={composerLayerRef}
                   hidden={!composerVisible}
                   style={{

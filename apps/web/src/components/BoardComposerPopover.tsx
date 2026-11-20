@@ -1459,7 +1459,7 @@ export function BoardComposerPopover({
               </button> */}
               <button
                 type="button"
-                className="comment-popover-reply-send"
+                className="primary primary-icon comment-popover-reply-send"
                 data-testid="comment-popover-reply-save"
                 disabled={!trimmedReply}
                 onClick={submitReply}

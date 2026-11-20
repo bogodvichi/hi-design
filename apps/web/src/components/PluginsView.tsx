@@ -531,7 +531,7 @@ export function PluginsView({
         <div className="plugins-view__hero-actions">
           <button
             type="button"
-            className="plugins-view__primary"
+            className="primary plugins-view__primary"
             onClick={() => {
               trackPluginsTopClick(analytics.track, {
                 page_name: 'plugins',
@@ -2093,7 +2093,7 @@ export function ExtensionsMarketplace({
           <div className="plugin-marketplace__hero-actions">
             <button
               type="button"
-              className="plugin-marketplace__create"
+              className="primary plugin-marketplace__create"
               onClick={openCreateDialog}
             >
               <Icon name="plus" size={15} />
@@ -2534,7 +2534,7 @@ export function ExtensionsMarketplace({
                     <p>{t('pluginsView.createWithAgentBody')}</p>
                     <button
                       type="button"
-                      className="plugin-marketplace__create-primary"
+                      className="primary plugin-marketplace__create-primary"
                       disabled={createBusy !== null}
                       data-testid="plugin-create-with-agent"
                       onClick={() => {
@@ -2898,7 +2898,7 @@ function PluginShareConfirmModal({
         </button>
         <button
           type="button"
-          className="plugin-details-modal__primary"
+          className="primary plugin-details-modal__primary"
           onClick={onConfirm}
           disabled={pending}
           aria-busy={pending ? 'true' : undefined}
@@ -3151,7 +3151,7 @@ function AvailablePluginsPanel({
                   </button>
                   <button
                     type="button"
-                    className="plugins-view__primary"
+                    className="primary plugins-view__primary"
                     onClick={() =>
                       installedRecord
                         ? onUseInstalled(installedRecord)
@@ -3517,7 +3517,7 @@ function AvailablePluginDetailsModal({
           </button>
           <button
             type="button"
-            className="plugin-details-modal__primary"
+            className="primary plugin-details-modal__primary"
             onClick={installSelectedVersion}
             disabled={pending}
             aria-busy={pending ? 'true' : undefined}
@@ -3606,7 +3606,7 @@ function SourcesPanel({
           </select>
           <button
             type="submit"
-            className="plugins-view__primary"
+            className="primary plugins-view__primary"
             disabled={!trimmedUrl || pendingAction === 'add'}
           >
             {pendingAction === 'add' ? t('pluginsView.adding') : t('pluginsView.addSource')}
@@ -3821,7 +3821,7 @@ function PluginImportModal({
                 />
                 <button
                   type="button"
-                  className="plugins-view__primary"
+                  className="primary plugins-view__primary"
                   onClick={runImport}
                   disabled={working || !canSubmit}
                 >
@@ -3961,7 +3961,7 @@ function FileImportPanel({
       </label>
       <button
         type="button"
-        className="plugins-view__primary"
+        className="primary plugins-view__primary"
         onClick={onImport}
         disabled={working || !canSubmit}
       >
@@ -4405,7 +4405,7 @@ function TeamPanel({
         ) : (
           <button
             type="button"
-            className="plugins-view__primary"
+            className="primary plugins-view__primary"
             onClick={onShare}
             disabled={sharingId === id}
           >

@@ -445,6 +445,7 @@ vi.mock('../../src/components/ProjectView', () => ({
     onOpenSettings,
     workspaceContextOverride,
     initialSharedWithMe,
+    initialDesignFilesCollapsed,
   }: {
     onBack: () => void;
     onCreateProjectFromDesignSystem?: (designSystemId: string, title: string) => Promise<void> | void;
@@ -478,11 +479,13 @@ vi.mock('../../src/components/ProjectView', () => ({
     onOpenSettings?: () => void;
     workspaceContextOverride?: WorkspaceCollabContext | null;
     initialSharedWithMe?: boolean;
+    initialDesignFilesCollapsed?: boolean;
   }) => (
     <main data-testid="project-view">
       <span data-testid="project-title">{project.name}</span>
       <span data-testid="project-authoritative-title">{authoritativeProjectName ?? 'none'}</span>
       <span data-testid="project-workspace-id">{project.workspaceId ?? 'unbound'}</span>
+      <span data-testid="project-initial-design-files-collapsed">{String(initialDesignFilesCollapsed === true)}</span>
       <span data-testid="project-initial-shared-with-me">{String(initialSharedWithMe === true)}</span>
       <span data-testid="project-route-workspace-context">
         {workspaceContextOverride
@@ -1345,6 +1348,7 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
     });
     expect(window.location.pathname).toBe('/projects/project-new');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('true');
 
     await act(async () => {
       bootstrapProjects.resolve([]);
@@ -1353,6 +1357,11 @@ describe('App project creation routing', () => {
 
     expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
     expect(window.location.pathname).toBe('/projects/project-new');
+    mockedListProjects.mockResolvedValue([freshProject]);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Fresh project' }));
+    await screen.findByTestId('project-view');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('false');
   });
 
   it('stores the Home auto-send prompt outside the project projection before a refresh can drop it', async () => {
@@ -1392,6 +1401,7 @@ describe('App project creation routing', () => {
     expect(window.location.pathname).toBe(`/projects/${requestedProjectId}`);
     expect(screen.getByText('Build the retained artifact prompt')).toBeTruthy();
     expect(screen.getByText('Preparing...')).toBeTruthy();
+    expect(screen.getByTestId('project-creation-pending-view').querySelector('.workspace')).toBeNull();
     expect(screen.getByTestId('entry-home-surface').closest('[hidden]')).not.toBeNull();
     expect(screen.queryByTestId('project-view')).toBeNull();
 
@@ -1406,6 +1416,7 @@ describe('App project creation routing', () => {
     });
 
     await screen.findByTestId('project-view');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('true');
     expect(window.location.pathname).toBe(`/projects/${requestedProjectId}`);
   });
 
@@ -2264,6 +2275,7 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-title').textContent).toBe('Catalog authority');
     });
     expect(window.location.pathname).toBe('/projects/project-shared');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('false');
     // The project opens from the local row; only its background cover refresh reads GET.
     expect(mockedGetProject).toHaveBeenCalledTimes(1);
   });

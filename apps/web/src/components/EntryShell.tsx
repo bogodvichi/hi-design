@@ -3477,7 +3477,7 @@ function OnboardingView({
            <p className="onboarding-cloud__body">{t('settings.onboardingCloudBody')}</p>
            <button
              type="button"
-             className="onboarding-cloud__primary"
+             className="primary onboarding-cloud__primary"
              onClick={() => {
                if (amrStatusResolving) return;
                if (amrSignedIn) {
@@ -3531,7 +3531,7 @@ function OnboardingView({
                </span>
                <div className="amr-login-activation__actions">
                  <a
-                   className="amr-login-activation__open"
+                   className="primary amr-login-activation__open"
                    href={amrStatus.activationUrl}
                    target="_blank"
                    rel="noopener noreferrer"
@@ -3681,7 +3681,7 @@ function OnboardingView({
            </div>
            <button
              type="button"
-             className="onboarding-cloud__primary"
+             className="primary onboarding-cloud__primary"
              onClick={continueWithModelSource}
            >
              {t('settings.onboardingContinue')}
@@ -3814,7 +3814,7 @@ function OnboardingView({
            ) : null}
            <button
              type="button"
-             className={`onboarding-view__primary${connectGateTooltip ? ' od-tooltip' : ''}`}
+             className={`primary onboarding-view__primary${connectGateTooltip ? ' od-tooltip' : ''}`}
              onClick={handlePrimaryAction}
              disabled={amrLoginPending || amrLoginCancelPending || connectStepTestRunning}
              aria-disabled={connectStepBlocked || undefined}

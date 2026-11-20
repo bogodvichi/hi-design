@@ -15,6 +15,8 @@ import {
   type SetStateAction,
 } from 'react';
 import { AnimatePresence } from 'motion/react';
+import { DesignFilesToggle } from './DesignFilesToggle';
+import splitStyles from './ProjectView.module.css';
 import { Button } from '@open-design/components';
 import { createHtmlArtifactManifest, inferLegacyManifest } from '../artifacts/manifest';
 import { resolveHtmlPointerArtifactTarget } from '../artifacts/pointer';
@@ -629,6 +631,8 @@ interface Props {
   initialMaterializationPending?: boolean;
   /** Opening/history presentation hint; never grants or denies writer authority. */
   initialSharedWithMe?: boolean;
+  /** Local creation-entry layout hint; existing task opens keep their default. */
+  initialDesignFilesCollapsed?: boolean;
   /** Workspace/member authorization lifetime for async title reads. */
   projectAuthorizationKey?: string;
   amrAuthRetryContinuation?: AmrAuthRetryContinuation | null;
@@ -899,19 +903,6 @@ export function stableProjectReadOnlyPresentation(
   }
   if (writerAuthority === 'pending' && !localProjectWritable) return previous;
   return previous.readOnly === readOnly ? previous : { projectId, readOnly };
-}
-
-export function projectChatCollapseControlVisible(
-  workspaceFocused: boolean,
-  personalProject: boolean,
-  writerAuthority: ProjectCollab['writerAuthority'],
-): boolean {
-  if (workspaceFocused || personalProject) return false;
-  // On a freshly mounted team project the collaboration relationship is
-  // intentionally fail-closed as `pending`. Rendering the team-project collapse
-  // chrome during that one frame makes the icon flash before owner/personal
-  // presentation settles. Wait for a positive authority verdict instead.
-  return writerAuthority !== 'pending';
 }
 
 function maxChatPanelWidthForSplit(splitWidth: number): number {
@@ -2067,6 +2058,7 @@ export function ProjectView({
   initialProjectDetail,
   initialMaterializationPending = false,
   initialSharedWithMe = false,
+  initialDesignFilesCollapsed = false,
   projectAuthorizationKey = project.id,
   amrAuthRetryContinuation = null,
   onArmAmrAuthRetryContinuation,
@@ -2688,11 +2680,15 @@ export function ProjectView({
   }
   const workspaceFocused = stableReadOnlyFocus || workspaceFocusRequested
     || openingSharedLayoutRef.current.pending;
-  const showProjectChatCollapseControl = projectChatCollapseControlVisible(
-    workspaceFocused,
-    personalProject,
-    projectCollab.writerAuthority,
+  const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
+    () => initialDesignFilesCollapsed ? project.id : null,
   );
+  const designFilesCollapsed = collapsedDesignFilesProjectId === project.id && !workspaceFocused;
+  const designFilesToggleFocusPending = useRef(false);
+  const toggleDesignFiles = useCallback(() => {
+    designFilesToggleFocusPending.current = true;
+    setCollapsedDesignFilesProjectId(current => current === project.id ? null : project.id);
+  }, [project.id]);
   const setWorkspaceFocused = useCallback((next: boolean) => {
     if (stableReadOnlyFocus && !next) return;
     setWorkspaceFocusRequested(next);
@@ -2714,11 +2710,6 @@ export function ProjectView({
   const [chatSlotHidden, setChatSlotHidden] = useState(workspaceFocused);
   const [chatTransitionSettled, setChatTransitionSettled] = useState(true);
   const previousChatFocusRef = useRef(workspaceFocused);
-  // Dock host element for the chat-column tab area. Previously this registered
-  // a workspace tab dock that portaled the tab strip out of the chrome row;
-  // now the tab strip stays in the chrome row at all times, so this is just
-  // a plain container ref for the collapse-chat button.
-  const chatTabsDockRef = useRef<HTMLDivElement>(null);
   const [commentInspectorActive, setCommentInspectorActive] = useState(false);
   const commentInspectorPortalId = useId();
   // Per-session override for the BYOK chat's generate_image tool. Seeded once
@@ -10496,6 +10487,16 @@ const coalescedCoverRefresh = useCoalescedCallback(
         designTemplates.find((s) => s.id === project.skillId))?.mode === 'deck',
     [skills, designTemplates, project.skillId],
   );
+  useLayoutEffect(() => {
+    if (!designFilesToggleFocusPending.current) return;
+    designFilesToggleFocusPending.current = false;
+    splitRef.current?.querySelector<HTMLButtonElement>(
+      '[data-testid="design-files-toggle"]',
+    )?.focus({ preventScroll: true });
+  }, [designFilesCollapsed]);
+  const designFilesToggle = !workspaceFocused && !projectViewerOnlyPresentation ? (
+    <DesignFilesToggle collapsed={designFilesCollapsed} onToggle={toggleDesignFiles} />
+  ) : null;
   const chatResizeLabel = t('project.resizeChatPanel');
   const workspacePanelTrack =
     workspacePanelMinWidth === 0
@@ -11563,6 +11564,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ref={splitRef}
         className={[
           projectSplitClassName(workspaceFocused),
+          designFilesCollapsed ? splitStyles.designFilesCollapsed : '',
           resizingChatPanel && !workspaceFocused ? 'is-resizing-chat' : '',
           personalProject ? 'is-personal-project' : '',
         ].filter(Boolean).join(' ')}
@@ -11571,38 +11573,14 @@ const coalescedCoverRefresh = useCoalescedCallback(
         <div
           className={[
             'split-chat-slot',
+            splitStyles.chatSlot,
             chatSlotHidden ? 'split-chat-slot-hidden' : '',
           ].filter(Boolean).join(' ')}
           aria-hidden={chatSlotHidden || undefined}
         >
-          {/* Workspace tab strip dock: on the project route the strip leaves
-              the full-width chrome row and sits here, directly above the chat
-              card, level with the workspace column's tab row (which rises to
-              the window top since the chrome row collapses). Unmounting
-              (workspace-focused mode, leaving the route) automatically
-              returns the strip to the chrome row. */}
-          {showProjectChatCollapseControl ? (
-            <div
-              className="split-chat-tabs-dock"
-              data-testid="workspace-tabs-dock"
-              ref={chatTabsDockRef}
-            >
-              <button
-                type="button"
-                className="split-chat-collapse od-tooltip"
-                onClick={() => setWorkspaceFocused(true)}
-                title={t('chat.collapsePane')}
-                aria-label={t('chat.collapsePane')}
-                data-tooltip={t('chat.collapsePane')}
-                data-tooltip-placement="bottom"
-                data-testid="chat-collapse-toggle"
-              >
-                <Icon name="panel-left" size={16} />
-              </button>
-            </div>
-          ) : null}
           {activeConversationId || conversationLoadError || emptyConversationReadOnlySettled ? (
             <ChatPane
+              centered={designFilesCollapsed}
               composerVisible={!workspaceFocused && chatTransitionSettled}
               // The conversation id is part of the key so switching conversations
               // resets internal scroll/draft state inside ChatPane and ChatComposer.
@@ -11801,10 +11779,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onShowToast={(message) => {
                 setProjectActionsToast({ message, details: null });
               }}
-              onBack={onBack}
-              onCollapse={() => setWorkspaceFocused(true)}
-              collapseControlLifted={!personalProject && !workspaceFocused}
-              personalProjectNavigation={personalProject}
+              designFilesControl={designFilesCollapsed ? designFilesToggle : null}
               backLabel={t('project.backToProjects')}
               composerFooterAccessory={executionControls}
               projectHeader={(
@@ -11859,7 +11834,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           className="comment-float-host"
           data-testid="comment-float-host"
         />
-        {!workspaceFocused ? (
+        {!workspaceFocused && !designFilesCollapsed ? (
           <div
             className="split-resize-handle"
             role="separator"
@@ -11876,6 +11851,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
           />
         ) : null}
         <FileWorkspace
+          collapsed={designFilesCollapsed}
+          designFilesControl={!designFilesCollapsed ? designFilesToggle : null}
           projectId={project.id}
           projectName={currentProject.name}
           viewerOnly={projectViewerOnlyPresentation}

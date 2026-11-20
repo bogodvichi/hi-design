@@ -185,7 +185,7 @@ export function SkillDetailsModal({ skillId, summary, onClose, onUse }: Props) {
         {onUse ? (
           <button
             type="button"
-            className="plugin-details-modal__primary"
+            className="primary plugin-details-modal__primary"
             onClick={onUse}
             data-testid="skill-details-use"
           >

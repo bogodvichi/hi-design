@@ -1,0 +1,33 @@
+.button.button.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.button.button.button:hover,
+.button.button.button[aria-haspopup][aria-expanded='true'] {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.button.button.button:focus-visible {
+  outline: 2px solid var(--text-soft);
+  outline-offset: 2px;
+}
+
+.button.button.button[aria-pressed='true'] {
+  background: var(--accent-tint);
+  color: var(--text-strong);
+}

@@ -601,7 +601,7 @@ export function PreviewModal({
                   <div className="ds-modal-primary-action-group" ref={primaryMenuRef}>
                     <button
                       type="button"
-                      className="ds-modal-primary-action ds-modal-primary-action--split"
+                      className="primary ds-modal-primary-action ds-modal-primary-action--split"
                       onClick={primaryAction.onClick}
                       disabled={primaryAction.disabled || primaryAction.busy}
                       aria-busy={primaryAction.busy ? 'true' : undefined}
@@ -613,7 +613,7 @@ export function PreviewModal({
                     </button>
                     <button
                       type="button"
-                      className="ds-modal-primary-action ds-modal-primary-action-caret"
+                      className="primary primary-icon ds-modal-primary-action ds-modal-primary-action-caret"
                       onClick={() => setPrimaryMenuOpen((v) => !v)}
                       disabled={primaryAction.disabled || primaryAction.busy}
                       aria-haspopup="menu"
@@ -659,7 +659,7 @@ export function PreviewModal({
                 ) : (
                   <button
                     type="button"
-                    className="ds-modal-primary-action"
+                    className="primary ds-modal-primary-action"
                     onClick={primaryAction.onClick}
                     disabled={primaryAction.disabled || primaryAction.busy}
                     aria-busy={primaryAction.busy ? 'true' : undefined}

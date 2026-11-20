@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.updateButton { composes: primary from global; }
+
 /* Version pill indicator: a compact pill showing the installed version with a
    status dot and an "update available" badge. Replaces the round rocket button
    with a label-bearing control that matches the topbar chip language. */
@@ -110,31 +113,9 @@
 }
 
 .updateButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   width: 100%;
   min-height: 36px;
-  padding: 0 16px;
-  border: none;
   border-radius: var(--radius-pill, 999px);
-  background: var(--text-strong);
-  color: var(--brand, #87ea5c);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease);
-}
-
-.updateButton:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, var(--brand, #87ea5c));
-}
-
-.updateButton:disabled {
-  cursor: default;
-  opacity: 0.55;
 }
 
 .updateButtonIcon {

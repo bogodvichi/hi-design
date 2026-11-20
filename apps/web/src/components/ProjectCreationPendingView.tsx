@@ -1,9 +1,13 @@
+import { Button } from '@open-design/components';
 import { AgentIcon } from './AgentIcon';
 import { Icon } from './Icon';
 import { useI18n } from '../i18n';
 import { agentDisplayName, agentIconId } from '../utils/agentLabels';
 import type { Project } from '../types';
 import styles from './ProjectCreationPendingView.module.css';
+import splitStyles from './ProjectView.module.css';
+import chatStyles from './ChatPane.module.css';
+import panelControls from './WorkspacePanelControls.module.css';
 
 interface Props {
   project: Project;
@@ -34,19 +38,22 @@ export function ProjectCreationPendingView({
   // instead of mounting a second one and replaying its entrance animation.
   return (
     <>
-      <div className={`split ${styles.split}`} data-testid="project-creation-pending-view">
-        <div className="split-chat-slot">
-          <div className={`pane ${styles.chatPane}`}>
+      <div className={`split ${styles.split} ${splitStyles.designFilesCollapsed}`} data-testid="project-creation-pending-view">
+        <div className={`split-chat-slot ${splitStyles.chatSlot}`}>
+          <div className={`pane ${styles.chatPane} ${chatStyles.centered}`}>
             <div className="chat-project-header">
-              <button
-                type="button"
-                className="chat-project-back"
+              <Button
+                variant="ghost"
+                size="icon"
+                className={`chat-project-back ${panelControls.button} od-tooltip`}
                 onClick={onBack}
                 title={t('project.backToProjects')}
                 aria-label={t('project.backToProjects')}
+                data-tooltip={t('project.backToProjects')}
+                data-tooltip-placement="bottom"
               >
                 <Icon name="arrow-left" size={16} />
-              </button>
+              </Button>
               <span className="chat-project-header-title">
                 <span className="chat-project-title-line">
                   <span className="title" data-testid="pending-project-title">
@@ -86,30 +93,6 @@ export function ProjectCreationPendingView({
             </div>
           </div>
         </div>
-        <div className="split-resize-handle" aria-hidden="true" />
-        <section className={`workspace ${styles.workspace}`} aria-label={t('designFiles.title')}>
-          <div className="ws-tabs-shell">
-            <div className="ws-tabs-bar" role="tablist" aria-label={t('designFiles.title')}>
-              <div
-                className="ws-tab design-files-tab active"
-                role="tab"
-                aria-selected="true"
-              >
-                <span className="tab-icon" aria-hidden="true">
-                  <Icon name="grid" size={14} />
-                </span>
-                <span className="ws-tab-label">{t('designFiles.title')}</span>
-              </div>
-            </div>
-            <span className={styles.addIcon} aria-hidden="true">
-              <Icon name="plus" size={16} />
-            </span>
-          </div>
-          <div className={styles.workspaceBody}>
-            <span className={styles.workspaceTitle}>{t('designFiles.crumbs')}</span>
-            <span className={styles.workspaceEmpty}>{t('designFiles.empty')}</span>
-          </div>
-        </section>
       </div>
     </>
   );

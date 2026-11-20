@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.primary { composes: primary from global; }
+
 .backdrop {
   position: fixed;
   inset: 0;
@@ -376,18 +379,6 @@
   outline: none;
   border-color: var(--border-strong);
   background: var(--bg-subtle);
-}
-
-.primary {
-  border-color: var(--text-strong);
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-}
-
-.primary:hover,
-.primary:focus-visible {
-  border-color: color-mix(in srgb, var(--text-strong) 88%, #fff);
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
 }
 
 .button:disabled {

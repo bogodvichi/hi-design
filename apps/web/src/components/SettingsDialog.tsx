@@ -4645,7 +4645,7 @@ export function SettingsDialog({
                                       {amrCardCanUpgrade ? (
                                         <button
                                           type="button"
-                                          className="agent-card-amr-upgrade"
+                                          className="primary agent-card-amr-upgrade"
                                           data-testid="settings-agent-card-amr-upgrade"
                                           onClick={() => {
                                             const upgradeUrl = amrUpgradeUrl(
@@ -6747,7 +6747,7 @@ function OrbitSection({
           </span>
           <button
             type="button"
-            className={'orbit-run-cta' + (isBusy ? ' is-busy' : '')}
+            className={'primary orbit-run-cta' + (isBusy ? ' is-busy' : '')}
             onClick={() => void triggerNow()}
             disabled={runDisabled}
             title={runDisabledTitle}
@@ -6806,7 +6806,7 @@ function OrbitSection({
           <div className="orbit-config-gate-actions">
             <button
               type="button"
-              className="orbit-config-gate-action"
+              className="primary orbit-config-gate-action"
               onClick={onOpenComposioSection}
               data-testid="orbit-config-gate-action"
             >
@@ -7196,7 +7196,7 @@ function OrbitSection({
             ) : null}
             {liveArtifactHref ? (
               <a
-                className="orbit-artifact-open"
+                className="primary orbit-artifact-open"
                 href={liveArtifactHref}
                 target="_blank"
                 rel="noreferrer"

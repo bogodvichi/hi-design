@@ -33,7 +33,6 @@ import {
   projectSplitClassName,
   projectSplitStyle,
   projectWorkspaceFocusIsForced,
-  projectChatCollapseControlVisible,
   stableWorkspacePanelMinWidthForSplit,
   stableProjectReadOnlyPresentation,
   stickyPersonalProjectPresentation,
@@ -1288,6 +1287,28 @@ describe('FileWorkspace upload input', () => {
     expect(onUploadFiles).not.toHaveBeenCalled();
   });
 
+  it('keeps the design-files control outside the scrolling tabs and preserves the workspace when hidden', () => {
+    const props = {
+      projectId: 'collapse-test', projectKind: 'prototype' as const,
+      files: [], liveArtifacts: [], onRefreshFiles: vi.fn(), isDeck: false,
+      tabsState: { tabs: [], active: null }, onTabsStateChange: vi.fn(),
+      designFilesControl: <button>Collapse design files</button>,
+    };
+    const { rerender } = render(<FileWorkspace {...props} />);
+    const workspace = screen.getByTestId('file-workspace');
+    const tabs = workspace.querySelector('.ws-tabs-bar');
+    const control = screen.getByRole('button', { name: 'Collapse design files' });
+    expect(workspace.querySelector('.ws-tabs-actions')?.lastElementChild).toBe(control);
+    expect(tabs?.contains(control)).toBe(false);
+    rerender(<FileWorkspace {...props} collapsed designFilesControl={null} />);
+    expect(screen.getByTestId('file-workspace')).toBe(workspace);
+    expect(workspace).toHaveAttribute('aria-hidden', 'true');
+    expect(workspace.querySelector('.ws-tabs-bar')).toBe(tabs);
+    rerender(<FileWorkspace {...props} />);
+    expect(workspace).not.toHaveAttribute('aria-hidden');
+    expect(workspace.querySelector('.ws-tabs-bar')).toBe(tabs);
+  });
+
   it('hides the workspace focus control while the chat pane is open', () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
@@ -1304,8 +1325,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    // While chat is visible the collapse trigger lives in ChatPane.
-    // FileWorkspace only renders an expand control once chat is hidden.
+    // Shared-task focus mode retains its chat restore control only while focused.
     expect(markup).not.toContain('data-testid="workspace-focus-toggle"');
   });
 
@@ -1325,7 +1345,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(markup).toContain('class="ws-tabs-shell"');
+    expect(markup).toContain('class="ws-tabs-shell ');
     expect(markup).toContain('data-testid="workspace-focus-toggle"');
     const document = new DOMParser().parseFromString(markup, 'text/html');
     const expand = document.querySelector('[data-testid="workspace-focus-toggle"]')!;
@@ -3579,15 +3599,6 @@ describe('projectSplitClassName', () => {
 
     expect(projectFileDeletePath(files, '用户上传的报告.pdf')).toBe('uploads/9f2c-report.pdf');
     expect(projectFileDeletePath(files, 'missing.txt')).toBe('missing.txt');
-  });
-
-  it('does not flash the project chat-collapse control while ownership is pending', () => {
-    expect(projectChatCollapseControlVisible(false, false, 'pending')).toBe(false);
-    expect(projectChatCollapseControlVisible(false, false, 'allowed')).toBe(true);
-    expect(projectChatCollapseControlVisible(false, false, 'denied')).toBe(true);
-    expect(projectChatCollapseControlVisible(false, true, 'pending')).toBe(false);
-    expect(projectChatCollapseControlVisible(false, true, 'allowed')).toBe(false);
-    expect(projectChatCollapseControlVisible(true, false, 'allowed')).toBe(false);
   });
 
   it('disables the toolbar until initial writer authority is confirmed', () => {

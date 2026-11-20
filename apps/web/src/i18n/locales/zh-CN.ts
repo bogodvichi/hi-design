@@ -3487,6 +3487,8 @@ export const zhCN: Dict = {
   "workspace.designFiles": "设计文件",
   "workspace.focusMode": "专注工作区",
   "workspace.showChat": "展开对话栏",
+  "workspace.collapseDesignFiles": "收起设计文件",
+  "workspace.expandDesignFiles": "展开设计文件",
   "workspace.closeTab": "关闭标签页",
   "workspace.tabsPrevious": "向左浏览页签",
   "workspace.tabsNext": "向右浏览页签",

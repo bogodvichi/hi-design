@@ -1,0 +1,30 @@
+.chatSlot.chatSlot.chatSlot {
+  /* Align the frame with the workspace tabs in both layout states. */
+  padding-block-start: 0;
+}
+
+/* Preserve both pane instances while giving the conversation the full track. */
+.designFilesCollapsed.designFilesCollapsed {
+  grid-template-columns: minmax(0, 1fr) 0px 0px;
+}
+
+.designFilesCollapsed :global(.comment-float-host) {
+  display: none;
+}
+
+.designFilesCollapsed.designFilesCollapsed :global(.split-chat-slot) {
+  padding: 0 8px 8px;
+}
+
+.designFilesCollapsed :global(.split-chat-slot > .pane) {
+  width: 100%;
+  min-width: 0;
+}
+
+.chatSlot.chatSlot.chatSlot :global(.chat-project-header) {
+  /* The workspace's row is 44px; account for the chat card's two strokes. */
+  height: calc(44px - 2 * var(--stroke-thin, 1px));
+  min-height: calc(44px - 2 * var(--stroke-thin, 1px));
+  flex-shrink: 0;
+  padding-block: 0;
+}

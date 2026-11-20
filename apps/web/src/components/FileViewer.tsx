@@ -4164,7 +4164,7 @@ function FileVersionManagerModal({
         <footer className="artifact-version-panel__foot">
           <button
             type="button"
-            className={`artifact-version-panel__restore${confirmRestore ? ' active' : ''}`}
+            className={`primary artifact-version-panel__restore${confirmRestore ? ' active' : ''}`}
             disabled={restoreDisabled}
             title={viewerOnly ? t('fileViewer.readonlySharedNoExport') : undefined}
             aria-haspopup="dialog"
@@ -7635,7 +7635,7 @@ function ReactComponentViewer({
                               <div className="chrome-publish-actions">
                                 <button
                                   type="button"
-                                  className="chrome-publish-button"
+                                  className="primary chrome-publish-button"
                                   onClick={() => {
                                     void copyPublishedFileLink();
                                   }}

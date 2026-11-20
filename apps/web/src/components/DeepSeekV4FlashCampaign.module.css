@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.primaryAction { composes: primary from global; }
+
 .backdrop {
   z-index: 1700;
   padding: 16px;
@@ -526,15 +529,6 @@
 
 .panel .primaryAction {
   min-width: 180px;
-  border-color: var(--accent);
-  color: var(--brand);
-  background: var(--accent);
-  font-weight: 800;
-}
-
-.panel .primaryAction:hover {
-  border-color: var(--accent-hover);
-  background: var(--accent-hover);
 }
 
 .panel .laterAction {

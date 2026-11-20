@@ -82,7 +82,7 @@ export function AmrGuidance({
       footerActions={
         <button
           type="button"
-          className="amr-card__cta"
+          className="primary amr-card__cta"
           onClick={() => {
             trackRunFailedToastGoAmrClick(analytics.track, {
               page_name: 'chat_panel',

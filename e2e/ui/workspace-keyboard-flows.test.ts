@@ -188,14 +188,24 @@ test('[P1] keyboard chat panel resize persists after reload', async ({ page }) =
   const restoredWidth = await readChatPanelWidth(handle);
   expect(restoredWidth).toBe(resizedWidth);
 
-  // Collapsing clips the slot without rewrapping the transcript into its
-  // zero-width grid track. Preserve the user's resized content width.
   const pane = page.locator('.split-chat-slot > .pane');
   const contentWidth = await pane.evaluate(element => element.getBoundingClientRect().width);
-  await page.getByTestId('chat-collapse-toggle').click();
-  await expect(page.locator('.split-chat-slot')).toHaveAttribute('aria-hidden', 'true');
-  expect(await pane.evaluate(element => element.getBoundingClientRect().width)).toBeCloseTo(contentWidth, 0);
-  await expect(page.locator('.chat-composer-fixed-layer')).toBeHidden();
+  const readVerticalBounds = () => pane.evaluate(element => {
+    const { top, bottom, height } = element.getBoundingClientRect();
+    return { top, bottom, height };
+  });
+  const verticalBounds = await readVerticalBounds();
+  await page.getByTestId('design-files-toggle').click();
+  await expect(page.getByTestId('file-workspace')).toBeHidden();
+  await expect(page.getByRole('button', { name: /Expand design files|展开设计文件/ })).toBeVisible();
+  expect(await pane.evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThan(contentWidth);
+  await expect(page.locator('.chat-composer-fixed-layer')).toBeVisible();
+  expect(await readVerticalBounds()).toEqual(verticalBounds);
+  await page.getByTestId('design-files-toggle').click();
+  await expect(page.getByTestId('file-workspace')).toBeVisible();
+  expect(await readChatPanelWidth(handle)).toBe(resizedWidth);
+  expect(await readVerticalBounds()).toEqual(verticalBounds);
+
 });
 
 test('[P0] @critical project chat Enter sends while Shift+Enter inserts a newline', async ({ page }) => {

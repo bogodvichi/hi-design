@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.cta { composes: primary from global; }
+
 .banner {
   display: flex;
   flex-direction: column;
@@ -69,31 +72,6 @@
 
 .cta {
   align-self: flex-start;
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
   min-height: 34px;
-  padding: 0 16px;
-  border: 1px solid var(--accent);
   border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    filter 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    transform 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-
-.cta:hover:not(:disabled) {
-  filter: brightness(1.05);
-  transform: translateY(-1px);
-}
-
-.cta:disabled {
-  cursor: default;
-  opacity: 0.6;
 }

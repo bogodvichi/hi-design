@@ -3863,7 +3863,7 @@ const handleMcpOpen = useCallback(() => {
             </button>
             <button
               type="button"
-              className="home-hero-confirm__primary"
+              className="primary home-hero-confirm__primary"
               onClick={() => {
                 trackPluginReplacementModalClick(analytics.track, {
                   page_name: 'home',

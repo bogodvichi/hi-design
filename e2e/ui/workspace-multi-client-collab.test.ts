@@ -436,7 +436,7 @@ test('[P0] two isolated clients converge live content, presence, and owner unsha
     await expect(memberPage.getByTestId('chat-collapse-toggle')).toBeHidden();
     await memberPage.getByTestId('workspace-focus-toggle').click();
     await expect(memberPage.getByTestId('workspace-focus-toggle')).toHaveCount(0);
-    await expect(memberPage.getByTestId('chat-collapse-toggle')).toBeVisible();
+    await expect(memberPage.getByTestId('design-files-toggle')).toBeVisible();
     const twoPersonPresence = memberPage.getByRole('group', {
       name: /2 collaborators online/i,
     });
@@ -448,7 +448,7 @@ test('[P0] two isolated clients converge live content, presence, and owner unsha
       timeout: T.long,
     });
     await expect(ownerPage.getByTestId('workspace-focus-toggle')).toHaveCount(0);
-    await expect(ownerPage.getByTestId('chat-collapse-toggle')).toBeVisible();
+    await expect(ownerPage.getByTestId('design-files-toggle')).toBeVisible();
     await hub.waitForCommand(
       (entry) =>
         entry.memberId === OWNER.memberId &&
@@ -591,7 +591,7 @@ test('[P0] two isolated clients converge live content, presence, and owner unsha
     // Expanding is sticky for this project visit: content/status events after
     // the initial confirmed non-owner default must never collapse chat again.
     await expect(memberPage.getByTestId('workspace-focus-toggle')).toHaveCount(0);
-    await expect(memberPage.getByTestId('chat-collapse-toggle')).toBeVisible();
+    await expect(memberPage.getByTestId('design-files-toggle')).toBeVisible();
 
     const memberFile = await memberPage.request.get(
       `/api/projects/${projectId}/files/index.html`,
