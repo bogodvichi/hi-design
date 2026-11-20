@@ -91,6 +91,7 @@ interface GitBranchesRequest {
 }
 
 const GIT_BRANCH_FETCH_DEBOUNCE_MS = 300;
+const PROJECT_DETAILS_AUTOSAVE_DEBOUNCE_MS = 600;
 
 interface GitRepositoryDraft {
   repositoryUrl: string;
@@ -221,6 +222,11 @@ export function ProjectConfigDialog({
   const t = useT();
   const nameRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const detailsRef = useRef({ name: title.trim(), description: '' });
+  const initialDetailsRef = useRef({ name: title.trim(), description: '' });
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savingRef = useRef(false);
+  const closeAfterSaveRef = useRef(false);
   const [activeTab, setActiveTab] = useState<ProjectConfigTab>('info');
   const [name, setName] = useState(title.trim());
   const [description, setDescription] = useState('');
@@ -294,7 +300,31 @@ export function ProjectConfigDialog({
   }
 
   function handleClose() {
-    if (!saving && !isGitMutating && !unlinking && !showUnlinkConfirm && !nestedDialogOpen) onClose();
+    if (isGitMutating || unlinking || showUnlinkConfirm || nestedDialogOpen) return;
+    if (savingRef.current) {
+      closeAfterSaveRef.current = true;
+      return;
+    }
+
+    const current = detailsRef.current;
+    const trimmed = current.name.trim();
+    const hasPendingDetails = Boolean(
+      detailLoaded
+      && canEdit
+      && operator
+      && !irdmsInfoLoading
+      && trimmed
+      && (
+        trimmed !== initialDetailsRef.current.name
+        || current.description !== initialDetailsRef.current.description
+      ),
+    );
+    if (hasPendingDetails) {
+      closeAfterSaveRef.current = true;
+      void saveProjectDetails();
+      return;
+    }
+    onClose();
   }
 
   function validateName(value: string) {
@@ -558,6 +588,7 @@ export function ProjectConfigDialog({
   useEffect(() => () => {
     if (newBranchesTimerRef.current) clearTimeout(newBranchesTimerRef.current);
     if (editingBranchesTimerRef.current) clearTimeout(editingBranchesTimerRef.current);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -857,9 +888,11 @@ export function ProjectConfigDialog({
         setDetailLoaded(true);
         setName(nextName);
         setDescription(nextDescription);
+        detailsRef.current = { name: nextName, description: nextDescription };
         setProjectNumber(irdmsProjectId);
         setInitialName(nextName);
         setInitialDescription(nextDescription);
+        initialDetailsRef.current = { name: nextName, description: nextDescription };
 
         if (isIrdms && irdmsProjectId) {
           setIrdmsInfoLoading(true);
@@ -888,7 +921,12 @@ export function ProjectConfigDialog({
             setSourceName(sourceProjectName);
             nextDescription = sourceDescription || detailDescription;
             setDescription(nextDescription);
+            detailsRef.current = { name: detailsRef.current.name, description: nextDescription };
             setInitialDescription(nextDescription);
+            initialDetailsRef.current = {
+              name: initialDetailsRef.current.name,
+              description: nextDescription,
+            };
           } catch (sourceError) {
             if (!cancelled) {
               setError(userFacingError(sourceError, t, 'newTeam.irdmsLoadFailed'));
@@ -911,26 +949,41 @@ export function ProjectConfigDialog({
     };
   }, [teamId, title, t, isIrdms, workspaceContext?.irdmsProjectId, refreshKey]);
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    if (saving) return;
-    const trimmed = name.trim();
+  async function saveProjectDetails() {
+    if (savingRef.current) return false;
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    const current = detailsRef.current;
+    const trimmed = current.name.trim();
     const nextNameError = validateName(trimmed);
     if (nextNameError) {
       setNameError(nextNameError);
       nameRef.current?.focus();
-      return;
+      return false;
     }
-    if (trimmed === initialName && description === initialDescription) {
-      handleClose();
-      return;
+    const initial = initialDetailsRef.current;
+    if (trimmed === initial.name && current.description === initial.description) {
+      if (closeAfterSaveRef.current) {
+        closeAfterSaveRef.current = false;
+        onClose();
+      }
+      return true;
     }
     if (!operator) {
       setError(t('projectConfig.saveFailed'));
-      return;
+      return false;
     }
+    if (!detailLoaded || irdmsInfoLoading) {
+      return false;
+    }
+
+    savingRef.current = true;
     setSaving(true);
     setError(null);
+    let shouldClose = false;
     try {
       const res = await fetch('/api/hdw/api/team/rename', {
         method: 'POST',
@@ -939,25 +992,73 @@ export function ProjectConfigDialog({
           workspace_id: teamId,
           workspace_name: trimmed,
           operator_member_id: operator.memberId,
-          description,
+          description: current.description,
         }),
       });
       const body = await res.json().catch(() => null);
       if (!res.ok || body?.code !== 0) {
+        closeAfterSaveRef.current = false;
         setError(userFacingError(body?.error ?? body?.msg ?? `HTTP ${res.status}`, t, 'feedback.saveFailed'));
-        return;
+        return false;
       }
-      notifyToast({ message: t('projectConfig.saved'), tone: 'success' });
-      if (trimmed !== initialName) {
+      const savedDetails = { name: trimmed, description: current.description };
+      initialDetailsRef.current = savedDetails;
+      setInitialName(savedDetails.name);
+      setInitialDescription(savedDetails.description);
+      if (trimmed !== initial.name) {
         window.dispatchEvent(new CustomEvent('hdw:team-renamed', { detail: { teamId, newName: trimmed } }));
       }
-      onClose();
+      const latest = detailsRef.current;
+      shouldClose = Boolean(
+        closeAfterSaveRef.current
+        && latest.name.trim() === savedDetails.name
+        && latest.description === savedDetails.description,
+      );
+      if (shouldClose) closeAfterSaveRef.current = false;
+      return true;
     } catch (err) {
+      closeAfterSaveRef.current = false;
       setError(userFacingError(err, t, 'feedback.saveFailed'));
+      return false;
     } finally {
+      savingRef.current = false;
       setSaving(false);
+      if (shouldClose) onClose();
     }
   }
+
+  async function handleSubmit(event: FormEvent) {
+    event.preventDefault();
+    await saveProjectDetails();
+  }
+
+  useEffect(() => {
+    if (!detailLoaded || !canEdit || !operator || irdmsInfoLoading) return;
+    const trimmed = name.trim();
+    const initial = initialDetailsRef.current;
+    if (!trimmed || (trimmed === initial.name && description === initial.description)) return;
+
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void saveProjectDetails();
+    }, PROJECT_DETAILS_AUTOSAVE_DEBOUNCE_MS);
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [
+    canEdit,
+    description,
+    detailLoaded,
+    initialDescription,
+    initialName,
+    irdmsInfoLoading,
+    name,
+    operator,
+  ]);
 
   return (
     <>
@@ -976,7 +1077,7 @@ export function ProjectConfigDialog({
           data-dialog-part="close"
           aria-label={t('newTeam.close')}
           onClick={handleClose}
-          disabled={saving || nestedDialogOpen}
+          disabled={nestedDialogOpen || isGitMutating || unlinking || showUnlinkConfirm}
         >
           <Icon name="close" size={16} />
         </button>
@@ -1055,16 +1156,20 @@ export function ProjectConfigDialog({
                 type="text"
                 value={name}
                 onChange={(event) => {
-                  setName(event.target.value);
-                  setNameError(validateName(event.target.value));
+                  const value = event.target.value;
+                  detailsRef.current = { ...detailsRef.current, name: value };
+                  setName(value);
+                  setNameError(validateName(value));
                 }}
                 onBlur={() => {
-                  setNameError(validateName(name));
+                  const nextNameError = validateName(detailsRef.current.name);
+                  setNameError(nextNameError);
+                  if (!nextNameError) void saveProjectDetails();
                 }}
                 placeholder={t('newTeam.namePlaceholder')}
                 maxLength={64}
                 autoComplete="off"
-                disabled={saving || !canEdit}
+                disabled={!canEdit}
                 aria-required
                 aria-invalid={nameError ? true : undefined}
                 aria-describedby={nameError ? 'project-config-name-error' : undefined}
@@ -1098,11 +1203,16 @@ export function ProjectConfigDialog({
                 id="project-config-description"
                 className={styles.textarea}
                 value={description}
-                onChange={(event) => setDescription(event.target.value)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  detailsRef.current = { ...detailsRef.current, description: value };
+                  setDescription(value);
+                }}
+                onBlur={() => void saveProjectDetails()}
                 placeholder={isIrdms ? undefined : t('newTeam.descriptionPlaceholder')}
                 maxLength={isIrdms ? undefined : 280}
                 rows={6}
-                disabled={saving || !canEdit || isIrdms}
+                disabled={!canEdit || isIrdms}
               />
             </div>
             {isIrdms && projectNumber ? (
@@ -1502,34 +1612,6 @@ export function ProjectConfigDialog({
         )}
         {error ? <p className={styles.error}>{error}</p> : null}
       </DialogBody>
-      {activeTab !== 'git' ? (
-        <DialogFooter>
-          <div data-dialog-part="actions" className={styles.footerActions}>
-            <button
-              type="button"
-              className={styles.cancelBtn}
-              onClick={handleClose}
-              disabled={saving || nestedDialogOpen}
-            >
-              {t('newTeam.cancel')}
-            </button>
-            <button
-              type="submit"
-              className={styles.saveBtn}
-              disabled={
-                saving
-                || !canEdit
-                || irdmsInfoLoading
-                || !detailLoaded
-                || !name.trim()
-                || Boolean(nameError)
-              }
-            >
-              {saving ? t('projectConfig.saving') : t('projectConfig.save')}
-            </button>
-          </div>
-        </DialogFooter>
-      ) : null}
     </Dialog>
     {showUnlinkConfirm ? createPortal(
       <UnlinkIrdmsConfirmDialog
