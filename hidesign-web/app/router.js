@@ -17,8 +17,10 @@ module.exports = app => {
   router.post('/hdw/api/auth/sso-credential/decrypt', controller.api.ssoCredential.decrypt);
   router.all('/hdw/api/mcp/himind', controller.api.himindMcpProxy.forward);
   // api:team // 团队管理
-  router.get('/hdw/api/team/check-name', access('team', 'checkName'), controller.api.team.checkName);
   router.post('/hdw/api/team/add', access('team', 'add'), controller.api.team.add);
+  router.post('/hdw/api/team/change-irdms', access('team', 'changeIrdms'), controller.api.team.changeIrdms);
+  router.post('/hdw/api/team/link-irdms', access('team', 'linkIrdms'), controller.api.team.linkIrdms);
+  router.post('/hdw/api/team/unlink-irdms', access('team', 'unlinkIrdms'), controller.api.team.unlinkIrdms);
   router.del('/hdw/api/team/:workspace_id', access('team', 'del'), controller.api.team.del);
   router.post('/hdw/api/team/rename', access('team', 'rename'), controller.api.team.rename);
   router.post('/hdw/api/team/invite', access('team', 'invite'), controller.api.team.invite);

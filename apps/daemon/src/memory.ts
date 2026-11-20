@@ -180,6 +180,7 @@ function normalizeExtractionPatch(input) {
   const provider = input.provider;
   if (!VALID_EXTRACTION_PROVIDERS.has(provider)) return null;
   const out = { provider };
+  if (input.executionSelection) out.executionSelection = input.executionSelection;
   if (typeof input.model === 'string' && input.model.trim()) {
     out.model = input.model.trim();
   }
@@ -199,6 +200,18 @@ export async function readMemoryConfig(dataDir) {
   try {
     const raw = await fsp.readFile(configPath(dataDir), 'utf8');
     const parsed = JSON.parse(raw);
+    let extraction = normalizeExtractionPatch(parsed?.extraction);
+    // The original CLI form had no CLI ID. Bind that legacy model to the
+    // saved default CLI; the next config write retains this identity.
+    if (extraction && !extraction.executionSelection && !extraction.baseUrl && !extraction.apiKey) {
+      const { readAppConfig } = await import('./app-config.js');
+      const appConfig = await readAppConfig(dataDir).catch(() => ({}));
+      const agentId = appConfig.agentId;
+      const provider = agentId === 'claude' ? 'anthropic' : ['codex', 'opencode'].includes(agentId) ? 'openai' : null;
+      if (provider === extraction.provider) extraction = { ...extraction, executionSelection: {
+        kind: 'cli', agentId, ...(extraction.model ? { model: extraction.model } : {}),
+      } };
+    }
     return {
       enabled: parsed?.enabled !== false,
       // Chat auto-extraction (regex pack + chat-form profile capture + LLM
@@ -213,7 +226,8 @@ export async function readMemoryConfig(dataDir) {
       profileEnabled: parsed?.profileEnabled !== false,
       rewriteEnabled: parsed?.rewriteEnabled !== false,
       verifyEnabled: parsed?.verifyEnabled !== false,
-      extraction: normalizeExtractionPatch(parsed?.extraction),
+      extraction,
+      connectionModels: parsed?.connectionModels ?? {},
     };
   } catch {
     // Injection defaults on — the whole point of the feature is to surface
@@ -226,6 +240,7 @@ export async function readMemoryConfig(dataDir) {
       rewriteEnabled: true,
       verifyEnabled: true,
       extraction: null,
+      connectionModels: {},
     };
   }
 }
@@ -238,7 +253,16 @@ export async function readMemoryConfig(dataDir) {
 // object replaces it whole; an absent key leaves the existing override
 // untouched. The three per-hook booleans default-on and only flip when an
 // explicit boolean is supplied.
+const configWrites = new Map<string, Promise<unknown>>();
 export async function writeMemoryConfig(dataDir, patch) {
+  const previous = configWrites.get(dataDir) ?? Promise.resolve();
+  const pending = previous.catch(() => {}).then(() => writeMemoryConfigNow(dataDir, patch));
+  configWrites.set(dataDir, pending);
+  try { return await pending; }
+  finally { if (configWrites.get(dataDir) === pending) configWrites.delete(dataDir); }
+}
+
+async function writeMemoryConfigNow(dataDir, patch) {
   const current = await readMemoryConfig(dataDir);
   const next = {
     enabled:
@@ -262,7 +286,12 @@ export async function writeMemoryConfig(dataDir, patch) {
         ? patch.verifyEnabled
         : current.verifyEnabled,
     extraction: current.extraction,
+    connectionModels: { ...current.connectionModels },
   };
+  if (patch.connectionModel) {
+    const { kind, id, model } = patch.connectionModel;
+    next.connectionModels[`${kind}:${id}`] = model;
+  }
   if (Object.prototype.hasOwnProperty.call(patch || {}, 'extraction')) {
     next.extraction = patch.extraction === null
       ? null
@@ -302,6 +331,7 @@ export function maskMemoryExtractionConfig(extraction) {
   const apiKey = typeof extraction.apiKey === 'string' ? extraction.apiKey : '';
   return {
     provider: extraction.provider,
+    ...(extraction.executionSelection ? { executionSelection: extraction.executionSelection } : {}),
     model: typeof extraction.model === 'string' ? extraction.model : '',
     baseUrl: typeof extraction.baseUrl === 'string' ? extraction.baseUrl : '',
     apiVersion:

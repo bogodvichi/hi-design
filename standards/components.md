@@ -5,6 +5,7 @@
 | 控件 | 用途 | 源码 |
 | --- | --- | --- |
 | `Dialog layout="scrollable"` | 固定头部、工具区、操作区，主体独立滚动 | [dialog.tsx](../packages/components/src/dialog.tsx) |
+| `ConfigurationCard` | 配置卡片：以 CLI 配置为基准的浅灰底、无描边容器 | [configuration-card.tsx](../packages/components/src/configuration-card.tsx) |
 | `DialogToolbar` | 类型切换等固定控件，底部保留 `4px` 安全间距 | [dialog.tsx](../packages/components/src/dialog.tsx) |
 | `DialogBody` | 内容滚动区，支持 `ref` 读取或重置滚动位置 | [dialog.tsx](../packages/components/src/dialog.tsx) |
 | `TreeView` | 受控单选树、层级展开与方向键导航，支持业务操作和行内编辑插槽 | [tree-view.tsx](../packages/components/src/tree-view.tsx) |
@@ -12,6 +13,24 @@
 | `VisualChoiceGroup` | 带统一外框状态的受控图形选项组 | [visual-choice-group.tsx](../packages/components/src/visual-choice-group.tsx) |
 | `NativeScrollbars` / `installNativeScrollbars` | 原生滚动条样式的挂载与清理 | [overlay-scrollbars.tsx](../packages/components/src/overlay-scrollbars.tsx) |
 | `FilterChip` / `FilterChipCount` | 列表分类筛选与计数，保留调用方状态和事件 | [filter-chip.tsx](../packages/components/src/filter-chip.tsx) |
+
+## 配置卡片
+
+设置页的配置区块使用 `ConfigurationCard`，视觉基准来自 CLI 配置卡片：`--bg-panel` 浅灰底、14px 圆角、无描边和投影，默认内边距 16px。卡片只承担分组容器职责，不附带悬浮、选中或点击样式；区块的标题、输入控件、相关操作和操作反馈放在同一张卡片中。
+
+```tsx
+import { Button, ConfigurationCard } from '@open-design/components';
+
+<ConfigurationCard as="section" aria-labelledby="notification-title">
+  <h4 id="notification-title">桌面通知</h4>
+  {/* 通知开关、测试按钮和测试结果 */}
+  <Button>发送测试通知</Button>
+</ConfigurationCard>
+```
+
+业务组件通过 CSS Module 维护内部布局；CLI 列表保留自身分区内边距。独立设置区块可使用 `as="section"`，需要外部定位时直接传入 `ref`。
+
+设置页的开关型配置卡片通过 `SettingsConfiguration.module.css` 统一内部样式：标题字重 600、标题与说明间距 4px，开关选中态使用 `--brand`，与记忆配置保持一致。
 
 ## 主操作按钮
 

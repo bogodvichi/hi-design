@@ -12,6 +12,8 @@ export type RuntimeModelOption = {
   default?: boolean;
   inputPriceUsdPerMillion?: number;
   outputPriceUsdPerMillion?: number;
+  contextWindow?: number;
+  maxOutputTokens?: number;
   metadata?: ModelMetadata;
   additionalSpeedTiers?: string[];
   serviceTierOptions?: RuntimeModelOption[];

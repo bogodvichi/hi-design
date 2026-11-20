@@ -1,0 +1,173 @@
+/* Provider forms follow the field rhythm used by PublishDialog and ReviewAddModal. */
+.form {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 0;
+  padding: 20px 22px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.standalone {
+  border-top: 0;
+}
+.fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 18px 22px;
+  padding-bottom: 20px;
+}
+.fullWidth {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.form :global(.field) {
+  min-width: 0;
+  gap: 6px;
+}
+.form :global(.field-label) {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.form :global(.field-inline-status),
+.hint {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.form input,
+.form :global(.inline-switcher__select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-app, var(--bg));
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+}
+.form input::placeholder {
+  color: var(--text-faint, var(--text-muted));
+  opacity: 1;
+}
+.form input:focus,
+.form :global(.inline-switcher__select):focus-visible {
+  outline: none;
+  border-color: var(--text-strong);
+  box-shadow: 0 0 0 1px var(--text-strong);
+}
+.form input[readonly],
+.form input:disabled,
+.form :global(.inline-switcher__select):disabled {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+.form :global(.model-select-searchable) {
+  width: 100%;
+  min-width: 0;
+}
+.form :global(.model-select-searchable__value) {
+  justify-content: flex-start;
+}
+.controlRow,
+.form :global(.field-row) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.controlRow > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.fetch,
+.form :global(.settings-byok-key-link),
+.form :global(.settings-base-url-customize) {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.form :global(.settings-byok-key-input-wrap) {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.form :global(.settings-byok-key-input-wrap) > input {
+  padding-right: 60px;
+}
+.form :global(.settings-byok-key-toggle) {
+  position: absolute;
+  inset: 6px 6px 6px auto;
+  height: 28px;
+  min-width: 42px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 0;
+  border-top: 1px solid var(--border);
+}
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+.actions > button {
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.form:disabled button,
+.form button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.error {
+  margin-bottom: 14px;
+  color: var(--danger, #d44545);
+  font-size: 12px;
+  line-height: 1.5;
+}
+@container (max-width: 520px) {
+  .fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .form {
+    padding-inline: 18px;
+  }
+}

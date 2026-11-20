@@ -1,3 +1,6 @@
+import { parseConversationExecutionSelection } from '@open-design/contracts';
+import { ModelConnectionStore } from '../storage/model-connections.js';
+import { LanzAccountService } from '../integrations/lanz-account.js';
 import { activeClaudeCompactions } from '../runtimes/claude-compact.js';
 import type { Express, Request, Response } from 'express';
 import type Database from 'better-sqlite3';
@@ -1704,14 +1707,6 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
     if (!toolBundle.ok) {
       return sendApiError(res, 400, 'BAD_REQUEST', toolBundle.message);
     }
-    if (!hasCompleteByokOpenCodeConfig(requestBody)) {
-      return sendApiError(
-        res,
-        400,
-        'VALIDATION_FAILED',
-        BYOK_OPENCODE_PROVIDER_REQUIRED_MESSAGE,
-      );
-    }
     // Reject a client-supplied conversationId that is missing a projectId or
     // not owned by that projectId before plugin snapshot resolve (which links
     // the snapshot to the conversation and would FK-fail / 500) and before
@@ -1737,6 +1732,64 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       );
       if (!authorization.ok) return;
       authorizedBoundMutation = authorization.authorizedBoundMutation;
+    }
+    if (!requestBody.conversationId && typeof requestBody.projectId === 'string') {
+      const first = getFirstProjectConversation(db, requestBody.projectId);
+      if (first?.id && (first.executionSelection || requestBody.executionSelection)) {
+        requestBody.conversationId = first.id;
+      }
+    }
+    const savedSelection = typeof requestBody.conversationId === 'string' ? getConversation(db, requestBody.conversationId)?.executionSelection : null;
+    const rawSelection = requestBody.executionSelection ?? (!requestBody.agentId ? savedSelection : null);
+    if (rawSelection) {
+      const selection = parseConversationExecutionSelection(rawSelection);
+      if (!selection) {
+        return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid execution selection');
+      }
+      requestBody.executionSelection = selection;
+      if (selection.kind === 'cli') {
+        requestBody.agentId = selection.agentId;
+        requestBody.model = selection.model ?? null;
+        requestBody.reasoning = selection.reasoning ?? null;
+        requestBody.serviceTier = selection.serviceTier ?? null;
+        delete requestBody.byokProvider;
+      } else {
+        try {
+          const connection = new ModelConnectionStore(RUNTIME_DATA_DIR).resolve(selection.connectionId);
+          const account = connection.id === 'lanz' ? await new LanzAccountService(RUNTIME_DATA_DIR).load() : null;
+          const apiKey = account?.ok ? account.apiKey : connection.apiKey;
+          if (connection.requiresApiKey && !apiKey) throw new Error('Configure the selected provider first');
+          requestBody.agentId = 'byok-opencode';
+          requestBody.model = selection.model;
+          requestBody.byokProvider = {
+            protocol: connection.protocol,
+            baseUrl: connection.baseUrl,
+            apiKey,
+            apiVersion: connection.apiVersion,
+            contextWindow: connection.models?.find(m => m.id === selection.model)?.contextWindow,
+            maxTokens: connection.models?.find(m => m.id === selection.model)?.maxOutputTokens ?? connection.maxTokens,
+            requiresApiKey: connection.requiresApiKey,
+            model: selection.model,
+          };
+          requestBody.byokMediaDefaults = {
+            imageModel: connection.byokImageModel,
+            videoModel: connection.byokVideoModel,
+            speechModel: connection.byokSpeechModel,
+            speechVoice: connection.byokSpeechVoice,
+            ...(requestBody.byokMediaDefaults ?? {}),
+          };
+        } catch {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'Selected API connection is unavailable or unconfigured');
+        }
+      }
+    }
+    if (!hasCompleteByokOpenCodeConfig(requestBody)) {
+      return sendApiError(
+        res,
+        400,
+        'VALIDATION_FAILED',
+        BYOK_OPENCODE_PROVIDER_REQUIRED_MESSAGE,
+      );
     }
     if (typeof requestBody.conversationId === 'string' && activeClaudeCompactions.has(requestBody.conversationId)) {
       return sendApiError(res, 409, 'CONFLICT', 'Context compaction is running. Wait for it to finish.');
@@ -3127,6 +3180,9 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       ...(strategyTask ? { taskExecutionId: strategyTask.taskExecutionId } : {}),
       ...(strategyTask ? { strategyTask } : {}),
     };
+    if (meta.executionSelection && typeof meta.conversationId === 'string') {
+      db.prepare('UPDATE conversations SET execution_selection_json = ? WHERE id = ? AND execution_selection_json IS NULL').run(JSON.stringify(meta.executionSelection), meta.conversationId);
+    }
     res.status(202).json(body);
     if (
       !clarificationTask

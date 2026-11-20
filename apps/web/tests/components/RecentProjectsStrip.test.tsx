@@ -552,7 +552,7 @@ describe('RecentProjectsStrip', () => {
 
     const badges = container.querySelectorAll('.recent-projects__card-badge');
     expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Project');
+    expect(badges[0]?.textContent).toContain('Task');
     expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 
@@ -582,7 +582,7 @@ describe('RecentProjectsStrip', () => {
 
     const badges = container.querySelectorAll('.recent-projects__card-badge');
     expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Project');
+    expect(badges[0]?.textContent).toContain('Task');
     expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 

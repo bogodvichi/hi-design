@@ -849,7 +849,7 @@
   width: 20px;
   height: 20px;
 }
-/* Connection-status dot: green = agent reachable, gray = unreachable/failed.
+/* Connection-status dot: green = available, red = unavailable, gray = unchecked.
    A same-color halo pulses outward for the "breathing" live indicator. */
 .inline-switcher__chip-conn {
   position: relative;
@@ -861,6 +861,14 @@
 }
 .inline-switcher__chip-conn[data-connected='true'] {
   background: var(--green, #00aa54);
+}
+/* Unified API/CLI connection health is shared with the provider cards. */
+.inline-switcher__chip-conn[data-availability='unavailable'] {
+  background: var(--danger, #d44545);
+}
+.inline-switcher__chip-conn[data-availability='checking']::after,
+.inline-switcher__chip-conn[data-availability='unknown']::after {
+  animation: none;
 }
 .inline-switcher__chip-conn::after {
   content: '';
@@ -901,9 +909,9 @@
   flex: 0 0 auto;
 }
 .home-hero__execution-switcher .inline-switcher__popover {
-  /* Align the popover's left edge to the trigger (crab chip) left edge. */
-  left: 0;
-  right: auto;
+  /* Keep the right edge stable when the selected model changes chip width. */
+  left: auto;
+  right: 0;
   z-index: 1503;
   /* Compact home-hero variant: narrower + tighter than the shared 320px popover
      since it only lists agents (no mode segment / model row). */
@@ -1913,7 +1921,9 @@
     content: none;
   }
 }
-.home-hero__submit {
+/* Keep the local circle above the shared primary button's 36px default,
+   including when a lazy surface loads the shared stylesheet after Home. */
+button.home-hero__submit {
   /* Black send pill with brand-green arrow + label. One tier deeper than
      --accent (#353535) per design: ink-black ground so the green pops. In
      dark the blocks below pin the surface to the lifted dark tint instead —

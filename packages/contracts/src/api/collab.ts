@@ -300,6 +300,61 @@ export type WorkspaceLifecycleState =
   | 'deleting'
   | 'deleted';
 
+export type IrdmsWorkspaceMemberRole = Exclude<CollabMemberRole, 'owner'>;
+
+export interface IrdmsWorkspaceMemberInput {
+  username: string;
+  displayname?: string | null;
+  email?: string | null;
+  role?: IrdmsWorkspaceMemberRole;
+}
+
+/** POST /api/hdw/api/team/change-irdms */
+export interface ChangeWorkspaceIrdmsRequest {
+  workspace_id: string;
+  workspace_name: string;
+  operator_member_id: string;
+  irdms_project_id: string;
+  irdms_project_num?: string | null;
+  description?: string | null;
+  members?: IrdmsWorkspaceMemberInput[];
+}
+
+export interface ChangeWorkspaceIrdmsResponse {
+  changed: true;
+  member_count: number;
+  irdms_project_id: string;
+  workspace_kind: 'irdms';
+}
+
+/** POST /api/hdw/api/team/link-irdms */
+export interface LinkWorkspaceIrdmsRequest {
+  workspace_id: string;
+  workspace_name: string;
+  operator_member_id: string;
+  irdms_project_id: string;
+  irdms_project_num?: string | null;
+  description?: string | null;
+  members?: IrdmsWorkspaceMemberInput[];
+}
+
+export interface LinkWorkspaceIrdmsResponse {
+  linked: true;
+  member_count: number;
+  irdms_project_id: string;
+  workspace_kind: 'irdms';
+}
+
+/** POST /api/hdw/api/team/unlink-irdms */
+export interface UnlinkWorkspaceIrdmsRequest {
+  workspace_id: string;
+  operator_member_id: string;
+}
+
+export interface UnlinkWorkspaceIrdmsResponse {
+  unlinked: true;
+}
+
 /**
  * How the workspace pays for model calls. `platform_credits` is the AMR/vela
  * cloud path; `personal_byok` is the user's own key. This axis is ORTHOGONAL to

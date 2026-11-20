@@ -41,6 +41,7 @@ export type IconName =
   | 'github'
   | 'github-filled'
   | 'grip-vertical'
+  | 'grip-dots'
   | 'grid'
   | 'globe'
   | 'hammer'
@@ -594,6 +595,7 @@ export function Icon({ name, size = 14, strokeWidth = 1.6, ...rest }: Props) {
         </svg>
       );
     case 'grip-vertical':
+    case 'grip-dots':
       return (
         <svg {...common} fill="currentColor" stroke="none">
           <circle cx="9" cy="5" r="1.45" />

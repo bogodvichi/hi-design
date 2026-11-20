@@ -1757,11 +1757,8 @@
   flex-direction: column;
   gap: 8px;
 }
-/* Borderless privacy toggle cards: the panel fill alone separates each card;
-   no border in any state. */
-/* Borderless AND fill-less: the two privacy toggle rows sit flat on the white
-   settings surface (no card slab), in every state. The switch alone carries
-   the on/off signal. */
+/* The shared configuration card owns the fill; its inner toggle stays flat
+   in every state. The switch alone carries the on/off signal. */
 .settings-privacy-toggles .toggle-row,
 .settings-privacy-toggles .toggle-row:hover,
 .settings-privacy-toggles .toggle-row.on,
@@ -1772,10 +1769,7 @@
   border-color: transparent;
   background: transparent;
 }
-/* Switched-on track turns brand-success green (was the neutral --text). */
-.settings-privacy-toggles .toggle-row.on .toggle-row-switch {
-  background: var(--green);
-}
+/* SettingsConfiguration owns the shared selected switch color and geometry. */
 /* Anonymous-ID field: borderless, resting on the panel fill like the cards.
    Scoped to the privacy section via :has() so other readonly fields keep
    their border. */

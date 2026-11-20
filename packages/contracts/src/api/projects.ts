@@ -443,6 +443,7 @@ export interface ProjectTabsState {
 }
 
 export interface Conversation {
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection | null;
   id: string;
   projectId: string;
   title: string | null;

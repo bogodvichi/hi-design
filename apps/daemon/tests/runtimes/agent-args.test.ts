@@ -140,6 +140,7 @@ test('opencode parses live verbose variant metadata and only forwards variants a
     'custom/reasoner',
     '{',
     '  "id": "reasoner",',
+    '  "limit": { "context": 32768, "output": 4096 },',
     '  "variants": {',
     '    "low": { "reasoningEffort": "low" },',
     '    "ultra": { "reasoningEffort": "ultra" }',
@@ -157,6 +158,8 @@ test('opencode parses live verbose variant metadata and only forwards variants a
     { id: 'ultra', label: 'ultra' },
   ]);
   assert.equal(parsed?.find((model) => model.id === 'custom/plain')?.reasoningOptions, undefined);
+  assert.equal(parsed?.find((model) => model.id === 'custom/reasoner')?.contextWindow, 32768);
+  assert.equal(parsed?.find((model) => model.id === 'custom/reasoner')?.maxOutputTokens, 4096);
 
   rememberLiveModels('opencode', parsed ?? []);
   try {

@@ -1685,22 +1685,42 @@ export function EntryNavRail({
   // switcher does not flash the old name back into place.
   useEffect(() => {
     function applyWorkspaceRename(event: Event) {
-      const detail = (event as CustomEvent<{ teamId?: unknown; newName?: unknown }>).detail;
+      const detail = (event as CustomEvent<{
+        teamId?: unknown;
+        newName?: unknown;
+        workspaceKind?: unknown;
+      }>).detail;
       const teamId = typeof detail?.teamId === 'string' ? detail.teamId.trim() : '';
       const newName = typeof detail?.newName === 'string' ? detail.newName.trim() : '';
-      if (!teamId || !newName) return;
+      const workspaceKind =
+        detail?.workspaceKind === 'irdms' || detail?.workspaceKind === 'normal'
+          ? detail.workspaceKind
+          : undefined;
+      if (!teamId || (!newName && !workspaceKind)) return;
 
       setWorkspaceItems((prev) => {
         if (!prev.some((item) => item.workspaceId === teamId)) return prev;
         return prev.map((item) =>
-          item.workspaceId === teamId ? { ...item, workspaceName: newName } : item,
+          item.workspaceId === teamId
+            ? {
+                ...item,
+                ...(newName ? { workspaceName: newName } : {}),
+                ...(workspaceKind ? { workspaceKind } : {}),
+              }
+            : item,
         );
       });
 
       const context = contextRef.current;
       if (cachedWorkspaceDirectory && workspaceDirectoryBelongsTo(cachedWorkspaceDirectory, context)) {
         cachedWorkspaceDirectory = cachedWorkspaceDirectory.map((item) =>
-          item.workspaceId === teamId ? { ...item, workspaceName: newName } : item,
+          item.workspaceId === teamId
+            ? {
+                ...item,
+                ...(newName ? { workspaceName: newName } : {}),
+                ...(workspaceKind ? { workspaceKind } : {}),
+              }
+            : item,
         );
       }
     }

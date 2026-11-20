@@ -362,6 +362,14 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
     })).toBe('');
   });
 
+  it('carries a reply-language preference in native mode even without a skill', () => {
+    const out = composeSystemPrompt({ promptCoreVariant: 'native', locale: 'zh-CN' });
+    expect(out).toContain("Honor the user's explicit language preference");
+    expect(out).toContain('language of the latest user message');
+    expect(out).toContain('continue in the language established by the user');
+    expect(out).toContain('interface locale (zh-CN, Simplified Chinese)');
+  });
+
   it('injects only the selected skill body', () => {
     const out = composeSystemPrompt({
       promptCoreVariant: 'native',

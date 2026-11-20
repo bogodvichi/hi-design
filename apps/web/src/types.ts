@@ -380,6 +380,7 @@ export interface PetConfig {
 }
 
 export interface AppConfig {
+  executionSelection?: import('@open-design/contracts').ConversationExecutionSelection;
   /** Owner of automatically linked Lanz credentials; never changes when selecting a model. */
   lanzAccountUsername?: string;
   mode: ExecMode;

@@ -347,6 +347,8 @@ import { effectiveMaxTokens } from '../state/maxTokens';
 import { effectiveAgentModelChoice, effectiveAgentModelId } from './agentModelSelection';
 import { mediaExecutionPolicyForProjectMetadata } from '../media/execution-policy';
 import { mediaModelProviderId } from '../media/models';
+import { configForExecution, selectionForConfig, useModelConnections } from '../state/model-connections';
+import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { byokProviderRequiresApiKey } from '../utils/byokProvider';
 import {
   useByokImageModelOptions,
@@ -2072,7 +2074,7 @@ export function ProjectView({
   resolveAuthoritativeProjectName,
   routeFileName,
   routeConversationId = null,
-  config,
+  config: defaultConfig,
   agents,
  skills,
   onSkillsRefresh,
@@ -2105,6 +2107,12 @@ export function ProjectView({
   onDuplicateProject,
   onRunActivityChange,
 }: Props) {
+  const modelConnections = useModelConnections();
+  const [localExecution, setLocalExecution] = useState<ConversationExecutionSelection | null>(null);
+  const config = useMemo(
+    () => configForExecution(defaultConfig, localExecution ?? defaultConfig.executionSelection, modelConnections),
+    [defaultConfig, localExecution, modelConnections],
+  );
   const { locale, t } = useI18n();
   const amrAuthRetryMountIdRef = useRef<string | null>(null);
   if (amrAuthRetryMountIdRef.current === null) {
@@ -2512,6 +2520,28 @@ export function ProjectView({
     () => conversations.find((conversation) => conversation.id === activeConversationId) ?? null,
     [conversations, activeConversationId],
   );
+  const executionSaveQueue = useRef<Promise<unknown>>(Promise.resolve());
+  useLayoutEffect(() => {
+    setLocalExecution(activeConversation?.executionSelection ?? null);
+  }, [activeConversationId, activeConversation?.executionSelection]);
+  const changeConversationExecution = (selection: ConversationExecutionSelection) => {
+    if (!activeConversationId) return;
+    const cid = activeConversationId;
+    // Publish a choice only after the shared HTTP endpoint confirms persistence.
+    executionSaveQueue.current = executionSaveQueue.current.catch(() => {}).then(async () => {
+      const updated = await patchConversation(project.id, cid, { executionSelection: selection }, projectRunWorkspaceContext);
+      if (!updated) throw new Error('Could not save conversation model');
+      setConversations(current => current.map(c => c.id === cid ? { ...c, executionSelection: selection } : c));
+    }).catch(error => { console.error(error); notifyToast({ message: t('modelConnections.saveFailed'), tone: 'error' }); });
+  };
+  const initializedExecutionConversations = useRef(new Set<string>());
+  useEffect(() => {
+    if (!activeConversation || activeConversation.executionSelection || !modelConnections.length || initializedExecutionConversations.current.has(activeConversation.id)) return;
+    const selection = selectionForConfig(defaultConfig);
+    if (selection.kind === 'api' && !selection.model) return;
+    initializedExecutionConversations.current.add(activeConversation.id);
+    changeConversationExecution(selection);
+  }, [activeConversation, modelConnections, defaultConfig]);
   // Team collaboration: persist a comment that drifted to `lost` so its ghost
   // pin survives reload. Only ProjectView has the active conversation id the
   // anchor route needs; fed to the drift ladder through the collab context.
@@ -4055,8 +4085,9 @@ export function ProjectView({
 
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
+    setCollapsedDesignFilesProjectId(current => current === project.id ? null : current);
     setOpenRequest({ name, nonce: Date.now() });
-  }, []);
+  }, [project.id]);
 
   useEffect(() => {
     const designSystemId = brandReady?.designSystemId;
@@ -8566,6 +8597,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           recoveryActionInstanceId: taskAnalytics.recoveryActionInstanceId,
         };
         void streamViaDaemon({
+          executionSelection: localExecution ?? selectionForConfig(config),
           agentId: config.agentId,
           history: nextHistory,
           signal: controller.signal,
@@ -8733,6 +8765,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         // the run. The daemon consumes it for this request only.
         const byokChatProvider = byokOpenCodeProvider
           ? {
+              connectionId: config.executionSelection?.kind === 'api' ? config.executionSelection.connectionId : undefined,
               provider: byokOpenCodeProvider.protocol,
               apiKey: byokOpenCodeProvider.apiKey,
               baseUrl: byokOpenCodeProvider.baseUrl,
@@ -8749,7 +8782,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 userMessage: userText,
                 projectId: project.id,
                 conversationId: runConversationId,
-                byokChatProvider,
+                chatProvider: byokChatProvider,
               }),
             });
           } catch {
@@ -8781,6 +8814,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           (file) => Boolean(file.artifactManifest),
         );
         void streamViaDaemon({
+          executionSelection: localExecution ?? selectionForConfig(config),
           agentId: 'byok-opencode',
           history: byokOpenCodeHistory,
           signal: controller.signal,
@@ -11503,6 +11537,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     <div className="home-hero__execution-switcher">
       <InlineModelSwitcher
         compact
+        onExecutionSelectionChange={changeConversationExecution}
         config={config}
         agents={agents}
         providerModelsCache={providerModelsCache}

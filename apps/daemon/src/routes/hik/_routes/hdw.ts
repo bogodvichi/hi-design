@@ -48,11 +48,28 @@ export function registerHdwRoutes(app: Express, deps: RegisterHdwRoutesDeps): vo
     undefined,
     db,
     onWorkspaceMutation
-      ? {
-          path: '/api/team/add',
-          method: 'POST',
-          onMutation: onWorkspaceMutation,
-        }
+      ? [
+          {
+            path: '/api/team/add',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+          {
+            path: '/api/team/change-irdms',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+          {
+            path: '/api/team/link-irdms',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+          {
+            path: '/api/team/unlink-irdms',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+        ]
       : undefined,
   ));
   // Public share-link viewer: /api/hdw/share/:token -> HDW /hdw/share/:token
@@ -77,11 +94,11 @@ function createHdwProxyHandler(
   dataDir?: string,
   pathSuffix?: string,
   db?: SqliteDb,
-  workspaceMutation?: {
+  workspaceMutations?: Array<{
     path: string;
     method: string;
     onMutation?: (result: unknown) => Promise<void> | void;
-  },
+  }>,
 ) {
  return (req: any, res: any) => {
    // Express app.use('/api/hdw/api', ...) 剥掉 mount 前缀后，req.url 形如
@@ -99,7 +116,7 @@ function createHdwProxyHandler(
       injectCommentsAndProxy(req, res, targetUrl, sendApiError, dataDir, db);
       return;
     }
-    proxyToUpstream(req, res, targetUrl, sendApiError, dataDir, workspaceMutation);
+    proxyToUpstream(req, res, targetUrl, sendApiError, dataDir, workspaceMutations);
   };
 }
 /**
@@ -143,11 +160,11 @@ function proxyToUpstream(
   targetUrl: URL,
   sendApiError: (...args: any[]) => any,
   dataDir?: string,
-  workspaceMutation?: {
+  workspaceMutations?: Array<{
     path: string;
     method: string;
     onMutation?: (result: unknown) => Promise<void> | void;
-  },
+  }>,
 ): void {
   const doReq = (u: URL, redirects: number) => {
     if (u.origin !== targetUrl.origin) {
@@ -212,11 +229,12 @@ function proxyToUpstream(
         resp.on('data', (c: Buffer) => chunks.push(c));
         resp.on('end', async () => {
           const body = Buffer.concat(chunks).toString('utf8');
-          const isWorkspaceMutation =
-            workspaceMutation?.onMutation
-            && method === workspaceMutation.method
-            && targetUrl.pathname.replace(/\/+$/, '').endsWith(workspaceMutation.path);
-          if (isWorkspaceMutation && workspaceMutation?.onMutation) {
+          const workspaceMutation = workspaceMutations?.find(mutation =>
+            mutation.onMutation
+            && method === mutation.method
+            && targetUrl.pathname.replace(/\/+$/, '').endsWith(mutation.path),
+          );
+          if (workspaceMutation?.onMutation) {
             try {
               const payload = JSON.parse(body) as {
                 code?: number;

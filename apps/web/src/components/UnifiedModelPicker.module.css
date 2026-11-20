@@ -1,0 +1,30 @@
+.picker {
+  display: grid;
+  gap: 10px;
+  min-width: 240px;
+  max-width: 340px;
+  padding: 12px;
+}
+.field {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+}
+.field select,
+.field input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  background: var(--bg);
+}
+.error {
+  color: var(--error, var(--text));
+  font-size: 12px;
+}
+
+.picker :global(.model-select-searchable__value) {
+  justify-content: flex-start;
+}

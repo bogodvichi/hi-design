@@ -1,4 +1,8 @@
 -- Run before enabling team Skill/MCP retirement. No resources are migrated here.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+
 CREATE TABLE IF NOT EXISTS community_user_organizations (
   username TEXT PRIMARY KEY,
   department_id TEXT NOT NULL,
@@ -20,3 +24,8 @@ CREATE TABLE IF NOT EXISTS community_resource_migrations (
 );
 CREATE INDEX IF NOT EXISTS community_resource_migrations_plan
   ON community_resource_migrations(plan_id, operator_username);
+
+-- These tables intentionally keep their owner-default NULL ACLs. Explicit
+-- grants here would make migration replay diverge from the live catalog.
+
+COMMIT;

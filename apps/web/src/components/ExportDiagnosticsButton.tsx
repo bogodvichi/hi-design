@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
+import configurationStyles from './SettingsConfiguration.module.css';
 
 // Mirrors what apps/desktop preload exposes via contextBridge. Kept inline
 // so the web bundle does not import the desktop package.
@@ -127,16 +129,15 @@ export function ExportDiagnosticsRow() {
   const busy = status.kind === 'busy';
   return (
     <div className="diagnostics-export-row">
-      <button
-        type="button"
-        className="ghost diagnostics-export-button"
+      <Button
+        className={`diagnostics-export-button ${configurationStyles.actionButton}`}
         onClick={() => void handleClick()}
         disabled={busy}
         data-status={status.kind}
       >
         <Icon name="download" size={14} />
         <span>{busy ? t('diagnostics.exporting') : t('diagnostics.exportButton')}</span>
-      </button>
+      </Button>
       {status.kind === 'success' || status.kind === 'error' ? (
         <p className={`diagnostics-export-status ${status.kind}`} role="status">
           {status.message}

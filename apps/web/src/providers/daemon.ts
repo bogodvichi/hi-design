@@ -304,6 +304,7 @@ export interface DaemonStreamHandlers extends StreamHandlers {
 
 export interface DaemonStreamOptions {
   agentId: string;
+  executionSelection?: import('@open-design/contracts').ConversationExecutionSelection;
   history: ChatMessage[];
   /** Legacy field accepted by older tests/callers. Daemon-owned prompt composition ignores it. */
   systemPrompt?: string;
@@ -714,6 +715,7 @@ function cleanAmrOpenCodeStderrFallback(agentId: string | undefined, stderr: str
 
 export async function streamViaDaemon({
   agentId,
+  executionSelection,
   history,
   signal,
   cancelSignal,
@@ -759,6 +761,7 @@ export async function streamViaDaemon({
   // fix is to only include the final user turn.
   const transcript = buildDaemonTranscript(history, agentId);
   const request: ChatRequest = {
+    ...(executionSelection ? { executionSelection } : {}),
     agentId,
     message: transcript,
     ...(taskExecutionId ? { taskExecutionId } : {}),

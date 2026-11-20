@@ -1,3 +1,4 @@
+import { parseConversationExecutionSelection } from '@open-design/contracts';
 import type { Express } from 'express';
 import { applyAgentLaunchEnv, resolveAgentLaunch, spawnEnvForAgent } from '../../agents.js';
 import { agentCliEnvForAgent } from '../../app-config.js';
@@ -321,6 +322,8 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
     ) {
       return sendApiError(res, 400, 'BAD_REQUEST', 'sessionMode must be one of design, chat, or plan');
     }
+    if (req.body?.executionSelection != null && !parseConversationExecutionSelection(req.body.executionSelection)) return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid execution selection');
+    if (req.body?.executionSelection) req.body.executionSelection = parseConversationExecutionSelection(req.body.executionSelection);
     const updated = updateConversation(db, req.params.cid, req.body || {});
     res.json({ conversation: updated });
   });

@@ -450,6 +450,9 @@ function migrate(db: SqliteDb): void {
     db.exec(`ALTER TABLE workspace_projects ADD COLUMN folder_id TEXT`);
   }
   const conversationCols = db.prepare(`PRAGMA table_info(conversations)`).all() as DbRow[];
+  if (!conversationCols.some((c: DbRow) => c.name === 'execution_selection_json')) {
+    db.exec('ALTER TABLE conversations ADD COLUMN execution_selection_json TEXT');
+  }
   if (!conversationCols.some((c: DbRow) => c.name === 'session_mode')) {
     db.exec(`ALTER TABLE conversations ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'design'`);
   }
@@ -2803,7 +2806,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
   const listed = rows(db
     .prepare(
       `WITH project_conversations AS (
-          SELECT id, project_id AS projectId, title, session_mode AS sessionMode,
+          SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
                  created_at AS createdAt, updated_at AS updatedAt
            FROM conversations
            WHERE project_id = ?
@@ -2848,7 +2851,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
              AND m.run_status IN ('succeeded', 'failed', 'canceled')
            GROUP BY m.conversation_id
         )
-        SELECT c.id, c.projectId, c.title, c.sessionMode, c.createdAt, c.updatedAt,
+        SELECT c.id, c.projectId, c.title, c.sessionMode, c.executionSelectionJson, c.createdAt, c.updatedAt,
                COALESCE(mc.messageCount, 0) AS messageCount,
                lr.latestRunStatus, lr.latestRunStartedAt,
                lr.latestRunEndedAt, lr.latestRunMessageId,
@@ -2932,7 +2935,7 @@ export function getFirstProjectConversation(db: SqliteDb, projectId: string) {
 export function getConversation(db: SqliteDb, id: string) {
   const r = db
     .prepare(
-      `SELECT id, project_id AS projectId, title, session_mode AS sessionMode,
+      `SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
               created_at AS createdAt, updated_at AS updatedAt,
               (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) AS messageCount
          FROM conversations WHERE id = ?`,
@@ -2958,6 +2961,7 @@ function normalizeConversation(r: DbRow) {
     projectId: r.projectId,
     title: r.title ?? null,
     sessionMode: normalizeConversationSessionMode(r.sessionMode),
+    executionSelection: r.executionSelectionJson ? JSON.parse(r.executionSelectionJson) : null,
     messageCount: Number(r.messageCount ?? 0),
     createdAt: Number(r.createdAt),
     updatedAt: Number(r.updatedAt),
@@ -3108,8 +3112,8 @@ export function updateConversation(db: SqliteDb, id: string, patch: DbRow) {
   };
   db.prepare(
     `UPDATE conversations
-        SET title = ?, session_mode = ?, updated_at = ? WHERE id = ?`,
-  ).run(merged.title ?? null, merged.sessionMode, merged.updatedAt, id);
+        SET title = ?, session_mode = ?, updated_at = ?, execution_selection_json = ? WHERE id = ?`,
+  ).run(merged.title ?? null, merged.sessionMode, merged.updatedAt, merged.executionSelection ? JSON.stringify(merged.executionSelection) : null, id);
   return getConversation(db, id);
 }
 

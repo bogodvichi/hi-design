@@ -21,13 +21,15 @@ CREATE TABLE IF NOT EXISTS public.workspace_git_refs (
 
 DO $$
 BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+    ALTER TABLE public.workspace_git_refs OWNER TO postgres;
+    ALTER SEQUENCE public.workspace_git_refs_id_seq OWNER TO postgres;
+  END IF;
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi') THEN
     GRANT SELECT, INSERT, UPDATE, DELETE ON public.workspace_git_refs TO yapovichi;
   END IF;
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
-    GRANT SELECT, INSERT, UPDATE, DELETE ON public.workspace_git_refs TO postgres;
-  END IF;
-END $$;
+END;
+$$;
 
 COMMENT ON TABLE public.workspace_git_refs IS
   'Git repository and branch references configured for a workspace.';

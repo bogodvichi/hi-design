@@ -1667,13 +1667,13 @@
   padding: 0;
 }
 .project-location-default-control span {
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-pill);
   padding: 4px 10px;
   color: var(--text-muted);
   font-size: 12px;
-  font-weight: 600;
-  background: var(--bg-subtle);
+  font-weight: 400;
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
   white-space: nowrap;
 }
 .project-location-default-control {
@@ -1689,9 +1689,12 @@
   pointer-events: none;
 }
 .project-location-default-control input:checked + span {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
+  color: var(--text);
+}
+.project-location-default-control input:focus-visible + span {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
 }
 .project-location-list {
   display: flex;
@@ -1717,22 +1720,7 @@
   color: var(--text-muted);
   font-size: 12px;
 }
-/* Text + icon button (not a bare icon): the shared .icon-btn base zeroes
-   padding and pins a 36px square min-width, which crams the label. Selector
-   carries .icon-btn too so it out-specifies `button.icon-btn` — restore proper
-   horizontal padding, size to content, and make it a full pill so the whole
-   "添加文件夹…" label shows without clipping. */
-.icon-btn.project-location-add {
-  align-self: flex-start;
-  width: auto;
-  min-width: 0;
-  padding: 0 var(--spacing-16);
-  gap: var(--spacing-6);
-  border-radius: var(--radius-pill);
-  white-space: nowrap;
-  overflow: visible;
-  text-overflow: clip;
-}
+/* SettingsConfiguration owns the shared text-and-icon action appearance. */
 /* When it rides the built-in row's right cell (in place of the old "默认位置"
    pill), center it vertically like the rest of the row. */
 .project-location-card .project-location-add { align-self: center; }

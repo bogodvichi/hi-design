@@ -1,12 +1,11 @@
--- The same owner cannot create two workspaces with the same name, whether
--- the workspace is IRDMS-bound or a normal project.
+-- Workspace names are labels. Different workspaces may intentionally use the
+-- same name, and identity is always workspace_id.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
-CREATE UNIQUE INDEX IF NOT EXISTS workspaces_owner_username_workspace_name_key
-    ON public.workspaces(owner_username, workspace_name);
+ALTER TABLE public.workspaces
+  DROP CONSTRAINT IF EXISTS workspaces_owner_username_workspace_name_key;
 
-COMMENT ON INDEX public.workspaces_owner_username_workspace_name_key IS
-  'Enforces unique workspace names per owner across IRDMS and normal workspaces.';
+DROP INDEX IF EXISTS public.workspaces_owner_username_workspace_name_key;
 COMMIT;

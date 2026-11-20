@@ -171,6 +171,7 @@ import {
   spawnEnvForAgent,
 } from './agents.js';
 import {
+  findKnownModel,
   getRememberedLiveModels,
   preferFreshLiveModels,
   rememberLiveModels,
@@ -178,6 +179,7 @@ import {
   resolveModelForAgent,
   resolveModelForServiceTier,
 } from './runtimes/models.js';
+import { resolveModelTokenLimits } from './runtimes/model-token-limits.js';
 import { loadMmdRouteLaunchEnv } from './runtimes/mmd-routes.js';
 import { preflightCodexDefaultModel, resolveCodexDefaultCatalogConfig } from './runtimes/codex-model-preflight.js';
 import { CodexModelCatalog } from './runtimes/codex-model-catalog.js';
@@ -698,6 +700,8 @@ import { registerConnectorRoutes } from './connectors/routes.js';
 import { registerActiveContextRoutes } from './routes/active-context.js';
 import { registerAutomationRoutes } from './routes/automation.js';
 import { registerAttributionRoutes } from './routes/attribution.js';
+import { registerModelConnectionRoutes } from './routes/model-connections.js';
+import { buildConversationHandoff, conversationHandoffBudgetError } from './prompts/conversation-transcript.js';
 import { registerDaemonRoutes } from './routes/daemon.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerLanzAccountRoutes } from './routes/auth-lanz.js';
@@ -705,6 +709,7 @@ import { registerHikUedroRoutes } from './routes/hik/_routes/uedro.js';
 import { registerHikHikkeRoutes } from './routes/hik/_routes/hikke.js';
 import { registerHikIrdmsRoutes } from './routes/hik/_routes/irdms.js';
 import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
+import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
 import { registerGenuiRoutes } from './routes/genui.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
@@ -8348,6 +8353,14 @@ const teamResourceListByKind = {
     onWorkspaceMutation: workspaceDirectoryAuthority.refreshAfterMutation,
   });
 
+  registerGitRemoteBranchRoutes(app, {
+    http: { requireLocalDaemonRequest },
+  });
+
+  registerModelConnectionRoutes(app, {
+    paths: { RUNTIME_DATA_DIR },
+    http: { requireLocalDaemonRequest },
+  });
   registerDaemonRoutes(app, {
     db,
     paths: {
@@ -10168,6 +10181,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const systemPromptInputs = {
         skillBody,
         skillName,
+        locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
       };
       return {
@@ -10838,7 +10852,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const {
       agentId,
       message,
-      currentPrompt,
+      currentPrompt: suppliedCurrentPrompt,
       priorTranscript,
       systemPrompt,
       imagePaths = [],
@@ -10862,6 +10876,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
      byokProvider,
      byokMediaDefaults,
    } = chatBody;
+    const usePersistedHandoff = !strategyTaskAtStart && !!chatBody.executionSelection
+      && !!(run.conversationId || conversationId);
+    const currentPrompt = usePersistedHandoff && typeof suppliedCurrentPrompt !== 'string'
+      ? String(message ?? '')
+      : suppliedCurrentPrompt;
     const nativePromptCore =
       resolvePromptCoreVariant(process.env.OD_PROMPT_CORE) === 'native';
    lifecycle.mark('prompt_build_start');
@@ -11603,7 +11622,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // no-project runs (packaged daemons / service launches do not start
     // their working directory from the workspace root).
     const effectiveCwd = cwd ?? PROJECT_ROOT;
-    const agentContextVersion = def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
+    const agentContextVersion = chatBody.executionSelection ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null]) : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
     // immediately before the agent can execute, preserving the exact "before"
@@ -11791,7 +11810,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               currentPrompt,
               hasCurrentPrompt: hasExplicitCurrentPrompt,
             })
-          : message,
+          : usePersistedHandoff ? currentPrompt : message,
       );
    // Resume-capable adapters continue their own upstream session so they
     // keep working memory across turns. Decide once per run; reuse for the
@@ -11975,6 +11994,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     });
     publishNativeSessionRecoveryMetadata();
     const agentResumePromptPolicy = resolveAgentResumePromptPolicy(agentResumeCtx);
+    let handoffMessage: string | null = null;
+    if (usePersistedHandoff && run.conversationId && agentResumePromptPolicy.requiresFullTranscript) {
+      // Native continuation already carries its context. Read and frame the
+      // stored turns only on a fresh attempt, including after a stale resume.
+      const history = listMessages(db, run.conversationId);
+      const assistantIndex = history.findIndex(turn => turn.id === run.assistantMessageId);
+      const priorTurns = assistantIndex >= 0 ? history.slice(0, assistantIndex) : history;
+      const userId = chatBody.userMessageId ?? priorTurns.findLast(turn => turn.role === 'user')?.id ?? null;
+      handoffMessage = buildConversationHandoff(priorTurns, userId, currentPrompt).message;
+    }
     const userRequestPrompt = isOdNextRequestStage
       ? resolveOdNextRequestUserPrompt({
           message,
@@ -11982,7 +12011,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           hasCurrentPrompt: hasExplicitCurrentPrompt,
         })
       : composeChatUserRequestForAgent(
-          message,
+          handoffMessage ?? message,
           currentPrompt,
           // Only trim to the latest turn when we are actually resuming an
           // existing session. A create turn still sends the full transcript so
@@ -12144,6 +12173,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       composedPrompt: composed,
       clientInstructionPrompt,
     } = composedResult;
+    if (handoffMessage !== null) {
+      const cliModel = byokOpenCodeProvider ? null : findKnownModel(def, safeModel, requestedLiveModelScope);
+      const limits = byokOpenCodeProvider?.limits
+        ?? resolveModelTokenLimits(cliModel?.contextWindow, cliModel?.maxOutputTokens);
+      const budgetError = conversationHandoffBudgetError(composed, limits);
+      if (budgetError) return failRun('AGENT_PROMPT_TOO_LARGE', budgetError);
+    }
     if (strategyTaskAtStart?.inputStage === 'request') {
       assertOdNextSemanticRequestFactProducerCoverage('request', {
         prior_transcript: typeof priorTranscript === 'string' ? priorTranscript : '',
@@ -14272,6 +14308,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       // The raw secret never enters the persisted run body; it is held only by
       // this run closure while the child is alive.
       const memoryChatProvider: {
+        connectionId?: string;
         provider?: string;
         apiKey?: string;
         baseUrl?: string;
@@ -14280,6 +14317,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         requiresApiKey?: boolean;
       } | null = byokProvider
         ? {
+            connectionId: chatBody.executionSelection?.kind === 'api' ? chatBody.executionSelection.connectionId : undefined,
             provider: (byokProvider as { protocol?: string }).protocol ?? undefined,
             apiKey: (byokProvider as { apiKey?: string }).apiKey,
             baseUrl: (byokProvider as { baseUrl?: string }).baseUrl,

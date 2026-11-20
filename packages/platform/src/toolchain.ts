@@ -118,6 +118,10 @@ export function wellKnownUserToolchainBins(
     join(home, ".local", "bin"),
     join(home, ".vite-plus", "bin"),
     join(home, ".kimi-code", "bin"),
+    // Qoder's Windows installer keeps the executable in a nested directory;
+    // also support the bin-level layout without relying on a refreshed PATH.
+    join(home, ".qoder", "bin", "qodercli"),
+    join(home, ".qoder", "bin"),
     join(home, ".opencode", "bin"),
     join(home, ".grok", "bin"),
     join(home, ".bun", "bin"),
