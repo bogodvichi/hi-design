@@ -176,7 +176,6 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
 
   const primaryActions = canWrite ? <>
     <button type="button" className={teamStyles.solidBtn} onClick={() => openAction({ kind: 'upload' })}><Icon name="import" size={16} />{t('workspaceLibrary.upload')}</button>
-    <button type="button" className={teamStyles.outlineBtn} onClick={() => openAction({ kind: 'folder' })}><Icon name="folder" size={16} />{t('workspaceLibrary.newFolder')}</button>
   </> : null;
 
   const controls = (

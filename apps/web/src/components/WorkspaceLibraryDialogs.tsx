@@ -8,8 +8,10 @@ import { Icon } from './Icon';
 import { PreviewModal } from './PreviewModal';
 import {
   formatLibrarySize, importLibraryFiles, libraryDescendants, libraryFile, libraryNameIssue,
-  moveLibraryItems, LIBRARY_ACCEPT, LIBRARY_MAX_FILES, LIBRARY_MAX_BYTES, type LibraryIssue, type WorkspaceLibraryItem,
+  moveLibraryItems, LIBRARY_ACCEPT, LIBRARY_MAX_BYTES, type LibraryIssue, type WorkspaceLibraryItem,
 } from './workspace-library-model';
+import { WorkspaceLibraryLocationPicker } from './WorkspaceLibraryLocationPicker';
+import { readLibraryDrop } from './workspace-library-drop';
 import styles from './WorkspaceLibraryPanel.module.css';
 
 export type LibraryAction =
@@ -24,7 +26,7 @@ function useLibraryDialogFocus() {
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const root = rootRef.current;
-    const target = root?.querySelector<HTMLElement>('input:not([type="file"]), textarea, select') ?? root?.querySelector<HTMLElement>('button');
+    const target = root?.querySelector<HTMLElement>('[role="combobox"], input:not([type="file"]), textarea, select') ?? root?.querySelector<HTMLElement>('button');
     target?.focus();
     const trap = (event: KeyboardEvent) => {
       if (event.key !== 'Tab' || !root) return;
@@ -149,6 +151,9 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   const [content, setContent] = useState('');
   const [url, setUrl] = useState('');
   const [destination, setDestination] = useState(parentId ?? '');
+  const [pendingFolders, setPendingFolders] = useState<WorkspaceLibraryItem[]>([]);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const folderItems = [...items, ...pendingFolders];
   const [files, setFiles] = useState<File[]>(action.kind === 'upload' ? action.files ?? [] : []);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -157,12 +162,10 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   const [tasksLoading, setTasksLoading] = useState(action.kind === 'task');
   const [taskId, setTaskId] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
-  const folderRef = useRef<HTMLInputElement>(null);
   const ids = 'ids' in action ? action.ids : [];
   const excluded = libraryDescendants(items, ids);
   const selected = items.filter(item => ids.includes(item.id));
-  const hint = action.kind === 'upload' ? t('workspaceLibrary.uploadHint')
-    : action.kind === 'move' ? t('workspaceLibrary.moveHint')
+  const hint = action.kind === 'move' ? t('workspaceLibrary.moveHint')
     : action.kind === 'revision' ? t('workspaceLibrary.revisionHint')
     : action.kind === 'task' ? t('workspaceLibrary.taskHint') : undefined;
 
@@ -179,11 +182,21 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
 
   function showIssue(issue: LibraryIssue) { setError(t(`workspaceLibrary.issue.${issue}`)); }
   function addFiles(incoming: File[]) {
+    if (busy) return;
     const next = [...files, ...incoming];
-    if (next.length > LIBRARY_MAX_FILES) { showIssue('batchLimit'); return; }
     if (next.some(file => file.size > LIBRARY_MAX_BYTES)) { showIssue('sizeLimit'); return; }
     setFiles(next);
     setError('');
+  }
+  function createFolder(folderParentId: string, folderName: string): WorkspaceLibraryItem | LibraryIssue {
+    const issue = libraryNameIssue(folderItems, folderParentId || null, folderName);
+    if (issue) return issue;
+    const folder: WorkspaceLibraryItem = {
+      id: randomUUID(), parentId: folderParentId || null, name: folderName.trim(), kind: 'folder',
+      ownerId, updatedBy: displayName, updatedAt: Date.now(), size: 0,
+    };
+    setPendingFolders([...pendingFolders, folder]);
+    return folder;
   }
   async function submit() {
     if (busy) return;
@@ -200,8 +213,20 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
       return;
     }
     if (action.kind === 'upload') {
-      const next = importLibraryFiles(items, files, destination || null, ownerId, displayName);
+      const next = importLibraryFiles(folderItems, files, destination || null, ownerId, displayName);
       if (typeof next === 'string') { showIssue(next); return; }
+      if (url.trim()) {
+        let parsed: URL;
+        try { parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(); }
+        catch { setError(t('workspaceLibrary.issue.invalidUrl')); return; }
+        const linkName = name.trim() || parsed.hostname;
+        const issue = libraryNameIssue(next, destination || null, linkName);
+        if (issue) { showIssue(issue); return; }
+        next.push({
+          id: randomUUID(), parentId: destination || null, name: linkName, kind: 'website',
+          ownerId, updatedBy: displayName, updatedAt: now, size: new Blob([url.trim()]).size, url: url.trim(),
+        });
+      }
       setBusy(true);
       try {
         // Index text attachments locally. Office/PDF extraction belongs to the server.
@@ -242,7 +267,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
     onCommit(revision ? items.map(existing => existing.id === revision.id ? item : existing) : [...items, item], t('workspaceLibrary.added'));
   }
 
-  const saveDisabled = busy || (action.kind === 'upload' && files.length === 0) || (['folder', 'text', 'link', 'rename'].includes(action.kind) && !name.trim()) || (action.kind === 'revision' && !content.trim());
+  const saveDisabled = busy || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (['folder', 'text', 'link', 'rename'].includes(action.kind) && !name.trim()) || (action.kind === 'revision' && !content.trim());
   if (action.kind === 'preview') return <LibraryMaterialPreview item={action.item} onClose={onClose} />;
   return <LibraryModal title={titleFor(action, t)} hint={hint} onClose={busy ? () => {} : onClose} footer={<>
     <Button onClick={onClose} disabled={busy}>{t('workspaceLibrary.cancel')}</Button>
@@ -252,16 +277,38 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
       {['folder', 'text', 'link', 'rename'].includes(action.kind) ? <label className={styles.field}>{t(action.kind === 'folder' ? 'workspaceLibrary.folderName' : 'workspaceLibrary.nameLabel')}<Input value={name} maxLength={200} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && ['folder', 'rename'].includes(action.kind) && !saveDisabled) { event.preventDefault(); void submit(); } }} /></label> : null}
       {action.kind === 'text' || action.kind === 'revision' ? <label className={styles.field}>{t(action.kind === 'revision' ? 'workspaceLibrary.revisionContent' : 'workspaceLibrary.content')}<Textarea rows={8} value={content} onChange={event => setContent(event.target.value)} /></label> : null}
       {action.kind === 'link' ? <label className={styles.field}>{t('workspaceLibrary.url')}<Input type="url" placeholder="https://pixso.cn/…" value={url} onChange={event => setUrl(event.target.value)} /><span className={styles.hint}>{t('workspaceLibrary.urlHint')}</span></label> : null}
-      {action.kind === 'move' || action.kind === 'upload' || action.kind === 'folder' ? <label className={styles.field}>{t('workspaceLibrary.uploadLocation')}<Select value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t('workspaceLibrary.root')}</option><FolderOptions items={items} excluded={action.kind === 'move' ? excluded : new Set()} /></Select></label> : null}
+      {action.kind === 'move' || action.kind === 'folder' ? <label className={styles.field}>{t('workspaceLibrary.uploadLocation')}<Select value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t('workspaceLibrary.root')}</option><FolderOptions items={items} excluded={action.kind === 'move' ? excluded : new Set()} /></Select></label> : null}
       {action.kind === 'delete' ? <p className={styles.hint}>{t('workspaceLibrary.deleteHint', { count: selected.length })}</p> : null}
       {action.kind === 'upload' ? <>
-        <div className={`${styles.dropzone} ${dragging ? styles.dragging : ''}`} onDragOver={event => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={event => { event.preventDefault(); setDragging(false); addFiles(Array.from(event.dataTransfer.files)); }}>
-          <div className={styles.uploadGlyph}><Icon name="import" size={28} /></div><p>{t('workspaceLibrary.dropHint')}</p>
-          <div className={styles.inlineActions}><Button onClick={() => inputRef.current?.click()}>{t('workspaceLibrary.chooseFiles')}</Button><Button onClick={() => folderRef.current?.click()}>{t('workspaceLibrary.chooseFolder')}</Button></div>
-        </div>
-        <input ref={inputRef} type="file" hidden multiple accept={LIBRARY_ACCEPT} aria-label={t('workspaceLibrary.chooseFiles')} onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-        <input ref={folderRef} type="file" hidden multiple {...{ webkitdirectory: '' }} aria-label={t('workspaceLibrary.chooseFolder')} onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-        {files.length > 0 && <div><p className={styles.hint}>{t('workspaceLibrary.pendingFiles', { count: files.length })}</p><ul className={styles.fileList}>{files.map((file, index) => <li key={`${file.name}-${index}`}><Icon name="file" size={18} /><span title={file.webkitRelativePath || file.name}>{file.webkitRelativePath || file.name}</span><small>{formatLibrarySize(file.size)}</small><Button size="icon" variant="ghost" aria-label={t('workspaceLibrary.removeFile', { name: file.name })} onClick={() => setFiles(files.filter((_, i) => i !== index))}><Icon name="close" size={14} /></Button></li>)}</ul></div>}
+        <WorkspaceLibraryLocationPicker items={folderItems} value={destination} disabled={busy} onChange={setDestination} onCreate={createFolder} onEditingChange={setCreatingFolder} />
+        <fieldset disabled={busy} className={styles.uploadFields}>
+          <div className={`${styles.dropzone} ${dragging ? styles.dragging : ''}`} onDragOver={event => { event.preventDefault(); if (!busy) setDragging(true); }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragging(false); }} onDrop={event => {
+            event.preventDefault();
+            setDragging(false);
+            if (busy) return;
+            const incoming = readLibraryDrop(event.dataTransfer);
+            setBusy(true);
+            void incoming.then(result => {
+              if (typeof result === 'string') { showIssue(result); return; }
+              const next = [...files, ...result];
+              setFiles(next);
+              setError('');
+            }).catch(() => setError(t('workspaceLibrary.issue.read'))).finally(() => setBusy(false));
+          }}>
+            <button type="button" className={styles.dropTarget} aria-label={t('workspaceLibrary.dropHint')} disabled={busy} onClick={() => inputRef.current?.click()}>
+              <Icon name="upload" size={28} />
+              <span className={styles.dropFormats}>{t('workspaceLibrary.uploadSummary', { size: LIBRARY_MAX_BYTES / 1024 / 1024 })}</span>
+            </button>
+          </div>
+          <input ref={inputRef} type="file" hidden multiple accept={LIBRARY_ACCEPT} aria-label={t('workspaceLibrary.chooseFiles')} onChange={event => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+          {files.length > 0 && <div><p className={styles.hint}>{t('workspaceLibrary.pendingFiles', { count: files.length })}</p><ul className={styles.fileList}>{files.map((file, index) => <li key={`${file.name}-${index}`}><Icon name="file" size={18} /><span title={file.webkitRelativePath || file.name}>{file.webkitRelativePath || file.name}</span><small>{formatLibrarySize(file.size)}</small><Button size="icon" variant="ghost" aria-label={t('workspaceLibrary.removeFile', { name: file.name })} onClick={() => setFiles(files.filter((_, i) => i !== index))}><Icon name="close" size={14} /></Button></li>)}</ul></div>}
+          <div className={styles.pixsoSection}>
+            <label className={styles.field}>{t('workspaceLibrary.pixsoUrl')}
+              <div className={styles.linkInput}><Icon name="link" size={16} /><Input type="url" placeholder="https://pixso.cn/…" value={url} onChange={event => { setUrl(event.target.value); setError(''); }} /></div>
+            </label>
+            {url.trim() && <label className={styles.field}>{t('workspaceLibrary.linkName')}<Input value={name} maxLength={200} placeholder={t('workspaceLibrary.linkNamePlaceholder')} onChange={event => setName(event.target.value)} /></label>}
+          </div>
+        </fieldset>
       </> : null}
       {action.kind === 'task' ? <>
         <label className={styles.field}>{t('workspaceLibrary.taskLabel')}<Select value={taskId} disabled={tasksLoading} onChange={event => setTaskId(event.target.value)}><option value="">{t(tasksLoading ? 'workspaceLibrary.taskLoading' : tasks.length ? 'workspaceLibrary.taskPlaceholder' : 'workspaceLibrary.taskEmpty')}</option>{tasks.map(task => <option key={task.projectId} value={task.projectId}>{task.name || task.projectId}</option>)}</Select></label>

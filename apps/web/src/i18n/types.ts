@@ -5527,11 +5527,17 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.emptyHint': string;
   'workspaceLibrary.noResults': string;
   'workspaceLibrary.noResultsHint': string;
-  'workspaceLibrary.uploadHint': string;
   'workspaceLibrary.chooseFiles': string;
-  'workspaceLibrary.chooseFolder': string;
   'workspaceLibrary.dropHint': string;
+  'workspaceLibrary.uploadSummary': string;
+  'workspaceLibrary.linkName': string;
+  'workspaceLibrary.linkNamePlaceholder': string;
   'workspaceLibrary.uploadLocation': string;
+  'workspaceLibrary.libraryRoot': string;
+  'workspaceLibrary.newFolderIn': string;
+  'workspaceLibrary.createFolder': string;
+  'workspaceLibrary.cancelFolder': string;
+  'workspaceLibrary.pixsoUrl': string;
   'workspaceLibrary.pendingFiles': string;
   'workspaceLibrary.removeFile': string;
   'workspaceLibrary.add': string;
@@ -5548,7 +5554,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.deleteHint': string;
   'workspaceLibrary.issue.duplicate': string;
   'workspaceLibrary.issue.invalidName': string;
-  'workspaceLibrary.issue.batchLimit': string;
   'workspaceLibrary.issue.sizeLimit': string;
   'workspaceLibrary.issue.invalidMove': string;
   'workspaceLibrary.issue.invalidUrl': string;

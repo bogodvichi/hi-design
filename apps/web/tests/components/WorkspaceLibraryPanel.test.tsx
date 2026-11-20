@@ -28,11 +28,33 @@ function chooseType(name: RegExp) {
   fireEvent.click(screen.getByRole('button', { name: 'Filter by type' }));
   fireEvent.click(screen.getByRole('menuitemradio', { name }));
 }
-function createFolder(name: string, destination?: string) {
-  fireEvent.click(screen.getByRole('button', { name: 'New folder' }));
+function openLocations() {
+  const trigger = dialog().getByRole('combobox', { name: 'Save to' });
+  if (trigger.getAttribute('aria-expanded') !== 'true') fireEvent.click(trigger);
+}
+function expandLocation(path: string) {
+  for (const name of path.split(' / ').slice(0, -1)) {
+    const expand = dialog().queryByRole('button', { name: `Expand ${name}` });
+    if (expand) fireEvent.click(expand);
+  }
+}
+function startFolder(parent = 'Library (root)') {
+  openLocations(); expandLocation(parent);
+  fireEvent.click(dialog().getByRole('button', { name: `Create folder in ${parent}` }));
+}
+function selectLocation(path: string) {
+  openLocations(); expandLocation(path);
+  const node = dialog().getByRole('treeitem', { name: path.split(' / ').pop()! });
+  fireEvent.click(node.querySelector('[data-tree-row]')!);
+}
+async function createFolder(name: string, parent = 'Library (root)') {
+  fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+  startFolder(parent);
   fireEvent.change(dialog().getByLabelText('Folder name'), { target: { value: name } });
-  if (destination) fireEvent.change(dialog().getByRole('combobox'), { target: { value: destination } });
-  fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
+  fireEvent.click(dialog().getByRole('button', { name: 'Create and select' }));
+  if (dialog().queryByRole('alert')) return;
+  fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 }
 beforeEach(() => {
   workspaceId = `library-ui-${++sequence}`;
@@ -70,6 +92,7 @@ describe('project library frontend', () => {
     expect(screen.queryByText(/Frontend preview/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Recycle bin' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New folder' })).toBeNull();
   });
 
   it('renders expandable nested rows and retains folder ancestry in search and category results', () => {
@@ -175,19 +198,91 @@ describe('project library frontend', () => {
     expect(screen.getByRole('button', { name: 'Decision.md' }).closest('tr')?.dataset.depth).toBe('1');
   });
 
-  it('creates nested folders and rejects same-directory duplicates without losing the form', () => {
+  it('creates nested folders and rejects same-directory duplicates without losing the form', async () => {
     render(panel());
-    createFolder('Research');
+    await createFolder('Research');
     expect(screen.queryByRole('dialog')).toBeNull();
-    createFolder('Research');
+    await createFolder('Research');
     expect(dialog().getByRole('alert').textContent).toContain('already contains');
+    expect((dialog().getByLabelText('Folder name') as HTMLInputElement).value).toBe('Research');
     fireEvent.click(dialog().getByRole('button', { name: 'Cancel' }));
-    const folderId = readLibrarySession(JSON.stringify(['Ada', workspaceId]))[0]!.id;
-    createFolder('Research', folderId);
+    await createFolder('Research', 'Research');
     expect(screen.getAllByRole('button', { name: 'Research' })).toHaveLength(2);
     expect(screen.queryByRole('navigation', { name: 'Current location' })).toBeNull();
     const rows = readLibrarySession(JSON.stringify(['Ada', workspaceId]));
     expect(rows[1]?.parentId).toBe(rows[0]?.id);
+  });
+
+  it('creates directly in a nested tree row and immediately uploads inside the new child folder', async () => {
+    seed([item('research', 'Research', { kind: 'folder', text: undefined }), item('reviews', 'Reviews', { kind: 'folder', parentId: 'research', text: undefined })]);
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    startFolder('Research / Reviews');
+    expect(dialog().getByRole('combobox', { name: 'Save to' })).toBeTruthy();
+    fireEvent.change(dialog().getByLabelText('Folder name'), { target: { value: 'Round 2' } });
+    fireEvent.keyDown(dialog().getByLabelText('Folder name'), { key: 'Enter' });
+    expect(dialog().queryByRole('tree')).toBeNull();
+    expect(dialog().getByRole('combobox', { name: 'Save to' }).title).toBe('Research / Reviews / Round 2');
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await screen.findByRole('button', { name: 'design.png' });
+    const saved = readLibrarySession(JSON.stringify(['Ada', workspaceId]));
+    const created = saved.find(item => item.name === 'Round 2')!;
+    expect(created.parentId).toBe('reviews');
+    expect(saved.find(item => item.name === 'design.png')).toMatchObject({ parentId: created.id });
+    expect(screen.getByRole('button', { name: 'design.png' }).closest('tr')?.dataset.depth).toBe('3');
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    selectLocation('Research / Reviews / Round 2');
+    openLocations();
+    expect(dialog().getByRole('treeitem', { name: 'Round 2' }).getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('creates a root sibling from the root action without changing the selected folder first', async () => {
+    seed([item('research', 'Research', { kind: 'folder', text: undefined })]);
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    selectLocation('Research');
+    startFolder();
+    fireEvent.change(dialog().getByLabelText('Folder name'), { target: { value: 'Delivery' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Create and select' }));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await screen.findByRole('button', { name: 'Delivery' });
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId])).find(item => item.name === 'Delivery')?.parentId).toBeNull();
+  });
+
+  it('cancels inline creation without changing the location or losing pending materials', async () => {
+    seed([item('research', 'Research', { kind: 'folder', text: undefined }), item('delivery', 'Delivery', { kind: 'folder', text: undefined })]);
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    selectLocation('Research');
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'https://pixso.cn/design/123' } });
+    startFolder('Delivery');
+    fireEvent.change(dialog().getByLabelText('Folder name'), { target: { value: 'Draft' } });
+    fireEvent.keyDown(dialog().getByLabelText('Folder name'), { key: 'Escape' });
+    expect(dialog().queryByLabelText('Folder name')).toBeNull();
+    expect(dialog().getByRole('combobox', { name: 'Save to' }).title).toBe('Research');
+    fireEvent.keyDown(dialog().getByRole('tree'), { key: 'Escape' });
+    expect(dialog().queryByRole('tree')).toBeNull();
+    expect(dialog().getByText('design.png')).toBeTruthy();
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId])).filter(item => item.parentId === 'research').map(item => item.name)).toEqual(['design.png', 'pixso.cn']);
+  });
+
+  it('dismisses only the location popup on outside clicks and discards an unfinished folder', async () => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
+    startFolder();
+    fireEvent.change(dialog().getByLabelText('Folder name'), { target: { value: 'Unfinished' } });
+    fireEvent.pointerDown(dialog().getByLabelText('Pixso URL', { exact: false }));
+    expect(dialog().queryByRole('tree')).toBeNull();
+    expect(dialog().getByText('design.png')).toBeTruthy();
+    expect(document.activeElement).not.toBe(dialog().getByRole('combobox', { name: 'Save to' }));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId])).map(item => item.name)).toEqual(['design.png']);
   });
 
   it('searches document content, filters by type and previews text safely', () => {
@@ -231,7 +326,7 @@ describe('project library frontend', () => {
     expect(screen.getByRole('menuitem', { name: 'Move to' })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     view.rerender(panel('guest'));
-    expect(screen.queryByRole('button', { name: 'New folder' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Upload materials' })).toBeNull();
     fireEvent.click(row('Another author.md').getByRole('button', { name: 'Actions for Another author.md' }));
     expect(screen.queryByRole('menuitem', { name: 'Move to' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'Download' })).toBeTruthy();
@@ -267,6 +362,127 @@ describe('project library frontend', () => {
     expect(await screen.findByRole('button', { name: 'rationale.md' })).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'rationale' } });
     expect(screen.getByRole('button', { name: 'rationale.md' })).toBeTruthy();
+  });
+
+  it('defaults to no folder and allows a Pixso link without files', async () => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    expect(dialog().getByRole('combobox', { name: 'Save to' }).title).toBe('Library (root)');
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'https://pixso.cn/design/123' } });
+    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: 'Design link' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await screen.findByRole('button', { name: 'Design link' });
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([
+      expect.objectContaining({ name: 'Design link', kind: 'website', parentId: null, url: 'https://pixso.cn/design/123' }),
+    ]);
+  });
+
+  it('adds files and a Pixso link together to an existing or newly created folder', async () => {
+    seed([item('existing', 'Research', { kind: 'folder', text: undefined })]);
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    startFolder('Research');
+    fireEvent.change(dialog().getByLabelText('Folder name'), { target: { value: 'Reviews' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Create and select' }));
+    expect(dialog().getByRole('combobox', { name: 'Save to' }).title).toBe('Research / Reviews');
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'https://pixso.cn/design/123' } });
+    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: 'Pixso design' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await screen.findByRole('button', { name: 'Pixso design' });
+    const saved = readLibrarySession(JSON.stringify(['Ada', workspaceId]));
+    const destination = saved.find(item => item.name === 'Reviews')!.id;
+    expect(saved.find(item => item.id === destination)).toMatchObject({ kind: 'folder', parentId: 'existing' });
+    expect(saved.filter(item => item.parentId === destination).map(item => item.name)).toEqual(['design.png', 'Pixso design']);
+    expect(screen.getByRole('button', { name: 'design.png' }).closest('tr')?.dataset.depth).toBe('2');
+  });
+
+  it('cancels staged folders and uploads without saving partial materials', () => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    startFolder();
+    fireEvent.change(dialog().getByLabelText('Folder name'), { target: { value: 'Draft folder' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Create and select' }));
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'draft.png')] } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Cancel' }));
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    openLocations();
+    expect(dialog().queryByRole('treeitem', { name: 'Draft folder' })).toBeNull();
+    fireEvent.keyDown(dialog().getByRole('tree'), { key: 'Escape' });
+    expect((dialog().getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each(['javascript:alert(1)', 'https://pixso.cn/design/123'])('rejects invalid or duplicate combined submissions atomically (%s)', url => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: url } });
+    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: url.startsWith('https') ? 'design.png' : 'Pixso' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    expect(dialog().getByRole('alert').textContent).toContain(url.startsWith('https') ? 'already contains' : 'valid http:// or https://');
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([]);
+    expect(dialog().getByText('design.png')).toBeTruthy();
+  });
+
+  it('imports a dropped directory through the upload surface without flattening its path', async () => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    const file = new File(['image'], 'design.png');
+    let read = false;
+    const entry = { name: 'Research', isDirectory: true, createReader: () => ({ readEntries: (resolve: (entries: unknown[]) => void) => {
+      resolve(read ? [] : [{ name: file.name, isFile: true, file: (ready: (file: File) => void) => ready(file) }]);
+      read = true;
+    } }) };
+    fireEvent.drop(dialog().getByRole('button', { name: /Drop files or folders/ }), { dataTransfer: { files: [], items: [{ webkitGetAsEntry: () => entry }] } });
+    await waitFor(() => expect(dialog().getByText('Research/design.png')).toBeTruthy());
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await screen.findByRole('button', { name: 'design.png' });
+    expect(screen.getByRole('button', { name: 'design.png' }).closest('tr')?.dataset.depth).toBe('1');
+  });
+
+  it.each(['picker', 'drop'])('uploads more than ten files through the %s without a count limit', async source => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    const files = Array.from({ length: 25 }, (_, index) => new File(['image'], `${index}.png`));
+    if (source === 'picker') fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files } });
+    else fireEvent.drop(dialog().getByRole('button', { name: /Drop files or folders/ }), { dataTransfer: { files, items: [] } });
+    await waitFor(() => expect(dialog().getByText('25 files ready')).toBeTruthy());
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toHaveLength(25);
+  });
+
+  it('keeps the upload surface compact and creates a named link from just a URL', async () => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    expect(dialog().queryByText(/Up to 10 files per batch, 100 MB per file\. Supports/)).toBeNull();
+    expect(dialog().queryByText(/The folder is optional/)).toBeNull();
+    expect(dialog().queryByRole('button', { name: 'New folder' })).toBeNull();
+    expect(dialog().queryByRole('button', { name: 'Choose folder' })).toBeNull();
+    openLocations();
+    expect(dialog().getByRole('button', { name: 'Create folder in Library (root)' })).toBeTruthy();
+    fireEvent.keyDown(dialog().getByRole('tree'), { key: 'Escape' });
+    expect(dialog().getByText(/up to 100 MB per file/)).toBeTruthy();
+    expect(dialog().queryByText(/10 files/)).toBeNull();
+    expect(dialog().queryByLabelText('Link name (optional)')).toBeNull();
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'https://pixso.cn/design/123' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await screen.findByRole('button', { name: 'pixso.cn' });
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))[0]).toMatchObject({ name: 'pixso.cn', url: 'https://pixso.cn/design/123' });
+  });
+
+  it('clears an optional Pixso URL without blocking file upload or retaining a link', async () => {
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'https://pixso.cn/design/123' } });
+    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: 'Draft link' } });
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: '' } });
+    expect(dialog().queryByLabelText('Link name (optional)')).toBeNull();
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await screen.findByRole('button', { name: 'design.png' });
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toHaveLength(1);
   });
 
   it('blocks unsafe external URLs in the shared material dialog', () => {
