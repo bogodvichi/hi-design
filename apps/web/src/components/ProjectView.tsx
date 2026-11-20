@@ -10544,10 +10544,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [workspaceFocused]);
   const designFilesToggle = !workspaceFocused && !projectViewerOnlyPresentation ? (
     <>
-      <WorkspaceFullViewToggle onToggle={() => {
+      {!designFilesCollapsed && <WorkspaceFullViewToggle onToggle={() => {
         fullViewToggleFocusPending.current = true;
         setWorkspaceFocused(true);
-      }} />
+      }} />}
       <DesignFilesToggle collapsed={designFilesCollapsed} onToggle={toggleDesignFiles} />
     </>
   ) : null;
