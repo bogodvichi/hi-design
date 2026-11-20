@@ -2785,6 +2785,7 @@ export const zhCN: Dict = {
   "chat.forkedConversationTitle": "{title} 分叉",
   "chat.forkConversationFailed": "无法分叉这个对话。",
   "chat.startTitle": "开始一个对话",
+  "chat.workspaceWelcome": "我们一起在 {name} 中做点什么",
   "chat.startHint": "描述你想生成的内容，或从下面的示例开始：",
   "chat.brandBrowserAssistDesktopOnly":
     "浏览器辅助需要桌面应用，HiDesign 才能读取实时浏览器页面。",

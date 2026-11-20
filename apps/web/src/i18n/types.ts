@@ -3500,6 +3500,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.forkedConversationTitle': string;
   'chat.forkConversationFailed': string;
   'chat.startTitle': string;
+  'chat.workspaceWelcome': string;
   'chat.startHint': string;
   'chat.brandBrowserAssistDesktopOnly': string;
   'chat.brandBrowserAssistReadFailed': string;

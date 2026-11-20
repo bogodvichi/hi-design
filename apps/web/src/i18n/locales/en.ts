@@ -2693,6 +2693,7 @@ export const en: Dict = {
   'chat.forkedConversationTitle': '{title} fork',
   'chat.forkConversationFailed': 'Could not fork this conversation.',
   'chat.startTitle': 'Start a conversation',
+  'chat.workspaceWelcome': 'Let’s make something together in {name}',
   'chat.startHint': 'Describe what you want to generate, or start from one of these examples:',
   'chat.brandBrowserAssistDesktopOnly': 'Browser assist needs the desktop app so HiDesign can read the live browser page.',
   'chat.brandBrowserAssistReadFailed': 'Could not read the browser page. Make sure the brand site is open and fully loaded.',

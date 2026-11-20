@@ -1652,7 +1652,7 @@ function useProjectLocationLabel(
   context: WorkspaceCollabContext | null,
   personalLabel: string,
   teamFallbackLabel: string,
-): string {
+): { locationLabel: string; workspaceName: string } {
   const workspaceLookupKey = context?.workspaceId.trim() || null;
   const [resolvedWorkspace, setResolvedWorkspace] = useState<{
     key: string;
@@ -1705,7 +1705,10 @@ function useProjectLocationLabel(
     return () => controller.abort();
   }, [context, folderId, isDefaultWorkspace, lookupKey]);
 
-  return resolvedFolder?.key === lookupKey ? resolvedFolder.name : rootLabel;
+  return {
+    locationLabel: resolvedFolder?.key === lookupKey ? resolvedFolder.name : rootLabel,
+    workspaceName: rootLabel,
+  };
 }
 
 /**
@@ -2406,7 +2409,7 @@ export function ProjectView({
     detailedProject,
     authoritativeProjectName,
   );
-  const projectLocationLabel = useProjectLocationLabel(
+  const { locationLabel: projectLocationLabel, workspaceName } = useProjectLocationLabel(
     projectDetail.folderId,
     projectRunWorkspaceContext,
     t('workspaceSwitcher.draftsTooltip'),
@@ -11580,6 +11583,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         >
           {activeConversationId || conversationLoadError || emptyConversationReadOnlySettled ? (
             <ChatPane
+              workspaceName={workspaceName}
               centered={designFilesCollapsed}
               composerVisible={!workspaceFocused && chatTransitionSettled}
               // The conversation id is part of the key so switching conversations

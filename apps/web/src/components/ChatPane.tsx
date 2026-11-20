@@ -526,6 +526,7 @@ function chatArtifactKindLabel(kind: ProjectFile['kind'], t: TranslateFn): strin
 
 interface Props {
   messages: ChatMessage[];
+  workspaceName?: string;
   /** The body-level composer must follow its pane's focus transition without
    * unmounting the editor or discarding an unsent draft. */
   composerVisible?: boolean;
@@ -942,6 +943,7 @@ function hasVisibleBrandAssistantEvent(event: NonNullable<ChatMessage['events']>
 
 export function ChatPane({
   messages,
+  workspaceName,
   composerVisible = true,
   streaming,
   loading = false,
@@ -1783,6 +1785,8 @@ export function ChatPane({
     [projectFiles, projectMetadata?.entryFile, projectMetadata?.importedFrom],
   );
   const showImportedFolderArtifacts = projectMetadata?.importedFrom === 'folder';
+  const showEmptyWelcome = Boolean(workspaceName) && !viewerOnly && !streaming && !showImportedFolderArtifacts;
+  const [workspaceWelcomeBefore, workspaceWelcomeAfter] = t('chat.workspaceWelcome').split('{name}');
   const composerDraftStorageKey = projectId && activeConversationId
     ? `od:chat-composer:draft:${projectId}:${activeConversationId}`
     : undefined;
@@ -2728,7 +2732,7 @@ export function ChatPane({
             >
               {loading ? <CenteredLoader label={t('common.loading')} /> : null}
               {displayMessages.length === 0 && !loading ? (
-                <div className="chat-empty-wrap">
+                <div className={`chat-empty-wrap${showEmptyWelcome ? ` ${styles.emptyWelcome}` : ''}`}>
                   {showImportedFolderArtifacts ? (
                     <ImportedFolderArtifacts
                       projectId={projectId}
@@ -2738,9 +2742,23 @@ export function ChatPane({
                     />
                   ) : (
                     <>
-                      {/* #5517 leaves the empty conversation pane clean — no
-                          "start a conversation" title or starter template
-                          cards; only the connect-repo note below survives. */}
+                      {showEmptyWelcome ? (
+                        <div className={styles.emptyWelcomeContent}>
+                          <img
+                            className={styles.emptyWelcomeMark}
+                            src="/hidesign-task-welcome.svg"
+                            width={56}
+                            height={56}
+                            alt="HiDesign"
+                            draggable={false}
+                          />
+                          <p className={styles.emptyWelcomeText}>
+                            {workspaceWelcomeBefore}
+                            <span className={styles.emptyWelcomeProjectName}>{workspaceName}</span>
+                            {workspaceWelcomeAfter}
+                          </p>
+                        </div>
+                      ) : null}
                       {connectRepoNeeded ? (
                         <div className="chat-connect-repo" role="note">
                           <span className="chat-connect-repo-icon" aria-hidden>
