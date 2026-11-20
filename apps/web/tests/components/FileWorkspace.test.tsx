@@ -2,6 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { list } from 'postcss';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -26,6 +27,7 @@ import { ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT } from '../../src/components/wor
 import { I18nProvider } from '../../src/i18n';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import { DesignFilesPanel } from '../../src/components/DesignFilesPanel';
+import { ComposerOutsideContextList } from '../../src/components/composer/ComposerContextChips';
 import {
   projectFolderNameFromResponse,
   projectRootLocationLabel,
@@ -361,7 +363,7 @@ function cssDeclarations(css: string, selector: string): string {
   const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   let match: RegExpExecArray | null;
   while ((match = rulePattern.exec(cssWithoutComments)) !== null) {
-    const selectors = (match[1] ?? '').split(',').map((item) => item.trim());
+    const selectors = list.comma(match[1] ?? '');
     if (selectors.includes(selector)) blocks.push(match[2] ?? '');
   }
   if (blocks.length === 0) throw new Error(`Missing CSS block for ${selector}`);
@@ -376,9 +378,9 @@ function installComposerIsolationCss() {
     ['.composer-input-wrap:focus-within', chatCss],
     ['.composer-input-editor .composer-editable', chatCss],
     ['.composer-input-placeholder', chatCss],
-    ['.chat-composer-fixed-layer .composer-shell', routinesCss],
-    ['.chat-composer-fixed-layer .composer.drag-active .composer-shell', routinesCss],
-    ['.chat-composer-fixed-layer .composer-input-wrap', routinesCss],
+    [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-shell', routinesCss],
+    [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.drag-active .composer-shell', routinesCss],
+    [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell', routinesCss],
@@ -399,7 +401,6 @@ function installComposerIsolationCss() {
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context .staged-icon', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-icon', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-remove', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-active-file', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .icon-btn', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .inline-switcher__chip', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-send', routinesCss],
@@ -533,10 +534,14 @@ describe('FileWorkspace quick switcher visual isolation', () => {
               <button class="staged-remove" type="button">x</button>
             </div>
           </div>
-          <div class="composer-active-file">
-            <span class="composer-active-file__label">Current</span>
-            <span class="composer-active-file__name">manual-edit.html</span>
-          </div>
+          ${renderToStaticMarkup(<ComposerOutsideContextList viewingFile={{
+            key: 'viewing-manual-edit.html',
+            name: 'manual-edit.html',
+            kind: 'file',
+            onRemove: () => {},
+            removeLabel: 'Dismiss current file',
+            testId: 'composer-active-file',
+          }} />)}
           <div class="composer-input-wrap">
             <div class="composer-input-editor">
               <div class="composer-editable" contenteditable="true" tabindex="0">Mock focused composer control</div>
@@ -574,7 +579,7 @@ describe('FileWorkspace quick switcher visual isolation', () => {
     const stagedCommentButton = composerLayer.querySelector<HTMLElement>('.staged-comment button');
     const stagedCommentStrong = composerLayer.querySelector<HTMLElement>('.staged-comment .staged-name strong');
     const stagedCommentSpan = composerLayer.querySelector<HTMLElement>('.staged-comment .staged-name span');
-    const activeFileChip = composerLayer.querySelector<HTMLElement>('.composer-active-file');
+    const activeFileChip = composerLayer.querySelector<HTMLElement>('[data-testid="composer-active-file"]');
     const toolbarIcon = composerLayer.querySelector<HTMLElement>('.icon-btn');
     const toolbarModel = composerLayer.querySelector<HTMLElement>('.inline-switcher__chip');
     const toolbarSend = composerLayer.querySelector<HTMLElement>('.composer-send');
@@ -1847,6 +1852,9 @@ describe('FileWorkspace launcher tab creation', () => {
   });
 
   it('evicts a deleted HTML viewer after a committed file refresh even when its tab persists', async () => {
+    mockedFetchProjectFileText.mockImplementation(async (_projectId, fileName) => (
+      `<html><body>${fileName}</body></html>`
+    ));
     const alphaName = 'alpha.html';
     const betaName = 'beta.html';
     const workspaceContext = teamContext('workspace-a', 'member-a');
@@ -2499,6 +2507,9 @@ describe('FileWorkspace launcher tab creation', () => {
   });
 
   it('evicts the previous project preview pool when the workspace changes', async () => {
+    mockedFetchProjectFileText.mockImplementation(async (_projectId, fileName) => (
+      `<html><body>${fileName}</body></html>`
+    ));
     const workspaceContext = teamContext('workspace-a', 'member-a');
     function Harness({ projectId, fileName }: { projectId: string; fileName: string }) {
       const file = workspaceFile(fileName);
