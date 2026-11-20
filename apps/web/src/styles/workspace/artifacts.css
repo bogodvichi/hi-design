@@ -1919,8 +1919,7 @@ button.agent-group-rescan-btn:hover:not(:disabled) {
   white-space: nowrap;
   overflow: hidden;
 }
-.agent-card-name > span:first-child,
-.agent-card-tagline {
+.agent-card-name > span:first-child {
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1966,14 +1965,6 @@ button.agent-group-rescan-btn:hover:not(:disabled) {
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
-}
-.agent-card-name-divider,
-.agent-card-tagline {
-  color: var(--text-muted);
-  font-weight: 500;
-}
-.agent-card-tagline {
-  flex: 1 1 auto;
 }
 .agent-card-description {
   margin-top: 1px;
@@ -2106,29 +2097,6 @@ button.agent-group-rescan-btn:hover:not(:disabled) {
 .agent-card-amr-wallet-refresh:disabled {
   cursor: default;
   opacity: 0.62;
-}
-.agent-card-model-summary {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin-top: 4px;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.agent-card-model-summary span {
-  flex: 0 0 auto;
-}
-.agent-card-model-summary strong {
-  min-width: 0;
-  color: var(--text);
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 /* The auth pill is one cluster of header-row actions; the old full-height
    divider column (border-left + stretch + centered) is gone — the actions sit

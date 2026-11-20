@@ -74,7 +74,6 @@ import {
 } from '../utils/visibleAgents';
 import { ExportDiagnosticsRow } from './ExportDiagnosticsButton';
 import { Icon } from './Icon';
-import { defaultAgentModelId, effectiveAgentModelChoice } from './agentModelSelection';
 import {
   BYOK_PROVIDER_PRESETS,
   DEFAULT_NOTIFICATIONS,
@@ -3464,31 +3463,6 @@ export function SettingsDialog({
     (agent) => !agent.available && !deepSeekHarnessNeedsSetup(agent),
   );
   const initialAgentScanRunning = agentsLoading && agents.length === 0;
-  const agentModelOptionLabel = (
-    model: ProviderModelOption | undefined,
-    fallback: string,
-  ) => {
-    if (!model) return fallback;
-    if (model.id === 'default') return t('settings.modelUsesCliDefault');
-    const label = model.label?.trim();
-    const id = model.id.trim();
-    if (label && label !== id) {
-      return label.toLowerCase().includes(id.toLowerCase())
-        ? label
-        : `${label} (${id})`;
-    }
-    return label || id;
-  };
-  const agentModelSummary = (agent: AgentInfo) => {
-    if (!Array.isArray(agent.models) || agent.models.length === 0) return null;
-    const choice = effectiveAgentModelChoice(agent, cfg.agentModels?.[agent.id]) ?? cfg.agentModels?.[agent.id] ?? {};
-    const modelValue = choice.model ?? defaultAgentModelId(agent) ?? '';
-    if (!modelValue) return t('settings.modelCustom');
-    return agentModelOptionLabel(
-      agent.models.find((m) => m.id === modelValue),
-      modelValue,
-    );
-  };
 
   const openCliConfiguration = (agent: AgentInfo) => {
     if (cliSaving) return;
@@ -3933,7 +3907,6 @@ export function SettingsDialog({
                           const description = AGENT_SHORT_DESCRIPTIONS[a.id];
                           const agentName = displayAgentName(a);
                           const diagnosticHandlers = diagnosticHandlersForAgent(a);
-                          const modelSummary = agentModelSummary(a);
                           const amrBenefits = [
                             t('settings.amrBenefitOfficial'),
                             t('settings.amrBenefitManyModels'),
@@ -4092,18 +4065,6 @@ export function SettingsDialog({
                                               </span>
                                             ))}
                                           </span>
-                                        ) : description ? (
-                                          <>
-                                            <span
-                                              className="agent-card-name-divider"
-                                              aria-hidden="true"
-                                            >
-                                              ·
-                                            </span>
-                                            <span className="agent-card-tagline">
-                                              {description}
-                                            </span>
-                                          </>
                                         ) : null}
                                         {isAmrAgent && amrCardPlanLabel ? (
                                           <VisuallyHidden>
@@ -4111,15 +4072,15 @@ export function SettingsDialog({
                                           </VisuallyHidden>
                                         ) : null}
                                       </div>
-                                      {needsSetup ? (
+                                      {description || needsSetup || metaLabel ? (
                                         <div className="agent-card-meta">
-                                          <span>{t('settings.dshSetupRequired')}</span>
-                                        </div>
-                                      ) : metaLabel ? (
-                                        <div className="agent-card-meta">
-                                          <span title={metaTitle}>
-                                            {metaLabel}
-                                          </span>
+                                          {description ? <span>{description}</span> : null}
+                                          {description && (needsSetup || metaLabel) ? ' · ' : null}
+                                          {needsSetup ? (
+                                            <span>{t('settings.dshSetupRequired')}</span>
+                                          ) : metaLabel ? (
+                                            <span title={metaTitle}>{metaLabel}</span>
+                                          ) : null}
                                         </div>
                                       ) : null}
                                       {amrCardEmail ? (
@@ -4165,12 +4126,6 @@ export function SettingsDialog({
                                               </span>
                                             </span>
                                           ) : null}
-                                        </div>
-                                      ) : null}
-                                      {!active && modelSummary ? (
-                                        <div className="agent-card-model-summary">
-                                          <span>{t('settings.modelPicker')}</span>
-                                          <strong>{modelSummary}</strong>
                                         </div>
                                       ) : null}
                                   </div>
