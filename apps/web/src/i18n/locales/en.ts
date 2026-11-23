@@ -6142,5 +6142,9 @@ export const en: Dict = {
   "chat.compact.unavailable": "Available when using Claude Code",
   "chat.compact.noAttachments": "Remove attachments before running /compact.",
   "chat.compact.failed": "Context compaction failed",
+  "chat.compact.completed": "Context compacted",
+  "chat.compact.resumed": "Resumed execution",
+  "chat.compact.interrupted": "Context compaction interrupted",
+  "chat.compact.summary": "Resume summary",
   "chat.contextRecovery.title": "Context recovery",
 };

@@ -161,6 +161,7 @@ describe('todo event helpers', () => {
 
     expect(latestTodosFromEvents(events)).toEqual([]);
     expect(unfinishedTodosFromEvents(events)).toEqual([]);
+    expect(latestTodoWriteInputForPinnedCard([{ events }])).toBeNull();
   });
 
   it('returns only pending and in-progress todos as unfinished', () => {

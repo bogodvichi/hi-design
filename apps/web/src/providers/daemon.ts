@@ -1750,6 +1750,10 @@ function normalizeAgentStatusLabel(label: string): string {
 // into the UI's AgentEvent union. Keep this liberal — unknown types just
 // return null so the UI ignores them instead of rendering garbage.
 function translateAgentEvent(data: DaemonAgentPayload): AgentEvent | null {
+  if (data.type === 'context_compaction') {
+    const { type: kind, ...update } = data;
+    return { kind, ...update };
+  }
   const t = data.type;
   if (t === 'status' && typeof data.label === 'string') {
     return {

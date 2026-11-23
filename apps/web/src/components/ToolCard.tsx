@@ -16,6 +16,7 @@ import { summarizeShellCommand } from '../runtime/shell-command-summary';
 import { getToolRenderer, toRenderProps } from '../runtime/tool-renderers';
 import type { AgentEvent } from '../types';
 import { Icon, type IconName } from './Icon';
+import { ChatDisclosure } from './ChatDisclosure';
 import todoStyles from './TodoCard.module.css';
 
 interface Props {
@@ -389,14 +390,14 @@ function FileWriteCard({
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
+      <ChatDisclosure open={open}>
+        {() => (
           <div className="op-card-detail op-card-file-detail">
             <code className="op-path">{file}</code>
             <OpenInTabButton filePath={file} ctx={ctx} />
           </div>
-        </div>
-      </div>
+        )}
+      </ChatDisclosure>
     </div>
   );
 }
@@ -438,14 +439,14 @@ function FileEditCard({
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
+      <ChatDisclosure open={open}>
+        {() => (
           <div className="op-card-detail op-card-file-detail">
             <code className="op-path">{file}</code>
             <OpenInTabButton filePath={file} ctx={ctx} />
           </div>
-        </div>
-      </div>
+        )}
+      </ChatDisclosure>
     </div>
   );
 }
@@ -479,8 +480,8 @@ function FileReadCard({
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
+      <ChatDisclosure open={open}>
+        {() => (
           <div className="op-card-detail op-card-file-detail op-card-read-detail">
             <div className="op-card-file-path-row">
               <code className="op-path">{file}</code>
@@ -490,8 +491,8 @@ function FileReadCard({
               <pre className="op-output">{truncate(result.content, 4000)}</pre>
             ) : null}
           </div>
-        </div>
-      </div>
+        )}
+      </ChatDisclosure>
     </div>
   );
 }
@@ -519,16 +520,16 @@ function BashCard({ input, result, runStreaming, runSucceeded }: { input: unknow
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
+      <ChatDisclosure open={open}>
+        {() => (
           <div className="op-card-detail">
             <pre className="op-command">{truncate(command, 400)}</pre>
             {result?.content && !result.isError ? (
               <pre className="op-output">{truncate(result.content, 4000)}</pre>
             ) : null}
           </div>
-        </div>
-      </div>
+        )}
+      </ChatDisclosure>
     </div>
   );
 }
@@ -624,13 +625,13 @@ function CompactResultCard({
         <div className="op-card-head op-card-head--static">{head}</div>
       )}
       {hasOutput ? (
-        <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-          <div className="accordion-collapsible-inner">
+        <ChatDisclosure open={open}>
+          {() => (
             <div className="op-card-detail">
               <pre className="op-output">{truncate(result?.content ?? '', 4000)}</pre>
             </div>
-          </div>
-        </div>
+          )}
+        </ChatDisclosure>
       ) : null}
     </div>
   );

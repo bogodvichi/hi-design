@@ -597,7 +597,7 @@ describe('AssistantMessage thinking blocks', () => {
     expect(container.querySelector('.thinking-block')).toBeNull();
   });
 
-  it('keeps non-empty thinking content visible after leading whitespace deltas', () => {
+  it('discloses non-empty thinking content after leading whitespace deltas', () => {
     const { container } = render(
       <AssistantMessage
         message={baseMessage({
@@ -612,7 +612,11 @@ describe('AssistantMessage thinking blocks', () => {
       />,
     );
 
-    expect(container.querySelector('.thinking-block')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('task-activity-toggle'));
+    const toggle = container.querySelector<HTMLButtonElement>('.thinking-toggle')!;
+    expect(toggle).toBeTruthy();
+    expect(screen.queryByText('Reading the directory listing.')).toBeNull();
+    fireEvent.click(toggle);
     expect(screen.getByText('Reading the directory listing.')).toBeTruthy();
   });
 });
