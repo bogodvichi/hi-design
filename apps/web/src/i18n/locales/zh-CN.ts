@@ -2887,7 +2887,7 @@ export const zhCN: Dict = {
   "chat.inspect.commentHint": "在预览中选择文本或区域进行评论。",
   "chat.composerPlaceholder": "描述你想生成的内容…",
   "chat.activeFileViewingLabel": "当前查看",
-  "chat.activeFileDismiss": "本条消息不携带当前文件",
+  "chat.activeFileDismiss": "取消引用当前文件",
   "chat.activeFilePlaceholder": "向 HiDesign 询问 {file}...",
   "chat.designArtifactsShowMore": "再显示 {count} 个设计文件",
   "chat.mode.chat.label": "提问",

@@ -327,7 +327,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
       queueLibraryAttachments(target.projectId, target.conversationId, result.attachments);
       if (result.failed.length) { setError(`${t('workspaceLibrary.requestFailed')} ${result.failed.join('、')}`); return; }
       onClose();
-      navigate({ kind: 'project', projectId: target.projectId, conversationId: target.conversationId, fileName: null });
+      navigate({ kind: 'project', projectId: target.projectId, conversationId: target.conversationId, fileName: result.attachments[0]?.path ?? null });
       return;
     }
     if (action.kind === 'preview') return;

@@ -359,6 +359,7 @@ interface Props {
   onNewConversation?: () => void;
   activeConversationChat?: ActiveConversationChatState;
   onActiveContextChange?: (context: WorkspaceContextItem | null) => void;
+  onFileContextActivate?: (path: string) => void;
   onWorkspaceContextsChange?: (contexts: WorkspaceContextItem[]) => void;
   messages?: ChatMessage[];
   artifactHtml?: string | null;
@@ -1396,6 +1397,7 @@ export function FileWorkspace({
   onNewConversation,
   activeConversationChat,
   onActiveContextChange,
+  onFileContextActivate,
   onWorkspaceContextsChange,
   messages = [],
   conversationId,
@@ -2249,6 +2251,8 @@ export function FileWorkspace({
   }
 
   function activateWorkspaceTab(tabId: string) {
+    const file = visibleFiles.find(file => file.name === tabId);
+    if (file) onFileContextActivate?.(file.path ?? file.name);
     const sketchEntry = sketches[tabId];
     if (sketchEntry && !sketchEntry.persisted) {
       setUploadError(null);
@@ -2429,6 +2433,8 @@ export function FileWorkspace({
         const next = current.includes(closed.id) ? current : [...current.slice(0, closed.index), closed.id, ...current.slice(closed.index)];
         commitTabsState(workspaceTabsState(next, closed.id));
         setActiveTab(closed.id);
+        const file = visibleFiles.find(file => file.name === closed.id);
+        if (file) onFileContextActivate?.(file.path ?? file.name);
       }
     });
   }
@@ -3668,6 +3674,8 @@ export function FileWorkspace({
   // contract) so they always execute against the latest committed state.
   const tabItemActions = {
     activate(key: string) {
+      const file = visibleFiles.find(file => file.name === key);
+      if (file) onFileContextActivate?.(file.path ?? file.name);
       if (isBrowserTabId(key)) {
         setPersistedActive(key);
         return;
@@ -4336,7 +4344,7 @@ export function FileWorkspace({
           openTabNames={tabNames}
           actions={launcherActions}
           launcherContext={launcherContext}
-          onOpenFile={openFile}
+          onOpenFile={activateWorkspaceTab}
           onTrack={(input) =>
             trackTabLauncherClick(analytics.track, {
               page_name: 'file_manager',
@@ -4522,7 +4530,7 @@ export function FileWorkspace({
                   element: 'open_sketch',
                 });
               }
-              openFile(name);
+              activateWorkspaceTab(name);
             }}
             onOpenLiveArtifact={(tabId) => openFile(tabId)}
             onRenameFile={handleRename}
@@ -4807,11 +4815,11 @@ export function FileWorkspace({
             files={visibleFiles}
             workspaceContexts={workspaceContexts}
             onOpenFile={(name) => {
-              openFile(name);
+              activateWorkspaceTab(name);
               setQuickSwitcherOpen(false);
             }}
             onOpenTab={(tabId) => {
-              focusWorkspaceTab(tabId);
+              activateWorkspaceTab(tabId);
               setQuickSwitcherOpen(false);
             }}
             onClose={() => setQuickSwitcherOpen(false)}

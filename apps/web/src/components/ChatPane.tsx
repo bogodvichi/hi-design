@@ -733,6 +733,7 @@ interface Props {
   // prop of the same name for the recency invariant.
   onProjectMetadataChange?: (updated: Project) => void;
   activeWorkspaceContext?: WorkspaceContextItem | null;
+  activeFileContextActivation?: { path: string; revision: number } | null;
   initialWorkspaceContexts?: WorkspaceContextItem[];
   workspaceContexts?: WorkspaceContextItem[];
   currentSkillId?: string | null;
@@ -1044,6 +1045,7 @@ export function ChatPane({
   conversationStarted = false,
   onProjectMetadataChange,
   activeWorkspaceContext,
+  activeFileContextActivation,
   initialWorkspaceContexts = [],
   workspaceContexts = [],
   currentSkillId = null,
@@ -2534,6 +2536,7 @@ export function ChatPane({
       conversationStarted={gitBranchLocked}
       onProjectMetadataChange={onProjectMetadataChange}
       activeWorkspaceContext={activeWorkspaceContext}
+      activeFileContextActivation={activeFileContextActivation}
       initialWorkspaceContexts={initialWorkspaceContexts}
       workspaceContexts={workspaceContexts}
       byokApiProtocol={byokApiProtocol}

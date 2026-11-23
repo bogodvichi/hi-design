@@ -664,7 +664,7 @@ describe('project library frontend', () => {
     expect(dialog().getAllByRole('combobox')).toHaveLength(1);
     expect(dialog().queryByText('Choose conversation')).toBeNull();
     fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'first', fileName: null }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'first', fileName: attachment.path }));
     expect(takeLibraryAttachments('od:chat-composer:draft:task-1:first')).toEqual([attachment]);
     expect(takeLibraryAttachments('od:chat-composer:draft:task-1:chosen')).toEqual([]);
   });
@@ -712,6 +712,7 @@ describe('project library frontend', () => {
     await waitFor(() => expect(navigate).toHaveBeenCalled());
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Review materials', workspaceContext: context() }));
+    expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'new-task', conversationId: 'new-conversation', fileName: 'copied.md' });
     expect(takeLibraryAttachments('od:chat-composer:draft:new-task:new-conversation')).toHaveLength(1);
   });
 });

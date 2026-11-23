@@ -2797,7 +2797,7 @@ export const en: Dict = {
   'chat.inspect.commentHint': 'Select text or an area in the preview to comment on it.',
   'chat.composerPlaceholder': 'Describe what you want to generate…',
   'chat.activeFileViewingLabel': 'Viewing',
-  'chat.activeFileDismiss': 'Exclude current file from this message',
+  'chat.activeFileDismiss': 'Stop referencing current file',
   'chat.activeFilePlaceholder': 'Ask HiDesign about {file}...',
   'chat.designArtifactsShowMore': 'Show {count} more design files',
   'chat.mode.chat.label': 'Ask',

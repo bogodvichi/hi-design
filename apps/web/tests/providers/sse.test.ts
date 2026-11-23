@@ -75,6 +75,26 @@ describe('streamViaDaemon', () => {
     expect(body.skillIds).toEqual(['frontend-design', 'imagegen']);
   });
 
+  it('keeps the visible user prompt separate from model-only attachment context', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/runs') return jsonResponse({ runId: 'run-library' });
+      if (url === '/api/runs/run-library/events') return sseResponse('event: end\ndata: {"code":0,"status":"succeeded"}\n\n');
+      throw new Error(`unexpected fetch ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const enhanced = 'Hello\n\n<attached-project-files>Brief.md contents</attached-project-files>';
+    await streamViaDaemon({
+      agentId: 'byok-opencode', currentPrompt: 'Hello',
+      history: [{ id: 'library-user', role: 'user', content: enhanced }],
+      signal: new AbortController().signal, handlers: createDaemonHandlers(),
+    });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [RequestInfo | URL, RequestInit];
+    const body = JSON.parse(String(init.body));
+    expect(body.currentPrompt).toBe('Hello');
+    expect(body.message).toContain(enhanced);
+  });
+
   it('sends the selected Local BYOK provider only to the local run endpoint', async () => {
     const handlers = createDaemonHandlers();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

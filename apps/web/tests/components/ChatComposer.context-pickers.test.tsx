@@ -3,7 +3,8 @@
 import { $getRoot } from 'lexical';
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createRef, useState, type ComponentProps } from 'react';
+import { createRef, useLayoutEffect, useState, type ComponentProps } from 'react';
+import { createPortal } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const trackChatPanelClickMock = vi.hoisted(() => vi.fn());
@@ -18,6 +19,7 @@ vi.mock('../../src/analytics/events', async (importOriginal) => {
 
 import { ChatComposer, STAGE_ATTACHMENT_EVENT, type ChatComposerHandle } from '../../src/components/ChatComposer';
 import { I18nProvider } from '../../src/i18n';
+import { queueLibraryAttachments } from '../../src/components/workspace-library-handoff';
 import type { Locale } from '../../src/i18n/types';
 import type { AppliedPluginSnapshot, ProjectMetadata } from '@open-design/contracts';
 import { getComposerEditor, composerText, pressEnter, typeAndSettle, typeInComposer } from '../helpers/lexical-composer';
@@ -314,6 +316,72 @@ afterEach(() => {
 });
 
 describe('ChatComposer context pickers', () => {
+  it('keeps a removed library file excluded across sends and remounts until manually reopened', async () => {
+    const onSend = vi.fn();
+    const attachment = { path: 'Dismissed.md', name: 'Dismissed.md', kind: 'file' as const, size: 12 };
+    const props = {
+      draftStorageKey: 'od:chat-composer:draft:project-1:dismiss-library', onSend,
+      activeWorkspaceContext: { id: 'file:Dismissed.md', kind: 'file' as const, label: 'Dismissed.md', path: 'Dismissed.md' },
+    };
+    queueLibraryAttachments('project-1', 'dismiss-library', [attachment]);
+    let view = renderComposer(props);
+    fireEvent.click(await screen.findByLabelText('Remove Dismissed.md'));
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    await typeAndSettle('Hello');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[1]).toEqual([]);
+    expect(onSend.mock.calls[0]?.[3]?.context?.currentFile).toBeUndefined();
+    view.unmount();
+    view = renderComposer(props);
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    await typeAndSettle('Continue chatting');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1]?.[3]?.context?.currentFile).toBeUndefined();
+    view.rerender(composerElement({ ...props, activeWorkspaceContext: null }));
+    view.rerender(composerElement(props));
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    view.rerender(composerElement({ ...props, activeFileContextActivation: { path: 'Other.md', revision: 1 } }));
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    view.rerender(composerElement({ ...props, activeFileContextActivation: { path: 'Dismissed.md', revision: 2 } }));
+    expect(screen.getByTestId('composer-active-file').textContent).toContain('Dismissed.md');
+  });
+
+  it('preserves library attachments when the new conversation relocates its composer into a portal', async () => {
+    const attachment = { path: 'Portal brief.md', name: 'Portal brief.md', kind: 'file' as const, size: 12 };
+    const draftStorageKey = 'od:chat-composer:draft:project-1:portal-library';
+    queueLibraryAttachments('project-1', 'portal-library', [attachment]);
+    function RelocatingComposer() {
+      const [portal, setPortal] = useState(false);
+      useLayoutEffect(() => { setPortal(true); }, []);
+      const composer = composerElement({ draftStorageKey });
+      return portal ? createPortal(<div data-testid="relocated-composer">{composer}</div>, document.body) : composer;
+    }
+    render(<RelocatingComposer />);
+    await waitFor(() => expect(within(screen.getByTestId('relocated-composer')).getByTestId('staged-outside-contexts').textContent).toContain(attachment.name));
+  });
+
+  it.each(['design-files', 'file'] as const)('stages library files above the editor without duplicating the inferred %s context', async kind => {
+    const onSend = vi.fn();
+    const attachment = { path: 'Brief.md', name: 'Brief.md', kind: 'file' as const, size: 12 };
+    const draftStorageKey = 'od:chat-composer:draft:project-1:library-turn';
+    queueLibraryAttachments('project-1', 'library-turn', [attachment]);
+    renderComposer({ draftStorageKey, onSend, activeWorkspaceContext: kind === 'design-files' ? {
+      id: 'workspace:design-files', kind, label: 'Design files', tabId: '__design_files__', absolutePath: '/workspace/task',
+    } : { id: 'file:Brief.md', kind, label: 'Brief.md', path: 'Brief.md', tabId: 'Brief.md' } });
+    await waitFor(() => expect(screen.getByTestId('staged-outside-contexts').textContent).toContain('Brief.md'));
+    expect(screen.getByTestId('staged-outside-contexts').textContent).not.toContain('Design files');
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    await typeAndSettle('Hello');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]).toBe('Hello');
+    expect(onSend.mock.calls[0]?.[1]).toEqual([expect.objectContaining(attachment)]);
+    expect(onSend.mock.calls[0]?.[3]?.context?.workspaceItems ?? []).toEqual([]);
+    expect(onSend.mock.calls[0]?.[3]?.context?.currentFile).toBeUndefined();
+  });
+
   it.each(['pointer', 'mouse'] as const)('closes the @ picker on an outside %s press without changing the draft', async (input) => {
     const onSend = vi.fn();
     renderComposer({ onSend });
@@ -551,7 +619,7 @@ describe('ChatComposer context pickers', () => {
 
     expect(screen.getByTestId('composer-active-file').textContent).toContain('index.html');
     expect(screen.getByTestId('composer-active-file').querySelector('.staged-order')).toBeNull();
-    fireEvent.click(screen.getByLabelText('Exclude current file from this message'));
+    fireEvent.click(screen.getByLabelText('Stop referencing current file'));
     await waitFor(() => expect(screen.queryByText('index.html')).toBeNull());
 
     view.rerender(composerElement({ activeWorkspaceContext: browserContext, onSend }));

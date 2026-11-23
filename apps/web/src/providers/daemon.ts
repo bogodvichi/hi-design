@@ -306,6 +306,8 @@ export interface DaemonStreamOptions {
   agentId: string;
   executionSelection?: import('@open-design/contracts').ConversationExecutionSelection;
   history: ChatMessage[];
+  /** User-authored text before model-only context is appended to history. */
+  currentPrompt?: string;
   /** Legacy field accepted by older tests/callers. Daemon-owned prompt composition ignores it. */
   systemPrompt?: string;
   /** Stops the current browser-side SSE subscription. The daemon run continues. */
@@ -717,6 +719,7 @@ export async function streamViaDaemon({
   agentId,
   executionSelection,
   history,
+  currentPrompt,
   signal,
   cancelSignal,
   handlers,
@@ -765,7 +768,7 @@ export async function streamViaDaemon({
     agentId,
     message: transcript,
     ...(taskExecutionId ? { taskExecutionId } : {}),
-    currentPrompt: latestUserPromptFromHistory(history),
+    currentPrompt: currentPrompt ?? latestUserPromptFromHistory(history),
     priorTranscript: buildDaemonPriorTranscript(history, agentId),
     projectId: projectId ?? null,
     conversationId: conversationId ?? null,
