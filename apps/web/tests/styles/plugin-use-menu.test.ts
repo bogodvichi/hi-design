@@ -30,6 +30,8 @@ function ruleValue(block: string, property: string): string {
 }
 
 function specificity(selector: string): Specificity {
+  // A negated :where() exclusion contributes no specificity.
+  selector = selector.replace(/:not\(:where\([^)]*\)\)/g, '');
   const ids = selector.match(/#[\w-]+/g)?.length ?? 0;
   const classes =
     (selector.match(/\.[\w-]+/g)?.length ?? 0) +
@@ -86,7 +88,7 @@ function contrastRatio(foreground: string, background: string): number {
 
 describe('plugin use menu contrast', () => {
   it('keeps option text readable on hover and keyboard focus', () => {
-    const globalHoverSelector = 'button:hover:not(:disabled)';
+    const globalHoverSelector = 'button:not(:where([data-preview-overlay-button])):hover:not(:disabled)';
     const hoverSelector = 'button.plugins-home__use-menu-item:hover:not(:disabled)';
     const focusSelector = 'button.plugins-home__use-menu-item:focus-visible';
     const globalHover = cssDeclarations(indexCss, globalHoverSelector);

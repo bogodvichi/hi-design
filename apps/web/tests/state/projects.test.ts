@@ -329,6 +329,16 @@ describe('project detail reads', () => {
     vi.unstubAllGlobals();
   });
 
+  it('preserves task reference errors when requested while retaining nullable legacy reads', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      error: { code: 'WORKSPACE_PROJECT_PERMISSION_DENIED', message: 'workspace project read is not allowed' },
+    }, { status: 403 })));
+
+    await expect(getProjectDetail('denied-task', { ensureDir: true, throwOnError: true }))
+      .rejects.toMatchObject({ code: 'WORKSPACE_PROJECT_PERMISSION_DENIED', status: 403 });
+    await expect(getProjectDetail('denied-task')).resolves.toBeNull();
+  });
+
   it('sends exact Workspace authority for getProject and getProjectDetail', async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
       project: {

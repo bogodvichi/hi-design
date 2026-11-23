@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { JSDOM } from 'jsdom';
 import type {
   PreviewComment,
   PreviewCommentStatus,
@@ -15,6 +16,7 @@ import {
 } from '../../src/runtime/new-tab-comments';
 import { buildNewTabCommentsPreviewDocumentV2 } from '../../src/runtime/new-tab-comments-wrapper';
 import { avatarColorForDisplayName } from '../../src/utils/avatarColor';
+import { PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
 
 const FILE_PATH = 'pages/review.html';
 const OTHER_FILE_PATH = 'pages/other.html';
@@ -22,6 +24,8 @@ const ORIGIN = 'https://open-design.test';
 
 const LABELS: NewTabCommentLabels = {
   comments: 'Comments',
+  openComments: 'Open comments',
+  closeComments: 'Close comments',
   comment: 'Comment',
   placeholder: 'Write a comment',
   empty: 'No comments',
@@ -509,6 +513,71 @@ describe('new-tab comment protocol', () => {
 });
 
 describe('new-tab comments wrapper', () => {
+  it('counts current-file threads and restores the draft after closing and reopening', () => {
+    const token = 'toolbar-test';
+    const channelName = `${NEW_TAB_COMMENT_CHANNEL_PREFIX}${token}`;
+    const channel = new FakeBroadcastChannel(channelName);
+    const html = buildNewTabCommentsPreviewDocumentV2('<main>Artifact</main>', 'Review', {
+      token, channelName, filePath: FILE_PATH, labels: LABELS,
+    });
+    const dom = new JSDOM(html, {
+      url: ORIGIN,
+      runScripts: 'outside-only',
+      pretendToBeVisual: true,
+    });
+    const { window } = dom;
+    try {
+      Object.defineProperty(window, 'BroadcastChannel', { value: class {
+        constructor() { return channel; }
+      } });
+      const { document } = window;
+      window.eval(document.querySelector('script[data-od-new-tab-comments]')!.textContent!);
+      const button = document.querySelector<HTMLButtonElement>('#comments-toggle')!;
+      const count = document.querySelector<HTMLElement>('#comments-count')!;
+      const panel = document.querySelector<HTMLElement>('#panel')!;
+      expect(count.hidden).toBe(true);
+      expect(button.title).toBe('Open comments');
+
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canCreate: true },
+        comments: [
+          makeComment('thread', { status: 'applying' }),
+          makeComment('reply', { parentId: 'thread' }),
+          makeComment('resolved', { status: 'resolved' }),
+          makeComment('other', { filePath: OTHER_FILE_PATH }),
+        ],
+      });
+      expect(count.hidden).toBe(false);
+      expect(count.textContent).toBe('1');
+      expect(button.getAttribute('aria-label')).toBe('Comments (1)');
+
+      button.click();
+      expect(panel.hidden).toBe(false);
+      expect(button.title).toBe('Close comments');
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+
+      const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
+      window.dispatchEvent(new window.MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:comment-target', ...makeTarget() },
+      }));
+      const input = document.querySelector<HTMLTextAreaElement>('#new-comment-input')!;
+      input.value = 'Continue this draft';
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+
+      document.querySelector<HTMLButtonElement>('#panel-close')!.click();
+      expect(panel.hidden).toBe(true);
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(button);
+      button.click();
+      expect(document.querySelector<HTMLTextAreaElement>('#new-comment-input')?.value).toBe('Continue this draft');
+    } finally {
+      window.close();
+    }
+  });
+
   it('keeps the artifact in an opaque-origin iframe and pins frame messages to that iframe', () => {
     const wrapper = buildNewTabCommentsPreviewDocumentV2(
       '<main id="artifact">Artifact</main>',
@@ -523,6 +592,8 @@ describe('new-tab comments wrapper', () => {
     );
 
     expect(wrapper).toContain('sandbox="allow-scripts"');
+    expect(wrapper).toContain(PREVIEW_OVERLAY_BUTTON_CSS);
+    expect(wrapper).toContain('id="comments-toggle" data-preview-overlay-button=""');
     expect(wrapper).not.toContain('allow-same-origin');
     expect(wrapper).toContain('data-od-new-tab-comments');
     expect(wrapper).toContain('"token":"token-1"');
@@ -562,10 +633,9 @@ describe('new-tab comments wrapper', () => {
       scriptEnd,
     ))).not.toThrow();
 
-    const toolbar = wrapper.slice(
-      wrapper.indexOf('<div class="toolbar">'),
-      wrapper.indexOf('</div>', wrapper.indexOf('<div class="toolbar">')) + 6,
-    );
+    const toolbarStart = wrapper.indexOf('<div class="toolbar" data-preview-overlay-toolbar="">');
+    expect(toolbarStart).toBeGreaterThan(-1);
+    const toolbar = wrapper.slice(toolbarStart, wrapper.indexOf('</div>', toolbarStart) + 6);
     expect(toolbar).toContain('id="comments-toggle"');
     expect(toolbar).toContain('aria-controls="panel"');
     expect(toolbar).not.toContain('resolved-toggle');

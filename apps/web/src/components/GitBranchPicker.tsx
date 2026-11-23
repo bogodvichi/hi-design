@@ -3,6 +3,7 @@ import type {
   GitRemoteBranchesResponse,
   ProjectDefaultGitBranch,
 } from '@open-design/contracts';
+import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import styles from './GitBranchPicker.module.css';
@@ -14,6 +15,10 @@ interface Props {
   teamId: string;
   /** Select a branch, or pass null to clear the default branch. */
   onChange: (value: ProjectDefaultGitBranch | null) => void;
+  /** Lock the selected branch and turn the trigger into a copy control. */
+  readOnly?: boolean;
+  /** Optional host-side feedback after a read-only copy attempt. */
+  onCopyFeedback?: (copied: boolean) => void;
   /**
    * Panel direction. `'down'` (default) suits the Home composer; `'up'`
    * suits the in-project composer whose trigger sits at the bottom of the
@@ -39,6 +44,8 @@ interface GitRefPayload {
 interface GitRefsListPayload {
   git_refs?: unknown;
 }
+
+const GIT_REF_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface GitBranchRepositoryGroup {
   /** First configured URL for the normalized repository key. */
@@ -100,8 +107,7 @@ interface BranchLoadState {
 }
 
 function toGitRefId(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return String(value);
-  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return value.trim();
+  if (typeof value === 'string' && GIT_REF_UUID_PATTERN.test(value.trim())) return value.trim();
   return null;
 }
 
@@ -148,6 +154,8 @@ export function GitBranchPicker({
   value,
   teamId,
   onChange,
+  readOnly = false,
+  onCopyFeedback,
   placement = 'down',
   className,
 }: Props) {
@@ -157,6 +165,7 @@ export function GitBranchPicker({
   const [reposLoading, setReposLoading] = useState(false);
   const [reposError, setReposError] = useState(false);
   const [branchStates, setBranchStates] = useState<Record<string, BranchLoadState>>({});
+  const [copied, setCopied] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   function resetRefs() {
@@ -182,6 +191,12 @@ export function GitBranchPicker({
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
 
   // Linked refs gate the trigger, so resolve them as soon as the host mounts.
   useEffect(() => {
@@ -281,6 +296,14 @@ export function GitBranchPicker({
     setOpen(false);
   }
 
+  async function copySelectedBranch() {
+    if (!value) return;
+    const branchName = value.branch;
+    const copiedSuccessfully = await copyToClipboard(branchName);
+    if (copiedSuccessfully) setCopied(true);
+    onCopyFeedback?.(copiedSuccessfully);
+  }
+
   const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
 
@@ -299,15 +322,25 @@ export function GitBranchPicker({
         type="button"
         className={`git-branch-picker-trigger ${styles.trigger}`}
         data-testid="git-branch-trigger"
-        aria-expanded={open}
-        title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}
-        onClick={() => setOpen((v) => !v)}
+        aria-expanded={readOnly ? undefined : open}
+        aria-label={readOnly ? t('homeGitBranch.copy') : t('homeGitBranch.trigger')}
+        title={readOnly
+          ? (copied ? t('homeGitBranch.copied') : t('homeGitBranch.copy'))
+          : (value?.repositoryUrl ?? t('homeGitBranch.trigger'))}
+        onClick={() => {
+          if (readOnly) void copySelectedBranch();
+          else setOpen((v) => !v);
+        }}
       >
         <Icon name="fork" size={14} className={styles.triggerIcon} />
         <span className={`git-branch-picker-label ${styles.triggerLabel}`}>
           {triggerLabel}
         </span>
-        <Icon name="chevron-down" size={14} className={styles.triggerChevron} />
+        <Icon
+          name={readOnly ? (copied ? 'check' : 'copy') : 'chevron-down'}
+          size={14}
+          className={styles.triggerChevron}
+        />
       </button>
 
       {open ? (
@@ -354,7 +387,6 @@ export function GitBranchPicker({
                           role="menuitem"
                           className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
                           aria-current={isSelected ? 'true' : undefined}
-                          disabled={isSelected}
                           data-testid="git-branch-item"
                           title={branch}
                           onClick={() => selectBranch(repo, branch)}

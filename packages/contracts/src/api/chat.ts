@@ -813,6 +813,13 @@ export interface ChatCommentAttachment {
   source?: 'saved-comment' | 'board-batch';
 }
 
+export type ContextCompactionUpdate = {
+  id: string;
+} & (
+  | { phase: 'started' | 'failed' }
+  | { phase: 'completed'; summary: string }
+);
+
 export type PersistedAgentEvent =
   // `code` carries the structured API error code for `label: 'error'`
   // status events (e.g. AGENT_AUTH_REQUIRED, RATE_LIMITED). Clients use it to
@@ -831,6 +838,7 @@ export type PersistedAgentEvent =
   | { kind: 'text'; text: string }
   | { kind: 'conversation_title'; title: string }
   | { kind: 'thinking'; text: string }
+  | ({ kind: 'context_compaction' } & ContextCompactionUpdate)
   | {
       kind: 'live_artifact';
       action: 'created' | 'updated' | 'deleted';

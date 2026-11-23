@@ -1277,6 +1277,8 @@ describe('sandboxed preview Blob exports', () => {
         filePath: 'pages/review.html',
         labels: {
           comments: 'Comments',
+          openComments: 'Open comments',
+          closeComments: 'Close comments',
           comment: 'Comment',
           placeholder: 'Write a comment',
           empty: 'No comments',

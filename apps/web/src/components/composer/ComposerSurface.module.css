@@ -1,0 +1,54 @@
+/* Codex desktop 26.1111.71025: ComposerLayout surface and elevation-composer.
+   Shared by Home and task chat; layout and corner radii remain host-owned. */
+.input {
+  --composer-surface-background: light-dark(#fff, #181818);
+  --composer-surface-shadow:
+    0 0 0 1px #0000000a,
+    0 2px 8px 0 #0000000a,
+    0 4px 80px 8px #00000006;
+}
+
+.input[data-composer-surface-part='input'] {
+  border: 0;
+  background: var(--composer-surface-background);
+  box-shadow: var(--composer-surface-shadow);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+@media (width < 40rem) {
+  .input {
+    --composer-surface-shadow:
+      0 0 0 1px #0000000a,
+      0 2px 8px 0 #0000000a,
+      0 4px 40px 8px #00000006;
+  }
+}
+
+:global([data-theme='dark']) .input {
+  --composer-surface-shadow: inset 0 0 1px 0 #fff3;
+}
+
+@media (prefers-color-scheme: dark) {
+  :global(html:not([data-theme])) .input {
+    --composer-surface-shadow: inset 0 0 1px 0 #fff3;
+  }
+}
+
+/* Codex enables translucency for the overlaid thread composer only. */
+@supports (backdrop-filter: blur(12px)) {
+  @media (forced-colors: none) and (prefers-reduced-transparency: no-preference) {
+    :global(.composer-surface--project) > .input[data-composer-surface-part='input'] {
+      background: color-mix(in srgb, var(--composer-surface-background) 95%, transparent);
+      -webkit-backdrop-filter: blur(12px);
+      backdrop-filter: blur(12px);
+    }
+  }
+}
+
+/* Retain the file-drop affordance above the resting Codex elevation. */
+.input:global(.is-drag-active) {
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent),
+    var(--composer-surface-shadow);
+}

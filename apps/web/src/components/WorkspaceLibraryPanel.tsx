@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
-import type { WorkspaceCollabContext } from '@open-design/contracts';
+import { workspaceLibraryFilenameParts, type WorkspaceCollabContext } from '@open-design/contracts';
 import { getStoredUsername } from '../auth/auth';
 import { useI18n, useT } from '../i18n';
 import { Icon, type IconName } from './Icon';
@@ -164,7 +164,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
       <td><div className={styles.nameCell} style={{ paddingInlineStart: depth * 20 }}>
         {folder && children.has(item.id) ? <button type="button" className={styles.folderToggle} aria-label={t(expanded ? 'workspaceLibrary.collapseFolder' : 'workspaceLibrary.expandFolder', { name: item.name })} aria-expanded={expanded} onClick={() => toggleFolder(item.id)}><Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} /></button> : <span className={styles.treeSpacer} />}
         <span className={styles.fileIcon}><Icon name={KIND_ICON[item.kind]} size={16} /></span>
-        <button type="button" className={`${styles.fileName} ${folder ? styles.folderName : ''}`} title={item.name} onClick={() => { if (folder) toggleFolder(item.id); else openAction({ kind: 'preview', item }); }}>{item.name}</button>{item.pinned ? <span className={styles.pinned}>{t('workspaceLibrary.pinned')}</span> : null}
+        <button type="button" className={`${styles.fileName} ${folder ? styles.folderName : ''}`} aria-label={item.name} title={item.name} onClick={() => { if (folder) toggleFolder(item.id); else openAction({ kind: 'preview', item }); }}>{workspaceLibraryFilenameParts(item).baseName}</button>{item.pinned ? <span className={styles.pinned}>{t('workspaceLibrary.pinned')}</span> : null}
       </div></td>
       <td>{typeLabel(item)}</td><td title={item.updatedBy}>{item.updatedBy}</td><td><time dateTime={new Date(item.updatedAt).toISOString()} title={new Date(item.updatedAt).toLocaleString(locale)}>{new Date(item.updatedAt).toLocaleDateString(locale)}</time></td><td>{folder || item.url ? '—' : formatLibrarySize(item.size)}</td>
       <td className={styles.actionCell}>{!folder ? <div className={styles.rowActions}>
@@ -229,7 +229,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     </div>, document.body)}
     {menu && createPortal(<div ref={menuRef} className={`recent-projects__card-menu ${styles.rowMenu}`} role="menu" aria-label={menu.item.name} style={{ left: menu.left, top: menu.top }} onKeyDown={event => menuKeyDown(event, menuTrigger.current)}>
       {canEdit(menu.item) && menuButton(t('workspaceLibrary.rename'), 'pencil', () => openAction({ kind: 'rename', item: menu.item }))}
-      {canWrite && menu.item.permissions?.download !== false && menu.item.kind !== 'folder' && menuButton(t('workspaceLibrary.download'), 'download', () => { downloadLibraryItem(menu.item); setMenu(null); menuTrigger.current?.focus(); })}
+      {canWrite && menu.item.permissions?.download !== false && menu.item.kind !== 'folder' && menuButton(t('workspaceLibrary.download'), 'download', () => { void downloadLibraryItem(menu.item, t); setMenu(null); menuTrigger.current?.focus(); })}
       {canWrite && !menu.item.pinned && menuButton(t('workspaceLibrary.move'), 'move', () => openAction({ kind: 'move', ids: [menu.item.id] }))}
       {canDelete(menu.item) && menuButton(t('workspaceLibrary.delete'), 'trash', () => openAction({ kind: 'delete', ids: [menu.item.id] }))}
     </div>, document.body)}

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const homeHeroCss = readFileSync(new URL('../../src/styles/home/home-hero.css', import.meta.url), 'utf8');
+const composerSurfaceCss = readFileSync(new URL('../../src/components/composer/ComposerSurface.module.css', import.meta.url), 'utf8');
 const entranceCss = readFileSync(new URL('../../src/styles/entrance.css', import.meta.url), 'utf8');
 const routinesCss = readFileSync(new URL('../../src/styles/viewer/routines.css', import.meta.url), 'utf8');
 const projectViewSource = readFileSync(new URL('../../src/components/ProjectView.tsx', import.meta.url), 'utf8');
@@ -43,20 +44,22 @@ describe('home hero composer visual contract', () => {
     );
     const outerCard = cssDeclarations('.home-hero__composer-card');
     const focusedOuterCard = cssDeclarations('.home-hero__composer-card:focus-within');
-    const innerCard = cssDeclarations('.workspace-shell--web .home-hero__input-card');
+    const innerCard = cssDeclarations(".input[data-composer-surface-part='input']", composerSurfaceCss);
 
     expect(ruleValue(page, 'background')).toBe('#e6e6e6');
     expect(ruleValue(outerCard, 'background')).toBe('#f5f5f5');
     expect(ruleValue(focusedOuterCard, 'background')).toBe('#f5f5f5');
-    expect(ruleValue(innerCard, 'background')).toBe('#ffffff');
+    expect(ruleValue(innerCard, 'background')).toBe('var(--composer-surface-background)');
+    expect(ruleValue(cssDeclarations('.input', composerSurfaceCss), '--composer-surface-background'))
+      .toBe('light-dark(#fff, #181818)');
   });
 
-  it('lets the focused state replace the transparent resting stroke', () => {
-    const innerCard = cssDeclarations('.home-hero__input-card');
-    const focusedCard = cssDeclarations('.home-hero__input-card:focus-within');
+  it('uses the shared borderless elevation while resting and editing', () => {
+    const innerCard = cssDeclarations(".input[data-composer-surface-part='input']", composerSurfaceCss);
 
-    expect(ruleValue(innerCard, 'border')).toBe('var(--stroke-thin) solid transparent');
-    expect(ruleValue(focusedCard, 'border-color')).toBe('var(--border-strong)');
+    expect(ruleValue(innerCard, 'border')).toBe('0');
+    expect(ruleValue(innerCard, 'box-shadow')).toBe('var(--composer-surface-shadow)');
+    expect(homeHeroCss).not.toContain('.home-hero__input-card:focus-within');
   });
 
   it('keeps the shared input frame out of entrance transforms', () => {

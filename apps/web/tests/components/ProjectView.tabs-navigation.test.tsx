@@ -223,6 +223,16 @@ describe('ProjectView tab URL hydration', () => {
     vi.clearAllMocks();
   });
 
+  it('preserves a library file deep link while the new conversation tabs are hydrating', async () => {
+    let resolveTabs!: (state: { tabs: string[]; active: string | null }) => void;
+    mockedLoadTabs.mockReturnValueOnce(new Promise(resolve => { resolveTabs = resolve; }));
+    renderProjectView({ routeFileName: 'Brief.md', routeConversationId: conversation.id });
+    await waitFor(() => expect(mockedLoadTabs).toHaveBeenCalled());
+    expect(mockedNavigate.mock.calls.some(([route]) => route.kind === 'project' && route.fileName !== 'Brief.md')).toBe(false);
+    resolveTabs({ tabs: [], active: null });
+    await waitFor(() => expect(screen.getByTestId('workspace-active-tab').textContent).toBe('Brief.md'));
+  });
+
   it('syncs a persisted active tab to the URL before the file list has hydrated', async () => {
     renderProjectView();
 

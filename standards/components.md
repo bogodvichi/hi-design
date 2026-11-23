@@ -12,6 +12,7 @@
 | `FieldGroup` | 常规左对齐标签、原生字段分组与禁用语义 | [field-group.tsx](../packages/components/src/field-group.tsx) |
 | `VisualChoiceGroup` | 带统一外框状态的受控图形选项组 | [visual-choice-group.tsx](../packages/components/src/visual-choice-group.tsx) |
 | `NativeScrollbars` / `installNativeScrollbars` | 原生滚动条样式的挂载与清理 | [overlay-scrollbars.tsx](../packages/components/src/overlay-scrollbars.tsx) |
+| `PreviewOverlayStyles` / `PREVIEW_OVERLAY_BUTTON_CSS` | [预览浮层按钮](preview-overlay-buttons.md)的独立分类与统一外观；按钮使用 `data-preview-overlay-button` 标记 | [preview-overlay-styles.tsx](../packages/components/src/preview-overlay-styles.tsx) |
 | `FilterChip` / `FilterChipCount` | 列表分类筛选与计数，保留调用方状态和事件 | [filter-chip.tsx](../packages/components/src/filter-chip.tsx) |
 
 ## 配置卡片

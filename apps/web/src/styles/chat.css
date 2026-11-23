@@ -1297,16 +1297,10 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--bg-panel) 94%, var(--bg-subtle));
   transition:
     background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
     border-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.composer-input-wrap:focus-within {
-  background: var(--bg-panel);
-  border-color: color-mix(in srgb, var(--selected) 28%, var(--border));
 }
 /* The wrapper that owns scroll + max-height (Lexical's ContentEditable is
    the inner [contenteditable] element). */

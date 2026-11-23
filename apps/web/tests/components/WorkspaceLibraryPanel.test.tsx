@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { WorkspaceLibraryPanel } from '../../src/components/WorkspaceLibraryPanel';
-import { WorkspaceLibraryDialog } from '../../src/components/WorkspaceLibraryDialogs';
+import { WorkspaceLibraryDialog, downloadLibraryItem } from '../../src/components/WorkspaceLibraryDialogs';
+import { tForLanguageTag } from '../../src/i18n';
 import { I18nProvider } from '../../src/i18n';
 import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { readLibrarySession, writeLibrarySession, type WorkspaceLibraryItem } from '../../src/components/workspace-library-model';
@@ -12,6 +13,7 @@ import * as libraryApi from '../../src/components/workspace-library-api';
 import * as projects from '../../src/state/projects';
 import * as router from '../../src/router';
 import { takeLibraryAttachments } from '../../src/components/workspace-library-handoff';
+import { OPERATION_TOAST_EVENT } from '../../src/components/toast-context';
 
 vi.mock('../../src/components/workspace-library-api', async original => ({
   ...await original<typeof import('../../src/components/workspace-library-api')>(),
@@ -79,6 +81,99 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('project library frontend', () => {
+  it('hides file extensions in the list and rename input while preserving the stored file format', async () => {
+    seed([item('one', 'Brief.md')]);
+    render(panel());
+    expect(screen.getByRole('button', { name: 'Brief.md' }).textContent).toBe('Brief');
+    fireEvent.click(row('Brief.md').getByRole('button', { name: 'Actions for Brief.md' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect((dialog().getByRole('textbox') as HTMLInputElement).value).toBe('Brief');
+    fireEvent.change(dialog().getByRole('textbox'), { target: { value: 'Updated brief' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
+    const renamed = await screen.findByRole('button', { name: 'Updated brief.md' });
+    expect(renamed.textContent).toBe('Updated brief');
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))[0]?.name).toBe('Updated brief.md');
+  });
+
+  it('keeps dots in folder and external-link names and does not append a file extension when renaming folders', async () => {
+    seed([item('folder', 'Version 1.0', { kind: 'folder' }), item('link', 'design.example.com', { kind: 'website', url: 'https://design.example.com' })]);
+    render(panel());
+    expect(screen.getByRole('button', { name: 'Version 1.0' }).textContent).toBe('Version 1.0');
+    expect(screen.getByRole('button', { name: 'design.example.com' }).textContent).toBe('design.example.com');
+    const commit = vi.fn();
+    cleanup();
+    const folder = item('folder', 'Version 1.0', { kind: 'folder' });
+    render(<I18nProvider initial="en"><WorkspaceLibraryDialog action={{ kind: 'rename', item: folder }} items={[folder]} parentId={null} ownerId="member-1" displayName="Ada" workspaceId={workspaceId} onCommit={commit} onClose={() => {}} /></I18nProvider>);
+    expect((dialog().getByRole('textbox') as HTMLInputElement).value).toBe('Version 1.0');
+    fireEvent.change(dialog().getByRole('textbox'), { target: { value: 'Version 2.0' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
+    expect(commit.mock.calls[0]?.[0][0].name).toBe('Version 2.0');
+  });
+  it('waits for the local file to finish saving before reporting success', async () => {
+    let finish!: () => void;
+    const completed = new Promise<void>(resolve => { finish = resolve; });
+    const close = vi.fn(() => completed);
+    vi.stubGlobal('showSaveFilePicker', vi.fn(async () => ({ createWritable: async () => ({ write: async () => {}, close }) })));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('original'));
+    const toast = vi.fn(); window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      const download = downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      await waitFor(() => expect(close).toHaveBeenCalled());
+      expect(toast).not.toHaveBeenCalled();
+      finish(); await download;
+      expect((toast.mock.calls[0]?.[0] as CustomEvent).detail.tone).toBe('success');
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
+
+  it('reports local save failures and stays silent when the save dialog is cancelled', async () => {
+    const toast = vi.fn(); window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      const picker = vi.fn().mockRejectedValueOnce(new DOMException('cancelled', 'AbortError')).mockResolvedValueOnce({ createWritable: async () => { throw new Error('disk full'); } });
+      vi.stubGlobal('showSaveFilePicker', picker);
+      await downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      expect(toast).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      vi.mocked(fetch).mockResolvedValueOnce(new Response('original'));
+      await downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      expect((toast.mock.calls[0]?.[0] as CustomEvent).detail).toMatchObject({ tone: 'error', message: expect.stringContaining('Download failed') });
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
+
+  it('reports a started download in browsers without a save picker', async () => {
+    vi.stubGlobal('showSaveFilePicker', undefined);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('original'));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const toast = vi.fn(); window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      await downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      expect((click.mock.instances[0] as HTMLAnchorElement).download).toBe('Brief.md');
+      expect((toast.mock.calls[0]?.[0] as CustomEvent).detail.message).toContain('Download started');
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
+  it.each([200, 403])('reports the actual download request result (%s) with the original filename', async status => {
+    seed([item('one', 'Brief.md', { workspaceId })]);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(status === 200 ? 'original' : 'denied', { status }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const write = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const picker = vi.fn(async () => ({ createWritable: async () => ({ write, close }) }));
+    vi.stubGlobal('showSaveFilePicker', picker);
+    const toast = vi.fn();
+    window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      render(panel());
+      fireEvent.click(row('Brief.md').getByRole('button', { name: 'Actions for Brief.md' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Download' }));
+      await waitFor(() => expect(toast).toHaveBeenCalled());
+      const result = (toast.mock.calls[0]?.[0] as CustomEvent).detail;
+      expect(result.tone).toBe(status === 200 ? 'success' : 'error');
+      expect(result.message).toContain(status === 200 ? 'Download succeeded' : 'Download failed');
+      expect(picker).toHaveBeenCalledWith({ suggestedName: 'Brief.md' });
+      expect(click).not.toHaveBeenCalled();
+      expect(write).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+      expect(close).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
   it('loads server materials after project context resolves without injecting demo data', async () => {
     workspaceId += '-demo';
     vi.mocked(loadWorkspaceLibrary).mockResolvedValueOnce([item('log', '修改记录.md', { pinned: true })]);
@@ -319,6 +414,7 @@ describe('project library frontend', () => {
     render(panel());
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Brief.md' }));
     fireEvent.click(within(screen.getByRole('toolbar', { name: '1 selected' })).getByRole('button', { name: 'Move to' }));
+    expect(screen.getByRole('dialog').getAttribute('aria-describedby')).toBeNull();
     fireEvent.change(dialog().getByRole('combobox'), { target: { value: 'folder' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Brief.md' }).closest('tr')?.dataset.depth).toBe('1'));
@@ -532,15 +628,23 @@ describe('project library frontend', () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
     render(panel());
     fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
-    await waitFor(() => expect(dialog().getByRole('option', { name: 'Design task' })).toBeTruthy());
+    const taskSelect = await dialog().findByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('dialog').getAttribute('aria-describedby')).toBeNull();
+    fireEvent.click(taskSelect);
+    expect(screen.getByRole('option', { name: 'Design task' })).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({ 'x-od-workspace-id': workspaceId });
     expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(dialog().getByRole('option', { name: 'New conversation with materials' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'New conversation with materials' })).toBeTruthy();
+    fireEvent.keyDown(taskSelect, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(dialog().getByRole('combobox', { name: /^Choose task:/ })).toBeTruthy();
     expect(dialog().getByText('Brief.md')).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true);
   });
 
-  it('brings successful references into the specifically selected existing conversation', async () => {
+  it('brings references into the selected task without a second conversation selector', async () => {
     seed([item('one', 'Brief.md')]);
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
     vi.spyOn(projects, 'listConversations').mockResolvedValue([
@@ -552,14 +656,37 @@ describe('project library frontend', () => {
     const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
     render(panel());
     fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
-    await screen.findByRole('option', { name: 'Design task' });
-    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose task' }), { target: { value: 'task-1' } });
-    await screen.findByRole('option', { name: 'Chosen conversation' });
-    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose conversation' }), { target: { value: 'chosen' } });
+    const taskSelect = dialog().getByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(taskSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'Design task' }));
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(dialog().getAllByRole('combobox')).toHaveLength(1);
+    expect(dialog().queryByText('Choose conversation')).toBeNull();
     fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'chosen', fileName: null }));
-    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:chosen')).toEqual([attachment]);
-    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:first')).toEqual([]);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'first', fileName: attachment.path }));
+    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:first')).toEqual([attachment]);
+    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:chosen')).toEqual([]);
+  });
+
+  it('creates a conversation automatically when the selected task has none', async () => {
+    seed([item('one', 'Brief.md')]);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
+    vi.spyOn(projects, 'listConversations').mockResolvedValue([]);
+    const create = vi.spyOn(projects, 'createConversation').mockResolvedValue({ id: 'created', projectId: 'task-1', title: null, createdAt: 1, updatedAt: 1 });
+    vi.spyOn(libraryApi, 'materializeLibraryReferences').mockResolvedValue({ attachments: [], failed: [], succeeded: ['one'] });
+    const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    render(panel());
+    fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
+    const taskSelect = dialog().getByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(taskSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'Design task' }));
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(dialog().getAllByRole('combobox')).toHaveLength(1);
+    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'created', fileName: null }));
+    expect(create).toHaveBeenCalledExactlyOnceWith('task-1', undefined, { workspaceContext: context() });
   });
 
   it('reuses a newly created conversation when failed reference items are retried', async () => {
@@ -573,8 +700,10 @@ describe('project library frontend', () => {
     const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
     render(panel());
     fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
-    await screen.findByRole('option', { name: 'New conversation with materials' });
-    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose task' }), { target: { value: '__new__' } });
+    const taskSelect = dialog().getByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(taskSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'New conversation with materials' }));
     fireEvent.change(dialog().getByRole('textbox', { name: 'Conversation name' }), { target: { value: 'Review materials' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
     await screen.findByRole('alert');
@@ -583,6 +712,7 @@ describe('project library frontend', () => {
     await waitFor(() => expect(navigate).toHaveBeenCalled());
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Review materials', workspaceContext: context() }));
+    expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'new-task', conversationId: 'new-conversation', fileName: 'copied.md' });
     expect(takeLibraryAttachments('od:chat-composer:draft:new-task:new-conversation')).toHaveLength(1);
   });
 });

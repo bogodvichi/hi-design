@@ -21,10 +21,8 @@
   justify-content: space-between;
   align-items: center;
   padding: 8px 14px;
-  border-bottom: 0;
-  /* Solid white bar, no hairline: nothing scrolls under this bar (the body
-     scrolls inside itself), so a glass film served no function. Dark theme
-     swaps to the panel surface below. */
+  border-bottom: 1px solid var(--content-divider);
+  /* Solid toolbar with the same hairline as the content-pane dividers. */
   background: #ffffff;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -1304,19 +1302,19 @@
 .comment-preview-layer-with-side-dock {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--comment-side-dock-width);
-  gap: 12px;
-  padding: 8px;
+  gap: 0;
+  padding: 0;
   overflow: hidden;
 }
 .preview-viewport:not(.preview-viewport-desktop).comment-preview-layer-with-side-dock {
   display: grid;
   align-items: stretch;
   justify-content: stretch;
-  padding: 24px;
+  padding: 0;
   overflow: hidden;
 }
 .preview-viewport:not(.preview-viewport-desktop).comment-preview-layer-side-dock-stacked {
-  padding: 8px;
+  padding: 0;
 }
 .comment-preview-layer-with-side-dock.comment-preview-layer-dock-collapsed {
   grid-template-columns: minmax(0, 1fr) var(--comment-side-dock-rail-width);
@@ -1338,8 +1336,8 @@
   overflow: hidden;
 }
 .comment-preview-layer-with-side-dock .comment-preview-canvas {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border: 0;
+  border-radius: 0;
   background: var(--bg-panel);
 }
 .preview-viewport:not(.preview-viewport-desktop) {
@@ -2326,6 +2324,8 @@
   width: var(--comment-side-dock-width);
   height: 100%;
   display: flex;
+  box-sizing: border-box;
+  border-inline-start: 1px solid var(--content-divider);
 }
 .comment-side-dock.collapsed {
   width: var(--comment-side-dock-rail-width);
@@ -2333,6 +2333,8 @@
 .comment-preview-layer-side-dock-stacked .comment-side-dock {
   width: 100%;
   height: var(--comment-side-dock-stacked-height);
+  border-inline-start: 0;
+  border-block-start: 1px solid var(--content-divider);
 }
 .comment-preview-layer-side-dock-stacked .comment-side-dock.collapsed {
   width: 100%;
@@ -2360,9 +2362,9 @@
   height: 100%;
   max-width: 100%;
   background: var(--bg-panel, #fff);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2383,7 +2385,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 10px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--content-divider);
   background: var(--bg-panel, #fff);
 }
 .comment-side-title {
@@ -2462,11 +2464,11 @@
   align-items: center;
   gap: 10px;
   padding: 12px 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
+  border: 0;
+  border-radius: 0;
   background: var(--bg-panel, #fff);
   color: var(--text-muted);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  box-shadow: none;
   cursor: pointer;
 }
 .comment-side-rail:hover {
@@ -2679,7 +2681,7 @@
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--content-divider);
   background: var(--comment-accent-surface);
 }
 .comment-side-selectcount {
@@ -2723,7 +2725,7 @@
 }
 .comment-side-new-comment {
   flex: 0 0 auto;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--content-divider);
   padding: 10px 12px;
   background: var(--bg-panel, #fff);
 }
@@ -2761,7 +2763,7 @@
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--content-divider);
   background: var(--bg-panel, #fff);
   flex: 0 0 auto;
 

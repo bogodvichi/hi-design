@@ -29,6 +29,7 @@ import {
 import { readMcpConfig, type McpServerConfig } from '../../mcp-config.js';
 import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
 import { resolveProjectDir } from '../../projects.js';
+import { renderProjectGitWorktreeHint } from '../../git-workspace.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
 import { resolveOdNextStrategyRequestRecipeV2 } from '../../plugins/strategy-recipe.js';
 import { resolveExternalMcpServersForRun } from '../../run-tool-bundle.js';
@@ -38,7 +39,6 @@ import {
   resolveResearchCommandContract,
 } from '../../runtimes/chat-prompt-inputs.js';
 import { renderRunContextPrompt, resolveProjectMcpReferences, projectMetadataContextSelection } from '../../runtimes/chat-run-context.js';
-import { renderDefaultGitWorkspaceHint } from '../../git-workspace-hint.js';
 import { buildRunMcpPlan } from '../../runtimes/run-mcp-plan.js';
 import type { RunWorkspaceScope } from '../../runtimes/project-amr-trace-env.js';
 import type { RuntimeAgentDef } from '../../runtimes/types.js';
@@ -290,6 +290,9 @@ export function createOdNextInitialPromptBundleService(
     const projectRoot = projectId
       ? resolveProjectDir(deps.projectsDir, projectId, project?.metadata)
       : null;
+    const projectGitWorktreeHint = project && projectId
+      ? renderProjectGitWorktreeHint(project.metadata, projectId)
+      : '';
     const appliedPluginSnapshotId = stringValue(meta.appliedPluginSnapshotId);
     const userPrompt = resolveOdNextRequestUserPrompt({
       message,
@@ -397,7 +400,10 @@ export function createOdNextInitialPromptBundleService(
       sandboxMode: deps.sandboxEnabled,
     });
     const acquiredProjectMcp = resolveProjectMcpReferences(project?.metadata, enabledPromptMcp);
-    runContextPrompt = renderRunContextPrompt(context, acquiredProjectMcp.metadata);
+    runContextPrompt = [
+      renderRunContextPrompt(context, acquiredProjectMcp.metadata),
+      projectGitWorktreeHint,
+    ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Connect them from Community before use; never restore connections from history.`;
     const promptMcpPlan = buildRunMcpPlan({ context,
       projectBindingIds: projectMetadataContextSelection(acquiredProjectMcp.metadata).mcpServerIds ?? [],
@@ -433,20 +439,12 @@ export function createOdNextInitialPromptBundleService(
         'OD Next request Bundle requires a verified strategy recipe; refusing to compose an untyped payload.',
       );
     }
-    const defaultGitWorkspaceHint = renderDefaultGitWorkspaceHint(
-      project?.metadata,
-      deps.runtimeDataDir,
-    );
-    const requestRunContextPrompt = [
-      runContextPrompt,
-      defaultGitWorkspaceHint,
-    ].filter(Boolean).join('\n\n');
     const result = composeChatAgentTextPayload({
       formOverride,
       daemonSystemPrompt: '',
       runtimeToolPrompt,
       researchCommandContract,
-      runContextPrompt: requestRunContextPrompt,
+      runContextPrompt,
       connectedExternalMcpReference: renderConnectedExternalMcpDirective(connectedExternalMcp),
       browserUnavailableGuard: renderBrowserUseUnavailablePrompt(browserUse),
       titleGenerationDirective,

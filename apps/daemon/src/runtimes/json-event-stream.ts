@@ -1,3 +1,4 @@
+import { StringDecoder } from 'node:string_decoder';
 import {
   createOpenCodeRootTaskEvidenceCollector,
   type OpenCodeTaskTerminalCandidate,
@@ -13,6 +14,10 @@ type ParserState = {
   cursorTurnStart: number;
   openCodeToolUses: Set<string>;
   openCodeToolResults: Set<string>;
+  openCodeRootSessionId?: string;
+  openCodeActiveMessageId?: string;
+  openCodeCompactionIds: Set<string>;
+  pendingOpenCodeCompactions: JsonObject[];
   codexToolUses: Set<string>;
   codexErrorEmitted: boolean;
   codexPreviousEventWasAgentMessage: boolean;
@@ -202,9 +207,36 @@ function openCodeToolResult(
   return { content: stringifyContent(contentSource), isError };
 }
 
+function flushOpenCodeCompactions(onEvent: StreamEventHandler, state: ParserState): void {
+  for (const update of state.pendingOpenCodeCompactions.splice(0)) {
+    handleOpenCodeEvent(update, onEvent, state);
+  }
+}
+
 function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: ParserState): boolean {
   if (!isRecord(obj)) return false;
   const part = isRecord(obj.part) ? obj.part : {};
+
+  if (obj.type === 'od_context_compaction') {
+    if (typeof obj.id !== 'string' || typeof obj.sessionID !== 'string') return true;
+    if (state.openCodeRootSessionId && obj.sessionID !== state.openCodeRootSessionId) return true;
+    // The in-process observer can write before the CLI has printed the
+    // preceding tool result. Keep that tool ahead of the compaction node.
+    if (!state.openCodeRootSessionId ||
+      (state.openCodeActiveMessageId && state.openCodeActiveMessageId !== obj.id)) {
+      state.pendingOpenCodeCompactions.push(obj);
+      return true;
+    }
+    if (obj.phase === 'started' || obj.phase === 'failed' ||
+      (obj.phase === 'completed' && typeof obj.summary === 'string')) {
+      state.openCodeCompactionIds.add(obj.id);
+      onEvent({
+        type: 'context_compaction', id: obj.id, phase: obj.phase,
+        ...(obj.phase === 'completed' ? { summary: obj.summary } : {}),
+      });
+    }
+    return true;
+  }
 
   if (obj.type === 'step_start') {
     // `sessionID` is OpenCode's own session handle (capture-style resume).
@@ -217,10 +249,20 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
         ? obj.sessionID
         : null;
     onEvent({ type: 'status', label: 'running', sessionId });
+    if (sessionId && (!state.openCodeRootSessionId || sessionId === state.openCodeRootSessionId)) {
+      state.openCodeRootSessionId ??= sessionId;
+      delete state.openCodeActiveMessageId;
+      flushOpenCodeCompactions(onEvent, state);
+      if (typeof part.messageID === 'string') state.openCodeActiveMessageId = part.messageID;
+    }
     return true;
   }
 
   if (obj.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
+    if ((typeof part.messageID === 'string' && state.openCodeCompactionIds.has(part.messageID)) ||
+      (part.synthetic === true && isRecord(part.metadata) && part.metadata.compaction_continue === true)) {
+      return true;
+    }
     onEvent({ type: 'text_delta', delta: part.text });
     return true;
   }
@@ -258,6 +300,10 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
         usage,
         costUsd: typeof part.cost === 'number' ? part.cost : undefined,
       });
+    }
+    if (obj.sessionID === state.openCodeRootSessionId && part.messageID === state.openCodeActiveMessageId) {
+      delete state.openCodeActiveMessageId;
+      flushOpenCodeCompactions(onEvent, state);
     }
     return true;
   }
@@ -1136,11 +1182,14 @@ export function createJsonEventStreamHandler(
   options: JsonEventStreamHandlerOptions = {},
 ) {
   let buffer = '';
+  const decoder = new StringDecoder('utf8');
   const state: ParserState = {
     cursorTextSoFar: '',
     cursorTurnStart: 0,
     openCodeToolUses: new Set<string>(),
     openCodeToolResults: new Set<string>(),
+    openCodeCompactionIds: new Set<string>(),
+    pendingOpenCodeCompactions: [],
     codexToolUses: new Set<string>(),
     codexErrorEmitted: false,
     codexPreviousEventWasAgentMessage: false,
@@ -1177,8 +1226,8 @@ export function createJsonEventStreamHandler(
     onEvent({ type: 'raw', line });
   }
 
-  function feed(chunk: string): void {
-    buffer += chunk;
+  function feed(chunk: string | Buffer): void {
+    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
     let nl;
     while ((nl = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, nl).trim();
@@ -1189,9 +1238,13 @@ export function createJsonEventStreamHandler(
   }
 
   function flush(): void {
-    const rem = buffer.trim();
+    const rem = (buffer + decoder.end()).trim();
     buffer = '';
     if (rem) handleLine(rem);
+    if (kind === 'opencode' && state.openCodeRootSessionId) {
+      delete state.openCodeActiveMessageId;
+      flushOpenCodeCompactions(onEvent, state);
+    }
     flushPendingArtifactText(state, onEvent);
   }
 

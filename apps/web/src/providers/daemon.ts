@@ -306,6 +306,8 @@ export interface DaemonStreamOptions {
   agentId: string;
   executionSelection?: import('@open-design/contracts').ConversationExecutionSelection;
   history: ChatMessage[];
+  /** User-authored text before model-only context is appended to history. */
+  currentPrompt?: string;
   /** Legacy field accepted by older tests/callers. Daemon-owned prompt composition ignores it. */
   systemPrompt?: string;
   /** Stops the current browser-side SSE subscription. The daemon run continues. */
@@ -717,6 +719,7 @@ export async function streamViaDaemon({
   agentId,
   executionSelection,
   history,
+  currentPrompt,
   signal,
   cancelSignal,
   handlers,
@@ -765,7 +768,7 @@ export async function streamViaDaemon({
     agentId,
     message: transcript,
     ...(taskExecutionId ? { taskExecutionId } : {}),
-    currentPrompt: latestUserPromptFromHistory(history),
+    currentPrompt: currentPrompt ?? latestUserPromptFromHistory(history),
     priorTranscript: buildDaemonPriorTranscript(history, agentId),
     projectId: projectId ?? null,
     conversationId: conversationId ?? null,
@@ -1750,6 +1753,10 @@ function normalizeAgentStatusLabel(label: string): string {
 // into the UI's AgentEvent union. Keep this liberal — unknown types just
 // return null so the UI ignores them instead of rendering garbage.
 function translateAgentEvent(data: DaemonAgentPayload): AgentEvent | null {
+  if (data.type === 'context_compaction') {
+    const { type: kind, ...update } = data;
+    return { kind, ...update };
+  }
   const t = data.type;
   if (t === 'status' && typeof data.label === 'string') {
     return {

@@ -134,6 +134,10 @@ export function latestTodoWriteInputForPinnedCard<
       const event = events[ei];
       if (event?.kind !== 'tool_use') continue;
       if (!isTodoWriteToolName(event.name)) continue;
+      // A finished or cleared plan supersedes any older unfinished snapshot.
+      if (!parseTodoWriteInput(event.input).some((todo) => todoStatusIsUnfinished(todo.status))) {
+        return null;
+      }
       if (!hasTerminalRunEnded(message.runStatus, message.endedAt)) {
         return event.input;
       }

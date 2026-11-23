@@ -9,8 +9,10 @@
 
 import { constants as fsConstants, createReadStream } from 'node:fs';
 import { link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import {
   inferLegacyManifest,
@@ -47,6 +49,10 @@ export const projectFileRenameTestHooks = {
 export const projectFileWriteTestHooks = {
   afterCommit: null as null | ((write: { safeName: string; target: string; body: Buffer | string }) => Promise<void> | void),
 };
+
+const PROJECT_GIT_COMMIT_TIMEOUT_MS = 120_000;
+const projectGitCommitQueues = new Map<string, Promise<void>>();
+const execFileAsync = promisify(execFile);
 
 function createLazyArchiveFileStream(filePath: string): Readable {
   return Readable.from((async function* readFileChunks() {
@@ -87,6 +93,35 @@ export class SandboxImportedProjectError extends Error {
 function hasExternalProjectRoot(metadata?) {
   if (typeof metadata?.baseDir !== 'string') return false;
   return path.isAbsolute(path.normalize(metadata.baseDir));
+}
+
+function hasGitWorktreeMetadata(metadata?) {
+  const branch = metadata?.defaultGitBranch;
+  if (!branch || typeof branch !== 'object') return false;
+  const repositoryUrl = typeof branch.repositoryUrl === 'string' ? branch.repositoryUrl.trim() : '';
+  const selectedBranch = typeof branch.branch === 'string' ? branch.branch.trim() : '';
+  if (!repositoryUrl || !selectedBranch) return false;
+  // Imported user folders own their Git state. Only a daemon-created project
+  // location is explicitly allowed to become a managed worktree root.
+  if (hasExternalProjectRoot(metadata)) {
+    return metadata.importedFrom === 'project-location';
+  }
+  return true;
+}
+
+export function usesProjectGitWorktree(metadata?) {
+  return hasGitWorktreeMetadata(metadata);
+}
+
+// A Git-backed task has two roots: the outer root holds `.git` (a worktree
+// link into the daemon's bare cache), while project output lives below
+// `.hidesign/<projectId>` so it does not mix with unrelated repository files.
+export function resolveProjectWorktreeRoot(projectsRoot, projectId, metadata?) {
+  if (!isSafeId(projectId)) throw new Error('invalid project id');
+  if (hasExternalProjectRoot(metadata)) {
+    return path.normalize(metadata.baseDir);
+  }
+  return path.join(projectsRoot, projectId);
 }
 
 // For folder-imported projects (external baseDir) the file API resolves under
@@ -130,6 +165,10 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
   if (!opts.allowUnavailableSandboxImportedProject) {
     assertSandboxProjectRootAvailable(metadata);
   }
+  if (hasGitWorktreeMetadata(metadata)) {
+    const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
+    return path.join(worktreeRoot, '.hidesign', projectId);
+  }
   if (usesExternalProjectRoot(metadata)) {
     return path.normalize(metadata.baseDir);
   }
@@ -139,7 +178,15 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
 
 export async function ensureProject(projectsRoot, projectId, metadata?) {
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
-  // Git-linked folders already exist; skip mkdir to avoid side-effects.
+  if (hasGitWorktreeMetadata(metadata)) {
+    // Only create the outer worktree root. `prepareProjectGitWorktree` owns
+    // attaching `.git` before the nested content directory is materialized.
+    await mkdir(resolveProjectWorktreeRoot(projectsRoot, projectId, metadata), {
+      recursive: true,
+    });
+    return dir;
+  }
+  // Imported folders already exist; skip mkdir to avoid side-effects.
   if (!usesExternalProjectRoot(metadata)) {
     await mkdir(dir, { recursive: true });
   }
@@ -261,6 +308,12 @@ export async function deleteProjectFolder(projectsRoot, projectId, name, metadat
     throw err;
   }
   await rm(target, { recursive: true, force: true });
+  await commitProjectGitWorktreeOutput(
+    projectsRoot,
+    projectId,
+    metadata,
+    `delete folder ${safeName}`,
+  );
 }
 
 // Best-effort entry-file detector — looks for index.html at the root,
@@ -997,6 +1050,7 @@ export async function writeProjectFile(
     artifactManifest: persistedManifest,
   };
   if (stubGuardWarning) result.stubGuardWarning = stubGuardWarning;
+  await commitProjectGitWorktreeOutput(projectsRoot, projectId, metadata, `update ${safeName}`);
   return result;
 }
 
@@ -1060,6 +1114,12 @@ export async function reconcileHtmlArtifactManifest(projectsRoot, projectId, nam
   );
   if (!validated.ok || !validated.value) return null;
   await writeFile(manifestTarget, JSON.stringify(validated.value, null, 2));
+  await commitProjectGitWorktreeOutput(
+    projectsRoot,
+    projectId,
+    metadata,
+    `reconcile ${safeName} artifact manifest`,
+  );
   return validated.value;
 }
 
@@ -1089,6 +1149,7 @@ export async function deleteProjectFile(projectsRoot, projectId, name, metadata?
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
   await unlink(file);
+  await commitProjectGitWorktreeOutput(projectsRoot, projectId, metadata, `delete ${sanitizePath(name)}`);
 }
 
 export async function renameProjectFile(projectsRoot, projectId, fromName, toName, metadata?) {
@@ -1154,6 +1215,12 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
   await renameFilePath(source, targetPath, { noOverwrite: true });
   await commitArtifactManifestRename(manifestRename, newName);
   await updateArtifactManifestRefsForRename(dir, oldName, newName);
+  await commitProjectGitWorktreeOutput(
+    projectsRoot,
+    projectId,
+    metadata,
+    `rename ${oldName} to ${newName}`,
+  );
 
   const st = await stat(targetPath);
   const manifest = await readManifestForPath(dir, newName);
@@ -1171,6 +1238,122 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     oldName,
     newName,
   };
+}
+
+async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
+  try {
+    await stat(path.join(worktreeRoot, '.git'));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function hasProjectGitWorktreeStagedChanges(
+  worktreeRoot: string,
+  outputDir: string,
+): Promise<boolean> {
+  try {
+    await execFileAsync('git', ['diff', '--cached', '--quiet', '--', outputDir], {
+      cwd: worktreeRoot,
+      timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    return false;
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 1) return true;
+    throw error;
+  }
+}
+
+async function hasProjectGitWorktreeChanges(
+  worktreeRoot: string,
+  outputDir: string,
+): Promise<boolean> {
+  const { stdout } = await execFileAsync('git', ['status', '--porcelain', '--', outputDir], {
+    cwd: worktreeRoot,
+    timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
+    windowsHide: true,
+  });
+  return stdout.trim().length > 0;
+}
+
+async function commitProjectGitWorktreeOutput(
+  projectsRoot: string,
+  projectId: string,
+  metadata: unknown,
+  action: string,
+): Promise<void> {
+  if (!usesProjectGitWorktree(metadata)) return;
+
+  const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
+  const outputDir = resolveProjectDir(projectsRoot, projectId, metadata);
+  const queueKey = process.platform === 'win32'
+    ? path.resolve(worktreeRoot).toLowerCase()
+    : path.resolve(worktreeRoot);
+  const previousCommit = projectGitCommitQueues.get(queueKey) ?? Promise.resolve();
+  const commitTask = (async () => {
+    await previousCommit.catch(() => undefined);
+
+    // `prepareProjectGitWorktree` attaches this admin path. Without it, the
+    // worktree is not ready yet, and Git discovery must not fall through to a
+    // repository that happens to contain the task directory.
+    if (!(await hasOwnGitAdminPath(worktreeRoot))) return;
+
+    const relativeOutputDir = toProjectPath(path.relative(worktreeRoot, outputDir));
+    if (!relativeOutputDir || relativeOutputDir.startsWith('..')) return;
+    if (!(await hasProjectGitWorktreeChanges(worktreeRoot, relativeOutputDir))) return;
+    await execFileAsync(
+      'git',
+      [
+        '-c', 'user.name=Hi Design',
+        '-c', 'user.email=hi-design@local',
+        '-c', 'commit.gpgsign=false',
+        'add', '--all', '--', relativeOutputDir,
+      ],
+      {
+        cwd: worktreeRoot,
+        timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
+        windowsHide: true,
+      },
+    );
+    if (!(await hasProjectGitWorktreeStagedChanges(worktreeRoot, relativeOutputDir))) return;
+
+    await execFileAsync(
+      'git',
+      [
+        '-c', 'user.name=Hi Design',
+        '-c', 'user.email=hi-design@local',
+        '-c', 'commit.gpgsign=false',
+        'commit',
+        '--no-verify',
+        '--only',
+        '-m', action,
+        '--', relativeOutputDir,
+      ],
+      {
+        cwd: worktreeRoot,
+        timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
+        windowsHide: true,
+      },
+    );
+  })()
+    .catch((error) => {
+      console.error(
+        `[project-git-worktree] auto-commit failed for ${projectId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    })
+    .finally(() => {
+      if (projectGitCommitQueues.get(queueKey) === commitTask) {
+        projectGitCommitQueues.delete(queueKey);
+      }
+    });
+
+  projectGitCommitQueues.set(queueKey, commitTask);
+  await commitTask;
 }
 
 async function renameFilePath(source, target, opts = {}) {

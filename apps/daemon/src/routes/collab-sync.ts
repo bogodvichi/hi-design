@@ -220,6 +220,12 @@ export interface RegisterCollabSyncRoutesDeps {
   ) => Promise<{ displayName: string; role: 'owner' | 'admin' | 'member' } | null>;
   projectStore?: PulledProjectStore;
   resolveProjectDir?: (projectId: string) => string | Promise<string>;
+  /**
+   * Settle a just-pulled Git-backed task after its local record has been
+   * committed: move content staged at the outer project root into the task's
+   * isolated `.hidesign` output directory, then attach the worktree.
+   */
+  settlePulledProjectGitWorktree?: (projectId: string) => Promise<void>;
   /** Durable publication metadata used to restore public links after restart. */
   publicFilePublicationStore?: PublicFilePublicationStore;
   resolvePullDir?: (projectId: string) => string;
@@ -1856,6 +1862,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             });
             reportAuthorizedPullTiming('promotion-done', 'pulled');
             localRecordChanged = result.localRecordChanged;
+            await deps.settlePulledProjectGitWorktree?.(projectId);
           } catch (error) {
             if (promotionStarted) {
               reportAuthorizedPullTiming('promotion-done', 'failed');
@@ -2131,6 +2138,11 @@ const readManifest = deps.readManifest ?? readProjectManifest;
           console.warn('[od] failed to persist pulled team project version:', error);
           return complete({ status: 'register_failed' });
         }
+      }
+      try {
+        await deps.settlePulledProjectGitWorktree?.(projectId);
+      } catch (error) {
+        console.warn('[od] failed to settle pulled project git worktree:', error);
       }
       // The pull already materialized new bytes on disk at this point —
       // notify now rather than relying on the project's chokidar watcher,

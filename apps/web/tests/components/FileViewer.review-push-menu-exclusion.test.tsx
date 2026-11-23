@@ -102,10 +102,12 @@ describe('HTML viewer review and push menus', () => {
     expect(button).toHaveAttribute('aria-label', '评论');
     fireEvent.click(button);
     expect(button).toHaveAttribute('aria-pressed', 'true');
-    expect(button).toHaveAttribute('data-tooltip', '退出评论');
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(button).toHaveAttribute('data-tooltip', '关闭评论');
     fireEvent.click(button);
     expect(button).toHaveAttribute('aria-pressed', 'false');
-    expect(button).toHaveAttribute('data-tooltip', '评论');
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(button).toHaveAttribute('data-tooltip', '打开评论');
   });
 
   it('keeps the agreed action order and exposes device and inline zoom controls through More', () => {

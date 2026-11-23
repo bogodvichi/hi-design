@@ -13,7 +13,7 @@ if (typeof HTMLElement.prototype.scrollTo !== 'function') {
   };
 }
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatPane } from '../../src/components/ChatPane';
 import type { ChatMessage } from '../../src/types';
@@ -276,11 +276,11 @@ function longConversationWithEarlyTodo(): ChatMessage[] {
   return messages;
 }
 
-function chatPaneEl(messages: ChatMessage[]) {
+function chatPaneEl(messages: ChatMessage[], streaming = false) {
   return (
     <ChatPane
       messages={messages}
-      streaming={false}
+      streaming={streaming}
       error={null}
       projectId="project-1"
       projectFiles={[]}
@@ -315,16 +315,24 @@ describe('composer-pinned Todo snapshot', () => {
     expect(screen.queryAllByText('Task 2 updated').length).toBeGreaterThan(0);
   });
 
-  it('collapses a completed snapshot to one summary row and remains expandable', async () => {
-    render(chatPaneEl(messagesWithTodoThenDone()));
+  it('unpins completed todos and shows the next plan when it arrives', async () => {
+    const messages = messagesWithTodoThenDone();
+    const { rerender } = render(chatPaneEl(messages.slice(0, -1), true));
     await flushFrames();
+    expect(document.querySelector('.chat-pinned-todo')).not.toBeNull();
 
-    const toggle = document.querySelector<HTMLButtonElement>('.chat-pinned-todo .op-todo-toggle');
-    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
-    expect(document.querySelector('.chat-pinned-todo .op-todo-done')).toBeNull();
-    fireEvent.click(toggle!);
-    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.queryAllByText('Task 1 updated').length).toBeGreaterThan(0);
+    rerender(chatPaneEl(messages, true));
+    expect(document.querySelector('.chat-pinned-todo')).toBeNull();
+
+    const followUp: ChatMessage = {
+      id: 'u2', role: 'user', content: 'Build something else', createdAt: Date.now() + 1,
+    };
+    rerender(chatPaneEl([...messages, followUp], true));
+    expect(document.querySelector('.chat-pinned-todo')).toBeNull();
+
+    const newPlan = { ...messagesWithTodo(3)[1]!, id: 'a3', createdAt: Date.now() + 2 };
+    rerender(chatPaneEl([...messages, followUp, newPlan], true));
+    expect(document.querySelector('.chat-pinned-todo .op-meta')?.textContent).toBe('0/3');
   });
 
   it('keeps the todo card rendered when virtualization omits the original TodoWrite row from the tail window', async () => {

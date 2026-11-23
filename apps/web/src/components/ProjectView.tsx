@@ -769,7 +769,7 @@ const DEFAULT_CHAT_PANEL_WIDTH = 460;
 const MIN_CHAT_PANEL_WIDTH = 345;
 const MAX_CHAT_PANEL_WIDTH = 720;
 const MIN_WORKSPACE_PANEL_WIDTH = 400;
-const SPLIT_RESIZE_HANDLE_WIDTH = 8;
+const SPLIT_RESIZE_HANDLE_WIDTH = 1;
 const BYOK_OPENCODE_UNAVAILABLE_MESSAGE =
   'BYOK API runs require OpenCode. Install OpenCode, then rescan local agents in Settings before retrying.';
 const BYOK_PROVIDER_REQUIRED_MESSAGE =
@@ -2933,6 +2933,8 @@ export function ProjectView({
   const [activeWorkspaceContext, setActiveWorkspaceContext] =
     useState<WorkspaceContextItem | null>(null);
   const [workspaceContexts, setWorkspaceContexts] = useState<WorkspaceContextItem[]>([]);
+  const [activeFileContextActivation, setActiveFileContextActivation] = useState<{ path: string; revision: number } | null>(null);
+  const handleFileContextActivate = useCallback((path: string) => setActiveFileContextActivation(previous => ({ path, revision: (previous?.revision ?? 0) + 1 })), []);
   const tabsLoadedRef = useRef(false);
   const tabsHydratedFromSavedStateRef = useRef(false);
   const [tabsHydrationVersion, setTabsHydrationVersion] = useState(0);
@@ -4644,6 +4646,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const lastSyncedRouteKeyRef = useRef<string | null>(null);
   const lastSeenRouteConversationIdRef = useRef<string | null>(null);
   useEffect(() => {
+    // The initial empty state must not erase a routed library file before tabs load.
+    if (!tabsLoadedRef.current) return;
     const target = openTabsState.active && (
       openTabsState.tabs.includes(openTabsState.active)
       || projectFileNames.has(openTabsState.active)
@@ -4684,6 +4688,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     project.id,
     activeConversationId,
     routeConversationId,
+    tabsHydrationVersion,
   ]);
 
   const handleEnsureProject = useCallback(async (): Promise<string | null> => {
@@ -8817,6 +8822,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           executionSelection: localExecution ?? selectionForConfig(config),
           agentId: 'byok-opencode',
           history: byokOpenCodeHistory,
+          currentPrompt: userMsg.content,
           signal: controller.signal,
           cancelSignal: cancelController.signal,
           handlers,
@@ -11617,6 +11623,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ref={splitRef}
         className={[
           projectSplitClassName(workspaceFocused),
+          splitStyles.contentFrame,
           designFilesCollapsed ? splitStyles.designFilesCollapsed : '',
           resizingChatPanel && !workspaceFocused ? 'is-resizing-chat' : '',
           personalProject ? 'is-personal-project' : '',
@@ -11823,6 +11830,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               projectMetadata={currentProject.metadata}
               onProjectMetadataChange={onProjectChange}
               activeWorkspaceContext={activeWorkspaceContext}
+              activeFileContextActivation={activeFileContextActivation}
               initialWorkspaceContexts={initialWorkspaceContexts}
               workspaceContexts={workspaceContexts}
               currentSkillId={project.skillId}
@@ -12001,6 +12009,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onNewConversation={handleNewConversation}
           activeConversationChat={activeConversationChatState}
           onActiveContextChange={handleActiveWorkspaceContextChange}
+          onFileContextActivate={handleFileContextActivate}
           onWorkspaceContextsChange={handleWorkspaceContextsChange}
           messages={messages}
           artifactHtml={artifact?.html}

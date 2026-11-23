@@ -1,15 +1,18 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Button, Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Select, Textarea } from '@open-design/components';
-import type { Conversation, TeamProject, WorkspaceCollabContext, WorkspaceLibraryBatchResponse } from '@open-design/contracts';
+import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input, Select, Textarea } from '@open-design/components';
+import { workspaceLibraryFilenameParts, workspaceLibraryRenameName, type Conversation, type TeamProject, type WorkspaceCollabContext, type WorkspaceLibraryBatchResponse } from '@open-design/contracts';
 import { createProject, createConversation, listConversations } from '../state/projects';
 import { navigate } from '../router';
 import { libraryContentUrl, materializeLibraryReferences } from './workspace-library-api';
 import { queueLibraryAttachments } from './workspace-library-handoff';
+import { triggerDownload } from '../runtime/exports';
+import { notifyToast } from './toast-context';
 import { useI18n, useT } from '../i18n';
 import { randomUUID } from '../utils/uuid';
 import { Icon } from './Icon';
 import { PreviewModal } from './PreviewModal';
+import { CustomSelect } from './CustomSelect';
 import {
   formatLibrarySize, importLibraryFiles, libraryDescendants, libraryFile, libraryNameIssue,
   moveLibraryItems, LIBRARY_ACCEPT, LIBRARY_MAX_BYTES, type LibraryIssue, type WorkspaceLibraryItem,
@@ -46,18 +49,17 @@ function useLibraryDialogFocus() {
   return rootRef;
 }
 
-export function LibraryModal({ title, hint, children, footer, onClose }: {
-  title: string; hint?: string; children: ReactNode; footer?: ReactNode; onClose: () => void;
+export function LibraryModal({ title, children, footer, onClose }: {
+  title: string; children: ReactNode; footer?: ReactNode; onClose: () => void;
 }) {
   const t = useT();
   const titleId = useId();
-  const hintId = useId();
   const rootRef = useLibraryDialogFocus();
   return createPortal(
     <div ref={rootRef}>
-      <Dialog backdropClassName={styles.backdrop} className={styles.dialog} ariaLabelledBy={titleId} ariaDescribedBy={hint ? hintId : undefined} onClose={onClose} closeOnEscape>
+      <Dialog backdropClassName={styles.backdrop} className={styles.dialog} ariaLabelledBy={titleId} onClose={onClose} closeOnEscape>
         <DialogHeader>
-          <div><DialogTitle id={titleId}>{title}</DialogTitle>{hint && <DialogDescription id={hintId}>{hint}</DialogDescription>}</div>
+          <DialogTitle id={titleId}>{title}</DialogTitle>
           <Button size="icon" variant="ghost" data-dialog-part="close" aria-label={t('workspaceLibrary.close')} onClick={onClose}><Icon name="close" size={18} /></Button>
         </DialogHeader>
         <DialogBody>{children}</DialogBody>
@@ -67,21 +69,30 @@ export function LibraryModal({ title, hint, children, footer, onClose }: {
   );
 }
 
-export function downloadLibraryItem(item: WorkspaceLibraryItem): void {
-  if (item.workspaceId) {
-    const a = document.createElement('a');
-    a.href = libraryContentUrl(item.workspaceId, item.id, true);
-    a.download = item.name;
-    a.click();
-    return;
+export async function downloadLibraryItem(item: WorkspaceLibraryItem, t: T): Promise<void> {
+  const key = `workspace-library:download:${item.workspaceId ?? ''}:${item.id}`;
+  try {
+    const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
+    const handle = picker ? await picker.call(window, { suggestedName: item.name }).catch(error => {
+      if (error instanceof DOMException && error.name === 'AbortError') return null;
+      throw error;
+    }) : null;
+    if (picker && !handle) return;
+    let file: Blob;
+    if (item.workspaceId) {
+      const response = await fetch(libraryContentUrl(item.workspaceId, item.id, true), { cache: 'no-store' });
+      if (!response.ok) throw new Error('Download failed');
+      file = await response.blob();
+    } else file = libraryFile(item);
+    if (handle) {
+      const writable = await handle.createWritable();
+      try { await writable.write(file); await writable.close(); }
+      catch (error) { await writable.abort().catch(() => {}); throw error; }
+    } else triggerDownload(file, item.name);
+    notifyToast({ key, message: t(handle ? 'workspaceLibrary.downloadSuccess' : 'workspaceLibrary.downloadStarted', { name: item.name }), tone: 'success' });
+  } catch {
+    notifyToast({ key, message: t('workspaceLibrary.downloadFailed', { name: item.name }), tone: 'error' });
   }
-  const url = URL.createObjectURL(libraryFile(item));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = item.name;
-  a.click();
-  // Let the browser finish accepting the navigation before releasing its bytes.
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
@@ -121,7 +132,7 @@ function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
   if (['html', 'htm'].includes(ext ?? '') && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="" referrerPolicy="no-referrer" srcDoc={preview.text} />;
   if (textual || office) return <pre className={styles.textPreview}>{preview.text ?? '…'}</pre>;
   if (ext === 'pdf' && preview.url) return <iframe className={styles.framePreview} title={item.name} sandbox="" src={preview.url} />;
-  return <div className={styles.linkPreview}><Icon name="file" size={40} /><p>{t('workspaceLibrary.previewUnsupported')}</p>{item.permissions?.download !== false && <Button onClick={() => downloadLibraryItem(item)}><Icon name="download" size={16} />{t('workspaceLibrary.download')}</Button>}</div>;
+  return <div className={styles.linkPreview}><Icon name="file" size={40} /><p>{t('workspaceLibrary.previewUnsupported')}</p>{item.permissions?.download !== false && <Button onClick={() => void downloadLibraryItem(item, t)}><Icon name="download" size={16} />{t('workspaceLibrary.download')}</Button>}</div>;
 }
 
 function LibraryMaterialPreview({ item, onClose }: { item: WorkspaceLibraryItem; onClose: () => void }) {
@@ -139,7 +150,7 @@ function LibraryMaterialPreview({ item, onClose }: { item: WorkspaceLibraryItem;
     <PreviewModal compact title={item.name} subtitle={`${type} · ${item.updatedBy}`} onClose={onClose}
       views={[{ id: item.id, label: t('workspaceLibrary.preview'), custom: <div className={styles.previewStage}><MaterialPreview item={item} /></div> }]}
       exportTitleFor={() => item.name}
-      primaryAction={item.permissions?.download === false ? undefined : { label: t('workspaceLibrary.download'), onClick: () => downloadLibraryItem(item) }}
+      primaryAction={item.permissions?.download === false ? undefined : { label: t('workspaceLibrary.download'), onClick: () => void downloadLibraryItem(item, t) }}
       sidebar={{ label: t('workspaceLibrary.details'), contentKey: item.id, content: <dl className={styles.previewFacts}>{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> }}
     />
   </div>, document.body);
@@ -174,7 +185,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   onCommit: (items: WorkspaceLibraryItem[], message: string) => void | Promise<WorkspaceLibraryBatchResponse | void>; onClose: () => void;
 }) {
   const { t, locale } = useI18n();
-  const [name, setName] = useState(action.kind === 'rename' ? action.item.name : '');
+  const [name, setName] = useState(action.kind === 'rename' ? workspaceLibraryFilenameParts(action.item).baseName : '');
   const [content, setContent] = useState('');
   const [url, setUrl] = useState('');
   const [destination, setDestination] = useState(parentId ?? '');
@@ -188,8 +199,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   const [tasks, setTasks] = useState<TeamProject[]>([]);
   const [tasksLoading, setTasksLoading] = useState(action.kind === 'task');
   const [taskId, setTaskId] = useState('');
-  const [targetConversations, setTargetConversations] = useState<Conversation[]>([]);
-  const [targetConversationId, setTargetConversationId] = useState('');
+  const [targetConversation, setTargetConversation] = useState<Conversation | null>(null);
   const [targetLoading, setTargetLoading] = useState(false);
   const [conversationName, setConversationName] = useState('');
   const referenceTarget = useRef<{ projectId: string; conversationId: string } | null>(null);
@@ -198,9 +208,6 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   const ids = 'ids' in action ? action.ids : [];
   const excluded = libraryDescendants(items, ids);
   const selected = items.filter(item => ids.includes(item.id));
-  const hint = action.kind === 'move' ? t('workspaceLibrary.moveHint')
-    : action.kind === 'revision' ? t('workspaceLibrary.revisionHint')
-    : action.kind === 'task' ? t('workspaceLibrary.taskHint') : undefined;
 
   useEffect(() => {
     if (action.kind !== 'task') return;
@@ -217,12 +224,10 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
     if (action.kind !== 'task' || !workspaceContext || !taskId || taskId === '__new__') { setTargetLoading(false); return; }
     let cancelled = false;
     setTargetLoading(true);
-    setTargetConversations([]);
-    setTargetConversationId('');
+    setTargetConversation(null);
     void listConversations(taskId, { workspaceContext, throwOnError: true }).then(conversations => {
       if (cancelled) return;
-      setTargetConversations(conversations);
-      setTargetConversationId(conversations[0]?.id ?? '');
+      setTargetConversation(conversations[0] ?? null);
     }).catch(() => { if (!cancelled) { setTaskId(''); setError(t('workspaceLibrary.taskError')); } })
       .finally(() => { if (!cancelled) setTargetLoading(false); });
     return () => { cancelled = true; };
@@ -311,7 +316,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
           const created = await createProject({ name: conversationName.trim() || t('workspaceLibrary.newConversation'), skillId: null, designSystemId: null, workspaceContext });
           referenceTarget.current = { projectId: created.project.id, conversationId: created.conversationId };
         } else {
-          const conversation = targetConversations.find(conversation => conversation.id === targetConversationId) ?? await createConversation(taskId, undefined, { workspaceContext });
+          const conversation = targetConversation ?? await createConversation(taskId, undefined, { workspaceContext });
           if (!conversation) throw new Error();
           referenceTarget.current = { projectId: taskId, conversationId: conversation.id };
         }
@@ -322,11 +327,12 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
       queueLibraryAttachments(target.projectId, target.conversationId, result.attachments);
       if (result.failed.length) { setError(`${t('workspaceLibrary.requestFailed')} ${result.failed.join('、')}`); return; }
       onClose();
-      navigate({ kind: 'project', projectId: target.projectId, conversationId: target.conversationId, fileName: null });
+      navigate({ kind: 'project', projectId: target.projectId, conversationId: target.conversationId, fileName: result.attachments[0]?.path ?? null });
       return;
     }
     if (action.kind === 'preview') return;
     let itemName = name.trim();
+    if (action.kind === 'rename') itemName = workspaceLibraryRenameName(action.item, itemName);
     if (action.kind === 'text' && !/\.md$/i.test(itemName)) itemName += '.md';
     if (action.kind === 'revision') itemName = t('workspaceLibrary.revisionName');
     const target = action.kind === 'rename' ? action.item.parentId : action.kind === 'revision' ? null : action.kind === 'folder' ? destination || null : parentId;
@@ -355,12 +361,12 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
 
   const saveDisabled = busy || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (['folder', 'text', 'link', 'rename'].includes(action.kind) && !name.trim()) || (action.kind === 'revision' && !content.trim());
   if (action.kind === 'preview') return <LibraryMaterialPreview item={action.item} onClose={onClose} />;
-  return <LibraryModal title={titleFor(action, t)} hint={hint} onClose={busy ? () => {} : onClose} footer={<>
+  return <LibraryModal title={titleFor(action, t)} onClose={busy ? () => {} : onClose} footer={<>
     <Button onClick={onClose} disabled={busy}>{t('workspaceLibrary.cancel')}</Button>
     {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.addToTask')}</Button> : <Button variant="primary" disabled={saveDisabled} className={action.kind === 'delete' ? styles.danger : undefined} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'delete' ? 'workspaceLibrary.delete' : action.kind === 'upload' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
   </>}>
     <div className={styles.form}>
-      {['folder', 'text', 'link', 'rename'].includes(action.kind) ? <label className={styles.field}>{t(action.kind === 'folder' ? 'workspaceLibrary.folderName' : 'workspaceLibrary.nameLabel')}<Input value={name} maxLength={200} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && ['folder', 'rename'].includes(action.kind) && !saveDisabled) { event.preventDefault(); void submit(); } }} /></label> : null}
+      {['folder', 'text', 'link', 'rename'].includes(action.kind) ? <label className={styles.field}>{t(action.kind === 'folder' ? 'workspaceLibrary.folderName' : 'workspaceLibrary.nameLabel')}<Input value={name} maxLength={action.kind === 'rename' ? 200 - workspaceLibraryFilenameParts(action.item).extension.length : 200} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && ['folder', 'rename'].includes(action.kind) && !saveDisabled) { event.preventDefault(); void submit(); } }} /></label> : null}
       {action.kind === 'text' || action.kind === 'revision' ? <label className={styles.field}>{t(action.kind === 'revision' ? 'workspaceLibrary.revisionContent' : 'workspaceLibrary.content')}<Textarea rows={8} value={content} onChange={event => setContent(event.target.value)} /></label> : null}
       {action.kind === 'link' ? <label className={styles.field}>{t('workspaceLibrary.url')}<Input type="url" placeholder="https://pixso.cn/…" value={url} onChange={event => setUrl(event.target.value)} /><span className={styles.hint}>{t('workspaceLibrary.urlHint')}</span></label> : null}
       {action.kind === 'move' || action.kind === 'folder' ? <label className={styles.field}>{t('workspaceLibrary.uploadLocation')}<Select value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t('workspaceLibrary.root')}</option><FolderOptions items={items} excluded={action.kind === 'move' ? excluded : new Set()} /></Select></label> : null}
@@ -398,9 +404,12 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
         </fieldset>
       </> : null}
       {action.kind === 'task' ? <>
-        <label className={styles.field}>{t('workspaceLibrary.taskLabel')}<Select value={taskId} disabled={tasksLoading || referenced.current.size > 0} onChange={event => { setTaskId(event.target.value); referenceTarget.current = null; }}><option value="">{t(tasksLoading ? 'workspaceLibrary.taskLoading' : 'workspaceLibrary.taskPlaceholder')}</option><option value="__new__">{t('workspaceLibrary.newConversation')}</option>{tasks.map(task => <option key={task.projectId} value={task.projectId}>{task.name || task.projectId}</option>)}</Select></label>
+        <div className={styles.field}><span>{t('workspaceLibrary.taskLabel')}</span><CustomSelect ariaLabel={t('workspaceLibrary.taskLabel')} value={taskId}
+          placeholder={t(tasksLoading ? 'workspaceLibrary.taskLoading' : 'workspaceLibrary.taskPlaceholder')}
+          disabled={tasksLoading || referenced.current.size > 0} triggerClassName={styles.taskSelectTrigger} menuClassName={styles.taskSelectMenu}
+          options={[{ value: '__new__', label: t('workspaceLibrary.newConversation') }, ...tasks.map(task => ({ value: task.projectId, label: task.name || task.projectId }))]}
+          onChange={value => { setTaskId(value); referenceTarget.current = null; }} /></div>
         {taskId === '__new__' && <label className={styles.field}>{t('workspaceLibrary.conversationName')}<Input value={conversationName} maxLength={200} onChange={event => setConversationName(event.target.value)} /></label>}
-        {taskId && taskId !== '__new__' && <label className={styles.field}>{t('workspaceLibrary.chooseConversation')}<Select value={targetConversationId} disabled={targetLoading || referenced.current.size > 0} onChange={event => { setTargetConversationId(event.target.value); referenceTarget.current = null; }}>{targetConversations.length ? targetConversations.map(conversation => <option key={conversation.id} value={conversation.id}>{conversation.title || t('workspaceLibrary.newConversation')}</option>) : <option value="">{t(targetLoading ? 'workspaceLibrary.taskLoading' : 'workspaceLibrary.newConversation')}</option>}</Select></label>}
         <div className={styles.field}>{t('workspaceLibrary.references')}<ul className={styles.fileList}>{selected.map(item => <li key={item.id}><Icon name="file-text" size={18} /><span>{item.name}</span><small>{formatLibrarySize(item.size)}</small></li>)}</ul></div>
       </> : null}
       {error ? <p className={styles.error} role="alert">{error}</p> : null}

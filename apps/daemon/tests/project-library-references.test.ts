@@ -7,10 +7,18 @@ import { registerWorkspaceLibraryReferenceRoutes, type RegisterWorkspaceLibraryR
 function fixture() {
   const bytes = Buffer.from('Confirmed project conclusion');
   const digest = createHash('sha256').update(bytes).digest('hex');
-  const material = { id: 'source', workspaceId: 'workspace', name: 'decision.md', digest, kind: 'document', permissions: { reference: true } };
+  const material = { id: 'source', workspaceId: 'workspace', parentId: 'parent-folder', name: 'decision.md', digest, kind: 'document', permissions: { reference: true } };
   const current = { id: 'target', metadata: { kind: 'prototype', custom: 'preserve' } };
   const request = vi.fn(async () => ({ payload: { item: material, contentBase64: bytes.toString('base64') } }));
-  const write = vi.fn(async (_root: string, _id: string, name: string, _bytes: Buffer, _metadata: unknown) => ({ name }));
+  const files = new Map<string, Buffer>();
+  const write = vi.fn(async (_root: string, _id: string, name: string, bytes: Buffer, options: { overwrite?: boolean }, _metadata: unknown) => {
+    if (options.overwrite === false && files.has(name)) throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+    files.set(name, bytes); return { name };
+  });
+  const read = vi.fn(async (_root: string, _id: string, name: string) => {
+    if (!files.has(name)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    return { buffer: files.get(name)! };
+  });
   const update = vi.fn((_db, _id, value) => Object.assign(current, value));
   const authorize = vi.fn(async () => true);
   let handler: (req: Request, res: Response) => Promise<void>;
@@ -18,7 +26,7 @@ function fixture() {
   const deps = {
     db: {}, http: { sendApiError: vi.fn() }, paths: { PROJECTS_DIR: '/test/tasks' },
     projectStore: { getProject: () => current, getWorkspaceProject: vi.fn(), getWorkspaceProjectByProjectId: () => ({ workspaceId: 'workspace' }), updateProject: update },
-    projectFiles: { writeProjectFile: write }, hdwClient: { request }, enforceWorkspaceProjectMutation: authorize,
+    projectFiles: { writeProjectFile: write, readProjectFile: read }, hdwClient: { request }, enforceWorkspaceProjectMutation: authorize,
   } as unknown as RegisterWorkspaceLibraryReferenceRoutesDeps;
   registerWorkspaceLibraryReferenceRoutes(app, deps);
   async function call(body: unknown = { workspaceId: 'workspace', itemIds: ['source'] }) {
@@ -26,7 +34,7 @@ function fixture() {
     await handler!({ params: { id: 'target' }, body } as unknown as Request, response as unknown as Response);
     return response;
   }
-  return { bytes, digest, material, current, request, write, update, authorize, deps, call };
+  return { bytes, digest, material, current, request, write, read, files, update, authorize, deps, call };
 }
 
 describe('project library snapshot references', () => {
@@ -34,9 +42,27 @@ describe('project library snapshot references', () => {
     const f = fixture();
     const result = await f.call();
     expect(f.write.mock.calls[0]?.[3]).toEqual(f.bytes);
-    expect(f.write.mock.calls[0]?.[2]).toContain(`/${f.digest}/decision.md`);
+    expect(f.write.mock.calls[0]?.[2]).toBe('decision.md');
+    expect(f.write.mock.calls[0]?.[4]).toEqual({ overwrite: false });
+    expect(f.write.mock.calls[0]?.[5]).toMatchObject({ custom: 'preserve' });
     expect(f.current.metadata).toMatchObject({ custom: 'preserve', libraryReferences: [{ materialId: 'source', workspaceId: 'workspace', digest: f.digest }] });
-    expect(result.body).toMatchObject({ results: [{ id: 'source', ok: true }] });
+    expect(result.body).toMatchObject({ references: [{ name: 'decision.md', path: 'decision.md' }], results: [{ id: 'source', ok: true }] });
+  });
+  it('keeps existing conversation files and gives a same-name import a readable suffix', async () => {
+    const f = fixture(); f.files.set('decision.md', Buffer.from('existing work'));
+    expect((await f.call()).body).toMatchObject({ references: [{ name: 'decision (1).md', path: 'decision (1).md' }] });
+    expect(f.files.get('decision.md')?.toString()).toBe('existing work');
+    expect(f.files.get('decision (1).md')).toEqual(f.bytes);
+  });
+  it('reuses an unchanged copied material on retry instead of creating duplicate names', async () => {
+    const f = fixture(); await f.call();
+    expect((await f.call()).body).toMatchObject({ references: [{ name: 'decision.md', path: 'decision.md' }] });
+    expect(f.write).toHaveBeenCalledTimes(1);
+  });
+  it('preserves edits to an earlier copy when the same material is brought in again', async () => {
+    const f = fixture(); await f.call(); f.files.set('decision.md', Buffer.from('user edits'));
+    expect((await f.call()).body).toMatchObject({ references: [{ name: 'decision (1).md', path: 'decision (1).md' }] });
+    expect(f.files.get('decision.md')?.toString()).toBe('user edits');
   });
   it('denies target writes before reading any source or copying bytes', async () => {
     const f = fixture();

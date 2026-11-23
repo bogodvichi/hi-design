@@ -1,4 +1,5 @@
 import type { ComponentPropsWithoutRef } from 'react';
+import styles from './ComposerSurface.module.css';
 
 type SurfacePartProps = ComponentPropsWithoutRef<'div'>;
 
@@ -43,7 +44,7 @@ export function ComposerSurfaceInput({ className, ...props }: SurfacePartProps) 
   return (
     <div
       {...props}
-      className={classes('home-hero__input-card', className)}
+      className={classes('home-hero__input-card', styles.input, className)}
       data-composer-surface-part="input"
     />
   );
