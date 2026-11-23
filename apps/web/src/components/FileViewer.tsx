@@ -18858,8 +18858,9 @@ function ImageViewer({
 }) {
   const t = useT();
   const { workspaceContext } = useProjectCollabContext();
+  const fileUrl = projectFileUrl(projectId, file.name, workspaceContext);
   const url = appendResourceQuery(
-    projectFileUrl(projectId, file.name, workspaceContext),
+    fileUrl,
     `v=${Math.round(file.mtime)}`,
   );
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
@@ -18956,7 +18957,7 @@ function ImageViewer({
   return (
     <div className="viewer image-viewer">
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
-        <div className="viewer-toolbar-left">
+        <div className={`viewer-toolbar-left ${toolbarStyles.imageMeta}`}>
           <span className="viewer-meta">
             {file.kind === 'sketch'
               ? t('fileViewer.sketchMeta', { size: humanSize(file.size) })
@@ -18970,12 +18971,15 @@ function ImageViewer({
             </button></div> : null }} groups={[[
             { id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
               onSelect: () => void triggerPixsoPush() },
-            { id: 'download', label: t('fileViewer.download'), content: <a className="share-menu-item" role="menuitem"
-              href={projectFileUrl(projectId, file.name, workspaceContext)} download={file.name}>
-              <RemixIcon name="download-line" size={15} />{t('fileViewer.download')}</a> },
-          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), content: <a className="share-menu-item" role="menuitem"
-            href={projectFileUrl(projectId, file.name, workspaceContext)} target="_blank" rel="noreferrer noopener">
-            <RemixIcon name="external-link-line" size={15} />{t('fileViewer.openInNewTab')}</a> }]]} />
+            { id: 'download', label: t('fileViewer.download'), icon: <RemixIcon name="download-line" size={15} />,
+              onSelect: () => {
+                const link = document.createElement('a');
+                link.href = fileUrl;
+                link.download = file.name;
+                link.click();
+              } },
+          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={15} />,
+            onSelect: () => window.open(fileUrl, '_blank', 'noreferrer,noopener') }]]} />
       </div>
       <div className="viewer-body image-body">
         <img alt={file.name} src={url} />

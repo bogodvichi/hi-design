@@ -2679,7 +2679,8 @@
   margin-left: 8px;
 }
 .app .ws-tabs-shell {
-  padding: 6px 14px;
+  padding-block: 6px;
+  padding-inline: var(--workspace-toolbar-start-inset, 14px) var(--workspace-toolbar-end-inset, 12px);
   border-bottom: none;
   /* Project-local tabs sit on the same wash as the canvas below. A light frost
      preserves tab legibility without turning this strip back into a white bar. */
@@ -2781,7 +2782,7 @@
   border-right-color: var(--border);
 }
 .app .df-body {
-  padding: 4px 20px 20px;
+  padding: 4px var(--spacing-12, 12px) 20px;
   background: #fff;
 }
 .app .df-controls-row {

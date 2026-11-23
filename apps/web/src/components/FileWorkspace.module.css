@@ -2,9 +2,7 @@
   display: none;
 }
 
-/* Match the viewer toolbar's 4px inset so the toggle and Share align. */
 .tabsShell.tabsShell.tabsShell {
-  padding-inline-end: 4px;
   gap: 4px;
 }
 

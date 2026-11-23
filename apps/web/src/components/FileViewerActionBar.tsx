@@ -23,6 +23,7 @@ export interface FileViewerActionBarProps {
   share?: ToolbarAction & { label: string; panel?: ReactNode; ref?: RefObject<HTMLDivElement> };
   openWith?: (onComplete: () => void) => ReactNode;
   groups: ActionMenuEntry[][];
+  moreLabel?: string;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   submenuId?: string | null;
@@ -30,8 +31,9 @@ export interface FileViewerActionBarProps {
   triggerRef?: RefObject<HTMLButtonElement>;
 }
 
-export function FileViewerActionBar({ edit, present, comments, share, openWith, groups, open: controlledOpen, onOpenChange: controlledOnOpenChange, submenuId: controlledSubmenuId, onSubmenuChange: controlledOnSubmenuChange, triggerRef }: FileViewerActionBarProps) {
+export function FileViewerActionBar({ edit, present, comments, share, openWith, groups, moreLabel, open: controlledOpen, onOpenChange: controlledOnOpenChange, submenuId: controlledSubmenuId, onSubmenuChange: controlledOnSubmenuChange, triggerRef }: FileViewerActionBarProps) {
   const t = useT();
+  const menuLabel = moreLabel ?? t('nextStep.more');
   const active = useContext(FileViewerActionsActiveContext);
   const ownRef = useRef<HTMLButtonElement>(null);
   const [ownOpen, setOwnOpen] = useState(false);
@@ -71,8 +73,8 @@ export function FileViewerActionBar({ edit, present, comments, share, openWith, 
       count={comments.count} active={comments.active} disabled={comments.disabled} tooltip={comments.title}
       onClick={event => { close(); comments.onClick(event.currentTarget); }} /> : null}
     <button type="button" ref={anchorRef} className={`viewer-action viewer-action-icon od-tooltip${open ? ' active' : ''}`}
-      aria-label={t('nextStep.more')} aria-haspopup="menu" aria-expanded={open}
-      data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom"
+      aria-label={menuLabel} aria-haspopup="menu" aria-expanded={open}
+      data-tooltip={menuLabel} data-tooltip-placement="bottom"
       onClick={event => { event.currentTarget.focus(); onSubmenuChange(null); onOpenChange(!open); }}
       onKeyDown={event => {
         if (event.key !== 'ArrowDown') return;
@@ -90,7 +92,7 @@ export function FileViewerActionBar({ edit, present, comments, share, openWith, 
       onClick={event => { close(); share.onClick(event.currentTarget); }}>
       <RemixIcon name="share-forward-line" size={16} /><span>{share.label}</span>
     </button>{share.panel}</div> : null}
-    {active && open && typeof document !== 'undefined' ? createPortal(<ActionMenu label={t('nextStep.more')}
+    {active && open && typeof document !== 'undefined' ? createPortal(<ActionMenu label={menuLabel}
       groups={menuGroups} anchorRef={anchorRef} open={open} onClose={close}
       submenuIndicator={<RemixIcon name="arrow-right-s-line" size={14} />}
       submenuId={submenuId} onSubmenuChange={onSubmenuChange} />, document.body) : null}
