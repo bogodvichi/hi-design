@@ -501,7 +501,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
         {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
-            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom"><RemixIcon name="chat-new-line" size={16} /></Button>
+            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom"><RemixIcon name="draft-line" size={16} /></Button>
             <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('common.share')} title={t('common.share')} data-tooltip={t('common.share')} data-tooltip-placement="bottom"><RemixIcon name="share-forward-line" size={16} /></Button>
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button

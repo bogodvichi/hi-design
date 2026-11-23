@@ -17071,9 +17071,9 @@ async function openReviewListModal() {
           groups={[
             [
               ...(rawCanShare || rawCanDownload ? [{ id: 'review', label: t('fileViewer.review'),
-                icon: <RemixIcon name="chat-new-line" size={15} />, disabled: Boolean(exportToast), submenu: <>
+                icon: <RemixIcon name="draft-line" size={15} />, disabled: Boolean(exportToast), submenu: <>
                   {!viewerOnly && !isTeamGuest ? <button type="button" role="menuitem" className="share-menu-item" onClick={openReviewAddModal}>
-                    <RemixIcon name="chat-new-line" size={15} /><span>{t('fileViewer.startReview')}</span></button> : null}
+                    <RemixIcon name="draft-line" size={15} /><span>{t('fileViewer.startReview')}</span></button> : null}
                   <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewListModal()}>
                     <RemixIcon name="history-line" size={15} /><span>{t('fileViewer.reviewHistory')}</span></button>
                 </> }] : []),
