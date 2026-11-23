@@ -2,7 +2,9 @@
  * controls. Height and radius remain local geometry; width, margins and flex
  * placement remain layout. The protected declarations intentionally win over
  * business styles: primary actions may not fork typography, paint or states. */
-:where(button, a).primary {
+/* Geometry is a fallback: lazy loading this sheet must never override a
+ * caller's class-based height/radius (for example a 40px circular action). */
+:is(button, a):where(.primary) {
   height: 36px;
   border-radius: var(--radius-pill);
 }

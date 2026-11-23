@@ -1756,8 +1756,8 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       } else {
         try {
           const connection = new ModelConnectionStore(RUNTIME_DATA_DIR).resolve(selection.connectionId);
-          const account = connection.id === 'lanz' ? await new LanzAccountService(RUNTIME_DATA_DIR).load() : null;
-          const apiKey = account?.ok ? account.apiKey : connection.apiKey;
+          const account = connection.id === 'lanz' && !connection.apiKey ? await new LanzAccountService(RUNTIME_DATA_DIR).load() : null;
+          const apiKey = connection.apiKey || (account?.ok ? account.apiKey : '');
           if (connection.requiresApiKey && !apiKey) throw new Error('Configure the selected provider first');
           requestBody.agentId = 'byok-opencode';
           requestBody.model = selection.model;

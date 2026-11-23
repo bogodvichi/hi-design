@@ -38,8 +38,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.useModel': string;
   'modelConnections.manage': string;
   'modelConnections.provider': string;
+  'modelConnections.customProvider': string;
+  'modelConnections.requiresApiKey': string;
+  'modelConnections.keyRevealFailed': string;
   'modelConnections.name': string;
-  'modelConnections.keepKey': string;
   'modelConnections.configure': string;
   'modelConnections.add': string;
   'modelConnections.hint': string;
