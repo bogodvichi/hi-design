@@ -2793,10 +2793,28 @@ function AppInner() {
     connectionMigrationStarted.current = true;
     void migrateLegacyModelConnections(latestPersistedConfigRef.current).catch(error => { connectionMigrationStarted.current = false; console.error(error); });
   }, [daemonConfigLoaded, modelConnections]);
-  const handleExecutionSelectionChange = useCallback((selection: ConversationExecutionSelection) => {
-    preserveModelSwitchRollbackConfig();
-    const next = configForExecution(latestPersistedConfigRef.current, selection, modelConnections);
-    latestPersistedConfigRef.current = next; saveConfig(next); setConfig(next);
+  const defaultExecutionSelectionOrder = useRef({ requested: 0, saved: 0 });
+  const handleDefaultExecutionSelectionChange = useCallback((
+    selection: ConversationExecutionSelection,
+    conversationSaved?: Promise<boolean>,
+  ) => {
+    const order = defaultExecutionSelectionOrder.current;
+    const request = ++order.requested;
+    const accountGeneration = currentWorkspaceAccountGeneration();
+    const remember = () => {
+      if (request <= order.saved || accountGeneration !== currentWorkspaceAccountGeneration()) return;
+      preserveModelSwitchRollbackConfig();
+      const next = configForExecution(latestPersistedConfigRef.current, selection, modelConnections);
+      latestPersistedConfigRef.current = next;
+      saveConfig(next);
+      order.saved = request;
+      setConfig(next);
+    };
+    if (conversationSaved) {
+      void conversationSaved.then((saved) => { if (saved) remember(); });
+    } else {
+      remember();
+    }
   }, [modelConnections]);
   const handleModeChange = useCallback(
     (mode: AppConfig['mode']) => {
@@ -5232,6 +5250,8 @@ if (fetchedProject) {
   };
 
   const handleActiveCloudSignOut = useCallback(async () => {
+    const order = defaultExecutionSelectionOrder.current;
+    order.saved = ++order.requested;
     const next = resetExecutionConfigAfterSignOut(latestPersistedConfigRef.current);
     latestPersistedConfigRef.current = next;
     saveConfig(next);
@@ -5336,7 +5356,7 @@ if (fetchedProject) {
       integrationInitialTab={integrationInitialTab}
       composioConfigLoading={composioConfigLoading}
       daemonLive={daemonLive}
-      onExecutionSelectionChange={handleExecutionSelectionChange}
+      onExecutionSelectionChange={handleDefaultExecutionSelectionChange}
       onModeChange={handleModeChange}
       onAgentChange={handleAgentChange}
       onAgentModelChange={handleAgentModelChange}
@@ -5677,6 +5697,7 @@ if (fetchedProject) {
           onProviderModelsCacheChange={setProviderModelsCache}
           onApiProtocolChange={handleApiProtocolChange}
           onApiModelChange={handleApiModelChange}
+          onNewConversationExecutionSelectionChange={handleDefaultExecutionSelectionChange}
           onOpenSettings={openSettings}
           onOpenAmrSettings={openAmrSettings}
           onOpenMcpSettings={openMcpSettings}
