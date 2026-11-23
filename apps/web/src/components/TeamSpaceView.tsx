@@ -3,6 +3,7 @@ import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 import { useId, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
+  Button,
   DialogHeader,
   DialogBody,
   Dialog,
@@ -15,6 +16,7 @@ import { createPortal } from 'react-dom';
 import { getStoredUsername } from '../auth/auth';
 import { getTeamMemberId } from '../utils/deterministicId';
 import { Icon, type IconName } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { CenteredLoader } from './Loading';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
@@ -499,15 +501,22 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
         {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
-            <button
-              type="button"
-              className={styles.outlineBtn}
+            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom"><RemixIcon name="chat-new-line" size={16} /></Button>
+            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('common.share')} title={t('common.share')} data-tooltip={t('common.share')} data-tooltip-placement="bottom"><RemixIcon name="share-forward-line" size={16} /></Button>
+            <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
+            <Button
+              variant="ghost"
+              size="icon"
+              className="od-tooltip"
+              aria-label={deliverablesFullscreenLabel}
+              title={deliverablesFullscreenLabel}
+              data-tooltip={deliverablesFullscreenLabel}
+              data-tooltip-placement="bottom"
               aria-pressed={deliverablesFullscreen}
               onClick={toggleDeliverablesFullscreen}
             >
               <Icon name={deliverablesFullscreen ? 'minimize' : 'maximize'} size={16} aria-hidden />
-              <span>{deliverablesFullscreenLabel}</span>
-            </button>
+            </Button>
           </div>
         ) : null}
       </div>

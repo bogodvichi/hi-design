@@ -110,6 +110,13 @@
   gap: 8px;
 }
 
+.overviewActionDivider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+}
+
 .deliverablesSurface {
   display: flex;
   flex-direction: column;

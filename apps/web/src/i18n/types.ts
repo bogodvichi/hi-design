@@ -5568,7 +5568,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.count': string;
   'workspaceOverview.preview': string;
   'workspaceOverview.updated': string;
-  'workspaceOverview.pending': string;
   'workspaceOverview.updatedAt': string;
   'workspaceOverview.expand': string;
   'workspaceOverview.collapse': string;
@@ -5631,7 +5630,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.demo.moduleTwo': string;
   'workspaceOverview.demo.desktopFolder': string;
   'workspaceOverview.demo.mobileFolder': string;
-  'workspaceOverview.demo.pending': string;
+  'workspaceOverview.demo.interaction': string;
   'workspaceOverview.demo.specContent': string;
 
   // Project-level material library (frontend preview).

@@ -5426,7 +5426,6 @@ export const en: Dict = {
   "workspaceOverview.count": "{n} deliverable references",
   "workspaceOverview.preview": "Deliverable preview",
   "workspaceOverview.updated": "Updated",
-  "workspaceOverview.pending": "Pending",
   "workspaceOverview.updatedAt": ": {time}",
   "workspaceOverview.expand": "Expand {name}",
   "workspaceOverview.collapse": "Collapse {name}",
@@ -5489,7 +5488,7 @@ export const en: Dict = {
   "workspaceOverview.demo.moduleTwo": "Module 2 · Design delivery",
   "workspaceOverview.demo.desktopFolder": "Desktop",
   "workspaceOverview.demo.mobileFolder": "Mobile",
-  "workspaceOverview.demo.pending": "Interaction notes (pending)",
+  "workspaceOverview.demo.interaction": "Interaction notes",
   "workspaceOverview.demo.specContent": "Design guidelines · v1.0\n\n1. Layout\nUse an 8px spacing system and clear content hierarchy.\n\n2. Color\nUse neutral colors for structure and brand colors for selection.\n\n3. Components\nReuse shared controls and retain keyboard focus states.\n\n4. Delivery\nReference conversation deliverables without changing source files.",
 
   'workspaceLibrary.breadcrumbRoot': 'Library',

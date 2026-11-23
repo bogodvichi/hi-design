@@ -5860,7 +5860,6 @@ export const zhCN: Dict = {
   "workspaceOverview.count": "共 {n} 个成果物引用",
   "workspaceOverview.preview": "成果物预览",
   "workspaceOverview.updated": "已更新",
-  "workspaceOverview.pending": "待补充",
   "workspaceOverview.updatedAt": "：{time}",
   "workspaceOverview.expand": "展开 {name}",
   "workspaceOverview.collapse": "收起 {name}",
@@ -5923,7 +5922,7 @@ export const zhCN: Dict = {
   "workspaceOverview.demo.moduleTwo": "模块二 · 设计交付",
   "workspaceOverview.demo.desktopFolder": "桌面端",
   "workspaceOverview.demo.mobileFolder": "移动端",
-  "workspaceOverview.demo.pending": "交互说明（待补充）",
+  "workspaceOverview.demo.interaction": "交互说明",
   "workspaceOverview.demo.specContent": "设计规范 · v1.0\n\n一、布局\n采用 8px 间距体系，保持内容区域层级清晰。\n\n二、颜色\n中性色用于正文与结构，品牌色用于选中状态与主要操作。\n\n三、组件\n按钮、表单和弹窗复用项目公共控件，保留键盘操作和焦点状态。\n\n四、交付\n成果物按会话关联，目录仅管理引用，不改变源文件。",
 
   'workspaceLibrary.breadcrumbRoot': '资料库',
