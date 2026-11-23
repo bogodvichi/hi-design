@@ -10669,9 +10669,10 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByRole('button', { name: /hide comments/i }));
 
     expect(screen.queryByTestId('comment-side-panel')).toBeNull();
-    expect(screen.getByTestId('comment-side-collapsed-rail')).toBeTruthy();
-    expect(canvas.contains(screen.getByTestId('artifact-preview-frame'))).toBe(true);
-    expect(dock.contains(screen.getByTestId('artifact-preview-frame'))).toBe(false);
+    expect(screen.queryByTestId('comment-side-dock')).toBeNull();
+    expect(screen.queryByTestId('comment-side-collapsed-rail')).toBeNull();
+    expect(screen.getByTestId('artifact-preview-frame')).toBeTruthy();
+    expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('false');
   });
 
   it('keeps non-docked tablet comment-tool previews fitted to the padded canvas', async () => {
@@ -11696,20 +11697,13 @@ describe('FileViewer tweaks toolbar', () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId('comment-side-panel')).toBeNull();
-      expect(screen.getByTestId('comment-saved-marker-alpha-note')).toBeTruthy();
+      expect(screen.queryByTestId('comment-saved-marker-alpha-note')).toBeNull();
       expect(screen.queryByTestId('comment-saved-marker-beta-note')).toBeNull();
     });
 
-    fireEvent.click(screen.getByTestId('comment-side-collapsed-rail'));
-    const reopenedSearch = await screen.findByPlaceholderText('Search comments');
-    expect((reopenedSearch as HTMLInputElement).value).toBe('Alpha');
-    fireEvent.change(reopenedSearch, { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
-    await waitFor(() => {
-      expect(screen.getAllByTestId('comment-side-item')).toHaveLength(2);
-      expect(screen.getByTestId('comment-saved-marker-alpha-note')).toBeTruthy();
-      expect(screen.getByTestId('comment-saved-marker-beta-note')).toBeTruthy();
-    });
+    expect(await screen.findAllByTestId('comment-side-item')).toHaveLength(2);
   });
 
   it('orders side comments by creation time (newest first) while keeping activity timestamps', () => {

@@ -16865,12 +16865,9 @@ async function openReviewListModal() {
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
-      // The panel used to be pinned open whenever it was portaled (it docked
-      // into a full-height column, where a collapsed rail made no sense). It
-      // now always floats as a card, so its collapse control has to actually
-      // collapse — forcing `false` here made every click a no-op.
       collapsed={commentSidePanelCollapsed}
       onCollapsedChange={setCommentSidePanelCollapsed}
+      onDismiss={dismissFloatingCommentPanel}
       onToggleSelect={(commentId) => {
         setSelectedSideCommentIds((current) => {
           const next = new Set(current);
