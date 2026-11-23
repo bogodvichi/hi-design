@@ -1,4 +1,5 @@
 import { buildNativeScrollbarsScript, PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
+import { REMIX_ICON_PATHS } from '../components/remix-icon-paths';
 import type { NewTabCommentWrapperOptions } from './new-tab-comments';
 
 function escapeHtmlAttribute(value: string): string {
@@ -67,12 +68,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .app { position:relative; display:flex; width:100%; height:100%; overflow:hidden; }
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
-    .toolbar { position:absolute; z-index:20; top:12px; right:12px; display:flex; align-items:center; gap:8px; }
-    .toolbar button { position:relative; display:inline-flex; width:36px; height:36px; align-items:center; justify-content:center; padding:0; border-radius:8px; cursor:pointer; }
-    .toolbar .badge { position:absolute; top:-5px; right:-5px; display:inline-flex; min-width:17px; height:17px; padding:0 4px; align-items:center; justify-content:center; border:2px solid #fff; border-radius:999px; background:var(--comment-accent); color:#fff; font-size:10px; font-weight:700; line-height:1; }
-    .toolbar svg { width:16px; height:16px; }
-    .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
     .panel { position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--border); background:var(--bg-panel); box-shadow:-12px 0 32px rgb(0 0 0 / 8%); }
+    .toolbar { z-index:45; }
+    #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; font-size:12px; line-height:1; cursor:pointer; }
+    #comments-toggle svg { display:block; width:20px; height:20px; flex-shrink:0; }
+    #comments-count { font-variant-numeric:tabular-nums; }
     .panel:not([hidden]) { display:flex; flex-direction:column; }
     .panel-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; border-bottom:1px solid var(--border); }
     .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:12px; font-weight:700; }
@@ -239,8 +239,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     @media (max-width:720px) {
       .comment-popover { width:calc(100% - 20px); max-height:calc(100% - 20px); }
       .comment-popover-reply-item-actions { opacity:1; }
-      .toolbar { top:8px; right:8px; }
-      .panel { position:absolute; top:0; right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; }
+      .panel { position:absolute; top:calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-inset) + 40px + var(--od-preview-overlay-gap)); right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; }
     }
     ${PREVIEW_OVERLAY_BUTTON_CSS}
   </style>
@@ -252,11 +251,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
       <iframe id="preview" title="${safeTitle}" sandbox="${sandbox}" srcdoc="${escapeHtmlAttribute(doc)}"></iframe>
       <div class="hover-box" id="hover-box"><div class="hover-label" id="hover-label"></div></div>
       <div class="pins" id="pins" hidden></div>
-      <div class="toolbar">
+      <div class="toolbar" data-preview-overlay-toolbar="">
         <button id="comments-toggle" data-preview-overlay-button="" type="button" aria-pressed="false" aria-expanded="false" aria-controls="panel">
-          <span id="comments-toggle-icon" aria-hidden="true"></span>
-          <span class="sr-only" id="comments-toggle-label"></span>
-          <span class="badge" id="comments-count">0</span>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="${REMIX_ICON_PATHS['message-3-line']}" /></svg>
+          <span id="comments-count" aria-hidden="true" hidden></span>
         </button>
       </div>
       <section class="comment-popover comment-popover-composer" id="comment-popover" role="dialog" aria-modal="false" hidden>
@@ -321,8 +319,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var listEl = document.getElementById("comment-list");
     var statusEl = document.getElementById("status");
     var toggle = document.getElementById("comments-toggle");
-    var toggleIcon = document.getElementById("comments-toggle-icon");
-    var toggleLabel = document.getElementById("comments-toggle-label");
     var countEl = document.getElementById("comments-count");
     var popover = document.getElementById("comment-popover");
     var popoverTitle = document.getElementById("comment-popover-title");
@@ -343,6 +339,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var connected = false;
     var activeCommentId = null;
     var currentTarget = null;
+    var newDraft = "";
     var drafts = Object.create(null);
     var busy = Object.create(null);
     var pending = Object.create(null);
@@ -431,7 +428,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
         : "open";
     }
     function safeComment(value) {
-      if (!value || typeof value !== "object") return null;
+      if (!value || typeof value !== "object" || value.filePath !== CONFIG.filePath) return null;
       var position = safePosition(value.position);
       var id = cleanString(value.id, 512);
       if (!id || !position) return null;
@@ -562,17 +559,17 @@ export function buildNewTabCommentsPreviewDocumentV2(
       panel.hidden = !open;
       pinsEl.hidden = !open;
       if (!open) {
-        activeCommentId = null;
-        currentTarget = null;
+        sortMenuOpen = false;
         hoverBox.style.display = "none";
-        activateTarget(null);
       }
+      activateTarget(open ? findComment(activeCommentId) || currentTarget : null);
       sendCommentMode();
       render();
     }
     function closePopover() {
       activeCommentId = null;
       currentTarget = null;
+      newDraft = "";
       hoverBox.style.display = "none";
       activateTarget(null);
       render();
@@ -623,13 +620,16 @@ export function buildNewTabCommentsPreviewDocumentV2(
       if (!target) return CONFIG.labels.comments;
       return target.label || target.text || target.elementId || CONFIG.labels.comment;
     }
+    function savingNewComment() {
+      return Object.keys(pending).some(function(id) { return pending[id].type === "save-comment"; });
+    }
     function submitNewComment() {
-      if (!currentTarget || !capabilities.canCreate) return;
-      var area = document.getElementById("new-comment-input");
-      var note = area ? area.value.trim() : "";
+      if (!currentTarget || !capabilities.canCreate || savingNewComment()) return;
+      var note = newDraft.trim();
       if (!note) return;
       var target = currentTarget;
       requestOperation("save-comment", { target:target, note:note }, function(comment) {
+        if (currentTarget !== target) return;
         if (comment) {
           upsertComment(comment);
           activeCommentId = comment.id;
@@ -642,6 +642,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
           activeCommentId = newest ? newest.id : null;
         }
         currentTarget = null;
+        newDraft = "";
         setStatus(CONFIG.labels.saved, false);
         render();
       });
@@ -880,6 +881,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       var area = el("textarea", "comment-popover-new-input");
       area.id = "new-comment-input";
       area.placeholder = CONFIG.labels.placeholder;
+      area.value = newDraft;
       area.setAttribute("aria-label", CONFIG.labels.placeholder);
       section.appendChild(area);
       if (capabilities.canCreate) {
@@ -889,8 +891,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
         cancel.addEventListener("click", closePopover);
         var submit = el("button", "primary", CONFIG.labels.comment);
         submit.type = "button";
-        submit.disabled = true;
-        area.addEventListener("input", function() { submit.disabled = !area.value.trim(); });
+        submit.disabled = savingNewComment() || !newDraft.trim();
+        area.addEventListener("input", function() {
+          newDraft = area.value;
+          submit.disabled = savingNewComment() || !newDraft.trim();
+        });
         area.addEventListener("compositionstart", function() { composingNew = true; });
         area.addEventListener("compositionend", function() { composingNew = false; });
         area.addEventListener("keydown", function(event) {
@@ -917,7 +922,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       var comment = findComment(activeCommentId);
       if (!comment && activeCommentId) activeCommentId = null;
       var target = comment || currentTarget;
-      if (!target) {
+      if (!commentMode || !target) {
         popover.hidden = true;
         return;
       }
@@ -1138,12 +1143,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
     }
     function renderLabels() {
       var unresolved = unresolvedCount();
-      toggleLabel.textContent = CONFIG.labels.comments;
-      toggleIcon.innerHTML = iconSvg("message");
-      toggle.setAttribute("aria-label", CONFIG.labels.comments);
-      toggle.title = CONFIG.labels.comments;
-      countEl.textContent = String(unresolved);
-      countEl.hidden = unresolved === 0;
+      var count = topLevel().filter(isUnresolved).length;
+      toggle.setAttribute("aria-label", CONFIG.labels.comments + (count > 0 ? " (" + count + ")" : ""));
+      toggle.title = commentMode ? CONFIG.labels.closeComments : CONFIG.labels.openComments;
+      countEl.textContent = count > 0 ? String(count) : "";
+      countEl.hidden = count === 0;
       panelTitle.textContent = CONFIG.labels.comments;
       panelTitleIcon.innerHTML = iconSvg("message");
       panelClose.innerHTML = iconSvg("close");
@@ -1334,7 +1338,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
       }
       if (data.type === "od:comment-target") {
         var target = safeTarget(data);
-        if (!target || !capabilities.canCreate) return;
+        if (!target || !commentMode || !capabilities.canCreate) return;
+        if (!currentTarget || target.elementId !== currentTarget.elementId) newDraft = "";
         currentTarget = target;
         activeCommentId = null;
         activateTarget(target);
@@ -1423,7 +1428,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
       document.removeEventListener("pointerup", endDrag);
       document.removeEventListener("pointercancel", endDrag);
     }
-    toggle.addEventListener("click", function() {
+    toggle.addEventListener("click", function(event) {
+      event.stopPropagation();
       if (!connected) postHost("ready", {});
       setCommentsOpen(!commentMode);
     });
@@ -1448,7 +1454,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
       renderSortMenu();
       sortMenuToggle.focus();
     });
-    panelClose.addEventListener("click", function() { setCommentsOpen(false); });
+    panelClose.addEventListener("click", function() {
+      setCommentsOpen(false);
+      toggle.focus();
+    });
     popoverClose.addEventListener("click", closePopover);
     popoverDrag.addEventListener("pointerdown", startDrag);
     popover.addEventListener("keydown", function(event) {
@@ -1459,7 +1468,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     });
     frame.addEventListener("load", function() {
       sendCommentMode();
-      activateTarget(findComment(activeCommentId) || currentTarget);
+      if (commentMode) activateTarget(findComment(activeCommentId) || currentTarget);
     });
     window.addEventListener("message", handleFrameMessage);
     window.addEventListener("resize", positionPopover);

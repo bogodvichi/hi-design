@@ -4459,6 +4459,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.jsxModuleBody': string;
   'fileViewer.jsxModuleCta': string;
   'fileViewer.comment': string;
+  'fileViewer.openComments': string;
+  'fileViewer.closeComments': string;
   'fileViewer.edit': string;
   'fileViewer.draw': string;
   'fileViewer.mark': string;

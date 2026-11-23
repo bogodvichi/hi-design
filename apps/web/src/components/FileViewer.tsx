@@ -286,7 +286,7 @@ import {
 } from '../collab/collab-context';
 import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMembers';
 import { applyPodMemberRemoval } from '../lib/pod-members';
-import { AnnotationHoverPopover, BoardComposerPopover } from './BoardComposerPopover';
+import { AnnotationHoverPopover, BoardComposerPopover, type BoardComposerDraft } from './BoardComposerPopover';
 import {
   OD_PREVIEW_KEEP_ALIVE,
   PooledIframe,
@@ -2421,16 +2421,18 @@ export function LiveArtifactViewer({
         </div>
       )}
       {inTabPresent ? (
-        <button
-          type="button"
-          className="present-exit-btn"
-          data-preview-overlay-button=""
-          onClick={() => setInTabPresent(false)}
-          title={t('common.exitFullscreen')}
-          aria-label={t('common.exitFullscreen')}
-        >
-          <Icon name="close" size={14} />
-        </button>
+        <div data-preview-overlay-toolbar="">
+          <button
+            type="button"
+            className="present-exit-btn"
+            data-preview-overlay-button=""
+            onClick={() => setInTabPresent(false)}
+            title={t('common.exitFullscreen')}
+            aria-label={t('common.exitFullscreen')}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
       ) : null}
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className="viewer-toolbar-left">
@@ -4410,6 +4412,16 @@ function commentActivityAt(comment: PreviewComment): number {
 
 function commentCreatedAt(comment: PreviewComment): number {
   return Number.isFinite(comment.createdAt) ? comment.createdAt : commentActivityAt(comment);
+}
+
+function sameCommentDraftTarget(
+  current: PreviewCommentSnapshot | null | undefined,
+  target: PreviewCommentSnapshot,
+): boolean {
+  return current?.filePath === target.filePath
+    && current.elementId === target.elementId
+    && current.slideIndex === target.slideIndex
+    && current.selectionKind === target.selectionKind;
 }
 
 /**
@@ -9643,6 +9655,26 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     [],
   );
   const [activeCommentTarget, setActiveCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
+  const activeCommentTargetRef = useRef(activeCommentTarget);
+  useLayoutEffect(() => {
+    activeCommentTargetRef.current = activeCommentTarget;
+  }, [activeCommentTarget]);
+  const readCommentComposerDraftRef = useRef<(() => BoardComposerDraft) | null>(null);
+  const pausedCommentRef = useRef<{
+    projectId: string;
+    target: PreviewCommentSnapshot;
+    commentId: string | null;
+    note: string;
+    queuedNotes: string[];
+    images: File[];
+    attachments: PreviewCommentAttachment[];
+    draft?: BoardComposerDraft;
+  } | null>(null);
+  const resumedCommentDraftRef = useRef<{
+    target: PreviewCommentSnapshot;
+    commentId: string | null;
+    draft: BoardComposerDraft;
+  } | null>(null);
   const [hoveredCommentTarget, setHoveredCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
   // True while the pointer is physically over the floating hover card. The card
   // sits on top of the preview iframe, so reaching it makes the iframe fire a
@@ -11082,6 +11114,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // freezes on a file/project switch so the new artifact renders live, the way
   // manualEditFrozenSource is reset just above.
   useEffect(() => {
+    pausedCommentRef.current = null;
+    resumedCommentDraftRef.current = null;
     frozenPreviewSrcUrlRef.current = null;
     setAnnotationFrozenSource(null);
     setDrawOverlayOpen(false);
@@ -12890,8 +12924,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         });
         setActiveCommentTarget((current) => {
           if (!current) return null;
-          if (current.selectionKind === 'pod') return current;
+          if (current.selectionKind === 'pod' || current.elementId.startsWith('pin-')) return current;
           const updated = next.get(current.elementId);
+          if (!updated && sameCommentDraftTarget(resumedCommentDraftRef.current?.target, current)) return current;
           if (!updated || !isValidCommentOverlayPosition(updated.position)) return null;
           const retained = retainCommentHoverPoint(current, updated);
           return commentSnapshotEqual(current, retained) ? current : retained;
@@ -12974,6 +13009,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           return new Map(current).set(snapshot.elementId, snapshot);
         });
         if (shouldOpenComposer) {
+          resumedCommentDraftRef.current = null;
           setActivePreviewCommentId(null);
           setCommentDraft('');
           setQueuedBoardNotes([]);
@@ -14461,11 +14497,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   function closeInTabPresentation() {
     if (presentationCommentActivatedRef.current) {
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      setCommentPanelOpen(false);
-      clearBoardComposer();
-      presentationCommentActivatedRef.current = false;
+      closeCommentMode();
     }
     setInTabPresent(false);
     setPresentFullscreenPending(false);
@@ -14538,6 +14570,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       currentMemberId: commentAuthorSelf?.memberId ?? null,
       labels: {
         comments: t('chat.tabComments'),
+        openComments: t('fileViewer.openComments'),
+        closeComments: t('fileViewer.closeComments'),
         comment: t('chat.comments.comment'),
         placeholder: t('chat.comments.placeholder'),
         empty: t('chat.comments.emptySaved'),
@@ -15044,6 +15078,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // Read-only viewer of a team-shared project can preview but not inspect source.
     if (viewerOnly && nextMode === 'source') return;
     if (nextMode === 'source') {
+      if (commentPanelOpen) closeCommentMode();
       setDrawOverlayOpen(false);
       const identity = currentSourceIdentityRef.current;
       setSourceModeFailureIdentity(null);
@@ -15063,15 +15098,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function activateBoardPicker(nextTool: BoardTool) {
-    clearBoardComposer();
+    closeCommentMode();
     fireArtifactToolbarClick(nextTool === 'pod' ? 'pods' : 'comment');
-    setCommentPanelOpen(false);
-    setCommentCreateMode(false);
     activateBoard(nextTool);
     setAgentToolsOpen(false);
   }
 
  function clearBoardComposer() {
+    resumedCommentDraftRef.current = null;
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
     setHoveredPodMemberId(null);
@@ -15086,6 +15120,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
  }
 
   function activatePreviewComment(comment: PreviewComment) {
+    resumedCommentDraftRef.current = null;
     const snapshot = liveSnapshotForComment(comment, liveCommentTargets) ?? {
       filePath: comment.filePath,
       elementId: comment.elementId,
@@ -15140,10 +15175,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     void capturePreviewScrollPosition();
     const activateDraw = () => {
-      setCommentPanelOpen(false);
-      setCommentCreateMode(false);
-      setBoardMode(false);
-      clearBoardComposer();
+      closeCommentMode();
       setInspectMode(false);
       setMode('preview');
       setDrawOverlayOpen(true);
@@ -15158,15 +15190,39 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     activateDraw();
   }
 
-  function activateCommentCreateTool(returnFocusTarget?: HTMLElement | null) {
+  function closeCommentMode() {
+    if (commentCreateMode && activeCommentTarget) {
+      const draft = readCommentComposerDraftRef.current?.();
+      const existing = activeComposerComment;
+      const hasDraft = (existing ? commentDraft !== existing.note : Boolean(commentDraft))
+        || queuedBoardNotes.length > 0 || boardImages.length > 0
+        || Boolean(draft?.reply || draft?.replyFiles.length || draft?.editingReplyKey);
+      if (hasDraft) {
+        pausedCommentRef.current = {
+          projectId,
+          target: activeCommentTarget,
+          commentId: activePreviewCommentId,
+          note: commentDraft,
+          queuedNotes: queuedBoardNotes,
+          images: boardImages,
+          attachments: activeCommentExistingAttachments,
+          draft,
+        };
+      }
+    }
+    presentationCommentActivatedRef.current = false;
+    setBoardMode(false);
+    setCommentCreateMode(false);
+    setCommentPanelOpen(false);
+    clearBoardComposer();
+  }
+
+  function toggleCommentMode(returnFocusTarget?: HTMLElement | null) {
     if (returnFocusTarget) commentPanelReturnFocusRef.current = returnFocusTarget;
     fireArtifactToolbarClick('comment');
     void capturePreviewScrollPosition();
-    if (boardMode && commentCreateMode) {
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      setCommentPanelOpen(false);
-      clearBoardComposer();
+    if (commentPanelOpen) {
+      closeCommentMode();
       closeArtifactToolMenus();
       return;
     }
@@ -15175,7 +15231,24 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       setCommentPanelOpen(true);
       setCommentSidePanelCollapsed(false);
       setCommentCreateMode(true);
-      if (!activeCommentTarget) clearBoardComposer();
+      const paused = pausedCommentRef.current;
+      pausedCommentRef.current = null;
+      if (paused?.projectId === projectId && paused.target.filePath === file.name
+        && (!paused.commentId || previewComments.some((comment) => comment.id === paused.commentId))
+        && commentVisibleOnDeckSlide(paused.target, effectiveDeck ? slideState?.active ?? null : null)
+      ) {
+        setActiveCommentTarget(paused.target);
+        setActivePreviewCommentId(paused.commentId);
+        setCommentDraft(paused.note);
+        setQueuedBoardNotes(paused.queuedNotes);
+        setBoardImages(paused.images);
+        setActiveCommentExistingAttachments(paused.attachments);
+        if (paused.draft) {
+          resumedCommentDraftRef.current = { target: paused.target, commentId: paused.commentId, draft: paused.draft };
+        }
+      } else if (!activeCommentTarget) {
+        clearBoardComposer();
+      }
       setInspectMode(false);
       setDrawOverlayOpen(false);
       setMode('preview');
@@ -15191,35 +15264,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     activateCommentCreate();
   }
 
-  function togglePresentCommentMode(returnFocusTarget?: HTMLElement | null) {
-    if (returnFocusTarget) commentPanelReturnFocusRef.current = returnFocusTarget;
-    if (boardMode && commentCreateMode) {
-      fireArtifactToolbarClick('comment');
-      void capturePreviewScrollPosition();
-      presentationCommentActivatedRef.current = false;
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      setCommentPanelOpen(false);
-      clearBoardComposer();
-      closeArtifactToolMenus();
-      return;
-    }
-    activateCommentCreateTool(returnFocusTarget);
-  }
-
   function dismissFloatingCommentPanel() {
     pendingCommentPanelFocusRef.current =
       commentPanelReturnFocusRef.current
       ?? commentPanelToggleRef.current
       ?? toolbarMoreTriggerRef.current;
-    setCommentPanelOpen(false);
-    // Dismissing the panel must not close an active composer popover. The
-    // panel may have been opened from that popover's View all comments action,
-    // so tearing down board mode here would interrupt composition.
-    if (activeCommentTarget) return;
-    setCommentCreateMode(false);
-    setBoardMode(false);
-    clearBoardComposer();
+    if (!commentCreateMode && activeCommentTarget) {
+      setCommentPanelOpen(false);
+      return;
+    }
+    closeCommentMode();
   }
 
   function activateManualEditTool() {
@@ -15229,10 +15283,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!manualEditMode) {
       if (manualEditActivationPendingRef.current) return;
       const enterManualEditMode = () => {
-        setCommentPanelOpen(false);
-        setCommentCreateMode(false);
-        setBoardMode(false);
-        clearBoardComposer();
+        closeCommentMode();
         setInspectMode(false);
         setDrawOverlayOpen(false);
         setMode('preview');
@@ -15344,13 +15395,23 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         (attachment) => !completedIds.has(attachment.id),
       );
       if (pending.length === 0 && commentSendSucceeded(result)) {
-        clearBoardComposer();
+        if (sameCommentDraftTarget(pausedCommentRef.current?.target, activeCommentTarget)) pausedCommentRef.current = null;
+        if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) clearBoardComposer();
         return;
       }
       if (completedIds.size === 0) return;
-      setQueuedBoardNotes(pending.map((attachment) => attachment.comment));
-      setCommentDraft('');
-      setBoardImages([]);
+      const remainingNotes = pending.map((attachment) => attachment.comment);
+      const paused = pausedCommentRef.current;
+      if (paused && sameCommentDraftTarget(paused.target, activeCommentTarget)) {
+        paused.queuedNotes = remainingNotes;
+        paused.note = '';
+        paused.images = [];
+      }
+      if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) {
+        setQueuedBoardNotes(remainingNotes);
+        setCommentDraft('');
+        setBoardImages([]);
+      }
     } finally {
       setSendingBoardBatch(false);
     }
@@ -15372,11 +15433,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         activeComposerComment?.id,
       );
       if (saved) {
-        clearBoardComposer();
-        setActiveCommentExistingAttachments(saved.attachments ?? []);
-        setBoardMode(true);
-        setCommentCreateMode(true);
-        setActivePreviewCommentId(saved.id);
+        if (sameCommentDraftTarget(pausedCommentRef.current?.target, activeCommentTarget)) pausedCommentRef.current = null;
+        if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) {
+          clearBoardComposer();
+          setActiveCommentExistingAttachments(saved.attachments ?? []);
+          setBoardMode(true);
+          setCommentCreateMode(true);
+          setActivePreviewCommentId(saved.id);
+        }
         setCommentSavedToast(isFreePin ? t('chat.comments.pinSavedToast') : t('chat.comments.savedToast'));
       }
     } finally {
@@ -16197,6 +16261,9 @@ async function openReviewListModal() {
     () => allProjectComments.filter((comment) => !comment.parentId),
     [allProjectComments],
   );
+  const commentButtonCount = allProjectTopLevelComments.filter(
+    (comment) => comment.filePath === file.name && comment.status !== 'resolved',
+  ).length;
  // The right-side comment panel lists top-level threads only; nested replies
  // appear inline under their parent when that thread is expanded.
  const topLevelSideComments = useMemo(
@@ -16682,6 +16749,10 @@ async function openReviewListModal() {
   const commentComposerNode = boardMode && activeCommentTarget && activeCommentTargetVisible ? (
     <BoardComposerPopover
       target={activeCommentTarget}
+      initialDraft={resumedCommentDraftRef.current?.commentId === activePreviewCommentId
+        && sameCommentDraftTarget(resumedCommentDraftRef.current.target, activeCommentTarget)
+        ? resumedCommentDraftRef.current.draft : undefined}
+      draftReaderRef={readCommentComposerDraftRef}
       existing={activeComposerComment}
       canEditComment={canEditActiveComment}
       canDeleteComment={canDeleteActiveComment}
@@ -16873,6 +16944,7 @@ async function openReviewListModal() {
       // collapse — forcing `false` here made every click a no-op.
       collapsed={commentSidePanelCollapsed}
       onCollapsedChange={setCommentSidePanelCollapsed}
+      onDismiss={commentPortalId ? dismissFloatingCommentPanel : undefined}
       onToggleSelect={(commentId) => {
         setSelectedSideCommentIds((current) => {
           const next = new Set(current);
@@ -16963,6 +17035,7 @@ async function openReviewListModal() {
       strokePoints={strokePoints}
       activeSlideIndex={effectiveDeck ? slideState?.active ?? null : null}
       onOpenComment={(comment, snapshot) => {
+        resumedCommentDraftRef.current = null;
         setCommentPanelOpen(true);
         setCommentSidePanelCollapsed(false);
         setCommentCreateMode(true);
@@ -17063,8 +17136,8 @@ async function openReviewListModal() {
           present={showPreviewToolbarControls && showPresent ? {
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
-          comments={showPreviewToolbarControls ? { active: boardMode && commentCreateMode, count: allProjectTopLevelComments.length,
-            ref: commentPanelToggleRef, onClick: activateCommentCreateTool } : undefined}
+          comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
+            ref: commentPanelToggleRef, onClick: toggleCommentMode } : undefined}
           share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog,
             title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
           openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete}
@@ -17828,7 +17901,7 @@ async function openReviewListModal() {
           <div ref={presentStageRef} className="present-stage">
             {/* This toolbar lives inside the stage so it stays anchored to the
                 top-right corner of the page while the comment dock opens. */}
-            <div className="present-toolbar">
+            <div className="present-toolbar" data-preview-overlay-toolbar="">
               <button
                 type="button"
                 className="present-exit-btn"
@@ -17843,10 +17916,9 @@ async function openReviewListModal() {
                 className="present-comment-toggle"
                 data-testid="present-comment-toggle"
                 data-preview-overlay-button=""
-                count={allProjectTopLevelComments.length}
-                active={boardMode && commentCreateMode}
-                title={boardMode && commentCreateMode ? t('fileViewer.exitComment') : t('fileViewer.comment')}
-                onClick={(event) => togglePresentCommentMode(event.currentTarget)}
+                count={commentButtonCount}
+                active={commentPanelOpen}
+                onClick={(event) => toggleCommentMode(event.currentTarget)}
               />
             </div>
             {effectiveDeck || !useUrlLoadPreview || boardMode ? (

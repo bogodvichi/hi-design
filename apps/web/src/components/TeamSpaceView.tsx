@@ -543,16 +543,18 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
                     {t('teamSpace.fullscreenEscHint')}
                   </div>
                 ) : null}
-                <button
-                  type="button"
-                  className={styles.fullscreenExitButton}
-                  data-preview-overlay-button=""
-                  onClick={toggleDeliverablesFullscreen}
-                  title={t('common.exitFullscreen')}
-                  aria-label={t('common.exitFullscreen')}
-                >
-                  <Icon name="close" size={14} />
-                </button>
+                <div data-preview-overlay-toolbar="">
+                  <button
+                    type="button"
+                    className={styles.fullscreenExitButton}
+                    data-preview-overlay-button=""
+                    onClick={toggleDeliverablesFullscreen}
+                    title={t('common.exitFullscreen')}
+                    aria-label={t('common.exitFullscreen')}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
               </>
             ) : null}
           </div>

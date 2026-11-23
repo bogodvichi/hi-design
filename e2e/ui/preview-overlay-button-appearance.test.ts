@@ -58,17 +58,42 @@ for (const lateGlobals of [false, true]) {
       ${lateGlobals ? '' : `<style>${PREVIEW_OVERLAY_BUTTON_CSS}</style>`}
       <style>${surfaceCss}
         body { margin: 0; padding: 40px; }
-        .sample { position: relative; display: block; height: 120px; width: 400px; margin-bottom: 20px; }
+        .sample { display: block; height: 120px; width: 400px; margin-bottom: 20px; }
+        .sample:not(.live-artifact-viewer) { position: relative; }
         .sample .present-stage { height: 100%; }
-        .sample button[data-preview-overlay-button] { position: relative; top: auto; right: auto; }
       </style>
       <div id="outside" style="width:30px;height:30px">Outside</div>
       <button id="ordinary" type="button">Ordinary button</button>
-      <section class="sample present-overlay"><div class="present-stage"><button id="presentation" type="button" class="present-comment-toggle" data-preview-overlay-button aria-pressed="false">Comments</button></div></section>
-      <section class="sample"><button id="project" type="button" class="fullscreenExitButton" data-preview-overlay-button aria-pressed="false">Exit project</button></section>
-      <section class="sample viewer"><button id="live" type="button" class="present-exit-btn" data-preview-overlay-button aria-pressed="false">Exit live</button></section>
-      <section class="sample toolbar"><button id="new-tab" type="button" data-preview-overlay-button aria-pressed="false">New tab comments</button></section>
+      <section class="sample present-overlay"><div class="present-stage"><div class="present-toolbar" data-preview-overlay-toolbar>
+        <button id="presentation-exit" type="button" class="present-exit-btn" data-preview-overlay-button aria-label="Exit"></button>
+        <button id="presentation" type="button" class="present-comment-toggle" data-preview-overlay-button aria-pressed="false">Comments 12</button>
+      </div></div><aside class="comment-side-dock" hidden></aside></section>
+      <section class="sample deliverablesSurface"><div data-preview-overlay-toolbar><button id="project" type="button" class="fullscreenExitButton" data-preview-overlay-button aria-pressed="false">Exit project</button></div></section>
+      <section class="sample viewer live-artifact-viewer is-tab-present"><div data-preview-overlay-toolbar><button id="live" type="button" class="present-exit-btn" data-preview-overlay-button aria-pressed="false">Exit live</button></div></section>
+      <section class="sample"><div class="toolbar" data-preview-overlay-toolbar><button id="new-tab" type="button" data-preview-overlay-button aria-pressed="false">New tab comments</button></div></section>
+      <section class="sample ds-modal-stage-iframe"><div id="modal-controls" data-preview-overlay-toolbar>
+        <button type="button" class="ds-modal-stage-fullscreen" aria-label="Fullscreen"></button>
+      </div></section>
     `);
+
+    for (const id of ['presentation-exit', 'project', 'live', 'new-tab']) {
+      const insets = await page.locator(`#${id}`).evaluate(button => {
+        const control = button.getBoundingClientRect();
+        const stage = button.parentElement!.parentElement!.getBoundingClientRect();
+        return { top: control.top - stage.top, right: stage.right - control.right };
+      });
+      expect(insets).toEqual({ top: 30, right: 30 });
+    }
+    const exit = (await page.locator('#presentation-exit').boundingBox())!;
+    const comment = (await page.locator('#presentation').boundingBox())!;
+    expect(comment.y - (exit.y + exit.height)).toBe(8);
+    expect(comment.x + comment.width).toBe(exit.x + exit.width);
+    const modalInsets = await page.locator('#modal-controls').evaluate(controls => {
+      const group = controls.getBoundingClientRect();
+      const stage = controls.parentElement!.getBoundingClientRect();
+      return { top: group.top - stage.top, right: stage.right - group.right };
+    });
+    expect(modalInsets).toEqual({ top: 30, right: 30 });
 
     await page.locator('#ordinary').hover();
     await expect(page.locator('#ordinary')).toHaveCSS('background-color', 'rgb(237, 237, 237)');
@@ -107,8 +132,20 @@ for (const lateGlobals of [false, true]) {
       await expect(button).toHaveCSS('color', 'rgba(255, 255, 255, 0.8)');
       await button.blur();
     }
-    await page.locator('.present-stage').hover({ position: { x: 300, y: 70 } });
+    await page.locator('.present-stage').hover({ position: { x: 100, y: 70 } });
     await expect(page.locator('#presentation')).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.4)');
     await page.screenshot({ path: testInfo.outputPath('preview-controls-default.png') });
+
+    if (!lateGlobals) {
+      await page.setViewportSize({ width: 640, height: 640 });
+      const dock = page.locator('.present-overlay .comment-side-dock');
+      await dock.evaluate(element => {
+        element.parentElement!.style.height = '240px';
+        element.removeAttribute('hidden');
+      });
+      const dockBounds = (await dock.boundingBox())!;
+      const commentBounds = (await page.locator('#presentation').boundingBox())!;
+      expect(dockBounds.y - (commentBounds.y + commentBounds.height)).toBe(8);
+    }
   });
 }

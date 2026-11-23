@@ -10569,7 +10569,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
   });
 
-  it('shows the open comment count beside the comments icon', () => {
+  it('counts unresolved top-level comments for the current file beside the comments icon', () => {
     const openComment: PreviewComment = {
       id: 'comment-open',
       projectId: 'project-1',
@@ -10594,6 +10594,11 @@ describe('FileViewer tweaks toolbar', () => {
     const resolvedComment: PreviewComment = {
       ...openComment,
       id: 'comment-resolved',
+      status: 'resolved',
+    };
+    const applyingComment: PreviewComment = {
+      ...openComment,
+      id: 'comment-applying',
       status: 'applying',
     };
 
@@ -10603,13 +10608,16 @@ describe('FileViewer tweaks toolbar', () => {
         projectKind="prototype"
         file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
-        previewComments={[openComment, otherFileComment, resolvedComment]}
+        previewComments={[
+          openComment, otherFileComment, resolvedComment, applyingComment,
+          { ...openComment, id: 'comment-reply', parentId: openComment.id },
+        ]}
       />,
     );
 
     const commentsButton = screen.getByTestId('chrome-comment-panel-toggle');
-    expect(commentsButton.textContent).toBe('');
-    expect(commentsButton.getAttribute('aria-label')).toBe('Comments (3)');
+    expect(commentsButton.textContent).toBe('2');
+    expect(commentsButton.getAttribute('aria-label')).toBe('Comments (2)');
     expect(
       screen.getByTestId('manual-edit-mode-toggle').compareDocumentPosition(commentsButton) &
         Node.DOCUMENT_POSITION_FOLLOWING,

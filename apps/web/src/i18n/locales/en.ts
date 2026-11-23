@@ -3636,6 +3636,8 @@ export const en: Dict = {
   'fileViewer.jsxModuleBody': 'This file is a component module loaded by another page.',
   'fileViewer.jsxModuleCta': 'Open the page that renders it:',
   'fileViewer.comment': 'Comment',
+  'fileViewer.openComments': 'Open comments',
+  'fileViewer.closeComments': 'Close comments',
   'fileViewer.edit': 'Edit',
   'fileViewer.draw': 'Draw',
   'fileViewer.mark': 'Mark',

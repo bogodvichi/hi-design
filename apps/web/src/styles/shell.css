@@ -1714,11 +1714,13 @@ body:has(.artifact-version-panel) .ws-tabs-file-actions-before {
 .viewer.is-tab-present .viewer-body {
   inset: 0;
 }
-.viewer .present-exit-btn {
-  position: absolute;
-  top: 12px;
-  right: 12px;
+.live-artifact-viewer.is-tab-present {
+  position: relative;
+}
+.viewer.is-tab-present > [data-preview-overlay-toolbar] {
   z-index: 50;
+}
+.viewer .present-exit-btn {
   width: 30px;
   height: 30px;
   border-radius: 50%;

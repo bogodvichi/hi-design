@@ -140,11 +140,11 @@
 
 /* These controls live inside the fullscreen element so they survive native
    fullscreen, where the page-level toolbar is clipped out of view. */
-.fullscreenExitButton {
-  position: absolute;
-  top: 12px;
-  right: 12px;
+.deliverablesSurface > [data-preview-overlay-toolbar] {
   z-index: 2;
+}
+
+.fullscreenExitButton {
   display: inline-flex;
   align-items: center;
   justify-content: center;

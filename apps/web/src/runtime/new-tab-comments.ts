@@ -37,6 +37,8 @@ const STYLE_KEYS: Array<keyof PreviewAnnotationStyle> = [
 
 export interface NewTabCommentLabels {
   comments: string;
+  openComments: string;
+  closeComments: string;
   comment: string;
   placeholder: string;
   empty: string;

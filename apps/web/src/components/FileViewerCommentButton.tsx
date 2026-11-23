@@ -7,13 +7,15 @@ interface FileViewerCommentButtonProps extends ButtonHTMLAttributes<HTMLButtonEl
   count: number;
   active?: boolean;
   tooltip?: string;
+  'data-preview-overlay-button'?: '';
 }
 
 /** Shared comment icon, count and toggle semantics for viewer and presentation. */
 export const FileViewerCommentButton = forwardRef<HTMLButtonElement, FileViewerCommentButtonProps>(
-  function FileViewerCommentButton({ count, active = false, tooltip, className = '', ...props }, ref) {
+  function FileViewerCommentButton({ count, active = false, tooltip, className = '', onClick, ...props }, ref) {
     const t = useT();
     const label = t('chat.tabComments');
+    const actionLabel = tooltip ?? t(active ? 'fileViewer.closeComments' : 'fileViewer.openComments');
     return (
       <button
         {...props}
@@ -22,8 +24,14 @@ export const FileViewerCommentButton = forwardRef<HTMLButtonElement, FileViewerC
         className={`${className}${active ? ' active' : ''}`}
         aria-label={count > 0 ? `${label} (${count})` : label}
         aria-pressed={active}
-        data-tooltip={active ? t('fileViewer.exitComment') : tooltip ?? label}
+        aria-expanded={active}
+        data-tooltip={actionLabel}
         data-tooltip-placement="bottom"
+        title={props['data-preview-overlay-button'] !== undefined ? actionLabel : undefined}
+        onClick={(event) => {
+          event.stopPropagation();
+          onClick?.(event);
+        }}
       >
         <RemixIcon name="message-3-line" size={16} />
         {count > 0 ? <span className={styles.commentCount} aria-hidden="true">{count}</span> : null}

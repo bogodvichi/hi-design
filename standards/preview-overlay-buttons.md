@@ -9,6 +9,8 @@
 - 新标签页预览画面上的工具按钮，目前为评论按钮。
 - 动态成果物标签页演示的退出按钮。
 
+预览弹窗中悬停显示的全屏按钮也使用统一位置，沿用弹窗自己的显示和交互样式。
+
 普通查看工具栏、主操作按钮、评论面板内部的发送/筛选/关闭按钮，继续遵循各自已有规范；只有覆盖在预览画面上的浮层操作归入本类别。
 
 ## 统一外观与状态
@@ -24,18 +26,22 @@
 - 悬停只作用于鼠标所在的按钮，鼠标进入演示区域或工具栏空白处不影响按钮颜色。
 - 按下立即呈现与悬停一致的背景和图标样式，不执行普通按钮的向下位移；评论选中时，无论鼠标是否悬停都保持背景 70%、图标 100% 的不透明度。
 - 背景和前景的默认/悬停过渡使用共享实现的 200ms 渐变；按下及选中立即生效。
-- 各入口可以维护尺寸、圆角、位置、间距和图标尺寸，不得另写背景、前景透明度、描边、投影及状态颜色。当前标签页演示沿用已确认的 40px 按钮基础尺寸、20px 图标、关闭在上/评论在下、右对齐及上/右 30px 间距。
+- 各入口共用浮层位置。按钮组锚定在预览画面右上角，距上边和右边各 30px，遇到设备安全区时在安全区内再留 30px。图标与数字组成的按钮变宽时仍保持右对齐。
+- 多个按钮纵向排列，退出或关闭在上、评论在下，间距 8px。只有一个按钮时使用右上角首位。窄屏的浮动评论面板从按钮组下方展开。
+- 各入口可以维护尺寸、圆角和图标尺寸。标签页演示和新标签页评论按钮使用 40px 基础尺寸和 20px 图标。
 
 ## 接入要求
 
 共享实现由 [`PreviewOverlayStyles` 和 `PREVIEW_OVERLAY_BUTTON_CSS`](../packages/components/src/preview-overlay-styles.tsx) 唯一维护，通过 `@open-design/components` 导出。新增或修改上述入口时必须复用，禁止复制一套局部颜色规则。
 
-React 宿主在 [`AppEntry`](../apps/web/src/AppEntry.tsx) 挂载一次 `PreviewOverlayStyles`，每个按钮必须显式使用 `data-preview-overlay-button` 标记其控件类别：
+React 宿主在 [`AppEntry`](../apps/web/src/AppEntry.tsx) 挂载一次 `PreviewOverlayStyles`。浮层按钮放在预览画面内的 `data-preview-overlay-toolbar` 容器中，由共享样式定位。每个按钮使用 `data-preview-overlay-button` 标记：
 
 ```tsx
-<button type="button" data-preview-overlay-button="" aria-label={exitLabel} onClick={onExit}>
-  {exitIcon}
-</button>
+<div data-preview-overlay-toolbar="">
+  <button type="button" data-preview-overlay-button="" aria-label={exitLabel} onClick={onExit}>
+    {exitIcon}
+  </button>
+</div>
 ```
 
 评论等切换按钮通过 `aria-pressed` 表达选中状态。原生独立 HTML 预览在文档样式中嵌入同一个 `PREVIEW_OVERLAY_BUTTON_CSS`，按钮使用相同标记；见[新标签页预览接入](../apps/web/src/runtime/new-tab-comments-wrapper.ts)。
@@ -44,4 +50,4 @@ React 宿主在 [`AppEntry`](../apps/web/src/AppEntry.tsx) 挂载一次 `Preview
 
 ## 验证
 
-使用[浏览器样式集成测试](../e2e/ui/preview-overlay-button-appearance.test.ts)验证默认、真实鼠标悬停/按下、选中和键盘焦点，并覆盖全局样式先加载、后加载两种情况。测试同时确认普通按钮规则不再匹配预览浮层按钮，以及普通按钮自身行为保持一致。
+使用[浏览器样式集成测试](../e2e/ui/preview-overlay-button-appearance.test.ts)验证右上角偏移、按钮间距、默认、真实鼠标悬停/按下、选中和键盘焦点，并覆盖全局样式先加载、后加载两种情况。测试同时确认普通按钮规则不再匹配预览浮层按钮，以及普通按钮自身行为保持一致。

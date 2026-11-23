@@ -1,5 +1,19 @@
-/** Shared appearance for controls floating over previews, including standalone HTML. */
+/** Shared appearance and placement for controls floating over previews. */
 export const PREVIEW_OVERLAY_BUTTON_CSS = `
+:root {
+  --od-preview-overlay-inset: 30px;
+  --od-preview-overlay-gap: 8px;
+}
+:where([data-preview-overlay-toolbar]) {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-inset));
+  right: calc(env(safe-area-inset-right, 0px) + var(--od-preview-overlay-inset));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--od-preview-overlay-gap);
+}
+
 /* Preview controls are excluded from ordinary button defaults. */
 :where(button[data-preview-overlay-button]) {
   font: inherit;
@@ -28,7 +42,7 @@ button[data-preview-overlay-button]:not(:disabled)[aria-pressed="true"] {
 }
 `;
 
-/** Mount once in the host document; dimensions and placement belong to each surface. */
+/** Mount once in each host document. Surfaces own button sizes and stacking order. */
 export function PreviewOverlayStyles() {
   return <style data-od-preview-overlay-controls="">{PREVIEW_OVERLAY_BUTTON_CSS}</style>;
 }

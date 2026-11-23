@@ -168,14 +168,15 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
-  it.each([0, 2])('shares the toolbar comment icon and count (%i), opens comment mode and switches URL-load HTML to bridge-enabled srcdoc', async (count) => {
+  it.each([0, 1])('shares the toolbar comment icon and count (%i), opens comment mode and switches URL-load HTML to bridge-enabled srcdoc', async (count) => {
     const projectId = 'project-presentation-comments-render-mode';
     installFetchMock(projectId);
 
     render(
       <Wrap>
         <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
-          previewComments={count === 0 ? [] : [savedComment(), otherPageComment(), replyComment({
+          previewComments={count === 0 ? [] : [
+            savedComment(), otherPageComment(), { ...savedComment(), id: 'resolved', status: 'resolved' }, replyComment({
             id: 'reply-count', note: 'Reply is not counted', createdAt: 20,
             authorDisplayName: 'Reply author', authorAvatarUrl: '',
           })]} />
@@ -200,6 +201,7 @@ describe('FileViewer presentation comments', () => {
     expect(commentToggle.textContent).toBe(count > 0 ? String(count) : '');
     expect(commentToggle.textContent).toBe(toolbarCommentToggle.textContent);
     expect(commentToggle.getAttribute('aria-label')).toBe(toolbarCommentToggle.getAttribute('aria-label'));
+    expect(commentToggle).toHaveAttribute('title', 'Open comments');
 
     fireEvent.click(commentToggle);
 
@@ -208,6 +210,7 @@ describe('FileViewer presentation comments', () => {
       expect(document.querySelector('.present-overlay [data-testid="comment-side-dock"]')).not.toBeNull();
     });
     expect(commentToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(commentToggle).toHaveAttribute('title', 'Close comments');
 
     const postMessage = vi.spyOn(presentationFrame().contentWindow!, 'postMessage');
     fireEvent.load(presentationFrame());
@@ -224,6 +227,35 @@ describe('FileViewer presentation comments', () => {
       expect(presentationFrame()).toHaveAttribute('data-od-render-mode', 'url-load');
     });
     expect(commentToggle).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('keeps an unsent comment draft across presentation comment toggles', async () => {
+    const projectId = 'project-presentation-comment-draft';
+    installFetchMock(projectId);
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} />
+      </Wrap>,
+    );
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
+    await enterPresentation();
+    const toggle = screen.getByTestId('present-comment-toggle');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(presentationFrame()).toHaveAttribute('data-od-render-mode', 'srcdoc'));
+    window.dispatchEvent(new MessageEvent('message', {
+      source: presentationFrame().contentWindow,
+      data: commentTarget('hero', 'Hero'),
+    }));
+    fireEvent.change(await screen.findByTestId('comment-popover-input'), {
+      target: { value: 'Continue this draft' },
+    });
+
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('comment-popover-input')).toBeNull();
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggle);
+    expect(await screen.findByTestId('comment-popover-input')).toHaveValue('Continue this draft');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
   });
 
   it.each([
