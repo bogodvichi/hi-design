@@ -168,13 +168,17 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
-  it('opens comment mode from the presentation overlay and switches URL-load HTML to the bridge-enabled srcdoc', async () => {
+  it.each([0, 2])('shares the toolbar comment icon and count (%i), opens comment mode and switches URL-load HTML to bridge-enabled srcdoc', async (count) => {
     const projectId = 'project-presentation-comments-render-mode';
     installFetchMock(projectId);
 
     render(
       <Wrap>
-        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} />
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          previewComments={count === 0 ? [] : [savedComment(), otherPageComment(), replyComment({
+            id: 'reply-count', note: 'Reply is not counted', createdAt: 20,
+            authorDisplayName: 'Reply author', authorAvatarUrl: '',
+          })]} />
       </Wrap>,
     );
 
@@ -184,12 +188,18 @@ describe('FileViewer presentation comments', () => {
     const buttons = overlay().querySelectorAll('button');
     expect(buttons[0]).toHaveClass('present-exit-btn');
     expect(buttons[1]).toHaveClass('present-comment-toggle');
+    expect(buttons[0]).toHaveAttribute('data-preview-overlay-button');
+    expect(buttons[1]).toHaveAttribute('data-preview-overlay-button');
     expect(presentationFrame()).toHaveAttribute('data-od-render-mode', 'url-load');
     const commentToggle = screen.getByTestId('present-comment-toggle');
-    expect(commentToggle.querySelector('svg.od-icon path')).toHaveAttribute(
+    expect(commentToggle.querySelector('svg path')).toHaveAttribute(
       'd',
-      REMIX_ICON_PATHS['chat-1-line'],
+      REMIX_ICON_PATHS['message-3-line'],
     );
+    const toolbarCommentToggle = screen.getByTestId('chrome-comment-panel-toggle');
+    expect(commentToggle.textContent).toBe(count > 0 ? String(count) : '');
+    expect(commentToggle.textContent).toBe(toolbarCommentToggle.textContent);
+    expect(commentToggle.getAttribute('aria-label')).toBe(toolbarCommentToggle.getAttribute('aria-label'));
 
     fireEvent.click(commentToggle);
 
@@ -346,7 +356,7 @@ describe('FileViewer presentation comments', () => {
     fireEvent.click(screen.getByTestId('present-comment-toggle'));
     await waitFor(() => expect(screen.getByTestId('comment-side-dock')).toBeTruthy());
 
-    const exit = within(overlay()).getAllByRole('button')[0]!;
+    const exit = within(overlay()).getByRole('button', { name: 'Exit presentation' });
     fireEvent.click(exit);
 
     await waitFor(() => {

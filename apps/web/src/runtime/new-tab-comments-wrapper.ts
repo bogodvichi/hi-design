@@ -1,4 +1,4 @@
-import { buildNativeScrollbarsScript } from '@open-design/components';
+import { buildNativeScrollbarsScript, PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
 import type { NewTabCommentWrapperOptions } from './new-tab-comments';
 
 function escapeHtmlAttribute(value: string): string {
@@ -68,9 +68,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
     .toolbar { position:absolute; z-index:20; top:12px; right:12px; display:flex; align-items:center; gap:8px; }
-    .toolbar button { position:relative; display:inline-flex; width:36px; height:36px; align-items:center; justify-content:center; padding:0; border:1px solid var(--border); border-radius:8px; background:rgb(255 255 255 / 95%); box-shadow:0 2px 10px rgb(15 23 42 / 10%); cursor:pointer; }
-    .toolbar button:hover { border-color:var(--border-strong); background:#fff; }
-    .toolbar button[aria-pressed="true"] { border-color:#93b4f7; background:#eef4ff; color:#1e4fae; }
+    .toolbar button { position:relative; display:inline-flex; width:36px; height:36px; align-items:center; justify-content:center; padding:0; border-radius:8px; cursor:pointer; }
     .toolbar .badge { position:absolute; top:-5px; right:-5px; display:inline-flex; min-width:17px; height:17px; padding:0 4px; align-items:center; justify-content:center; border:2px solid #fff; border-radius:999px; background:var(--comment-accent); color:#fff; font-size:10px; font-weight:700; line-height:1; }
     .toolbar svg { width:16px; height:16px; }
     .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
@@ -244,6 +242,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       .toolbar { top:8px; right:8px; }
       .panel { position:absolute; top:0; right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; }
     }
+    ${PREVIEW_OVERLAY_BUTTON_CSS}
   </style>
   <script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>
 </head>
@@ -254,7 +253,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       <div class="hover-box" id="hover-box"><div class="hover-label" id="hover-label"></div></div>
       <div class="pins" id="pins" hidden></div>
       <div class="toolbar">
-        <button id="comments-toggle" type="button" aria-pressed="false" aria-expanded="false" aria-controls="panel">
+        <button id="comments-toggle" data-preview-overlay-button="" type="button" aria-pressed="false" aria-expanded="false" aria-controls="panel">
           <span id="comments-toggle-icon" aria-hidden="true"></span>
           <span class="sr-only" id="comments-toggle-label"></span>
           <span class="badge" id="comments-count">0</span>

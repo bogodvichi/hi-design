@@ -6,6 +6,7 @@ import manualEditStyles from './ManualEditPanel.module.css';
 import { Button, Input, Select, ViewModeSwitch } from '@open-design/components';
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
+import { FileViewerCommentButton } from './FileViewerCommentButton';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
 import {
@@ -2423,6 +2424,7 @@ export function LiveArtifactViewer({
         <button
           type="button"
           className="present-exit-btn"
+          data-preview-overlay-button=""
           onClick={() => setInTabPresent(false)}
           title={t('common.exitFullscreen')}
           aria-label={t('common.exitFullscreen')}
@@ -17830,23 +17832,22 @@ async function openReviewListModal() {
               <button
                 type="button"
                 className="present-exit-btn"
+                data-preview-overlay-button=""
                 onClick={() => closeInTabPresentation()}
                 title={t('fileViewer.exitPresentation')}
                 aria-label={t('fileViewer.exitPresentation')}
               >
                 <Icon name="close" size={14} />
               </button>
-              <button
-                type="button"
-                className={`present-comment-toggle${boardMode && commentCreateMode ? ' active' : ''}`}
+              <FileViewerCommentButton
+                className="present-comment-toggle"
                 data-testid="present-comment-toggle"
-                aria-label={t('fileViewer.comment')}
-                title={t('fileViewer.comment')}
-                aria-pressed={boardMode && commentCreateMode}
+                data-preview-overlay-button=""
+                count={allProjectTopLevelComments.length}
+                active={boardMode && commentCreateMode}
+                title={boardMode && commentCreateMode ? t('fileViewer.exitComment') : t('fileViewer.comment')}
                 onClick={(event) => togglePresentCommentMode(event.currentTarget)}
-              >
-                <Icon name="comment" size={14} />
-              </button>
+              />
             </div>
             {effectiveDeck || !useUrlLoadPreview || boardMode ? (
               <iframe

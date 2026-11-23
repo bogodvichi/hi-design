@@ -15,6 +15,7 @@ import {
 } from '../../src/runtime/new-tab-comments';
 import { buildNewTabCommentsPreviewDocumentV2 } from '../../src/runtime/new-tab-comments-wrapper';
 import { avatarColorForDisplayName } from '../../src/utils/avatarColor';
+import { PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
 
 const FILE_PATH = 'pages/review.html';
 const OTHER_FILE_PATH = 'pages/other.html';
@@ -523,6 +524,8 @@ describe('new-tab comments wrapper', () => {
     );
 
     expect(wrapper).toContain('sandbox="allow-scripts"');
+    expect(wrapper).toContain(PREVIEW_OVERLAY_BUTTON_CSS);
+    expect(wrapper).toContain('id="comments-toggle" data-preview-overlay-button=""');
     expect(wrapper).not.toContain('allow-same-origin');
     expect(wrapper).toContain('data-od-new-tab-comments');
     expect(wrapper).toContain('"token":"token-1"');

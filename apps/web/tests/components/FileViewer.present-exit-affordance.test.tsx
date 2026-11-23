@@ -173,7 +173,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
 
     // The overlay covers everything; without a control of its own the user is
     // left with the OS window button, which quits the app.
-    const exit = overlay()!.querySelector('button');
+    const exit = overlay()!.querySelector('.present-exit-btn');
     expect(exit).not.toBeNull();
   });
 
@@ -197,7 +197,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     expect(frame).not.toBeNull();
     frame!.focus();
 
-    const exit = overlay()!.querySelector('button');
+    const exit = overlay()!.querySelector('.present-exit-btn');
     expect(exit).not.toBeNull();
     fireEvent.click(exit!);
 
@@ -232,7 +232,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
 
-    const exit = overlay()!.querySelector('button');
+    const exit = overlay()!.querySelector('.present-exit-btn');
     expect(exit).not.toBeNull();
     fireEvent.click(exit!);
 

@@ -1,5 +1,5 @@
-/* -------- Buttons --------------------------------------------------- */
-button {
+/* -------- Ordinary buttons (preview overlay controls own their styles) -------- */
+button:not(:where([data-preview-overlay-button])) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -23,9 +23,9 @@ button {
     transform var(--duration-faster, 100ms) var(--curve-easy-ease, ease),
     box-shadow var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease);
 }
-button:hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--border-strong); }
-button:active:not(:disabled) { transform: translateY(1px); }
-button:focus-visible {
+button:not(:where([data-preview-overlay-button])):hover:not(:disabled) { background: var(--bg-subtle); border-color: var(--border-strong); }
+button:not(:where([data-preview-overlay-button])):active:not(:disabled) { transform: translateY(1px); }
+button:not(:where([data-preview-overlay-button])):focus-visible {
   outline: none;
   background: var(--bg-subtle);
 }
@@ -38,21 +38,21 @@ button:focus-visible {
   outline-color: var(--border-strong) !important;
 }
 
-button.primary-ghost {
+button:not(:where([data-preview-overlay-button])).primary-ghost {
   background: var(--bg-subtle);
   border-color: transparent;
   color: var(--text-strong);
 }
-button.primary-ghost:hover:not(:disabled) { background: var(--bg-muted); }
-button.primary-ghost:active:not(:disabled) { background: var(--border-strong); }
+button:not(:where([data-preview-overlay-button])).primary-ghost:hover:not(:disabled) { background: var(--bg-muted); }
+button:not(:where([data-preview-overlay-button])).primary-ghost:active:not(:disabled) { background: var(--border-strong); }
 
-button.ghost {
+button:not(:where([data-preview-overlay-button])).ghost {
   background: transparent;
   color: var(--text);
   border-color: transparent;
 }
-button.ghost:hover:not(:disabled) { background: var(--bg-subtle); border-color: transparent; }
-button.ghost:active:not(:disabled) { background: var(--bg-muted); }
+button:not(:where([data-preview-overlay-button])).ghost:hover:not(:disabled) { background: var(--bg-subtle); border-color: transparent; }
+button:not(:where([data-preview-overlay-button])).ghost:active:not(:disabled) { background: var(--bg-muted); }
 /*
  * Transient success state for ghost buttons. Used by the Media
  * Providers "Refresh providers" button after a successful refresh —
@@ -61,15 +61,15 @@ button.ghost:active:not(:disabled) { background: var(--bg-muted); }
  * success paragraph under the section header. Reusable on any
  * ghost button that wants the same "did it" pulse.
  */
-button.ghost.is-success-flash {
+button:not(:where([data-preview-overlay-button])).ghost.is-success-flash {
   border-color: var(--green-border, color-mix(in srgb, #1f9d55 32%, var(--border)));
   background: var(--green-bg, color-mix(in srgb, #1f9d55 8%, transparent));
   color: var(--green, #137a3d);
 }
-button.ghost.is-success-flash:hover:not(:disabled) {
+button:not(:where([data-preview-overlay-button])).ghost.is-success-flash:hover:not(:disabled) {
   background: var(--green-bg, color-mix(in srgb, #1f9d55 14%, transparent));
 }
-button.ghost.is-success-flash svg {
+button:not(:where([data-preview-overlay-button])).ghost.is-success-flash svg {
   color: currentColor;
 }
 
@@ -92,25 +92,25 @@ button.ghost.is-success-flash svg {
   border: 0;
 }
 
-button.subtle {
+button:not(:where([data-preview-overlay-button])).subtle {
   background: var(--bg-subtle);
   border-color: transparent;
   color: var(--text-strong);
 }
-button.subtle:hover:not(:disabled) { background: var(--bg-muted); }
-button.subtle:active:not(:disabled) { background: var(--border-strong); }
+button:not(:where([data-preview-overlay-button])).subtle:hover:not(:disabled) { background: var(--bg-muted); }
+button:not(:where([data-preview-overlay-button])).subtle:active:not(:disabled) { background: var(--border-strong); }
 
-button.icon-btn {
+button:not(:where([data-preview-overlay-button])).icon-btn {
   min-width: 36px;
   height: 36px;
   padding: 0;
   border-radius: var(--radius-medium);
 }
-button.is-selected,
-button[aria-pressed="true"] {
+button:not(:where([data-preview-overlay-button])).is-selected,
+button:not(:where([data-preview-overlay-button]))[aria-pressed="true"] {
   border-color: var(--border-selected);
 }
-button:disabled {
+button:not(:where([data-preview-overlay-button])):disabled {
   background: var(--bg-subtle);
   border-color: transparent;
   color: var(--text-faint);

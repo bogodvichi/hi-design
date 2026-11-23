@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PreviewOverlayStyles } from '@open-design/components';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
 import type {
   OpenDesignHostPreviewNavigationFailure,
@@ -14037,13 +14038,20 @@ describe('LiveArtifactViewer', () => {
     expect(rule).toContain('align-items: center;');
   });
 
-  it('gives the in-tab present exit button a distinct elevated surface for dark-mode contrast', () => {
-    const css = readExpandedIndexCss();
-    const rule = css.match(/\.viewer\s+\.present-exit-btn\s*\{[^}]+\}/)?.[0] ?? '';
-
-    expect(rule).toContain('background: var(--bg-elevated)');
-    expect(rule).toContain('border: 1px solid var(--border-strong)');
-    expect(rule).toContain('box-shadow: var(--shadow-md)');
+  it('applies shared translucent preview controls and a selected state matching hover', () => {
+    const example = (pressed: boolean) => <>
+      <PreviewOverlayStyles />
+      <button data-preview-overlay-button="" aria-pressed={pressed}>Comments</button>
+    </>;
+    const { rerender } = render(example(false));
+    const button = screen.getByRole('button', { name: 'Comments' });
+    expect(getComputedStyle(button).backgroundColor).toBe('rgba(53, 53, 53, 0.4)');
+    expect(getComputedStyle(button).color).toBe('rgba(255, 255, 255, 0.8)');
+    expect(getComputedStyle(button).opacity).toBe('1');
+    expect(getComputedStyle(button).borderTopWidth).toBe('0px');
+    rerender(example(true));
+    expect(getComputedStyle(button).backgroundColor).toBe('rgba(53, 53, 53, 0.7)');
+    expect(getComputedStyle(button).color).toBe('rgb(255, 255, 255)');
   });
 
   it('adds a keyboard focus ring to the in-tab present exit button', () => {

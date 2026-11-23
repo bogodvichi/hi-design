@@ -546,6 +546,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
                 <button
                   type="button"
                   className={styles.fullscreenExitButton}
+                  data-preview-overlay-button=""
                   onClick={toggleDeliverablesFullscreen}
                   title={t('common.exitFullscreen')}
                   aria-label={t('common.exitFullscreen')}

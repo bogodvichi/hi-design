@@ -54,6 +54,10 @@
 - 编辑面板内隐藏的输入框不能撑宽滚动区域；宽度适应内容区，长内容使用纵向滚动。
 - 透明度轨道使用从左到右的透明至中性色渐变，叠加 8px 网格底；滑块为 8px 宽、18px 高的圆角矩形。
 
+## 预览浮层按钮
+
+覆盖在预览画面上的退出、关闭、评论等操作统一归入独立的[预览浮层按钮](preview-overlay-buttons.md)类别，必须复用 `PreviewOverlayStyles` / `PREVIEW_OVERLAY_BUTTON_CSS` 并使用 `data-preview-overlay-button` 标记。适用入口、外观状态、普通按钮规则隔离和接入要求统一维护在该规范中。
+
 ## 实现与验证
 
 - 公共视图切换：`packages/components/src/view-mode-switch.tsx` 和对应 CSS Module。

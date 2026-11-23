@@ -151,23 +151,8 @@
   width: 32px;
   height: 32px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.18);
   border-radius: var(--radius-pill, 999px);
-  background: rgba(0, 0, 0, 0.42);
-  color: rgba(255, 255, 255, 0.72);
   cursor: pointer;
-  opacity: 0.55;
-  transition:
-    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
-    background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
-    color 200ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.fullscreenExitButton:hover,
-.fullscreenExitButton:focus-visible {
-  opacity: 1;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.68);
 }
 
 .fullscreenExitButton:focus-visible {
