@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { WorkspaceLibraryPanel } from '../../src/components/WorkspaceLibraryPanel';
-import { WorkspaceLibraryDialog } from '../../src/components/WorkspaceLibraryDialogs';
+import { WorkspaceLibraryDialog, downloadLibraryItem } from '../../src/components/WorkspaceLibraryDialogs';
+import { tForLanguageTag } from '../../src/i18n';
 import { I18nProvider } from '../../src/i18n';
 import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { readLibrarySession, writeLibrarySession, type WorkspaceLibraryItem } from '../../src/components/workspace-library-model';
@@ -12,6 +13,7 @@ import * as libraryApi from '../../src/components/workspace-library-api';
 import * as projects from '../../src/state/projects';
 import * as router from '../../src/router';
 import { takeLibraryAttachments } from '../../src/components/workspace-library-handoff';
+import { OPERATION_TOAST_EVENT } from '../../src/components/toast-context';
 
 vi.mock('../../src/components/workspace-library-api', async original => ({
   ...await original<typeof import('../../src/components/workspace-library-api')>(),
@@ -79,6 +81,71 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('project library frontend', () => {
+  it('waits for the local file to finish saving before reporting success', async () => {
+    let finish!: () => void;
+    const completed = new Promise<void>(resolve => { finish = resolve; });
+    const close = vi.fn(() => completed);
+    vi.stubGlobal('showSaveFilePicker', vi.fn(async () => ({ createWritable: async () => ({ write: async () => {}, close }) })));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('original'));
+    const toast = vi.fn(); window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      const download = downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      await waitFor(() => expect(close).toHaveBeenCalled());
+      expect(toast).not.toHaveBeenCalled();
+      finish(); await download;
+      expect((toast.mock.calls[0]?.[0] as CustomEvent).detail.tone).toBe('success');
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
+
+  it('reports local save failures and stays silent when the save dialog is cancelled', async () => {
+    const toast = vi.fn(); window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      const picker = vi.fn().mockRejectedValueOnce(new DOMException('cancelled', 'AbortError')).mockResolvedValueOnce({ createWritable: async () => { throw new Error('disk full'); } });
+      vi.stubGlobal('showSaveFilePicker', picker);
+      await downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      expect(toast).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      vi.mocked(fetch).mockResolvedValueOnce(new Response('original'));
+      await downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      expect((toast.mock.calls[0]?.[0] as CustomEvent).detail).toMatchObject({ tone: 'error', message: expect.stringContaining('Download failed') });
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
+
+  it('reports a started download in browsers without a save picker', async () => {
+    vi.stubGlobal('showSaveFilePicker', undefined);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('original'));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const toast = vi.fn(); window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      await downloadLibraryItem(item('one', 'Brief.md', { workspaceId }), tForLanguageTag('en')!);
+      expect((click.mock.instances[0] as HTMLAnchorElement).download).toBe('Brief.md');
+      expect((toast.mock.calls[0]?.[0] as CustomEvent).detail.message).toContain('Download started');
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
+  it.each([200, 403])('reports the actual download request result (%s) with the original filename', async status => {
+    seed([item('one', 'Brief.md', { workspaceId })]);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(status === 200 ? 'original' : 'denied', { status }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const write = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const picker = vi.fn(async () => ({ createWritable: async () => ({ write, close }) }));
+    vi.stubGlobal('showSaveFilePicker', picker);
+    const toast = vi.fn();
+    window.addEventListener(OPERATION_TOAST_EVENT, toast);
+    try {
+      render(panel());
+      fireEvent.click(row('Brief.md').getByRole('button', { name: 'Actions for Brief.md' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Download' }));
+      await waitFor(() => expect(toast).toHaveBeenCalled());
+      const result = (toast.mock.calls[0]?.[0] as CustomEvent).detail;
+      expect(result.tone).toBe(status === 200 ? 'success' : 'error');
+      expect(result.message).toContain(status === 200 ? 'Download succeeded' : 'Download failed');
+      expect(picker).toHaveBeenCalledWith({ suggestedName: 'Brief.md' });
+      expect(click).not.toHaveBeenCalled();
+      expect(write).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+      expect(close).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
+  });
   it('loads server materials after project context resolves without injecting demo data', async () => {
     workspaceId += '-demo';
     vi.mocked(loadWorkspaceLibrary).mockResolvedValueOnce([item('log', '修改记录.md', { pinned: true })]);

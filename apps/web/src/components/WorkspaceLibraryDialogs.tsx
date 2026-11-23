@@ -6,6 +6,8 @@ import { createProject, createConversation, listConversations } from '../state/p
 import { navigate } from '../router';
 import { libraryContentUrl, materializeLibraryReferences } from './workspace-library-api';
 import { queueLibraryAttachments } from './workspace-library-handoff';
+import { triggerDownload } from '../runtime/exports';
+import { notifyToast } from './toast-context';
 import { useI18n, useT } from '../i18n';
 import { randomUUID } from '../utils/uuid';
 import { Icon } from './Icon';
@@ -67,21 +69,30 @@ export function LibraryModal({ title, hint, children, footer, onClose }: {
   );
 }
 
-export function downloadLibraryItem(item: WorkspaceLibraryItem): void {
-  if (item.workspaceId) {
-    const a = document.createElement('a');
-    a.href = libraryContentUrl(item.workspaceId, item.id, true);
-    a.download = item.name;
-    a.click();
-    return;
+export async function downloadLibraryItem(item: WorkspaceLibraryItem, t: T): Promise<void> {
+  const key = `workspace-library:download:${item.workspaceId ?? ''}:${item.id}`;
+  try {
+    const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }).showSaveFilePicker;
+    const handle = picker ? await picker.call(window, { suggestedName: item.name }).catch(error => {
+      if (error instanceof DOMException && error.name === 'AbortError') return null;
+      throw error;
+    }) : null;
+    if (picker && !handle) return;
+    let file: Blob;
+    if (item.workspaceId) {
+      const response = await fetch(libraryContentUrl(item.workspaceId, item.id, true), { cache: 'no-store' });
+      if (!response.ok) throw new Error('Download failed');
+      file = await response.blob();
+    } else file = libraryFile(item);
+    if (handle) {
+      const writable = await handle.createWritable();
+      try { await writable.write(file); await writable.close(); }
+      catch (error) { await writable.abort().catch(() => {}); throw error; }
+    } else triggerDownload(file, item.name);
+    notifyToast({ key, message: t(handle ? 'workspaceLibrary.downloadSuccess' : 'workspaceLibrary.downloadStarted', { name: item.name }), tone: 'success' });
+  } catch {
+    notifyToast({ key, message: t('workspaceLibrary.downloadFailed', { name: item.name }), tone: 'error' });
   }
-  const url = URL.createObjectURL(libraryFile(item));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = item.name;
-  a.click();
-  // Let the browser finish accepting the navigation before releasing its bytes.
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
 
 function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
@@ -121,7 +132,7 @@ function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
   if (['html', 'htm'].includes(ext ?? '') && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="" referrerPolicy="no-referrer" srcDoc={preview.text} />;
   if (textual || office) return <pre className={styles.textPreview}>{preview.text ?? '…'}</pre>;
   if (ext === 'pdf' && preview.url) return <iframe className={styles.framePreview} title={item.name} sandbox="" src={preview.url} />;
-  return <div className={styles.linkPreview}><Icon name="file" size={40} /><p>{t('workspaceLibrary.previewUnsupported')}</p>{item.permissions?.download !== false && <Button onClick={() => downloadLibraryItem(item)}><Icon name="download" size={16} />{t('workspaceLibrary.download')}</Button>}</div>;
+  return <div className={styles.linkPreview}><Icon name="file" size={40} /><p>{t('workspaceLibrary.previewUnsupported')}</p>{item.permissions?.download !== false && <Button onClick={() => void downloadLibraryItem(item, t)}><Icon name="download" size={16} />{t('workspaceLibrary.download')}</Button>}</div>;
 }
 
 function LibraryMaterialPreview({ item, onClose }: { item: WorkspaceLibraryItem; onClose: () => void }) {
@@ -139,7 +150,7 @@ function LibraryMaterialPreview({ item, onClose }: { item: WorkspaceLibraryItem;
     <PreviewModal compact title={item.name} subtitle={`${type} · ${item.updatedBy}`} onClose={onClose}
       views={[{ id: item.id, label: t('workspaceLibrary.preview'), custom: <div className={styles.previewStage}><MaterialPreview item={item} /></div> }]}
       exportTitleFor={() => item.name}
-      primaryAction={item.permissions?.download === false ? undefined : { label: t('workspaceLibrary.download'), onClick: () => downloadLibraryItem(item) }}
+      primaryAction={item.permissions?.download === false ? undefined : { label: t('workspaceLibrary.download'), onClick: () => void downloadLibraryItem(item, t) }}
       sidebar={{ label: t('workspaceLibrary.details'), contentKey: item.id, content: <dl className={styles.previewFacts}>{facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl> }}
     />
   </div>, document.body);

@@ -5675,6 +5675,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.move': string;
   'workspaceLibrary.rename': string;
   'workspaceLibrary.download': string;
+  'workspaceLibrary.downloadSuccess': string;
+  'workspaceLibrary.downloadStarted': string;
+  'workspaceLibrary.downloadFailed': string;
   'workspaceLibrary.delete': string;
   'workspaceLibrary.preview': string;
   'workspaceLibrary.openLink': string;

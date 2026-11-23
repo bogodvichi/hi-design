@@ -229,7 +229,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     </div>, document.body)}
     {menu && createPortal(<div ref={menuRef} className={`recent-projects__card-menu ${styles.rowMenu}`} role="menu" aria-label={menu.item.name} style={{ left: menu.left, top: menu.top }} onKeyDown={event => menuKeyDown(event, menuTrigger.current)}>
       {canEdit(menu.item) && menuButton(t('workspaceLibrary.rename'), 'pencil', () => openAction({ kind: 'rename', item: menu.item }))}
-      {canWrite && menu.item.permissions?.download !== false && menu.item.kind !== 'folder' && menuButton(t('workspaceLibrary.download'), 'download', () => { downloadLibraryItem(menu.item); setMenu(null); menuTrigger.current?.focus(); })}
+      {canWrite && menu.item.permissions?.download !== false && menu.item.kind !== 'folder' && menuButton(t('workspaceLibrary.download'), 'download', () => { void downloadLibraryItem(menu.item, t); setMenu(null); menuTrigger.current?.focus(); })}
       {canWrite && !menu.item.pinned && menuButton(t('workspaceLibrary.move'), 'move', () => openAction({ kind: 'move', ids: [menu.item.id] }))}
       {canDelete(menu.item) && menuButton(t('workspaceLibrary.delete'), 'trash', () => openAction({ kind: 'delete', ids: [menu.item.id] }))}
     </div>, document.body)}

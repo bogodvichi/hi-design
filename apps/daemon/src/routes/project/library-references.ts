@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import type { Express } from 'express';
 import type { Project, WorkspaceLibraryMaterial, WorkspaceLibraryReferenceResponse } from '@open-design/contracts';
 import type { RouteDeps } from '../../server-context.js';
@@ -38,11 +39,24 @@ export function registerWorkspaceLibraryReferenceRoutes(app: Express, ctx: Regis
         if (!await authorize()) return;
         const task: Project | null = getProject(ctx.db, taskId);
         if (!task) throw new Error('NOT_FOUND');
-        const source = createHash('sha256').update(`${workspaceId}:${id}`).digest('hex');
         const name = item.url ? `${item.name}.url` : item.name;
-        const path = `资料库/${source}/${digest}/${name}`;
-        const file = await ctx.projectFiles.writeProjectFile(ctx.paths.PROJECTS_DIR, taskId, path, bytes, task.metadata);
-        const reference = { workspaceId, materialId: id, digest, name: item.name, path: file.name };
+        let file: { name: string } | undefined;
+        const prior = task.metadata?.libraryReferences?.find(entry => entry.workspaceId === workspaceId && entry.materialId === id && entry.digest === digest && entry.path === posix.basename(entry.path));
+        if (prior) {
+          try {
+            const saved = await ctx.projectFiles.readProjectFile(ctx.paths.PROJECTS_DIR, taskId, prior.path, task.metadata);
+            if (createHash('sha256').update(saved.buffer).digest('hex') === digest) file = { name: prior.path };
+          } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        }
+        const extension = posix.extname(name);
+        const stem = extension ? name.slice(0, -extension.length) : name;
+        for (let suffix = 0; !file; suffix++) {
+          const destination = suffix ? `${stem} (${suffix})${extension}` : name;
+          try {
+            file = await ctx.projectFiles.writeProjectFile(ctx.paths.PROJECTS_DIR, taskId, destination, bytes, { overwrite: false }, task.metadata);
+          } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+        }
+        const reference = { workspaceId, materialId: id, digest, name: file.name, path: file.name };
         // Merge with the latest metadata after the asynchronous write; never overwrite a concurrent update.
         const current: Project = getProject(ctx.db, taskId);
         const references = current.metadata?.libraryReferences ?? [];
