@@ -78,6 +78,11 @@ import {
   writeProjectManifest,
 } from '../../project-locations.js';
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
+import {
+  prepareProjectGitWorktree,
+  removeProjectGitWorktree,
+  type PrepareProjectGitWorktreeResult,
+} from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { workspaceProjectGroupCountProperties } from './analytics.js';
 import type { ProjectCommentWorkspaceContextResolution } from './comments.js';
@@ -5001,11 +5006,18 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       const resolveBody =
         explicitPlugin ? (req.body as Record<string, unknown>) : null;
       let project;
+      let preparedWorktree: PrepareProjectGitWorktreeResult | null = null;
       const pluginResolutionState: {
         snapshot: ResolveSnapshotOk | null;
         failure: ResolveSnapshotError | null;
       } = { snapshot: null, failure: null };
       try {
+        preparedWorktree = await prepareProjectGitWorktree({
+          metadata: projectMetadata as ProjectMetadata | null,
+          projectId: id,
+          projectsRoot: PROJECTS_DIR,
+          dataDir: RUNTIME_DATA_DIR,
+        });
         if (externalProjectDir) {
           await writeProjectManifest(externalProjectDir, {
             schemaVersion: 1,
@@ -5101,6 +5113,13 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         // any manifest or database transaction failure.
         if (externalProjectDir) {
           await rm(externalProjectDir, { recursive: true, force: true }).catch(() => {});
+        } else if (preparedWorktree) {
+          await removeProjectGitWorktree({
+            metadata: projectMetadata as ProjectMetadata | null,
+            projectId: id,
+            projectsRoot: PROJECTS_DIR,
+            dataDir: RUNTIME_DATA_DIR,
+          }).catch(() => {});
         }
         if (pluginResolutionState.failure) {
           return res
@@ -6498,6 +6517,14 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           : patchProject.metadata ?? {};
         patch.metadata = accumulateUsedSkillIds(metaForAccum, [patch.skillId]);
       }
+      if (patch.metadata && typeof patch.metadata === 'object') {
+        await prepareProjectGitWorktree({
+          metadata: patch.metadata,
+          projectId: req.params.id,
+          projectsRoot: PROJECTS_DIR,
+          dataDir: RUNTIME_DATA_DIR,
+        });
+      }
       const project = updateProject(db, req.params.id, patch);
       if (!project)
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
@@ -6536,6 +6563,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             if (binding?.workspaceId === teamCtx.workspaceId && project) {
               await cancelRunsOwnedBy(design.runs, { projectId: req.params.id });
               dbDeleteProject(db, req.params.id);
+              await removeProjectGitWorktree({
+                metadata: project.metadata,
+                projectId: req.params.id,
+                projectsRoot: PROJECTS_DIR,
+                dataDir: RUNTIME_DATA_DIR,
+              }).catch(() => {});
               await removeProjectDir(PROJECTS_DIR, req.params.id).catch(() => {});
             }
             collabSync.invalidateTeamProjectCatalog?.();
@@ -6629,6 +6662,12 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // billing and writes into a directory that no longer exists (#5468).
       await cancelRunsOwnedBy(design.runs, { projectId: req.params.id });
       dbDeleteProject(db, req.params.id);
+      await removeProjectGitWorktree({
+        metadata: project.metadata,
+        projectId: req.params.id,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      }).catch(() => {});
       await removeProjectDir(PROJECTS_DIR, req.params.id).catch(() => {});
       /** @type {import('@open-design/contracts').OkResponse} */
       const body = { ok: true };

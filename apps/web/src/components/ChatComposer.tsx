@@ -291,6 +291,8 @@ interface Props {
   onStandalonePanelChange?: (panel: ComposerStandalonePanel) => void;
   researchAvailable?: boolean;
   projectMetadata?: ProjectMetadata;
+  /** True once the current conversation has user/assistant activity, so the default branch can no longer change. */
+  conversationStarted?: boolean;
   // Fired after the daemon accepts a metadata PATCH, with the authoritative
   // post-patch project (fresh `updatedAt` included). Callers must replace
   // their whole project copy with it: forwarding only the metadata onto a
@@ -532,6 +534,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onOpenConnectors,
       researchAvailable = false,
       projectMetadata,
+      conversationStarted = false,
       onProjectMetadataChange,
       activeWorkspaceContext = null,
       initialWorkspaceContexts = [],
@@ -3570,6 +3573,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 value={projectMetadata?.defaultGitBranch ?? null}
                 teamId={workspaceContext?.workspaceId ?? ''}
                 placement="up"
+                readOnly={conversationStarted && Boolean(projectMetadata?.defaultGitBranch)}
+                onCopyFeedback={(copied) => {
+                  onShowToast?.(copied ? t('homeGitBranch.copied') : t('homeGitBranch.copyFailed'));
+                }}
                 onChange={(value) => void setDefaultGitBranch(value)}
               />
             ) : null}
