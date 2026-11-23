@@ -45,12 +45,7 @@
 .checkboxCell input { width: 15px; height: 15px; margin: 0; vertical-align: middle; accent-color: var(--text-strong); cursor: pointer; }
 .checkboxCell input:disabled { cursor: default; }
 .nameCell { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.fileIcon { display: grid; place-items: center; width: 24px; height: 28px; border-radius: 6px; flex: 0 0 auto; }
-.document { background: #e5f4f3; color: #38999e; }
-.image { background: #f1eafa; color: #9270c4; }
-.website { background: #e9edfc; color: #6178d2; }
-.archive, .other { background: var(--bg-subtle); color: var(--text-faint); }
-.folder { color: #cba552; background: #fbf5e6; }
+.fileIcon { display: grid; place-items: center; width: 24px; height: 28px; flex: 0 0 auto; color: var(--text-muted); }
 .fileName { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; border: 0; padding: 8px 0; background: transparent; color: var(--text-strong); font: inherit; text-align: left; cursor: pointer; }
 .fileName:hover:not(:disabled) { background: transparent; }
 .fileName:hover:not(.folderName):not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }

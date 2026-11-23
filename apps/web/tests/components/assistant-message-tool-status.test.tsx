@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AssistantMessage } from '../../src/components/AssistantMessage';
 import type { AgentEvent, ChatMessage } from '../../src/types';
@@ -71,6 +71,24 @@ describe('AssistantMessage tool status', () => {
     expect(screen.getByTestId('task-activity-toggle').textContent).toContain('Done');
     expect(container.querySelector('[data-tool-category="run"]')).not.toBeNull();
     expect(container.querySelector('.op-status-error')).toBeNull();
+  });
+
+  it('shows an incomplete outcome for a denied OpenCode write even after a clean exit', () => {
+    const message = messageWithEvents([
+      { kind: 'tool_use', id: 'fix-script', name: 'write', input: { filePath: 'fix.js' } },
+      {
+        kind: 'tool_result',
+        toolUseId: 'fix-script',
+        content: 'The user rejected permission to use this specific tool call.',
+        isError: true,
+      },
+      { kind: 'text', text: 'I will write the repair script to a file.' },
+    ]);
+    render(<AssistantMessage message={message} streaming={false} projectId="project-1" />);
+
+    const activity = screen.getByTestId('task-activity-toggle');
+    expect(activity.getAttribute('data-run-state')).toBe('incomplete');
+    expect(activity.textContent).toContain('File change failed');
   });
 
   it('keeps legacy messages with a failed tool result marked as Run failed', () => {
@@ -407,7 +425,7 @@ describe('AssistantMessage tool status', () => {
     );
 
     const activity = screen.getByTestId('task-activity-current');
-    expect(activity.textContent).toContain('Bash');
+    expect(activity.textContent).toContain('Run command');
     expect(activity.textContent).toContain('Run guard');
     expect(activity.getAttribute('data-run-state')).toBe('running');
     expect(screen.queryByTestId('task-activity-toggle')).toBeNull();
@@ -619,6 +637,96 @@ describe('AssistantMessage tool status', () => {
     expect(activityCard?.querySelector('.thinking-block')).not.toBeNull();
     expect(activityCard?.querySelector('[data-tool-category="read"]')).not.toBeNull();
     expect(screen.queryByTestId('task-activity-terminal')).toBeNull();
+  });
+
+  it('discloses narration next to its tool operations and keeps the final answer outside', () => {
+    const { container } = render(
+      <AssistantMessage
+        message={messageWithEvents([
+          { kind: 'text', text: 'I’ll read the current colors first.' },
+          { kind: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: '/repo/index.html' } },
+          { kind: 'tool_result', toolUseId: 'read-1', content: 'Current colors', isError: false },
+          { kind: 'tool_use', id: 'read-2', name: 'Read', input: { file_path: '/repo/theme.css' } },
+          { kind: 'text', text: 'I’ll verify the updated theme.' },
+          { kind: 'tool_use', id: 'run-1', name: 'Bash', input: { command: 'pnpm test', description: 'Verify theme' } },
+          { kind: 'text', text: '暗色模式已适配，切换测试通过。' },
+        ])}
+        streaming={false}
+        projectId="project-1"
+      />,
+    );
+
+    const toggle = screen.getByTestId('task-activity-toggle');
+    const body = toggle.closest('.task-activity')!.querySelector<HTMLElement>('.action-card-body')!;
+    const panel = body.closest('.accordion-collapsible')!;
+    const finalReply = container.querySelector('.assistant-flow > .prose-block');
+    expect(finalReply?.textContent).toBe('暗色模式已适配，切换测试通过。');
+    expect(container.querySelectorAll('.assistant-flow > .prose-block')).toHaveLength(1);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(panel.hasAttribute('inert')).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(panel.hasAttribute('inert')).toBe(false);
+    const steps = within(body).getAllByRole('group');
+    expect(steps).toHaveLength(2);
+    expect(within(steps[0]!).getByText('I’ll read the current colors first.')).toBeTruthy();
+    expect(steps[0]!.querySelectorAll('[data-tool-category="read"]')).toHaveLength(2);
+    expect(within(steps[1]!).getByText('I’ll verify the updated theme.')).toBeTruthy();
+    expect(steps[1]!.querySelectorAll('[data-tool-category="run"]')).toHaveLength(1);
+    expect(within(body).queryByText('暗色模式已适配，切换测试通过。')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(panel.hasAttribute('inert')).toBe(true);
+    expect(finalReply?.textContent).toBe('暗色模式已适配，切换测试通过。');
+  });
+
+  it('makes the merged activity disclosure available during execution', () => {
+    const { container } = render(
+      <AssistantMessage
+        message={{
+          ...messageWithEvents([
+            { kind: 'text', text: 'Checking the stylesheet.' },
+            { kind: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: '/repo/theme.css' } },
+          ]),
+          endedAt: undefined,
+          runStatus: 'running',
+        }}
+        streaming
+        projectId="project-1"
+      />,
+    );
+
+    const toggle = screen.getByTestId('task-activity-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('.assistant-flow > .prose-block')).toBeNull();
+    expect(within(toggle.closest<HTMLElement>('.task-activity')!).getByText('Checking the stylesheet.')).toBeTruthy();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps a clarifying form visible when a later tool call follows it', () => {
+    const form = [
+      '<question-form id="theme" title="Theme preferences">',
+      '{"questions":[{"id":"audience","label":"Audience","type":"text"}]}',
+      '</question-form>',
+    ].join('\n');
+    const { container } = render(
+      <AssistantMessage
+        message={messageWithEvents([
+          { kind: 'text', text: form },
+          { kind: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: '/repo/theme.css' } },
+        ])}
+        streaming={false}
+        isLast
+        projectId="project-1"
+      />,
+    );
+
+    expect(screen.getByTestId('task-activity-toggle').getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('.assistant-flow > .prose-block .qf-input')).not.toBeNull();
   });
 
   it('hides empty tool_call / tool_call_update status rows (no displayable detail) (#4618)', () => {

@@ -8,6 +8,7 @@ import type {
   ProjectMetadata,
   ProjectScenarioTaskProfile,
   LocalCatalogScope,
+  ProjectDefaultGitBranch,
   RunContextSelection,
 } from '@open-design/contracts';
 import {
@@ -73,6 +74,9 @@ export interface PluginLoopSubmit {
   // post-creation working-dir POST so the daemon's desktop-auth gate accepts
   // it. Null/absent for web picks (gate inactive) or no selection.
   workingDirToken?: string | null;
+  // Default git branch picked on Home; lands in the created project's
+  // metadata so every new session starts from the same branch.
+  defaultGitBranch?: ProjectDefaultGitBranch | null;
   conversationMode?: ChatSessionMode;
   // Files staged on Home before the project exists. App uploads them
   // into the created project's Design Files before the first auto-send.

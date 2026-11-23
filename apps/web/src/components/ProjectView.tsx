@@ -9403,18 +9403,16 @@ const coalescedCoverRefresh = useCoalescedCallback(
     async (_assistantMessage: ChatMessage, todos: TodoItem[]) => {
       if (currentConversationActionDisabled || todos.length === 0) return false;
       const remainingList = todos
-        .map((todo, i) => {
-          const label =
-            todo.status === 'in_progress' && todo.activeForm ? todo.activeForm : todo.content;
-          return `${i + 1}. [${todo.status}] ${label}`;
-        })
+        .map((todo, i) => `${i + 1}. ${todo.content}`)
         .join('\n');
       const prompt =
-        'Continue the remaining unfinished tasks from the previous run. ' +
-        'Do not redo completed work. Focus only on these unfinished todos:\n\n' +
+        'Review these items carried over from the previous turn. Their recorded status may be stale.\n\n' +
         `${remainingList}\n\n` +
-        'Before making changes, inspect the current project files as needed. ' +
-        'Update TodoWrite as you complete each remaining task.';
+        'Compare them with the current files and existing verification evidence before editing, rebuilding, or running checks. ' +
+        'Reuse passing results that still apply to the current inputs and deliverable. ' +
+        'If your runtime has a task-list tool, use it to close verified items before starting work. ' +
+        'If all items are verified, finish after updating the list and citing the existing evidence. ' +
+        'Otherwise, do only the missing work, run checks for changed or unverified scope, and update the list before replying.';
       return handleSend(prompt, [], []);
     },
     [currentConversationActionDisabled, handleSend],
@@ -10544,10 +10542,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
   }, [workspaceFocused]);
   const designFilesToggle = !workspaceFocused && !projectViewerOnlyPresentation ? (
     <>
-      <WorkspaceFullViewToggle onToggle={() => {
+      {!designFilesCollapsed && <WorkspaceFullViewToggle onToggle={() => {
         fullViewToggleFocusPending.current = true;
         setWorkspaceFocused(true);
-      }} />
+      }} />}
       <DesignFilesToggle collapsed={designFilesCollapsed} onToggle={toggleDesignFiles} />
     </>
   ) : null;

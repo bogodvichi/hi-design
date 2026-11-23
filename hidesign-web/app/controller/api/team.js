@@ -148,13 +148,11 @@ function parseGitLsRemoteOutput(output) {
 }
 
 function normalizeGitRefId(value) {
-  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
-  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return value.trim();
+  if (typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 64) return value.trim();
   return null;
 }
 
 function isGitRefId(value, expectedId) {
-  if (typeof value === 'number') return value === Number(expectedId);
   return String(value) === String(expectedId);
 }
 
@@ -543,6 +541,9 @@ class TeamController extends Controller {
         }
 
         await trx('workspace_members').insert(memberRows);
+        await require('../../utils/workspace-library.ts').initializeWorkspaceLibrary(
+          trx, workspaceId, memberRows.find(member => member.role === 'owner'), now,
+        );
         if (irdmsProjectId) {
           await trx('workspace_irdms_refs').insert({
             workspace_id: workspaceId,

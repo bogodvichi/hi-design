@@ -55,6 +55,19 @@
   box-shadow: none;
 }
 
+/* Match the separators between tabs; keep this edge visible beside Add. */
+.addTab::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -2.5px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  pointer-events: none;
+}
+
 .tabsShell :global(.ws-tabs-file-actions:empty),
 .tabsShell :global(.ws-tabs-file-actions-before:empty),
 .tabsShell :global(.ws-tabs-project-actions:empty) {

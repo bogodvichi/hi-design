@@ -72,7 +72,7 @@ describe('project overview frontend', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('previews a linked file in a sandbox and links a pending reference without network requests', () => {
+  it('restores an updated sample and requires a file before adding a reference', () => {
     const { container } = render(view());
     expect(container.querySelector('iframe')?.getAttribute('sandbox')).toBe('');
     const preview = within(screen.getByRole('region', { name: 'Deliverable preview' }));
@@ -82,14 +82,20 @@ describe('project overview frontend', () => {
     expect(time?.tagName).toBe('TIME');
     expect(time?.textContent).toMatch(/^: \d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2}$/);
     expect(preview.queryByText('Hi Design')).toBeNull();
-    select('Interaction notes (pending)');
-    expect(screen.getByRole('heading', { name: 'No deliverable yet' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Link deliverable' }));
+    expect(screen.queryByText('Pending')).toBeNull();
+    select('Interaction notes');
+    expect(preview.getByRole('heading', { name: 'interaction.md' })).toBeTruthy();
+    select('Module 2 · Design delivery');
+    fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
     const dialog = screen.getByRole('dialog');
+    const submit = within(dialog).getByRole('button', { name: 'Save' });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(dialog);
+    expect(screen.getByText('4 deliverable references')).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /index.html/ }));
     save();
     expect(container.querySelector('iframe')?.getAttribute('title')).toBe('index.html');
-    expect(within(screen.getByRole('treeitem', { name: 'Interaction notes (pending)' })).queryByText('Pending')).toBeNull();
+    expect(screen.getByText('5 deliverable references')).toBeTruthy();
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -248,17 +254,17 @@ describe('project overview frontend', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('links multiple files to a pending entry without replacing other existing references', () => {
+  it('adds multiple files to a folder without replacing its existing references', () => {
     render(view());
-    select('Interaction notes (pending)');
-    fireEvent.click(screen.getByRole('button', { name: 'Link deliverable' }));
+    select('Module 2 · Design delivery');
+    fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
     fireEvent.click(screen.getByRole('checkbox', { name: /index.html Pages/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /project-list.html Pages/ }));
     save();
     expect(screen.getByTitle('index.html')).toBeTruthy();
     expect(screen.getByRole('treeitem', { name: 'project-list.html' }).getAttribute('aria-level')).toBe('2');
     expect(screen.getByRole('treeitem', { name: 'Project workspace' })).toBeTruthy();
-    expect(screen.getByText('5 deliverable references')).toBeTruthy();
+    expect(screen.getByText('6 deliverable references')).toBeTruthy();
   });
 
   it('unchecks or cancels selected files without creating references', () => {
@@ -397,10 +403,10 @@ describe('project overview frontend', () => {
   it('retains invalid rename input, cancels with Escape, and skips occupied automatic names', () => {
     render(view());
     fireEvent.doubleClick(row('Design guidelines'));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Rename' }), { target: { value: 'Interaction notes (pending)' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename' }), { target: { value: 'Interaction notes' } });
     fireEvent.blur(screen.getByRole('textbox', { name: 'Rename' }));
     expect(screen.getByRole('alert').textContent).toContain('already exists');
-    expect((screen.getByRole('textbox', { name: 'Rename' }) as HTMLInputElement).value).toBe('Interaction notes (pending)');
+    expect((screen.getByRole('textbox', { name: 'Rename' }) as HTMLInputElement).value).toBe('Interaction notes');
     fireEvent.keyDown(screen.getByRole('textbox', { name: 'Rename' }), { key: 'Escape' });
     expect(screen.getByRole('treeitem', { name: 'Design guidelines' })).toBeTruthy();
     select('Module 2 · Design delivery');
@@ -468,7 +474,7 @@ describe('project overview frontend', () => {
 
   it('marks before/after insertion positions and reorders at the displayed line', () => {
     render(view());
-    const target = row('Interaction notes (pending)');
+    const target = row('Interaction notes');
     target.getBoundingClientRect = () => ({ top: 100, bottom: 140, left: 0, right: 260, width: 260, height: 40, x: 0, y: 100, toJSON: () => ({}) });
     const before = beginDrag('Design guidelines');
     dragAt('dragover', target, before, 102);
@@ -476,13 +482,13 @@ describe('project overview frontend', () => {
     expect(target.hasAttribute('data-drop-target')).toBe(false);
     dragAt('drop', target, before, 102);
     let group = screen.getByRole('treeitem', { name: 'Module 2 · Design delivery' }).querySelector<HTMLElement>('[role="group"]')!;
-    expect(within(group).getAllByRole('treeitem').map(item => item.getAttribute('aria-label'))).toEqual(['Design guidelines', 'Interaction notes (pending)']);
+    expect(within(group).getAllByRole('treeitem').map(item => item.getAttribute('aria-label'))).toEqual(['Design guidelines', 'Interaction notes']);
     const after = beginDrag('Design guidelines');
     dragAt('dragover', target, after, 138);
     expect(target.getAttribute('data-drop-position')).toBe('after');
     dragAt('drop', target, after, 138);
     group = screen.getByRole('treeitem', { name: 'Module 2 · Design delivery' }).querySelector<HTMLElement>('[role="group"]')!;
-    expect(within(group).getAllByRole('treeitem').map(item => item.getAttribute('aria-label'))).toEqual(['Interaction notes (pending)', 'Design guidelines']);
+    expect(within(group).getAllByRole('treeitem').map(item => item.getAttribute('aria-label'))).toEqual(['Interaction notes', 'Design guidelines']);
     expect(target.hasAttribute('data-drop-position')).toBe(false);
   });
 
@@ -557,9 +563,10 @@ describe('project overview frontend', () => {
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search files or folders' }), { target: { value: 'unknown' } });
     expect(screen.getByText(/No results/)).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Mobile' } });
-    expect(screen.getAllByRole('treeitem')).toHaveLength(3);
+    expect(screen.getAllByRole('treeitem')).toHaveLength(5);
     expect(screen.getByRole('treeitem', { name: 'Module 1 · Product design' })).toBeTruthy();
-    expect(screen.queryByRole('treeitem', { name: 'Module 2 · Design delivery' })).toBeNull();
+    expect(screen.getByRole('treeitem', { name: 'Module 2 · Design delivery' })).toBeTruthy();
+    expect(screen.getByRole('treeitem', { name: 'Interaction notes' })).toBeTruthy();
   });
 
   it('keeps task and original file navigation entries after alias renaming, deferring navigation without mock dialogs or requests', () => {

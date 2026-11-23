@@ -87,6 +87,7 @@ import {
   PLUGIN_PREVIEWS_ROUTE,
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
+import { renderDefaultGitWorkspaceHint, resolveDefaultGitWorkspaceDir } from './git-workspace-hint.js';
 import {
   buildBrowserUseRunState,
   isBrowserUseRequested,
@@ -189,6 +190,10 @@ import {
   buildOpenCodeByokProviderConfig,
   BYOK_OPENCODE_PROVIDER_REQUIRED_MESSAGE,
 } from './runtimes/byok-opencode.js';
+import {
+  configureOpenCodeProjectTemp,
+  WINDOWS_OPENCODE_FILE_SCRIPT_HINT,
+} from './runtimes/opencode-project-temp.js';
 import {
   extractPlainStreamArtifacts,
   persistPlainStreamArtifactList,
@@ -990,6 +995,7 @@ import {
   parseHostHeader,
 } from './origin-validation.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { registerWorkspaceLibraryReferenceRoutes } from './routes/project/library-references.js';
 import {
   libraryExtensionAllowedOrigins,
   seedLibraryExtensionOrigins,
@@ -8735,6 +8741,11 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     fetchProjectCreationWorkspaceDirectory,
     enforceWorkspaceProjectMutation: enforceAuthoritativeProjectMutation,
   });
+  registerWorkspaceLibraryReferenceRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
+    hdwClient: hdwCloudClient, enforceWorkspaceProjectMutation: enforceAuthoritativeProjectMutation,
+    onLibraryFilesChanged: projectId => collab.scheduler.notifyChanged(projectId, 'file-change'),
+  });
   app.post('/api/projects/:id/figma/import', (req, res) => {
     figmaUpload.single('file')(req, res, async (err) => {
       if (err) return sendMulterError(res, err);
@@ -10181,6 +10192,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const systemPromptInputs = {
         skillBody,
         skillName,
+        streamFormat,
         locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
       };
@@ -11197,14 +11209,31 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const v = validateLinkedDirs(projectRecord.metadata.linkedDirs);
       return v.dirs ?? [];
     })();
-    const cwdHint = !nativePromptCore && cwd
-     ? formatDesignFilesWorkspaceHint(cwd, existingProjectFiles, existingProjectFolders)
-     : '';
+    const windowsOpenCodeProject = process.platform === 'win32' && Boolean(cwd) &&
+      (def.id === 'opencode' || def.id === 'byok-opencode');
+    const cwdHint = [
+      !nativePromptCore && cwd
+        ? formatDesignFilesWorkspaceHint(cwd, existingProjectFiles, existingProjectFolders)
+        : '',
+      windowsOpenCodeProject ? WINDOWS_OPENCODE_FILE_SCRIPT_HINT : '',
+    ].filter(Boolean).join('\n\n');
    const linkedDirsHint = linkedDirs.length > 0
       ? `\n\n${nativePromptCore ? 'Linked directories' : 'Linked code folders (read-only reference code the user wants you to see)'}:\n${
          linkedDirs.map((d) => `- \`${d}\``).join('\n')
        }`
      : '';
+   const defaultGitWorkspaceHint = renderDefaultGitWorkspaceHint(
+      projectRecord?.metadata,
+      RUNTIME_DATA_DIR,
+   );
+   const defaultGitWorkspaceDir = resolveDefaultGitWorkspaceDir(
+      projectRecord?.metadata,
+      RUNTIME_DATA_DIR,
+   );
+   const linkedDirectoryReferences = [
+      linkedDirsHint,
+      defaultGitWorkspaceHint,
+   ].filter(Boolean).join('');
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
     // so the connector execute route can re-validate the §5.3
@@ -11790,12 +11819,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         resolveRunArtifactOutcomeBeforeFinish();
       }
     };
-    const extraAllowedDirs = [
+   const extraAllowedDirs = [
       ...resolveChatExtraAllowedDirs({
         agentId,
         skillsDir: SKILLS_DIR,
         linkedDirs,
       }),
+      ...(defaultGitWorkspaceDir ? [defaultGitWorkspaceDir] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -12161,7 +12191,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       titleGenerationDirective: titleGenerationPrompt,
       clientSystemPrompt: includeStableForPayload && !nativePromptCore ? systemPrompt : '',
      cwdReference: cwdHint,
-      linkedDirectoryReferences: linkedDirsHint,
+      linkedDirectoryReferences,
       echoGuard: agentEchoGuard,
       requestOrStageText: userRequestPrompt,
       projectAttachmentReferences: attachmentHint,
@@ -12236,6 +12266,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               kind: 'linkedDirsHint',
               content: linkedDirsHint,
               metadata: linkedDirs,
+            },
+            {
+              kind: 'defaultGitWorkspaceHint',
+              content: defaultGitWorkspaceHint,
+              metadata: projectRecord?.metadata?.defaultGitBranch?.gitRefId
+                ? [projectRecord.metadata.defaultGitBranch.gitRefId]
+                : [],
             },
             {
               kind: 'attachments',
@@ -14134,6 +14171,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }, agentLaunch);
       if (def.id === 'codex') {
         env.GIT_CEILING_DIRECTORIES = path.dirname(effectiveCwd);
+      }
+      if (windowsOpenCodeProject && !run.cancelRequested && !design.runs.isTerminal(run.status)) {
+        const removeProjectTemp = configureOpenCodeProjectTemp(effectiveCwd, env);
+        const finalize = run.onFinalize;
+        run.onFinalize = () => {
+          try {
+            finalize?.();
+          } finally {
+            void removeProjectTemp().catch((error) => {
+              console.warn('[opencode] could not clean the run temporary directory:', error);
+            });
+          }
+        };
       }
       spawnedAgentEnv = env;
       lifecycle.mark('launch_preflight_end');

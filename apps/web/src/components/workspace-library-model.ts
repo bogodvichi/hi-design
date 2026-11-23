@@ -1,4 +1,5 @@
 import { randomUUID } from '../utils/uuid';
+import { WORKSPACE_LIBRARY_MAX_BYTES, type WorkspaceLibraryPermissions } from '@open-design/contracts';
 
 export type LibraryKind = 'folder' | 'document' | 'image' | 'website' | 'archive' | 'other';
 export interface WorkspaceLibraryItem {
@@ -15,14 +16,17 @@ export interface WorkspaceLibraryItem {
   url?: string;
   pinned?: boolean;
   deletedAt?: number;
+  workspaceId?: string;
+  digest?: string;
+  permissions?: WorkspaceLibraryPermissions;
+  matchesQuery?: boolean;
 }
 
 export type LibraryIssue = 'duplicate' | 'invalidName' | 'sizeLimit' | 'invalidMove';
-export const LIBRARY_MAX_BYTES = 100 * 1024 * 1024;
+export const LIBRARY_MAX_BYTES = WORKSPACE_LIBRARY_MAX_BYTES;
 export const LIBRARY_ACCEPT = '.ppt,.pptx,.xls,.xlsx,.doc,.docx,.pdf,.html,.htm,.jpg,.jpeg,.png,.gif,.webp,.svg,.md,.txt,.csv,.json,.zip';
 
-// UI preview only. File objects remain in this browser tab's memory. Never use
-// the global asset-library API for project conclusions: its scope is different.
+// Account-scoped UI cache only. The project library API owns persistent data.
 const sessions = new Map<string, WorkspaceLibraryItem[]>();
 export function readLibrarySession(scope: string): WorkspaceLibraryItem[] {
   return sessions.get(scope) ?? [];
@@ -77,17 +81,12 @@ export function moveLibraryItems(items: WorkspaceLibraryItem[], ids: string[], p
   const movingIds = new Set(moving.map(item => item.id));
   if (parentId && libraryDescendants(items, ids).has(parentId)) return 'invalidMove';
   if (parentId && !items.some(item => item.id === parentId && item.kind === 'folder' && !item.deletedAt)) return 'invalidMove';
-  const names = new Set<string>();
-  for (const item of moving) {
-    const name = item.name.toLocaleLowerCase();
-    if (names.has(name) || items.some(other => !other.deletedAt && !movingIds.has(other.id) && other.parentId === parentId && other.name.toLocaleLowerCase() === name)) return 'duplicate';
-    names.add(name);
-  }
+  // Sibling conflicts are decided per item by the server, allowing partial success.
   return items.map(item => movingIds.has(item.id) ? { ...item, parentId } : item);
 }
 
 export function importLibraryFiles(items: WorkspaceLibraryItem[], files: File[], parentId: string | null, ownerId: string, updatedBy: string): WorkspaceLibraryItem[] | LibraryIssue {
-  if (files.some(file => file.size > LIBRARY_MAX_BYTES)) return 'sizeLimit';
+  if (files.reduce((sum, file) => sum + file.size, 0) > LIBRARY_MAX_BYTES) return 'sizeLimit';
   const next = [...items];
   const now = Date.now();
   for (const file of files) {
@@ -95,18 +94,17 @@ export function importLibraryFiles(items: WorkspaceLibraryItem[], files: File[],
     let target = parentId;
     for (const segment of path.slice(0, -1)) {
       const existing = next.find(item => !item.deletedAt && item.parentId === target && item.name.toLocaleLowerCase() === segment.toLocaleLowerCase());
-      if (existing && existing.kind !== 'folder') return 'duplicate';
-      if (existing) target = existing.id;
+      if (existing?.kind === 'folder') target = existing.id;
       else {
         const issue = libraryNameIssue(next, target, segment);
-        if (issue) return issue;
+        if (issue && issue !== 'duplicate') return issue;
         const folder: WorkspaceLibraryItem = { id: randomUUID(), name: segment, parentId: target, kind: 'folder', ownerId, updatedBy, updatedAt: now, size: 0 };
         next.push(folder);
         target = folder.id;
       }
     }
     const issue = libraryNameIssue(next, target, file.name);
-    if (issue) return issue;
+    if (issue && issue !== 'duplicate') return issue;
     next.push({ id: randomUUID(), name: file.name, parentId: target, kind: libraryKind(file.name), ownerId, updatedBy, updatedAt: now, size: file.size, file });
   }
   return next;

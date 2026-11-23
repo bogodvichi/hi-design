@@ -1635,7 +1635,8 @@
 }
 .app .chat-log {
   gap: 14px;
-  padding: 18px 18px 20px;
+  /* Align message edges with the input surface inside the composer shell. */
+  padding: 18px calc(var(--project-composer-inset) + var(--spacing-4)) 20px;
   /* The sidebar owns one continuous surface behind the transcript. */
   background: transparent;
 }
@@ -1658,7 +1659,7 @@
   max-width: 100%;
 }
 .app .msg.assistant {
-  max-width: min(100%, 620px);
+  max-width: 100%;
 }
 .app .msg .role {
   margin-bottom: 5px;

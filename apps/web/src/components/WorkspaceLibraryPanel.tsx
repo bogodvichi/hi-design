@@ -8,9 +8,9 @@ import { Icon, type IconName } from './Icon';
 import { PageEmptyState } from './PageEmptyState';
 import { notifyToast } from './toast-context';
 import { downloadLibraryItem, WorkspaceLibraryDialog, type LibraryAction } from './WorkspaceLibraryDialogs';
-import { createWorkspaceLibraryDemo } from './workspace-library-demo';
+import { loadWorkspaceLibrary, saveWorkspaceLibrary } from './workspace-library-api';
 import {
-  formatLibrarySize, initializeLibrarySession, libraryDescendants, readLibrarySession, writeLibrarySession,
+  formatLibrarySize, libraryDescendants, readLibrarySession, writeLibrarySession,
   type LibraryKind, type WorkspaceLibraryItem,
 } from './workspace-library-model';
 import styles from './WorkspaceLibraryPanel.module.css';
@@ -18,7 +18,7 @@ import teamStyles from './TeamSpaceView.module.css';
 
 const KINDS = ['all', 'folder', 'document', 'image', 'website', 'archive', 'other'] as const;
 type Category = typeof KINDS[number];
-const KIND_ICON: Record<LibraryKind, IconName> = { folder: 'folder-filled', document: 'file-text', image: 'image', website: 'globe', archive: 'file', other: 'file' };
+const KIND_ICON: Record<LibraryKind, IconName> = { folder: 'folder', document: 'file-text', image: 'image', website: 'globe', archive: 'file-zip', other: 'file' };
 
 interface Props { workspaceId: string; context: WorkspaceCollabContext | null; headerActionsTarget?: HTMLDivElement | null; controlsTarget?: HTMLDivElement | null }
 
@@ -32,6 +32,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const t = useT();
   const { locale } = useI18n();
   const [items, setItems] = useState<WorkspaceLibraryItem[]>(() => readLibrarySession(scope));
+  const [loadError, setLoadError] = useState(false);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<Category>('all');
   const [selection, setSelection] = useState<string[]>([]);
@@ -45,19 +46,18 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const menuTrigger = useRef<HTMLElement | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
   const checkRef = useRef<HTMLInputElement>(null);
+  const loadVersion = useRef(0);
   const ownerId = context?.workspaceMemberId ?? '';
-  const displayName = context?.displayName?.trim() || account;
-  const revisionName = t('workspaceLibrary.revisionName');
   const canWrite = Boolean(account && context?.memberStatus === 'active' && context.lifecycleState === 'active' && ['owner', 'admin', 'member'].includes(context.role));
   const isAdmin = context?.role === 'owner' || context?.role === 'admin';
-  const canEdit = (item: WorkspaceLibraryItem) => canWrite && !item.pinned && (isAdmin || item.ownerId === ownerId);
+  const canEdit = (item: WorkspaceLibraryItem) => canWrite && (item.permissions?.rename ?? (!item.pinned && (isAdmin || item.ownerId === ownerId)));
   const canDelete = (item: WorkspaceLibraryItem) => canEdit(item) && [...libraryDescendants(items, [item.id])].every(id => {
     const descendant = items.find(candidate => candidate.id === id);
     return !descendant || canEdit(descendant);
   });
   const q = query.trim().toLocaleLowerCase();
-  const matches = (item: WorkspaceLibraryItem) => !q || [item.name, item.text, item.url].some(value => value?.toLocaleLowerCase().includes(q));
-  const scopedItems = items.filter(item => !item.deletedAt);
+  const matches = (item: WorkspaceLibraryItem) => !q || item.matchesQuery === true || [item.name, item.text, item.url].some(value => value?.toLocaleLowerCase().includes(q));
+  const scopedItems = context?.memberStatus === 'active' && context.lifecycleState === 'active' ? items.filter(item => !item.deletedAt) : [];
   const candidates = scopedItems.filter(matches);
   const filtered = candidates.filter(item => category === 'all' || item.kind === category);
   const compare = (a: WorkspaceLibraryItem, b: WorkspaceLibraryItem) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
@@ -90,15 +90,20 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const visible = rows.map(row => row.item);
   const chosen = items.filter(item => selection.includes(item.id));
   const allChecked = visible.length > 0 && visible.every(item => selection.includes(item.id));
-  const canDeleteSelection = chosen.length > 0 && [...libraryDescendants(items, selection)].every(id => {
-    const item = items.find(candidate => candidate.id === id);
-    return !item || canEdit(item);
-  });
-  const canMoveSelection = chosen.length > 0 && chosen.every(item => canWrite && !item.pinned);
+  const canDeleteSelection = chosen.some(canDelete);
+  const canMoveSelection = canWrite && chosen.some(item => !item.pinned && item.permissions?.move !== false);
   useEffect(() => {
     if (!account || !ownerId || context?.memberStatus !== 'active' || context.lifecycleState !== 'active') return;
-    setItems(initializeLibrarySession(scope, () => createWorkspaceLibraryDemo(ownerId, displayName, revisionName)));
-  }, [scope, account, ownerId, displayName, revisionName, context?.memberStatus, context?.lifecycleState]);
+    const controller = new AbortController();
+    const version = ++loadVersion.current;
+    setLoadError(false);
+    void loadWorkspaceLibrary(workspaceId, query, controller.signal).then(next => {
+      if (controller.signal.aborted || version !== loadVersion.current) return;
+      writeLibrarySession(scope, next);
+      setItems(next);
+    }).catch(() => { if (!controller.signal.aborted && version === loadVersion.current) { setItems([]); writeLibrarySession(scope, []); setLoadError(true); } });
+    return () => controller.abort();
+  }, [scope, workspaceId, query, account, ownerId, context?.memberStatus, context?.lifecycleState, context?.role]);
   useEffect(() => { if (checkRef.current) checkRef.current.indeterminate = selection.length > 0 && !allChecked; }, [selection, allChecked]);
   useEffect(() => {
     if (!menu && !filterMenu) return;
@@ -116,12 +121,16 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     return () => { document.removeEventListener('pointerdown', close, true); window.removeEventListener('resize', close); window.removeEventListener('scroll', close, true); };
   }, [menu, filterMenu]);
 
-  function commit(next: WorkspaceLibraryItem[], message: string) {
-    writeLibrarySession(scope, next);
-    setItems(next);
+  async function commit(next: WorkspaceLibraryItem[], message: string) {
+    ++loadVersion.current;
+    const result = await saveWorkspaceLibrary(workspaceId, items, next, query);
+    writeLibrarySession(scope, result.items);
+    setItems(result.items);
     setSelection([]);
-    setAction(null);
-    notifyToast({ key: `workspace-library:${scope}`, message, tone: 'success' });
+    const failed = result.results.filter(result => !result.ok);
+    if (!failed.length) setAction(null);
+    notifyToast({ key: `workspace-library:${scope}`, message: failed.length ? t('workspaceLibrary.partial', { succeeded: result.results.length - failed.length, failed: failed.length }) : message, tone: failed.length ? 'error' : 'success' });
+    return result;
   }
   function changeCategory(next: Category) { setCategory(next); setCollapsedFolders(new Set()); setSelection([]); setFilterMenu(null); filterTrigger.current?.focus(); }
   function toggleFolder(id: string) {
@@ -154,25 +163,25 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
       <td className={styles.checkboxCell}><input type="checkbox" checked={selection.includes(item.id)} aria-label={t('workspaceLibrary.select', { name: item.name })} onChange={() => toggle(item.id)} /></td>
       <td><div className={styles.nameCell} style={{ paddingInlineStart: depth * 20 }}>
         {folder && children.has(item.id) ? <button type="button" className={styles.folderToggle} aria-label={t(expanded ? 'workspaceLibrary.collapseFolder' : 'workspaceLibrary.expandFolder', { name: item.name })} aria-expanded={expanded} onClick={() => toggleFolder(item.id)}><Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} /></button> : <span className={styles.treeSpacer} />}
-        <span className={`${styles.fileIcon} ${styles[item.kind]}`}><Icon name={KIND_ICON[item.kind]} size={16} /></span>
+        <span className={styles.fileIcon}><Icon name={KIND_ICON[item.kind]} size={16} /></span>
         <button type="button" className={`${styles.fileName} ${folder ? styles.folderName : ''}`} title={item.name} onClick={() => { if (folder) toggleFolder(item.id); else openAction({ kind: 'preview', item }); }}>{item.name}</button>{item.pinned ? <span className={styles.pinned}>{t('workspaceLibrary.pinned')}</span> : null}
       </div></td>
       <td>{typeLabel(item)}</td><td title={item.updatedBy}>{item.updatedBy}</td><td><time dateTime={new Date(item.updatedAt).toISOString()} title={new Date(item.updatedAt).toLocaleString(locale)}>{new Date(item.updatedAt).toLocaleDateString(locale)}</time></td><td>{folder || item.url ? '—' : formatLibrarySize(item.size)}</td>
       <td className={styles.actionCell}>{!folder ? <div className={styles.rowActions}>
         <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.view')} title={t('workspaceLibrary.view')} data-tooltip={t('workspaceLibrary.view')} data-tooltip-placement="bottom" onClick={() => openAction({ kind: 'preview', item })}><Icon name="eye" size={18} aria-hidden /></button>
-        <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.addToTask')} title={t('workspaceLibrary.addToTask')} data-tooltip={t('workspaceLibrary.addToTask')} data-tooltip-placement="bottom" onClick={() => openAction({ kind: 'task', ids: [item.id] })}><Icon name="message-circle-plus" size={18} aria-hidden /></button>
-        <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.actions', { name: item.name })} title={t('workspaceLibrary.rowMore')} data-tooltip={t('workspaceLibrary.rowMore')} data-tooltip-placement="bottom" aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} onClick={event => {
+        {canWrite && item.permissions?.reference !== false && <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.addToTask')} title={t('workspaceLibrary.addToTask')} data-tooltip={t('workspaceLibrary.addToTask')} data-tooltip-placement="bottom" onClick={() => openAction({ kind: 'task', ids: [item.id] })}><Icon name="chat-ai" size={18} aria-hidden /></button>}
+        {canWrite && <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.actions', { name: item.name })} title={t('workspaceLibrary.rowMore')} data-tooltip={t('workspaceLibrary.rowMore')} data-tooltip-placement="bottom" aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} onClick={event => {
           if (menu?.item.id === item.id) { setMenu(null); return; }
           const rect = event.currentTarget.getBoundingClientRect();
           menuTrigger.current = event.currentTarget;
           setFilterMenu(null);
           setMenu({ item, left: Math.max(8, Math.min(rect.right - 144, window.innerWidth - 152)), top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 190)) });
-        }}><Icon name="more-horizontal" size={18} aria-hidden /></button>
+        }}><Icon name="more-horizontal" size={18} aria-hidden /></button>}
       </div> : null}</td>
     </tr>;
   }
   function menuButton(label: string, icon: IconName, onClick: () => void) { return <button type="button" role="menuitem" onClick={onClick}><Icon name={icon} size={16} />{label}</button>; }
-  const selectedTaskFiles = chosen.length > 0 && chosen.every(item => item.kind !== 'folder');
+  const selectedTaskFiles = canWrite && chosen.length > 0 && chosen.every(item => item.kind !== 'folder' && item.permissions?.reference !== false);
 
   const primaryActions = canWrite ? <>
     <button type="button" className={teamStyles.solidBtn} onClick={() => openAction({ kind: 'upload' })}><Icon name="import" size={16} />{t('workspaceLibrary.upload')}</button>
@@ -192,8 +201,9 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
       : headerActionsTarget ? createPortal(primaryActions, headerActionsTarget) : null)}
     {controlsTarget === undefined ? controls : controlsTarget ? createPortal(controls, controlsTarget) : null}
     <div className={styles.library} data-testid="workspace-library-panel">
+    {loadError && <p role="alert">{t('workspaceLibrary.loadError')}</p>}
     {selection.length > 0 ? <div className={styles.bulkbar} role="toolbar" aria-label={t('workspaceLibrary.selected', { count: selection.length })}><strong>{t('workspaceLibrary.selected', { count: selection.length })}</strong><div className={styles.inlineActions}>
-      {selectedTaskFiles && <Button variant="ghost" onClick={() => openAction({ kind: 'task', ids: selection })}><Icon name="message-circle-plus" size={16} />{t('workspaceLibrary.addToTask')}</Button>}
+      {selectedTaskFiles && <Button variant="ghost" onClick={() => openAction({ kind: 'task', ids: selection })}><Icon name="chat-ai" size={16} />{t('workspaceLibrary.addToTask')}</Button>}
       {canMoveSelection && <Button variant="ghost" onClick={() => openAction({ kind: 'move', ids: selection })}><Icon name="move" size={15} />{t('workspaceLibrary.move')}</Button>}
       {canDeleteSelection && <Button variant="ghost" className={styles.dangerText} onClick={() => openAction({ kind: 'delete', ids: selection })}>{t('workspaceLibrary.delete')}</Button>}
       <Button variant="ghost" onClick={() => setSelection([])}>{t('workspaceLibrary.clear')}</Button>
@@ -213,13 +223,13 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
         {rows.length === 0 && <tr className={styles.emptyRow}><td colSpan={7} className={styles.emptyCell}><PageEmptyState title={t('workspaceLibrary.noResults')} search /></td></tr>}
       </tbody></table>
     </div> : <PageEmptyState title={t(q || category !== 'all' ? 'workspaceLibrary.noResults' : 'workspaceLibrary.emptyTitle')} search={Boolean(q || category !== 'all')} />}
-    {action && <WorkspaceLibraryDialog action={action} items={items} parentId={null} ownerId={ownerId} displayName={context?.displayName?.trim() || account} workspaceId={workspaceId} onClose={() => setAction(null)} onCommit={commit} />}
+    {action && <WorkspaceLibraryDialog action={action} items={items} parentId={null} ownerId={ownerId} displayName={context?.displayName?.trim() || account} workspaceId={workspaceId} workspaceContext={context} onClose={() => setAction(null)} onCommit={commit} />}
     {filterMenu && createPortal(<div ref={filterMenuRef} className={`recent-projects__filter-menu ${styles.filterMenu}`} role="menu" aria-label={t('workspaceLibrary.typeFilter')} style={filterMenu} onKeyDown={event => menuKeyDown(event, filterTrigger.current)}>
       {KINDS.map(kind => <button key={kind} type="button" role="menuitemradio" aria-checked={category === kind} className={category === kind ? 'is-active' : undefined} onClick={() => changeCategory(kind)}>{t(`workspaceLibrary.${kind}`)} ({candidates.filter(item => kind === 'all' || item.kind === kind).length})</button>)}
     </div>, document.body)}
     {menu && createPortal(<div ref={menuRef} className={`recent-projects__card-menu ${styles.rowMenu}`} role="menu" aria-label={menu.item.name} style={{ left: menu.left, top: menu.top }} onKeyDown={event => menuKeyDown(event, menuTrigger.current)}>
       {canEdit(menu.item) && menuButton(t('workspaceLibrary.rename'), 'pencil', () => openAction({ kind: 'rename', item: menu.item }))}
-      {menu.item.kind !== 'folder' && menuButton(t('workspaceLibrary.download'), 'download', () => { downloadLibraryItem(menu.item); setMenu(null); menuTrigger.current?.focus(); })}
+      {canWrite && menu.item.permissions?.download !== false && menu.item.kind !== 'folder' && menuButton(t('workspaceLibrary.download'), 'download', () => { downloadLibraryItem(menu.item); setMenu(null); menuTrigger.current?.focus(); })}
       {canWrite && !menu.item.pinned && menuButton(t('workspaceLibrary.move'), 'move', () => openAction({ kind: 'move', ids: [menu.item.id] }))}
       {canDelete(menu.item) && menuButton(t('workspaceLibrary.delete'), 'trash', () => openAction({ kind: 'delete', ids: [menu.item.id] }))}
     </div>, document.body)}

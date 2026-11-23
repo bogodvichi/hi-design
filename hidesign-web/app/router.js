@@ -6,6 +6,8 @@
 module.exports = app => {
   const { router, controller } = app;
   const access = require('./utils/workspace-access').createWorkspaceAccess(app);
+  // Egg's CommonJS router delegates new business code to Node 24 TypeScript.
+  require('./utils/workspace-library.ts').registerWorkspaceLibraryRoutes(app, access);
   router.get('/', controller.home.index);
   // api:test // 测试路由
   router.get('/hdw/api/test', controller.api.test.index);

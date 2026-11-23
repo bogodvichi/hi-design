@@ -38,8 +38,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.useModel': string;
   'modelConnections.manage': string;
   'modelConnections.provider': string;
+  'modelConnections.customProvider': string;
+  'modelConnections.requiresApiKey': string;
+  'modelConnections.keyRevealFailed': string;
   'modelConnections.name': string;
-  'modelConnections.keepKey': string;
   'modelConnections.configure': string;
   'modelConnections.add': string;
   'modelConnections.hint': string;
@@ -1903,6 +1905,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.hint': string;
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
+  'homeGitBranch.trigger': string;
+  'homeGitBranch.clear': string;
+  'homeGitBranch.reposLoading': string;
+  'homeGitBranch.reposLoadFailed': string;
+  'homeGitBranch.reposEmpty': string;
+  'homeGitBranch.branchesLoading': string;
+  'homeGitBranch.branchesLoadFailed': string;
+  'homeGitBranch.branchesEmpty': string;
+  'homeGitBranch.applyFailed': string;
   'composer.skillApplyFailed': string;
   'workingDirPicker.title': string;
   'workingDirPicker.homeTitle': string;
@@ -4964,6 +4975,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.emptyResponseLabel': string;
   'assistant.emptyResponseMessage': string;
   'assistant.unfinishedLabel': string;
+  'assistant.fileWriteIncompleteLabel': string;
   'assistant.unfinishedSummary': string;
   'assistant.unfinishedMore': string;
   'assistant.continueRemaining': string;
@@ -5558,7 +5570,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.count': string;
   'workspaceOverview.preview': string;
   'workspaceOverview.updated': string;
-  'workspaceOverview.pending': string;
   'workspaceOverview.updatedAt': string;
   'workspaceOverview.expand': string;
   'workspaceOverview.collapse': string;
@@ -5621,7 +5632,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.demo.moduleTwo': string;
   'workspaceOverview.demo.desktopFolder': string;
   'workspaceOverview.demo.mobileFolder': string;
-  'workspaceOverview.demo.pending': string;
+  'workspaceOverview.demo.interaction': string;
   'workspaceOverview.demo.specContent': string;
 
   // Project-level material library (frontend preview).
@@ -5668,6 +5679,12 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.preview': string;
   'workspaceLibrary.openLink': string;
   'workspaceLibrary.pinned': string;
+  'workspaceLibrary.partial': string;
+  'workspaceLibrary.loadError': string;
+  'workspaceLibrary.requestFailed': string;
+  'workspaceLibrary.newConversation': string;
+  'workspaceLibrary.conversationName': string;
+  'workspaceLibrary.chooseConversation': string;
   'workspaceLibrary.emptyTitle': string;
   'workspaceLibrary.emptyHint': string;
   'workspaceLibrary.noResults': string;

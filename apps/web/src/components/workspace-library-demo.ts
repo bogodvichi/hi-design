@@ -50,5 +50,9 @@ export function createWorkspaceLibraryDemo(ownerId: string, updatedBy: string, r
   }
   add('交付文件清单.csv', '名称,负责人,状态\n交互说明,设计师,已确认\n视觉规范,设计师,已交付\n验收记录,产品负责人,待复核\n', 3, { parentId: delivery });
   add('协作接口示例.json', JSON.stringify({ workspace: '设计协作项目', materials: ['设计规范', '评审结论', '交付资料'], status: 'reviewed' }, null, 2), 4, { parentId: delivery });
+  // Valid ZIP containing README.txt, so the archive example can also be downloaded.
+  const bundle = new File([Uint8Array.from(atob('UEsDBBQAAAAAAAAAYV2P1YnnFgAAABYAAAAKAAAAUkVBRE1FLnR4dFByb2plY3QgZGVzaWduIGFzc2V0cwpQSwECFAMUAAAAAAAAAGFdj9WJ5xYAAAAWAAAACgAAAAAAAAAAAAAAgAEAAAAAUkVBRE1FLnR4dFBLBQYAAAAAAQABADgAAAA+AAAAAAA='), char => char.charCodeAt(0))], '设计资源包.zip', { type: 'application/zip' });
+  add(bundle.name, '', 2, { parentId: delivery, file: bundle, size: bundle.size, text: undefined });
+  add('协作流程.drawio', '<mxfile><diagram name="协作流程"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="需求澄清 → 方案评审 → 确认交付" vertex="1" parent="1"><mxGeometry x="80" y="80" width="320" height="80" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>', 3, { parentId: delivery });
   return items;
 }

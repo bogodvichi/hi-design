@@ -92,4 +92,21 @@ describe('eventsEndedWithUnfinishedWork', () => {
     expect(eventsEndedWithUnfinishedWork([{ kind: 'text', text: 'done' }])).toBe(false);
     expect(eventsEndedWithUnfinishedWork(undefined)).toBe(false);
   });
+
+  it('detects a failed OpenCode write followed by a text reply or a read', () => {
+    const failedWrite = [
+      { kind: 'tool_use', id: 'write', name: 'write' },
+      { kind: 'tool_result', toolUseId: 'write', isError: true },
+      { kind: 'text', text: 'I will write a repair script.' },
+      { kind: 'tool_use', id: 'read', name: 'read' },
+      { kind: 'tool_result', toolUseId: 'read', isError: false },
+    ];
+    expect(eventsEndedWithUnfinishedWork(failedWrite)).toBe(true);
+    expect(eventsEndedWithUnfinishedWork(failedWrite, { fileChangesDelivered: true })).toBe(false);
+    expect(eventsEndedWithUnfinishedWork([
+      ...failedWrite,
+      { kind: 'tool_use', id: 'retry', name: 'edit' },
+      { kind: 'tool_result', toolUseId: 'retry', isError: false },
+    ])).toBe(false);
+  });
 });

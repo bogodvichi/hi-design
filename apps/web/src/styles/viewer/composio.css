@@ -2350,9 +2350,8 @@ button.qf-chip-other:disabled { cursor: default; opacity: 0.6; }
 .ds-modal-actions .share-menu > button {
   white-space: nowrap;
   flex-shrink: 0;
-  /* Every header action reads as a capsule. The split primary action keeps its
-     inner corners square (see --split / -caret below) so its two halves join
-     into one pill. */
+  /* Every header action reads as a capsule. The shared .primary-split
+     contract keeps joined primary actions square at their inner corners. */
   border-radius: var(--radius-pill);
 }
 /* Uniform control height so the accent "Use" CTA and the ghost actions (Share,
@@ -2767,21 +2766,6 @@ button.qf-chip-other:disabled { cursor: default; opacity: 0.6; }
    plugin-card use-menu. The group anchors the absolutely-positioned popover. */
 .ds-modal-primary-action-group {
   position: relative;
-  display: inline-flex;
-  align-items: stretch;
-}
-.ds-modal-primary-action--split {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-.ds-modal-primary-action-caret {
-  padding-left: 8px;
-  padding-right: 8px;
-  gap: 0;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left-color: rgba(255, 255, 255, 0.32);
-  margin-left: -1px;
 }
 .ds-modal-primary-action-popover {
   min-width: 248px;

@@ -574,3 +574,38 @@ test('migrated resource aliases retain permission checks and never match arbitra
   const wrong = await fixture(rows).call('resource', 'show', { params: { workspaceId: 'unrelated', resourceId: 'moved' } });
   assert.equal(wrong.ctx.status, 404);
 });
+
+
+test('project library allows guest previews but rejects writes and non-member project access', async () => {
+  const { call } = fixture({
+    workspaces: [{ workspace_id: 'project-one' }],
+    workspace_members: [{ workspace_id: 'project-one', username: 'alice', workspace_member_id: 'alice', role: 'guest' }],
+  });
+  assert.equal((await call('workspaceLibrary', 'preview', { params: { workspaceId: 'project-one' } })).invoked, true);
+  const write = await call('workspaceLibrary', 'write', { method: 'POST', params: { workspaceId: 'project-one' } });
+  assert.equal(write.invoked, false);
+  assert.equal(write.ctx.status, 403);
+  assert.equal((await call('workspaceLibrary', 'list', { params: { workspaceId: 'project-two' } })).invoked, false);
+});
+
+test('generic resource APIs cannot bypass project-library download and ownership rules', async () => {
+  const { call } = fixture({ resources: [{ id: 'library-file', workspace_id: personal, kind: 'workspace_library', owner_member_id: 'alice' }] });
+  const read = await call('resource', 'show', { params: { workspaceId: personal, resourceId: 'library-file' } });
+  assert.equal(read.invoked, false);
+  assert.equal(read.ctx.status, 403);
+  const create = await call('resource', 'create', { method: 'POST', request: { body: { kind: 'workspace_library' } } });
+  assert.equal(create.invoked, false);
+});
+
+test('library writes support the current workspace schema while honoring explicit frozen/deleted lifecycle states', async () => {
+  for (const state of [undefined, 'active', 'frozen', 'deleted']) {
+    const { call } = fixture({
+      workspaces: [{ workspace_id: 'project-one', lifecycle_state: state }],
+      workspace_members: [{ workspace_id: 'project-one', username: 'alice', workspace_member_id: 'alice', role: 'member' }],
+    });
+    const read = await call('workspaceLibrary', 'preview', { params: { workspaceId: 'project-one' } });
+    const write = await call('workspaceLibrary', 'write', { method: 'POST', params: { workspaceId: 'project-one' } });
+    assert.equal(read.invoked, state !== 'deleted');
+    assert.equal(write.invoked, !state || state === 'active');
+  }
+});

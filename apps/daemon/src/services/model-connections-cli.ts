@@ -40,6 +40,14 @@ export async function runModelConnectionCommand(
       throw new Error('A connection ID is required');
     route += `/${encodeURIComponent(id)}/test`;
     method = 'POST';
+  } else if (subcommand === 'key' || subcommand === 'preset') {
+    if (!id || id.startsWith('-')) throw new Error('A provider or connection ID is required');
+    if (subcommand === 'key') {
+      route += `/${encodeURIComponent(id)}/key`;
+      method = 'POST';
+    } else {
+      route += `/preset-models?provider=${encodeURIComponent(id)}`;
+    }
   } else if (subcommand === 'select') {
     if (!flags.task || !flags.conversation)
       throw new Error('Both --task and --conversation are required');
@@ -62,7 +70,7 @@ export async function runModelConnectionCommand(
     if (id) route += `/${encodeURIComponent(id)}/models`;
   } else {
     console.log(
-      'od models memory [--file <json>] | list [connection-id] | test <id> | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> | --connection <id> --model <id>) [--json]',
+      'od models memory [--file <json>] | list [connection-id] | preset <provider-id> | key <connection-id> | test <id> | save <id> --file <json> | remove <id> | select --task <id> --conversation <id> (--agent <id> | --connection <id> --model <id>) [--json]',
     );
     return;
   }

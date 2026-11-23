@@ -1643,7 +1643,7 @@ export function createSplashWindow(): SplashWindowHandle {
   return { startedAt, window: splash };
 }
 
-function resolveDesktopIconPath(): string {
+export function resolveDesktopIconPath(): string {
   // Windows loads the ICO path so native controls can select its optical
   // small-size frames. Other platforms use PNG; older payloads retain PNG
   // as a compatibility fallback until they ship the ICO resource.
@@ -2436,9 +2436,9 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     // that would shrink the window past the usable breakpoint.
     minHeight: 600,
     minWidth: 900,
-    // Windows shows loading in the main window immediately. Other platforms
-    // keep the separate splash until the web app mounts.
-    show: process.platform === "win32",
+    // The dev window's creation listener sets its taskbar properties before
+    // the first show. Installed Windows clients show immediately.
+    show: process.platform === "win32" && app.isPackaged,
     title: windowTitle,
     autoHideMenuBar: true,
     ...MAC_WINDOW_CHROME,
@@ -2460,6 +2460,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     },
     width: 1280,
   });
+  if (process.platform === "win32" && !app.isPackaged) window.show();
   const disposeDeveloperTools = installDeveloperTools(window, ipcMain);
   const disposeWindowsNativeFrame = installWindowsNativeFrame(window, process.platform, runtimeMode);
   const disposeForceReload = installForceReload(window, ipcMain);
@@ -3016,7 +3017,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     if (revealed || window.isDestroyed()) return;
     revealed = true;
     showWindowButtons(window);
-    // Windows was shown at construction. Preserve any minimize/close-to-tray
+    // Windows was shown during startup. Preserve any minimize/close-to-tray
     // action the user made while the app was still loading.
     if (process.platform !== "win32") {
       window.show();

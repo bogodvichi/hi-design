@@ -11,6 +11,7 @@ import {
   SIDECAR_ENV,
   SIDECAR_MESSAGES,
   SIDECAR_MODES,
+  SIDECAR_SOURCES,
   normalizeDesktopSidecarMessage,
   type DesktopClickInput,
   type DesktopEvalInput,
@@ -40,7 +41,8 @@ import {
 } from "@open-design/sidecar";
 import { readProcessStamp } from "@open-design/platform";
 
-import { createDesktopRuntime, type DesktopRuntime } from "./runtime.js";
+import { createDesktopRuntime, resolveDesktopIconPath, type DesktopRuntime } from "./runtime.js";
+import { installWindowsDevTaskbar } from "./windows-dev-taskbar.js";
 import { dispatchInviteDeeplink, registerInviteDeeplink } from "./invite-deeplink.js";
 import { focusDesktopForDeeplink } from "./deeplink-focus.js";
 import { setUpDesktopCrashReporter, writeDesktopGpuInfo } from "./crash-diagnostics.js";
@@ -741,6 +743,18 @@ export async function runDesktopMain(
   // Same dev-vs-packaged split as the locale switch above: dev lands the
   // switch here, packaged has already applied it pre-whenReady.
   applyLoopbackConnectionLimitSwitch(app);
+
+  if (runtime.source === SIDECAR_SOURCES.TOOLS_DEV) {
+    const launcherTarget = process.env.OD_DEV_TASKBAR_LAUNCHER_TARGET;
+    const launcherScript = process.env.OD_DEV_TASKBAR_LAUNCHER_SCRIPT;
+    installWindowsDevTaskbar(app, {
+      platform: process.platform,
+      identity: JSON.stringify([app.getAppPath(), runtime.namespace]),
+      iconPath: resolveDesktopIconPath(),
+      launcher: launcherTarget && launcherScript ? { target: launcherTarget, script: launcherScript } : undefined,
+      writeShortcut: (path, details) => shell.writeShortcutLink(path, details),
+    });
+  }
 
   await app.whenReady();
   configureAboutPanel(options);

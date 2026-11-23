@@ -66,6 +66,14 @@ export interface ModelConnectionsResponse {
   connections: ModelConnection[];
 }
 
+export interface ModelConnectionKeyResponse {
+  apiKey: string;
+}
+
+export interface PresetProviderModelsResponse {
+  models: ConnectionModelDefinition[];
+}
+
 export function parseConversationExecutionSelection(
   value: unknown,
 ): ConversationExecutionSelection | null {

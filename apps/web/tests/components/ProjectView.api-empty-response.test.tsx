@@ -419,11 +419,13 @@ describe('ProjectView API empty response handling', () => {
     const control = await screen.findByRole('button', { name: 'Expand design files' });
     expect(control).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByTestId('file-workspace')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByTestId('design-files-full-view-toggle')).toBeNull();
     expect(screen.queryByRole('separator')).toBeNull();
     fireEvent.click(control);
     expect(screen.getByTestId('file-workspace')).not.toHaveAttribute('aria-hidden');
     expect(screen.getByRole('button', { name: 'Collapse design files' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Collapse design files' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('design-files-full-view-toggle')).toBeTruthy();
   });
 
   it('moves the design-files toggle between panes without remounting their content', async () => {
@@ -439,6 +441,7 @@ describe('ProjectView API empty response handling', () => {
       control.focus();
       fireEvent.click(control);
       expect(workspace).toHaveAttribute('aria-hidden', 'true');
+      expect(screen.queryByTestId('design-files-full-view-toggle')).toBeNull();
       expect(document.querySelector('.split')?.classList.contains('split-focus')).toBe(false);
       expect(screen.queryByRole('separator')).toBeNull();
       control = screen.getByRole('button', { name: 'Expand design files' });
@@ -449,6 +452,7 @@ describe('ProjectView API empty response handling', () => {
 
       fireEvent.click(control);
       expect(workspace).not.toHaveAttribute('aria-hidden');
+      expect(screen.getByTestId('design-files-full-view-toggle')).toBeTruthy();
       expect(screen.getByTestId('file-workspace')).toBe(workspace);
       expect(screen.getByRole('separator')).toBeTruthy();
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Collapse design files' }));

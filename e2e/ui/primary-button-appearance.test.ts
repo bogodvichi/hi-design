@@ -62,30 +62,36 @@ const appearance = (button: Locator) => button.evaluate(element => {
   ].map(property => [property, style[property as keyof CSSStyleDeclaration]]));
 });
 
-test('Home send stays circular when shared primary styles load after the composer', async ({ page }) => {
+test('Icon primary actions keep local geometry when shared styles load last', async ({ page }) => {
   await page.setContent(`
     <style>
       ${css('apps/web/src/styles/tokens.css')}
       ${css('apps/web/src/styles/primitives.css')}
       ${css('apps/web/src/styles/home/home-hero.css')}
       ${css('apps/web/src/styles/viewer/routines.css')}
+      ${css(components + 'feedback/FeedbackFab.module.css')}
     </style>
     <div class="home-hero__foot-right">
       <button id="home-send" class="primary primary-icon home-hero__submit" aria-label="Send">↑</button>
     </div>
     <div class="app"><button id="chat-send" class="primary primary-icon composer-send" aria-label="Chat send">↑</button></div>
+    <button id="feedback" class="primary primary-icon fab" aria-label="Feedback">?</button>
+    <button id="default-primary" class="primary">Default</button>
   `);
   // Settings and other lazy surfaces can bring the public stylesheet in later.
   await page.addStyleTag({ content: css('packages/components/src/primary-button.css') });
+  await expect(page.locator('#default-primary')).toHaveCSS('height', '36px');
+  await expect(page.locator('#default-primary')).toHaveCSS('border-radius', '999px');
   for (const width of [1440, 900, 480]) {
     await page.setViewportSize({ width, height: 800 });
-    const sizes = await page.locator('#home-send, #chat-send').evaluateAll(buttons => buttons.map(button => {
+    const sizes = await page.locator('#home-send, #chat-send, #feedback').evaluateAll(buttons => buttons.map(button => {
       const rect = button.getBoundingClientRect();
       return { width: rect.width, height: rect.height, radius: getComputedStyle(button).borderRadius };
     }));
     expect(sizes).toEqual([
-      { width: 40, height: 40, radius: '999px' },
       { width: 36, height: 36, radius: '999px' },
+      { width: 36, height: 36, radius: '999px' },
+      { width: 40, height: 40, radius: '50%' },
     ]);
   }
 });
@@ -127,7 +133,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.locator('#legacy')).toHaveCSS('height', '48px');
     await expect(page.locator('#legacy')).toHaveCSS('border-radius', '10px');
     await expect.poll(() => appearance(page.locator('#home-send'))).toEqual(await appearance(page.locator('#icon-reference')));
-    await expect(page.locator('#home-send')).toHaveCSS('height', '40px');
+    await expect(page.locator('#home-send')).toHaveCSS('height', '36px');
     await expect(page.locator('#home-send')).toHaveCSS('border-radius', '999px');
     await expect(page.locator('#home-send svg')).toHaveCSS('width', '16px');
 
@@ -165,10 +171,115 @@ for (const theme of ['light', 'dark'] as const) {
 
     await page.evaluate(() => document.querySelectorAll<HTMLButtonElement>('button.primary').forEach(button => { button.disabled = true; }));
     await expect(reference).toHaveCSS('color', theme === 'light' ? 'rgb(189, 189, 189)' : 'rgb(92, 92, 92)');
+    // Transparent border colors can still be interpolating after text rounds
+    // to its final color. Capture the reference after its transitions finish.
+    await reference.evaluate(async element => {
+      await Promise.all(element.getAnimations().map(animation => animation.finished));
+    });
     const disabled = await appearance(reference);
     for (const { id, button } of buttons) {
       await button.hover({ force: true });
       await expect.poll(() => appearance(button)).toEqual(expectedAppearance(id, disabled));
     }
   });
+}
+
+const splitCases = [
+  {
+    id: 'preview', source: 'PreviewModal.tsx', styles: 'composio.css',
+    parent: 'ds-modal-actions', group: 'ds-modal-primary-action-group',
+    main: 'ds-modal-primary-action--split', caret: 'ds-modal-primary-action-caret',
+    height: 34, radius: '999px',
+  },
+  {
+    id: 'scenario', source: 'plugin-details/PluginScenarioDetail.tsx', styles: 'templates-plugins.css',
+    parent: 'plugin-details-modal__foot', group: 'plugin-details-modal__use-split',
+    main: 'plugin-details-modal__use-main', caret: 'plugin-details-modal__use-caret',
+    height: 36, radius: '999px',
+  },
+] as const;
+
+for (const item of splitCases) {
+  for (const theme of ['light', 'dark'] as const) {
+    for (const order of ['early', 'late'] as const) {
+      test(`split primary keeps its joined shape and shared states (${item.id}, ${theme}, ${order})`, async ({ page }, testInfo) => {
+        // Read the actual caller classes so removing the group contract at an
+        // entry point breaks this browser witness as well as missing CSS does.
+        const source = readFileSync(resolve(root, components + item.source), 'utf8');
+        const classes = (marker: string) => {
+          const match = source.match(new RegExp(`className="([^"]*${marker})"`));
+          if (!match) throw new Error(`Missing split button classes for ${marker}`);
+          return match[1];
+        };
+        const shared = css('packages/components/src/primary-button.css');
+        const local = css(`apps/web/src/styles/viewer/${item.styles}`);
+        await page.setContent(`
+          <style>
+            ${css('apps/web/src/styles/tokens.css')}
+            ${css('apps/web/src/styles/primitives.css')}
+            ${order === 'early' ? shared : ''}
+            ${local}
+            body { padding: 24px; font-family: sans-serif; }
+          </style>
+          <button id="reference" class="primary">Reference</button>
+          <div class="${item.parent}">
+            <div id="split" class="${classes(item.group)}">
+              <button id="main" class="${classes(item.main)}">复用</button>
+              <button id="caret" class="${classes(item.caret)}" aria-label="More ways to reuse">
+                <svg width="14" height="14" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+              </button>
+            </div>
+          </div>
+        `);
+        await page.evaluate(value => document.documentElement.dataset.theme = value, theme);
+        if (order === 'late') await page.addStyleTag({ content: shared });
+
+        const reference = page.locator('#reference');
+        const main = page.locator('#main');
+        const caret = page.locator('#caret');
+        const geometry = () => page.locator('#split button').evaluateAll(buttons => buttons.map(button => {
+          const rect = button.getBoundingClientRect();
+          const style = getComputedStyle(button);
+          return {
+            width: rect.width, height: rect.height, left: rect.left, right: rect.right,
+            radii: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
+          };
+        }));
+        await expect.poll(async () => (await geometry())[1]?.width).toBe(32);
+        const [mainRect, caretRect] = await geometry();
+        expect(mainRect?.height).toBe(item.height);
+        expect(caretRect?.height).toBe(item.height);
+        expect(mainRect?.radii).toEqual([item.radius, '0px', '0px', item.radius]);
+        expect(caretRect?.radii).toEqual(['0px', item.radius, item.radius, '0px']);
+        expect(caretRect!.left).toBeCloseTo(mainRect!.right - 1, 3);
+        await expect(caret).toHaveCSS('border-left-color', 'rgba(255, 255, 255, 0.32)');
+        await expect(caret.locator('svg')).toHaveCSS('width', '16px');
+        await page.locator('#split').screenshot({ path: testInfo.outputPath(`split-${item.id}-${theme}-${order}.png`) });
+
+        for (const button of [main, caret]) {
+          await expect(button).toHaveCSS('font-size', '14px');
+          await expect(button).toHaveCSS('font-weight', '500');
+          await expect(button).toHaveCSS('background-color', await reference.evaluate(el => getComputedStyle(el).backgroundColor));
+          await button.hover();
+          await expect(button).toHaveCSS('background-color', 'rgb(53, 53, 53)');
+          await expect(caret).toHaveCSS('border-left-color', 'rgba(255, 255, 255, 0.32)');
+          await page.mouse.down();
+          try {
+            await expect(button).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 1)');
+            await expect(caret).toHaveCSS('border-left-color', 'rgba(255, 255, 255, 0.32)');
+          } finally { await page.mouse.up(); }
+          await page.keyboard.press('Tab');
+          await button.focus();
+          await expect(button).toHaveCSS('outline-style', 'solid');
+          await page.mouse.move(0, 0);
+          await page.locator('body').click({ position: { x: 0, y: 0 } });
+        }
+        await page.evaluate(() => document.querySelectorAll<HTMLButtonElement>('#split button').forEach(button => { button.disabled = true; }));
+        await expect(caret).toHaveCSS('border-left-color', 'rgba(0, 0, 0, 0)');
+        await expect(caret).toBeDisabled();
+        await expect(main).toBeDisabled();
+        expect((await geometry())[1]?.width).toBe(32);
+      });
+    }
+  }
 }

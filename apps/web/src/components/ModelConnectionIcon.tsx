@@ -1,7 +1,7 @@
 import type { ModelConnection } from '@open-design/contracts';
 import { AgentIcon } from './AgentIcon';
-import { modelProviderIconSrc } from './modelProviderIcon';
 import { isLanzBaseUrl } from '../state/lanz-account';
+import { apiProviderPresetInfo } from '../state/api-provider-presets';
 
 export function ModelConnectionIcon({
   connection,
@@ -10,30 +10,20 @@ export function ModelConnectionIcon({
   connection?: Pick<ModelConnection, 'id' | 'protocol' | 'baseUrl'>;
   size?: number;
 }) {
-  if (!connection) return <AgentIcon id="api" size={size} />;
-  if (connection.id === 'lanz' || isLanzBaseUrl(connection.baseUrl))
+  if (connection && (connection.id === 'lanz' || isLanzBaseUrl(connection.baseUrl)))
     return <AgentIcon id="lanz" size={size} />;
-  let host = '';
-  try {
-    host = new URL(connection.baseUrl).hostname;
-  } catch {
-    /* Unsaved URL. */
-  }
-  const vendor = host.split('.').find((part) => modelProviderIconSrc(part));
-  const src = modelProviderIconSrc(
-    vendor ??
-      (connection.protocol === 'google' ? 'gemini' : connection.protocol),
-  );
-  return src ? (
+  const src = connection?.protocol === 'azure' ? '/model-icons/azure.svg'
+    : connection?.protocol === 'ollama' ? '/model-icons/ollama.svg'
+    : connection?.baseUrl === 'http://127.0.0.1:8000/v1' ? '/model-icons/vllm.svg'
+    : connection && apiProviderPresetInfo(connection.baseUrl)?.icon;
+  return (
     <img
       className="agent-icon"
-      src={src}
+      src={src || '/model-icons/model-service.svg'}
       width={size}
       height={size}
       alt=""
       aria-hidden="true"
     />
-  ) : (
-    <AgentIcon id={connection.protocol} size={size} />
   );
 }

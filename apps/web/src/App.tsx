@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
-import { configForExecution, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, useModelConnections } from './state/model-connections';
+import { configForExecution, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
@@ -1403,6 +1403,9 @@ function AppInner() {
     saveConfig(next);
     setConfig(next);
   }, [daemonConfigLoaded, username, lanzAccount]);
+  useEffect(() => {
+    if (daemonConfigLoaded) void refreshModelConnections().catch(() => {});
+  }, [daemonConfigLoaded, username]);
   // True only when GET /api/app-config returned a real config object. Gates
   // features that need to know the daemon-backed config has actually landed
   // rather than treating a failed/null fetch as "no preference yet".

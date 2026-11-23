@@ -86,6 +86,8 @@ function createWorkspaceAccess(app, dependencies = {}) {
   async function resource(username, workspaceId, resourceId, write, departmentId = null) {
     const row = await db()('resources').where({ id: resourceId, workspace_id: workspaceId }).first();
     if (!row) throw denied(404, 'RESOURCE_NOT_FOUND');
+    // Library preview/download and manager permissions are enforced by its own surface.
+    if (row.kind === 'workspace_library') throw denied(403, 'RESOURCE_ACCESS_DENIED');
     if (write && row.deleted_at) throw denied(410, 'RESOURCE_TRANSFERRED');
     const actor = await db()('workspace_members').where({ workspace_id: workspaceId, username }).first();
     if (row.scope?.startsWith('department:') && typeof departmentId === 'function') departmentId = await departmentId();
@@ -164,6 +166,13 @@ function createWorkspaceAccess(app, dependencies = {}) {
     const p = ctx.params;
     const write = !['GET', 'HEAD'].includes(ctx.method);
     if (domain === 'communityResources') return;
+    if (domain === 'workspaceLibrary') {
+      const actor = await member(username, p.workspaceId, action === 'write');
+      const workspace = await k('workspaces').where({ workspace_id: p.workspaceId }).first();
+      if (!workspace || workspace.deleted_at || workspace.lifecycle_state === 'deleted' || (action === 'write' && (workspace.lifecycle_state || 'active') !== 'active')) throw denied(403, 'WORKSPACE_ACCESS_DENIED');
+      ctx.state.libraryActor = actor;
+      return;
+    }
     const departmentId = () => departmentOf(ctx, username);
     if (domain === 'resource' && p.resourceId) {
       try {
@@ -211,6 +220,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
       return;
     }
     if (domain === 'resource') {
+      if (body.kind === 'workspace_library' || query.kind === 'workspace_library') throw denied(403, 'RESOURCE_ACCESS_DENIED');
       if (write && typeof body.scope === 'string' && body.scope.startsWith('department:') && body.scope !== `department:${await departmentId()}`) throw denied(403, 'DEPARTMENT_SCOPE_FORBIDDEN');
       if (p.resourceId) {
         const existing = await k('resources').where({ id: p.resourceId }).first();
