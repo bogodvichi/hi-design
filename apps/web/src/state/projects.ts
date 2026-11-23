@@ -653,7 +653,7 @@ export async function bootstrapFirstOpenTeamProjectRoute(
 
 export async function getProjectDetail(
   id: string,
-  opts?: { ensureDir?: boolean },
+  opts?: { ensureDir?: boolean; throwOnError?: boolean },
   workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<{ project: Project; resolvedDir: string | null } | null> {
   try {
@@ -667,13 +667,14 @@ export async function getProjectDetail(
         ? { headers: workspaceProjectHeaders(workspaceContext) }
         : undefined,
     );
-    if (!resp.ok) return null;
+    if (!resp.ok) throw await responseError(resp);
     const json = (await resp.json()) as { project: Project; resolvedDir?: unknown };
     return {
       project: json.project,
       resolvedDir: typeof json.resolvedDir === 'string' ? json.resolvedDir : null,
     };
-  } catch {
+  } catch (error) {
+    if (opts?.throwOnError) throw error;
     return null;
   }
 }

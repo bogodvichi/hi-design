@@ -4779,6 +4779,22 @@ if (fetchedProject) {
   const activeProjectWorkspaceContext = activeProject
     ? projectRouteWorkspaceContext.context
     : null;
+  // A list-created snapshot can precede its exact route identity. Retain that
+  // verified identity so later mutations can update the snapshot even after
+  // the ambient workspace list has switched away from this open project.
+  const routeSnapshot = routeProjectSnapshotRef.current;
+  if (
+    activeProjectWorkspaceContext
+    && routeSnapshot
+    && routeSnapshot.project.id === activeProject?.id
+    && routeSnapshot.accountGeneration === activeAccountGeneration
+    && routeSnapshot.project.workspaceId === activeProjectWorkspaceContext.workspaceId
+  ) {
+    routeProjectSnapshotRef.current = {
+      ...routeSnapshot,
+      workspaceContext: activeProjectWorkspaceContext,
+    };
+  }
   projectRouteWorkspaceContextRef.current = activeProjectWorkspaceContext;
   // Card clicks already record the full project. This catches deep links and
   // later re-entries into the same project route, where only the open time
