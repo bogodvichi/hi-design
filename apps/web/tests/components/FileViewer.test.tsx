@@ -14048,12 +14048,12 @@ describe('LiveArtifactViewer', () => {
     </>;
     const { rerender } = render(example(false));
     const button = screen.getByRole('button', { name: 'Comments' });
-    expect(getComputedStyle(button).backgroundColor).toBe('rgba(53, 53, 53, 0.4)');
-    expect(getComputedStyle(button).color).toBe('rgba(255, 255, 255, 0.8)');
+    expect(getComputedStyle(button).backgroundColor).toBe('rgba(53, 53, 53, 0.7)');
+    expect(getComputedStyle(button).color).toBe('rgb(255, 255, 255)');
     expect(getComputedStyle(button).opacity).toBe('1');
     expect(getComputedStyle(button).borderTopWidth).toBe('0px');
     rerender(example(true));
-    expect(getComputedStyle(button).backgroundColor).toBe('rgba(53, 53, 53, 0.7)');
+    expect(getComputedStyle(button).backgroundColor).toBe('rgb(53, 53, 53)');
     expect(getComputedStyle(button).color).toBe('rgb(255, 255, 255)');
   });
 

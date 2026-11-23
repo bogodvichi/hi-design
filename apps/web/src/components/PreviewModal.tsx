@@ -957,6 +957,7 @@ export function PreviewModal({
                   data-dialog-part="body"
                   type="button"
                   className="ds-modal-stage-fullscreen"
+                  data-preview-overlay-button=""
                   onClick={() => {
                     onFullscreenClick?.();
                     if (fullscreen) exitFullscreen();
