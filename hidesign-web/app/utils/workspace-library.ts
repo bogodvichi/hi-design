@@ -4,7 +4,7 @@ import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
 import { extractWorkspaceLibraryText } from './workspace-library-text.ts';
 import {
-  WORKSPACE_LIBRARY_MAX_BYTES, validWorkspaceLibraryName, workspaceLibraryKind,
+  WORKSPACE_LIBRARY_MAX_BYTES, validWorkspaceLibraryName, workspaceLibraryKind, workspaceLibraryRenameName,
   type WorkspaceLibraryBatchResponse, type WorkspaceLibraryMaterial, type WorkspaceLibraryOperation,
   type WorkspaceLibraryErrorCode,
 } from '../../../packages/contracts/src/api/workspace-library.ts';
@@ -112,8 +112,10 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
             item = { ...existing, updatedBy: actor.displayname || actor.username, updatedAt: Date.now() };
             if (operation.action === 'rename') {
               if (!allowed.rename) issue('FORBIDDEN', 403);
-              name(operation.name, item.parentId, id);
-              item.name = operation.name.trim();
+              if (!validWorkspaceLibraryName(operation.name)) issue('INVALID_NAME');
+              const nextName = workspaceLibraryRenameName(item, operation.name);
+              name(nextName, item.parentId, id);
+              item.name = nextName;
               if (item.kind !== 'folder' && !item.url) item.kind = workspaceLibraryKind(item.name);
             } else if (operation.action === 'move') {
               if (!allowed.move) issue('FORBIDDEN', 403);

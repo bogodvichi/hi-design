@@ -81,6 +81,34 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('project library frontend', () => {
+  it('hides file extensions in the list and rename input while preserving the stored file format', async () => {
+    seed([item('one', 'Brief.md')]);
+    render(panel());
+    expect(screen.getByRole('button', { name: 'Brief.md' }).textContent).toBe('Brief');
+    fireEvent.click(row('Brief.md').getByRole('button', { name: 'Actions for Brief.md' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect((dialog().getByRole('textbox') as HTMLInputElement).value).toBe('Brief');
+    fireEvent.change(dialog().getByRole('textbox'), { target: { value: 'Updated brief' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
+    const renamed = await screen.findByRole('button', { name: 'Updated brief.md' });
+    expect(renamed.textContent).toBe('Updated brief');
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))[0]?.name).toBe('Updated brief.md');
+  });
+
+  it('keeps dots in folder and external-link names and does not append a file extension when renaming folders', async () => {
+    seed([item('folder', 'Version 1.0', { kind: 'folder' }), item('link', 'design.example.com', { kind: 'website', url: 'https://design.example.com' })]);
+    render(panel());
+    expect(screen.getByRole('button', { name: 'Version 1.0' }).textContent).toBe('Version 1.0');
+    expect(screen.getByRole('button', { name: 'design.example.com' }).textContent).toBe('design.example.com');
+    const commit = vi.fn();
+    cleanup();
+    const folder = item('folder', 'Version 1.0', { kind: 'folder' });
+    render(<I18nProvider initial="en"><WorkspaceLibraryDialog action={{ kind: 'rename', item: folder }} items={[folder]} parentId={null} ownerId="member-1" displayName="Ada" workspaceId={workspaceId} onCommit={commit} onClose={() => {}} /></I18nProvider>);
+    expect((dialog().getByRole('textbox') as HTMLInputElement).value).toBe('Version 1.0');
+    fireEvent.change(dialog().getByRole('textbox'), { target: { value: 'Version 2.0' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
+    expect(commit.mock.calls[0]?.[0][0].name).toBe('Version 2.0');
+  });
   it('waits for the local file to finish saving before reporting success', async () => {
     let finish!: () => void;
     const completed = new Promise<void>(resolve => { finish = resolve; });

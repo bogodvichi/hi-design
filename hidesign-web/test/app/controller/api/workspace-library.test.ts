@@ -106,6 +106,18 @@ test('members can move another creator material, while rename/delete remain crea
   assert.ok((await service.batch('one', { ...bob, role: 'admin' }, [{ action: 'rename', id: 'file', name: 'new.md' }])).results[0].ok);
 });
 
+test('renaming a file without its suffix preserves the original format and preview bytes', async () => {
+  const { service } = setup();
+  await service.batch('one', alice, [{ action: 'create', id: 'file', kind: 'file', name: 'brief.md', parentId: null, text: 'Confirmed conclusion' }]);
+  const result = await service.batch('one', alice, [{ action: 'rename', id: 'file', name: '更新说明' }]);
+  assert.equal(result.items[0].name, '更新说明.md');
+  assert.equal(result.items[0].kind, 'document');
+  assert.equal((await service.content('one', 'file', alice, false)).bytes.toString(), 'Confirmed conclusion');
+  const duplicate = await service.batch('one', alice, [{ action: 'create', id: 'other', kind: 'file', name: '现有说明.md', parentId: null, text: 'Existing' }, { action: 'rename', id: 'file', name: '现有说明' }]);
+  assert.equal(duplicate.results[1].error, 'DUPLICATE_NAME');
+  assert.equal(duplicate.items.find(item => item.id === 'file')?.name, '更新说明.md');
+});
+
 test('a failed sibling does not roll back successful operations and retries do not duplicate successful creates', async () => {
   const { service } = setup();
   const first = { action: 'create', id: 'first', kind: 'file', name: 'brief.md', parentId: null, text: 'a' } as const;

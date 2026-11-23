@@ -39,6 +39,21 @@ export interface WorkspaceLibraryReference { workspaceId: string; materialId: st
 export interface WorkspaceLibraryReferenceRequest { workspaceId: string; itemIds: string[] }
 export interface WorkspaceLibraryReferenceResponse { references: WorkspaceLibraryReference[]; results: WorkspaceLibraryOperationResult[] }
 
+export function workspaceLibraryFilenameParts(item: Pick<WorkspaceLibraryMaterial, 'name' | 'kind' | 'url'>) {
+  const dot = item.name.lastIndexOf('.');
+  const hasExtension = item.kind !== 'folder' && !item.url && dot > 0 && dot < item.name.length - 1;
+  return { baseName: hasExtension ? item.name.slice(0, dot) : item.name, extension: hasExtension ? item.name.slice(dot) : '' };
+}
+
+export function workspaceLibraryRenameName(item: Pick<WorkspaceLibraryMaterial, 'name' | 'kind' | 'url'>, name: string): string {
+  const value = name.trim();
+  if (!validWorkspaceLibraryName(value)) return value;
+  const { extension } = workspaceLibraryFilenameParts(item);
+  if (!extension) return value;
+  const baseName = value.toLowerCase().endsWith(extension.toLowerCase()) ? value.slice(0, -extension.length) : value;
+  return `${baseName}${extension}`;
+}
+
 export function workspaceLibraryKind(name: string): WorkspaceLibraryKind {
   const extension = name.split('.').pop()?.toLowerCase() ?? '';
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(extension)) return 'image';

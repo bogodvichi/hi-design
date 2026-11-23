@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Select, Textarea } from '@open-design/components';
-import type { Conversation, TeamProject, WorkspaceCollabContext, WorkspaceLibraryBatchResponse } from '@open-design/contracts';
+import { workspaceLibraryFilenameParts, workspaceLibraryRenameName, type Conversation, type TeamProject, type WorkspaceCollabContext, type WorkspaceLibraryBatchResponse } from '@open-design/contracts';
 import { createProject, createConversation, listConversations } from '../state/projects';
 import { navigate } from '../router';
 import { libraryContentUrl, materializeLibraryReferences } from './workspace-library-api';
@@ -185,7 +185,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   onCommit: (items: WorkspaceLibraryItem[], message: string) => void | Promise<WorkspaceLibraryBatchResponse | void>; onClose: () => void;
 }) {
   const { t, locale } = useI18n();
-  const [name, setName] = useState(action.kind === 'rename' ? action.item.name : '');
+  const [name, setName] = useState(action.kind === 'rename' ? workspaceLibraryFilenameParts(action.item).baseName : '');
   const [content, setContent] = useState('');
   const [url, setUrl] = useState('');
   const [destination, setDestination] = useState(parentId ?? '');
@@ -338,6 +338,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
     }
     if (action.kind === 'preview') return;
     let itemName = name.trim();
+    if (action.kind === 'rename') itemName = workspaceLibraryRenameName(action.item, itemName);
     if (action.kind === 'text' && !/\.md$/i.test(itemName)) itemName += '.md';
     if (action.kind === 'revision') itemName = t('workspaceLibrary.revisionName');
     const target = action.kind === 'rename' ? action.item.parentId : action.kind === 'revision' ? null : action.kind === 'folder' ? destination || null : parentId;
@@ -371,7 +372,7 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
     {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.addToTask')}</Button> : <Button variant="primary" disabled={saveDisabled} className={action.kind === 'delete' ? styles.danger : undefined} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'delete' ? 'workspaceLibrary.delete' : action.kind === 'upload' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
   </>}>
     <div className={styles.form}>
-      {['folder', 'text', 'link', 'rename'].includes(action.kind) ? <label className={styles.field}>{t(action.kind === 'folder' ? 'workspaceLibrary.folderName' : 'workspaceLibrary.nameLabel')}<Input value={name} maxLength={200} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && ['folder', 'rename'].includes(action.kind) && !saveDisabled) { event.preventDefault(); void submit(); } }} /></label> : null}
+      {['folder', 'text', 'link', 'rename'].includes(action.kind) ? <label className={styles.field}>{t(action.kind === 'folder' ? 'workspaceLibrary.folderName' : 'workspaceLibrary.nameLabel')}<Input value={name} maxLength={action.kind === 'rename' ? 200 - workspaceLibraryFilenameParts(action.item).extension.length : 200} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && ['folder', 'rename'].includes(action.kind) && !saveDisabled) { event.preventDefault(); void submit(); } }} /></label> : null}
       {action.kind === 'text' || action.kind === 'revision' ? <label className={styles.field}>{t(action.kind === 'revision' ? 'workspaceLibrary.revisionContent' : 'workspaceLibrary.content')}<Textarea rows={8} value={content} onChange={event => setContent(event.target.value)} /></label> : null}
       {action.kind === 'link' ? <label className={styles.field}>{t('workspaceLibrary.url')}<Input type="url" placeholder="https://pixso.cn/…" value={url} onChange={event => setUrl(event.target.value)} /><span className={styles.hint}>{t('workspaceLibrary.urlHint')}</span></label> : null}
       {action.kind === 'move' || action.kind === 'folder' ? <label className={styles.field}>{t('workspaceLibrary.uploadLocation')}<Select value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t('workspaceLibrary.root')}</option><FolderOptions items={items} excluded={action.kind === 'move' ? excluded : new Set()} /></Select></label> : null}
