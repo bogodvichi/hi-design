@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../../src/App';
+import appStyles from '../../src/App.module.css';
 import { navigate, type Route } from '../../src/router';
 import type { AppConfig, Project } from '../../src/types';
 import {
@@ -288,6 +289,28 @@ describe('App preview keep-alive invalidation', () => {
     cleanup();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+  });
+
+  it('keeps the task shell mounted while the project list loads and the task opens', async () => {
+    let resolveProjects!: (projects: Project[]) => void;
+    const pendingProjects = new Promise<Project[]>((resolve) => { resolveProjects = resolve; });
+    mockedListProjects.mockReturnValue(pendingProjects);
+    const { container } = render(<App />);
+    let loadingShell: Element | null = null;
+
+    try {
+      await waitFor(() => expect(mockedListProjects).toHaveBeenCalled());
+      // The plain task shell suppresses the body wash before ProjectView loads.
+      loadingShell = container.querySelector('.workspace-shell__body > .app');
+      expect(loadingShell).not.toBeNull();
+      expect(loadingShell?.className.split(/\s+/)).toContain(appStyles.taskSurface);
+    } finally {
+      await act(async () => { resolveProjects([project]); });
+    }
+
+    await screen.findByRole('button', { name: 'Back to tasks' });
+    expect(container.querySelector('.workspace-shell__body > .app')).toBe(loadingShell);
+    expect(loadingShell?.className.split(/\s+/)).toContain(appStyles.taskSurface);
   });
 
   it.each([

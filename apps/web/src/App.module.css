@@ -1,0 +1,23 @@
+/* Transparent entry placeholders exposed the body wash during task switches.
+   The route owns its neutral ground before ProjectView's lazy frame mounts. */
+:global(html):has(:global(.workspace-shell[data-client-type]) > :global(.workspace-shell__body) > .taskSurface) {
+  --task-surface-ground: var(--content-frame-ground, #f3f3f2);
+  --app-wash: var(--task-surface-ground);
+}
+
+:global(.workspace-shell):has(> :global(.workspace-shell__body) > .taskSurface) {
+  background: var(--task-surface-ground);
+}
+
+:global(.workspace-shell[data-client-type]):has(> :global(.workspace-shell__body) > .taskSurface) > :global(.workspace-tabs-chrome) {
+  --workspace-tab-bar-bg: var(--task-surface-ground);
+}
+
+.taskSurface:global(.app) {
+  background: var(--task-surface-ground);
+}
+
+.taskSurface > :global(.centered-loader) {
+  grid-row: 1 / -1;
+  min-height: 0;
+}

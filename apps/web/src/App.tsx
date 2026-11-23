@@ -51,6 +51,7 @@ import { Toast } from './components/Toast';
 import { notifyToast } from './components/toast-context';
 import { userFacingError } from './utils/userFacingError';
 import { CenteredLoader } from './components/Loading';
+import appStyles from './App.module.css';
 import type {
   ProjectRenameFenceToken,
   ProjectNameAuthorityResolution,
@@ -5524,7 +5525,7 @@ if (fetchedProject) {
       // lives ~150ms, shorter than the 180ms animation, so a second mount read
       // as the project frame flashing twice).
       appMain = (
-        <div className="app">
+        <div className={`app ${appStyles.taskSurface}`}>
           <ProjectCreationPendingView
             project={activeProject}
             prompt={pendingCreation.prompt}
@@ -5546,14 +5547,14 @@ if (fetchedProject) {
       )
     ) {
       appMain = (
-        <div className="entry-shell entry-shell--no-header">
+        <div className={`app ${appStyles.taskSurface}`}>
           <CenteredLoader label={t('entry.loadingWorkspace')} />
         </div>
       );
     } else if (routeSurfaceState !== 'ready') {
       const canRetry = routeSurfaceState === 'materialization-failed';
       appMain = (
-        <div className="entry-shell entry-shell--no-header">
+        <div className={`app ${appStyles.taskSurface}`}>
           <div className="centered-loader">
             <span role="alert">
               {routeSurfaceState === 'missing'
@@ -5583,7 +5584,7 @@ if (fetchedProject) {
       )
     ) {
       appMain = (
-        <div className="entry-shell entry-shell--no-header">
+        <div className={`app ${appStyles.taskSurface}`}>
           <div className="centered-loader">
             <span role="alert">
               {projectRouteWorkspaceContext.failure === 'forbidden'
@@ -5598,7 +5599,7 @@ if (fetchedProject) {
       );
     } else if (activeProject) {
       appMain = (
-        <div className="app">
+        <div className={`app ${appStyles.taskSurface}`}>
         <Suspense fallback={<CenteredLoader label={t('entry.loadingWorkspace')} />}>
         <ProjectView
             designSystems={[]}
