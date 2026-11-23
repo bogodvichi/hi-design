@@ -1904,6 +1904,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
   'homeGitBranch.trigger': string;
+  'homeGitBranch.copy': string;
+  'homeGitBranch.copied': string;
+  'homeGitBranch.copyFailed': string;
   'homeGitBranch.clear': string;
   'homeGitBranch.reposLoading': string;
   'homeGitBranch.reposLoadFailed': string;
