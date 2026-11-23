@@ -24,6 +24,7 @@ import * as auth from '../../src/auth/auth';
 import * as deterministicId from '../../src/utils/deterministicId';
 import { EntryShell } from '../../src/components/EntryShell';
 import { I18nProvider } from '../../src/i18n';
+import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
 import type { AgentInfo, AppConfig, Project } from '../../src/types';
 import {
   notifyWorkspaceContextRefresh,
@@ -821,13 +822,20 @@ describe('EntryShell team project content readiness', () => {
   });
 });
 
-describe('EntryShell blank-project creation tags nameSource', () => {
+describe('EntryShell defers blank-task creation until the first message', () => {
+  beforeEach(() => {
+    vi.spyOn(workspaceContextReads, 'useWorkspaceContext').mockReturnValue({
+      context: teamContext(), loading: false,
+    });
+  });
   it.each([
+    { path: '/drafts', button: 'New task', placement: {} },
+    { path: '/all-projects', button: 'New task', placement: {} },
     { path: '/team/ws-1', button: 'New task', placement: { targetWorkspaceId: 'ws-1', targetFolderId: null } },
     { path: '/team/ws-1/folder/folder-1', button: 'New task', placement: { targetWorkspaceId: 'ws-1', targetFolderId: 'folder-1' } },
     { path: '/personal-all', button: 'New task', placement: {} },
     { path: '/personal/folder/folder-1', button: 'New task', placement: { folderId: 'folder-1' } },
-  ])('creates a blank task in its project without returning home from $path', async ({ path, button, placement }) => {
+  ])('opens an unsaved task and preserves placement on first send from $path', async ({ path, button, placement }) => {
     vi.spyOn(auth, 'getStoredUsername').mockReturnValue('teammate');
     vi.spyOn(deterministicId, 'getTeamMemberId').mockResolvedValue('wm-1');
     const baseFetch = globalThis.fetch;
@@ -852,43 +860,66 @@ describe('EntryShell blank-project creation tags nameSource', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: button }));
 
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+    expect(screen.getByTestId('blank-task-header')).toBeTruthy();
+    expect(window.location.pathname).toBe(path);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('blank-task-header')).toBeNull();
+
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+    await screen.findByTestId('home-hero-input');
+    setHomeHeroPrompt('Build a launch dashboard');
+    const send = await screen.findByTestId('home-hero-submit');
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledTimes(1));
     expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      name: 'Untitled',
+      name: 'Launch Dashboard',
       skillId: null,
       designSystemId: null,
-      metadata: { kind: 'other', nameSource: 'generated' },
+      metadata: expect.objectContaining({ nameSource: 'prompt' }),
+      pendingPrompt: 'Build a launch dashboard',
+      autoSendFirstMessage: true,
       ...placement,
     }));
     expect(window.location.pathname).toBe(path);
   });
 
-  it('tags the Drafts empty-state "New project" CTA as generated', async () => {
+  it('stages attachments without creating a task until a message is sent', async () => {
     const props = renderAt('/drafts');
-
-    const cta = await screen.findByRole('button', { name: 'New task' });
-    fireEvent.click(cta);
-
-    expect(props.onCreateProject).toHaveBeenCalledTimes(1);
-    expect(props.onCreateProject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Untitled',
-        metadata: expect.objectContaining({ nameSource: 'generated' }),
-      }),
-    );
+    fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+    const file = new File(['Design brief'], 'brief.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('home-hero-file-input'), { target: { files: [file] } });
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+    setHomeHeroPrompt('Review this brief');
+    const send = screen.getByTestId('home-hero-submit');
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      pendingPrompt: 'Review this brief', pendingFiles: [file], autoSendFirstMessage: true,
+    })));
   });
 
-  it('tags the All-projects empty-state "New project" CTA as generated', async () => {
-    const props = renderAt('/all-projects');
-
-    const cta = await screen.findByRole('button', { name: 'New task' });
-    fireEvent.click(cta);
-
-    expect(props.onCreateProject).toHaveBeenCalledTimes(1);
-    expect(props.onCreateProject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Untitled',
-        metadata: expect.objectContaining({ nameSource: 'generated' }),
-      }),
-    );
+  it('keeps the Home prompt separate from an abandoned blank task', async () => {
+    const key = 'open-design:home-composer:prompt';
+    const previous = localStorage.getItem(key);
+    const saved = JSON.stringify({ text: 'Existing Home draft', mentions: [] });
+    localStorage.setItem(key, saved);
+    try {
+      const props = renderAt('/drafts');
+      fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+      expect(screen.getByTestId('home-hero-input').textContent).toBe('');
+      setHomeHeroPrompt('Unsent task message');
+      expect(props.onCreateProject).not.toHaveBeenCalled();
+      expect(localStorage.getItem(key)).toBe(saved);
+      fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+      expect(localStorage.getItem(key)).toBe(saved);
+      expect(props.onCreateProject).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
   });
 });
