@@ -1324,6 +1324,8 @@ export const en: Dict = {
   'entry.navCollapse': 'Collapse sidebar',
   'entry.navNewProject': 'New task',
   'entry.navHome': 'Home',
+  'entry.navTaskSection': 'Tasks',
+  'entry.navProjectSection': 'Projects',
   'entry.navProjects': 'Tasks',
   'entry.navTasks': 'Automations',
   'entry.navPlugins': 'Plugins',

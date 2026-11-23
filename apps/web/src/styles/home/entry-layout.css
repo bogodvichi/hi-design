@@ -10,7 +10,7 @@
    actions, so the entry view does not render `AppChromeHeader`. */
 .entry-shell--no-header {
   grid-template-rows: minmax(0, 1fr);
-  --entry-rail-width: 236px;
+  --entry-rail-width: 228px;
 }
 
 /* `.entry-shell` is always mounted inside `.workspace-shell__body`, which
@@ -277,11 +277,11 @@
    column, so it is separated from the main content by the panel's margin +
    shadow instead of a seam. */
 .entry-nav-rail__group {
-  --entry-rail-content-inset: 10px;
+  --entry-rail-content-inset: 8px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 2px;
+  gap: 8px;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -796,7 +796,7 @@
   width: 100%;
   height: 33px;
   min-height: 33px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -1229,42 +1229,8 @@
     max-width: calc(100vw - 88px);
   }
 }
-/* Frosted top edge: content scrolling up toward the (transparent) tab strip
-   melts into a progressive blur instead of hard-clipping at the row
-   boundary. The material token degrades it away under reduced transparency /
-   no backdrop-filter.
-   Absolute, not a sticky band with a negative margin: that pulled the first
-   32px of content above the scroll port, which only looked right while the
-   entry topbar still sat above it. With the topbar gone (#5517) it clipped
-   every section's title and toolbar row. */
-.entry-main--scroll::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 20;
-  display: block;
-  height: 32px;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent);
-  mask-image: linear-gradient(to bottom, #000 30%, transparent);
-  /* Blur only while something is actually scrolled under the band. Resting
-     content starts at 12px, so an unconditional backdrop-filter smudged every
-     page's h2 into a dirty dark block (acceptance #28). `is-scrolled` comes
-     from EntryShell's scroll listener. */
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  transition: backdrop-filter 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.entry-main--scroll.is-scrolled::before {
-  -webkit-backdrop-filter: var(--material-ultrathin-backdrop, none);
-  backdrop-filter: var(--material-ultrathin-backdrop, none);
-}
 .entry-main--scroll {
-  /* Transparent: the UltraThin ground now lives on .workspace-shell
-     (shell.css) so the strip / rail gutter / content read as one continuous
-     surface with no gray frame around the scroll area. */
+  /* EntryShell's outer frame owns the content surface and fixed top fade. */
   background: transparent;
   padding: 0;
   /* Used by descendants (e.g. the plugins-home Scenario row) to
@@ -1284,8 +1250,7 @@
   display: block;
   flex: 0 0 24px;
   margin-top: -24px;
-  background: var(--app-wash, var(--bg));
-  background-attachment: fixed;
+  background: var(--bg);
 }
 .entry-main--library > .entry-main__inner {
   flex-shrink: 0;

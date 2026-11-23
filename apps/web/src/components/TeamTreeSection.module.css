@@ -1,4 +1,5 @@
 .container {
+  position: relative;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -10,20 +11,34 @@
   margin-right: calc(-1 * var(--entry-rail-content-inset, 10px));
 }
 
+/* Fixed boundary between navigation shortcuts and the shared scrollport.
+   Its absolute positioning keeps the 8px + 8px spacing unchanged. */
+.container::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: var(--entry-rail-content-inset, 10px);
+  height: 1px;
+  background: var(--border-soft);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+}
+
+.container[data-scrolled='true']::before {
+  opacity: 1;
+}
+
 .tree {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  /* Together with the rail group's 2px gap, match its 10px side inset. */
+  /* Tasks and project rows share this scrollport; top navigation stays fixed. */
   margin: 8px 0 0;
-  padding-top: 10px;
+  padding-top: 0;
   padding-right: var(--entry-rail-content-inset, 10px);
   padding-bottom: var(--entry-rail-content-inset, 10px);
-  /* Keep the scrollport full width, but stop the separator at the row inset. */
-  border-top: 1px solid transparent;
-  background: linear-gradient(var(--border-soft), var(--border-soft))
-    left top / calc(100% - var(--entry-rail-content-inset, 10px)) 1px no-repeat;
-  background-origin: border-box;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -31,6 +46,19 @@
 
 .tree > * {
   flex-shrink: 0;
+}
+
+.sectionTitle {
+  margin: 12px 0 4px;
+  padding: 0 8px;
+  color: var(--text-nav-section);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.sectionTitle:first-child {
+  margin-top: 0;
 }
 
 /* Shimmer placeholder rows shown while the workspace directory loads. */
@@ -418,10 +446,6 @@
   margin-right: var(--entry-rail-content-inset, 10px);
   padding: 8px 0 5px;
   border-top: 1px solid var(--border-soft);
-}
-
-.container:not(:has(> .tree)) .footer {
-  margin-top: 8px;
 }
 
 .syncError {

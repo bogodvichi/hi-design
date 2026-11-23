@@ -1328,6 +1328,8 @@ export const zhCN: Dict = {
   "entry.navCollapse": "收起侧栏",
   "entry.navNewProject": "新建任务",
   "entry.navHome": "主页",
+  "entry.navTaskSection": "任务",
+  "entry.navProjectSection": "项目",
   "entry.navProjects": "任务",
   "entry.navTasks": "自动化",
   "entry.navPlugins": "插件",

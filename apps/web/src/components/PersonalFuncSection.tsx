@@ -28,7 +28,7 @@ export function PersonalFuncSection({
   const activeView = route.kind === 'home' ? route.view : null;
 
   return (
-    <div data-testid="personal-func-section" className="entry-nav-rail__team-section">
+    <div data-testid="personal-func-section" className={styles.section}>
       {ITEMS.map((item) => {
         const isActive = activeView === item.id
           || (item.id === 'personal-all' && activeView === 'personal-folder');

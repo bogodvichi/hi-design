@@ -1702,6 +1702,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'entry.navCollapse': string;
   'entry.navNewProject': string;
   'entry.navHome': string;
+  'entry.navTaskSection': string;
+  'entry.navProjectSection': string;
   'entry.navProjects': string;
   'entry.navTasks': string;
   'entry.navPlugins': string;

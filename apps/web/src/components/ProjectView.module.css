@@ -1,5 +1,5 @@
 :global(.workspace-shell):has(> :global(.workspace-shell__body) > :global(.app) > .contentFrame) {
-  --project-content-frame-ground: #f3f3f2;
+  --project-content-frame-ground: var(--content-frame-ground);
   background: var(--project-content-frame-ground);
 }
 
@@ -16,13 +16,10 @@
 :global(.app) .contentFrame:global(.split) {
   /* Codex 26.1111.71025 PageSurface: elevation-stroke-subtle + shadow-card.
      Keep the original geometry/alpha, binding its border color to our theme. */
-  --project-content-frame-radius: 16px;
+  --project-content-frame-radius: var(--content-frame-radius);
   --project-content-frame-border: var(--content-divider);
-  --project-content-frame-stroke: 0 0 0 .5px light-dark(
-    rgb(from var(--border-strong) r g b / .04),
-    rgb(from var(--border-strong) r g b / .06)
-  );
-  --project-content-frame-shadow: 0px 4px 16px 0px #0000000d;
+  --project-content-frame-stroke: var(--content-frame-stroke);
+  --project-content-frame-shadow: var(--content-frame-shadow);
   --project-chat-surface: var(--bg);
   margin: 0;
   border: 0;

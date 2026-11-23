@@ -2109,11 +2109,13 @@ export function EntryNavRail({
             </NavButton>
           </>
         )}
-       <PersonalFuncSection
-         personalDropProps={personalDropProps}
-         personalDropActive={Boolean(personalDropId && activeProjectDropId === personalDropId)}
-       />
      <TeamTreeSection
+       taskNavigation={(
+         <PersonalFuncSection
+           personalDropProps={personalDropProps}
+           personalDropActive={Boolean(personalDropId && activeProjectDropId === personalDropId)}
+         />
+       )}
        workspaceItems={visibleWorkspaceItems}
        activeTeamId={activeTeamId}
        activeFolderId={activeFolderId}
