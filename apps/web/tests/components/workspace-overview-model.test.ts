@@ -4,16 +4,16 @@ import { addOverviewReferences, filterOverviewItems, overviewSourcesAt, overview
 const items: OverviewItem[] = [
   { id: 'one', parentId: null, kind: 'folder', name: 'Product' },
   { id: 'nested', parentId: 'one', kind: 'folder', name: 'Mobile' },
-  { id: 'file', parentId: 'nested', kind: 'reference', name: 'Checkout', sourceId: 'pixso' },
+  { id: 'file', parentId: 'nested', kind: 'reference', name: 'Checkout', sourceId: 'pixso', linkedAt: 0 },
   { id: 'two', parentId: null, kind: 'folder', name: 'Delivery' },
   { id: 'collision', parentId: 'two', kind: 'folder', name: 'Mobile' },
-  { id: 'pending', parentId: 'two', kind: 'reference', name: 'Pending' },
+  { id: 'notes', parentId: 'two', kind: 'reference', name: 'Notes', sourceId: 'notes-source', linkedAt: 0 },
 ];
 const sources: OverviewSource[] = [{ id: 'pixso', name: 'checkout.pix', kind: 'pixso', fileKind: 'binary', conversationId: 'shopping-flow', conversation: 'Shopping flow', updatedAt: 1 }];
 
 describe('project overview directory rules', () => {
   it('creates batch references with distinct IDs and numbers same-name files without changing existing entries', () => {
-    const existing: OverviewItem[] = [...items, { id: 'existing', kind: 'reference', parentId: null, name: 'index.html' }];
+    const existing: OverviewItem[] = [...items, { id: 'existing', kind: 'reference', parentId: null, name: 'index.html', sourceId: 'index-source', linkedAt: 0 }];
     const selected = [{ ...sources[0]!, id: 'first', name: 'index.html' }, { ...sources[0]!, id: 'second', name: 'index.html', conversationId: 'other-task' }];
     const next = addOverviewReferences(existing, selected, null, 42) as OverviewItem[];
     expect(next.slice(existing.length).map(item => [item.name, item.sourceId, item.parentId, item.linkedAt])).toEqual([
@@ -76,28 +76,28 @@ describe('project overview directory rules', () => {
   });
 
   it('inserts before or after the indicated sibling and keeps folder descendants attached', () => {
-    const before = moveOverviewItem(items, 'pending', 'two', { id: 'collision', position: 'before' }) as OverviewItem[];
-    expect(before.filter(item => item.parentId === 'two').map(item => item.id)).toEqual(['pending', 'collision']);
-    const after = moveOverviewItem(before, 'pending', 'two', { id: 'collision', position: 'after' }) as OverviewItem[];
-    expect(after.filter(item => item.parentId === 'two').map(item => item.id)).toEqual(['collision', 'pending']);
+    const before = moveOverviewItem(items, 'notes', 'two', { id: 'collision', position: 'before' }) as OverviewItem[];
+    expect(before.filter(item => item.parentId === 'two').map(item => item.id)).toEqual(['notes', 'collision']);
+    const after = moveOverviewItem(before, 'notes', 'two', { id: 'collision', position: 'after' }) as OverviewItem[];
+    expect(after.filter(item => item.parentId === 'two').map(item => item.id)).toEqual(['collision', 'notes']);
     const roots = moveOverviewItem(items, 'two', null, { id: 'one', position: 'before' }) as OverviewItem[];
     expect(roots.filter(item => item.parentId === null).map(item => item.id)).toEqual(['two', 'one']);
-    expect(roots.find(item => item.id === 'pending')?.parentId).toBe('two');
+    expect(roots.find(item => item.id === 'notes')?.parentId).toBe('two');
     expect(moveOverviewItem(items, 'one', 'one', { id: 'nested', position: 'after' })).toBe('invalidMove');
-    expect(moveOverviewItem(items, 'pending', 'two', { id: 'pending', position: 'after' })).toBe('invalidMove');
-    expect(moveOverviewItem(items, 'pending', 'two', { id: 'file', position: 'before' })).toBe('invalidMove');
+    expect(moveOverviewItem(items, 'notes', 'two', { id: 'notes', position: 'after' })).toBe('invalidMove');
+    expect(moveOverviewItem(items, 'notes', 'two', { id: 'file', position: 'before' })).toBe('invalidMove');
   });
 
   it('appends a reparented item to its new folder or root when dropping inside', () => {
     const moved = moveOverviewItem(items, 'file', 'two') as OverviewItem[];
-    expect(moved.filter(item => item.parentId === 'two').map(item => item.id)).toEqual(['collision', 'pending', 'file']);
+    expect(moved.filter(item => item.parentId === 'two').map(item => item.id)).toEqual(['collision', 'notes', 'file']);
     const root = moveOverviewItem(items, 'nested', null) as OverviewItem[];
     expect(root.filter(item => item.parentId === null).map(item => item.id)).toEqual(['one', 'two', 'nested']);
     expect(root.find(item => item.id === 'file')?.parentId).toBe('nested');
   });
 
   it('ungroups at the folder position while retaining nested descendants and reference fields', () => {
-    const referenced = items.map(item => item.id === 'file' ? { ...item, linkedAt: 42 } : item);
+    const referenced = items.map(item => item.kind === 'reference' && item.id === 'file' ? { ...item, linkedAt: 42 } : item);
     const nested = ungroupOverviewFolder(referenced, 'nested') as OverviewItem[];
     expect(nested.filter(item => item.parentId === 'one').map(item => item.id)).toEqual(['file']);
     expect(nested.find(item => item.id === 'file')).toMatchObject({ parentId: 'one', sourceId: 'pixso', linkedAt: 42 });

@@ -22,19 +22,20 @@ export interface OverviewSourceNode {
   kind: 'folder' | 'conversation';
   coverUrl?: string;
 }
-export interface OverviewItem {
+interface OverviewItemBase {
   id: string;
   parentId: string | null;
   name: string;
-  kind: 'folder' | 'reference';
-  sourceId?: string;
-  linkedAt?: number;
 }
+export type OverviewItem = OverviewItemBase & (
+  | { kind: 'folder'; sourceId?: never; linkedAt?: never }
+  | { kind: 'reference'; sourceId: string; linkedAt: number }
+);
 export interface OverviewSession { items: OverviewItem[]; sources: OverviewSource[]; sourceNodes: OverviewSourceNode[]; folderSequence?: number }
 export interface OverviewPlacement { id: string; position: 'before' | 'after' }
 
 // Frontend fixtures only. No server writes or browser-storage persistence.
-export const OVERVIEW_DEMO_REVISION = 3;
+export const OVERVIEW_DEMO_REVISION = 4;
 const sessions = new Map<string, OverviewSession>();
 export function overviewSession(scope: string, create: () => OverviewSession): OverviewSession {
   if (!sessions.has(scope)) sessions.set(scope, create());

@@ -18,7 +18,7 @@ import teamStyles from './TeamSpaceView.module.css';
 
 const KINDS = ['all', 'folder', 'document', 'image', 'website', 'archive', 'other'] as const;
 type Category = typeof KINDS[number];
-const KIND_ICON: Record<LibraryKind, IconName> = { folder: 'folder-filled', document: 'file-text', image: 'image', website: 'globe', archive: 'file', other: 'file' };
+const KIND_ICON: Record<LibraryKind, IconName> = { folder: 'folder', document: 'file-text', image: 'image', website: 'globe', archive: 'file-zip', other: 'file' };
 
 interface Props { workspaceId: string; context: WorkspaceCollabContext | null; headerActionsTarget?: HTMLDivElement | null; controlsTarget?: HTMLDivElement | null }
 
@@ -154,13 +154,13 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
       <td className={styles.checkboxCell}><input type="checkbox" checked={selection.includes(item.id)} aria-label={t('workspaceLibrary.select', { name: item.name })} onChange={() => toggle(item.id)} /></td>
       <td><div className={styles.nameCell} style={{ paddingInlineStart: depth * 20 }}>
         {folder && children.has(item.id) ? <button type="button" className={styles.folderToggle} aria-label={t(expanded ? 'workspaceLibrary.collapseFolder' : 'workspaceLibrary.expandFolder', { name: item.name })} aria-expanded={expanded} onClick={() => toggleFolder(item.id)}><Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} /></button> : <span className={styles.treeSpacer} />}
-        <span className={`${styles.fileIcon} ${styles[item.kind]}`}><Icon name={KIND_ICON[item.kind]} size={16} /></span>
+        <span className={styles.fileIcon}><Icon name={KIND_ICON[item.kind]} size={16} /></span>
         <button type="button" className={`${styles.fileName} ${folder ? styles.folderName : ''}`} title={item.name} onClick={() => { if (folder) toggleFolder(item.id); else openAction({ kind: 'preview', item }); }}>{item.name}</button>{item.pinned ? <span className={styles.pinned}>{t('workspaceLibrary.pinned')}</span> : null}
       </div></td>
       <td>{typeLabel(item)}</td><td title={item.updatedBy}>{item.updatedBy}</td><td><time dateTime={new Date(item.updatedAt).toISOString()} title={new Date(item.updatedAt).toLocaleString(locale)}>{new Date(item.updatedAt).toLocaleDateString(locale)}</time></td><td>{folder || item.url ? '—' : formatLibrarySize(item.size)}</td>
       <td className={styles.actionCell}>{!folder ? <div className={styles.rowActions}>
         <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.view')} title={t('workspaceLibrary.view')} data-tooltip={t('workspaceLibrary.view')} data-tooltip-placement="bottom" onClick={() => openAction({ kind: 'preview', item })}><Icon name="eye" size={18} aria-hidden /></button>
-        <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.addToTask')} title={t('workspaceLibrary.addToTask')} data-tooltip={t('workspaceLibrary.addToTask')} data-tooltip-placement="bottom" onClick={() => openAction({ kind: 'task', ids: [item.id] })}><Icon name="message-circle-plus" size={18} aria-hidden /></button>
+        <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.addToTask')} title={t('workspaceLibrary.addToTask')} data-tooltip={t('workspaceLibrary.addToTask')} data-tooltip-placement="bottom" onClick={() => openAction({ kind: 'task', ids: [item.id] })}><Icon name="chat-ai" size={18} aria-hidden /></button>
         <button type="button" className="od-tooltip" aria-label={t('workspaceLibrary.actions', { name: item.name })} title={t('workspaceLibrary.rowMore')} data-tooltip={t('workspaceLibrary.rowMore')} data-tooltip-placement="bottom" aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} onClick={event => {
           if (menu?.item.id === item.id) { setMenu(null); return; }
           const rect = event.currentTarget.getBoundingClientRect();
@@ -193,7 +193,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     {controlsTarget === undefined ? controls : controlsTarget ? createPortal(controls, controlsTarget) : null}
     <div className={styles.library} data-testid="workspace-library-panel">
     {selection.length > 0 ? <div className={styles.bulkbar} role="toolbar" aria-label={t('workspaceLibrary.selected', { count: selection.length })}><strong>{t('workspaceLibrary.selected', { count: selection.length })}</strong><div className={styles.inlineActions}>
-      {selectedTaskFiles && <Button variant="ghost" onClick={() => openAction({ kind: 'task', ids: selection })}><Icon name="message-circle-plus" size={16} />{t('workspaceLibrary.addToTask')}</Button>}
+      {selectedTaskFiles && <Button variant="ghost" onClick={() => openAction({ kind: 'task', ids: selection })}><Icon name="chat-ai" size={16} />{t('workspaceLibrary.addToTask')}</Button>}
       {canMoveSelection && <Button variant="ghost" onClick={() => openAction({ kind: 'move', ids: selection })}><Icon name="move" size={15} />{t('workspaceLibrary.move')}</Button>}
       {canDeleteSelection && <Button variant="ghost" className={styles.dangerText} onClick={() => openAction({ kind: 'delete', ids: selection })}>{t('workspaceLibrary.delete')}</Button>}
       <Button variant="ghost" onClick={() => setSelection([])}>{t('workspaceLibrary.clear')}</Button>

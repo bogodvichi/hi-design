@@ -73,7 +73,10 @@ describe('project library frontend', () => {
     view.rerender(panel());
     expect(screen.getByRole('button', { name: '项目协作流程.svg' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Revision log.md' })).toBeTruthy();
+    expect(row('Revision log.md').getByText('Pinned', { exact: true })).toBeTruthy();
+    expect(row('Revision log.md').queryByRole('img', { name: 'Pinned' })).toBeNull();
     const rows = readLibrarySession(JSON.stringify(['Ada', workspaceId]));
+    expect(new Set(rows.map(row => row.kind))).toEqual(new Set(['folder', 'document', 'image', 'website', 'archive', 'other']));
     expect(rows.some(row => row.deletedAt)).toBe(false);
     expect(rows.some(row => row.parentId && rows.some(folder => folder.id === row.parentId && folder.parentId))).toBe(true);
     seed([]);

@@ -466,8 +466,8 @@ async function pickProvider(projectRoot, dataDir, chatAgentId, chatProvider, cha
       const { ModelConnectionStore } = await import('./storage/model-connections.js');
       const connection = new ModelConnectionStore(dataDir).resolve(selection.connectionId);
       const { LanzAccountService } = await import('./integrations/lanz-account.js');
-      const account = connection.id === 'lanz' ? await new LanzAccountService(dataDir).load() : null;
-      const key = account?.ok ? account.apiKey : connection.apiKey;
+      const account = connection.id === 'lanz' && !connection.apiKey ? await new LanzAccountService(dataDir).load() : null;
+      const key = connection.apiKey || (account?.ok ? account.apiKey : '');
       if (connection.requiresApiKey && !key) return null;
       return { kind: connection.protocol, model: selection.model, baseUrl: connection.baseUrl,
         apiKey: key, apiVersion: connection.apiVersion ?? '', requiresApiKey: connection.requiresApiKey,

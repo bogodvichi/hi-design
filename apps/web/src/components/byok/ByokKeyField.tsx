@@ -8,7 +8,7 @@ interface ByokKeyFieldProps {
   apiKeyConfigured?: boolean;
   placeholder?: string;
   autoFocus?: boolean;
-  apiKeyConsoleLink: { host: string; url: string };
+  apiKeyConsoleLink?: { host: string; url: string };
   apiProtocol: ApiProtocol;
   inputRef: Ref<HTMLInputElement>;
   labels: {
@@ -105,7 +105,7 @@ export function ByokKeyField({
             {showApiKey ? labels.hide : labels.show}
           </button>
         </span>
-        {requiresApiKey ? (
+        {requiresApiKey && apiKeyConsoleLink ? (
           <a
             className="field-label-link settings-byok-key-link"
             href={apiKeyConsoleLink.url}

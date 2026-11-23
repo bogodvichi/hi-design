@@ -81,10 +81,26 @@ it('retains an existing secret when editing the model and collapses only after s
         finish = resolve;
       }),
   );
+  vi.mocked(fetch).mockImplementation(async (url) => new Response(JSON.stringify(
+    String(url).endsWith('/lanz/key')
+      ? { apiKey: 'fixture-saved-key' }
+      : { extraction: null, connectionModels: {} },
+  )));
   render(<ModelConnectionCards />);
   fireEvent.click(
     screen.getByRole('button', { name: 'modelConnections.configure' }),
   );
+  const key = screen.getByLabelText('settings.apiKey');
+  expect(key).toHaveAttribute('type', 'password');
+  await vi.waitFor(() => expect(key).toHaveValue('fixture-saved-key'));
+  expect(key).toHaveAttribute('type', 'password');
+  fireEvent.click(screen.getByRole('button', { name: 'settings.show' }));
+  expect(key).toHaveAttribute('type', 'text');
+  expect(key).toHaveValue('fixture-saved-key');
+  fireEvent.click(screen.getByRole('button', { name: 'settings.hide' }));
+  expect(key).toHaveAttribute('type', 'password');
+  expect(key).toHaveValue('fixture-saved-key');
+  expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith('/lanz/key'))).toHaveLength(1);
   fireEvent.change(screen.getAllByLabelText('modelConnections.modelId')[0]!, { target: { value: 'replacement' } });
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
   expect(screen.getAllByLabelText('modelConnections.modelId')[0]).toBeTruthy();
@@ -99,6 +115,38 @@ it('retains an existing secret when editing the model and collapses only after s
   await vi.waitFor(() =>
     expect(screen.queryAllByLabelText('modelConnections.modelId')[0] ?? null).toBeNull(),
   );
+});
+
+it('puts Custom provider last and supports a keyless custom endpoint', async () => {
+  fixture.save.mockResolvedValue(undefined);
+  render(<ModelConnectionCards />);
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.add' }));
+  fireEvent.click(screen.getByRole('combobox', { name: 'modelConnections.provider' }));
+  const custom = screen.getByRole('option', { name: 'modelConnections.customProvider' });
+  expect(screen.getAllByRole('option').at(-1)).toBe(custom);
+  for (const option of [custom, screen.getByRole('option', { name: 'Atlas Cloud' })]) {
+    expect(option.querySelector('img')).toHaveAttribute('src', '/model-icons/model-service.svg');
+  }
+  fireEvent.click(custom);
+  const protocol = screen.getByRole('combobox', { name: 'settings.protocolAria' });
+  expect(protocol).toHaveTextContent('OpenAI API');
+  fireEvent.click(protocol);
+  expect(screen.getByRole('option', { name: 'Azure OpenAI' }).querySelector('img')).toHaveAttribute('src', '/model-icons/azure.svg');
+  fireEvent.keyDown(protocol, { key: 'Escape' });
+  const requiresKey = screen.getByRole('switch', { name: 'modelConnections.requiresApiKey' });
+  expect(requiresKey).toBeChecked();
+  expect(protocol.closest('label')?.nextElementSibling).toContainElement(requiresKey);
+  fireEvent.click(screen.getByText('modelConnections.requiresApiKey'));
+  expect(requiresKey).toBeChecked();
+  fireEvent.change(screen.getByLabelText('modelConnections.name'), { target: { value: 'Custom' } });
+  fireEvent.change(screen.getByLabelText('settings.baseUrl'), { target: { value: 'http://127.0.0.1:9000/v1' } });
+  fireEvent.click(requiresKey);
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.addModel' }));
+  fireEvent.change(screen.getByLabelText('modelConnections.modelId'), { target: { value: 'local-model' } });
+  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  expect(fixture.save).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+    baseUrl: 'http://127.0.0.1:9000/v1', protocol: 'openai', requiresApiKey: false, model: 'local-model',
+  }));
 });
 
 it('changes protocol-specific fields when switching provider presets and saves Azure deployment settings', async () => {
@@ -176,6 +224,20 @@ it('preselects the first preset model and persists it without a separate selecti
   );
   fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
   expect(fixture.save).toHaveBeenCalledWith('new-openai', expect.objectContaining({ model: firstId }));
+});
+
+it('refreshes a new preset from the public catalog without requiring an API key', async () => {
+  vi.mocked(fetch).mockImplementation(async (input) => new Response(JSON.stringify(
+    String(input).endsWith('preset-models?provider=openai')
+      ? { models: [{ id: 'latest-online-model', label: 'Latest online model' }] }
+      : { extraction: null, connectionModels: {} },
+  )));
+  render(<ModelConnectionCards />);
+  fireEvent.click(screen.getByRole('button', { name: 'modelConnections.add' }));
+  await screen.findByDisplayValue('latest-online-model');
+  expect(screen.queryByDisplayValue('gpt-6.2-sol')).toBeNull();
+  expect(screen.getByRole('button', { name: 'modelConnections.defaultModel', pressed: true })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'common.save' })).toBeDisabled();
 });
 
 it('restores gateway media fields and retains independent defaults in the saved connection', () => {

@@ -1948,8 +1948,7 @@
     content: none;
   }
 }
-/* Keep the local circle above the shared primary button's 36px default,
-   including when a lazy surface loads the shared stylesheet after Home. */
+/* Match the model selector and shared primary button's 36px height. */
 button.home-hero__submit {
   /* Black send pill with brand-green arrow + label. One tier deeper than
      --accent (#353535) per design: ink-black ground so the green pops. In
@@ -1964,8 +1963,8 @@ button.home-hero__submit {
   justify-content: center;
   gap: 6px;
   /* Icon-only round send (label removed): equal sides make a circle. */
-  width: 40px;
-  height: 40px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   border-radius: var(--radius-pill);
   border: var(--stroke-thin) solid transparent;

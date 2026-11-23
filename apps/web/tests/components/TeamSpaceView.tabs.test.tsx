@@ -134,6 +134,25 @@ describe('team space tab navigation', () => {
     expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
   });
 
+  it('shows overview-wide sharing and review buttons without dialogs or requests', async () => {
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await screen.findByTestId('workspace-overview-panel');
+    const controls = screen.getByRole('button', { name: 'Fullscreen' }).parentElement!;
+    expect(within(controls).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Start review', 'Share', 'Fullscreen']);
+    expect(within(controls).getAllByRole('button').every(button => button.textContent === '')).toBe(true);
+    expect(within(controls).getByRole('separator').getAttribute('aria-orientation')).toBe('vertical');
+    const calls = vi.mocked(fetch).mock.calls.length;
+    fireEvent.click(within(controls).getByRole('button', { name: 'Share' }));
+    fireEvent.click(within(controls).getByRole('button', { name: 'Start review' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(calls);
+    expect(window.location.pathname).toBe('/team/team-1/deliverables');
+    fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+    expect(screen.queryByRole('button', { name: 'Start review' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
+  });
+
   it('shows a fullscreen action for deliverables and exits on Escape', async () => {
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);

@@ -16,5 +16,9 @@ it('sends model catalogues and Memory overrides to their own endpoints', async (
     await writeFile(file, JSON.stringify({ extraction: null }));
     await runModelConnectionCommand('memory', undefined, { file }, async () => 'http://localhost');
     expect(fetchMock).toHaveBeenLastCalledWith('http://localhost/api/memory/config', expect.objectContaining({ method: 'PATCH', body: '{"extraction":null}' }));
+    await runModelConnectionCommand('preset', 'openai', {}, async () => 'http://localhost');
+    expect(fetchMock).toHaveBeenLastCalledWith('http://localhost/api/model-connections/preset-models?provider=openai', expect.objectContaining({ method: 'GET' }));
+    await runModelConnectionCommand('key', 'test', {}, async () => 'http://localhost');
+    expect(fetchMock).toHaveBeenLastCalledWith('http://localhost/api/model-connections/test/key', expect.objectContaining({ method: 'POST' }));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

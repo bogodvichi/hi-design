@@ -10,6 +10,7 @@
 | [分类筛选规范](filters.md) | 列表分类的浅灰胶囊选中态、普通/紧凑尺寸与范围边界 | `FilterChip`、`FilterChipCount` |
 | [对话输入区面板同步规则](composer-panels.md) | 首页与任务对话的同类面板样式同步、共享入口及核对要求 | `ComposerPlusMenu`、`CaretFloatingLayer`、`.mention-*` |
 | [设计文件查看工具栏](viewer-toolbars.md) | 左侧视图切换、32px 操作按钮、图标、只读和窄屏规则 | `ViewModeSwitch`、文件与草图工具栏 |
+| [分体主按钮规范](split-buttons.md) | 主操作与关联菜单的选型、胶囊外角、32px 下拉区、分隔线、状态与验收 | `.primary-split`、`Button`、`primary-button.css` |
 | [开发控件与接入](components.md) | 公共 API、按钮触发的非弹窗面板样式、示例、代码归属、验证方式 | `@open-design/components` |
 
 ## 维护方式
@@ -22,6 +23,7 @@
 - 除卡片内的操作菜单外，通过按钮触发的非弹窗面板优先使用[统一面板样式](components.md#按钮触发的非弹窗面板)，以查看器「更多操作」和设计文件「＋」添加面板为参照；弹窗仍按对话框规范维护。
 - 涉及分类标签栏、内容类型切换或页面导航 Tabs 时，先读 [`tabs.md`](tabs.md) 判断场景与层级，再读对应控件规格；不凭“是否切换页面”选择深色款。
 - 涉及首页或任务对话输入区面板样式时，先读 [`composer-panels.md`](composer-panels.md)，同步修改并核对两处同类面板。
+- 新增或调整黑色分体主按钮时，先读 [`split-buttons.md`](split-buttons.md)，复用公共组合规则并核验样式加载顺序。
 
 ## 当前落地
 
@@ -30,5 +32,6 @@
 - [`AppEntry`](../apps/web/src/AppEntry.tsx)：安装一次全局覆盖式滚动条。
 - 全局对话框：确认/重命名、分享、Skill/MCP 导入、项目/品牌/团队创建、资源选择、反馈、评审、自动化、更新和额度提示等均接入统一分区样式；设置和预览保留内部工作区布局。
 - [`dialog-chrome.css`](../packages/components/src/dialog-chrome.css)：共享 React 对话框与原生/动画弹窗使用的同一套尺寸和分区契约；浏览器回归见 [`dialog-chrome.test.ts`](../e2e/ui/dialog-chrome.test.ts)。
+- [`primary-button.css`](../packages/components/src/primary-button.css)：预览弹窗与文字／场景类插件详情弹窗共用胶囊型分体主按钮；浏览器回归见 [`primary-button-appearance.test.ts`](../e2e/ui/primary-button-appearance.test.ts)。
 
 验证分为公共控件测试、业务组件测试和实际浏览器检查；命令见[开发控件与接入](components.md#验证)。
