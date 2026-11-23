@@ -4973,6 +4973,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.emptyResponseLabel': string;
   'assistant.emptyResponseMessage': string;
   'assistant.unfinishedLabel': string;
+  'assistant.fileWriteIncompleteLabel': string;
   'assistant.unfinishedSummary': string;
   'assistant.unfinishedMore': string;
   'assistant.continueRemaining': string;

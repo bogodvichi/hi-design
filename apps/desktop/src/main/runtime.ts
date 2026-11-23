@@ -1643,7 +1643,7 @@ export function createSplashWindow(): SplashWindowHandle {
   return { startedAt, window: splash };
 }
 
-function resolveDesktopIconPath(): string {
+export function resolveDesktopIconPath(): string {
   // Windows loads the ICO path so native controls can select its optical
   // small-size frames. Other platforms use PNG; older payloads retain PNG
   // as a compatibility fallback until they ship the ICO resource.

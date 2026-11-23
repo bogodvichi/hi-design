@@ -4131,6 +4131,7 @@ export const en: Dict = {
   'assistant.emptyResponseLabel': 'No output',
   'assistant.emptyResponseMessage': 'The provider ended the request without returning text or an artifact. Try another model or provider, check quota, or retry.',
   'assistant.unfinishedLabel': 'Stopped with unfinished work',
+  'assistant.fileWriteIncompleteLabel': 'Incomplete · File change failed',
   'assistant.unfinishedSummary': '{n} task(s) remain',
   'assistant.unfinishedMore': '+{n} more',
   'assistant.continueRemaining': 'Continue remaining tasks',

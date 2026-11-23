@@ -36,6 +36,10 @@
   overflow-wrap: anywhere;
 }
 
+.activityHeader {
+  border-bottom: 1px solid var(--border);
+}
+
 .message.message :global(.task-activity .action-card-toggle) {
   box-sizing: border-box;
   justify-content: flex-start;
@@ -43,8 +47,9 @@
   width: 100%;
   min-height: 32px;
   padding: 4px 0 10px;
-  border-bottom: 1px solid var(--border);
+  border: 0;
   border-radius: 0;
+  transform: none;
   color: var(--text-faint);
   font-size: 12px;
   font-weight: 400;
@@ -55,6 +60,12 @@
   flex: 0 1 auto;
   color: inherit;
   font-weight: 400;
+}
+
+.activityHeader :global(.chev) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .message.message :global(.task-activity .task-activity-elapsed) {
@@ -70,12 +81,53 @@
   gap: 4px;
 }
 
-.message.message :global(.task-activity .action-card-body > .op-card:not(.live-code-box)) {
+.activityStep {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.activityStep + .activityStep {
+  margin-top: 4px;
+}
+
+.activityNarration :global(.prose-block) {
+  --activity-narration-indent: 34px;
+  padding: 4px 8px 4px var(--activity-narration-indent);
+  color: var(--text-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.activityNarration :global(.prose-block > :first-child) {
+  position: relative;
+}
+
+.activityNarration :global(.prose-block > :first-child)::before {
+  content: "";
+  position: absolute;
+  top: 0.5lh;
+  left: calc(var(--task-activity-axis) - var(--activity-narration-indent));
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--text-muted);
+  border-radius: 50%;
+  background: var(--project-chat-surface, var(--bg-panel));
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.message.message :global(.task-activity .action-card-body > .op-card:not(.live-code-box)),
+.message.message .activityStep > :global(.op-card:not(.live-code-box)) {
   padding: 0;
 }
 
 .message.message :global(.task-activity .action-card-body > .op-card:not(.live-code-box) .op-card-head),
-.message.message :global(.task-activity .action-card-body > .thinking-block .thinking-toggle) {
+.message.message :global(.task-activity .action-card-body > .thinking-block .thinking-toggle),
+.message.message .activityStep > :global(.op-card:not(.live-code-box) .op-card-head),
+.message.message .activityStep > :global(.thinking-block .thinking-toggle) {
   box-sizing: border-box;
   height: auto;
   min-height: 32px;

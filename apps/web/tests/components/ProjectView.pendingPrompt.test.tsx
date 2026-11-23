@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProjectView } from '../../src/components/ProjectView';
 import { BROWSER_PAGE_ARCHIVE_SCHEMA } from '../../src/components/design-browser-tools';
+import type { TodoItem } from '../../src/runtime/todos';
 import type {
   AgentInfo,
   AppConfig,
@@ -55,6 +56,7 @@ type MockChatPaneProps = {
   messages?: ChatMessage[];
   activeConversationId?: string | null;
   initialDraft?: string;
+  onContinueRemainingTasks?: (message: ChatMessage, todos: TodoItem[]) => Promise<boolean>;
   onBrandBrowserAssistConfirm?: (card: {
     kind: 'brand-browser-assist';
     brandId: string;
@@ -672,6 +674,34 @@ describe('ProjectView pending prompt seeding', () => {
     }));
     expect(window.sessionStorage.getItem(`od:auto-send-first:${projectId}`)).toBeNull();
     expect(window.sessionStorage.getItem(`od:auto-send-prompt:${projectId}`)).toBeNull();
+  });
+
+  it('checks existing delivery evidence before continuing an old todo snapshot', async () => {
+    const assistant: ChatMessage = {
+      id: 'dark-mode-delivery',
+      role: 'assistant',
+      content: 'Dark mode shipped. All skin, browser and offline checks passed.',
+      createdAt: 1,
+      runStatus: 'succeeded',
+    };
+    mockedListMessages.mockResolvedValue([assistant]);
+    renderProjectView(project('continue-todos'));
+    await waitFor(() => expect(latestChatPaneProps().messages).toEqual([assistant]));
+
+    await act(async () => {
+      await latestChatPaneProps().onContinueRemainingTasks!(assistant, [
+        { content: 'Rebuild standalone HTML', status: 'pending' },
+        { content: 'Verify dark mode', status: 'in_progress', activeForm: 'Verifying dark mode' },
+      ]);
+    });
+
+    const userMessage = mockedSaveMessage.mock.calls.find(([, , message]) => message.role === 'user')?.[2];
+    const prompt = userMessage?.content;
+    expect(prompt).toContain('1. Rebuild standalone HTML\n2. Verify dark mode');
+    expect(prompt).not.toMatch(/\[pending\]|\[in_progress\]|Verifying dark mode/);
+    expect(prompt).toContain('Compare them with the current files and existing verification evidence before editing, rebuilding, or running checks.');
+    expect(prompt).toContain('Reuse passing results that still apply to the current inputs and deliverable.');
+    expect(prompt).toContain('If all items are verified, finish after updating the list and citing the existing evidence.');
   });
 
   it('keeps the Home auto-send pending when preflight rejects transiently, then retries after recovery', async () => {
