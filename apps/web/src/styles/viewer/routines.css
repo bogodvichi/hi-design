@@ -2321,27 +2321,11 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent);
 }
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap {
-  background: #fff;
   border-radius: 16px;
   max-width: none;
   padding: var(--spacing-8);
   gap: var(--spacing-8);
   overflow: visible;
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap,
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:focus-within {
-  /* Soft elevation separates the white editor without a visible outline. */
-  border-color: transparent;
-  box-shadow: 0 2px 12px -2px color-mix(in srgb, var(--text) 10%, transparent);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:hover {
-  border-color: var(--border);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:focus-within {
-  border-color: var(--border-strong);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.composer-readonly .composer-input-wrap:is(:hover, :focus-within) {
-  border-color: transparent;
 }
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-editor,
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-editor [contenteditable='true'],

@@ -1204,8 +1204,9 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: false },
     );
 
-    expect(dockedCanvas).toEqual({ width: 552, height: 684 });
-    expect(effectivePreviewScale('tablet', 1, dockedCanvas)).toBeLessThan(
+    expect(dockedCanvas).toEqual({ width: 580, height: 700 });
+    // Removing the card insets preserves height; height still limits this fit.
+    expect(effectivePreviewScale('tablet', 1, dockedCanvas)).toBe(
       effectivePreviewScale('tablet', 1, { width: 900, height: 700 }),
     );
   });
@@ -1216,7 +1217,7 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: false },
     );
 
-    expect(narrowCanvas).toEqual({ width: 384, height: 452 });
+    expect(narrowCanvas).toEqual({ width: 400, height: 480 });
   });
 
   it('subtracts only the collapsed stacked rail height when the side dock is collapsed in the stacked layout', () => {
@@ -1229,18 +1230,18 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: true },
     );
 
-    expect(expandedStackedCanvas).toEqual({ width: 284, height: 452 });
-    expect(collapsedStackedCanvas).toEqual({ width: 284, height: 624 });
+    expect(expandedStackedCanvas).toEqual({ width: 300, height: 480 });
+    expect(collapsedStackedCanvas).toEqual({ width: 300, height: 652 });
     expect(collapsedStackedCanvas!.height).toBeGreaterThan(expandedStackedCanvas!.height);
   });
 
-  it('matches the rendered non-desktop dock padding in board canvas sizing', () => {
+  it('uses the full non-desktop canvas beside the flush comment dock', () => {
     const dockedCanvas = commentPreviewCanvasSize(
       { width: 900, height: 700 },
       { boardMode: true, sidePanelCollapsed: false, viewport: 'tablet' },
     );
 
-    expect(dockedCanvas).toEqual({ width: 520, height: 652 });
+    expect(dockedCanvas).toEqual({ width: 580, height: 700 });
   });
 
   it('fits non-desktop board previews against the inner canvas without subtracting viewport padding again', () => {
@@ -1249,7 +1250,7 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: false, viewport: 'tablet' },
     );
 
-    expect(effectivePreviewScale('tablet', 1, dockedCanvas, { canvasPadding: 0 })).toBeCloseTo(652 / 1180);
+    expect(effectivePreviewScale('tablet', 1, dockedCanvas, { canvasPadding: 0 })).toBeCloseTo(700 / 1180);
   });
 
   it('offsets tablet and mobile overlays to the centered viewport card', () => {

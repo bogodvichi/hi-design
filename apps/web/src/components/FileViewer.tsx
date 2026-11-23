@@ -586,16 +586,9 @@ function previewViewportIcon(viewport: PreviewViewportId): string {
 const EXPORT_READY_NUDGE_STORAGE_PREFIX = 'open-design:export-ready-nudge:';
 const COMMENT_SIDE_DOCK_WIDTH = 320;
 const COMMENT_SIDE_DOCK_RAIL_WIDTH = 42;
-const COMMENT_SIDE_DOCK_GAP = 12;
-const COMMENT_SIDE_DOCK_PADDING = 8;
-const COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING = 24;
 const COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH = 280;
 const COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT = 220;
 const COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT = 48;
-const COMMENT_SIDE_DOCK_STACKED_HEIGHT_DEDUCTION =
-  (COMMENT_SIDE_DOCK_PADDING * 2) + COMMENT_SIDE_DOCK_GAP + COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT;
-const COMMENT_SIDE_DOCK_STACKED_COLLAPSED_HEIGHT_DEDUCTION =
-  (COMMENT_SIDE_DOCK_PADDING * 2) + COMMENT_SIDE_DOCK_GAP + COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT;
 
 // The five basic style facets the inspect panel exposes. Kept narrow on
 // purpose — open-slide's design tokens panel only edits global tokens, so
@@ -1245,23 +1238,21 @@ export function commentPreviewCanvasSize(
   options: CommentPreviewCanvasOptions,
 ): PreviewCanvasSize | undefined {
   if (!canvasSize || !options.boardMode) return canvasSize;
-  const dockPadding = options.viewport && options.viewport !== 'desktop'
-    ? COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING
-    : COMMENT_SIDE_DOCK_PADDING;
+  // The dock is flush with the preview; its border is included in its width.
   const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
-  const dockedWidth = canvasSize.width - (dockPadding * 2) - COMMENT_SIDE_DOCK_GAP - sideDockWidth;
+  const dockedWidth = canvasSize.width - sideDockWidth;
   if (usesStackedCommentSideDock(canvasSize, options)) {
     const stackedHeightDeduction = options.sidePanelCollapsed
-      ? COMMENT_SIDE_DOCK_STACKED_COLLAPSED_HEIGHT_DEDUCTION
-      : COMMENT_SIDE_DOCK_STACKED_HEIGHT_DEDUCTION;
+      ? COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT
+      : COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT;
     return {
-      width: Math.max(1, canvasSize.width - (COMMENT_SIDE_DOCK_PADDING * 2)),
+      width: Math.max(1, canvasSize.width),
       height: Math.max(1, canvasSize.height - stackedHeightDeduction),
     };
   }
   return {
     width: Math.max(1, dockedWidth),
-    height: Math.max(1, canvasSize.height - (dockPadding * 2)),
+    height: Math.max(1, canvasSize.height),
   };
 }
 
@@ -1270,11 +1261,8 @@ function usesStackedCommentSideDock(
   options: CommentPreviewCanvasOptions,
 ) {
   if (!canvasSize || !options.boardMode) return false;
-  const dockPadding = options.viewport && options.viewport !== 'desktop'
-    ? COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING
-    : COMMENT_SIDE_DOCK_PADDING;
   const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
-  const dockedWidth = canvasSize.width - (dockPadding * 2) - COMMENT_SIDE_DOCK_GAP - sideDockWidth;
+  const dockedWidth = canvasSize.width - sideDockWidth;
   return dockedWidth < COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH;
 }
 
@@ -9888,10 +9876,8 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   );
   const [strokePoints, setStrokePoints] = useState<StrokePoint[]>([]);
   const previewStateKey = `${projectId}:${file.name}`;
-  // A configured portal is an overlay contract from the first render, even
-  // before the host DOM node has been resolved. Treating that lookup window as
-  // a local dock briefly shrinks the preview and shifts centered desktop or
-  // mobile content left before the floating card appears.
+  // Reserve the dock track from the first open render so preview sizing
+  // agrees with the flush, divider-separated CSS layout.
   const localCommentSideDockActive = commentPanelOpen;
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, {
     boardMode: localCommentSideDockActive,
@@ -16547,7 +16533,7 @@ async function openReviewListModal() {
   ].filter(Boolean).join(' ');
   // Open the dock on entry and keep it mounted while targets load or change.
   const manualEditPanelActive = manualEditMode;
-  // Mirror the comment dock: 8px outer inset, 12px separation, a 320px
+  // Manual edit retains its own 8px outer inset, 12px separation, a 320px
   // (max 42%) inspector, and a 1px border on both sides of the canvas.
   // Account for all of this when fitting the frozen-width HTML preview,
   // otherwise its right edge gets clipped by the newly added spacing.
@@ -16938,10 +16924,7 @@ async function openReviewListModal() {
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
-      // The panel used to be pinned open whenever it was portaled (it docked
-      // into a full-height column, where a collapsed rail made no sense). It
-      // now always floats as a card, so its collapse control has to actually
-      // collapse — forcing `false` here made every click a no-op.
+      // Keep disclosure state for the local dock and presentation surface.
       collapsed={commentSidePanelCollapsed}
       onCollapsedChange={setCommentSidePanelCollapsed}
       onDismiss={commentPortalId ? dismissFloatingCommentPanel : undefined}

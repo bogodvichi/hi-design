@@ -395,21 +395,18 @@
   z-index: 1002;
 }
 .present-overlay .comment-side-dock > .comment-side-panel {
-  border-radius: 0;
-  border-top: 0;
-  border-right: 0;
-  border-bottom: 0;
-  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
 @media (max-width: 720px) {
   .present-overlay .comment-side-dock {
     position: absolute;
-    right: calc(env(safe-area-inset-right, 0px) + 8px);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+    right: 0;
+    bottom: 0;
     /* Leave room for both 40px controls and their gaps above the dock. */
     top: calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-inset) + 2 * (40px + var(--od-preview-overlay-gap)));
     height: auto;
     width: min(var(--comment-side-dock-width), calc(100vw - 24px));
+    border-block-start: 1px solid var(--content-divider);
   }
   .present-overlay .comment-side-dock.collapsed {
     width: var(--comment-side-dock-rail-width);
