@@ -37,10 +37,20 @@
   /* Content-pane boundaries: chat/preview, viewer toolbar and comment dock. */
   --content-divider: color-mix(in srgb, var(--border) 45%, transparent);
 
+  /* Shared page frame for task content and the entry directory workspace. */
+  --content-frame-ground: #f3f3f2;
+  --content-frame-radius: 16px;
+  --content-frame-stroke: 0 0 0 .5px light-dark(
+    rgb(from var(--border-strong) r g b / .04),
+    rgb(from var(--border-strong) r g b / .06)
+  );
+  --content-frame-shadow: 0px 4px 16px 0px #0000000d;
+
   --text: #494949;
   --text-strong: #202020;
   --text-muted: #5c5c5c;
   --text-soft: #848484;
+  --text-nav-section: #969798;
   --text-faint: #bdbdbd;
 
   --info: #2e6fe8;

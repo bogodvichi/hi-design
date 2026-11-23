@@ -1,6 +1,5 @@
 import type { ModelConnection } from '@open-design/contracts';
 import { AgentIcon } from './AgentIcon';
-import { isLanzBaseUrl } from '../state/lanz-account';
 import { apiProviderPresetInfo } from '../state/api-provider-presets';
 
 export function ModelConnectionIcon({
@@ -10,7 +9,7 @@ export function ModelConnectionIcon({
   connection?: Pick<ModelConnection, 'id' | 'protocol' | 'baseUrl'>;
   size?: number;
 }) {
-  if (connection && (connection.id === 'lanz' || isLanzBaseUrl(connection.baseUrl)))
+  if (connection?.id === 'lanz')
     return <AgentIcon id="lanz" size={size} />;
   const src = connection?.protocol === 'azure' ? '/model-icons/azure.svg'
     : connection?.protocol === 'ollama' ? '/model-icons/ollama.svg'

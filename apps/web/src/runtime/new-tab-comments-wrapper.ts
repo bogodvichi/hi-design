@@ -241,7 +241,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     @media (max-width:720px) {
       .comment-popover { width:calc(100% - 20px); max-height:calc(100% - 20px); }
       .comment-popover-reply-item-actions { opacity:1; }
-      .panel { position:absolute; top:calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-inset) + 40px + var(--od-preview-overlay-gap)); right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; border-top:1px solid var(--content-divider); }
+      .panel { position:absolute; top:calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-top) + 40px + var(--od-preview-overlay-gap)); right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; border-top:1px solid var(--content-divider); }
     }
     ${PREVIEW_OVERLAY_BUTTON_CSS}
   </style>

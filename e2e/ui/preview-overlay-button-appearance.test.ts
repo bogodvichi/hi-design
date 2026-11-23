@@ -58,7 +58,7 @@ for (const lateGlobals of [false, true]) {
       ${lateGlobals ? '' : `<style>${PREVIEW_OVERLAY_BUTTON_CSS}</style>`}
       <style>${surfaceCss}
         body { margin: 0; padding: 40px; }
-        .sample { display: block; height: 120px; width: 400px; margin-bottom: 20px; }
+        .sample { display: block; height: 140px; width: 400px; margin-bottom: 20px; }
         .sample:not(.live-artifact-viewer) { position: relative; }
         .sample .present-stage { height: 100%; }
       </style>
@@ -72,7 +72,7 @@ for (const lateGlobals of [false, true]) {
       <section class="sample viewer live-artifact-viewer is-tab-present"><div data-preview-overlay-toolbar><button id="live" type="button" class="present-exit-btn" data-preview-overlay-button aria-pressed="false">Exit live</button></div></section>
       <section class="sample"><div class="toolbar" data-preview-overlay-toolbar><button id="new-tab" type="button" data-preview-overlay-button aria-pressed="false">New tab comments</button></div></section>
       <section class="sample ds-modal-stage-iframe"><div id="modal-controls" data-preview-overlay-toolbar>
-        <button type="button" class="ds-modal-stage-fullscreen" aria-label="Fullscreen"></button>
+        <button id="modal" type="button" class="ds-modal-stage-fullscreen" data-preview-overlay-button aria-label="Fullscreen"></button>
       </div></section>
     `);
 
@@ -82,7 +82,7 @@ for (const lateGlobals of [false, true]) {
         const stage = button.parentElement!.parentElement!.getBoundingClientRect();
         return { top: control.top - stage.top, right: stage.right - control.right };
       });
-      expect(insets).toEqual({ top: 30, right: 30 });
+      expect(insets).toEqual({ top: 40, right: 30 });
     }
     const exit = (await page.locator('#presentation-exit').boundingBox())!;
     const comment = (await page.locator('#presentation').boundingBox())!;
@@ -93,16 +93,20 @@ for (const lateGlobals of [false, true]) {
       const stage = controls.parentElement!.getBoundingClientRect();
       return { top: group.top - stage.top, right: stage.right - group.right };
     });
-    expect(modalInsets).toEqual({ top: 30, right: 30 });
+    expect(modalInsets).toEqual({ top: 40, right: 30 });
 
     await page.locator('#ordinary').hover();
     await expect(page.locator('#ordinary')).toHaveCSS('background-color', 'rgb(237, 237, 237)');
 
-    for (const id of ['presentation', 'project', 'live', 'new-tab']) {
+    for (const id of ['presentation', 'project', 'live', 'new-tab', 'modal']) {
       const button = page.locator(`#${id}`);
       await page.locator('#outside').hover();
-      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.4)');
-      await expect(button).toHaveCSS('color', 'rgba(255, 255, 255, 0.8)');
+      if (id === 'modal') {
+        await page.locator('.ds-modal-stage-iframe').hover({ position: { x: 100, y: 70 } });
+        await expect(page.locator('#modal-controls')).toHaveCSS('opacity', '1');
+      }
+      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
+      await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
       await expect(button).toHaveCSS('border-top-width', '0px');
       await button.hover();
       expect(await button.evaluate(element => {
@@ -112,28 +116,29 @@ for (const lateGlobals of [false, true]) {
           .filter(rule => rule.selectorText.includes('button') && element.matches(rule.selectorText))
           .map(rule => rule.selectorText);
       })).toEqual([]);
-      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
+      await expect(button).toHaveCSS('background-color', 'rgb(53, 53, 53)');
       await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
       await page.mouse.down();
-      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
+      await expect(button).toHaveCSS('background-color', 'rgb(53, 53, 53)');
       await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
       await expect(button).toHaveCSS('transform', 'none');
       await page.mouse.up();
-      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
+      await expect(button).toHaveCSS('background-color', 'rgb(53, 53, 53)');
       await button.evaluate(element => element.setAttribute('aria-pressed', 'true'));
-      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
+      await expect(button).toHaveCSS('background-color', 'rgb(53, 53, 53)');
       await page.locator('#outside').hover();
-      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
+      await expect(button).toHaveCSS('background-color', 'rgb(53, 53, 53)');
       await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
       await button.evaluate(element => element.setAttribute('aria-pressed', 'false'));
       await page.keyboard.press('Tab');
       await button.focus();
-      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.4)');
-      await expect(button).toHaveCSS('color', 'rgba(255, 255, 255, 0.8)');
+      await expect(button).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
+      await expect(button).toHaveCSS('color', 'rgb(255, 255, 255)');
+      if (id === 'modal') await expect(page.locator('#modal-controls')).toHaveCSS('opacity', '1');
       await button.blur();
     }
     await page.locator('.present-stage').hover({ position: { x: 100, y: 70 } });
-    await expect(page.locator('#presentation')).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.4)');
+    await expect(page.locator('#presentation')).toHaveCSS('background-color', 'rgba(53, 53, 53, 0.7)');
     await page.screenshot({ path: testInfo.outputPath('preview-controls-default.png') });
 
     if (!lateGlobals) {

@@ -1,9 +1,38 @@
-import { useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { ConnectionModelDefinition } from '@open-design/contracts';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import styles from './ModelCatalogEditor.module.css';
+
+const tokenLimitFields = [
+  { field: 'contextWindow', label: 'modelConnections.contextWindow' },
+  { field: 'maxOutputTokens', label: 'modelConnections.maxOutputTokens' },
+] as const;
+type TokenLimitField = typeof tokenLimitFields[number]['field'];
+
+export function isValidModelTokenCount(value: number | undefined): boolean {
+  return value === undefined || (Number.isInteger(value) && value >= 1 && value <= 10_000_000);
+}
+
+function parseTokenCount(text: string): number | undefined {
+  if (!text.trim()) return undefined;
+  const match = /^\s*(\d*)(?:\.(\d+))?\s*([km])?\s*$/i.exec(text);
+  if (!match || !(match[1] || match[2])) return NaN;
+  const [, whole, fraction = '', suffix] = match;
+  const precision = suffix?.toLowerCase() === 'm' ? 6 : suffix ? 3 : 0;
+  // Shift decimal digits before converting to avoid rejecting e.g. 1.001K
+  // because of a floating-point multiplication rounding error.
+  if (/[1-9]/.test(fraction.slice(precision))) return NaN;
+  return Number(`${whole}${fraction.slice(0, precision).padEnd(precision, '0')}`);
+}
+
+function formatTokenCount(value: number | undefined): string {
+  if (value === undefined || Number.isNaN(value)) return '';
+  if (value >= 1_000_000 && value % 1_000_000 === 0) return `${value / 1_000_000}M`;
+  if (value >= 1_000 && value % 1_000 === 0) return `${value / 1_000}K`;
+  return String(value);
+}
 
 export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, onFetch, fetching, canFetch }: {
   models: ConnectionModelDefinition[]; selectedModel: string;
@@ -11,10 +40,14 @@ export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, o
   onReset: () => void; onFetch?: () => void; fetching: boolean; canFetch: boolean;
 }) {
   const t = useT();
+  const tokenHintId = useId();
   const [expanded, setExpanded] = useState<number | null>(null);
   const dragged = useRef<{ index: number; x: number; y: number; target: number | null } | null>(null);
   const rows = useRef<(HTMLDivElement | null)[]>([]);
   const [dropTarget, setDropTarget] = useState<number | null>(null);
+  const [tokenInputs, setTokenInputs] = useState<(Partial<Record<TokenLimitField, string>> | undefined)[]>([]);
+  const expandedModel = expanded === null ? undefined : models[expanded];
+  const invalidTokenCount = tokenLimitFields.some(({ field }) => !isValidModelTokenCount(expandedModel?.[field]));
   const update = (index: number, patch: Partial<ConnectionModelDefinition>) => {
     const next = models.map((m, i) => i === index ? { ...m, ...patch } : m);
     onChange(next, models[index]?.id === selectedModel ? next[index]!.id : selectedModel);
@@ -23,13 +56,18 @@ export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, o
     if (target < 0 || target >= models.length || target === index) return;
     const next = [...models];
     next.splice(target, 0, next.splice(index, 1)[0]!);
+    setTokenInputs(current => {
+      const nextInputs = models.map((_, modelIndex) => current[modelIndex]);
+      nextInputs.splice(target, 0, nextInputs.splice(index, 1)[0]);
+      return nextInputs;
+    });
     setExpanded(null); onChange(next, selectedModel);
   };
   return <div className={styles.catalog}>
     <div className={styles.header}>
       <span>{t('modelConnections.catalog')}</span>
       <div className={styles.actions}>
-        <Button onClick={onReset}>{t('modelConnections.restoreCatalog')}</Button>
+        <Button onClick={() => { setTokenInputs([]); onReset(); }}>{t('modelConnections.restoreCatalog')}</Button>
         {onFetch && <Button disabled={fetching || !canFetch} onClick={onFetch}>{t(fetching ? 'settings.fetchModelsRunning' : 'settings.fetchModels')}</Button>}
       </div>
     </div>
@@ -77,12 +115,40 @@ export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, o
             ? next.find(candidate => candidate.id.trim())?.id ?? ''
             : selectedModel;
           setExpanded(null);
+          setTokenInputs(current => {
+            const nextInputs = current.slice();
+            nextInputs.splice(index, 1);
+            return nextInputs;
+          });
           onChange(next, nextDefault);
         }}><Icon name="trash" size={15} /></button>
       </div>
       {expanded === index && <div className={styles.fields}>
-        <label className="field"><span>{t('modelConnections.contextWindow')}</span><input type="number" min={1} value={model.contextWindow ?? ''} onChange={e => update(index, { contextWindow: e.target.value ? Number(e.target.value) : undefined })} /></label>
-        <label className="field"><span>{t('settings.maxTokens')}</span><input type="number" min={1} value={model.maxOutputTokens ?? ''} onChange={e => update(index, { maxOutputTokens: e.target.value ? Number(e.target.value) : undefined })} /></label>
+        {tokenLimitFields.map(({ field, label }) => {
+          const text = tokenInputs[index]?.[field];
+          const value = model[field];
+          const visibleValue = text !== undefined && Object.is(parseTokenCount(text), value) ? text : formatTokenCount(value);
+          return <label key={field} className="field">
+            <span>{t(label)}</span>
+            <input
+              value={visibleValue}
+              aria-describedby={tokenHintId}
+              aria-invalid={!isValidModelTokenCount(value) || undefined}
+              onChange={event => {
+                const input = event.target.value;
+                setTokenInputs(current => {
+                  const next = [...current];
+                  next[index] = { ...next[index], [field]: input };
+                  return next;
+                });
+                update(index, { [field]: parseTokenCount(input) });
+              }}
+            />
+          </label>;
+        })}
+        <span id={tokenHintId} className={styles.tokenHint} data-invalid={invalidTokenCount || undefined}>
+          {t(invalidTokenCount ? 'modelConnections.invalidTokenCount' : 'modelConnections.tokenCountHint')}
+        </span>
       </div>}
     </div>)}
     <Button className={styles.add} onClick={() => { setExpanded(null); onChange([...models, { id: '', label: '' }], selectedModel); }}><Icon name="plus" size={14} />{t('modelConnections.addModel')}</Button>

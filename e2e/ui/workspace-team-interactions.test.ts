@@ -180,11 +180,19 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
   const main = page.locator('.entry-main--scroll');
   await main.getByRole('tab', { name: 'Members', exact: true }).click();
   const tree = page.getByTestId('team-tree-section').locator('> div').filter({ has: page.getByText('Scroll Team 28', { exact: true }) });
+  await expect(tree.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
+  await expect(tree.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+  const tasks = tree.getByRole('button', { name: 'All mine', exact: true });
+  const home = page.getByTestId('entry-nav-home');
+  const taskTopBeforeScroll = await tasks.evaluate(e => e.getBoundingClientRect().top);
+  const homeTopBeforeScroll = await home.evaluate(e => e.getBoundingClientRect().top);
   await expect(page.getByText('Long Member 79', { exact: true })).toHaveCount(1);
   await expect.poll(() => tree.evaluate(e => e.scrollHeight > e.clientHeight)).toBe(true);
   await expect.poll(() => main.evaluate(e => e.scrollHeight > e.clientHeight)).toBe(true);
   await dragNativeScrollbar(page, tree);
   await expect.poll(() => tree.evaluate(e => e.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => tasks.evaluate(e => e.getBoundingClientRect().top)).toBeLessThan(taskTopBeforeScroll);
+  expect(await home.evaluate(e => e.getBoundingClientRect().top)).toBeCloseTo(homeTopBeforeScroll, 1);
   await main.hover();
   await page.mouse.wheel(0, 120);
   await expect.poll(() => main.evaluate(e => e.scrollTop)).toBeGreaterThan(0);
@@ -210,7 +218,7 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
     return button.getBoundingClientRect().right <= rect.left + tree.clientLeft + tree.clientWidth;
   })).toBe(true);
   expect(await page.locator('.entry-nav-rail__panel').evaluate(e => e.getBoundingClientRect().bottom)).toBeLessThanOrEqual(480);
-  await expect.poll(() => page.getByRole('button', { name: 'New team', exact: true }).evaluate(button => {
+  await expect.poll(() => page.getByRole('button', { name: 'Create project', exact: true }).evaluate(button => {
     const panel = button.closest('.entry-nav-rail__panel')!.getBoundingClientRect();
     const rect = button.getBoundingClientRect();
     return Math.max(Math.abs((panel.bottom - rect.bottom) - (rect.left - panel.left)),

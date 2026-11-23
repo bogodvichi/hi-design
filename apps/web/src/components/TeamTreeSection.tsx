@@ -10,7 +10,7 @@
 // (`GET /api/hdw/api/folder/list?workspace_id=<teamId>`) and refreshed
 // when a create/delete dispatches the `hdw:folders-updated` event.
 
-import { useState, useRef, useEffect, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useState, useRef, useEffect, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
@@ -78,6 +78,7 @@ export interface TeamFolder {
 }
 
 interface Props {
+  taskNavigation?: ReactNode;
   /** Workspace directory items (teams). Falls back to a mock entry when empty. */
   workspaceItems: readonly WorkspaceDirectoryItem[];
   /** The active team id (from route or context), for highlight state. */
@@ -674,6 +675,7 @@ function SkeletonRow() {
 }
 
 export function TeamTreeSection({
+  taskNavigation,
   workspaceItems,
   activeTeamId,
   activeFolderId,
@@ -687,6 +689,7 @@ export function TeamTreeSection({
   onRetry,
 }: Props) {
   const t = useT();
+  const [directoryScrolled, setDirectoryScrolled] = useState(false);
   // Only show team workspaces in the tree.
   const teamItems = workspaceItems.filter(
     (item) => item.workspaceType === 'team' && !item.isDefaultTeam
@@ -695,37 +698,44 @@ export function TeamTreeSection({
   const showSkeleton = loading && items.length === 0;
 
   return (
-    <div className={styles.container} data-testid="team-tree-section">
+    <div className={styles.container} data-testid="team-tree-section" data-scrolled={directoryScrolled ? 'true' : 'false'}>
       {unavailable && !loading ? (
         <div className={styles.syncError} role="status">
           <span>{t('feedback.workspaceSyncFailed')}</span>
           {onRetry ? <Button variant="ghost" onClick={onRetry}>{t('feedback.retry')}</Button> : null}
         </div>
       ) : null}
-      {showSkeleton ? (
-        <div className={styles.tree} role="status" aria-live="polite">
-          <SkeletonRow />
-          <SkeletonRow />
-          <SkeletonRow />
-        </div>
-      ) : (
-        items.length > 0 ? (
-          <div className={styles.tree}>
-            {items.map((team) => (
-              <TeamNode
-                key={team.workspaceId}
-                team={team}
-                activeTeamId={activeTeamId}
-                activeFolderId={activeFolderId}
-                onRenameTeam={onRenameTeam}
-                onDeleteTeam={onDeleteTeam}
-                activeProjectDropId={activeProjectDropId}
-                getProjectDropProps={getProjectDropProps}
-              />
-            ))}
+      <div
+        className={styles.tree}
+        data-testid="entry-nav-directory-scroll"
+        onScroll={(event) => setDirectoryScrolled(event.currentTarget.scrollTop > 0)}
+      >
+        {taskNavigation ? (
+          <>
+            <h3 className={styles.sectionTitle}>{t('entry.navTaskSection')}</h3>
+            {taskNavigation}
+          </>
+        ) : null}
+        <h3 className={styles.sectionTitle}>{t('entry.navProjectSection')}</h3>
+        {showSkeleton ? (
+          <div role="status" aria-live="polite">
+            <SkeletonRow />
+            <SkeletonRow />
+            <SkeletonRow />
           </div>
-        ) : null
-      )}
+        ) : items.map((team) => (
+          <TeamNode
+            key={team.workspaceId}
+            team={team}
+            activeTeamId={activeTeamId}
+            activeFolderId={activeFolderId}
+            onRenameTeam={onRenameTeam}
+            onDeleteTeam={onDeleteTeam}
+            activeProjectDropId={activeProjectDropId}
+            getProjectDropProps={getProjectDropProps}
+          />
+        ))}
+      </div>
       <div className={styles.footer}>
         <button
           type="button"

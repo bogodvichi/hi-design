@@ -23,6 +23,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.modelId': string;
   'modelConnections.displayName': string;
   'modelConnections.contextWindow': string;
+  'modelConnections.maxOutputTokens': string;
+  'modelConnections.tokenCountHint': string;
+  'modelConnections.invalidTokenCount': string;
   'modelConnections.moveUp': string;
   'modelConnections.moveDown': string;
   'modelConnections.addModel': string;
@@ -1702,6 +1705,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'entry.navCollapse': string;
   'entry.navNewProject': string;
   'entry.navHome': string;
+  'entry.navTaskSection': string;
+  'entry.navProjectSection': string;
   'entry.navProjects': string;
   'entry.navTasks': string;
   'entry.navPlugins': string;

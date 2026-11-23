@@ -26,6 +26,7 @@ it('uses the same redacted HTTP connection catalogue for UI and CLI', async () =
   let gates = 0;
   const testConnection = vi
     .fn()
+    .mockResolvedValueOnce({ ok: false, kind: 'timeout' })
     .mockResolvedValue({ ok: true, kind: 'success' });
   registerModelConnectionRoutes(app, {
     testConnection,
@@ -114,7 +115,7 @@ it('uses the same redacted HTTP connection catalogue for UI and CLI', async () =
   });
   expect(JSON.stringify(checked)).not.toContain('never-return-this');
   await fetch(`${base}/custom/test`, { method: 'POST' });
-  expect(testConnection).toHaveBeenCalledTimes(1);
+  expect(testConnection).toHaveBeenCalledTimes(2);
   const catalogue = (await (
     await fetch(base)
   ).json()) as ModelConnectionsResponse;
@@ -146,7 +147,7 @@ it('uses the same redacted HTTP connection catalogue for UI and CLI', async () =
   expect(
     await (await fetch(`${base}/custom/test`, { method: 'POST' })).json(),
   ).toMatchObject({ availability: 'unavailable' });
-  expect(testConnection).toHaveBeenCalledTimes(2);
+  expect(testConnection).toHaveBeenCalledTimes(3);
   expect((await fetch(`${base}/custom`, { method: 'DELETE' })).ok).toBe(true);
   expect(
     ((await (await fetch(base)).json()) as ModelConnectionsResponse)

@@ -2,6 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { LANZ_OPENAI_BASE_URL } from '@open-design/contracts';
 import { ModelConnectionCards } from '../../src/components/ModelConnectionCards';
 import { ModelCatalogEditor } from '../../src/components/ModelCatalogEditor';
 import { ModelConnectionForm } from '../../src/components/ModelConnectionForm';
@@ -18,7 +19,7 @@ const fixture = vi.hoisted(() => ({
       id: 'lanz',
       name: 'Lanz',
       protocol: 'openai',
-      baseUrl: 'https://lanz.test/v1',
+      baseUrl: 'http://lanz.hikvision.com/v3/openai/model',
       model: 'original',
       requiresApiKey: true,
       apiKeyConfigured: true,
@@ -90,6 +91,10 @@ it('retains an existing secret when editing the model and collapses only after s
   fireEvent.click(
     screen.getByRole('button', { name: 'modelConnections.configure' }),
   );
+  const provider = screen.getByRole('combobox', { name: 'modelConnections.provider' });
+  expect(provider).toHaveTextContent('Lanz');
+  expect(provider.querySelector('img')).toHaveAttribute('src', '/agent-icons/lanz.png');
+  expect(screen.queryByRole('combobox', { name: 'settings.protocolAria' })).toBeNull();
   const key = screen.getByLabelText('settings.apiKey');
   expect(key).toHaveAttribute('type', 'password');
   await vi.waitFor(() => expect(key).toHaveValue('fixture-saved-key'));
@@ -149,6 +154,29 @@ it('puts Custom provider last and supports a keyless custom endpoint', async () 
   }));
 });
 
+it('reopens a saved custom connection using the Lanz preset URL as a custom provider', async () => {
+  fixture.save.mockResolvedValue(undefined);
+  fixture.connections.push({ ...fixture.connections[0]!, id: 'lanz-alt', name: 'Lanz-alt' });
+  try {
+    render(<ModelConnectionCards />);
+    expect(screen.getByText('Lanz-alt').parentElement?.querySelector('img')).toHaveAttribute('src', '/model-icons/model-service.svg');
+    fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.configure' })[1]!);
+    expect(screen.getByRole('combobox', { name: 'modelConnections.provider' })).toHaveTextContent('modelConnections.customProvider');
+    expect(screen.getByRole('combobox', { name: 'settings.protocolAria' })).toHaveTextContent('OpenAI API');
+    expect(screen.getByRole('switch', { name: 'modelConnections.requiresApiKey' })).toBeChecked();
+    expect(screen.getByLabelText('settings.baseUrl')).toHaveValue(LANZ_OPENAI_BASE_URL);
+    expect(screen.queryByRole('link', { name: 'settings.apiKeyGetLink' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+    expect(fixture.save).toHaveBeenCalledWith('lanz-alt', expect.objectContaining({
+      name: 'Lanz-alt', protocol: 'openai', baseUrl: LANZ_OPENAI_BASE_URL, requiresApiKey: true,
+    }));
+    expect(fixture.save.mock.calls[0]?.[1]).not.toHaveProperty('apiKey');
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'common.save' })).toBeNull());
+  } finally {
+    fixture.connections.pop();
+  }
+});
+
 it('changes protocol-specific fields when switching provider presets and saves Azure deployment settings', async () => {
   fixture.save.mockResolvedValue(undefined);
   render(
@@ -186,18 +214,32 @@ it('changes protocol-specific fields when switching provider presets and saves A
   expect(screen.getByRole('button', { name: 'modelConnections.defaultModel', pressed: true })).toBe(
     screen.getAllByRole('button', { name: 'modelConnections.defaultModel' }).at(-1),
   );
-  fireEvent.click(screen.getAllByRole('button', { name: 'modelConnections.modelLimits' }).at(-1)!);
-  fireEvent.change(screen.getByLabelText('settings.maxTokens'), {
-    target: { value: '8192' },
+  const limits = screen.getAllByRole('button', { name: 'modelConnections.modelLimits' }).at(-1)!;
+  const save = screen.getByRole('button', { name: 'common.save' });
+  fireEvent.click(limits);
+  expect(screen.getByLabelText('modelConnections.contextWindow')).toHaveAccessibleDescription('modelConnections.tokenCountHint');
+  fireEvent.change(screen.getByLabelText('modelConnections.contextWindow'), {
+    target: { value: '1M' },
   });
-  fireEvent.click(screen.getByRole('button', { name: 'common.save' }));
+  fireEvent.change(screen.getByLabelText('modelConnections.maxOutputTokens'), {
+    target: { value: '128G' },
+  });
+  expect(save).toBeDisabled();
+  fireEvent.click(limits);
+  fireEvent.click(limits);
+  const output = screen.getByLabelText('modelConnections.maxOutputTokens');
+  expect(output).toHaveValue('128G');
+  expect(output).toHaveAttribute('aria-invalid', 'true');
+  expect(output).toHaveAccessibleDescription('modelConnections.invalidTokenCount');
+  fireEvent.change(output, { target: { value: '128K' } });
+  fireEvent.click(save);
   expect(fixture.save).toHaveBeenCalledWith(
     'new',
     expect.objectContaining({
       protocol: 'azure',
       model: 'deployment-one',
       apiVersion: '2024-10-21',
-      models: expect.arrayContaining([expect.objectContaining({ id: 'deployment-one', maxOutputTokens: 8192 })]),
+      models: expect.arrayContaining([expect.objectContaining({ id: 'deployment-one', contextWindow: 1_000_000, maxOutputTokens: 128_000 })]),
     }),
   );
 });

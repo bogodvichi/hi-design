@@ -1,4 +1,5 @@
 import type { ConversationExecutionSelection } from '@open-design/contracts';
+import styles from './EntryShell.module.css';
 // EntryShell — the centered-hero entry layout.
 //
 // This component owns the entire JSX render and local UI state for
@@ -1434,11 +1435,8 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    return () => window.cancelAnimationFrame(frame);
  }, [active, blankTask, homePromptHandoff?.id, view]);
 
- // The frosted top edge exists to melt content that scrolls UP under the tab
- // strip. At rest nothing is under it, but it blurred anyway — and because
- // `.entry-main__inner` starts its content at 12px, every page's h2 sat inside
- // that 32px band and read as a smudged dark block behind the title
- // (acceptance #28). Gate the blur on actually being scrolled.
+ // Reveal the frame's fixed top fade only after content has scrolled under
+ // it. At rest, titles start at 12px and must remain completely clear.
  useEffect(() => {
    const scrollContainer = entryMainScrollRef.current;
    if (!scrollContainer) return;
@@ -1797,12 +1795,12 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  );
 
  return (
-    <div className="entry-shell entry-shell--no-header" {...keepAliveSurfaceProps(active)}>
+    <div className={`entry-shell entry-shell--no-header ${styles.shell}${active ? ` ${styles.activeShell}` : ''}`} {...keepAliveSurfaceProps(active)}>
      <div
        className={`entry${railOpen ? ' entry--rail-open' : ''}`}
        // The team/local shell is a labeled Manus-style rail, so widen the rail
        // track (the base 56px icon-rail clips the labels + team affordances).
-       style={{ ['--entry-rail-width' as string]: '236px' }}
+       style={{ ['--entry-rail-width' as string]: '228px' }}
      >
        <EntryNavRail
          view={view}
@@ -1859,6 +1857,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            onClose={() => setProjectSearchOpen(false)}
          />
        ) : null}
+       <div className={styles.contentFrame}>
        <main className={`entry-main entry-main--scroll${view === 'team-space' && entryRoute.tab === 'library' ? ' entry-main--library' : ''}${view === 'team-space' && entryRoute.tab === 'deliverables' ? ' entry-main--overview' : ''}`} ref={entryMainScrollRef}>
          {/* #5517: no entry topbar. The rail toggle is the pinned Home tab in
              the workspace tabs bar (entryRailBridge), the updater popup host
@@ -2206,6 +2205,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          ) : null}
        </div>
        </main>
+       </div>
      </div>
      <NewProjectModal
        open={active && newProjectOpen}

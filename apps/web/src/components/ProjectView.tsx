@@ -701,6 +701,10 @@ interface Props {
   ) => void;
   onApiProtocolChange?: (protocol: ApiProtocol) => void;
   onApiModelChange?: (model: string) => void;
+  onNewConversationExecutionSelectionChange?: (
+    selection: ConversationExecutionSelection,
+    conversationSaved: Promise<boolean>,
+  ) => void;
   /** Retained for embedded/test callers; the shared switcher refreshes itself. */
   onRefreshAgents?: () => void;
   onOpenSettings: (section?: SettingsSection) => void;
@@ -2088,6 +2092,7 @@ export function ProjectView({
  onProviderModelsCacheChange,
  onApiProtocolChange,
  onApiModelChange,
+  onNewConversationExecutionSelectionChange,
  onOpenSettings,
   onOpenAmrSettings,
   onOpenMcpSettings,
@@ -2524,23 +2529,29 @@ export function ProjectView({
   useLayoutEffect(() => {
     setLocalExecution(activeConversation?.executionSelection ?? null);
   }, [activeConversationId, activeConversation?.executionSelection]);
-  const changeConversationExecution = (selection: ConversationExecutionSelection) => {
-    if (!activeConversationId) return;
-    const cid = activeConversationId;
+  const saveConversationExecution = (cid: string, selection: ConversationExecutionSelection) => {
     // Publish a choice only after the shared HTTP endpoint confirms persistence.
-    executionSaveQueue.current = executionSaveQueue.current.catch(() => {}).then(async () => {
+    const saved = executionSaveQueue.current.then(async () => {
       const updated = await patchConversation(project.id, cid, { executionSelection: selection }, projectRunWorkspaceContext);
       if (!updated) throw new Error('Could not save conversation model');
       setConversations(current => current.map(c => c.id === cid ? { ...c, executionSelection: selection } : c));
-    }).catch(error => { console.error(error); notifyToast({ message: t('modelConnections.saveFailed'), tone: 'error' }); });
+      return true;
+    }).catch(error => {
+      console.error(error);
+      notifyToast({ message: t('modelConnections.saveFailed'), tone: 'error' });
+      return false;
+    });
+    executionSaveQueue.current = saved;
+    return saved;
   };
   const initializedExecutionConversations = useRef(new Set<string>());
   useEffect(() => {
-    if (!activeConversation || activeConversation.executionSelection || !modelConnections.length || initializedExecutionConversations.current.has(activeConversation.id)) return;
+    if (!activeConversation || activeConversation.executionSelection || initializedExecutionConversations.current.has(activeConversation.id)) return;
+    if (!defaultConfig.executionSelection && !modelConnections.length) return;
     const selection = selectionForConfig(defaultConfig);
     if (selection.kind === 'api' && !selection.model) return;
     initializedExecutionConversations.current.add(activeConversation.id);
-    changeConversationExecution(selection);
+    void saveConversationExecution(activeConversation.id, selection);
   }, [activeConversation, modelConnections, defaultConfig]);
   // Team collaboration: persist a comment that drifted to `lost` so its ghost
   // pin survives reload. Only ProjectView has the active conversation id the
@@ -11534,6 +11545,18 @@ const coalescedCoverRefresh = useCoalescedCallback(
   // pipeline; this hook only governs whether the web layer renders the
   // resulting SSE stream.
   const critiqueTheaterEnabled = useCritiqueTheaterEnabled();
+
+  const changeConversationExecution = (selection: ConversationExecutionSelection) => {
+    if (!activeConversation) return;
+    const { id, latestRun, messageCount } = activeConversation;
+    const transcriptLoaded = messagesConversationId === id;
+    const isNewConversation = !latestRun && !messageCount &&
+      streamingConversationIdRef.current !== id &&
+      (transcriptLoaded ? messages.length === 0 : messageCount === 0);
+    initializedExecutionConversations.current.add(id);
+    const saved = saveConversationExecution(id, selection);
+    if (isNewConversation) onNewConversationExecutionSelectionChange?.(selection, saved);
+  };
 
   // CLI / agent selector lives below the chat conversation (composer footer),
   // not in the top-right header.
