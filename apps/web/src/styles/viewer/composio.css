@@ -400,10 +400,10 @@
 @media (max-width: 720px) {
   .present-overlay .comment-side-dock {
     position: absolute;
-    right: 0;
-    bottom: 0;
     /* Leave room for both 40px controls and their gaps above the dock. */
     top: calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-inset) + 2 * (40px + var(--od-preview-overlay-gap)));
+    right: 0;
+    bottom: 0;
     height: auto;
     width: min(var(--comment-side-dock-width), calc(100vw - 24px));
     border-block-start: 1px solid var(--content-divider);

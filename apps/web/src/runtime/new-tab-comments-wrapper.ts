@@ -70,11 +70,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .app { position:relative; display:flex; width:100%; height:100%; overflow:hidden; }
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
-    .panel { position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg-panel); box-shadow:none; }
     .toolbar { z-index:45; }
     #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; font-size:12px; line-height:1; cursor:pointer; }
     #comments-toggle svg { display:block; width:20px; height:20px; flex-shrink:0; }
     #comments-count { font-variant-numeric:tabular-nums; }
+    .panel { position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg-panel); box-shadow:none; }
     .panel:not([hidden]) { display:flex; flex-direction:column; }
     .panel-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; border-bottom:1px solid var(--content-divider); }
     .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:12px; font-weight:700; }
