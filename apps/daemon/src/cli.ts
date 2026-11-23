@@ -2,6 +2,7 @@
 // @ts-nocheck
 import { readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
+import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -431,6 +432,7 @@ const SUBCOMMAND_MAP = {
   config: runConfig,
   models: runModelConnections,
   library: runLibrary,
+  'project-library': args => runWorkspaceLibraryCli(args, libraryDaemonUrl),
  figma: runFigma,
  'shared-space': runSharedSpace,
 };
@@ -1083,6 +1085,9 @@ function printRootHelp() {
   console.log(`Usage:
   od [--port <n>] [--host <addr>] [--no-open]
       Start the local daemon and open the web UI.
+
+  od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|batch> --workspace <id> [--json]
+      Manage project materials and copy references into an existing or new conversation.
 
   od tools live-artifacts <create|list|update|refresh> [options]
       Manage live artifacts through daemon wrapper commands.

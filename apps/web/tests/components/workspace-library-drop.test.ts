@@ -45,4 +45,10 @@ describe('library folder drops', () => {
     expect((folderFiles as File[])[24]?.webkitRelativePath).toBe('Many/24.png');
     expect(await readLibraryDrop(drop([], files))).toHaveLength(25);
   });
+
+  it('rejects a combined batch over 100 MiB even when every file is below the limit', async () => {
+    const files = ['a.png', 'b.png'].map(name => { const file = new File(['x'], name); Object.defineProperty(file, 'size', { value: LIBRARY_MAX_BYTES / 2 + 1 }); return file; });
+    expect(await readLibraryDrop(drop([], files))).toBe('sizeLimit');
+    expect(await readLibraryDrop(drop([directory('Folder', [files.map(fileEntry)])]))).toBe('sizeLimit');
+  });
 });

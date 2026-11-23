@@ -5,11 +5,13 @@ export async function readLibraryDrop(data: DataTransfer): Promise<File[] | Libr
   const entries = Array.from(data.items ?? []).map(item => item.webkitGetAsEntry?.()).filter((entry): entry is FileSystemEntry => Boolean(entry));
   const files = Array.from(data.files);
   const collected: File[] = [];
+  let total = 0;
   async function visit(entry: FileSystemEntry, parent: string): Promise<void> {
     const path = parent ? `${parent}/${entry.name}` : entry.name;
     if (entry.isFile) {
       const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
-      if (file.size > LIBRARY_MAX_BYTES) throw 'sizeLimit';
+      total += file.size;
+      if (total > LIBRARY_MAX_BYTES) throw 'sizeLimit';
       Object.defineProperty(file, 'webkitRelativePath', { value: path });
       collected.push(file);
     } else if (entry.isDirectory) {
@@ -28,6 +30,6 @@ export async function readLibraryDrop(data: DataTransfer): Promise<File[] | Libr
     throw error;
   }
   const result = entries.length ? collected : files;
-  if (result.some(file => file.size > LIBRARY_MAX_BYTES)) return 'sizeLimit';
+  if (result.reduce((sum, file) => sum + file.size, 0) > LIBRARY_MAX_BYTES) return 'sizeLimit';
   return result;
 }

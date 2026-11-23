@@ -1232,6 +1232,7 @@ describe('sandboxed preview Blob exports', () => {
     expect(capturedBlob).toBeDefined();
     const wrapper = await capturedBlob!.text();
     expect(wrapper).toContain('sandbox="allow-scripts"');
+    expect(wrapper).toContain('&lt;script data-od-preview-scrollbars&gt;');
     expect(wrapper).not.toContain('allow-same-origin');
     expect(wrapper).toContain('&lt;script&gt;window.parent.localStorage.clear()&lt;/script&gt;');
     expect(wrapper).not.toContain('<script>window.parent.localStorage.clear()</script>');
@@ -1316,6 +1317,7 @@ describe('sandboxed preview Blob exports', () => {
     expect(capturedBlob).toBeDefined();
     const wrapper = await capturedBlob!.text();
     expect(wrapper).toContain('data-od-new-tab-comments');
+    expect(wrapper).toContain('&lt;script data-od-preview-scrollbars&gt;');
     expect(wrapper).toContain('"token":"comment-token"');
     expect(wrapper).toContain('"channelName":"hi-design:new-tab-comments:comment-token"');
     expect(wrapper).toContain('"filePath":"pages/review.html"');

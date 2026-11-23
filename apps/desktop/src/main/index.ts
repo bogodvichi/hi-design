@@ -745,10 +745,14 @@ export async function runDesktopMain(
   applyLoopbackConnectionLimitSwitch(app);
 
   if (runtime.source === SIDECAR_SOURCES.TOOLS_DEV) {
+    const launcherTarget = process.env.OD_DEV_TASKBAR_LAUNCHER_TARGET;
+    const launcherScript = process.env.OD_DEV_TASKBAR_LAUNCHER_SCRIPT;
     installWindowsDevTaskbar(app, {
       platform: process.platform,
       identity: JSON.stringify([app.getAppPath(), runtime.namespace]),
       iconPath: resolveDesktopIconPath(),
+      launcher: launcherTarget && launcherScript ? { target: launcherTarget, script: launcherScript } : undefined,
+      writeShortcut: (path, details) => shell.writeShortcutLink(path, details),
     });
   }
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ConnectionModelDefinition, ProviderModelOption } from '@open-design/contracts';
+import type { ConnectionModelDefinition, ModelConnectionKeyResponse, PresetProviderModelsResponse, ProviderModelOption } from '@open-design/contracts';
 import { fetchProviderModels } from '../providers/provider-models';
 import {
   useByokImageModelOptions,
@@ -9,13 +9,13 @@ import {
 import { MemoryExecutionPicker, saveConnectionMemoryModel } from './MemoryExecutionPicker';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
-import { KNOWN_PROVIDERS } from '../state/config';
+import { KNOWN_PROVIDERS, type KnownProvider } from '../state/config';
 import {
   API_KEY_CONSOLE_LINKS,
   DEFAULT_BASE_URL_BY_PROTOCOL,
   isFixedOriginGateway,
-  SUGGESTED_MODELS_BY_PROTOCOL,
 } from '../state/apiProtocols';
+import { apiProviderPresetInfo } from '../state/api-provider-presets';
 import { saveModelConnection } from '../state/model-connections';
 import { ByokKeyField } from './byok/ByokKeyField';
 import { ByokProviderBaseUrl } from './byok/ByokProviderBaseUrl';
@@ -25,6 +25,23 @@ import { ModelConnectionIcon } from './ModelConnectionIcon';
 import type { ConnectionDraft } from './ModelConnectionCards';
 import styles from './ModelConnectionForm.module.css';
 import { ModelCatalogEditor } from './ModelCatalogEditor';
+
+const CUSTOM_PROVIDER = 'custom';
+const providerId = (provider: Pick<KnownProvider, 'protocol' | 'baseUrl'>) => `${provider.protocol}:${provider.baseUrl}`;
+const preferredProviders = ['lanz-openai', 'OpenAI', 'Anthropic (Claude)', 'Google Gemini', 'OpenRouter'];
+const providerPriority = (name: string) => {
+  const index = preferredProviders.indexOf(name);
+  return index === -1 ? preferredProviders.length : index;
+};
+const presets = KNOWN_PROVIDERS.filter((provider) => provider.protocol !== 'bedrock').sort((a, b) =>
+  providerPriority(a.label) - providerPriority(b.label) || a.label.localeCompare(b.label, 'en'));
+const customProtocols = [
+  { id: 'openai', label: 'OpenAI API' },
+  { id: 'anthropic', label: 'Anthropic API' },
+  { id: 'google', label: 'Google Gemini API' },
+  { id: 'azure', label: 'Azure OpenAI' },
+  { id: 'ollama', label: 'Ollama' },
+] as const;
 
 export function ModelConnectionForm({
   initial,
@@ -42,10 +59,15 @@ export function ModelConnectionForm({
   const t = useT();
   const [draft, setDraft] = useState(initial);
   const [memoryModel, setMemoryModel] = useState<string | null | undefined>(undefined);
-  const [presetId, setPresetId] = useState(
-    `${initial.protocol}:${initial.baseUrl}`,
-  );
+  const [presetId, setPresetId] = useState(() => {
+    if (initial.protocol === 'azure') return 'azure:';
+    return presets.find((provider) => providerId(provider) === providerId(initial))
+      ? providerId(initial) : CUSTOM_PROVIDER;
+  });
   const [showKey, setShowKey] = useState(false);
+  const [savedApiKey, setSavedApiKey] = useState<string | null>(null);
+  const [keyReadFailed, setKeyReadFailed] = useState(false);
+  const [keyReadAttempt, setKeyReadAttempt] = useState(0);
   const [customUrl, setCustomUrl] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -63,30 +85,41 @@ export function ModelConnectionForm({
   const imageModels = useByokImageModelOptions(draft.protocol);
   const videoModels = useByokVideoModelOptions(draft.protocol);
   const speechModels = useByokSpeechModelOptions(draft.protocol);
-  const presets = KNOWN_PROVIDERS.filter(
-    (provider) => provider.protocol !== 'bedrock',
-  );
-  const preset = presets.find(
-    (provider) => `${provider.protocol}:${provider.baseUrl}` === presetId,
-  );
-  const options = presets.map((provider) => ({
-    id: `${provider.protocol}:${provider.baseUrl}`,
-    label: provider.baseUrl.includes('lanz.hikvision.com')
-      ? 'Lanz'
-      : provider.label,
-  }));
-  if (!options.some((option) => option.id === presetId))
-    options.unshift({ id: presetId, label: initial.name });
-  const discoveredOptions = [
-    ...discoveredModels,
-    ...(preset?.preferredModels ?? SUGGESTED_MODELS_BY_PROTOCOL[draft.protocol])
-      .filter((id) => !discoveredModels.some((model) => model.id === id))
-      .map((id) => ({ id, label: id })),
+  const preset = presets.find((provider) => providerId(provider) === presetId);
+  const options = [
+    ...presets.filter((provider) => provider.label !== 'lanz-openai' || initial.id === 'lanz').map((provider) => ({
+      id: providerId(provider),
+      label: provider.label === 'lanz-openai' ? 'Lanz' : provider.label,
+    })),
+    { id: CUSTOM_PROVIDER, label: t('modelConnections.customProvider') },
   ];
-  const catalog: ConnectionModelDefinition[] = draft.models ?? discoveredOptions.map(m => ({ id: m.id, label: m.label }));
+  const presetInfo = preset?.baseUrl === draft.baseUrl ? apiProviderPresetInfo(draft.baseUrl) : undefined;
+  const catalogId = draft.models == null ? presetInfo?.catalog : undefined;
+  const [publicCatalog, setPublicCatalog] = useState<{ id: string; models: ConnectionModelDefinition[] }>();
+  useEffect(() => {
+    if (!catalogId) return;
+    const controller = new AbortController();
+    void fetch(`/api/model-connections/preset-models?provider=${encodeURIComponent(catalogId)}`, { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const result = await response.json() as PresetProviderModelsResponse;
+        if (!controller.signal.aborted && result.models?.length) setPublicCatalog({ id: catalogId, models: result.models });
+      }).catch(() => {});
+    return () => controller.abort();
+  }, [catalogId]);
+  const fallbackIds = presetInfo?.fallbackModels ?? preset?.preferredModels ?? [];
+  const onlineModels = publicCatalog && publicCatalog.id === catalogId ? publicCatalog.models : null;
+  const preferredOnlineModel = onlineModels?.find(({ id }) => id === fallbackIds[0]);
+  const suggestions = onlineModels
+    ? preferredOnlineModel ? [preferredOnlineModel, ...onlineModels.filter(({ id }) => id !== preferredOnlineModel.id)] : onlineModels
+    : fallbackIds.map((id) => ({ id, label: id }));
+  const catalog: ConnectionModelDefinition[] = draft.models ?? [
+    ...discoveredModels.map(({ id, label }) => ({ id, label })),
+    ...suggestions.filter((model) => !discoveredModels.some(({ id }) => id === model.id)),
+  ];
   // Preserve a custom selected model and its legacy limit when adopting the catalogue.
   const explicitModel = draft.model.trim() ? draft.model : '';
-  const models = !explicitModel || catalog.some(model => model.id === explicitModel)
+  const models: ConnectionModelDefinition[] = !explicitModel || catalog.some(model => model.id === explicitModel)
     ? catalog : [{ id: explicitModel, label: explicitModel }, ...catalog];
   const selectedModel = explicitModel || (models.find(model => model.id.trim())?.id ?? '');
   const editableModels = models.map(m => ({ ...m,
@@ -97,8 +130,40 @@ export function ModelConnectionForm({
     initial.protocol === draft.protocol &&
     initial.baseUrl === draft.baseUrl &&
     draft.apiKey === undefined;
+  useEffect(() => {
+    if (!savedKey) return;
+    const controller = new AbortController();
+    async function readKey() {
+      setKeyReadFailed(false);
+      try {
+        const response = await fetch(`/api/model-connections/${encodeURIComponent(initial.id)}/key`, {
+          method: 'POST', signal: controller.signal, cache: 'no-store',
+        });
+        if (!response.ok) throw new Error();
+        const { apiKey } = await response.json() as ModelConnectionKeyResponse;
+        if (!apiKey) throw new Error();
+        if (!controller.signal.aborted) setSavedApiKey(apiKey);
+      } catch {
+        if (!controller.signal.aborted) setKeyReadFailed(true);
+      }
+    }
+    void readKey();
+    return () => controller.abort();
+  }, [initial.id, keyReadAttempt, savedKey]);
+  const resetKeyVisibility = () => {
+    setShowKey(false);
+    setSavedApiKey(null);
+    setKeyReadFailed(false);
+  };
+  const toggleKeyVisibility = () => {
+    if (!showKey && savedKey && keyReadFailed) setKeyReadAttempt((attempt) => attempt + 1);
+    setShowKey(!showKey);
+  };
+  const keyHint = savedKey && keyReadFailed ? 'modelConnections.keyRevealFailed'
+    : savedKey && savedApiKey === null ? 'common.loading' : 'settings.apiHint';
   const readonlyUrl =
     !customUrl &&
+    presetId !== CUSTOM_PROVIDER &&
     ['anthropic', 'google'].includes(draft.protocol) &&
     draft.baseUrl === DEFAULT_BASE_URL_BY_PROTOCOL[draft.protocol];
   const loadModels = async () => {
@@ -126,7 +191,7 @@ export function ModelConnectionForm({
       if (!data.ok || !Array.isArray(data.models))
         throw new Error(t('modelConnections.modelsFailed'));
       setDiscoveredModels(data.models);
-      setDraft(current => ({ ...current, models: [...(current.models ?? []), ...data.models.filter((m: ProviderModelOption) => !current.models?.some(saved => saved.id === m.id)).map((m: ProviderModelOption) => ({ id: m.id, label: m.label }))] }));
+      setDraft(current => ({ ...current, models: [...(current.models ?? []), ...data.models.filter((m: ProviderModelOption) => !current.models?.some(saved => saved.id === m.id)).map((m: ProviderModelOption) => ({ id: m.id, label: m.label }))].slice(0, 500) }));
     } catch {
       if (!controller.signal.aborted)
         setError(t('modelConnections.modelsFailed'));
@@ -196,8 +261,7 @@ export function ModelConnectionForm({
             groupByCompany={false}
             renderOptionIcon={(option) => {
               const provider = presets.find(
-                (provider) =>
-                  `${provider.protocol}:${provider.baseUrl}` === option.id,
+                (provider) => providerId(provider) === option.id,
               );
               return (
                 <ModelConnectionIcon
@@ -209,30 +273,29 @@ export function ModelConnectionForm({
                             provider.protocol as ConnectionDraft['protocol'],
                           baseUrl: provider.baseUrl,
                         }
-                      : draft
+                      : undefined
                   }
                   size={16}
                 />
               );
             }}
             onChange={(value) => {
-              const provider = presets.find(
-                (provider) =>
-                  `${provider.protocol}:${provider.baseUrl}` === value,
-              );
-              if (!provider || provider.protocol === 'bedrock') return;
+              if (value === presetId) return;
+              const provider = presets.find((provider) => providerId(provider) === value);
+              if (value !== CUSTOM_PROVIDER && (!provider || provider.protocol === 'bedrock')) return;
+              resetKeyVisibility();
               setMemoryModel(undefined);
               setPresetId(value);
               setCustomUrl(false);
               setError('');
               setDraft({
                 id: draft.id,
-                name: provider.label,
-                protocol: provider.protocol,
-                baseUrl: provider.baseUrl,
+                name: provider?.label ?? '',
+                protocol: provider && provider.protocol !== 'bedrock' ? provider.protocol : 'openai',
+                baseUrl: provider?.baseUrl ?? '',
                 model: '',
                 apiKey: '',
-                requiresApiKey: provider.requiresApiKey !== false,
+                requiresApiKey: provider?.requiresApiKey !== false,
               });
             }}
           />
@@ -247,22 +310,64 @@ export function ModelConnectionForm({
             }
           />
         </label>
+        {presetId === CUSTOM_PROVIDER && draft.id !== 'lanz' && (
+          <label className="field">
+            <span className="field-label">{t('settings.protocolAria')}</span>
+            <SearchableModelSelect
+              className="inline-switcher__select settings-model-select settings-model-select--byok"
+              aria-label={t('settings.protocolAria')}
+              searchPlaceholder={t('settings.protocolAria')}
+              value={draft.protocol}
+              models={[...customProtocols]}
+              renderOptionIcon={(option) => {
+                const protocol = customProtocols.find(({ id }) => id === option.id)?.id;
+                return protocol ? <ModelConnectionIcon
+                  connection={{ id: '', protocol, baseUrl: DEFAULT_BASE_URL_BY_PROTOCOL[protocol] }}
+                  size={16}
+                /> : null;
+              }}
+              onChange={(value) => {
+                const protocol = customProtocols.find((option) => option.id === value)?.id;
+                if (!protocol || protocol === draft.protocol) return;
+                resetKeyVisibility();
+                setMemoryModel(undefined);
+                setDraft({ ...draft, protocol, apiKey: '', apiVersion: undefined });
+              }}
+            />
+          </label>
+        )}
+        {presetId === CUSTOM_PROVIDER && draft.id !== 'lanz' && (
+          <div className="field">
+            <span className="field-label">{t('modelConnections.requiresApiKey')}</span>
+            <span className={styles.keyRequirementControl}>
+              <label className="toggle-switch">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label={t('modelConnections.requiresApiKey')}
+                  checked={draft.requiresApiKey !== false}
+                  onChange={(event) => setDraft({ ...draft, requiresApiKey: event.target.checked })}
+                />
+                <span className="toggle-slider" aria-hidden="true" />
+              </label>
+            </span>
+          </div>
+        )}
         <div className={styles.fullWidth}>
           <ByokKeyField
-            apiKey={draft.apiKey ?? ''}
+            apiKey={draft.apiKey ?? (savedKey ? savedApiKey ?? '' : '')}
             apiKeyConfigured={savedKey}
             apiKeyConsoleLink={
-              preset?.apiKeyConsoleLink ?? API_KEY_CONSOLE_LINKS[draft.protocol]
+              preset ? preset.apiKeyConsoleLink ?? API_KEY_CONSOLE_LINKS[draft.protocol] : undefined
             }
             apiProtocol={draft.protocol}
             inputRef={null}
             autoFocus={false}
-            placeholder={savedKey ? t('modelConnections.keepKey') : undefined}
             requiresApiKey={draft.requiresApiKey !== false}
             showApiKey={showKey}
             showApiKeyInvalid={false}
             labels={{
-              apiHint: t('settings.apiHint'),
+              apiHint: t(keyHint),
               apiKeyCleaned: t('settings.apiKeyCleaned'),
               apiKey: t('settings.apiKey'),
               apiKeyGetLink: t('settings.apiKeyGetLink'),
@@ -277,20 +382,20 @@ export function ModelConnectionForm({
               if (draft.apiKey !== undefined)
                 setDraft({ ...draft, apiKey: cleanByokApiKey(draft.apiKey) });
             }}
-            onChange={(apiKey) =>
+            onChange={(apiKey) => {
               setDraft({
                 ...draft,
                 apiKey:
-                  !apiKey &&
+                  !apiKey && draft.requiresApiKey !== false &&
                   apiKeyConfigured &&
                   initial.protocol === draft.protocol &&
                   initial.baseUrl === draft.baseUrl
                     ? undefined
                     : apiKey,
-              })
-            }
+              });
+            }}
             onFocus={() => {}}
-            onToggleShowApiKey={() => setShowKey((value) => !value)}
+            onToggleShowApiKey={toggleKeyVisibility}
           />
         </div>
         {draft.id !== 'lanz' && !isFixedOriginGateway(draft.protocol) && (
@@ -318,9 +423,10 @@ export function ModelConnectionForm({
               onBlur={() => {}}
               onFocus={() => {}}
               onCustomize={() => setCustomUrl(true)}
-              onChange={(baseUrl) =>
-                setDraft({ ...draft, baseUrl, apiKey: '' })
-              }
+              onChange={(baseUrl) => {
+                resetKeyVisibility();
+                setDraft({ ...draft, baseUrl, apiKey: '' });
+              }}
             />
           </div>
         )}

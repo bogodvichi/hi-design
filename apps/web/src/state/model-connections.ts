@@ -216,26 +216,23 @@ function legacyConnectionId(protocol: string, baseUrl: string) {
 export function selectionForConfig(
   config: AppConfig,
 ): ConversationExecutionSelection {
-  return (
-    config.executionSelection ??
-    (config.mode === 'daemon'
-      ? {
-          kind: 'cli',
-          agentId: config.agentId ?? 'codex',
-          ...config.agentModels?.[config.agentId ?? ''],
-        }
-      : {
-          kind: 'api',
-          connectionId:
-            connections.find(
-              (c) =>
-                c.protocol === config.apiProtocol &&
-                c.baseUrl === config.baseUrl,
-            )?.id ??
-            legacyConnectionId(config.apiProtocol ?? 'openai', config.baseUrl),
-          model: config.model,
-        })
-  );
+  if (config.executionSelection) return config.executionSelection;
+  if (config.mode === 'daemon') {
+    return {
+      kind: 'cli',
+      agentId: config.agentId ?? 'codex',
+      ...config.agentModels?.[config.agentId ?? ''],
+    };
+  }
+  const protocol = config.apiProtocol ?? 'openai';
+  const legacyId = legacyConnectionId(protocol, config.baseUrl);
+  const connection = connections.find((c) => c.protocol === protocol && c.baseUrl === config.baseUrl)
+    ?? connections.find((c) => c.id === legacyId);
+  return {
+    kind: 'api',
+    connectionId: connection?.id ?? legacyId,
+    model: config.model || connection?.model || '',
+  };
 }
 
 /** Import complete legacy provider slots once; retained originals make source rollback non-destructive. */

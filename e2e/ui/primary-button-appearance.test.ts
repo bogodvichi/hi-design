@@ -62,30 +62,36 @@ const appearance = (button: Locator) => button.evaluate(element => {
   ].map(property => [property, style[property as keyof CSSStyleDeclaration]]));
 });
 
-test('Home send stays circular when shared primary styles load after the composer', async ({ page }) => {
+test('Icon primary actions keep local geometry when shared styles load last', async ({ page }) => {
   await page.setContent(`
     <style>
       ${css('apps/web/src/styles/tokens.css')}
       ${css('apps/web/src/styles/primitives.css')}
       ${css('apps/web/src/styles/home/home-hero.css')}
       ${css('apps/web/src/styles/viewer/routines.css')}
+      ${css(components + 'feedback/FeedbackFab.module.css')}
     </style>
     <div class="home-hero__foot-right">
       <button id="home-send" class="primary primary-icon home-hero__submit" aria-label="Send">↑</button>
     </div>
     <div class="app"><button id="chat-send" class="primary primary-icon composer-send" aria-label="Chat send">↑</button></div>
+    <button id="feedback" class="primary primary-icon fab" aria-label="Feedback">?</button>
+    <button id="default-primary" class="primary">Default</button>
   `);
   // Settings and other lazy surfaces can bring the public stylesheet in later.
   await page.addStyleTag({ content: css('packages/components/src/primary-button.css') });
+  await expect(page.locator('#default-primary')).toHaveCSS('height', '36px');
+  await expect(page.locator('#default-primary')).toHaveCSS('border-radius', '999px');
   for (const width of [1440, 900, 480]) {
     await page.setViewportSize({ width, height: 800 });
-    const sizes = await page.locator('#home-send, #chat-send').evaluateAll(buttons => buttons.map(button => {
+    const sizes = await page.locator('#home-send, #chat-send, #feedback').evaluateAll(buttons => buttons.map(button => {
       const rect = button.getBoundingClientRect();
       return { width: rect.width, height: rect.height, radius: getComputedStyle(button).borderRadius };
     }));
     expect(sizes).toEqual([
-      { width: 40, height: 40, radius: '999px' },
       { width: 36, height: 36, radius: '999px' },
+      { width: 36, height: 36, radius: '999px' },
+      { width: 40, height: 40, radius: '50%' },
     ]);
   }
 });
@@ -127,7 +133,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.locator('#legacy')).toHaveCSS('height', '48px');
     await expect(page.locator('#legacy')).toHaveCSS('border-radius', '10px');
     await expect.poll(() => appearance(page.locator('#home-send'))).toEqual(await appearance(page.locator('#icon-reference')));
-    await expect(page.locator('#home-send')).toHaveCSS('height', '40px');
+    await expect(page.locator('#home-send')).toHaveCSS('height', '36px');
     await expect(page.locator('#home-send')).toHaveCSS('border-radius', '999px');
     await expect(page.locator('#home-send svg')).toHaveCSS('width', '16px');
 
@@ -165,6 +171,11 @@ for (const theme of ['light', 'dark'] as const) {
 
     await page.evaluate(() => document.querySelectorAll<HTMLButtonElement>('button.primary').forEach(button => { button.disabled = true; }));
     await expect(reference).toHaveCSS('color', theme === 'light' ? 'rgb(189, 189, 189)' : 'rgb(92, 92, 92)');
+    // Transparent border colors can still be interpolating after text rounds
+    // to its final color. Capture the reference after its transitions finish.
+    await reference.evaluate(async element => {
+      await Promise.all(element.getAnimations().map(animation => animation.finished));
+    });
     const disabled = await appearance(reference);
     for (const { id, button } of buttons) {
       await button.hover({ force: true });

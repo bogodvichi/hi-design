@@ -265,6 +265,12 @@ function providerModelsUrl(protocol: ConnectionTestProtocol, baseUrl: string, ap
   if (protocol === 'google') {
     return googleProviderModelsUrl(baseUrl, apiKey);
   }
+  if (protocol === 'ollama') {
+    const url = new URL(baseUrl);
+    const path = url.pathname.replace(/\/(?:api|v1)\/?$/, '').replace(/\/+$/, '');
+    url.pathname = `${path}/api/tags`;
+    return url.toString();
+  }
   throw new Error(`Unsupported protocol: ${protocol}`);
 }
 
@@ -272,8 +278,8 @@ function providerModelsHeaders(
   protocol: ConnectionTestProtocol,
   apiKey: string,
 ): Record<string, string> {
-  if (protocol === 'openai' || protocol === 'senseaudio') {
-    return { authorization: `Bearer ${apiKey}` };
+  if (protocol === 'openai' || protocol === 'senseaudio' || protocol === 'ollama') {
+    return apiKey ? { authorization: `Bearer ${apiKey}` } : {};
   }
   if (protocol === 'aihubmix') {
     // The catalogue is public — only attach Bearer auth (+ APP-Code) when the
@@ -301,6 +307,13 @@ function extractModels(protocol: ConnectionTestProtocol, data: unknown): Provide
   if (protocol === 'openai' || protocol === 'senseaudio') return extractOpenAiModels(data);
   if (protocol === 'anthropic') return extractAnthropicModels(data);
   if (protocol === 'google') return extractGoogleModels(data);
+  if (protocol === 'ollama') {
+    const models = (data as { models?: Array<{ name?: unknown } | null> })?.models;
+    return uniqueModels((Array.isArray(models) ? models : []).flatMap((model) => {
+      const name = model?.name;
+      return typeof name === 'string' && isOpenAiChatModelId(name) ? [{ id: name, label: name }] : [];
+    }));
+  }
   return [];
 }
 

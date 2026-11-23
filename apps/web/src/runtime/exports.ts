@@ -1388,7 +1388,7 @@ export function openSandboxedPreviewInNewTab(
   srcdocOptions?: SrcdocOptions,
   commentOptions?: NewTabCommentWrapperOptions,
 ): void {
-  const srcdoc = buildBlobSafeSrcdoc(html, srcdocOptions);
+  const srcdoc = buildBlobSafeSrcdoc(html, { previewScrollbars: true, ...srcdocOptions });
   const doc = commentOptions
     ? buildNewTabCommentsPreviewDocumentV2(srcdoc, title, commentOptions)
     : buildSandboxedPreviewDocument(srcdoc, title);

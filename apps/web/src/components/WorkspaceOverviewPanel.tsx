@@ -238,7 +238,7 @@ function OverviewContent({ scope, workspaceId, workspaceName }: { scope: string;
             <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.owningTask')}</span><Button variant="link-text" className={styles.metadataLink}>{source.conversation}</Button></span>
             <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.originalFileName')}</span><Button variant="link-text" className={styles.metadataLink}>{source.name}</Button></span>
           </div>}
-          <Button variant="ghost" size="icon" className={styles.headerMore} aria-label={t('workspaceOverview.more', { name: selected.name })} aria-haspopup="menu" onClick={event => openMenu(selected, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
+          <Button variant="ghost" size="icon" className={`${styles.headerMore} od-tooltip`} aria-label={t('workspaceOverview.more', { name: selected.name })} title={t('nextStep.more')} data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom" aria-haspopup="menu" onClick={event => openMenu(selected, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
         </header>}
         <div className={styles.stage}>
           {source?.html ? <OverviewHtmlPreview key={source.id} html={source.html} name={source.name} />
