@@ -48,6 +48,8 @@ import { Button, ConfigurationCard } from '@open-design/components';
 
 场景例外：[设计文件查看工具栏](viewer-toolbars.md#操作按钮)的分享按钮左右内边距各为 12px，由 `FileViewerToolbar.module.css` 的分享按钮类覆盖；其余外观与交互状态仍使用公共规则。此例外不改变其他主按钮的默认内边距。
 
+黑色主操作与关联菜单组合时，必须遵循[分体主按钮规范](split-buttons.md)。该规范统一组合结构、胶囊外角、32px 下拉区及内部分隔线，是圆角、宽度、内边距与内侧边框的明确例外；其余外观与交互状态继续遵循本节规则。不得按业务入口另设小圆角分体样式。
+
 ## 可滚动对话框
 
 ```tsx

@@ -138,6 +138,8 @@ async function expectActionsContained(
       ? Array.from(actions.querySelectorAll<HTMLElement>('button'))
       : [];
     const cardRect = element.getBoundingClientRect();
+    const inputRect = element.ownerDocument
+      .querySelector('.composer-input-wrap')?.getBoundingClientRect();
     const actionRect = actions?.getBoundingClientRect() ?? null;
     return {
       cardClientWidth: element.clientWidth,
@@ -148,6 +150,8 @@ async function expectActionsContained(
       actionRight: actionRect?.right ?? -1,
       cardLeft: cardRect.left,
       cardRight: cardRect.right,
+      inputLeft: inputRect?.left ?? -1,
+      inputRight: inputRect?.right ?? -1,
       buttons: buttons.map((button) => {
         const rect = button.getBoundingClientRect();
         return {
@@ -161,9 +165,10 @@ async function expectActionsContained(
     };
   });
 
-  // The 320px split leaves 274px of content width inside the real error card.
-  // Pin that geometry so a wider test viewport cannot hide this regression.
-  expect(layout.cardClientWidth).toBe(274);
+  // The card and composer share the same gutters in the 320px split.
+  expect(layout.cardClientWidth).toBeGreaterThan(0);
+  expect(layout.cardLeft).toBeCloseTo(layout.inputLeft, 3);
+  expect(layout.cardRight).toBeCloseTo(layout.inputRight, 3);
   expect(layout.cardScrollWidth).toBe(layout.cardClientWidth);
   expect(layout.actionScrollWidth).toBeLessThanOrEqual(layout.actionClientWidth);
   expect(layout.actionLeft).toBeGreaterThanOrEqual(layout.cardLeft);

@@ -2073,21 +2073,6 @@
    upward since the footer sits at the bottom of the modal. */
 .plugin-details-modal__use-split {
   position: relative;
-  display: inline-flex;
-  align-items: stretch;
-}
-.plugin-details-modal__use-main {
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-}
-.plugin-details-modal__use-caret {
-  padding-left: 8px;
-  padding-right: 8px;
-  gap: 0;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left-color: rgba(255, 255, 255, 0.32);
-  margin-left: -1px;
 }
 .plugin-details-modal__use-menu {
   position: absolute;

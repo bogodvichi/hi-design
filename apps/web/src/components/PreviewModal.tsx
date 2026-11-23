@@ -598,7 +598,7 @@ export function PreviewModal({
             <div className="ds-modal-actions">
               {primaryAction ? (
                 primaryAction.menu && primaryAction.menu.length > 0 ? (
-                  <div className="ds-modal-primary-action-group" ref={primaryMenuRef}>
+                  <div className="primary-split ds-modal-primary-action-group" ref={primaryMenuRef}>
                     <button
                       type="button"
                       className="primary ds-modal-primary-action ds-modal-primary-action--split"

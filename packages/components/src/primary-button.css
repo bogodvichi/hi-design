@@ -85,3 +85,31 @@
   cursor: not-allowed !important;
   transform: none !important;
 }
+
+/* Two primary actions share one outline. Higher specificity than the base
+ * radius keeps the inner corners square even when this stylesheet loads last.
+ * All split primary actions use the same pill-shaped outer corners. */
+.primary-split {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.primary-split > :is(button, a).primary:first-child {
+  border-radius: var(--radius-pill) 0 0 var(--radius-pill);
+}
+
+.primary-split > :is(button, a).primary + :is(button, a).primary {
+  width: 32px;
+  min-width: 32px;
+  flex: 0 0 32px;
+  padding: 0 !important;
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  margin-left: -1px;
+}
+
+/* Preserve the seam through hover/press; disabled buttons keep the shared
+ * transparent border. This overrides only the inner edge, not primary paint. */
+.primary-split > :is(button, a).primary + :is(button, a).primary:not(:disabled):not([aria-disabled='true']) {
+  border-left-color: rgba(255, 255, 255, 0.32) !important;
+}

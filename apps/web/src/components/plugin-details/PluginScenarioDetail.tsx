@@ -157,7 +157,7 @@ export function PluginScenarioDetail({
           {t('common.close')}
         </button>
         {hideUseAction ? null : useMenu ? (
-          <div className="plugin-details-modal__use-split" ref={useMenuRef}>
+          <div className="primary-split plugin-details-modal__use-split" ref={useMenuRef}>
             <button
               type="button"
               className="primary plugin-details-modal__primary plugin-details-modal__use-main"
