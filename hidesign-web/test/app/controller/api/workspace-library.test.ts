@@ -1,0 +1,145 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Knex } from 'knex';
+import { createWorkspaceLibraryService, initializeWorkspaceLibrary, type LibraryActor } from '../../../../app/utils/workspace-library.ts';
+import { WORKSPACE_LIBRARY_MAX_BYTES } from '../../../../../packages/contracts/src/api/workspace-library.ts';
+
+// A transactional database double: no network or shared development database is used.
+function database() {
+  const tables: Record<string, Record<string, unknown>[]> = { resources: [], blobs: [], workspace_blob_refs: [] };
+  function query(table: string) {
+    const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+    let inserted: Record<string, unknown> | undefined;
+    const matches = (row: Record<string, unknown>) => filters.every(filter => filter(row));
+    const execute = () => {
+      if (inserted) { tables[table].push({ ...inserted }); return [inserted]; }
+      return tables[table].filter(matches);
+    };
+    const builder = {
+      where(values: Record<string, unknown>) { filters.push(row => Object.entries(values).every(([key, value]) => row[key] === value)); return builder; },
+      whereNull(key: string) { filters.push(row => row[key] == null); return builder; },
+      whereIn(key: string, values: unknown[]) { filters.push(row => values.includes(row[key])); return builder; },
+      select() { return builder; },
+      first: async () => execute()[0],
+      insert(value: Record<string, unknown>) { inserted = value; return builder; },
+      onConflict() { return builder; },
+      ignore: async () => {
+        if (!inserted) return;
+        const exists = tables[table].some(row => inserted!.id ? row.id === inserted!.id : row.digest === inserted!.digest && row.workspace_id === inserted!.workspace_id);
+        if (!exists) execute();
+      },
+      async update(value: Record<string, unknown>) { let changed = 0; for (const row of tables[table]) if (matches(row)) { Object.assign(row, value); changed++; } return changed; },
+      async del() { const before = tables[table].length; tables[table] = tables[table].filter(row => !matches(row)); return before - tables[table].length; },
+      then(resolve, reject) { return Promise.resolve().then(execute).then(resolve, reject); },
+    };
+    return builder;
+  }
+  const k = Object.assign(query, {
+    raw: async () => {},
+    async transaction(fn) {
+      const before = structuredClone(tables);
+      try { return await fn(k); } catch (error) { Object.assign(tables, before); throw error; }
+    },
+  });
+  return { k: k as unknown as Knex, tables };
+}
+const alice: LibraryActor = { workspace_member_id: 'alice', username: 'alice', role: 'member', displayname: 'Alice' };
+const bob: LibraryActor = { workspace_member_id: 'bob', username: 'bob', role: 'member' };
+const guest: LibraryActor = { workspace_member_id: 'guest', username: 'guest', role: 'guest' };
+function setup() {
+  const { k, tables } = database();
+  const bytes = new Map<string, Buffer>();
+  const service = createWorkspaceLibraryService(k, {
+    writeBlob: async (digest: string, data: Buffer) => { bytes.set(digest, data); },
+    readBlob: async (digest: string) => { const file = bytes.get(digest); if (!file) throw new Error('missing'); return file; },
+  });
+  return { k, tables, service };
+}
+
+test('project creation initializes exactly one pinned change log with time, person and matter', async () => {
+  const { k, service } = setup();
+  const created = new Date('2026-11-23T00:00:00Z');
+  await initializeWorkspaceLibrary(k, 'workspace', alice, created);
+  await initializeWorkspaceLibrary(k, 'workspace', bob);
+  const items = await service.list('workspace', guest);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].pinned, true);
+  const preview = await service.content('workspace', items[0].id, guest, false);
+  assert.match(preview.bytes.toString(), /2026-11-23T00:00:00.000Z.*Alice.*创建项目/);
+  for (const action of ['delete', 'rename', 'move'] as const) {
+    const result = await service.batch('workspace', alice, [{ action, id: items[0].id, name: 'changed.md', parentId: null }]);
+    assert.equal(result.results[0].error, 'FORBIDDEN');
+  }
+});
+
+test('folders and original file bytes persist across service instances and cannot cross projects', async () => {
+  const { service } = setup();
+  const file = Buffer.from('项目结论\r\n');
+  const result = await service.batch('one', alice, [
+    { action: 'create', id: 'folder', kind: 'folder', name: 'Research', parentId: null },
+    { action: 'create', id: 'file', kind: 'file', name: 'decision.md', parentId: 'folder', fileKey: 'upload' },
+  ], new Map([['upload', { bytes: file, mime: 'text/markdown' }]]));
+  assert.ok(result.results.every(result => result.ok));
+  assert.deepEqual((await service.content('one', 'file', alice, true)).bytes, file);
+  assert.equal((await service.list('one', alice, '项目结论')).find(item => item.id === 'file')?.matchesQuery, true);
+  assert.deepEqual(await service.list('two', alice), []);
+  await assert.rejects(service.content('two', 'file', alice, false), { code: 'NOT_FOUND' });
+  const cross = await service.batch('two', alice, [{ action: 'create', id: 'outside', kind: 'file', name: 'x.md', parentId: 'folder', text: 'x' }]);
+  assert.equal(cross.results[0].error, 'INVALID_PARENT');
+});
+
+test('guests may preview but cannot download, reference or mutate materials', async () => {
+  const { service } = setup();
+  await service.batch('one', alice, [{ action: 'create', id: 'file', kind: 'file', name: 'brief.md', parentId: null, text: 'decision' }]);
+  const item = (await service.list('one', guest))[0];
+  assert.ok(Object.values(item.permissions).every(allowed => !allowed));
+  assert.equal((await service.content('one', 'file', guest, false)).bytes.toString(), 'decision');
+  await assert.rejects(service.content('one', 'file', guest, true), { code: 'FORBIDDEN' });
+  await assert.rejects(service.batch('one', guest, [{ action: 'delete', id: 'file' }]), { code: 'FORBIDDEN' });
+});
+
+test('members can move another creator material, while rename/delete remain creator or manager operations', async () => {
+  const { service } = setup();
+  await service.batch('one', alice, [{ action: 'create', id: 'file', kind: 'file', name: 'brief.md', parentId: null, text: 'a' }, { action: 'create', id: 'folder', kind: 'folder', name: 'Notes', parentId: null }]);
+  assert.ok((await service.batch('one', bob, [{ action: 'move', id: 'file', parentId: 'folder' }])).results[0].ok);
+  for (const action of ['rename', 'delete'] as const) assert.equal((await service.batch('one', bob, [{ action, id: 'file', name: 'new.md' }])).results[0].error, 'FORBIDDEN');
+  assert.ok((await service.batch('one', { ...bob, role: 'admin' }, [{ action: 'rename', id: 'file', name: 'new.md' }])).results[0].ok);
+});
+
+test('a failed sibling does not roll back successful operations and retries do not duplicate successful creates', async () => {
+  const { service } = setup();
+  const first = { action: 'create', id: 'first', kind: 'file', name: 'brief.md', parentId: null, text: 'a' } as const;
+  const result = await service.batch('one', alice, [first, { ...first, id: 'duplicate', name: 'BRIEF.md' }, { ...first, id: 'last', name: 'last.md' }]);
+  assert.deepEqual(result.results.map(result => result.ok), [true, false, true]);
+  assert.equal(result.results[1].error, 'DUPLICATE_NAME');
+  assert.ok((await service.batch('one', alice, [first])).results[0].ok);
+  assert.equal((await service.list('one', alice)).length, 2);
+});
+
+test('upload count is unbounded and the combined byte limit is checked before any write', async () => {
+  const { service } = setup();
+  const operations = Array.from({ length: 25 }, (_, i) => ({ action: 'create', id: `file-${i}`, name: `${i}.txt`, kind: 'file', parentId: null, text: 'x' } as const));
+  assert.equal((await service.batch('one', alice, operations)).results.filter(result => result.ok).length, 25);
+  // Byte-count-only inputs: the limit must reject before accessing file contents or storage.
+  const oversized = new Map([['a', { bytes: { length: WORKSPACE_LIBRARY_MAX_BYTES } as Buffer, mime: '' }], ['b', { bytes: Buffer.from('x'), mime: '' }]]);
+  await assert.rejects(service.batch('two', alice, operations, oversized), { code: 'SIZE_LIMIT' });
+  assert.deepEqual(await service.list('two', alice), []);
+});
+
+test('moving cannot create cycles and deletion removes descendants without a recoverable tombstone', async () => {
+  const { service, tables } = setup();
+  await service.batch('one', alice, [{ action: 'create', id: 'root', kind: 'folder', name: 'Root', parentId: null }, { action: 'create', id: 'child', kind: 'folder', name: 'Child', parentId: 'root' }, { action: 'create', id: 'file', kind: 'file', name: 'brief.md', text: 'a', parentId: 'child' }]);
+  assert.equal((await service.batch('one', alice, [{ action: 'move', id: 'root', parentId: 'child' }])).results[0].error, 'INVALID_MOVE');
+  assert.ok((await service.batch('one', alice, [{ action: 'delete', id: 'root' }])).results[0].ok);
+  assert.deepEqual(tables.resources, []);
+  await assert.rejects(service.content('one', 'file', alice, false), { code: 'NOT_FOUND' });
+});
+
+test('an owner cannot delete another creator child through a parent folder, but an administrator can', async () => {
+  const { service } = setup();
+  await service.batch('one', alice, [{ action: 'create', id: 'root', kind: 'folder', name: 'Root', parentId: null }]);
+  await service.batch('one', bob, [{ action: 'create', id: 'child', kind: 'file', name: 'child.md', text: 'b', parentId: 'root' }]);
+  assert.equal((await service.batch('one', alice, [{ action: 'delete', id: 'root' }])).results[0].error, 'FORBIDDEN');
+  assert.equal((await service.list('one', alice)).length, 2);
+  assert.ok((await service.batch('one', { ...alice, role: 'owner' }, [{ action: 'delete', id: 'root' }])).results[0].ok);
+});

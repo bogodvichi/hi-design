@@ -995,6 +995,7 @@ import {
   parseHostHeader,
 } from './origin-validation.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { registerWorkspaceLibraryReferenceRoutes } from './routes/project/library-references.js';
 import {
   libraryExtensionAllowedOrigins,
   seedLibraryExtensionOrigins,
@@ -8739,6 +8740,11 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     auth: authDeps,
     fetchProjectCreationWorkspaceDirectory,
     enforceWorkspaceProjectMutation: enforceAuthoritativeProjectMutation,
+  });
+  registerWorkspaceLibraryReferenceRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
+    hdwClient: hdwCloudClient, enforceWorkspaceProjectMutation: enforceAuthoritativeProjectMutation,
+    onLibraryFilesChanged: projectId => collab.scheduler.notifyChanged(projectId, 'file-change'),
   });
   app.post('/api/projects/:id/figma/import', (req, res) => {
     figmaUpload.single('file')(req, res, async (err) => {

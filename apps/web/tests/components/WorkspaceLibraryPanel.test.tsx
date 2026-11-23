@@ -7,6 +7,19 @@ import { WorkspaceLibraryDialog } from '../../src/components/WorkspaceLibraryDia
 import { I18nProvider } from '../../src/i18n';
 import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { readLibrarySession, writeLibrarySession, type WorkspaceLibraryItem } from '../../src/components/workspace-library-model';
+import { loadWorkspaceLibrary, saveWorkspaceLibrary } from '../../src/components/workspace-library-api';
+import * as libraryApi from '../../src/components/workspace-library-api';
+import * as projects from '../../src/state/projects';
+import * as router from '../../src/router';
+import { takeLibraryAttachments } from '../../src/components/workspace-library-handoff';
+
+vi.mock('../../src/components/workspace-library-api', async original => ({
+  ...await original<typeof import('../../src/components/workspace-library-api')>(),
+  loadWorkspaceLibrary: vi.fn(async () => readLibrarySession(JSON.stringify([identity.account, workspaceId]))),
+  saveWorkspaceLibrary: vi.fn(async (_workspace: string, _before: WorkspaceLibraryItem[], next: WorkspaceLibraryItem[]) => ({
+    items: next.filter(item => !item.deletedAt), results: next.map(item => ({ id: item.id, ok: true })),
+  })),
+}));
 
 const identity = vi.hoisted(() => ({ account: 'Ada' }));
 vi.mock('../../src/auth/auth', async original => ({ ...await original<typeof import('../../src/auth/auth')>(), getStoredUsername: () => identity.account }));
@@ -66,19 +79,18 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('project library frontend', () => {
-  it('seeds preview materials after project context loads and preserves edits across remounts', () => {
+  it('loads server materials after project context resolves without injecting demo data', async () => {
     workspaceId += '-demo';
+    vi.mocked(loadWorkspaceLibrary).mockResolvedValueOnce([item('log', '修改记录.md', { pinned: true })]);
     const view = render(<I18nProvider initial="en"><WorkspaceLibraryPanel workspaceId={workspaceId} context={null} /></I18nProvider>);
     expect(screen.queryByRole('table')).toBeNull();
     view.rerender(panel());
-    expect(screen.getByRole('button', { name: '项目协作流程.svg' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Revision log.md' })).toBeTruthy();
-    expect(row('Revision log.md').getByText('Pinned', { exact: true })).toBeTruthy();
-    expect(row('Revision log.md').queryByRole('img', { name: 'Pinned' })).toBeNull();
+    await screen.findByRole('button', { name: '修改记录.md' });
+    expect(screen.queryByRole('button', { name: '项目协作流程.svg' })).toBeNull();
+    expect(row('修改记录.md').getByText('Pinned', { exact: true })).toBeTruthy();
     const rows = readLibrarySession(JSON.stringify(['Ada', workspaceId]));
-    expect(new Set(rows.map(row => row.kind))).toEqual(new Set(['folder', 'document', 'image', 'website', 'archive', 'other']));
+    expect(rows).toHaveLength(1);
     expect(rows.some(row => row.deletedAt)).toBe(false);
-    expect(rows.some(row => row.parentId && rows.some(folder => folder.id === row.parentId && folder.parentId))).toBe(true);
     seed([]);
     view.unmount();
     render(panel());
@@ -302,25 +314,25 @@ describe('project library frontend', () => {
     expect(screen.getByRole('dialog').querySelector('script')).toBeNull();
   });
 
-  it('moves selected files and confirms deletion of a folder with its contents', () => {
+  it('moves selected files and permanently deletes a folder with its contents', async () => {
     seed([item('folder', 'Research', { kind: 'folder', text: undefined }), item('file', 'Brief.md')]);
     render(panel());
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Brief.md' }));
     fireEvent.click(within(screen.getByRole('toolbar', { name: '1 selected' })).getByRole('button', { name: 'Move to' }));
     fireEvent.change(dialog().getByRole('combobox'), { target: { value: 'folder' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
-    expect(screen.getByRole('button', { name: 'Brief.md' }).closest('tr')?.dataset.depth).toBe('1');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Brief.md' }).closest('tr')?.dataset.depth).toBe('1'));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Research' }));
     fireEvent.click(within(screen.getByRole('toolbar', { name: '1 selected' })).getByRole('button', { name: 'Delete' }));
-    expect(screen.getByRole('dialog').textContent).toContain('Delete the selected materials and their contents? (1 selected)');
+    expect(screen.getByRole('dialog').textContent).toContain('Permanently delete');
     expect(screen.getByRole('dialog').textContent).not.toContain('recycle bin');
     fireEvent.click(dialog().getByRole('button', { name: 'Delete' }));
-    expect(screen.queryByRole('button', { name: 'Research' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Research' })).toBeNull());
     expect(screen.queryByRole('button', { name: 'Brief.md' })).toBeNull();
-    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId])).every(row => row.deletedAt)).toBe(true);
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([]);
   });
 
-  it('keeps rename/delete limited to creators and managers while guests remain read-only', () => {
+  it('keeps rename/delete limited to creators and managers while guests may only preview', async () => {
     seed([item('one', 'Another author.md', { ownerId: 'member-2' })]);
     const view = render(panel());
     fireEvent.click(row('Another author.md').getByRole('button', { name: 'Actions for Another author.md' }));
@@ -330,16 +342,15 @@ describe('project library frontend', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     view.rerender(panel('guest'));
     expect(screen.queryByRole('button', { name: 'Upload materials' })).toBeNull();
-    fireEvent.click(row('Another author.md').getByRole('button', { name: 'Actions for Another author.md' }));
-    expect(screen.queryByRole('menuitem', { name: 'Move to' })).toBeNull();
-    expect(screen.getByRole('menuitem', { name: 'Download' })).toBeTruthy();
-    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect(row('Another author.md').queryByRole('button', { name: 'Actions for Another author.md' })).toBeNull();
+    expect(row('Another author.md').queryByRole('button', { name: 'Add to task' })).toBeNull();
+    expect(row('Another author.md').getByRole('button', { name: 'View' })).toBeTruthy();
     view.rerender(panel('admin'));
     fireEvent.click(row('Another author.md').getByRole('button', { name: 'Actions for Another author.md' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }));
     fireEvent.change(dialog().getByRole('textbox'), { target: { value: 'Renamed.md' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
-    expect(screen.getByRole('button', { name: 'Renamed.md' })).toBeTruthy();
+    await screen.findByRole('button', { name: 'Renamed.md' });
   });
 
   it('isolates materials by workspace and account while retaining them across tab remounts', () => {
@@ -416,7 +427,7 @@ describe('project library frontend', () => {
     expect((dialog().getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it.each(['javascript:alert(1)', 'https://pixso.cn/design/123'])('rejects invalid or duplicate combined submissions atomically (%s)', url => {
+  it.each(['javascript:alert(1)'])('rejects an invalid combined link before uploading (%s)', url => {
     render(panel());
     fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
     fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
@@ -426,6 +437,26 @@ describe('project library frontend', () => {
     expect(dialog().getByRole('alert').textContent).toContain(url.startsWith('https') ? 'already contains' : 'valid http:// or https://');
     expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([]);
     expect(dialog().getByText('design.png')).toBeTruthy();
+  });
+
+  it('keeps failed upload items available for retry and removes already successful files', async () => {
+    vi.mocked(saveWorkspaceLibrary).mockImplementationOnce(async (_workspace, _before, next) => ({
+      items: next.filter(item => Boolean(item.file)).map(item => ({ ...item, workspaceId, permissions: { download: true, reference: true, rename: true, move: true, delete: true } })),
+      results: next.map(item => item.file ? ({ id: item.id, ok: true }) : ({ id: item.id, ok: false, error: 'DUPLICATE_NAME' as const })),
+    }));
+    render(panel());
+    fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
+    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'https://pixso.cn/design/123' } });
+    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: 'design.png' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(dialog().getByRole('alert').textContent).toContain('1 succeeded, 1 failed'));
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toHaveLength(1);
+    expect(dialog().queryByText('1 files ready')).toBeNull();
+    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: 'Design link' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toHaveLength(2);
   });
 
   it('imports a dropped directory through the upload surface without flattening its path', async () => {
@@ -466,7 +497,7 @@ describe('project library frontend', () => {
     openLocations();
     expect(dialog().getByRole('button', { name: 'Create folder in Library (root)' })).toBeTruthy();
     fireEvent.keyDown(dialog().getByRole('tree'), { key: 'Escape' });
-    expect(dialog().getByText(/up to 100 MB per file/)).toBeTruthy();
+    expect(dialog().getByText(/up to 100 MB total per upload/)).toBeTruthy();
     expect(dialog().queryByText(/10 files/)).toBeNull();
     expect(dialog().queryByLabelText('Link name (optional)')).toBeNull();
     fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'https://pixso.cn/design/123' } });
@@ -496,15 +527,62 @@ describe('project library frontend', () => {
     expect(dialog().getByRole('alert').textContent).toContain('valid http:// or https://');
   });
 
-  it('scopes task selection to the project and clearly leaves reference submission pending', async () => {
+  it('scopes conversation selection to the project and offers an existing or new conversation', async () => {
     seed([item('one', 'Brief.md')]);
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
     render(panel());
     fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
     await waitFor(() => expect(dialog().getByRole('option', { name: 'Design task' })).toBeTruthy());
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({ 'x-od-workspace-id': workspaceId });
-    expect((dialog().getByRole('button', { name: 'Chat integration pending' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(dialog().getByRole('option', { name: 'New conversation with materials' })).toBeTruthy();
     expect(dialog().getByText('Brief.md')).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true);
+  });
+
+  it('brings successful references into the specifically selected existing conversation', async () => {
+    seed([item('one', 'Brief.md')]);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
+    vi.spyOn(projects, 'listConversations').mockResolvedValue([
+      { id: 'first', projectId: 'task-1', title: 'First conversation', createdAt: 1, updatedAt: 1 },
+      { id: 'chosen', projectId: 'task-1', title: 'Chosen conversation', createdAt: 2, updatedAt: 2 },
+    ]);
+    const attachment = { path: '资料库/source/hash/Brief.md', name: 'Brief.md', kind: 'file' as const, size: 12 };
+    vi.spyOn(libraryApi, 'materializeLibraryReferences').mockResolvedValue({ attachments: [attachment], failed: [], succeeded: ['one'] });
+    const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    render(panel());
+    fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
+    await screen.findByRole('option', { name: 'Design task' });
+    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose task' }), { target: { value: 'task-1' } });
+    await screen.findByRole('option', { name: 'Chosen conversation' });
+    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose conversation' }), { target: { value: 'chosen' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'chosen', fileName: null }));
+    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:chosen')).toEqual([attachment]);
+    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:first')).toEqual([]);
+  });
+
+  it('reuses a newly created conversation when failed reference items are retried', async () => {
+    seed([item('one', 'Brief.md')]);
+    const create = vi.spyOn(projects, 'createProject').mockResolvedValue({
+      project: { id: 'new-task', name: 'New task', skillId: null, designSystemId: null, createdAt: 1, updatedAt: 1 }, conversationId: 'new-conversation',
+    });
+    vi.spyOn(libraryApi, 'materializeLibraryReferences')
+      .mockResolvedValueOnce({ attachments: [], failed: ['Brief.md'], succeeded: [] })
+      .mockResolvedValueOnce({ attachments: [{ path: 'copied.md', name: 'Brief.md', kind: 'file', size: 12 }], failed: [], succeeded: ['one'] });
+    const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    render(panel());
+    fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
+    await screen.findByRole('option', { name: 'New conversation with materials' });
+    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose task' }), { target: { value: '__new__' } });
+    fireEvent.change(dialog().getByRole('textbox', { name: 'Conversation name' }), { target: { value: 'Review materials' } });
+    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    await screen.findByRole('alert');
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalled());
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Review materials', workspaceContext: context() }));
+    expect(takeLibraryAttachments('od:chat-composer:draft:new-task:new-conversation')).toHaveLength(1);
   });
 });

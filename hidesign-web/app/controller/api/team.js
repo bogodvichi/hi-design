@@ -541,6 +541,9 @@ class TeamController extends Controller {
         }
 
         await trx('workspace_members').insert(memberRows);
+        await require('../../utils/workspace-library.ts').initializeWorkspaceLibrary(
+          trx, workspaceId, memberRows.find(member => member.role === 'owner'), now,
+        );
         if (irdmsProjectId) {
           await trx('workspace_irdms_refs').insert({
             workspace_id: workspaceId,

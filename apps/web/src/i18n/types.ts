@@ -5679,6 +5679,12 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.preview': string;
   'workspaceLibrary.openLink': string;
   'workspaceLibrary.pinned': string;
+  'workspaceLibrary.partial': string;
+  'workspaceLibrary.loadError': string;
+  'workspaceLibrary.requestFailed': string;
+  'workspaceLibrary.newConversation': string;
+  'workspaceLibrary.conversationName': string;
+  'workspaceLibrary.chooseConversation': string;
   'workspaceLibrary.emptyTitle': string;
   'workspaceLibrary.emptyHint': string;
   'workspaceLibrary.noResults': string;

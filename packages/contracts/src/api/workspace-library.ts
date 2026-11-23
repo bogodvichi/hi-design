@@ -1,0 +1,53 @@
+/** Project conclusions, independent of the global asset registry and task folders. */
+export const WORKSPACE_LIBRARY_MAX_BYTES = 100 * 1024 * 1024;
+export type WorkspaceLibraryKind = 'folder' | 'document' | 'image' | 'website' | 'archive' | 'other';
+export interface WorkspaceLibraryPermissions {
+  download: boolean;
+  reference: boolean;
+  rename: boolean;
+  move: boolean;
+  delete: boolean;
+}
+export interface WorkspaceLibraryMaterial {
+  id: string;
+  workspaceId: string;
+  parentId: string | null;
+  name: string;
+  kind: WorkspaceLibraryKind;
+  ownerId: string;
+  updatedBy: string;
+  updatedAt: number;
+  size: number;
+  mime?: string;
+  digest?: string;
+  indexStatus?: 'ready' | 'unsupported' | 'failed';
+  url?: string;
+  pinned?: boolean;
+  matchesQuery?: boolean;
+  permissions: WorkspaceLibraryPermissions;
+}
+export interface WorkspaceLibraryListResponse { items: WorkspaceLibraryMaterial[] }
+export type WorkspaceLibraryOperation =
+  | { action: 'create'; id: string; parentId: string | null; name: string; kind: 'folder' | 'file' | 'link'; text?: string; url?: string; fileKey?: string }
+  | { action: 'rename'; id: string; name: string }
+  | { action: 'move'; id: string; parentId: string | null }
+  | { action: 'delete'; id: string };
+export type WorkspaceLibraryErrorCode = 'INVALID_NAME' | 'DUPLICATE_NAME' | 'INVALID_PARENT' | 'INVALID_MOVE' | 'INVALID_URL' | 'FORBIDDEN' | 'NOT_FOUND' | 'SIZE_LIMIT' | 'INVALID_REQUEST' | 'UNAVAILABLE';
+export interface WorkspaceLibraryOperationResult { id: string; ok: boolean; error?: WorkspaceLibraryErrorCode }
+export interface WorkspaceLibraryBatchResponse { results: WorkspaceLibraryOperationResult[]; items: WorkspaceLibraryMaterial[] }
+export interface WorkspaceLibraryReference { workspaceId: string; materialId: string; digest?: string; name: string; path: string }
+export interface WorkspaceLibraryReferenceRequest { workspaceId: string; itemIds: string[] }
+export interface WorkspaceLibraryReferenceResponse { references: WorkspaceLibraryReference[]; results: WorkspaceLibraryOperationResult[] }
+
+export function workspaceLibraryKind(name: string): WorkspaceLibraryKind {
+  const extension = name.split('.').pop()?.toLowerCase() ?? '';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(extension)) return 'image';
+  if (['html', 'htm'].includes(extension)) return 'website';
+  if (['zip', 'rar', '7z'].includes(extension)) return 'archive';
+  if (['md', 'txt', 'pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'csv', 'json'].includes(extension)) return 'document';
+  return 'other';
+}
+export function validWorkspaceLibraryName(name: unknown): name is string {
+  return typeof name === 'string' && name.trim().length > 0 && name.trim().length <= 200
+    && !['.', '..'].includes(name.trim()) && !/[/\\\x00-\x1f\x7f]/u.test(name);
+}

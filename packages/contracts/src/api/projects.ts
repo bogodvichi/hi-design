@@ -213,6 +213,8 @@ export interface ProjectDefaultGitBranch {
 }
 
 export interface ProjectMetadata {
+  /** Source-tracked copies of project-library materials already brought into this session. */
+  libraryReferences?: import('./workspace-library.js').WorkspaceLibraryReference[];
   kind: ProjectKind;
   // `live-artifact`: the data-backed live dashboard flow (drives the
   // live-artifact skill/system-prompt path). `web-clone`: website reproduction

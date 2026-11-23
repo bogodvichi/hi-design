@@ -1,0 +1,39 @@
+import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WORKSPACE_LIBRARY_MAX_BYTES } from '@open-design/contracts';
+import { runWorkspaceLibraryCli } from '../src/services/workspace-library-cli.js';
+
+let directory: string | undefined;
+afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); process.exitCode = 0; if (directory) await rm(directory, { recursive: true, force: true }); directory = undefined; });
+const base = async () => 'http://daemon';
+
+describe('od project-library', () => {
+  it('sends more than ten files as original multipart bytes through the shared API', async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'library-cli-'));
+    const files = await Promise.all(Array.from({ length: 25 }, async (_, index) => { const file = path.join(directory!, `${index}.md`); await writeFile(file, 'original'); return file; }));
+    const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => Response.json({ items: [], results: [] }));
+    vi.stubGlobal('fetch', fetcher); vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runWorkspaceLibraryCli(['upload', ...files, '--workspace', 'workspace', '--json'], base);
+    expect(fetcher.mock.calls[0]?.[0]).toBe('http://daemon/api/hdw/api/workspaces/workspace/library/batch');
+    const form = fetcher.mock.calls[0]?.[1]?.body as FormData;
+    const operations = JSON.parse(String(form.get('operations')));
+    expect(operations).toHaveLength(25);
+    expect(await (form.get(operations[0].fileKey) as File).text()).toBe('original');
+  });
+  it('rejects combined oversize before reading file content or sending any request', async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'library-cli-'));
+    const files = await Promise.all(['a', 'b'].map(async name => { const file = path.join(directory!, name); await writeFile(file, ''); await truncate(file, WORKSPACE_LIBRARY_MAX_BYTES / 2 + 1); return file; }));
+    const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher);
+    await expect(runWorkspaceLibraryCli(['upload', ...files, '--workspace', 'workspace'], base)).rejects.toThrow('combined upload');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it('exposes partial failure to automation instead of returning a successful exit status', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ items: [], results: [{ id: 'allowed', ok: true }, { id: 'denied', ok: false, error: 'FORBIDDEN' }] })));
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runWorkspaceLibraryCli(['move', 'allowed', 'denied', '--workspace', 'workspace', '--json'], base);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(String(output.mock.calls[0]?.[0])).results).toHaveLength(2);
+  });
+});
