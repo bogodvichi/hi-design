@@ -80,6 +80,12 @@
 .field input, .field textarea, .field select { width: 100%; font-weight: 400; }
 .field textarea { min-height: 180px; resize: vertical; }
 .field > .hint { font-weight: 400; }
+.taskSelectTrigger.taskSelectTrigger { min-height: 40px; padding: 8px 12px; border-radius: 6px; font-size: 14px; font-weight: 400; }
+.taskSelectMenu.taskSelectMenu { box-sizing: border-box; background: var(--bg-panel); border-color: var(--border); border-radius: var(--radius); box-shadow: var(--shadow-md); backdrop-filter: none; -webkit-backdrop-filter: none; animation: none; font-weight: 400; }
+.taskSelectMenu :global(.od-select-option) { min-height: 34px; padding: 0 10px; line-height: 20px; font-weight: 400; }
+.taskSelectMenu :global(.od-select-option):is(:hover, .active, .selected):not(:disabled) { background: var(--bg-subtle); }
+.taskSelectMenu :global(.od-select-option-check) { color: var(--text-muted); }
+
 .uploadFields { display: flex; flex-direction: column; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .uploadFields { gap: 18px; }
 .dropzone { display: flex; flex-direction: column; align-items: center; width: 100%; padding: 16px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-subtle); text-align: center; transition: border-color 140ms ease-out; }

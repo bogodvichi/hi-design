@@ -437,8 +437,7 @@
   /* Product-approved neutral tray shared by browser and desktop clients. */
   background: #f5f5f5;
   transition: background-color var(--duration-faster, 100ms) var(--curve-easy-ease, ease);
-  /* Borderless: the tinted surface alone provides the grouping; the inner
-     input card keeps the only stroke. */
+  /* Borderless: the inner input card owns the shared surface elevation. */
   border: none;
   /* Rounder, and concentric with the inner input card: outer radius = inner
      radius (16px) + the 4px gap (this card's side padding), so the two corners
@@ -446,10 +445,8 @@
   border-radius: 20px;
 }
 
-/* Keep the approved tray color stable while the inner frame carries focus. */
+/* Keep the approved tray color stable while editing. */
 .home-hero__composer-card:focus-within {
-  /* Focus is expressed by the inner selected stroke; the tray color stays
-     stable instead of changing with the host material beneath it. */
   background: #f5f5f5;
 }
 .home-hero__composer-card .home-hero__input-card,
@@ -472,15 +469,9 @@
   z-index: 2;
   width: 100%;
   max-width: 720px;
-  /* Inner prompt surface stays white; the outer composer card provides the
-     subtle selected-gray grouping. */
-  background: var(--bg-app);
-  /* Stroke only appears once the user engages the field (focus-within
-     below); idle state stays borderless. */
-  border: var(--stroke-thin) solid transparent;
+  /* Border, background and elevation live in ComposerSurface.module.css. */
   /* Concentric with the outer composer card (20px) minus its 4px inset. */
   border-radius: 16px;
-  box-shadow: none;
   padding: var(--spacing-8);
   display: flex;
   flex-direction: column;
@@ -489,9 +480,6 @@
   transition:
     border-color var(--duration-faster) var(--curve-easy-ease),
     box-shadow var(--duration-faster) var(--curve-easy-ease);
-}
-.workspace-shell--web .home-hero__input-card {
-  background: #ffffff;
 }
 /* While one of the composer's popovers is open, the whole card (a stacking
    context) is lifted so the popover escapes above the static home content
@@ -521,14 +509,6 @@
 .home-hero__input-card--compact-authoring {
   max-width: 640px;
   padding: var(--spacing-8);
-}
-.home-hero__input-card:focus-within {
-  border-color: var(--border-strong);
-  box-shadow: none;
-}
-.home-hero__input-card.is-drag-active {
-  border-color: color-mix(in srgb, var(--accent) 56%, var(--border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 .home-hero__active {
   display: flex;

@@ -4464,6 +4464,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.jsxModuleBody': string;
   'fileViewer.jsxModuleCta': string;
   'fileViewer.comment': string;
+  'fileViewer.openComments': string;
+  'fileViewer.closeComments': string;
   'fileViewer.edit': string;
   'fileViewer.draw': string;
   'fileViewer.mark': string;
@@ -5678,10 +5680,19 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.move': string;
   'workspaceLibrary.rename': string;
   'workspaceLibrary.download': string;
+  'workspaceLibrary.downloadSuccess': string;
+  'workspaceLibrary.downloadStarted': string;
+  'workspaceLibrary.downloadFailed': string;
   'workspaceLibrary.delete': string;
   'workspaceLibrary.preview': string;
   'workspaceLibrary.openLink': string;
   'workspaceLibrary.pinned': string;
+  'workspaceLibrary.partial': string;
+  'workspaceLibrary.loadError': string;
+  'workspaceLibrary.requestFailed': string;
+  'workspaceLibrary.newConversation': string;
+  'workspaceLibrary.conversationName': string;
+  'workspaceLibrary.chooseConversation': string;
   'workspaceLibrary.emptyTitle': string;
   'workspaceLibrary.emptyHint': string;
   'workspaceLibrary.noResults': string;
@@ -6279,5 +6290,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.compact.unavailable': string;
   'chat.compact.noAttachments': string;
   'chat.compact.failed': string;
+  'chat.compact.completed': string;
+  'chat.compact.resumed': string;
+  'chat.compact.interrupted': string;
+  'chat.compact.summary': string;
   'chat.contextRecovery.title': string;
 }

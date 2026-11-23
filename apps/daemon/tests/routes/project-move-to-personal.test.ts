@@ -166,6 +166,7 @@ describe('project move to personal on an unbound (never-locally-shared) project'
     collabSync?: Record<string, unknown>;
     verifyWorkspaceRequestAuthority?: unknown;
     projectFiles?: Record<string, unknown>;
+    isProjectRevoked?: (projectId: string) => boolean;
   } = {}) {
     const noop = vi.fn();
     return {
@@ -254,6 +255,7 @@ describe('project move to personal on an unbound (never-locally-shared) project'
         invalidateTeamProjectCatalog: noop,
       },
      verifyWorkspaceRequestAuthority: overrides.verifyWorkspaceRequestAuthority,
+     isProjectRevoked: overrides.isProjectRevoked,
      teamProjectCatalog: overrides.teamProjectCatalog,
      hdwCloudClient: overrides.hdwCloudClient,
      fetchWorkspaceDirectory: async () => ({
@@ -740,6 +742,73 @@ describe('project move to personal on an unbound (never-locally-shared) project'
       },
     );
   });
+
+  it.each(['ready', 'read-only', 'frozen', 'other-owner', 'catalog-outage', 'verification-denied', 'catalog-missing', 'plain-read', 'no-verifier', 'revoked'] as const)(
+    'references a task with a stale local home only after verifying its catalog ownership (%s)', async (scenario) => {
+      const projectId = 'referenced-transferred-task';
+      insertProject(db, {
+        id: projectId, name: 'Transferred task', skillId: null, designSystemId: null,
+        pendingPrompt: null, metadata: null, customInstructions: null, createdAt: 10, updatedAt: 20,
+      });
+      ensureWorkspaceProject(db, {
+        projectId, workspaceId: 'old-workspace', visibility: 'team', resourceState: 'active',
+        createdByWorkspaceMemberId: 'old-member', updatedByWorkspaceMemberId: 'old-member',
+        resourceHubResourceId: 'old-resource', syncState: 'synced',
+      });
+      const sourceDir = path.join(projectsRoot, projectId);
+      await mkdir(sourceDir, { recursive: true });
+      await writeFile(path.join(sourceDir, 'index.html'), '<main>Keep local content</main>');
+      const teamProjectCatalog = {
+        list: vi.fn(async () => {
+          if (scenario === 'catalog-outage') throw new Error('catalog unavailable');
+          return scenario === 'catalog-missing' ? [] : [{
+            id: 'catalog-row', workspaceId: TEAM_WORKSPACE_ID, projectId, resourceId: 'target-resource',
+            ownerMemberId: scenario === 'other-owner' ? 'other-member' : OWNER_MEMBER_ID,
+            displayName: 'Transferred task', syncState: 'synced', lastSyncedVersionId: 'v1',
+            createdAt: new Date(10).toISOString(), updatedAt: new Date(20).toISOString(),
+            access: { canView: true, canComment: true, canEdit: scenario !== 'read-only', frozen: scenario === 'frozen' },
+          }];
+        }),
+      };
+      const verifyWorkspaceRequestAuthority = vi.fn(scenario === 'verification-denied'
+        ? async () => ({ ok: false, status: 403, code: 'WORKSPACE_ACCESS_DENIED', message: 'membership removed' })
+        : verifiedTeamAuthority({ memberId: OWNER_MEMBER_ID, role: 'member' }));
+      const app = express();
+      registerProjectRoutes(app, buildDeps({
+        teamProjectCatalog,
+        verifyWorkspaceRequestAuthority: scenario === 'no-verifier' ? undefined : verifyWorkspaceRequestAuthority,
+        isProjectRevoked: () => scenario === 'revoked',
+        projectFiles: {
+          ensureProject: projectFiles.ensureProject,
+          resolveProjectDir: projectFiles.resolveProjectDir,
+        },
+      }));
+      const routeServer = await listen(app);
+      try {
+        const response = await fetch(`${routeServer.url}/api/projects/${projectId}${scenario === 'plain-read' ? '' : '?ensureDir=1'}`, {
+          headers: teamHeaders({ memberId: OWNER_MEMBER_ID, role: 'member' }),
+        });
+        const body = await response.json();
+        const canReference = scenario === 'ready' || scenario === 'read-only';
+        expect(response.status, JSON.stringify(body)).toBe(canReference ? 200
+          : scenario === 'catalog-outage' ? 503 : scenario === 'revoked' ? 404 : 403);
+        expect(getWorkspaceProjectByProjectId(db, projectId)?.workspaceId)
+          .toBe('old-workspace');
+        expect(await fs.promises.readFile(path.join(sourceDir, 'index.html'), 'utf8')).toBe('<main>Keep local content</main>');
+        if (canReference) {
+          expect(body).toMatchObject({
+            resolvedDir: sourceDir,
+            project: { workspaceId: 'old-workspace' },
+          });
+        }
+        if (['verification-denied', 'plain-read', 'no-verifier', 'revoked'].includes(scenario)) {
+          expect(teamProjectCatalog.list).not.toHaveBeenCalled();
+        }
+      } finally {
+        await close(routeServer.server);
+      }
+    },
+  );
 
   describe.each(['missing', 'placeholder', 'stale-home'] as const)('folder card with %s local state', (state) => {
     it.each([

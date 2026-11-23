@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AssistantMessage } from '../../src/components/AssistantMessage';
 import type { AgentEvent, ChatMessage } from '../../src/types';
 
@@ -18,7 +18,10 @@ function messageWithEvents(events: AgentEvent[]): ChatMessage {
 }
 
 describe('AssistantMessage tool status', () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
 
   it('shows Done for a completed run tool use that has no tool result', () => {
     const { container } = render(
@@ -42,6 +45,7 @@ describe('AssistantMessage tool status', () => {
     expect(activity.textContent).toContain('Done');
     expect(activity.getAttribute('data-run-state')).toBe('completed');
     expect(activity.querySelector('.task-activity-complete-icon')).toBeNull();
+    fireEvent.click(activity);
     expect(container.querySelector('[data-tool-category="run"]')).not.toBeNull();
     expect(container.querySelector('.op-status-error')).toBeNull();
     expect(container.querySelector('.op-status-done')).toBeNull();
@@ -69,6 +73,7 @@ describe('AssistantMessage tool status', () => {
     );
 
     expect(screen.getByTestId('task-activity-toggle').textContent).toContain('Done');
+    fireEvent.click(screen.getByTestId('task-activity-toggle'));
     expect(container.querySelector('[data-tool-category="run"]')).not.toBeNull();
     expect(container.querySelector('.op-status-error')).toBeNull();
   });
@@ -199,6 +204,7 @@ describe('AssistantMessage tool status', () => {
 
     expect(container.querySelector('.action-card-toggle.running')).toBeNull();
     expect(screen.getByTestId('task-activity-toggle').textContent).toContain('Done');
+    fireEvent.click(screen.getByTestId('task-activity-toggle'));
     expect(container.querySelectorAll('[data-tool-category="run"]')).toHaveLength(2);
   });
 
@@ -315,6 +321,7 @@ describe('AssistantMessage tool status', () => {
     expect(activity.textContent).toContain('Run failed');
     expect(activity.getAttribute('data-run-state')).toBe('error');
     expect(activity.querySelector('.task-activity-status')).toBeNull();
+    fireEvent.click(activity);
     expect(container.querySelector('[data-tool-category="run"][data-tool-state="error"]')).not.toBeNull();
     expect(container.querySelector('.op-status-done')).toBeNull();
   });
@@ -343,6 +350,7 @@ describe('AssistantMessage tool status', () => {
     const activity = screen.getByTestId('task-activity-toggle');
     expect(activity.textContent).toContain('Canceled');
     expect(activity.getAttribute('data-run-state')).toBe('canceled');
+    fireEvent.click(activity);
     expect(container.querySelector('[data-tool-category="run"][data-tool-state="error"]')).not.toBeNull();
     expect(container.querySelector('.op-status-done')).toBeNull();
   });
@@ -424,11 +432,12 @@ describe('AssistantMessage tool status', () => {
       />,
     );
 
-    const activity = screen.getByTestId('task-activity-current');
-    expect(activity.textContent).toContain('Run command');
-    expect(activity.textContent).toContain('Run guard');
+    const activity = screen.getByTestId('task-activity-toggle');
+    expect(activity.textContent).toContain('Working');
+    expect(screen.getByText('Run command')).toBeTruthy();
+    expect(screen.getByText('Run guard')).toBeTruthy();
     expect(activity.getAttribute('data-run-state')).toBe('running');
-    expect(screen.queryByTestId('task-activity-toggle')).toBeNull();
+    expect(activity.getAttribute('aria-expanded')).toBe('true');
     expect(activity.querySelector('.task-activity-complete-icon')).toBeNull();
     expect(container.querySelector('[data-tool-category="run"][data-tool-state="running"]')).not.toBeNull();
     expect(container.querySelector('.op-status-done')).toBeNull();
@@ -514,7 +523,27 @@ describe('AssistantMessage tool status', () => {
     expect(prose?.textContent).toContain('The answer is still streaming.');
   });
 
-  it('replaces the single live progress row and expands the history when prose starts', () => {
+  it('streams a chat reply without tool activity directly in the message body', () => {
+    const { container } = render(
+      <AssistantMessage
+        message={{
+          ...messageWithEvents([{ kind: 'text', text: 'The chat reply is streaming.' }]),
+          sessionMode: 'chat',
+          endedAt: undefined,
+          runStatus: 'running',
+        }}
+        streaming
+        projectId="project-1"
+      />,
+    );
+
+    const prose = container.querySelector('.assistant-flow > .prose-block[data-stream-cursor="true"]');
+    expect(prose?.textContent).toBe('The chat reply is streaming.');
+  });
+
+  it('keeps the same live header and elapsed time from startup through tool-only activity', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(6000);
     const renderMessage = (
       events: AgentEvent[],
       options: { streaming: boolean; runStatus: ChatMessage['runStatus']; endedAt?: number },
@@ -540,29 +569,34 @@ describe('AssistantMessage tool status', () => {
     } satisfies AgentEvent;
 
     const { rerender } = render(renderMessage(
-      [thinking],
+      [],
       { streaming: true, runStatus: 'running' },
     ));
-    expect(screen.getByTestId('task-activity-current').textContent).toContain('Thinking');
-    expect(screen.queryByTestId('task-activity-toggle')).toBeNull();
+    const header = screen.getByTestId<HTMLButtonElement>('task-activity-toggle');
+    const elapsed = header.querySelector('.task-activity-elapsed');
+    expect(header.textContent).toContain('Working');
+    expect(header.disabled).toBe(true);
+    expect(elapsed?.textContent).toBe('5.0s');
 
     rerender(renderMessage(
       [thinking, read],
       { streaming: true, runStatus: 'running' },
     ));
-    const currentRead = screen.getByTestId('task-activity-current');
-    expect(currentRead.textContent).toContain('Read');
-    expect(currentRead.textContent).toContain('source.ts');
-    expect(currentRead.textContent).not.toContain('Thinking');
+    expect(screen.getByTestId('task-activity-toggle')).toBe(header);
+    expect(header.disabled).toBe(false);
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('source.ts')).toBeTruthy();
+    fireEvent.click(header);
+    act(() => vi.advanceTimersByTime(600));
+    expect(elapsed?.textContent).toBe('5.6s');
 
     rerender(renderMessage(
       [thinking, read, { kind: 'text', text: 'Here is the conclusion.' }],
       { streaming: true, runStatus: 'running' },
     ));
-    expect(screen.queryByTestId('task-activity-current')).toBeNull();
-    const concludingActivity = screen.getByTestId('task-activity-toggle');
-    expect(concludingActivity.getAttribute('aria-expanded')).toBe('true');
-    expect(concludingActivity.textContent).toContain('Working');
+    expect(screen.getByTestId('task-activity-toggle')).toBe(header);
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+    expect(header.textContent).toContain('Working');
 
     rerender(renderMessage(
       [
@@ -579,10 +613,7 @@ describe('AssistantMessage tool status', () => {
     expect(completedActivity.querySelector('.task-activity-complete-icon')).toBeNull();
   });
 
-  it('keeps streamed thinking expandable while the run is still in progress (recvqgLmAkUM6G)', () => {
-    // A run parked on "Thinking" (e.g. a hung provider) must let the user
-    // open the streamed reasoning mid-run — the pre-#5667 ThinkingBlock
-    // affordance — instead of a dead, non-interactive label.
+  it('keeps streamed thinking expandable inside the running activity timeline (recvqgLmAkUM6G)', () => {
     render(
       <AssistantMessage
         projectKind="prototype"
@@ -599,7 +630,9 @@ describe('AssistantMessage tool status', () => {
       />,
     );
 
-    const activity = screen.getByTestId('task-activity-current');
+    const timeline = screen.getByTestId('task-activity-toggle');
+    expect(timeline.getAttribute('aria-expanded')).toBe('true');
+    const activity = document.getElementById(timeline.getAttribute('aria-controls')!)!;
     const toggle = activity.querySelector<HTMLButtonElement>('.thinking-toggle');
     expect(toggle).not.toBeNull();
     expect(activity.querySelector('.accordion-collapsible')?.classList.contains('open')).toBe(false);
@@ -657,17 +690,18 @@ describe('AssistantMessage tool status', () => {
     );
 
     const toggle = screen.getByTestId('task-activity-toggle');
-    const body = toggle.closest('.task-activity')!.querySelector<HTMLElement>('.action-card-body')!;
-    const panel = body.closest('.accordion-collapsible')!;
+    const panel = document.getElementById(toggle.getAttribute('aria-controls')!)!;
     const finalReply = container.querySelector('.assistant-flow > .prose-block');
     expect(finalReply?.textContent).toBe('暗色模式已适配，切换测试通过。');
     expect(container.querySelectorAll('.assistant-flow > .prose-block')).toHaveLength(1);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(panel.hasAttribute('inert')).toBe(true);
+    expect(panel.querySelector('.action-card-body')).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(panel.hasAttribute('inert')).toBe(false);
+    const body = panel.querySelector<HTMLElement>('.action-card-body')!;
     const steps = within(body).getAllByRole('group');
     expect(steps).toHaveLength(2);
     expect(within(steps[0]!).getByText('I’ll read the current colors first.')).toBeTruthy();
@@ -679,32 +713,111 @@ describe('AssistantMessage tool status', () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     expect(panel.hasAttribute('inert')).toBe(true);
+    expect(body.isConnected).toBe(true);
+    fireEvent(panel, Object.assign(new Event('transitionend', { bubbles: true }), { propertyName: 'grid-template-rows' }));
+    expect(body.isConnected).toBe(false);
+    fireEvent.click(toggle);
+    expect(within(panel).getAllByRole('group')).toHaveLength(2);
     expect(finalReply?.textContent).toBe('暗色模式已适配，切换测试通过。');
   });
 
-  it('makes the merged activity disclosure available during execution', () => {
-    const { container } = render(
+  it('keeps folded narration visible as the latest operation changes and restores the timeline on expand', () => {
+    const first = { kind: 'text', text: 'Checking the stylesheet.' } satisfies AgentEvent;
+    const read = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } } satisfies AgentEvent;
+    const check = { kind: 'tool_use', id: 'check', name: 'Bash', input: { command: 'pnpm test:theme' } } satisfies AgentEvent;
+    const second = { kind: 'text', text: 'Checking the header.' } satisfies AgentEvent;
+    const readHeader = { kind: 'tool_use', id: 'header', name: 'Read', input: { file_path: '/repo/header.html' } } satisfies AgentEvent;
+    const answer = { kind: 'text', text: 'Theme verification passed.' } satisfies AgentEvent;
+    const view = (events: AgentEvent[], streaming = true) => (
       <AssistantMessage
         message={{
-          ...messageWithEvents([
-            { kind: 'text', text: 'Checking the stylesheet.' },
-            { kind: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: '/repo/theme.css' } },
-          ]),
-          endedAt: undefined,
-          runStatus: 'running',
+          ...messageWithEvents(events),
+          endedAt: streaming ? undefined : 3_000,
+          runStatus: streaming ? 'running' : 'succeeded',
         }}
-        streaming
+        streaming={streaming}
         projectId="project-1"
-      />,
+      />
     );
 
+    const { container, rerender } = render(view([first]));
     const toggle = screen.getByTestId('task-activity-toggle');
+    const timeline = document.getElementById(toggle.getAttribute('aria-controls')!)!;
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('.assistant-flow > .prose-block')).toBeNull();
-    expect(within(toggle.closest<HTMLElement>('.task-activity')!).getByText('Checking the stylesheet.')).toBeTruthy();
+    expect(within(timeline).getByText(first.text)).toBeTruthy();
+    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
 
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const preview = screen.getByTestId('task-activity-preview');
+    const narration = within(preview).getByText(first.text);
+    const icon = within(preview).getByTestId('task-activity-preview-icon');
+    expect(icon.getAttribute('aria-hidden')).toBe('true');
+    rerender(view([first, read]));
+    expect(within(preview).getByText(first.text)).toBe(narration);
+    expect(within(preview).getByTestId('task-activity-preview-icon')).toBe(icon);
+    expect(preview.querySelector('[data-tool-category="read"]')).not.toBeNull();
+
+    rerender(view([first, read, check]));
+    expect(within(preview).getByText(first.text)).toBe(narration);
+    expect(preview.querySelector('[data-tool-category="read"]')).toBeNull();
+    expect(preview.querySelector('[data-tool-category="run"]')).not.toBeNull();
+
+    rerender(view([first, read, check, second]));
+    expect(within(preview).queryByText(first.text)).toBeNull();
+    expect(within(preview).getByText(second.text)).toBeTruthy();
+    expect(preview.querySelector('[data-tool-category]')).toBeNull();
+
+    rerender(view([first, read, check, second, readHeader]));
+    expect(preview.querySelector('[data-tool-category="read"]')).not.toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
+    expect(timeline.querySelectorAll('[data-tool-category]')).toHaveLength(3);
+    expect(within(timeline).getByText(first.text)).toBeTruthy();
+    expect(within(timeline).getByText(second.text)).toBeTruthy();
+
+    rerender(view([first, read, check, second, readHeader, answer]));
+    expect(container.querySelector('.assistant-flow > .prose-block')).toBeNull();
+    expect(within(timeline).getByText(answer.text)).toBeTruthy();
+    fireEvent.click(toggle);
+    rerender(view([first, read, check, second, readHeader, answer], false));
+    expect(screen.queryByTestId('task-activity-preview')).toBeNull();
+    expect(container.querySelector('.assistant-flow > .prose-block')?.textContent).toBe(answer.text);
+  });
+
+  it('keeps distinct, collapsed compaction nodes in their original timeline positions', () => {
+    const before: AgentEvent = { kind: 'text', text: 'Starting verification.' };
+    const tool: AgentEvent = { kind: 'tool_use', id: 'read', name: 'Read', input: { file_path: '/repo/theme.css' } };
+    const started: AgentEvent = { kind: 'context_compaction', id: 'first', phase: 'started' };
+    const completed: AgentEvent = { kind: 'context_compaction', id: 'first', phase: 'completed', summary: '## Objective\nPreserve the theme.' };
+    const second: AgentEvent = { kind: 'context_compaction', id: 'second', phase: 'completed', summary: '## Next Move\nVerify the delivery.' };
+    const after: AgentEvent = { kind: 'text', text: 'Verification passed.' };
+    const view = (events: AgentEvent[], streaming: boolean) => (
+      <AssistantMessage message={messageWithEvents(events)} streaming={streaming} projectId="project-1" />
+    );
+    const { rerender, unmount } = render(view([before, tool, started], true));
+    expect(screen.getByText('Compacting context…')).toBeTruthy();
+    rerender(view([before, tool, started, completed], true));
+    const current = screen.getByRole('button', { name: 'Context compacted' });
+    expect(current.getAttribute('aria-expanded')).toBe('false');
+
+    const history = [before, tool, started, completed, after, second];
+    unmount();
+    const { container } = render(view(history, false));
+    const finalReply = container.querySelector('.assistant-flow > .prose-block');
+    expect(finalReply?.textContent).toBe('Verification passed.');
+    fireEvent.click(screen.getByTestId('task-activity-toggle'));
+    const [firstNode, secondNode] = screen.getAllByRole('button', { name: /Context compacted/ });
+    expect(firstNode!.textContent).toContain('Resumed execution');
+    expect(secondNode!.textContent).not.toContain('Resumed execution');
+    expect(screen.queryByText('Preserve the theme.')).toBeNull();
+    fireEvent.click(firstNode!);
+    expect(screen.getByRole('group', { name: 'Resume summary' }).textContent).toContain('Preserve the theme.');
+    expect(screen.queryByText('Verify the delivery.')).toBeNull();
+    fireEvent.click(firstNode!);
+    expect(firstNode!.getAttribute('aria-expanded')).toBe('false');
+    expect(finalReply?.textContent).toBe('Verification passed.');
   });
 
   it('keeps a clarifying form visible when a later tool call follows it', () => {

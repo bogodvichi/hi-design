@@ -1,5 +1,6 @@
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { TodoCard, ToolCard } from "./ToolCard";
+import { ChatDisclosure } from "./ChatDisclosure";
 import { FileOpsSummary } from "./FileOpsSummary";
 import {
   renderMarkdown,
@@ -599,11 +600,8 @@ function AssistantMessageImpl({
   // TodoWrite has already been removed because ChatPane owns the single
   // conversation-level progress card outside message history.
   const { contentBlocks, taskActivity } = useMemo(
-    () => splitTaskActivity(blocks),
-    [blocks],
-  );
-  const hasConclusion = contentBlocks.some(
-    (block) => block.kind === "text" && block.text.trim().length > 0,
+    () => splitTaskActivity(blocks, streaming, message.sessionMode === "chat"),
+    [blocks, message.sessionMode, streaming],
   );
   const fileOps = useMemo(() => deriveFileOps(displayEvents), [displayEvents]);
   const produced = message.producedFiles ?? [];
@@ -923,11 +921,10 @@ function AssistantMessageImpl({
       tabIndex={-1}
     >
       <div className="assistant-flow">
-        {taskActivity ? (
+        {taskActivity || streaming ? (
           <TaskActivityCard
-            entries={taskActivity.entries}
-            trailingThinking={taskActivity.trailingThinking}
-            hasConclusion={hasConclusion}
+            entries={taskActivity?.entries ?? []}
+            trailingBlockKind={taskActivity?.trailingBlockKind}
             runStreaming={streaming}
             runSucceeded={runSucceeded}
             terminalRunSucceeded={message.runStatus === "succeeded"}
@@ -3286,7 +3283,7 @@ function ThinkingBlock({
       : t("assistant.thought");
   return (
     <div className="thinking-block">
-      <button className="thinking-toggle" onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="thinking-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <span className={`thinking-status${isThinking ? ' op-status-running' : open ? ' thinking-status-active' : ''}`} aria-hidden>
           {isThinking
             ? <Icon name="spinner" size={14} />
@@ -3300,11 +3297,9 @@ function ThinkingBlock({
           <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
-          <div className="thinking-body">{renderMarkdown(text, { onLinkClick })}</div>
-        </div>
-      </div>
+      <ChatDisclosure open={open}>
+        {() => <div className="thinking-body">{renderMarkdown(text, { onLinkClick })}</div>}
+      </ChatDisclosure>
     </div>
   );
 }
@@ -3326,6 +3321,59 @@ function StatusPill({
     >
       <span className="status-label">{displayLabel}</span>
       {detail ? <span className="status-detail">{renderStatusDetail(detail)}</span> : null}
+    </div>
+  );
+}
+
+function ContextCompactionRow({
+  entry,
+  streaming,
+  onLinkClick,
+}: {
+  entry: ContextCompactionBlock;
+  streaming: boolean;
+  onLinkClick?: MarkdownLinkClickHandler;
+}) {
+  const t = useT();
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const summary = entry.phase === "completed" ? entry.summary : "";
+  const label = entry.phase === "completed"
+    ? t("chat.compact.completed")
+    : entry.phase === "failed"
+      ? t("chat.compact.failed")
+      : streaming ? t("chat.compact.busy") : t("chat.compact.interrupted");
+  const heading = (
+    <>
+      <span className={styles.compactionIcon} aria-hidden="true"><Icon name="layers-filled" size={14} /></span>
+      <span>{label}</span>
+      {entry.resumed && <span className={styles.compactionMeta}>{t("chat.compact.resumed")}</span>}
+    </>
+  );
+  return (
+    <div className={styles.compactionNode}>
+      {summary.trim() ? (
+        <>
+          <button
+            type="button"
+            className={styles.compactionHeading}
+            onClick={() => setOpen((value) => !value)}
+            aria-expanded={open}
+            aria-controls={panelId}
+          >
+            {heading}
+            <Icon className={styles.compactionChevron} name={open ? "chevron-down" : "chevron-right"} size={11} aria-hidden="true" />
+          </button>
+          <ChatDisclosure id={panelId} open={open}>
+            {() => (
+              <div className={styles.compactionSummary} aria-label={t("chat.compact.summary")} role="group">
+                <div className={styles.compactionMeta}>{t("chat.compact.summary")}</div>
+                <div className="prose-block">{renderMarkdown(summary, { onLinkClick })}</div>
+              </div>
+            )}
+          </ChatDisclosure>
+        </>
+      ) : <div className={styles.compactionHeading} role="status">{heading}</div>}
     </div>
   );
 }
@@ -3631,8 +3679,8 @@ function ToolGroupCard({
           <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
+      <ChatDisclosure open={open}>
+        {() => (
           <div className="action-card-body">
             {items.map((it, i) => (
               <ToolCard
@@ -3646,8 +3694,8 @@ function ToolGroupCard({
               />
             ))}
           </div>
-        </div>
-      </div>
+        )}
+      </ChatDisclosure>
     </div>
   );
 }
@@ -3659,8 +3707,7 @@ function ToolGroupCard({
  */
 function TaskActivityCard({
   entries,
-  trailingThinking,
-  hasConclusion,
+  trailingBlockKind,
   runStreaming,
   runSucceeded,
   terminalRunSucceeded,
@@ -3677,8 +3724,7 @@ function TaskActivityCard({
   renderNarration,
 }: {
   entries: TaskActivityEntry[];
-  trailingThinking: boolean;
-  hasConclusion: boolean;
+  trailingBlockKind: Block["kind"] | undefined;
   runStreaming: boolean;
   runSucceeded: boolean;
   terminalRunSucceeded: boolean;
@@ -3692,7 +3738,7 @@ function TaskActivityCard({
   projectFileNames?: Set<string>;
   onRequestOpenFile?: (name: string) => void;
   onThinkingLinkClick?: MarkdownLinkClickHandler;
-  renderNarration: (text: string) => ReactNode;
+  renderNarration: (text: string, showStreamCursor: boolean) => ReactNode;
 }) {
   const t = useT();
   const panelId = useId();
@@ -3710,9 +3756,24 @@ function TaskActivityCard({
     (entry) => entry.kind !== "tool" || visibleTools.has(entry.item),
   );
   const steps = groupTaskActivity(visibleEntries);
-  const currentIndex = visibleEntries.length - 1;
-  const currentEntry = currentIndex >= 0 ? visibleEntries[currentIndex] : undefined;
+  const currentEntry = visibleEntries.at(-1);
+  const hasActivity = visibleEntries.length > 0;
   const running = runStreaming;
+  let previewNarration: Extract<TaskActivityEntry, { kind: "text" }> | undefined;
+  let previewOperation: TaskActivityOperation | undefined;
+  if (running && !open) {
+    for (let index = visibleEntries.length - 1; index >= 0; index--) {
+      const entry = visibleEntries[index]!;
+      if (entry.kind === "text") {
+        previewNarration = entry;
+        break;
+      }
+      if (!previewOperation && (entry.kind === "tool" || entry.kind === "live-tool")) {
+        previewOperation = entry;
+      }
+    }
+  }
+  const showNarrationCursor = running && trailingBlockKind === "text";
   const hasError =
     !runStreaming &&
     (runFailed ||
@@ -3732,40 +3793,17 @@ function TaskActivityCard({
         : hasError
           ? "error"
           : "completed";
-  const elapsed = useLiveElapsed(runStreaming, startedAt, endedAt, durationMs);
-
-  if (running && !hasConclusion && currentEntry && currentEntry.kind !== "text" && steps.length === 1) {
-    return (
-      <div
-        className="action-card task-activity task-activity-current"
-        data-run-state="running"
-        data-testid="task-activity-current"
-        aria-live="polite"
-        aria-atomic="true"
-      >
-        <div
-          key={taskActivityEntryKey(currentEntry, currentIndex)}
-          className="task-activity-current-row"
-        >
-          <CurrentTaskActivityRow
-            entry={currentEntry}
-            projectFileNames={projectFileNames}
-            onRequestOpenFile={onRequestOpenFile}
-            onThinkingLinkClick={onThinkingLinkClick}
-          />
-        </div>
-      </div>
-    );
-  }
-
   const renderOperation = (entry: TaskActivityOperation, index: number) => {
     const key = taskActivityEntryKey(entry, index);
+    if (entry.kind === "context_compaction") {
+      return <ContextCompactionRow key={key} entry={entry} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
+    }
     if (entry.kind === "thinking") {
       return (
         <ThinkingBlock
           key={key}
           text={entry.text}
-          streaming={runStreaming && trailingThinking && entry === currentEntry}
+          streaming={running && trailingBlockKind === "thinking" && entry === currentEntry}
           onLinkClick={onThinkingLinkClick}
         />
       );
@@ -3786,8 +3824,8 @@ function TaskActivityCard({
     );
   };
 
-  return (
-    <div className={`action-card task-activity${open ? " is-open" : ""}`}>
+  const activity = (
+    <div className={`action-card task-activity${hasActivity && open ? " is-open" : ""}`}>
       <div className={styles.activityHeader}>
         <button
           type="button"
@@ -3796,88 +3834,69 @@ function TaskActivityCard({
             setUserToggled(true);
             setOpen((value) => !value);
           }}
-          aria-expanded={open}
-          aria-controls={panelId}
+          disabled={!hasActivity}
+          aria-expanded={hasActivity ? open : undefined}
+          aria-controls={hasActivity ? panelId : undefined}
           data-run-state={runState}
           data-testid="task-activity-toggle"
         >
-          <span className={`summary${running ? " shimmer-text" : ""}`}>{stateLabel}</span>
-          {elapsed ? <span className="task-activity-elapsed">{elapsed}</span> : null}
-          <span className="chev" aria-hidden>
-            <Icon name="chevron-down" size={13} />
-          </span>
+          <span className={`summary${running ? " shimmer-text" : ""}`} aria-live="polite">{stateLabel}</span>
+          <TaskActivityElapsed streaming={runStreaming} startedAt={startedAt} endedAt={endedAt} durationMs={durationMs} />
+          {hasActivity ? (
+            <span className="chev" aria-hidden>
+              <Icon name="chevron-down" size={13} />
+            </span>
+          ) : null}
         </button>
       </div>
-      <div
-        id={panelId}
-        className={`accordion-collapsible${open ? " open" : ""}`}
-        aria-hidden={!open}
-        ref={(element) => { element?.toggleAttribute("inert", !open); }}
-      >
-        <div className="accordion-collapsible-inner">
-          <div className="action-card-body">
-            {steps.map(({ narration, operations }, index) => narration === null
-              ? <Fragment key={index}>{operations.map(renderOperation)}</Fragment>
-              : (
-                <div key={index} className={styles.activityStep} role="group" aria-labelledby={`${panelId}-step-${index}`}>
-                  <div id={`${panelId}-step-${index}`} className={styles.activityNarration}>
-                    {renderNarration(narration)}
+      {hasActivity ? (
+        <ChatDisclosure id={panelId} open={open}>
+          {() => (
+            <div className="action-card-body">
+              {steps.map(({ narration, operations }, index) => narration === null
+                ? <Fragment key={index}>{operations.map(renderOperation)}</Fragment>
+                : (
+                  <div key={index} className={styles.activityStep} role="group" aria-labelledby={`${panelId}-step-${index}`}>
+                    <div id={`${panelId}-step-${index}`} className={styles.activityNarration}>
+                      {renderNarration(narration.text, showNarrationCursor && narration === currentEntry)}
+                    </div>
+                    {operations.map(renderOperation)}
                   </div>
-                  {operations.map(renderOperation)}
-                </div>
-              ))}
-          </div>
-        </div>
-      </div>
+                ))}
+            </div>
+          )}
+        </ChatDisclosure>
+      ) : null}
     </div>
+  );
+
+  return (
+    <>
+      {activity}
+      {previewNarration || previewOperation ? (
+        <div className={styles.activityPreview} data-testid="task-activity-preview">
+          {previewNarration ? (
+            <div className={styles.activityPreviewNarration}>
+              <span className={styles.activityPreviewCircle} aria-hidden="true" data-testid="task-activity-preview-icon" />
+              {renderNarration(previewNarration.text, showNarrationCursor && previewNarration === currentEntry)}
+            </div>
+          ) : null}
+          {previewOperation ? (
+            <div key={taskActivityEntryKey(previewOperation, 0)} className={styles.activityPreviewOperation}>
+              {renderOperation(previewOperation, 0)}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
 function taskActivityEntryKey(entry: TaskActivityOperation, index: number): string {
+  if (entry.kind === "context_compaction") return `compaction-${entry.id}`;
   if (entry.kind === "thinking") return `thinking-${index}`;
   if (entry.kind === "live-tool") return `live-${entry.id}`;
   return `tool-${entry.item.use.id || index}`;
-}
-
-function CurrentTaskActivityRow({
-  entry,
-  projectFileNames,
-  onRequestOpenFile,
-  onThinkingLinkClick,
-}: {
-  entry: TaskActivityOperation;
-  projectFileNames?: Set<string>;
-  onRequestOpenFile?: (name: string) => void;
-  onThinkingLinkClick?: MarkdownLinkClickHandler;
-}) {
-  if (entry.kind === "thinking") {
-    // The compact running view keeps one current row (#5667), but thinking
-    // must stay expandable mid-run: a user parked on a long "Thinking…" (or a
-    // hung provider, incident recvqgLmAkUM6G) needs to open the streamed
-    // reasoning to judge progress. ThinkingBlock is the same disclosure the
-    // settled card uses, so the affordance matches before and after the run
-    // completes.
-    return (
-      <ThinkingBlock
-        text={entry.text}
-        streaming
-        onLinkClick={onThinkingLinkClick}
-      />
-    );
-  }
-  if (entry.kind === "live-tool") {
-    return <LiveCodeBox name={entry.name} raw={entry.raw} />;
-  }
-  return (
-    <ToolCard
-      use={entry.item.use}
-      result={entry.item.result}
-      runStreaming
-      runSucceeded={false}
-      projectFileNames={projectFileNames}
-      onRequestOpenFile={onRequestOpenFile}
-    />
-  );
 }
 
 function summarizeGroup(
@@ -3970,9 +3989,12 @@ function lastStateLabel(verbs: string[], t: (k: keyof Dict) => string): string {
   return verbs[verbs.length - 1] ?? "";
 }
 
+type ContextCompactionBlock = Extract<AgentEvent, { kind: "context_compaction" }> & { resumed?: boolean };
+
 type Block =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
+  | ContextCompactionBlock
   | { kind: "tool-group"; items: ToolItem[] }
   | { kind: "live-tool"; id: string; name: string; raw: string }
   | {
@@ -3987,6 +4009,7 @@ type Block =
 
 type TaskActivityOperation =
   | Extract<Block, { kind: "thinking" }>
+  | ContextCompactionBlock
   | Extract<Block, { kind: "live-tool" }>
   | { kind: "tool"; item: ToolItem };
 
@@ -3994,17 +4017,20 @@ type TaskActivityEntry = TaskActivityOperation | Extract<Block, { kind: "text" }
 
 type TaskActivity = {
   entries: TaskActivityEntry[];
-  trailingThinking: boolean;
+  trailingBlockKind: Block["kind"] | undefined;
 };
 
 function groupTaskActivity(entries: TaskActivityEntry[]) {
-  type Step = { narration: string | null; operations: TaskActivityOperation[] };
+  type Step = { narration: Extract<TaskActivityEntry, { kind: "text" }> | null; operations: TaskActivityOperation[] };
   let step: Step = { narration: null, operations: [] };
   const steps = [step];
   for (const entry of entries) {
     if (entry.kind === "text") {
-      step = { narration: entry.text, operations: [] };
+      step = { narration: entry, operations: [] };
       steps.push(step);
+    } else if (entry.kind === "context_compaction") {
+      step = { narration: null, operations: [] };
+      steps.push({ narration: null, operations: [entry] }, step);
     } else {
       step.operations.push(entry);
     }
@@ -4012,7 +4038,7 @@ function groupTaskActivity(entries: TaskActivityEntry[]) {
   return steps;
 }
 
-function splitTaskActivity(blocks: Block[]): {
+function splitTaskActivity(blocks: Block[], streaming: boolean, chatMode: boolean): {
   contentBlocks: Block[];
   taskActivity: TaskActivity | null;
 } {
@@ -4024,18 +4050,19 @@ function splitTaskActivity(blocks: Block[]): {
     if (kind === "tool-group" || kind === "live-tool") break;
     lastToolIndex--;
   }
+  const showTextInTimeline = streaming && (!chatMode || lastToolIndex >= 0);
 
   for (const [index, block] of blocks.entries()) {
-    // Text preceding a later operation belongs to the execution timeline.
-    // Keep interactive payloads and text after the last tool visible in the reply.
+    // Streaming text can still be followed by a tool. Keep it in the timeline
+    // until the run settles and the trailing reply can be identified.
     if (
-      block.kind === "text" && index < lastToolIndex && block.text.trim() &&
+      block.kind === "text" && (showTextInTimeline || index < lastToolIndex) && block.text.trim() &&
       !/<(?:question-form|od-card|artifact)\b/i.test(block.text)
     ) {
       entries.push(block);
       continue;
     }
-    if (block.kind === "thinking") {
+    if (block.kind === "thinking" || block.kind === "context_compaction") {
       entries.push(block);
       continue;
     }
@@ -4060,7 +4087,7 @@ function splitTaskActivity(blocks: Block[]): {
   return {
     contentBlocks,
     taskActivity: entries.length > 0
-      ? { entries, trailingThinking: blocks.at(-1)?.kind === "thinking" }
+      ? { entries, trailingBlockKind: blocks.at(-1)?.kind }
       : null,
   };
 }
@@ -4113,6 +4140,8 @@ function suppressDuplicateQuestionForms(blocks: Block[]): Block[] {
 
 function buildBlocks(events: AgentEvent[]): Block[] {
   const out: Block[] = [];
+  const compactionIndices = new Map<string, number>();
+  let completedCompaction: ContextCompactionBlock | undefined;
   const resultByToolId = new Map<
     string,
     Extract<AgentEvent, { kind: "tool_result" }>
@@ -4121,6 +4150,22 @@ function buildBlocks(events: AgentEvent[]): Block[] {
     if (ev.kind === "tool_result") resultByToolId.set(ev.toolUseId, ev);
   }
   for (const ev of events) {
+    if (ev.kind === "context_compaction") {
+      const index = compactionIndices.get(ev.id);
+      const block = { ...ev };
+      if (index === undefined) {
+        compactionIndices.set(ev.id, out.length);
+        out.push(block);
+      } else {
+        out[index] = block;
+      }
+      completedCompaction = block.phase === "completed" ? block : undefined;
+      continue;
+    }
+    if (completedCompaction && (ev.kind === "tool_use" || (ev.kind === "text" && ev.text.trim()))) {
+      completedCompaction.resumed = true;
+      completedCompaction = undefined;
+    }
     if (ev.kind === "text") {
       const last = out[out.length - 1];
       if (last && last.kind === "text") last.text += ev.text;
@@ -4240,25 +4285,30 @@ function splitSystemReminders(input: string): ProseSegment[] {
     .filter((seg) => seg.kind === "reminder" || seg.text.trim().length > 0);
 }
 
-function useLiveElapsed(
-  streaming: boolean,
-  startedAt: number | undefined,
-  endedAt: number | undefined,
-  fixedDurationMs: number | undefined,
-): string {
+function TaskActivityElapsed({
+  streaming,
+  startedAt,
+  endedAt,
+  durationMs,
+}: {
+  streaming: boolean;
+  startedAt: number | undefined;
+  endedAt: number | undefined;
+  durationMs: number | undefined;
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!streaming) return;
     const id = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(id);
   }, [streaming]);
-  if (!streaming && endedAt === undefined && typeof fixedDurationMs === "number") {
-    return formatElapsedMs(fixedDurationMs);
+  if (!streaming && endedAt === undefined && typeof durationMs === "number") {
+    return <span className="task-activity-elapsed">{formatElapsedMs(durationMs)}</span>;
   }
-  if (!startedAt || (!streaming && endedAt === undefined)) return "";
+  if (!startedAt || (!streaming && endedAt === undefined)) return null;
   const end = streaming ? now : endedAt;
   const ms = Math.max(0, (end ?? now) - startedAt);
-  return formatElapsedMs(ms);
+  return <span className="task-activity-elapsed">{formatElapsedMs(ms)}</span>;
 }
 
 function formatElapsedMs(ms: number): string {

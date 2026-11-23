@@ -308,6 +308,13 @@
   padding: 0;
 }
 
+/* Presentation covers the desktop title bar. Exclude every node (including
+   SVG/count children) from its native drag region so toolbar clicks arrive. */
+.present-overlay,
+.present-overlay * {
+  -webkit-app-region: no-drag;
+}
+
 .present-overlay {
   --comment-side-dock-width: min(320px, 34vw);
   --comment-side-dock-rail-width: 42px;
@@ -339,92 +346,45 @@
   background: white;
 }
 .present-overlay .present-toolbar {
-  position: absolute;
-  top: calc(env(safe-area-inset-top, 0px) + 12px);
-  right: calc(env(safe-area-inset-right, 0px) + 12px);
   z-index: 1002;
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 /* The presentation overlay is portaled to <body>, so the `.viewer`-scoped
    `.present-exit-btn` rules in shell.css never reach it. This is the user's
    only way out once focus moves into the sandboxed deck frame and Esc stops
    arriving (OPEND-2156), so it sits above the frame and stays reachable.
-   Dimmed at rest so it does not compete with the slide, full strength on
-   hover/focus. */
+   Appearance is shared through PreviewOverlayStyles. */
 .present-overlay .present-exit-btn {
-  position: absolute;
-  top: calc(env(safe-area-inset-top, 0px) + 12px);
-  right: 12px;
-  z-index: 1002;
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  color: rgba(255, 255, 255, 0.72);
-  background: rgba(0, 0, 0, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  opacity: 0.55;
-  transition:
-    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
-    background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
-    color 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.present-overlay .present-toolbar > .present-exit-btn,
-.present-overlay .present-toolbar > .present-comment-toggle {
-  position: relative;
-  top: auto;
-  right: auto;
-  flex: 0 0 auto;
-}
-.present-overlay:hover .present-exit-btn,
-.present-overlay .present-exit-btn:hover,
-.present-overlay .present-exit-btn:focus-visible {
-  opacity: 1;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.68);
+/* The 40px presentation controls share 20px icons. */
+.present-overlay .present-exit-btn > svg,
+.present-overlay .present-comment-toggle > svg {
+  width: 20px;
+  height: 20px;
 }
 .present-overlay .present-exit-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-/* Keep comment controls next to, but never underneath, the exit affordance. */
+/* Comment controls follow the exit control in the presentation toolbar. */
 .present-overlay .present-comment-toggle {
-  position: absolute;
-  top: calc(env(safe-area-inset-top, 0px) + 12px);
-  right: 52px;
-  z-index: 1002;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 8px;
+  gap: 6px;
+  border-radius: 20px;
+  font-size: 12px;
+  line-height: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  color: rgba(255, 255, 255, 0.72);
-  background: rgba(0, 0, 0, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  opacity: 0.55;
-  transition:
-    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
-    background-color 200ms cubic-bezier(0.23, 1, 0.32, 1),
-    color 200ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.present-overlay:hover .present-comment-toggle,
-.present-overlay .present-comment-toggle:hover,
-.present-overlay .present-comment-toggle:focus-visible,
-.present-overlay .present-comment-toggle.active {
-  opacity: 1;
-  color: #fff;
-  background: rgba(0, 0, 0, 0.68);
-}
-.present-overlay .present-comment-toggle.active {
-  background: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 72%, white);
 }
 .present-overlay .present-comment-toggle:focus-visible {
   outline: 2px solid var(--accent);
@@ -435,24 +395,18 @@
   z-index: 1002;
 }
 .present-overlay .comment-side-dock > .comment-side-panel {
-  border-radius: 0;
-  border-top: 0;
-  border-right: 0;
-  border-bottom: 0;
-  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.22);
+  box-shadow: none;
 }
 @media (max-width: 720px) {
-  .present-overlay .present-toolbar {
-    top: calc(env(safe-area-inset-top, 0px) + 8px);
-    right: calc(env(safe-area-inset-right, 0px) + 8px);
-  }
   .present-overlay .comment-side-dock {
     position: absolute;
-    top: calc(env(safe-area-inset-top, 0px) + 8px);
-    right: calc(env(safe-area-inset-right, 0px) + 8px);
-    bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+    /* Leave room for both 40px controls and their gaps above the dock. */
+    top: calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-inset) + 2 * (40px + var(--od-preview-overlay-gap)));
+    right: 0;
+    bottom: 0;
     height: auto;
     width: min(var(--comment-side-dock-width), calc(100vw - 24px));
+    border-block-start: 1px solid var(--content-divider);
   }
   .present-overlay .comment-side-dock.collapsed {
     width: var(--comment-side-dock-rail-width);
@@ -2400,12 +2354,11 @@ button.qf-chip-other:disabled { cursor: default; opacity: 0.6; }
 }
 /* Fullscreen affordance: hidden until the pointer hovers the preview,
    then a compact icon-only button in the top-right of the preview. */
+.ds-modal-stage-iframe > [data-preview-overlay-toolbar] {
+  z-index: 4;
+}
 .ds-modal-stage-fullscreen {
   padding: 0;
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 4;
   width: 32px;
   height: 32px;
   display: inline-flex;

@@ -2527,6 +2527,7 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
   type CatalogMoveBindingReconciliation =
     | 'unchanged'
     | 'reconciled'
+    | 'reference-authorized'
     | 'denied'
     | 'unavailable';
 
@@ -2545,7 +2546,7 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
   async function reconcileCatalogProjectBinding(
     projectId: string,
     ctx: WorkspaceProjectContext,
-    operation: 'owner' | 'copy' | 'organize' = 'owner',
+    operation: 'owner' | 'copy' | 'organize' | 'reference' = 'owner',
   ): Promise<CatalogMoveBindingReconciliation> {
     const existing = getWorkspaceProjectByProjectId(db, projectId);
     const existingVisibility = existing?.visibility ?? existing?.workspaceVisibility;
@@ -2628,14 +2629,17 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
 
     const catalogCreator = workspaceProjectSelfMemberIds(ctx).has(remote.ownerMemberId)
       ? ctx.workspaceMemberId : remote.ownerMemberId;
-    if (operation === 'organize' || operation === 'copy') {
+    if (operation === 'organize' || operation === 'copy' || operation === 'reference') {
       // Catalog read authority permits copying; team managers may organize
       // another creator's project while preserving its source ownership.
+      // A reference needs only its verified creator's read authority.
       const managesTeam = !isPersonalProjectWorkspace(ctx) && (ctx.role === 'owner' || ctx.role === 'admin');
       const canCopyTeam = operation === 'copy' && !isPersonalProjectWorkspace(ctx);
       if (!(catalogCreator === ctx.workspaceMemberId || (operation === 'organize' && managesTeam) || canCopyTeam)
         || remote.access.frozen || isWorkspaceLocked(ctx)
         || ctx.role === 'guest' || ctx.memberStatus !== 'active') return 'denied';
+      // A reference must not transfer the local task's home or grant writes.
+      if (operation === 'reference') return 'reference-authorized';
       rebindWorkspaceProject(db, projectId, {
         workspaceId: ctx.workspaceId,
         visibility: 'team',
@@ -5873,11 +5877,39 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
     const locations = await configuredProjectLocations();
     if (!project || !projectVisibleForLocations(project, locations))
       return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'not found');
-    if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+    const ensureDir = req.query.ensureDir === '1' || req.query.ensureDir === 'true';
+    const claimed = workspaceProjectContextFromRequest(req);
+    const existingBinding = getWorkspaceProjectByProjectId(db, project.id);
+    let referenceAuthorized = false;
+    if (
+      ensureDir
+      && claimed && claimed !== 'missing'
+      && existingBinding?.workspaceId
+      && existingBinding.workspaceId !== claimed.workspaceId
+      && ctx.verifyWorkspaceRequestAuthority
+      && !ctx.isProjectRevoked?.(project.id)
+    ) {
+      // The reference picker reads the cloud catalog, which can already name
+      // a transferred task's new home while this daemon still holds the old
+      // binding. Validate this reference against the verified catalog owner.
+      const verified = await authoritativeWorkspaceProjectContext(req, res, claimed.workspaceId);
+      if (!verified) return;
+      if (verified.workspaceType === 'team') {
+        const reconciliation = await reconcileCatalogProjectBinding(project.id, verified, 'reference');
+        referenceAuthorized = reconciliation === 'reference-authorized';
+        if (reconciliation === 'unavailable') {
+          return sendApiError(res, 503, 'UPSTREAM_UNAVAILABLE', 'task reference authority is temporarily unavailable');
+        }
+        if (reconciliation === 'denied') {
+          return sendApiError(res, 403, 'WORKSPACE_PROJECT_PERMISSION_DENIED', 'workspace project read is not allowed');
+        }
+      }
+    }
+    if (!referenceAuthorized && !await authorizeProjectReadWithShare(req, res, project.id)) return;
     // When a caller is about to *reference* this project (add it as read-only
     // context for another run), materialize its managed folder first so the
     // reference resolves to a real directory. See ensureReferencedProjectDir.
-    if (req.query.ensureDir === '1' || req.query.ensureDir === 'true') {
+    if (ensureDir) {
       try {
         await ensureReferencedProjectDir(PROJECTS_DIR, project, ensureProject);
       } catch (err: any) {

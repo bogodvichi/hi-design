@@ -135,6 +135,17 @@ vi.mock('../../src/components/ProjectView', async () => {
       return (
         <main data-testid="project-view">
           <span data-testid="project-title">{props.project.name}</span>
+          <span data-testid="project-working-dir">{props.project.metadata?.linkedDirs?.[0]}</span>
+          <button
+            data-testid="project-pick-working-dir"
+            onClick={() => props.onProjectChange({
+              ...props.project,
+              metadata: { ...(props.project.metadata ?? { kind: 'other' }), linkedDirs: ['/selected-directory'] },
+              updatedAt: props.project.updatedAt + 1,
+            })}
+          >
+            Choose directory
+          </button>
           <button
             type="button"
             data-testid="project-rename"
@@ -571,7 +582,7 @@ describe('App project list across a workspace switch', () => {
     );
   });
 
-  it('keeps an open A project mounted and scoped to A while the ambient shell switches to B', async () => {
+  it('keeps an open A project mounted, scoped and editable while the ambient shell switches to B', async () => {
     const boundProjectA: Project = {
       ...WORKSPACE_A_PROJECT,
       workspaceId: 'ws-a',
@@ -685,6 +696,16 @@ describe('App project list across a workspace switch', () => {
         request.headers.get('x-od-workspace-id') === 'ws-a'
         && request.headers.get('x-od-workspace-member-id') === 'member-ws-a',
     )).toBe(true);
+
+    fireEvent.click(screen.getByTestId('project-pick-working-dir'));
+    await waitFor(() => {
+      expect(screen.getByTestId('project-working-dir').textContent).toBe('/selected-directory');
+    });
+    fireEvent.click(screen.getByTestId('project-foreign-update'));
+    await act(async () => Promise.resolve());
+    expect(screen.getByTestId('project-working-dir').textContent).toBe('/selected-directory');
+    expect(screen.getByTestId('project-title').textContent).not.toBe('Foreign workspace title');
+    expect(projectViewLifecycle.mounts).toHaveBeenCalledTimes(1);
   });
 
   it('drops an open project after its own authoritative workspace list no longer contains it', async () => {

@@ -119,6 +119,7 @@ import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import type { McpServerConfig, McpTemplate } from "../state/mcp";
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
+import { takeLibraryAttachments } from './workspace-library-handoff';
 
 /**
  * Window event for staging attachments that are ALREADY uploaded to the
@@ -2442,6 +2443,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       window.addEventListener(STAGE_ATTACHMENT_EVENT, onStageAttachment);
       return () => window.removeEventListener(STAGE_ATTACHMENT_EVENT, onStageAttachment);
     }, [staged]);
+
+    useEffect(() => {
+      const attachments = takeLibraryAttachments(draftStorageKey);
+      if (!attachments.length) return;
+      const orderStart = reserveAttachmentOrders(attachments.length);
+      appendOrderedStagedAttachments(assignChatAttachmentOrders(attachments, orderStart));
+    }, [draftStorageKey]);
 
     useEffect(() => {
       if (!streamingAnnotationSendPending || !streamingAnnotationSendPendingRef.current) return;

@@ -10,6 +10,7 @@
 | [分类筛选规范](filters.md) | 列表分类的浅灰胶囊选中态、普通/紧凑尺寸与范围边界 | `FilterChip`、`FilterChipCount` |
 | [对话输入区面板同步规则](composer-panels.md) | 首页与任务对话的同类面板样式同步、共享入口及核对要求 | `ComposerPlusMenu`、`CaretFloatingLayer`、`.mention-*` |
 | [设计文件查看工具栏](viewer-toolbars.md) | 左侧视图切换、32px 操作按钮、图标、只读和窄屏规则 | `ViewModeSwitch`、文件与草图工具栏 |
+| [预览浮层按钮](preview-overlay-buttons.md) | 独立控件分类、统一透明度与状态、普通按钮规则隔离、各预览入口接入 | `PreviewOverlayStyles`、`PREVIEW_OVERLAY_BUTTON_CSS`、`data-preview-overlay-button` |
 | [分体主按钮规范](split-buttons.md) | 主操作与关联菜单的选型、胶囊外角、32px 下拉区、分隔线、状态与验收 | `.primary-split`、`Button`、`primary-button.css` |
 | [开发控件与接入](components.md) | 公共 API、按钮触发的非弹窗面板样式、示例、代码归属、验证方式 | `@open-design/components` |
 

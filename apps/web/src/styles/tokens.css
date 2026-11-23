@@ -34,6 +34,8 @@
   --border-strong: #bdbdbd;
   --border-selected: #a3a3a3;
   --border-soft: #ededed;
+  /* Content-pane boundaries: chat/preview, viewer toolbar and comment dock. */
+  --content-divider: color-mix(in srgb, var(--border) 45%, transparent);
 
   --text: #494949;
   --text-strong: #202020;

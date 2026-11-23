@@ -103,6 +103,7 @@ describe('ToolCard secondary result disclosures', () => {
     const status = container.querySelector('[data-tool-category="search"]');
     expect(head?.getAttribute('aria-expanded')).toBe('false');
     expect(disclosure?.classList.contains('open')).toBe(false);
+    expect(disclosure?.querySelector('.op-output')).toBeNull();
     expect(status?.getAttribute('data-tool-state')).toBe('completed');
     expect(status?.classList.contains('op-status-done')).toBe(false);
 

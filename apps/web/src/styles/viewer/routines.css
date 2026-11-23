@@ -1882,65 +1882,6 @@
   border-color: transparent;
   background: var(--bg-panel);
 }
-@keyframes task-activity-current-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.app .task-activity-current {
-  min-height: 36px;
-  overflow: hidden;
-}
-.app .task-activity-current-row {
-  width: fit-content;
-  max-width: 100%;
-  animation: task-activity-current-enter 200ms var(--ease-out);
-}
-.app .task-activity-current-row .op-card,
-.app .task-activity-current-row .live-code-box {
-  width: fit-content;
-  max-width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  pointer-events: none;
-}
-.app .task-activity-current-row .op-card-head {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
-  gap: 6px;
-  padding: 4px 0;
-  background: transparent;
-}
-.app .task-activity-current-row .op-card-head:hover {
-  background: transparent;
-}
-.app .task-activity-current-row .op-status-running,
-.app .task-activity-current-row .op-status-category,
-.app .task-activity-current-row .op-title,
-.app .task-activity-current-row .op-meta {
-  color: var(--text-muted);
-}
-/* Strip tool-card disclosures from the compact current row, but keep the
-   thinking block's accordion: streamed reasoning must stay expandable while
-   the run is in progress (incident recvqgLmAkUM6G). */
-.app .task-activity-current-row .op-expand-chev,
-.app .task-activity-current-row .op-card .accordion-collapsible,
-.app .task-activity-current-row .live-code-pre,
-.app .task-activity-current-row .op-output {
-  display: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .app .task-activity-current-row {
-    animation: none;
-  }
-}
 .app .thinking-block {
   background: none;
   border: none;
@@ -2321,27 +2262,11 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent);
 }
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap {
-  background: #fff;
   border-radius: 16px;
   max-width: none;
   padding: var(--spacing-8);
   gap: var(--spacing-8);
   overflow: visible;
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap,
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:focus-within {
-  /* Soft elevation separates the white editor without a visible outline. */
-  border-color: transparent;
-  box-shadow: 0 2px 12px -2px color-mix(in srgb, var(--text) 10%, transparent);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:hover {
-  border-color: var(--border);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:focus-within {
-  border-color: var(--border-strong);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.composer-readonly .composer-input-wrap:is(:hover, :focus-within) {
-  border-color: transparent;
 }
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-editor,
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-editor [contenteditable='true'],

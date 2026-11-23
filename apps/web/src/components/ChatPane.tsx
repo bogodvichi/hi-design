@@ -926,6 +926,7 @@ function hasVisibleBrandAssistantEvent(event: NonNullable<ChatMessage['events']>
     case 'thinking':
       return event.text.trim().length > 0;
     case 'tool_use':
+    case 'context_compaction':
     case 'live_artifact':
     case 'live_artifact_refresh':
     case 'plugin_candidate':
@@ -2185,6 +2186,9 @@ export function ChatPane({
             followLatestIfPinned();
           })
         : null;
+    // The composer reservation can resize the viewport without changing
+    // any message height. Keep the existing bottom/turn anchoring in sync.
+    resizeObserver?.observe(el);
     const observedChildren = new Set<Element>();
     const syncObservedChildren = () => {
       if (!resizeObserver) return;
@@ -2433,34 +2437,28 @@ export function ChatPane({
     };
   }, [tab]);
 
-  useLayoutEffect(() => {
-    if (tab !== 'chat' || !composerVisible || !composerPortalTarget || !composerPortalRect) return;
+  const shouldPortalComposer =
+    tab === 'chat'
+    && composerPortalTarget !== null
+    && composerPortalRect !== null
+    && composerPortalRect.width > 0;
+
+  useEffect(() => {
+    if (!shouldPortalComposer || typeof ResizeObserver === 'undefined') return;
     const layer = composerLayerRef.current;
-    if (!layer || typeof window === 'undefined') return;
+    if (!layer) return;
 
-    let frame: number | null = null;
-    const updateHeight = () => {
-      frame = null;
-      const nextHeight = Math.ceil(layer.getBoundingClientRect().height);
-      setComposerSlotHeight((prev) => (prev === nextHeight ? prev : nextHeight));
-    };
-    const scheduleUpdate = () => {
-      if (frame !== null) return;
-      frame = window.requestAnimationFrame(updateHeight);
-    };
-
-    updateHeight();
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(scheduleUpdate)
-        : null;
-    resizeObserver?.observe(layer);
-
-    return () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      resizeObserver?.disconnect();
-    };
-  }, [composerPortalRect, composerPortalTarget, composerVisible, tab]);
+    // Keep the slot reserved while the fixed layer is hidden during a
+    // split transition. Browser-delivered sizes avoid a synchronous layout
+    // read on reveal or when only the layer's position changes.
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const height = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+      if (height > 0) setComposerSlotHeight((prev) => (prev === height ? prev : height));
+    });
+    resizeObserver.observe(layer, { box: 'border-box' });
+    return () => resizeObserver.disconnect();
+  }, [shouldPortalComposer, composerPortalTarget]);
 
   const composerNode = (
     <>
@@ -2556,11 +2554,6 @@ export function ChatPane({
     />
     </>
   );
-  const shouldPortalComposer =
-    tab === 'chat'
-    && composerPortalTarget !== null
-    && composerPortalRect !== null
-    && composerPortalRect.width > 0;
   const composerSlotStyle: CSSProperties | undefined = shouldPortalComposer
     ? { minHeight: composerSlotHeight > 0 ? composerSlotHeight : undefined }
     : undefined;
@@ -3337,20 +3330,20 @@ function ChatMessageRail({
     let frame = 0;
     const updateActiveMessage = () => {
       frame = 0;
-      const visible = userMessages
-        .map((item) => {
-          const node = findChatMessageElement(log, item.message.id);
-          if (!node) return null;
-          return {
-            id: item.message.id,
-            distance: Math.abs(node.offsetTop - log.scrollTop),
-          };
-        })
-        .filter((item): item is { id: string; distance: number } => item != null)
-        .sort((a, b) => a.distance - b.distance)[0];
-
-      if (visible) {
-        setActiveMessageId(visible.id);
+      const nodes = log.querySelectorAll<HTMLElement>('.msg.user[data-chat-message-id]');
+      if (nodes.length > 0) {
+        const viewportTop = log.getBoundingClientRect().top;
+        let nearestId: string | null = null;
+        let nearestDistance = Infinity;
+        for (const node of nodes) {
+          // Viewport coordinates include the translation of virtual rows.
+          const distance = Math.abs(node.getBoundingClientRect().top - viewportTop);
+          if (distance < nearestDistance) {
+            nearestId = node.dataset.chatMessageId ?? null;
+            nearestDistance = distance;
+          }
+        }
+        setActiveMessageId(nearestId);
         return;
       }
 

@@ -1,6 +1,6 @@
 import type { ChangeEvent, ClipboardEvent, CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Textarea } from '@open-design/components';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 
 import type { PreviewCommentSnapshot } from '../comments';
 import type { Dict } from '../i18n/types';
@@ -418,6 +418,14 @@ export function AnnotationHoverPopover({
   );
 }
 
+export interface BoardComposerDraft {
+  editingComment: boolean;
+  reply: string;
+  replyFiles: File[];
+  editingReplyKey: string | null;
+  replyEdit: string;
+}
+
 export function BoardComposerPopover({
   target,
   existing,
@@ -469,6 +477,8 @@ export function BoardComposerPopover({
   offset,
   docked = false,
   commenting = true,
+  initialDraft,
+  draftReaderRef,
 }: {
   target: PreviewCommentSnapshot;
   existing: PreviewComment | null;
@@ -549,6 +559,8 @@ export function BoardComposerPopover({
   offset?: PopoverOffset;
   docked?: boolean;
   commenting?: boolean;
+  initialDraft?: BoardComposerDraft;
+  draftReaderRef?: Ref<() => BoardComposerDraft>;
 }) {
   const pendingCount = notes.length + (draft.trim() ? 1 : 0);
   const podMembers = target.podMembers ?? [];
@@ -559,16 +571,25 @@ export function BoardComposerPopover({
   const [popoverSize, setPopoverSize] = useState<PopoverSize | undefined>(undefined);
   const [manualPosition, setManualPosition] = useState<PopoverPosition | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [editingExistingComment, setEditingExistingComment] = useState(false);
+  const [editingExistingComment, setEditingExistingComment] = useState(initialDraft?.editingComment ?? false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [replyDraft, setReplyDraft] = useState('');
+  const [replyDraft, setReplyDraft] = useState(initialDraft?.reply ?? '');
+  const [replyFiles, setReplyFiles] = useState<File[]>(initialDraft?.replyFiles ?? []);
   const [replyImages, setReplyImages] = useState<{ file: File; url: string }[]>([]);
   const replyImageInputRef = useRef<HTMLInputElement | null>(null);
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [localReplies, setLocalReplies] = useState<LocalReplyItem[]>([]);
-  const [editingReplyKey, setEditingReplyKey] = useState<string | null>(null);
-  const [replyEditDraft, setReplyEditDraft] = useState('');
-  const replyExpanded = Boolean(replyDraft.trim()) || replyImages.length > 0;
+  const [editingReplyKey, setEditingReplyKey] = useState<string | null>(initialDraft?.editingReplyKey ?? null);
+  const [replyEditDraft, setReplyEditDraft] = useState(initialDraft?.replyEdit ?? '');
+  const replyExpanded = Boolean(replyDraft.trim()) || replyFiles.length > 0;
+  const replyThreadIdRef = useRef(existing?.id);
+  useImperativeHandle(draftReaderRef, () => () => ({
+    editingComment: editingExistingComment || Boolean(existing && draft.trim() !== existing.note.trim()),
+    reply: replyDraft,
+    replyFiles,
+    editingReplyKey,
+    replyEdit: replyEditDraft,
+  }), [editingExistingComment, existing, draft, replyDraft, replyFiles, editingReplyKey, replyEditDraft]);
   const targetPlacementKey = [
     target.filePath,
     target.elementId,
@@ -591,16 +612,23 @@ export function BoardComposerPopover({
     setManualPosition(null);
   }, [targetPlacementKey, docked]);
   useEffect(() => {
+    if (replyThreadIdRef.current === existing?.id) return;
+    replyThreadIdRef.current = existing?.id;
     setReplyDraft('');
+    setReplyFiles([]);
+    setEditingReplyKey(null);
+    setReplyEditDraft('');
     setLocalReplies([]);
   }, [existing?.id]);
   // Revoke object URLs for reply images when they are removed or the comment
   // changes, so we don't leak blob URLs.
   useEffect(() => {
+    const previews = replyFiles.map((file) => ({ file, url: URL.createObjectURL(file) }));
+    setReplyImages(previews);
     return () => {
-      replyImages.forEach((img) => URL.revokeObjectURL(img.url));
+      previews.forEach((img) => URL.revokeObjectURL(img.url));
     };
-  }, [replyImages]);
+  }, [replyFiles]);
   // Auto-resize the reply textarea to fit its content.
   useLayoutEffect(() => {
     const el = replyTextareaRef.current;
@@ -747,17 +775,13 @@ export function BoardComposerPopover({
       ]);
     }
     setReplyDraft('');
-    const imgs = replyImages.map((img) => img.file);
-    setReplyImages([]);
-    void onReplyComment?.(existing, text, imgs.length > 0 ? imgs : undefined);
+    setReplyFiles([]);
+    void onReplyComment?.(existing, text, replyFiles.length > 0 ? replyFiles : undefined);
   }
   function pickReplyImages(list: FileList | null) {
     const imgs = Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
     if (imgs.length === 0) return;
-    setReplyImages((current) => [
-      ...current,
-      ...imgs.map((file) => ({ file, url: URL.createObjectURL(file) })),
-    ]);
+    setReplyFiles((current) => [...current, ...imgs]);
   }
   function onReplyImageInputChange(e: ChangeEvent<HTMLInputElement>) {
     pickReplyImages(e.target.files);
@@ -772,11 +796,7 @@ export function BoardComposerPopover({
     pickReplyImages(files);
   }
   function removeReplyImage(index: number) {
-    setReplyImages((current) => {
-      const removed = current[index];
-      if (removed) URL.revokeObjectURL(removed.url);
-      return current.filter((_, i) => i !== index);
-    });
+    setReplyFiles((current) => current.filter((_, i) => i !== index));
   }
   useEffect(() => {
     if (!moreMenuOpen) return;

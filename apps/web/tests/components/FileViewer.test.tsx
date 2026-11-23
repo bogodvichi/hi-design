@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { PreviewOverlayStyles } from '@open-design/components';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
 import type {
   OpenDesignHostPreviewNavigationFailure,
@@ -1203,8 +1204,9 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: false },
     );
 
-    expect(dockedCanvas).toEqual({ width: 552, height: 684 });
-    expect(effectivePreviewScale('tablet', 1, dockedCanvas)).toBeLessThan(
+    expect(dockedCanvas).toEqual({ width: 580, height: 700 });
+    // Removing the card insets preserves height; height still limits this fit.
+    expect(effectivePreviewScale('tablet', 1, dockedCanvas)).toBe(
       effectivePreviewScale('tablet', 1, { width: 900, height: 700 }),
     );
   });
@@ -1215,7 +1217,7 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: false },
     );
 
-    expect(narrowCanvas).toEqual({ width: 384, height: 452 });
+    expect(narrowCanvas).toEqual({ width: 400, height: 480 });
   });
 
   it('subtracts only the collapsed stacked rail height when the side dock is collapsed in the stacked layout', () => {
@@ -1228,18 +1230,18 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: true },
     );
 
-    expect(expandedStackedCanvas).toEqual({ width: 284, height: 452 });
-    expect(collapsedStackedCanvas).toEqual({ width: 284, height: 624 });
+    expect(expandedStackedCanvas).toEqual({ width: 300, height: 480 });
+    expect(collapsedStackedCanvas).toEqual({ width: 300, height: 652 });
     expect(collapsedStackedCanvas!.height).toBeGreaterThan(expandedStackedCanvas!.height);
   });
 
-  it('matches the rendered non-desktop dock padding in board canvas sizing', () => {
+  it('uses the full non-desktop canvas beside the flush comment dock', () => {
     const dockedCanvas = commentPreviewCanvasSize(
       { width: 900, height: 700 },
       { boardMode: true, sidePanelCollapsed: false, viewport: 'tablet' },
     );
 
-    expect(dockedCanvas).toEqual({ width: 520, height: 652 });
+    expect(dockedCanvas).toEqual({ width: 580, height: 700 });
   });
 
   it('fits non-desktop board previews against the inner canvas without subtracting viewport padding again', () => {
@@ -1248,7 +1250,7 @@ describe('FileViewer preview scale', () => {
       { boardMode: true, sidePanelCollapsed: false, viewport: 'tablet' },
     );
 
-    expect(effectivePreviewScale('tablet', 1, dockedCanvas, { canvasPadding: 0 })).toBeCloseTo(652 / 1180);
+    expect(effectivePreviewScale('tablet', 1, dockedCanvas, { canvasPadding: 0 })).toBeCloseTo(700 / 1180);
   });
 
   it('offsets tablet and mobile overlays to the centered viewport card', () => {
@@ -10568,7 +10570,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
   });
 
-  it('shows the open comment count beside the comments icon', () => {
+  it('counts unresolved top-level comments for the current file beside the comments icon', () => {
     const openComment: PreviewComment = {
       id: 'comment-open',
       projectId: 'project-1',
@@ -10593,6 +10595,11 @@ describe('FileViewer tweaks toolbar', () => {
     const resolvedComment: PreviewComment = {
       ...openComment,
       id: 'comment-resolved',
+      status: 'resolved',
+    };
+    const applyingComment: PreviewComment = {
+      ...openComment,
+      id: 'comment-applying',
       status: 'applying',
     };
 
@@ -10602,13 +10609,16 @@ describe('FileViewer tweaks toolbar', () => {
         projectKind="prototype"
         file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
-        previewComments={[openComment, otherFileComment, resolvedComment]}
+        previewComments={[
+          openComment, otherFileComment, resolvedComment, applyingComment,
+          { ...openComment, id: 'comment-reply', parentId: openComment.id },
+        ]}
       />,
     );
 
     const commentsButton = screen.getByTestId('chrome-comment-panel-toggle');
-    expect(commentsButton.textContent).toBe('');
-    expect(commentsButton.getAttribute('aria-label')).toBe('Comments (3)');
+    expect(commentsButton.textContent).toBe('2');
+    expect(commentsButton.getAttribute('aria-label')).toBe('Comments (2)');
     expect(
       screen.getByTestId('manual-edit-mode-toggle').compareDocumentPosition(commentsButton) &
         Node.DOCUMENT_POSITION_FOLLOWING,
@@ -10669,9 +10679,10 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByRole('button', { name: /hide comments/i }));
 
     expect(screen.queryByTestId('comment-side-panel')).toBeNull();
-    expect(screen.getByTestId('comment-side-collapsed-rail')).toBeTruthy();
-    expect(canvas.contains(screen.getByTestId('artifact-preview-frame'))).toBe(true);
-    expect(dock.contains(screen.getByTestId('artifact-preview-frame'))).toBe(false);
+    expect(screen.queryByTestId('comment-side-dock')).toBeNull();
+    expect(screen.queryByTestId('comment-side-collapsed-rail')).toBeNull();
+    expect(screen.getByTestId('artifact-preview-frame')).toBeTruthy();
+    expect(screen.getByTestId('chrome-comment-panel-toggle').getAttribute('aria-pressed')).toBe('false');
   });
 
   it('keeps non-docked tablet comment-tool previews fitted to the padded canvas', async () => {
@@ -11696,20 +11707,13 @@ describe('FileViewer tweaks toolbar', () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId('comment-side-panel')).toBeNull();
-      expect(screen.getByTestId('comment-saved-marker-alpha-note')).toBeTruthy();
+      expect(screen.queryByTestId('comment-saved-marker-alpha-note')).toBeNull();
       expect(screen.queryByTestId('comment-saved-marker-beta-note')).toBeNull();
     });
 
-    fireEvent.click(screen.getByTestId('comment-side-collapsed-rail'));
-    const reopenedSearch = await screen.findByPlaceholderText('Search comments');
-    expect((reopenedSearch as HTMLInputElement).value).toBe('Alpha');
-    fireEvent.change(reopenedSearch, { target: { value: '' } });
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
-    await waitFor(() => {
-      expect(screen.getAllByTestId('comment-side-item')).toHaveLength(2);
-      expect(screen.getByTestId('comment-saved-marker-alpha-note')).toBeTruthy();
-      expect(screen.getByTestId('comment-saved-marker-beta-note')).toBeTruthy();
-    });
+    expect(await screen.findAllByTestId('comment-side-item')).toHaveLength(2);
   });
 
   it('orders side comments by creation time (newest first) while keeping activity timestamps', () => {
@@ -14037,13 +14041,20 @@ describe('LiveArtifactViewer', () => {
     expect(rule).toContain('align-items: center;');
   });
 
-  it('gives the in-tab present exit button a distinct elevated surface for dark-mode contrast', () => {
-    const css = readExpandedIndexCss();
-    const rule = css.match(/\.viewer\s+\.present-exit-btn\s*\{[^}]+\}/)?.[0] ?? '';
-
-    expect(rule).toContain('background: var(--bg-elevated)');
-    expect(rule).toContain('border: 1px solid var(--border-strong)');
-    expect(rule).toContain('box-shadow: var(--shadow-md)');
+  it('applies shared translucent preview controls and a selected state matching hover', () => {
+    const example = (pressed: boolean) => <>
+      <PreviewOverlayStyles />
+      <button data-preview-overlay-button="" aria-pressed={pressed}>Comments</button>
+    </>;
+    const { rerender } = render(example(false));
+    const button = screen.getByRole('button', { name: 'Comments' });
+    expect(getComputedStyle(button).backgroundColor).toBe('rgba(53, 53, 53, 0.4)');
+    expect(getComputedStyle(button).color).toBe('rgba(255, 255, 255, 0.8)');
+    expect(getComputedStyle(button).opacity).toBe('1');
+    expect(getComputedStyle(button).borderTopWidth).toBe('0px');
+    rerender(example(true));
+    expect(getComputedStyle(button).backgroundColor).toBe('rgba(53, 53, 53, 0.7)');
+    expect(getComputedStyle(button).color).toBe('rgb(255, 255, 255)');
   });
 
   it('adds a keyboard focus ring to the in-tab present exit button', () => {

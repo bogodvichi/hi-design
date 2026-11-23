@@ -3741,13 +3741,13 @@ describe('projectSplitClassName', () => {
   });
 
   it('keeps split-layout mode stable around the chat/workspace width threshold', () => {
-    // 753px is the raw switch point (345 chat + 8 handle + 400 workspace).
+    // 746px is the raw switch point (345 chat + 1 divider + 400 workspace).
     // Measurements near it can bounce by a pixel or two while Chromium settles.
     // Hysteresis keeps the previous layout mode until we move decisively away.
-    expect(stableWorkspacePanelMinWidthForSplit(752, 400)).toBe(400);
-    expect(stableWorkspacePanelMinWidthForSplit(752, 0)).toBe(0);
-    expect(stableWorkspacePanelMinWidthForSplit(736, 400)).toBe(0);
-    expect(stableWorkspacePanelMinWidthForSplit(770, 0)).toBe(400);
+    expect(stableWorkspacePanelMinWidthForSplit(745, 400)).toBe(400);
+    expect(stableWorkspacePanelMinWidthForSplit(745, 0)).toBe(0);
+    expect(stableWorkspacePanelMinWidthForSplit(730, 400)).toBe(0);
+    expect(stableWorkspacePanelMinWidthForSplit(762, 0)).toBe(400);
   });
 
   it('uses CSS variables for split widths so pointer resize can update layout without rerendering workspace content', () => {
@@ -3758,7 +3758,7 @@ describe('projectSplitClassName', () => {
     expect(projectSplitStyle(false, 512, 'minmax(420px, 1fr)')).toEqual({
       '--project-chat-content-width': '512px',
       '--project-chat-panel-width': '512px',
-      '--project-chat-handle-width': '8px',
+      '--project-chat-handle-width': '1px',
       '--project-workspace-panel-track': 'minmax(420px, 1fr)',
     });
     expect(projectSplitStyle(true, 512, 'minmax(420px, 1fr)')).toEqual({

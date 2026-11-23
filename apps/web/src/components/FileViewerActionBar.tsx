@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ActionMenu, type ActionMenuEntry } from '@open-design/components';
 import { useT } from '../i18n';
 import { RemixIcon } from './RemixIcon';
+import { FileViewerCommentButton } from './FileViewerCommentButton';
 import styles from './FileViewerToolbar.module.css';
 
 /** Kept-alive viewers must never leave an action popup over another file. */
@@ -65,12 +66,10 @@ export function FileViewerActionBar({ edit, present, comments, share, openWith, 
       aria-label={t('fileViewer.edit')} aria-pressed={Boolean(edit.active)} disabled={edit.disabled}
       data-tooltip={edit.active ? t('fileViewer.exitEdit') : edit.title ?? t('fileViewer.edit')} data-tooltip-placement="bottom"
       onClick={event => { close(); edit.onClick(event.currentTarget); }}><RemixIcon name="edit-line" size={16} /></button> : null}
-    {comments ? <button type="button" ref={comments.ref} data-testid="chrome-comment-panel-toggle"
-      className={`viewer-action viewer-comment-toggle od-tooltip${comments.count > 0 ? '' : ' viewer-action-icon'}${comments.active ? ' active' : ''}`}
-      aria-label={comments.count > 0 ? `${t('chat.tabComments')} (${comments.count})` : t('chat.tabComments')} aria-pressed={Boolean(comments.active)} disabled={comments.disabled}
-      data-tooltip={comments.active ? t('fileViewer.exitComment') : comments.title ?? t('chat.tabComments')} data-tooltip-placement="bottom"
-      onClick={event => { close(); comments.onClick(event.currentTarget); }}><RemixIcon name="message-3-line" size={16} />
-      {comments.count > 0 ? <span className={styles.commentCount} aria-hidden="true">{comments.count}</span> : null}</button> : null}
+    {comments ? <FileViewerCommentButton ref={comments.ref} data-testid="chrome-comment-panel-toggle"
+      className={`viewer-action viewer-comment-toggle od-tooltip${comments.count > 0 ? '' : ' viewer-action-icon'}`}
+      count={comments.count} active={comments.active} disabled={comments.disabled} tooltip={comments.title}
+      onClick={event => { close(); comments.onClick(event.currentTarget); }} /> : null}
     <button type="button" ref={anchorRef} className={`viewer-action viewer-action-icon od-tooltip${open ? ' active' : ''}`}
       aria-label={t('nextStep.more')} aria-haspopup="menu" aria-expanded={open}
       data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom"
