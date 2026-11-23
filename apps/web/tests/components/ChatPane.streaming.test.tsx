@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { forwardRef, useImperativeHandle } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -226,13 +226,21 @@ class MockResizeObserver {
     this.observed.clear();
   };
 
-  trigger(target: Element) {
-    this.callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver);
+  trigger(target: Element, height = 0) {
+    const size = [{ blockSize: height, inlineSize: 0 }];
+    const entry: ResizeObserverEntry = {
+      target,
+      contentRect: new DOMRect(0, 0, 0, height),
+      borderBoxSize: size,
+      contentBoxSize: size,
+      devicePixelContentBoxSize: size,
+    };
+    this.callback([entry], this as unknown as ResizeObserver);
   }
 
-  static triggerObserved(target: Element) {
+  static triggerObserved(target: Element, height = 0) {
     for (const instance of MockResizeObserver.instances) {
-      if (instance.observed.has(target)) instance.trigger(target);
+      if (instance.observed.has(target)) instance.trigger(target, height);
     }
   }
 }
@@ -304,9 +312,8 @@ describe('ChatPane streaming state', () => {
 
   it('hides the portaled composer with the pane without remounting its draft', () => {
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('chat-composer-slot') || this.classList.contains('chat-composer-fixed-layer')
-        ? new DOMRect(8, 500, 480, 200)
-        : new DOMRect();
+      if (this.classList.contains('chat-composer-fixed-layer')) throw new Error('Composer height must come from ResizeObserver');
+      return this.classList.contains('chat-composer-slot') ? new DOMRect(8, 500, 480, 200) : new DOMRect();
     });
     try {
       const props = {
@@ -320,16 +327,71 @@ describe('ChatPane streaming state', () => {
       expect(layer).not.toBeNull();
       const composer = layer.firstElementChild;
       expect(layer.hidden).toBe(false);
+      const slot = view.container.querySelector<HTMLElement>('.chat-composer-slot')!;
+      act(() => MockResizeObserver.triggerObserved(layer, 200));
+      expect(slot.style.minHeight).toBe('200px');
       view.rerender(<ChatPane {...props} composerVisible={false} />);
+      act(() => MockResizeObserver.triggerObserved(layer, 0));
       expect(layer.hidden).toBe(true);
       expect(layer.firstElementChild).toBe(composer);
-      expect(view.container.querySelector<HTMLElement>('.chat-composer-slot')?.style.minHeight).toBe('200px');
+      expect(slot.style.minHeight).toBe('200px');
       view.rerender(<ChatPane {...props} composerVisible />);
       expect(layer.hidden).toBe(false);
       expect(layer.firstElementChild).toBe(composer);
+      act(() => MockResizeObserver.triggerObserved(layer, 240));
+      expect(slot.style.minHeight).toBe('240px');
     } finally {
       rect.mockRestore();
     }
+  });
+
+  it('finds the nearest mounted user message with one query per scroll frame', () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    const flushFrame = () => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      act(() => { callbacks.forEach((callback) => callback(0)); });
+    };
+    const view = render(<ChatPane
+      messages={['first', 'second', 'third'].map((id) => ({ id, role: 'user', content: id }))}
+      streaming={false}
+      error={null}
+      projectId="project-1"
+      projectFiles={[]}
+      onEnsureProject={async () => 'project-1'}
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      conversations={conversations}
+      activeConversationId="conv-1"
+      onSelectConversation={vi.fn()}
+      onDeleteConversation={vi.fn()}
+      projectMetadata={projectMetadata}
+    />);
+    flushFrame();
+    const log = view.container.querySelector<HTMLElement>('.chat-log')!;
+    const markers = within(screen.getByTestId('chat-message-rail')).getAllByRole('button');
+    const userRows = log.querySelectorAll<HTMLElement>('[data-chat-message-id]');
+    expect(userRows).toHaveLength(3);
+    const query = vi.spyOn(log, 'querySelectorAll');
+    const revealThird = vi.fn();
+    Object.defineProperty(userRows[2]!, 'scrollIntoView', { value: revealThird });
+    vi.spyOn(log, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 480, 300));
+    userRows.forEach((row, index) => {
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -40 + 120 * index, 480, 120));
+    });
+    fireEvent.scroll(log);
+    fireEvent.scroll(log);
+    flushFrame();
+    expect(query.mock.calls.filter(([selector]) => selector.includes('data-chat-message-id'))).toHaveLength(1);
+    expect(markers[1]?.classList.contains('is-active')).toBe(true);
+    fireEvent.click(markers[2]!);
+    expect(revealThird).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
   });
 
   it('keeps queued-send strip styles compact above the composer', () => {
@@ -703,7 +765,7 @@ describe('ChatPane streaming state', () => {
     expect(copied).toContain('error_code: AGENT_EXECUTION_FAILED');
     expect(copied).toContain('project_id: project-1');
     expect(copied).toContain('conversation_id: conv-1');
-    expect(copied).toMatch(/^json-rpc id 4: Connection reset by server\n\nOpenDesign run error diagnostics/);
+    expect(copied).toMatch(/^json-rpc id 4: Connection reset by server\n\nHiDesign run error diagnostics/);
     expect(copied).not.toContain('raw_error:');
     expect(copied).not.toContain('\nerror:\n');
   });
@@ -720,7 +782,7 @@ describe('ChatPane streaming state', () => {
       agentId: 'amr',
     });
 
-    expect(text).toMatch(/^json-rpc id 4: Connection reset by server\n\nOpenDesign run error diagnostics/);
+    expect(text).toMatch(/^json-rpc id 4: Connection reset by server\n\nHiDesign run error diagnostics/);
     expect(text).not.toContain('raw_error:');
     expect(text).toContain('error_code: UPSTREAM_UNAVAILABLE');
     expect(text).not.toContain('\nerror:\n');
@@ -738,7 +800,7 @@ describe('ChatPane streaming state', () => {
       agentId: 'amr',
     });
 
-    expect(text).toMatch(/^Connection dropped\. Try again\.\n\nOpenDesign run error diagnostics/);
+    expect(text).toMatch(/^Connection dropped\. Try again\.\n\nHiDesign run error diagnostics/);
     expect(text).not.toContain('raw_error:');
     expect(text).toContain('error_code: AGENT_CONNECTION_DROPPED');
     expect(text).not.toContain('\nerror:\n');

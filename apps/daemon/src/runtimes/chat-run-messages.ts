@@ -406,6 +406,12 @@ export function daemonAgentPayloadToPersistedAgentEvent(data: unknown): Persiste
   if (type === 'thinking_delta' && typeof data.delta === 'string') {
     return { kind: 'thinking', text: data.delta };
   }
+  if (type === 'context_compaction' && typeof data.id === 'string') {
+    const { id, phase, summary } = data;
+    if (phase === 'started' || phase === 'failed') return { kind: type, id, phase };
+    if (phase === 'completed' && typeof summary === 'string') return { kind: type, id, phase, summary };
+    return null;
+  }
   if (type === 'thinking_start') return { kind: 'status', label: 'thinking' };
   if (type === 'live_artifact') {
     return {

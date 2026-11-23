@@ -5,6 +5,7 @@ import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projec
 import { configureHdwSession, hdwSessionIdentity } from './http/hdw-session.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
 import { activeClaudeCompactions } from './runtimes/claude-compact.js';
+import { configureOpenCodeCompactionPlugin } from './runtimes/opencode-compaction.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -13857,6 +13858,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (
         type !== 'text_delta' &&
         type !== 'thinking_delta' &&
+        type !== 'context_compaction' &&
         type !== 'tool_use' &&
         type !== 'tool_result' &&
         type !== 'artifact' &&
@@ -14171,6 +14173,22 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }, agentLaunch);
       if (def.id === 'codex') {
         env.GIT_CEILING_DIRECTORIES = path.dirname(effectiveCwd);
+      }
+      if ((def.id === 'opencode' || def.id === 'byok-opencode') &&
+        !run.cancelRequested && !design.runs.isTerminal(run.status)) {
+        try {
+          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env);
+          const finalize = run.onFinalize;
+          run.onFinalize = () => {
+            try {
+              finalize?.();
+            } finally {
+              try { dispose(); } catch { /* Optional observer cleanup. */ }
+            }
+          };
+        } catch {
+          // A launch without the optional observer still streams normal text.
+        }
       }
       if (windowsOpenCodeProject && !run.cancelRequested && !design.runs.isTerminal(run.status)) {
         const removeProjectTemp = configureOpenCodeProjectTemp(effectiveCwd, env);

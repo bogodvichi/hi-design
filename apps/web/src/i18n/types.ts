@@ -6287,5 +6287,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.compact.unavailable': string;
   'chat.compact.noAttachments': string;
   'chat.compact.failed': string;
+  'chat.compact.completed': string;
+  'chat.compact.resumed': string;
+  'chat.compact.interrupted': string;
+  'chat.compact.summary': string;
   'chat.contextRecovery.title': string;
 }

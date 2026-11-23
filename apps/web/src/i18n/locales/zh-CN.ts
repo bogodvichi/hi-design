@@ -6578,5 +6578,9 @@ export const zhCN: Dict = {
   "chat.compact.unavailable": "请切换到 Claude Code 后使用",
   "chat.compact.noAttachments": "执行 /compact 前请先移除附件。",
   "chat.compact.failed": "上下文压缩失败",
+  "chat.compact.completed": "上下文已压缩",
+  "chat.compact.resumed": "已继续执行",
+  "chat.compact.interrupted": "上下文压缩已中断",
+  "chat.compact.summary": "续跑摘要",
   "chat.contextRecovery.title": "上下文恢复操作",
 };

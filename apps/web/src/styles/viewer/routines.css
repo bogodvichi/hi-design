@@ -1882,65 +1882,6 @@
   border-color: transparent;
   background: var(--bg-panel);
 }
-@keyframes task-activity-current-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.app .task-activity-current {
-  min-height: 36px;
-  overflow: hidden;
-}
-.app .task-activity-current-row {
-  width: fit-content;
-  max-width: 100%;
-  animation: task-activity-current-enter 200ms var(--ease-out);
-}
-.app .task-activity-current-row .op-card,
-.app .task-activity-current-row .live-code-box {
-  width: fit-content;
-  max-width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  pointer-events: none;
-}
-.app .task-activity-current-row .op-card-head {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
-  gap: 6px;
-  padding: 4px 0;
-  background: transparent;
-}
-.app .task-activity-current-row .op-card-head:hover {
-  background: transparent;
-}
-.app .task-activity-current-row .op-status-running,
-.app .task-activity-current-row .op-status-category,
-.app .task-activity-current-row .op-title,
-.app .task-activity-current-row .op-meta {
-  color: var(--text-muted);
-}
-/* Strip tool-card disclosures from the compact current row, but keep the
-   thinking block's accordion: streamed reasoning must stay expandable while
-   the run is in progress (incident recvqgLmAkUM6G). */
-.app .task-activity-current-row .op-expand-chev,
-.app .task-activity-current-row .op-card .accordion-collapsible,
-.app .task-activity-current-row .live-code-pre,
-.app .task-activity-current-row .op-output {
-  display: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .app .task-activity-current-row {
-    animation: none;
-  }
-}
 .app .thinking-block {
   background: none;
   border: none;

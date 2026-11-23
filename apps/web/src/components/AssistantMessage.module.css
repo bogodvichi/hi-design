@@ -62,6 +62,10 @@
   font-weight: 400;
 }
 
+.message.message :global(.task-activity .action-card-toggle:disabled) {
+  cursor: default;
+}
+
 .activityHeader :global(.chev) {
   display: inline-flex;
   align-items: center;
@@ -90,6 +94,135 @@
 
 .activityStep + .activityStep {
   margin-top: 4px;
+}
+
+.activityPreview {
+  --activity-preview-inset: 4px;
+  --activity-preview-icon-width: 24px;
+  --activity-preview-gap: 6px;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.activityPreviewNarration {
+  display: grid;
+  grid-template-columns: var(--activity-preview-icon-width) minmax(0, 1fr);
+  column-gap: var(--activity-preview-gap);
+  align-items: start;
+  padding-inline: var(--activity-preview-inset);
+  font-size: var(--prose-font-size, 15px);
+  line-height: var(--prose-line-height, 1.75);
+}
+
+.activityPreviewCircle {
+  display: grid;
+  place-items: center;
+  height: 1lh;
+  color: var(--text-muted);
+}
+
+.activityPreviewCircle::before {
+  content: "";
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+
+.message.message .activityPreviewOperation :global(.op-card-head) {
+  justify-content: flex-start;
+  gap: var(--activity-preview-gap);
+  padding-inline-start: var(--activity-preview-inset);
+}
+
+.message.message .activityPreviewOperation :global(.live-code-head) {
+  padding-inline-start: calc(var(--activity-preview-inset) - 1px);
+}
+
+.activityPreviewOperation :global(.op-status) {
+  flex: 0 0 var(--activity-preview-icon-width);
+}
+
+.activityPreviewOperation :global(.live-code-pre) {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .activityPreviewOperation {
+    animation: activity-operation-enter 160ms var(--ease-out);
+  }
+
+  .activityPreviewCircle::before {
+    animation: activity-preview-circle-breathe 1.8s ease-in-out infinite;
+  }
+}
+
+@keyframes activity-operation-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes activity-preview-circle-breathe {
+  50% {
+    opacity: 0.58;
+    transform: scale(1.45);
+  }
+}
+
+.compactionNode {
+  min-width: 0;
+}
+
+.compactionHeading {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding: 4px 8px 4px calc(var(--task-activity-axis, 16px) - 12px);
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+button.compactionHeading:hover {
+  background: var(--bg-fill-tertiary);
+}
+
+.compactionIcon {
+  display: grid;
+  flex: 0 0 24px;
+  place-items: center;
+  height: 24px;
+  background: var(--project-chat-surface, var(--bg-panel));
+}
+
+.compactionChevron {
+  flex-shrink: 0;
+}
+
+.compactionMeta {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.compactionSummary {
+  margin: 0 8px 8px calc(var(--task-activity-axis, 16px) + 20px);
+  padding: 8px 12px;
+  border-left: 1px solid var(--border);
+  overflow-wrap: anywhere;
 }
 
 .activityNarration :global(.prose-block) {
