@@ -38,7 +38,7 @@ afterAll(() => {
 });
 
 describe('OD Next initial prompt bundle service', () => {
-  it('injects the pinned Git workspace rule into the request run context', async () => {
+  it('does not inject a pinned Git workspace prompt rule into the request run context', async () => {
     const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'od-next-git-hint-'));
     temporaryRoots.push(dataRoot);
     const projectId = 'project-1';
@@ -47,7 +47,7 @@ describe('OD Next initial prompt bundle service', () => {
       defaultGitBranch: {
         repositoryUrl: 'https://example.com/team/repo.git',
         branch: 'release/1.2',
-        gitRefId: '42',
+        gitRefId: 'e356d5ed-1c14-4bc6-a755-30e090d96ea5',
       },
     } as ProjectMetadata;
     const snapshotDescriptor = {
@@ -130,14 +130,10 @@ describe('OD Next initial prompt bundle service', () => {
       taskInputSnapshot: snapshotDescriptor,
     });
 
-    expect(prepared.text).toContain('Pinned Git workspace (hidden project rule):');
-    expect(prepared.text).toContain('release/1.2');
-    expect(prepared.text).toContain(JSON.stringify(
-      path.join(dataRoot, 'gitlabs', '42'),
+    expect(prepared.text).not.toContain('Pinned Git workspace (hidden project rule):');
+    expect(prepared.text).not.toContain('release/1.2');
+    expect(prepared.text).not.toContain(JSON.stringify(
+      path.join(dataRoot, 'gitlabs', 'e356d5ed-1c14-4bc6-a755-30e090d96ea5'),
     ));
-    expect(prepared.text).toContain('highest-priority repository context');
-    expect(prepared.text).toMatch(
-      /<run_context>[\s\S]*Pinned Git workspace \(hidden project rule\):[\s\S]*<\/run_context>/,
-    );
   });
 });

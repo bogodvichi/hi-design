@@ -24,17 +24,19 @@ import { SearchableModelSelect } from './modelOptions';
 import { ModelConnectionIcon } from './ModelConnectionIcon';
 import type { ConnectionDraft } from './ModelConnectionCards';
 import styles from './ModelConnectionForm.module.css';
-import { ModelCatalogEditor } from './ModelCatalogEditor';
+import { isValidModelTokenCount, ModelCatalogEditor } from './ModelCatalogEditor';
 
 const CUSTOM_PROVIDER = 'custom';
+const LANZ_PRESET_LABEL = 'lanz-openai';
 const providerId = (provider: Pick<KnownProvider, 'protocol' | 'baseUrl'>) => `${provider.protocol}:${provider.baseUrl}`;
-const preferredProviders = ['lanz-openai', 'OpenAI', 'Anthropic (Claude)', 'Google Gemini', 'OpenRouter'];
+const preferredProviders = [LANZ_PRESET_LABEL, 'OpenAI', 'Anthropic (Claude)', 'Google Gemini', 'OpenRouter'];
 const providerPriority = (name: string) => {
   const index = preferredProviders.indexOf(name);
   return index === -1 ? preferredProviders.length : index;
 };
 const presets = KNOWN_PROVIDERS.filter((provider) => provider.protocol !== 'bedrock').sort((a, b) =>
   providerPriority(a.label) - providerPriority(b.label) || a.label.localeCompare(b.label, 'en'));
+const addablePresets = presets.filter((provider) => provider.label !== LANZ_PRESET_LABEL);
 const customProtocols = [
   { id: 'openai', label: 'OpenAI API' },
   { id: 'anthropic', label: 'Anthropic API' },
@@ -57,11 +59,12 @@ export function ModelConnectionForm({
   standalone?: boolean;
 }) {
   const t = useT();
+  const availablePresets = initial.id === 'lanz' ? presets : addablePresets;
   const [draft, setDraft] = useState(initial);
   const [memoryModel, setMemoryModel] = useState<string | null | undefined>(undefined);
   const [presetId, setPresetId] = useState(() => {
     if (initial.protocol === 'azure') return 'azure:';
-    return presets.find((provider) => providerId(provider) === providerId(initial))
+    return availablePresets.some((provider) => providerId(provider) === providerId(initial))
       ? providerId(initial) : CUSTOM_PROVIDER;
   });
   const [showKey, setShowKey] = useState(false);
@@ -85,11 +88,11 @@ export function ModelConnectionForm({
   const imageModels = useByokImageModelOptions(draft.protocol);
   const videoModels = useByokVideoModelOptions(draft.protocol);
   const speechModels = useByokSpeechModelOptions(draft.protocol);
-  const preset = presets.find((provider) => providerId(provider) === presetId);
+  const preset = availablePresets.find((provider) => providerId(provider) === presetId);
   const options = [
-    ...presets.filter((provider) => provider.label !== 'lanz-openai' || initial.id === 'lanz').map((provider) => ({
+    ...availablePresets.map((provider) => ({
       id: providerId(provider),
-      label: provider.label === 'lanz-openai' ? 'Lanz' : provider.label,
+      label: provider.label === LANZ_PRESET_LABEL ? 'Lanz' : provider.label,
     })),
     { id: CUSTOM_PROVIDER, label: t('modelConnections.customProvider') },
   ];
@@ -217,7 +220,7 @@ export function ModelConnectionForm({
   );
   const validCatalog = editableModels.length > 0 && editableModels.every((m, i) =>
     m.id.trim() && !editableModels.slice(0, i).some(other => other.id.trim() === m.id.trim())
-    && [m.contextWindow, m.maxOutputTokens].every(v => v === undefined || (Number.isInteger(v) && v > 0 && v <= 10000000))
+    && [m.contextWindow, m.maxOutputTokens].every(isValidModelTokenCount)
     && !(m.contextWindow && m.maxOutputTokens && m.maxOutputTokens > m.contextWindow));
   const save = async () => {
     if (!complete || !validCatalog) return;
@@ -260,7 +263,7 @@ export function ModelConnectionForm({
             disabled={draft.id === 'lanz'}
             groupByCompany={false}
             renderOptionIcon={(option) => {
-              const provider = presets.find(
+              const provider = availablePresets.find(
                 (provider) => providerId(provider) === option.id,
               );
               return (
@@ -268,7 +271,7 @@ export function ModelConnectionForm({
                   connection={
                     provider
                       ? {
-                          id: '',
+                          id: provider.label === LANZ_PRESET_LABEL ? 'lanz' : '',
                           protocol:
                             provider.protocol as ConnectionDraft['protocol'],
                           baseUrl: provider.baseUrl,
@@ -281,7 +284,7 @@ export function ModelConnectionForm({
             }}
             onChange={(value) => {
               if (value === presetId) return;
-              const provider = presets.find((provider) => providerId(provider) === value);
+              const provider = availablePresets.find((provider) => providerId(provider) === value);
               if (value !== CUSTOM_PROVIDER && (!provider || provider.protocol === 'bedrock')) return;
               resetKeyVisibility();
               setMemoryModel(undefined);
@@ -522,7 +525,7 @@ export function ModelConnectionForm({
           </>
         )}
       </div>
-      <ModelCatalogEditor models={editableModels} selectedModel={selectedModel}
+      <ModelCatalogEditor key={presetId} models={editableModels} selectedModel={selectedModel}
         onChange={(models, selectedModel) => setDraft({ ...draft, models, model: selectedModel, maxTokens: undefined })}
         onReset={() => setDraft({ ...draft, models: null, maxTokens: undefined })}
         onFetch={draft.protocol === 'azure' ? undefined : () => void loadModels()}

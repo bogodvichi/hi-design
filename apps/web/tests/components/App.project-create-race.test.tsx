@@ -5,6 +5,7 @@ vi.mock('../../src/auth/LoginGate', () => import('../helpers/auth-gate'));
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   buildWorkspacePermissions,
+  type ConversationExecutionSelection,
   type WorkspaceCollabContext,
 } from '@open-design/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +87,12 @@ const workspaceTabsHarness = vi.hoisted(() => ({
   projectIds: new Set<string>(),
 }));
 
+const captureHomeModelChange = vi.fn((_change?: (selection: ConversationExecutionSelection) => void) => null);
+const captureProjectModelChange = vi.fn((_change?: (
+  selection: ConversationExecutionSelection,
+  saved: Promise<boolean>,
+) => void) => null);
+
 vi.mock('../../src/collab/workspace-events', () => ({
   useWorkspaceInvalidation: vi.fn((
     handlers: Record<string, (payload: any) => void>,
@@ -121,6 +128,7 @@ vi.mock('../../src/components/EntryView', () => ({
     onRenameProject,
     onOpenSettings,
     onRefreshAgents,
+    onExecutionSelectionChange,
     agents,
     amrLoggedIn,
     projects,
@@ -159,12 +167,14 @@ vi.mock('../../src/components/EntryView', () => ({
     ) => Promise<void> | void;
     onOpenSettings: () => void;
     onRefreshAgents: () => void | Promise<void>;
+    onExecutionSelectionChange?: (selection: ConversationExecutionSelection) => void;
     agents: AgentInfo[];
     amrLoggedIn?: boolean | null;
     projects: Project[];
     projectsLoading?: boolean;
   }) => (
     <main hidden={!active}>
+      {captureHomeModelChange(onExecutionSelectionChange)}
       <div data-testid="entry-home-surface" />
       <div data-testid="amr-login-status">{String(amrLoggedIn)}</div>
       <div data-testid="entry-projects-loading">{String(Boolean(projectsLoading))}</div>
@@ -443,6 +453,7 @@ vi.mock('../../src/components/ProjectView', () => ({
     onConsumeAmrAuthRetryContinuation,
     onOpenAmrSettings,
     onOpenSettings,
+    onNewConversationExecutionSelectionChange,
     workspaceContextOverride,
     initialSharedWithMe,
     initialDesignFilesCollapsed,
@@ -477,11 +488,16 @@ vi.mock('../../src/components/ProjectView', () => ({
     ) => boolean;
     onOpenAmrSettings?: () => void;
     onOpenSettings?: () => void;
+    onNewConversationExecutionSelectionChange?: (
+      selection: ConversationExecutionSelection,
+      saved: Promise<boolean>,
+    ) => void;
     workspaceContextOverride?: WorkspaceCollabContext | null;
     initialSharedWithMe?: boolean;
     initialDesignFilesCollapsed?: boolean;
   }) => (
     <main data-testid="project-view">
+      {captureProjectModelChange(onNewConversationExecutionSelectionChange)}
       <span data-testid="project-title">{project.name}</span>
       <span data-testid="project-authoritative-title">{authoritativeProjectName ?? 'none'}</span>
       <span data-testid="project-workspace-id">{project.workspaceId ?? 'unbound'}</span>
@@ -1362,6 +1378,29 @@ describe('App project creation routing', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Open Fresh project' }));
     await screen.findByTestId('project-view');
     expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('false');
+  });
+
+  it('remembers a project draft model and protects a newer Home choice from a late save', async () => {
+    const selection = (model: string): ConversationExecutionSelection => ({ kind: 'cli', agentId: 'codex', model });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Create project' }));
+    await screen.findByTestId('project-view');
+    const chooseProjectModel = captureProjectModelChange.mock.lastCall?.[0];
+    expect(chooseProjectModel).toBeTypeOf('function');
+
+    const pending = deferred<boolean>();
+    act(() => chooseProjectModel!(selection('project-model'), pending.promise));
+    expect(mockedSaveConfig.mock.lastCall?.[0].executionSelection).toBeUndefined();
+    await act(async () => { pending.resolve(true); await pending.promise; });
+    expect(mockedSaveConfig.mock.lastCall?.[0].executionSelection).toEqual(selection('project-model'));
+
+    const slow = deferred<boolean>();
+    act(() => chooseProjectModel!(selection('slow-model'), slow.promise));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+    await screen.findByRole('button', { name: 'Create project' });
+    act(() => captureHomeModelChange.mock.lastCall?.[0]?.(selection('home-model')));
+    await act(async () => { slow.resolve(true); await slow.promise; });
+    expect(mockedSaveConfig.mock.lastCall?.[0].executionSelection).toEqual(selection('home-model'));
   });
 
   it('stores the Home auto-send prompt outside the project projection before a refresh can drop it', async () => {

@@ -100,11 +100,12 @@ interface GitRepository extends GitRepositoryDraft {
   provider: string;
 }
 
+const GIT_REF_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 type ParsedGitRepository = Pick<GitRepository, 'name' | 'provider'>;
 
 function toGitRefId(value: unknown): string | null {
-  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return String(value);
-  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return value.trim();
+  if (typeof value === 'string' && GIT_REF_UUID_PATTERN.test(value.trim())) return value.trim();
   return null;
 }
 

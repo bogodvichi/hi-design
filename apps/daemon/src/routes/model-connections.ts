@@ -28,6 +28,7 @@ export function registerModelConnectionRoutes(
   const readLanzSession = deps.readLanzSession ?? (() => readSsoConfigFile(dataDir));
   const lanz = deps.lanzAccountService ?? new LanzAccountService(dataDir, { readSession: readLanzSession });
   const listModels = deps.listModels ?? listProviderModels;
+  const testConnection = deps.testConnection ?? testProviderConnection;
   const presetModels = createPresetProviderModelLookup();
   const health = new Map<
     string,
@@ -178,14 +179,17 @@ export function registerModelConnectionRoutes(
       const complete = Boolean(
         connection.model.trim() && (!connection.requiresApiKey || apiKey),
       );
-      const result = complete
-        ? await (deps.testConnection ?? testProviderConnection)({
-            ...connection,
-            apiKey,
-          })
-        : { ok: false };
+      let available = false;
+      if (complete) {
+        const input = { ...connection, apiKey };
+        let result = await testConnection(input);
+        if (!result.ok && result.kind === 'timeout' && fingerprint(id) === revision) {
+          result = await testConnection(input);
+        }
+        available = result.ok;
+      }
       const checked: ModelConnectionHealthResponse = {
-        availability: result.ok ? 'available' : 'unavailable',
+        availability: available ? 'available' : 'unavailable',
         checkedAt: Date.now(),
       };
       health.set(id, { ...checked, fingerprint: revision });

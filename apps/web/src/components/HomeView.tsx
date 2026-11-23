@@ -287,6 +287,8 @@ const AUTHORING_DEFAULT_SCENARIO_INPUTS = {
 
 
 interface Props {
+  /** Unsent task: keep selections in memory and leave the Home draft untouched. */
+  taskDraft?: boolean;
   isActive?: boolean;
   projects: Project[];
   projectsLoading?: boolean;
@@ -619,6 +621,7 @@ export function seedHomeComposerPrompt(prompt: string): void {
 }
 
 export function HomeView({
+  taskDraft = false,
   isActive = true,
   projects,
   projectsLoading,
@@ -782,7 +785,7 @@ export function HomeView({
   // system draft). Resolved into a full `active` binding by the restore
   // effect further down once the plugin catalog has loaded, then cleared.
   const [pendingChipRestore, setPendingChipRestore] = useState<HomeComposerChipDraft | null>(
-    () => readHomeComposerChipDraft(),
+    () => taskDraft ? null : readHomeComposerChipDraft(),
   );
   const [fallbackProjectKind, setFallbackProjectKind] = useState<ProjectKind | null>(null);
   const [fallbackProjectMetadata, setFallbackProjectMetadata] =
@@ -797,7 +800,7 @@ export function HomeView({
     text: string;
     chipId: string | null;
   } | null>(null);
-  const restoredTransientDraft = useRef(readHomeComposerTransientDraft()).current;
+  const restoredTransientDraft = useRef(taskDraft ? null : readHomeComposerTransientDraft()).current;
   const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
   // Legacy drafts may still carry a mode, but the mode feature has been
   // removed. New runs always use the single conversation path.
@@ -850,7 +853,7 @@ export function HomeView({
   // since the whole view is torn down on every switch.
   const restoredDraftRef = useRef<{ prompt: string; mentions: InlineMentionEntity[] } | null>(null);
   if (restoredDraftRef.current === null) {
-    const draftData = readHomeComposerDraftData(HOME_COMPOSER_PROMPT_KEY);
+    const draftData = taskDraft ? null : readHomeComposerDraftData(HOME_COMPOSER_PROMPT_KEY);
     restoredDraftRef.current = {
       prompt: draftData?.text ?? '',
       mentions: draftData?.mentions ?? [],
@@ -909,9 +912,11 @@ export function HomeView({
   // a tab switch triggers (see the module note above). Empty values clear the
   // key rather than storing "".
   useEffect(() => {
+    if (taskDraft) return;
     writeHomeComposerDraftData(HOME_COMPOSER_PROMPT_KEY, { text: prompt, mentions: promptMentions });
-  }, [prompt, promptMentions]);
+  }, [taskDraft, prompt, promptMentions]);
   useEffect(() => {
+    if (taskDraft) return;
     writeHomeComposerTransientDraft({
       resourceOrder: resourceOrder.snapshot(),
       sessionMode,
@@ -929,6 +934,7 @@ export function HomeView({
       defaultGitBranch,
     });
   }, [
+    taskDraft,
     selectedSkills,
     activeSkillCatalogScope,
     communityReference,
@@ -947,6 +953,7 @@ export function HomeView({
   // Clearing on `active === null` covers the explicit-clear (×) and the
   // Ask-mode / skill-pick paths that reset `active` to null directly.
   useEffect(() => {
+    if (taskDraft) return;
     writeHomeComposerChipDraft(
       active
         ? {
@@ -961,13 +968,14 @@ export function HomeView({
           }
         : null,
     );
-  }, [active]);
+  }, [taskDraft, active]);
   // Live counterpart to the draft-key restore above (see the
   // `HOME_COMPOSER_SEED_EVENT` module note) — picks up a `seedHomeComposerPrompt`
   // call that fires while this HomeView instance is already mounted, which is
   // the common case now that EntryShell keeps Home mounted across view
   // switches instead of tearing it down.
   useEffect(() => {
+    if (taskDraft) return;
     function onSeed(event: Event) {
       const prompt = (event as CustomEvent<{ prompt: string }>).detail?.prompt;
       if (typeof prompt !== 'string') return;
@@ -977,7 +985,7 @@ export function HomeView({
     }
     window.addEventListener(HOME_COMPOSER_SEED_EVENT, onSeed);
     return () => window.removeEventListener(HOME_COMPOSER_SEED_EVENT, onSeed);
-  }, []);
+  }, [taskDraft]);
   const [figmaModalOpen, setFigmaModalOpen] = useState(false);
   const examplePromptInfoRef = useRef<ExamplePromptInfo | null>(null);
   const handleExamplePromptStatusChange = useCallback((info: ExamplePromptInfo | null) => {
@@ -2200,14 +2208,14 @@ const handleMcpOpen = useCallback(() => {
   // The seed uses the same silent, deferred-apply path as a user pick on a
   // create chip (no daemon apply until submit, textarea untouched) but skips
   // `pickChip` itself so no synthetic chat_composer click lands in analytics.
-  const defaultChipSeededRef = useRef(pendingChipRestore !== null);
+  const defaultChipSeededRef = useRef(taskDraft || pendingChipRestore !== null);
   // Keep Send locked during the one effect turn between a cold plugin-catalog
   // load and the default prototype binding. The heavier Home chrome can otherwise
   // make that turn user-visible: the composer accepts a click while `active`
   // is still null and routes the prompt through the generic fallback even
   // though Prototype becomes selected immediately afterwards.
   const [defaultChipSeedPending, setDefaultChipSeedPending] = useState(
-    pendingChipRestore === null,
+    !taskDraft && pendingChipRestore === null,
   );
   useEffect(() => {
     if (defaultChipSeededRef.current) return;
@@ -3028,7 +3036,7 @@ const handleMcpOpen = useCallback(() => {
     // Guard on the plugin catalog being loaded — chip dispatch resolves a
     // bundled plugin — and re-run when `plugins` arrives so an intent queued
     // before the catalog loaded is still honored once it does.
-    if (plugins.length === 0) return;
+    if (taskDraft || plugins.length === 0) return;
     const chipId = consumePendingHomeChip();
     if (!chipId) return;
     // A queued intent is a bare string from another surface, so it can still
@@ -3361,7 +3369,7 @@ const handleMcpOpen = useCallback(() => {
       // The draft has become a real run; drop it synchronously (before the
       // navigation unmounts us) so the sent prompt + pick don't reappear the
       // next time the Home tab mounts.
-      clearHomeComposerDraft();
+      if (!taskDraft) clearHomeComposerDraft();
       setPrompt("");
       setPromptMentions([]);
       // Only drop the staged contexts once the run actually started — a
@@ -3526,18 +3534,19 @@ const handleMcpOpen = useCallback(() => {
           document.body portal ignores. */}
       <DeepSeekV4FlashCampaign
         audience={deepSeekV4FlashCampaignAudience}
-        active={isActive}
+        active={isActive && !taskDraft}
         onUseCampaignModel={onDeepSeekV4FlashCampaignUseNow}
         metricsConsent={deepSeekV4FlashCampaignMetricsConsent}
         installationId={deepSeekV4FlashCampaignInstallationId}
       />
-      {isActive ? <AppWashKineticGrid clipBottomTo=".home-hero" /> : null}
+      {isActive && !taskDraft ? <AppWashKineticGrid clipBottomTo=".home-hero" /> : null}
       <HomeHero
+        showLogo={!taskDraft}
         getResourceOrder={resourceOrder.get}
         workspaceContext={workspaceContext}
         ref={inputRef}
         active={isActive}
-        firstRunGuide={projectsLoading ? undefined : projects.length === 0}
+        firstRunGuide={taskDraft ? false : projectsLoading ? undefined : projects.length === 0}
         prompt={prompt}
         onPromptChange={handlePromptChange}
         restoredMentionEntities={restoredMentionEntities}
@@ -3669,7 +3678,7 @@ const handleMcpOpen = useCallback(() => {
         recommendationSlot={artifactUpgradeSlot}
       />
 
-      <RecentProjectsStrip
+      {!taskDraft ? <RecentProjectsStrip
         isActive={isActive}
         projects={projects}
         designSystems={designSystems}
@@ -3711,7 +3720,7 @@ const handleMcpOpen = useCallback(() => {
         sharedWithMeHomeWorkspaceId={recentSharedHomeWorkspaceId}
         {...(onDuplicateProject || onCopySharedProject ? { onDuplicate: duplicateAndOpenRecentProject } : {})}
         {...(onRenameProject ? { onRename: onRenameProject } : {})}
-      />
+      /> : null}
 
       <AnimatePresence>
         {detailsRecord && detailsTemplate ? (

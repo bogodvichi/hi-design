@@ -208,7 +208,7 @@ export interface ProjectDefaultGitBranch {
   repositoryUrl: string;
   /** Branch name within {@link ProjectDefaultGitBranch.repositoryUrl}. */
   branch: string;
-  /** HDW git-ref row id the branch was picked from, when known. */
+  /** Canonical HDW git-ref row UUID the branch was picked from, when known. */
   gitRefId?: string;
 }
 

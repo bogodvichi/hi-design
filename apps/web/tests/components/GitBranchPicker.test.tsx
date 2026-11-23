@@ -32,6 +32,50 @@ describe('GitBranchPicker', () => {
     expect(screen.queryByTestId('git-branch-trigger')).toBeNull();
   });
 
+  it('copies a locked branch instead of opening the selection panel', async () => {
+    const onChange = vi.fn();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const fetchMock = vi.fn(async () => Response.json({
+      code: 0,
+      data: {
+        git_refs: [
+          {
+            id: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
+            git_url: 'https://example.com/team/repo.git',
+            git_branch_name: 'main',
+          },
+        ],
+      },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker
+          value={{
+            repositoryUrl: 'https://example.com/team/repo.git',
+            branch: 'release',
+            gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
+          }}
+          teamId="team-1"
+          readOnly
+          onCopyFeedback={onChange}
+          onChange={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    const trigger = await screen.findByTestId('git-branch-trigger');
+    fireEvent.click(trigger);
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('release'));
+    expect(screen.queryByTestId('git-branch-panel')).toBeNull();
+  });
+
   it('groups branches from the same repository URL and reports the selected ref', async () => {
     const onChange = vi.fn();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -42,12 +86,12 @@ describe('GitBranchPicker', () => {
           data: {
             git_refs: [
               {
-                id: 11,
+                id: 'd2494142-5702-4a4f-9b78-c885bd03002c',
                 git_url: 'https://example.com/team/repo.git',
                 git_branch_name: 'main',
               },
               {
-                id: 12,
+                id: '8a637433-a2a7-4bbe-9602-ab25cb838967',
                 git_url: 'https://EXAMPLE.com/team/repo',
                 git_branch_name: 'release',
               },
@@ -89,7 +133,59 @@ describe('GitBranchPicker', () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({
       repositoryUrl: 'https://example.com/team/repo.git',
       branch: 'release',
-      gitRefId: '12',
+      gitRefId: '8a637433-a2a7-4bbe-9602-ab25cb838967',
     }));
+  });
+
+  it('allows reselecting the current branch and preserves its UUID ref id', async () => {
+    const onChange = vi.fn();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/hdw/api/team/team-1/git-refs') {
+        return Response.json({
+          code: 0,
+          data: {
+            git_refs: [
+              {
+                id: 'd2494142-5702-4a4f-9b78-c885bd03002c',
+                git_url: 'https://example.com/team/repo.git',
+                git_branch_name: 'dev',
+              },
+            ],
+          },
+        });
+      }
+      if (url.startsWith('/api/git/remote-branches?url=')) {
+        return Response.json({ ok: true, branches: ['dev', 'main'] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker
+          value={{
+            repositoryUrl: 'https://example.com/team/repo.git',
+            branch: 'dev',
+            gitRefId: 'd2494142-5702-4a4f-9b78-c885bd03002c',
+          }}
+          teamId="team-1"
+          onChange={onChange}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('git-branch-trigger'));
+    const selectedOption = (await screen.findAllByTestId('git-branch-item'))
+      .find((item) => item.title === 'dev');
+    expect(selectedOption).toBeTruthy();
+    if (selectedOption) fireEvent.click(selectedOption);
+
+    expect(onChange).toHaveBeenCalledWith({
+      repositoryUrl: 'https://example.com/team/repo.git',
+      branch: 'dev',
+      gitRefId: 'd2494142-5702-4a4f-9b78-c885bd03002c',
+    });
   });
 });

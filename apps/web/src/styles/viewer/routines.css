@@ -1226,6 +1226,7 @@
   align-self: stretch;
 }
 .workspace-shell .workspace-tabs-strip {
+  --workspace-tab-height: 36px;
   --workspace-tab-min-width: 84px;
   gap: 2px;
   align-items: center;
@@ -1233,8 +1234,8 @@
 }
 .workspace-shell .workspace-tab {
   width: 156px;
-  height: 32px;
-  min-height: 32px;
+  height: var(--workspace-tab-height);
+  min-height: var(--workspace-tab-height);
   /* Auto-shrink in the project shell: tabs sit at 156px when there's room and
      shrink toward --workspace-tab-min-width as more open, keeping the whole row
      visible without scrolling for as long as possible. flex-grow 0 stops a lone
@@ -1295,6 +1296,10 @@
   left: 0;
   z-index: 3;
   background: var(--workspace-tab-bar-bg);
+}
+.workspace-shell .workspace-tab.is-pinned,
+.workspace-shell .workspace-tabs-glide:has(~ .workspace-tab.is-pinned.is-active) {
+  --workspace-tab-height: 32px;
 }
 /* Active Home tab now shows only the sidebar toggle (no icon + divider), so it
    is a single centered column. */
@@ -1381,8 +1386,8 @@
   }
 }
 .workspace-shell .workspace-tabs-glide {
-  top: calc(50% - 16px);
-  height: 32px; /* matches .workspace-shell .workspace-tab */
+  top: calc(50% - var(--workspace-tab-height) / 2);
+  height: var(--workspace-tab-height);
   /* 12px (not a full pill) so the active tab reads as a rounded rect. */
   border-radius: 12px;
 }
@@ -1395,7 +1400,7 @@
 }
 /* Chromium SDF state: keep the tint for label legibility, add the refraction
    ring, and replace material.css's heavy 0 6px 18px shadow — wrong scale for
-   a 32px pill. (routines.css imports after material.css; the attribute
+   a tab pill. (routines.css imports after material.css; the attribute
    selector also out-specifies the base .od-glass-refract rule.) */
 .workspace-shell .workspace-tabs-glide__pill[data-od-glass-sdf] {
   background: var(--workspace-glide-frost);

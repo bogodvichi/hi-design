@@ -151,6 +151,20 @@ describe('ProjectReferenceModal', () => {
 
     await screen.findByRole('alert');
     expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('Could not load tasks');
+  });
+
+  it('reports a permission failure without claiming the reference directory is missing', async () => {
+    const { onSelect } = renderModal();
+    vi.mocked(getProjectDetail).mockRejectedValue(Object.assign(new Error('workspace project read is not allowed'), {
+      code: 'WORKSPACE_PROJECT_PERMISSION_DENIED', status: 403,
+    }));
+
+    await confirmSelection();
+
+    expect((await screen.findByRole('alert')).textContent).toContain('You do not have access');
+    expect(screen.getByRole('alert').textContent).not.toContain('folder');
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it('does not synthesize a project id as a filesystem path', async () => {
@@ -196,7 +210,7 @@ describe('ProjectReferenceModal', () => {
     await waitFor(() => {
       expect(getProjectDetail).toHaveBeenCalledWith(
         'project-ref',
-        { ensureDir: true },
+        { ensureDir: true, throwOnError: true },
         context,
       );
     });

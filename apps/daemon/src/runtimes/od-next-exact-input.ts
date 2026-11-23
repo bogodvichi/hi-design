@@ -275,10 +275,10 @@ export const OD_NEXT_EXACT_INPUT_MAP_V1 = [
   {
     id: 'run_context_prompt',
     classification: 'initial_bundle',
-    source: 'renderRunContextPrompt(); project default Git workspace hint',
+    source: 'renderRunContextPrompt()',
     owner: 'bundle context serializer',
     textTarget: 'context/run_context',
-    note: 'User-selected workspace context, plugins, MCP servers, connectors and the hidden project default Git branch rule.',
+    note: 'User-selected workspace context, plugins, MCP servers and connectors.',
   },
   {
     id: 'connected_external_mcp_reference',
@@ -601,7 +601,7 @@ export const OD_NEXT_SEMANTIC_REQUEST_FACT_MAP_V1 = [
     source: 'ChatRequest.context -> renderRunContextPrompt()',
     owner: 'Task 02 context serializer',
     textTarget: 'context/run_context',
-    note: 'Explicit user-selected context facts plus the hidden project default Git branch rule, separate from transcript history.',
+    note: 'Explicit user-selected context facts, separate from transcript history.',
   },
   {
     id: 'project_attachment_selection',

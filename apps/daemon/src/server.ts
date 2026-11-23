@@ -88,7 +88,11 @@ import {
   PLUGIN_PREVIEWS_ROUTE,
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
-import { renderDefaultGitWorkspaceHint, resolveDefaultGitWorkspaceDir } from './git-workspace-hint.js';
+import {
+  prepareProjectGitWorktree,
+  renderProjectGitWorktreeHint,
+  resolveDefaultGitCacheDir,
+} from './git-workspace.js';
 import {
   buildBrowserUseRunState,
   isBrowserUseRequested,
@@ -584,6 +588,8 @@ import {
   renameProjectFile,
   removeProjectDir,
   resolveProjectDir,
+  resolveProjectWorktreeRoot,
+  usesProjectGitWorktree,
   SandboxImportedProjectError,
   sanitizeName,
   sanitizePath,
@@ -593,6 +599,9 @@ import {
   writeProjectFile,
   reconcileHtmlArtifactManifest,
 } from './projects.js';
+import {
+  settlePulledProjectGitWorktree,
+} from './git-workspace.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
 import {
   appendMessageStatusEvent,
@@ -4975,6 +4984,16 @@ export async function startServer({
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
     resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    settlePulledProjectGitWorktree: async (projectId) => {
+      const project = getProject(db, projectId);
+      if (!project || !usesProjectGitWorktree(project.metadata)) return;
+      await settlePulledProjectGitWorktree({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
+    },
     readMaterializedVersion: (projectId, scope) => {
       const authorized = getTeamProjectMaterialization(
         db,
@@ -11197,6 +11216,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       typeof projectId === 'string' && projectId
         ? getProject(db, projectId)
         : null;
+    if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
+      await prepareProjectGitWorktree({
+        metadata: projectRecord.metadata,
+        projectId: projectRecord.id,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
+    }
+    const projectGitWorktreeHint = projectRecord
+      ? renderProjectGitWorktreeHint(projectRecord.metadata, projectRecord.id)
+      : '';
     const effectiveRunSkillId = resolveSkillId(
       typeof skillId === 'string' && skillId
         ? skillId
@@ -11223,18 +11253,19 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
          linkedDirs.map((d) => `- \`${d}\``).join('\n')
        }`
      : '';
-   const defaultGitWorkspaceHint = renderDefaultGitWorkspaceHint(
+   const defaultGitCacheDir = resolveDefaultGitCacheDir(
       projectRecord?.metadata,
       RUNTIME_DATA_DIR,
    );
-   const defaultGitWorkspaceDir = resolveDefaultGitWorkspaceDir(
-      projectRecord?.metadata,
-      RUNTIME_DATA_DIR,
-   );
-   const linkedDirectoryReferences = [
-      linkedDirsHint,
-      defaultGitWorkspaceHint,
-   ].filter(Boolean).join('');
+   const defaultGitWorktreeRoot = projectRecord
+     && usesProjectGitWorktree(projectRecord.metadata)
+     ? resolveProjectWorktreeRoot(
+         PROJECTS_DIR,
+         projectRecord.id,
+         projectRecord.metadata,
+       )
+     : null;
+   const linkedDirectoryReferences = linkedDirsHint;
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
     // so the connector execute route can re-validate the §5.3
@@ -11362,9 +11393,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
     }
     const acquiredProjectMcp = resolveProjectMcpReferences(projectRecord?.metadata, enabledExternalMcp);
-    runContextPrompt = nativePromptCore
-      ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
-      : renderRunContextPrompt(context, acquiredProjectMcp.metadata);
+    runContextPrompt = [
+      nativePromptCore
+        ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
+        : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
+      projectGitWorktreeHint,
+    ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Ask the user to connect them from Community; do not recreate connections or credentials from project history.`;
     const projectMetadataMcpServerIds = new Set(
       projectMetadataContextSelection(acquiredProjectMcp.metadata).mcpServerIds ?? [],
@@ -11826,7 +11860,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         skillsDir: SKILLS_DIR,
         linkedDirs,
       }),
-      ...(defaultGitWorkspaceDir ? [defaultGitWorkspaceDir] : []),
+      ...(defaultGitCacheDir ? [defaultGitCacheDir] : []),
+      ...(defaultGitWorktreeRoot ? [defaultGitWorktreeRoot] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -12267,13 +12302,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               kind: 'linkedDirsHint',
               content: linkedDirsHint,
               metadata: linkedDirs,
-            },
-            {
-              kind: 'defaultGitWorkspaceHint',
-              content: defaultGitWorkspaceHint,
-              metadata: projectRecord?.metadata?.defaultGitBranch?.gitRefId
-                ? [projectRecord.metadata.defaultGitBranch.gitRefId]
-                : [],
             },
             {
               kind: 'attachments',

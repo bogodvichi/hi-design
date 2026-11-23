@@ -23,6 +23,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.modelId': string;
   'modelConnections.displayName': string;
   'modelConnections.contextWindow': string;
+  'modelConnections.maxOutputTokens': string;
+  'modelConnections.tokenCountHint': string;
+  'modelConnections.invalidTokenCount': string;
   'modelConnections.moveUp': string;
   'modelConnections.moveDown': string;
   'modelConnections.addModel': string;
@@ -1908,6 +1911,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
   'homeGitBranch.trigger': string;
+  'homeGitBranch.copy': string;
+  'homeGitBranch.copied': string;
+  'homeGitBranch.copyFailed': string;
   'homeGitBranch.clear': string;
   'homeGitBranch.reposLoading': string;
   'homeGitBranch.reposLoadFailed': string;

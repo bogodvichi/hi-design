@@ -388,13 +388,13 @@ describe('ProjectConfigDialog', () => {
             repository_count: 2,
             git_refs: [
               {
-                id: 9,
+                id: 'f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7',
                 workspace_id: 'team-1',
                 git_url: 'https://github.example.com/team/server.git',
                 git_branch_name: 'main',
               },
               {
-                id: 11,
+                id: 'db4532b6-9fa3-468d-b0e9-1ab1c6df4e95',
                 workspace_id: 'team-1',
                 git_url: 'https://gitlab.example.com/team/other.git',
                 git_branch_name: 'develop',
@@ -411,14 +411,14 @@ describe('ProjectConfigDialog', () => {
         });
       }
       if (!method && url.includes('/git-refs/check?')) {
-        expect(url).toBe('/api/hdw/api/team/team-1/git-refs/check?git_url=https%3A%2F%2Fgithub.example.com%2Fteam%2Fserver.git&git_branch_name=main&git_ref_id=9');
+        expect(url).toBe('/api/hdw/api/team/team-1/git-refs/check?git_url=https%3A%2F%2Fgithub.example.com%2Fteam%2Fserver.git&git_branch_name=main&git_ref_id=f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7');
         return Response.json({ code: 0, data: { available: true } });
       }
       if (method === 'POST' && url === '/api/hdw/api/team/team-1/git-refs/update') {
         expect(JSON.parse(String(init?.body))).toEqual({
           workspace_id: 'team-1',
           operator_member_id: 'member-1',
-          id: '9',
+          id: 'f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7',
           git_url: 'https://github.example.com/team/server.git',
           git_branch_name: 'main',
         });
@@ -426,7 +426,7 @@ describe('ProjectConfigDialog', () => {
           code: 0,
           data: {
             git_ref: {
-              id: 9,
+              id: 'f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7',
               workspace_id: 'team-1',
               git_url: 'https://github.example.com/team/server.git',
               git_branch_name: 'main',
@@ -435,7 +435,7 @@ describe('ProjectConfigDialog', () => {
         });
       }
       expect(method).toBe('DELETE');
-      expect(url).toBe('/api/hdw/api/team/team-1/git-refs?git_ref_id=9&operator_member_id=member-1');
+      expect(url).toBe('/api/hdw/api/team/team-1/git-refs?git_ref_id=f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7&operator_member_id=member-1');
       return Response.json({ code: 0, data: { deleted: true } });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -449,7 +449,7 @@ describe('ProjectConfigDialog', () => {
     const editButtons = screen.getAllByRole('button', { name: '编辑仓库 team / server' });
     fireEvent.click(editButtons[0]!);
     const branchInput = await waitFor(() => {
-      const element = document.getElementById('project-config-git-branch-9') as HTMLInputElement;
+          const element = document.getElementById('project-config-git-branch-f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7') as HTMLInputElement;
       expect(element.value).toBe('main');
       return element;
     });
@@ -459,7 +459,7 @@ describe('ProjectConfigDialog', () => {
       fireEvent.click(screen.getByRole('button', { name: '保存' }));
     });
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
-    expect((document.getElementById('project-config-git-branch-9') as HTMLInputElement).value).toBe('main');
+    expect((document.getElementById('project-config-git-branch-f8bf7920-e2b5-49fa-8ef1-3d5ab87371f7') as HTMLInputElement).value).toBe('main');
 
     const deleteButtons = screen.getAllByRole('button', { name: '删除仓库 team / server' });
     await act(async () => {
@@ -484,13 +484,13 @@ describe('ProjectConfigDialog', () => {
           repository_count: 2,
           git_refs: [
             {
-              id: 31,
+              id: 'd093734c-3998-4b1a-9b39-f3ddcb193b76',
               workspace_id: 'team-1',
               git_url: 'https://gitlab.example.com/team/server.git',
               git_branch_name: 'main',
             },
             {
-              id: 32,
+              id: 'a25d595b-a610-4e4e-90ac-b3f5e94d71f6',
               workspace_id: 'team-1',
               git_url: 'https://gitlab.example.com/team/server.git',
               git_branch_name: 'dev',
@@ -510,6 +510,47 @@ describe('ProjectConfigDialog', () => {
     expect(screen.getAllByDisplayValue('https://gitlab.example.com/team/server.git')).toHaveLength(2);
     expect(screen.getByDisplayValue('main')).toBeTruthy();
     expect(screen.getByDisplayValue('dev')).toBeTruthy();
+  });
+
+  it('keeps UUID-shaped git-ref ids distinct', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: { workspace_name: 'Loaded project', description: '' },
+        });
+      }
+      return Response.json({
+        code: 0,
+        data: {
+          repository_count: 2,
+          git_refs: [
+            {
+              id: 'a2b42a1a-a356-4c22-8bd7-b6f19a8494ba',
+              workspace_id: 'team-1',
+              git_url: 'https://gitlab.example.com/team/server.git',
+              git_branch_name: 'main',
+            },
+            {
+              id: 'c46710cb-3a51-490f-847f-77b9a0e07855',
+              workspace_id: 'team-1',
+              git_url: 'https://gitlab.example.com/team/server.git',
+              git_branch_name: 'dev',
+            },
+          ],
+        },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderProjectConfig();
+    await screen.findByDisplayValue('Loaded project');
+    fireEvent.click(screen.getByRole('tab', { name: 'Git仓库' }));
+
+    expect(await screen.findByText('已配置仓库（2个）')).toBeTruthy();
+    expect(document.getElementById('project-config-git-branch-a2b42a1a-a356-4c22-8bd7-b6f19a8494ba')).toBeTruthy();
+    expect(document.getElementById('project-config-git-branch-c46710cb-3a51-490f-847f-77b9a0e07855')).toBeTruthy();
   });
 
   it('auto-saves a non-empty project name without duplicate-name validation and keeps the dialog open', async () => {

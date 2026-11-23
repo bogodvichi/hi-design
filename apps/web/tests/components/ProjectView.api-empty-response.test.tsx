@@ -612,6 +612,7 @@ describe('ProjectView API empty response handling', () => {
     await waitFor(() => expect(mockedStreamViaDaemon).toHaveBeenCalledTimes(1));
     expect(mockedStreamViaDaemon).toHaveBeenCalledWith(expect.objectContaining({
       agentId: 'byok-opencode',
+      currentPrompt: 'Create a login page',
       attachments: ['brief.docx'],
     }));
     expect(mockedFetchProjectFilePreview).toHaveBeenCalledWith('project-1', 'brief.docx');

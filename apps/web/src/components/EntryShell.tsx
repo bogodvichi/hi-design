@@ -582,7 +582,10 @@ onCopySharedProject,
  const entryRoute = active && route.kind === 'home'
    ? route
    : lastEntryRouteRef.current;
- const view: EntryViewKind = entryRoute.view;
+ const [blankTask, setBlankTask] = useState<{
+   target: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>;
+ } | null>(null);
+ const view: EntryViewKind = blankTask ? 'home' : entryRoute.view;
  const homeViewIsActive = active && view === 'home';
  // The one shared workspace context. Any non-null context is a real workspace
  // (personal or team); workspace surfaces gate on B's permission bits, not on
@@ -592,6 +595,9 @@ onCopySharedProject,
  // unresolved or unavailable authority into an anonymous, unbound create.
  const workspaceContextState = useWorkspaceContext();
  const { context: workspaceContext, loading: workspaceLoading } = workspaceContextState;
+ useEffect(() => {
+   setBlankTask(null);
+ }, [route, active, workspaceContextState.accountGeneration, workspaceContextState.identityChangePending]);
  const { username: currentUsername } = useAuth();
  const accountFooterState = resolveEntryRailAccountFooterState(
    workspaceContextState,
@@ -1350,10 +1356,10 @@ const [homePromptHandoff, setHomePromptHandoff] = useState<HomePromptHandoff | n
 // remount — so we drain the stashed handoff here whenever the view becomes
 // home. The read is destructive; a null result is a no-op.
 useEffect(() => {
-  if (!active || view !== 'home') return;
+  if (!active || blankTask || view !== 'home') return;
   const pending = takeHomePromptHandoff();
   if (pending) setHomePromptHandoff(pending);
-}, [active, view]);
+}, [active, blankTask, view]);
 const entryMainScrollRef = useRef<HTMLElement | null>(null);
  // Entry views share this element, so route changes must not inherit the previous view's offset.
  useLayoutEffect(() => {
@@ -1420,14 +1426,14 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  }
 
  useEffect(() => {
-   if (!active || view !== 'home' || !homePromptHandoff) return;
+   if (!active || blankTask || view !== 'home' || !homePromptHandoff) return;
    const frame = window.requestAnimationFrame(() => {
      const scrollContainer = entryMainScrollRef.current;
      if (!scrollContainer) return;
      smoothScrollToTop(scrollContainer);
    });
    return () => window.cancelAnimationFrame(frame);
- }, [active, homePromptHandoff?.id, view]);
+ }, [active, blankTask, homePromptHandoff?.id, view]);
 
  // Reveal the frame's fixed top fade only after content has scrolled under
  // it. At rest, titles start at 12px and must remain completely clear.
@@ -1457,26 +1463,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  }
 
  function startBlankProjectFromRail(target?: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>) {
-   void Promise.resolve(
-     onCreateProject({
-       name: t('common.untitled'),
-       skillId: null,
-       designSystemId: null,
-       // No user-typed name exists yet — mark it `generated` (the same tag
-       // `handleCreateProjectFromDesignSystem` and the New Project panel's
-       // blank/no-name path use) so `canAutoRenameProjectFromPrompt` stays
-       // eligible once the user's first in-project prompt or the agent's
-       // own generated title arrives. Without this the project is stuck at
-       // "未命名" forever: this rail (the Drafts / All-projects empty-state
-       // "创建" button) is the only reachable way to open a truly metadata-
-       // less blank project, and every other create path already tags its
-       // fallback name with a `nameSource` the rename gate recognizes.
-       metadata: { kind: 'other', nameSource: 'generated' },
-       ...target,
-     }),
-   ).catch((err) => {
-     console.warn('Failed to create blank project from entry rail', err);
-   });
+   setBlankTask({ target: target ?? {} });
  }
 
  function handleCreate(input: CreateInput) {
@@ -1514,7 +1501,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  // chosen surface (image / video / audio, etc.). Free-form Home submits
  // use projectKind='other' and remain unbound unless the user selected a
  // plugin or skill.
- async function handlePluginLoopSubmit(payload: PluginLoopSubmit) {
+ async function handlePluginLoopSubmit(
+   payload: PluginLoopSubmit,
+   target?: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>,
+ ) {
    if (amrAuthRequired) {
      navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
      return 'blocked' as const;
@@ -1679,7 +1669,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      // require for write access.
   autoSendFirstMessage: true,
   ...(amrGatePrecheckWitness ? { amrGatePrecheckWitness } : {}),
-  ...(() => {
+  ...(target ?? (() => {
     try {
       const raw = localStorage.getItem('od:home-folder-context');
       if (!raw) return {};
@@ -1697,7 +1687,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
       }
       return out;
     } catch { return {}; }
-  })(),
+  })()),
 };
   const create = () => Promise.resolve(onCreateProject(createInput));
    try {
@@ -1905,11 +1895,21 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            ].filter(Boolean).join(' ')}
          >
            <div className="entry-main__view-home" data-testid="entry-view-home" data-active={homeViewIsActive ? 'true' : 'false'} {...inactiveViewProps(homeViewIsActive)}>
+             {blankTask ? (
+               <div className="chat-project-header" data-testid="blank-task-header">
+                 <Button variant="ghost" size="icon" onClick={() => setBlankTask(null)} aria-label={t('project.backToProjects')}>
+                   <Icon name="arrow-left" size={16} />
+                 </Button>
+                 <span className="title">{t('entry.navNewProject')}</span>
+               </div>
+             ) : null}
              <HomeView
+               key={blankTask ? 'blank-task' : 'home'}
+               taskDraft={blankTask !== null}
                isActive={homeViewIsActive}
                projects={homeProjectsList}
                projectsLoading={projectsLoading}
-               onSubmit={handlePluginLoopSubmit}
+               onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTask?.target)}
                onOpenProject={onOpenProject}
                onViewAllProjects={() => changeView('projects')}
                onDuplicateProject={onDuplicateProject}
@@ -1925,7 +1925,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
                   window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
                 }}
                onStartBlankProject={startBlankProjectFromRail}
-               promptHandoff={homePromptHandoff}
+               promptHandoff={blankTask ? null : homePromptHandoff}
                isSharedProject={isSharedProject}
                onProjectShared={markProjectShared}
                onProjectShareFailed={markProjectShareFailed}
@@ -1938,7 +1938,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
               promptTemplates={promptTemplates}
               onSkillsRefresh={onSkillsRefresh}
               executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
-               artifactUpgradeSlot={artifactUpgradeSlot}
+               artifactUpgradeSlot={blankTask ? undefined : artifactUpgradeSlot}
                deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
                onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
                deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}

@@ -727,10 +727,13 @@ interface Props {
   // "Import repo" CTA). The nonce lets the same text fire more than once.
   composerDraftSignal?: { text: string; nonce: number };
   projectMetadata?: ProjectMetadata;
+  /** Determines whether the project-level git branch choice is still editable. */
+  conversationStarted?: boolean;
   // Authoritative post-patch project from the daemon — see ChatComposer's
   // prop of the same name for the recency invariant.
   onProjectMetadataChange?: (updated: Project) => void;
   activeWorkspaceContext?: WorkspaceContextItem | null;
+  activeFileContextActivation?: { path: string; revision: number } | null;
   initialWorkspaceContexts?: WorkspaceContextItem[];
   workspaceContexts?: WorkspaceContextItem[];
   currentSkillId?: string | null;
@@ -1039,8 +1042,10 @@ export function ChatPane({
   createDesignSystemFromProjectBusy,
   composerDraftSignal,
   projectMetadata,
+  conversationStarted = false,
   onProjectMetadataChange,
   activeWorkspaceContext,
+  activeFileContextActivation,
   initialWorkspaceContexts = [],
   workspaceContexts = [],
   currentSkillId = null,
@@ -1103,6 +1108,21 @@ export function ChatPane({
     [messages, projectMetadata],
   );
   const amrProfile = config?.agentCliEnv?.amr?.[AMR_PROFILE_ENV_KEY] ?? null;
+  const activeConversationHasActivity = useMemo(() => {
+    if (streaming || queuedItems.length > 0) return true;
+    if (activeConversationId === null) return false;
+    if (messagesConversationId === activeConversationId) return displayMessages.length > 0;
+    const conversation = conversations.find((item) => item.id === activeConversationId);
+    return Boolean(conversation?.messageCount);
+  }, [
+    activeConversationId,
+    conversations,
+    displayMessages,
+    messagesConversationId,
+    queuedItems.length,
+    streaming,
+  ]);
+  const gitBranchLocked = conversationStarted || activeConversationHasActivity;
   const [inlineAmrLoginStatus, setInlineAmrLoginStatus] =
     useState<VelaLoginStatus | null>(null);
   const amrAuthRetrySignedOutWitnessRef =
@@ -2513,8 +2533,10 @@ export function ChatPane({
       onOpenConnectors={onOpenConnectors}
       researchAvailable={researchAvailable}
       projectMetadata={projectMetadata}
+      conversationStarted={gitBranchLocked}
       onProjectMetadataChange={onProjectMetadataChange}
       activeWorkspaceContext={activeWorkspaceContext}
+      activeFileContextActivation={activeFileContextActivation}
       initialWorkspaceContexts={initialWorkspaceContexts}
       workspaceContexts={workspaceContexts}
       byokApiProtocol={byokApiProtocol}

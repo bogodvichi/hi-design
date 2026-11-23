@@ -414,6 +414,7 @@ describe('project library frontend', () => {
     render(panel());
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Brief.md' }));
     fireEvent.click(within(screen.getByRole('toolbar', { name: '1 selected' })).getByRole('button', { name: 'Move to' }));
+    expect(screen.getByRole('dialog').getAttribute('aria-describedby')).toBeNull();
     fireEvent.change(dialog().getByRole('combobox'), { target: { value: 'folder' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Brief.md' }).closest('tr')?.dataset.depth).toBe('1'));
@@ -627,15 +628,23 @@ describe('project library frontend', () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
     render(panel());
     fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
-    await waitFor(() => expect(dialog().getByRole('option', { name: 'Design task' })).toBeTruthy());
+    const taskSelect = await dialog().findByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(screen.getByRole('dialog').getAttribute('aria-describedby')).toBeNull();
+    fireEvent.click(taskSelect);
+    expect(screen.getByRole('option', { name: 'Design task' })).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual({ 'x-od-workspace-id': workspaceId });
     expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(dialog().getByRole('option', { name: 'New conversation with materials' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'New conversation with materials' })).toBeTruthy();
+    fireEvent.keyDown(taskSelect, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(dialog().getByRole('combobox', { name: /^Choose task:/ })).toBeTruthy();
     expect(dialog().getByText('Brief.md')).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls.every(([, options]) => !options?.method || options.method === 'GET')).toBe(true);
   });
 
-  it('brings successful references into the specifically selected existing conversation', async () => {
+  it('brings references into the selected task without a second conversation selector', async () => {
     seed([item('one', 'Brief.md')]);
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
     vi.spyOn(projects, 'listConversations').mockResolvedValue([
@@ -647,14 +656,37 @@ describe('project library frontend', () => {
     const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
     render(panel());
     fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
-    await screen.findByRole('option', { name: 'Design task' });
-    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose task' }), { target: { value: 'task-1' } });
-    await screen.findByRole('option', { name: 'Chosen conversation' });
-    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose conversation' }), { target: { value: 'chosen' } });
+    const taskSelect = dialog().getByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(taskSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'Design task' }));
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(dialog().getAllByRole('combobox')).toHaveLength(1);
+    expect(dialog().queryByText('Choose conversation')).toBeNull();
     fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'chosen', fileName: null }));
-    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:chosen')).toEqual([attachment]);
-    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:first')).toEqual([]);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'first', fileName: attachment.path }));
+    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:first')).toEqual([attachment]);
+    expect(takeLibraryAttachments('od:chat-composer:draft:task-1:chosen')).toEqual([]);
+  });
+
+  it('creates a conversation automatically when the selected task has none', async () => {
+    seed([item('one', 'Brief.md')]);
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ projects: [{ projectId: 'task-1', name: 'Design task' }] }));
+    vi.spyOn(projects, 'listConversations').mockResolvedValue([]);
+    const create = vi.spyOn(projects, 'createConversation').mockResolvedValue({ id: 'created', projectId: 'task-1', title: null, createdAt: 1, updatedAt: 1 });
+    vi.spyOn(libraryApi, 'materializeLibraryReferences').mockResolvedValue({ attachments: [], failed: [], succeeded: ['one'] });
+    const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    render(panel());
+    fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
+    const taskSelect = dialog().getByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(taskSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'Design task' }));
+    await waitFor(() => expect((dialog().getByRole('button', { name: 'Add to task' }) as HTMLButtonElement).disabled).toBe(false));
+    expect(dialog().getAllByRole('combobox')).toHaveLength(1);
+    fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'task-1', conversationId: 'created', fileName: null }));
+    expect(create).toHaveBeenCalledExactlyOnceWith('task-1', undefined, { workspaceContext: context() });
   });
 
   it('reuses a newly created conversation when failed reference items are retried', async () => {
@@ -668,8 +700,10 @@ describe('project library frontend', () => {
     const navigate = vi.spyOn(router, 'navigate').mockImplementation(() => {});
     render(panel());
     fireEvent.click(row('Brief.md').getByRole('button', { name: 'Add to task' }));
-    await screen.findByRole('option', { name: 'New conversation with materials' });
-    fireEvent.change(dialog().getByRole('combobox', { name: 'Choose task' }), { target: { value: '__new__' } });
+    const taskSelect = dialog().getByRole('combobox', { name: /^Choose task:/ });
+    await waitFor(() => expect((taskSelect as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(taskSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'New conversation with materials' }));
     fireEvent.change(dialog().getByRole('textbox', { name: 'Conversation name' }), { target: { value: 'Review materials' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Add to task' }));
     await screen.findByRole('alert');
@@ -678,6 +712,7 @@ describe('project library frontend', () => {
     await waitFor(() => expect(navigate).toHaveBeenCalled());
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Review materials', workspaceContext: context() }));
+    expect(navigate).toHaveBeenCalledWith({ kind: 'project', projectId: 'new-task', conversationId: 'new-conversation', fileName: 'copied.md' });
     expect(takeLibraryAttachments('od:chat-composer:draft:new-task:new-conversation')).toHaveLength(1);
   });
 });

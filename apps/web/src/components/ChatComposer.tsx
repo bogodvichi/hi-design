@@ -119,7 +119,7 @@ import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import type { McpServerConfig, McpTemplate } from "../state/mcp";
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
-import { takeLibraryAttachments } from './workspace-library-handoff';
+import { readLibraryAttachments, takeLibraryAttachments } from './workspace-library-handoff';
 
 /**
  * Window event for staging attachments that are ALREADY uploaded to the
@@ -292,6 +292,8 @@ interface Props {
   onStandalonePanelChange?: (panel: ComposerStandalonePanel) => void;
   researchAvailable?: boolean;
   projectMetadata?: ProjectMetadata;
+  /** True once the current conversation has user/assistant activity, so the default branch can no longer change. */
+  conversationStarted?: boolean;
   // Fired after the daemon accepts a metadata PATCH, with the authoritative
   // post-patch project (fresh `updatedAt` included). Callers must replace
   // their whole project copy with it: forwarding only the metadata onto a
@@ -299,6 +301,7 @@ interface Props {
   // shadow the change (e.g. the working-dir label never updating).
   onProjectMetadataChange?: (updated: Project) => void;
   activeWorkspaceContext?: WorkspaceContextItem | null;
+  activeFileContextActivation?: { path: string; revision: number } | null;
   initialWorkspaceContexts?: WorkspaceContextItem[];
   workspaceContexts?: WorkspaceContextItem[];
   // BYOK image-model picker shown above the textarea for protocols that
@@ -434,6 +437,7 @@ export interface ChatSendMeta {
 interface ComposerTransientDraft {
   resourceOrder?: Record<string, number>;
   attachments: ChatAttachment[];
+  dismissedFilePaths?: string[];
   uploadedAttachmentPaths: string[];
   commentAttachments: ChatCommentAttachment[];
   skills: SkillSummary[];
@@ -477,6 +481,7 @@ function saveComposerTransientDraft(key: string | undefined, draft: ComposerTran
   const hasSelection = Boolean(
     draft && (
       draft.attachments.length > 0
+      || Boolean(draft.dismissedFilePaths?.length)
       || draft.commentAttachments.length > 0
       || draft.skills.length > 0
       || draft.mcpServers.length > 0
@@ -533,8 +538,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onOpenConnectors,
       researchAvailable = false,
       projectMetadata,
+      conversationStarted = false,
       onProjectMetadataChange,
       activeWorkspaceContext = null,
+      activeFileContextActivation = null,
       initialWorkspaceContexts = [],
       workspaceContexts = [],
       byokApiProtocol,
@@ -564,13 +571,19 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       : projectMetadata?.importedFrom === 'folder' && !activeWorkspaceContext
         ? activeProjectFileName ?? null
         : null;
-    const [currentFileDismissed, setCurrentFileDismissed] = useState(false);
-    useEffect(() => {
-      setCurrentFileDismissed(false);
-    }, [projectId, viewedFilePath]);
-    const activeFileContext = currentFileDismissed ? null : viewedFilePath;
-    const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const restoredTransientDraft = useRef(loadComposerTransientDraft(draftStorageKey)).current;
+    const [dismissedFilePaths, setDismissedFilePaths] = useState<string[]>(restoredTransientDraft?.dismissedFilePaths ?? []);
+    const previousFileActivation = useRef({ projectId, activation: activeFileContextActivation });
+    useEffect(() => {
+      const previous = previousFileActivation.current;
+      previousFileActivation.current = { projectId, activation: activeFileContextActivation };
+      if (previous.projectId !== projectId) setDismissedFilePaths([]);
+      else if (activeFileContextActivation && previous.activation?.revision !== activeFileContextActivation.revision) {
+        setDismissedFilePaths(paths => paths.filter(path => path !== activeFileContextActivation.path));
+      }
+    }, [projectId, activeFileContextActivation]);
+    const activeFileContext = viewedFilePath && !dismissedFilePaths.includes(viewedFilePath) ? viewedFilePath : null;
+    const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
     const [draft, setDraft] = useState(() => initialDraft ?? loadComposerDraft(draftStorageKey) ?? "");
     const [placeholderScenario, setPlaceholderScenario] = useState<PlaceholderScenario | null>(null);
@@ -790,6 +803,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       saveComposerTransientDraft(draftStorageKey, {
         resourceOrder: resourceOrder.snapshot(),
         attachments: staged,
+        dismissedFilePaths,
         uploadedAttachmentPaths: Array.from(uploadedAttachmentPathsRef.current),
         commentAttachments: stagedVisualComments,
         skills: stagedSkills,
@@ -803,8 +817,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         activeAppliedPlugin,
         inlineAppliedPlugin: inlineBackedPluginRef.current,
       });
+      // A portal relocation can remount the composer before its staged state commits.
+      // Acknowledge the handoff only after the attachments are saved in the draft.
+      const pendingLibraryFiles = readLibraryAttachments(draftStorageKey);
+      if (pendingLibraryFiles.length && pendingLibraryFiles.every(file => staged.some(attachment => attachment.path === file.path))) {
+        takeLibraryAttachments(draftStorageKey);
+      }
     }, [
       activeAppliedPlugin,
+      dismissedFilePaths,
       draftStorageKey,
       staged,
       stagedConnectors,
@@ -880,6 +901,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     }, []);
     const visibleWorkspaceContext =
       activeWorkspaceContext && activeWorkspaceContext.id !== dismissedWorkspaceContextId
+        // Explicit file attachments take precedence over the inferred file-list context.
+        && !(activeWorkspaceContext.kind === 'design-files' && staged.length > 0)
         ? activeWorkspaceContext
         : null;
     const selectedWorkspaceContexts = useMemo(() => {
@@ -1405,7 +1428,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
 
     function reset() {
       pendingEntryFromRef.current = null;
-      setCurrentFileDismissed(false);
       const linkedWorkspaceContexts = stagedWorkspaceContexts.filter((item) => (
         Boolean(item.absolutePath?.trim()) && Boolean(workspaceLinkedDirAdds[item.id])
       ));
@@ -1569,6 +1591,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
 
     function appendOrderedStagedAttachments(attachments: ChatAttachment[]) {
       if (attachments.length === 0) return;
+      setDismissedFilePaths(paths => paths.filter(path => !attachments.some(attachment => attachment.path === path)));
       setStaged((current) => {
         const knownPaths = new Set(current.map((attachment) => attachment.path));
         const nextAttachments = attachments.filter((attachment) => !knownPaths.has(attachment.path));
@@ -1583,6 +1606,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     }
 
     function appendContextAttachment(filePath: string) {
+      setDismissedFilePaths(paths => paths.filter(path => path !== filePath));
       setStaged((current) => {
         if (current.some((item) => item.path === filePath)) return current;
         const order = resourceOrder.reserve(1, Math.max(nextAttachmentOrderRef.current, nextChatAttachmentOrder(current)));
@@ -2442,7 +2466,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     }, [staged]);
 
     useEffect(() => {
-      const attachments = takeLibraryAttachments(draftStorageKey);
+      const attachments = readLibraryAttachments(draftStorageKey);
       if (!attachments.length) return;
       const orderStart = reserveAttachmentOrders(attachments.length);
       appendOrderedStagedAttachments(assignChatAttachmentOrders(attachments, orderStart));
@@ -2868,6 +2892,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         uploadedAttachmentPathsRef.current.delete(p);
         await onProjectFilesChange?.();
       }
+      setDismissedFilePaths(paths => paths.includes(p) ? paths : [...paths, p]);
       resourceOrder.remove(`file-${p}`);
       setStaged((s) => s.filter((a) => a.path !== p));
       setStagedVisualComments((current) => current.filter((attachment) => attachment.screenshotPath !== p));
@@ -3046,7 +3071,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
           name: activeFileDisplayName ?? activeFileContext,
           kind: 'file',
           title: `${t('chat.activeFileViewingLabel')}: ${activeFileContext}`,
-          onRemove: () => setCurrentFileDismissed(true),
+          onRemove: () => setDismissedFilePaths(paths => paths.includes(activeFileContext) ? paths : [...paths, activeFileContext]),
           removeLabel: t('chat.activeFileDismiss'),
           testId: 'composer-active-file',
         }
@@ -3578,6 +3603,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 value={projectMetadata?.defaultGitBranch ?? null}
                 teamId={workspaceContext?.workspaceId ?? ''}
                 placement="up"
+                readOnly={conversationStarted && Boolean(projectMetadata?.defaultGitBranch)}
+                onCopyFeedback={(copied) => {
+                  onShowToast?.(copied ? t('homeGitBranch.copied') : t('homeGitBranch.copyFailed'));
+                }}
                 onChange={(value) => void setDefaultGitBranch(value)}
               />
             ) : null}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -10,10 +10,8 @@ import {
   mergeSavedPreviewComment,
 } from '../../src/components/ProjectView';
 import { ProjectConversationsHttpError } from '../../src/state/projects';
-import type { SettingsSection } from '../../src/components/SettingsDialog';
 import type { ProjectWorkspaceScopeState } from '../../src/collab/useProjectWorkspaceScope';
-import type { WorkspaceCollabContext } from '@open-design/contracts';
-import type { AmrAuthRetryContinuation } from '../../src/runtime/amr-auth-retry-continuation';
+import type { ConversationExecutionSelection, WorkspaceCollabContext } from '@open-design/contracts';
 import type { DaemonReattachOptions, DaemonStreamOptions } from '../../src/providers/daemon';
 import { WORKSPACE_PROJECT_COMPLETED_EVENT } from '../../src/components/workspaceTabEvents';
 import type {
@@ -48,6 +46,10 @@ const streamMessage = vi.fn();
 const saveMessage = vi.fn();
 const createConversation = vi.fn();
 const patchConversation = vi.fn();
+const executionSwitcher = vi.fn((_props: {
+  config: AppConfig;
+  onExecutionSelectionChange: (selection: ConversationExecutionSelection) => void;
+}) => null);
 const patchProject = vi.fn();
 const saveTabs = vi.fn();
 const playSound = vi.fn();
@@ -286,7 +288,7 @@ vi.mock('../../src/components/AppChromeHeader', () => ({
 }));
 
 vi.mock('../../src/components/InlineModelSwitcher', () => ({
-  InlineModelSwitcher: () => null,
+  InlineModelSwitcher: (props: Parameters<typeof executionSwitcher>[0]) => executionSwitcher(props),
 }));
 
 vi.mock('../../src/components/FileWorkspace', () => ({
@@ -400,6 +402,7 @@ vi.mock('../../src/components/Loading', () => ({
 vi.mock('../../src/components/ChatPane', () => ({
   ChatPane: ({
     composerVisible,
+    composerFooterAccessory,
     activeConversationId,
     conversations,
     streaming,
@@ -417,6 +420,7 @@ vi.mock('../../src/components/ChatPane', () => ({
     onRetry,
   }: {
     composerVisible?: boolean;
+    composerFooterAccessory?: ReactNode;
     activeConversationId: string | null;
     conversations: Conversation[];
     streaming: boolean;
@@ -457,6 +461,7 @@ vi.mock('../../src/components/ChatPane', () => ({
       );
     return (
       <section data-composer-visible={composerVisible !== false}>
+        {composerFooterAccessory}
         <output data-testid="active-conversation">{activeConversationId}</output>
         <output data-testid="streaming-state">{streaming ? 'streaming' : 'idle'}</output>
         <output data-testid="chat-error">{error}</output>
@@ -860,6 +865,7 @@ describe('ProjectView conversation run isolation', () => {
     projectCollabMocks.writerAuthority = 'allowed';
     resolveConversationBMessages = null;
     conversationAMessages = [runningAssistant];
+    patchConversation.mockReset();
     listConversations.mockResolvedValue(conversations);
     listMessages.mockImplementation(async (_projectId: string, conversationId: string) => {
       if (conversationId === 'conv-a') return conversationAMessages;
@@ -1663,6 +1669,67 @@ describe('ProjectView conversation run isolation', () => {
     fireEvent.click(screen.getByTestId('new-conversation'));
 
     expect(createConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('remembers a new conversation model after save while existing conversations keep their own choice', async () => {
+    const selection = (model: string): ConversationExecutionSelection => ({ kind: 'cli', agentId: 'agent-1', model });
+    const previous = { ...conversations[0]!, executionSelection: selection('previous'), messageCount: 1 };
+    const draft = { ...createdConversation, messageCount: 0 };
+    const next = { ...draft, id: 'conv-d' };
+    const rememberDefault = vi.fn<NonNullable<ComponentProps<typeof ProjectView>['onNewConversationExecutionSelectionChange']>>();
+    let finishDraftSave!: () => void;
+    const draftSaved = new Promise<void>((resolve) => { finishDraftSave = resolve; });
+    listConversations.mockResolvedValue([previous]);
+    listMessages.mockImplementation(async (_projectId, id) => id === previous.id
+      ? [{ id: 'existing-message', role: 'user', content: 'Existing message', createdAt: 1 }]
+      : []);
+    createConversation.mockResolvedValueOnce(draft).mockResolvedValueOnce(next);
+    patchConversation.mockImplementation(async (_projectId, id, patch: Partial<Conversation>) => {
+      if (patch.executionSelection?.model === 'draft-choice') await draftSaved;
+      return { ...[previous, draft, next].find((conversation) => conversation.id === id), ...patch };
+    });
+
+    const props = { onNewConversationExecutionSelectionChange: rememberDefault };
+    const view = renderProjectView({ ...config, executionSelection: selection('initial-default') }, project, undefined, props);
+    const expectModel = (model: string) => waitFor(() =>
+      expect(executionSwitcher.mock.lastCall?.[0].config.executionSelection?.model).toBe(model));
+    const chooseModel = (model: string) => act(() => {
+      executionSwitcher.mock.lastCall![0].onExecutionSelectionChange(selection(model));
+    });
+
+    await expectModel('previous');
+    fireEvent.click(screen.getByTestId('new-conversation'));
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe(draft.id));
+    await expectModel('initial-default');
+    chooseModel('draft-choice');
+    await waitFor(() => expect(patchConversation).toHaveBeenCalledWith(
+      project.id, draft.id, { executionSelection: selection('draft-choice') }, expect.anything(),
+    ));
+    expect(rememberDefault).toHaveBeenCalledExactlyOnceWith(selection('draft-choice'), expect.any(Promise));
+    await expectModel('initial-default');
+    await act(async () => {
+      finishDraftSave();
+      await expect(rememberDefault.mock.calls[0]![1]).resolves.toBe(true);
+    });
+    await expectModel('draft-choice');
+    view.rerender(projectViewElement({ ...config, executionSelection: selection('draft-choice') }, project, undefined, props));
+
+    fireEvent.click(screen.getByTestId('send-message'));
+    await waitFor(() => expect(streamViaDaemon).toHaveBeenCalledTimes(1));
+    chooseModel('after-first-message');
+    await expectModel('after-first-message');
+    expect(rememberDefault).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId(`conversation-select-${previous.id}`));
+    await expectModel('previous');
+    chooseModel('existing-choice');
+    await expectModel('existing-choice');
+    expect(rememberDefault).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId('new-conversation'));
+    await waitFor(() => expect(screen.getByTestId('active-conversation').textContent).toBe(next.id));
+    await expectModel('draft-choice');
+    expect(rememberDefault).toHaveBeenCalledTimes(1);
   });
 
   it('does not create a conversation for a read-only member of a shared project', async () => {
@@ -3744,6 +3811,15 @@ describe('ProjectView conversation run isolation', () => {
   });
 });
 
+type ProjectViewTestHandlers = Partial<Pick<ComponentProps<typeof ProjectView>,
+  | 'onModeChange'
+  | 'onAgentChange'
+  | 'onOpenSettings'
+  | 'onOpenAmrSettings'
+  | 'onArmAmrAuthRetryContinuation'
+  | 'onNewConversationExecutionSelectionChange'
+>>;
+
 function renderProjectView(
   renderConfig = config,
   renderProject: Project = project,
@@ -3751,15 +3827,7 @@ function renderProjectView(
     { id: 'agent-1', name: 'OpenCode', bin: 'opencode', available: true, models: [] },
     { id: 'byok-opencode', name: 'BYOK OpenCode', bin: 'opencode', available: true, models: [] },
   ],
-  handlers: {
-    onModeChange?: (mode: 'daemon' | 'api') => void;
-    onAgentChange?: (agentId: string) => void;
-    onOpenSettings?: (section?: SettingsSection) => void;
-    onOpenAmrSettings?: () => void;
-    onArmAmrAuthRetryContinuation?: (
-      continuation: Omit<AmrAuthRetryContinuation, 'accountIdAtArm' | 'createdAtMs'>,
-    ) => void;
-  } = {},
+  handlers: ProjectViewTestHandlers = {},
 ) {
   return render(projectViewElement(renderConfig, renderProject, renderAgents, handlers));
 }
@@ -3771,15 +3839,7 @@ function projectViewElement(
     { id: 'agent-1', name: 'OpenCode', bin: 'opencode', available: true, models: [] },
     { id: 'byok-opencode', name: 'BYOK OpenCode', bin: 'opencode', available: true, models: [] },
   ],
-  handlers: {
-    onModeChange?: (mode: 'daemon' | 'api') => void;
-    onAgentChange?: (agentId: string) => void;
-    onOpenSettings?: (section?: SettingsSection) => void;
-    onOpenAmrSettings?: () => void;
-    onArmAmrAuthRetryContinuation?: (
-      continuation: Omit<AmrAuthRetryContinuation, 'accountIdAtArm' | 'createdAtMs'>,
-    ) => void;
-  } = {},
+  handlers: ProjectViewTestHandlers = {},
 ) {
   return (
     <ProjectView
@@ -3794,6 +3854,7 @@ function projectViewElement(
       onModeChange={handlers.onModeChange ?? (() => {})}
       onAgentChange={handlers.onAgentChange ?? (() => {})}
       onAgentModelChange={() => {}}
+      onNewConversationExecutionSelectionChange={handlers.onNewConversationExecutionSelectionChange}
       onRefreshAgents={() => {}}
       onOpenSettings={handlers.onOpenSettings ?? (() => {})}
       onOpenAmrSettings={handlers.onOpenAmrSettings}

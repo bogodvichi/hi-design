@@ -14,6 +14,9 @@ export function queueLibraryAttachments(projectId: string, conversationId: strin
   const byPath = new Map([...previous, ...attachments].map(item => [item.path, item]));
   sessionStorage.setItem(storageKey, JSON.stringify([...byPath.values()]));
 }
+export function readLibraryAttachments(draftKey?: string): ChatAttachment[] {
+  return draftKey ? read(key(draftKey)) : [];
+}
 export function takeLibraryAttachments(draftKey?: string): ChatAttachment[] {
   if (!draftKey) return [];
   const storageKey = key(draftKey);
