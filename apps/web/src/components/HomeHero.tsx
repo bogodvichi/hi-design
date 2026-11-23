@@ -157,6 +157,7 @@ export interface ExamplePromptInfo {
 }
 
 interface Props {
+  showLogo?: boolean;
   getResourceOrder?: (key: string) => number;
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
@@ -382,6 +383,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   {
     getResourceOrder,
     workspaceContext = null,
+    showLogo = true,
     active = true,
     prompt,
     onPromptChange,
@@ -1385,9 +1387,9 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           static wordmark is now a WebGL pixel-scan effect (round 7) — the
           title heading below it is dropped too, since the animated wordmark
           alone carries the brand moment. */}
-      <span className="home-hero__logo-wrap">
+      {showLogo ? <span className="home-hero__logo-wrap">
         <PixelScanLogo active={active} animate={animationsRequested} className="home-hero__logo home-hero__logo--tiles" />
-      </span>
+      </span> : null}
 
       {/* Capsule type row: the 10 top-level create-scenario types as pill chips above
           the composer (per product — replaces the fanned card carousel); the
