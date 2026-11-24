@@ -157,7 +157,7 @@ export interface ExamplePromptInfo {
 }
 
 interface Props {
-  showLogo?: boolean;
+  taskDraft?: boolean;
   getResourceOrder?: (key: string) => number;
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
@@ -277,6 +277,11 @@ interface Props {
   onChangeDefaultGitBranch?: (value: ProjectDefaultGitBranch | null) => void;
   /** Opens the existing create-team / new-project dialog from the working-directory panel. */
   onOpenNewTeam?: () => void;
+  /** Initial project selection for a team task draft, until the user changes or clears it. */
+  defaultSelectedProject?: {
+    workspaceId: string;
+    workspaceName?: string;
+  } | null;
   onPickWorkingDir?: () => Promise<string | null> | string | null | void;
   onPickLocalCodeDir?: () => Promise<string | null> | string | null | void;
   onSelectRecentWorkingDir?: (dir: string) => void;
@@ -383,7 +388,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   {
     getResourceOrder,
     workspaceContext = null,
-    showLogo = true,
+    taskDraft = false,
     active = true,
     prompt,
     onPromptChange,
@@ -466,6 +471,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     workingDir = null,
     recentDirs = [],
     defaultGitBranch = null,
+    defaultSelectedProject = null,
     onChangeDefaultGitBranch,
     onOpenNewTeam,
     onPickWorkingDir,
@@ -497,6 +503,10 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
   useEffect(() => {
     function syncHomeFolderWorkspaceId() {
+      if (taskDraft) {
+        setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
+        return;
+      }
       try {
         const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
         const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
@@ -512,7 +522,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       window.removeEventListener('storage', syncHomeFolderWorkspaceId);
       window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspaceId);
     };
-  }, [workspaceContext?.workspaceId]);
+  }, [taskDraft, workspaceContext?.workspaceId]);
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
@@ -1387,7 +1397,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           static wordmark is now a WebGL pixel-scan effect (round 7) — the
           title heading below it is dropped too, since the animated wordmark
           alone carries the brand moment. */}
-      {showLogo ? <span className="home-hero__logo-wrap">
+      {!taskDraft ? <span className="home-hero__logo-wrap">
         <PixelScanLogo active={active} animate={animationsRequested} className="home-hero__logo home-hero__logo--tiles" />
       </span> : null}
 
@@ -1967,6 +1977,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               recentDirs={recentDirs}
               enableProjectSelection
               onOpenNewTeam={onOpenNewTeam}
+              defaultSelectedProject={defaultSelectedProject}
+              onClearProjectSelection={() => onChangeDefaultGitBranch?.(null)}
               onPickDirectory={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -2004,7 +2016,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         {onDesignSystemChange && onPickWorkingDir ? (
             <span className="home-hero__workdir-divider" aria-hidden />
           ) : null}
-          <FolderContextTag active={active} />
+          {!taskDraft ? <FolderContextTag active={active} /> : null}
       </div>
     ) : null}
     </ComposerSurface>

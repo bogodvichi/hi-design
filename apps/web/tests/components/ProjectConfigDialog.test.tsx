@@ -135,6 +135,58 @@ describe('ProjectConfigDialog', () => {
     expect(openIrdmsProjectMock).toHaveBeenCalledWith('IR-123');
   });
 
+  it('requires confirmation before changing the linked IRDMS project', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/hdw/api/team/team-1') {
+        return Response.json({
+          code: 0,
+          data: {
+            workspace_name: 'Local fallback',
+            description: '',
+            irdms_project_id: 'IR-123',
+          },
+        });
+      }
+      expect(url).toBe('/api/hik/irdms/projectInfo');
+      expect(JSON.parse(String(init?.body))).toEqual({ irdmsProjectId: 'IR-123' });
+      return Response.json({
+        ok: true,
+        data: {
+          projName: 'IRDMS source name',
+          introDuction: 'IRDMS source description',
+        },
+      });
+    }));
+    const onChangeProject = vi.fn();
+
+    renderProjectConfig({
+      workspaceContext: { ...workspaceContext, workspaceKind: 'irdms' },
+      onChangeProject,
+    });
+
+    await screen.findByText('IRDMS项目');
+    fireEvent.click(screen.getByRole('button', { name: '更换项目' }));
+
+    const confirmDialog = await screen.findByTestId('change-irdms-confirm-dialog');
+    expect(within(confirmDialog).getByText('更换 IRDMS 项目')).toBeTruthy();
+    expect(within(confirmDialog).getByText(
+      '更换后，源项目信息和成员配置将被新项目对应内容替换；项目内容、Git 配置和已保存设置会保留。确定继续吗？',
+    )).toBeTruthy();
+    expect((screen.getByRole('button', { name: '关闭' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onChangeProject).not.toHaveBeenCalled();
+
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '取消' }));
+    expect(screen.queryByTestId('change-irdms-confirm-dialog')).toBeNull();
+    expect(onChangeProject).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '更换项目' }));
+    const openedConfirmDialog = await screen.findByTestId('change-irdms-confirm-dialog');
+    fireEvent.click(within(openedConfirmDialog).getByRole('button', { name: '更换' }));
+    expect(onChangeProject).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('change-irdms-confirm-dialog')).toBeNull();
+  });
+
   it('requires a non-empty project name before saving', async () => {
     const fetchMock = vi.fn(async () => Response.json({
       code: 0,

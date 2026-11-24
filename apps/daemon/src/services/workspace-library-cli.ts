@@ -3,16 +3,17 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { WORKSPACE_LIBRARY_MAX_BYTES, type WorkspaceLibraryOperation, type WorkspaceLibraryListResponse, type WorkspaceLibraryBatchResponse, type WorkspaceLibraryReferenceResponse } from '@open-design/contracts';
+import { WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, type WorkspaceLibraryOperation, type WorkspaceLibraryListResponse, type WorkspaceLibraryBatchResponse, type WorkspaceLibraryReferenceResponse, type WorkspaceLibraryRevisionRequest, type WorkspaceLibraryRevisionResponse, type WorkspaceLibraryRevisionDraftRequest, type WorkspaceLibraryRevisionDraftResponse } from '@open-design/contracts';
 
 export async function runWorkspaceLibraryCli(args: string[], resolveBase: (flags: Record<string, unknown>) => Promise<string>): Promise<void> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     workspace: { type: 'string' }, parent: { type: 'string' }, name: { type: 'string' }, query: { type: 'string' }, out: { type: 'string' },
     project: { type: 'string' }, member: { type: 'string' }, new: { type: 'string' }, 'prompt-file': { type: 'string' }, json: { type: 'boolean' }, help: { type: 'boolean' },
+    generate: { type: 'boolean' }, conversation: { type: 'string' },
   } });
   const [command, ...inputs] = positionals;
   if (values.help || !command) {
-    console.log('od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|batch> --workspace <id> [--json]\n'
+    console.log('od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]\n'
       + 'upload <file|directory>... [--parent <folder>]   Upload up to 100 MiB total\n'
       + 'mkdir <name> [--parent <folder>]              Create a folder\n'
       + 'link <url> --name <name> [--parent <folder>]   Add an external link\n'
@@ -21,6 +22,8 @@ export async function runWorkspaceLibraryCli(args: string[], resolveBase: (flags
       + 'delete <id>...                              Permanently delete materials\n'
       + 'download <id> --out <file>                   Download a material\n'
       + 'reference <id>... --member <id> --project <id> | --new <name>\n'
+      + 'revision <content> | --prompt-file <path|->   Append a manual revision record\n'
+      + 'revision --generate --project <id> --conversation <id> --member <id>   Generate a draft without saving\n'
       + 'batch --prompt-file <path|->                Submit JSON {operations:[...]}');
     return;
   }
@@ -36,6 +39,22 @@ export async function runWorkspaceLibraryCli(args: string[], resolveBase: (flags
   if (command === 'list') {
     const body: WorkspaceLibraryListResponse = await request(`${url}?q=${encodeURIComponent(values.query || '')}`);
     console.log(JSON.stringify({ ...body, items: body.items.filter(item => item.matchesQuery !== false) }, null, 2)); return;
+  }
+  if (command === 'revision') {
+    if (values.generate) {
+      if (!values.project || !values.conversation || !values.member) throw new Error('revision --generate requires --project, --conversation and --member');
+      const body: WorkspaceLibraryRevisionDraftRequest = { workspaceId: values.workspace, conversationId: values.conversation };
+      const result: WorkspaceLibraryRevisionDraftResponse = await request(`${base}/api/projects/${encodeURIComponent(values.project)}/library-revision-draft`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-od-workspace-id': values.workspace, 'x-od-workspace-member-id': values.member, 'x-od-workspace-type': 'team' }, body: JSON.stringify(body),
+      });
+      console.log(JSON.stringify(result, null, 2)); return;
+    }
+    const content = (values['prompt-file'] ? values['prompt-file'] === '-' ? readFileSync(0, 'utf8') : await readFile(values['prompt-file'], 'utf8') : inputs.join(' ')).trim();
+    if (!content) throw new Error('revision requires content or --prompt-file');
+    if (content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS) throw new Error(`revision supports up to ${WORKSPACE_LIBRARY_REVISION_MAX_CHARS} characters`);
+    const body: WorkspaceLibraryRevisionRequest = { content };
+    const result: WorkspaceLibraryRevisionResponse = await request(`${url}/revisions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    console.log(JSON.stringify(result, null, 2)); return;
   }
   if (command === 'download') {
     if (!inputs[0] || !values.out) throw new Error('download requires an id and --out');
