@@ -77,8 +77,10 @@ export function renderProjectGitWorktreeHint(
     'Managed Git worktree rule:',
     `This project is a sparse Git worktree for repository ${JSON.stringify(repositoryUrl)}.`,
     `Its only writable task branch is ${JSON.stringify(taskBranch)}.`,
+    'The daemon stages deliverable changes automatically, but it does not auto-commit them.',
     `All commits and pushes must go to ${taskBranch}. Do not create, switch to, or push another branch (including feat/*).`,
-    `For an MR or PR, use ${taskBranch} as the source branch and ${JSON.stringify(branch)} as the target branch. If ${taskBranch} is not on the remote, push it and set upstream first.`,
+    `For an MR or PR, use ${taskBranch} as the source branch and ${JSON.stringify(branch)} as the target branch. If a commit message was not supplied, ask the user for one before committing.`,
+    `After the user confirms the commit message, commit on ${taskBranch}; if ${taskBranch} is not on the remote, push it and set upstream first.`,
     `Never push to or modify ${JSON.stringify(branch)} directly.`,
     'Keep sparse checkout enabled; do not materialize unrelated upstream files into this worktree.',
   ].join('\n');

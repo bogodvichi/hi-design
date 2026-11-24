@@ -50,8 +50,8 @@ export const projectFileWriteTestHooks = {
   afterCommit: null as null | ((write: { safeName: string; target: string; body: Buffer | string }) => Promise<void> | void),
 };
 
-const PROJECT_GIT_COMMIT_TIMEOUT_MS = 120_000;
-const projectGitCommitQueues = new Map<string, Promise<void>>();
+const PROJECT_GIT_STAGE_TIMEOUT_MS = 120_000;
+const projectGitStageQueues = new Map<string, Promise<void>>();
 const execFileAsync = promisify(execFile);
 
 function createLazyArchiveFileStream(filePath: string): Readable {
@@ -308,11 +308,10 @@ export async function deleteProjectFolder(projectsRoot, projectId, name, metadat
     throw err;
   }
   await rm(target, { recursive: true, force: true });
-  await commitProjectGitWorktreeOutput(
+  await stageProjectGitWorktreeOutput(
     projectsRoot,
     projectId,
     metadata,
-    `delete folder ${safeName}`,
   );
 }
 
@@ -1050,7 +1049,7 @@ export async function writeProjectFile(
     artifactManifest: persistedManifest,
   };
   if (stubGuardWarning) result.stubGuardWarning = stubGuardWarning;
-  await commitProjectGitWorktreeOutput(projectsRoot, projectId, metadata, `update ${safeName}`);
+  await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
   return result;
 }
 
@@ -1114,11 +1113,10 @@ export async function reconcileHtmlArtifactManifest(projectsRoot, projectId, nam
   );
   if (!validated.ok || !validated.value) return null;
   await writeFile(manifestTarget, JSON.stringify(validated.value, null, 2));
-  await commitProjectGitWorktreeOutput(
+  await stageProjectGitWorktreeOutput(
     projectsRoot,
     projectId,
     metadata,
-    `reconcile ${safeName} artifact manifest`,
   );
   return validated.value;
 }
@@ -1149,7 +1147,7 @@ export async function deleteProjectFile(projectsRoot, projectId, name, metadata?
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
   await unlink(file);
-  await commitProjectGitWorktreeOutput(projectsRoot, projectId, metadata, `delete ${sanitizePath(name)}`);
+  await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
 }
 
 export async function renameProjectFile(projectsRoot, projectId, fromName, toName, metadata?) {
@@ -1215,11 +1213,10 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
   await renameFilePath(source, targetPath, { noOverwrite: true });
   await commitArtifactManifestRename(manifestRename, newName);
   await updateArtifactManifestRefsForRename(dir, oldName, newName);
-  await commitProjectGitWorktreeOutput(
+  await stageProjectGitWorktreeOutput(
     projectsRoot,
     projectId,
     metadata,
-    `rename ${oldName} to ${newName}`,
   );
 
   const st = await stat(targetPath);
@@ -1250,40 +1247,22 @@ async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
   }
 }
 
-async function hasProjectGitWorktreeStagedChanges(
-  worktreeRoot: string,
-  outputDir: string,
-): Promise<boolean> {
-  try {
-    await execFileAsync('git', ['diff', '--cached', '--quiet', '--', outputDir], {
-      cwd: worktreeRoot,
-      timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
-      windowsHide: true,
-    });
-    return false;
-  } catch (error) {
-    if ((error as { code?: unknown }).code === 1) return true;
-    throw error;
-  }
-}
-
 async function hasProjectGitWorktreeChanges(
   worktreeRoot: string,
   outputDir: string,
 ): Promise<boolean> {
   const { stdout } = await execFileAsync('git', ['status', '--porcelain', '--', outputDir], {
     cwd: worktreeRoot,
-    timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
+    timeout: PROJECT_GIT_STAGE_TIMEOUT_MS,
     windowsHide: true,
   });
   return stdout.trim().length > 0;
 }
 
-async function commitProjectGitWorktreeOutput(
+async function stageProjectGitWorktreeOutput(
   projectsRoot: string,
   projectId: string,
   metadata: unknown,
-  action: string,
 ): Promise<void> {
   if (!usesProjectGitWorktree(metadata)) return;
 
@@ -1292,9 +1271,9 @@ async function commitProjectGitWorktreeOutput(
   const queueKey = process.platform === 'win32'
     ? path.resolve(worktreeRoot).toLowerCase()
     : path.resolve(worktreeRoot);
-  const previousCommit = projectGitCommitQueues.get(queueKey) ?? Promise.resolve();
-  const commitTask = (async () => {
-    await previousCommit.catch(() => undefined);
+  const previousStage = projectGitStageQueues.get(queueKey) ?? Promise.resolve();
+  const stageTask = (async () => {
+    await previousStage.catch(() => undefined);
 
     // `prepareProjectGitWorktree` attaches this admin path. Without it, the
     // worktree is not ready yet, and Git discovery must not fall through to a
@@ -1307,53 +1286,30 @@ async function commitProjectGitWorktreeOutput(
     await execFileAsync(
       'git',
       [
-        '-c', 'user.name=Hi Design',
-        '-c', 'user.email=hi-design@local',
-        '-c', 'commit.gpgsign=false',
         'add', '--all', '--', relativeOutputDir,
       ],
       {
         cwd: worktreeRoot,
-        timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
-        windowsHide: true,
-      },
-    );
-    if (!(await hasProjectGitWorktreeStagedChanges(worktreeRoot, relativeOutputDir))) return;
-
-    await execFileAsync(
-      'git',
-      [
-        '-c', 'user.name=Hi Design',
-        '-c', 'user.email=hi-design@local',
-        '-c', 'commit.gpgsign=false',
-        'commit',
-        '--no-verify',
-        '--only',
-        '-m', action,
-        '--', relativeOutputDir,
-      ],
-      {
-        cwd: worktreeRoot,
-        timeout: PROJECT_GIT_COMMIT_TIMEOUT_MS,
+        timeout: PROJECT_GIT_STAGE_TIMEOUT_MS,
         windowsHide: true,
       },
     );
   })()
     .catch((error) => {
       console.error(
-        `[project-git-worktree] auto-commit failed for ${projectId}: ${
+        `[project-git-worktree] auto-stage failed for ${projectId}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
     })
     .finally(() => {
-      if (projectGitCommitQueues.get(queueKey) === commitTask) {
-        projectGitCommitQueues.delete(queueKey);
+      if (projectGitStageQueues.get(queueKey) === stageTask) {
+        projectGitStageQueues.delete(queueKey);
       }
     });
 
-  projectGitCommitQueues.set(queueKey, commitTask);
-  await commitTask;
+  projectGitStageQueues.set(queueKey, stageTask);
+  await stageTask;
 }
 
 async function renameFilePath(source, target, opts = {}) {

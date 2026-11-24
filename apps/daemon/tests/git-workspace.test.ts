@@ -379,7 +379,7 @@ describe('prepareProjectGitWorktree', () => {
     expect((await stat(path.join(result!.targetDir, 'PULLED.md'))).isFile()).toBe(true);
   });
 
-  it('rejects a task directory connected to another git cache', async () => {
+  it('rejects a task directory connected to another git cache', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');

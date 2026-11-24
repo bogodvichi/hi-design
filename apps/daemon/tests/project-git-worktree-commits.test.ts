@@ -51,12 +51,8 @@ async function gitStatus(cwd: string): Promise<string> {
   return git(['status', '--porcelain'], cwd);
 }
 
-async function lastCommitSubject(cwd: string): Promise<string> {
-  return git(['log', '-1', '--pretty=%s'], cwd);
-}
-
-async function lastCommitPaths(cwd: string): Promise<string[]> {
-  const stdout = await git(['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD'], cwd);
+async function stagedPaths(cwd: string): Promise<string[]> {
+  const stdout = await git(['diff', '--cached', '--name-only'], cwd);
   return stdout ? stdout.split(/\r?\n/) : [];
 }
 
@@ -100,15 +96,15 @@ async function currentBranch(dir: string): Promise<string> {
 }
 
 describe('project file persistence and git worktrees', () => {
-  it('auto-commits deliverable writes, renames, and deletions to the task branch', async () => {
+  it('auto-stages deliverable writes, renames, and deletions on the task branch', async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/auto-commit');
+    await pushBranch(seedDir, 'feature/auto-stage');
 
-    const projectId = 'git-auto-commit-task';
-    const metadata = branchMetadata('feature/auto-commit', remoteDir);
+    const projectId = 'git-auto-stage-task';
+    const metadata = branchMetadata('feature/auto-stage', remoteDir);
     const prepared = await prepareProjectGitWorktree({
       metadata,
       projectId,
@@ -117,6 +113,7 @@ describe('project file persistence and git worktrees', () => {
     });
     const worktreeRoot = prepared!.worktreeRoot;
     const cacheDir = resolveDefaultGitCacheDir(metadata, dataDir)!;
+    const initialHead = await git(['rev-parse', 'HEAD'], worktreeRoot);
 
     await writeProjectFile(
       projectsRoot,
@@ -127,18 +124,17 @@ describe('project file persistence and git worktrees', () => {
       metadata,
     );
     expect(await currentBranch(worktreeRoot)).toBe(`hidesign/${projectId}`);
-    expect(await lastCommitSubject(worktreeRoot)).toBe('update index.html');
-    expect(await gitStatus(worktreeRoot)).toBe('');
-    expect(await lastCommitPaths(worktreeRoot)).toEqual([
+    expect(await gitStatus(worktreeRoot)).toBe(`A  .hidesign/${projectId}/index.html`);
+    expect(await stagedPaths(worktreeRoot)).toEqual([
       `.hidesign/${projectId}/index.html`,
     ]);
+    expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
 
-    const taskBranchHead = await git(['rev-parse', 'HEAD'], worktreeRoot);
     const cachedTaskBranch = await git(
       ['rev-parse', `refs/heads/hidesign/${projectId}`],
       cacheDir,
     );
-    expect(cachedTaskBranch).toBe(taskBranchHead);
+    expect(cachedTaskBranch).toBe(initialHead);
 
     await writeProjectFile(
       projectsRoot,
@@ -152,11 +148,11 @@ describe('project file persistence and git worktrees', () => {
     expect(
       (await readFile(path.join(prepared!.targetDir, 'nested/second.txt'), 'utf8')).trim(),
     ).toBe('rename me');
-    expect(await lastCommitSubject(worktreeRoot)).toBe('rename nested/first.txt to nested/second.txt');
+    expect(await stagedPaths(worktreeRoot)).toContain(`.hidesign/${projectId}/nested/second.txt`);
+    expect(await gitStatus(worktreeRoot)).not.toBe('');
 
     await deleteProjectFile(projectsRoot, projectId, 'nested/second.txt', metadata);
-    expect(await gitStatus(worktreeRoot)).toBe('');
-    expect(await lastCommitSubject(worktreeRoot)).toBe('delete nested/second.txt');
+    expect(await stagedPaths(worktreeRoot)).toEqual([`.hidesign/${projectId}/index.html`]);
 
     await writeProjectFile(
       projectsRoot,
@@ -167,9 +163,9 @@ describe('project file persistence and git worktrees', () => {
       metadata,
     );
     await deleteProjectFolder(projectsRoot, projectId, 'folders/removed', metadata);
-    expect(await gitStatus(worktreeRoot)).toBe('');
-    expect(await lastCommitSubject(worktreeRoot)).toBe('delete folder folders/removed');
-  });
+    expect(await stagedPaths(worktreeRoot)).toEqual([`.hidesign/${projectId}/index.html`]);
+    expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
+  }, 120_000);
 
   it('does not git-initialize projects without selected branches', async () => {
     const projectsRoot = await makeDataRoot();

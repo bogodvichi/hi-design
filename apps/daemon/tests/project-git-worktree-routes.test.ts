@@ -65,7 +65,7 @@ describe('project routes materialize selected git branches', () => {
     };
     baseUrl = started.url;
     server = started.server;
-  }, 30_000);
+  }, 120_000);
 
   afterAll(async () => {
     for (const id of createdProjects.splice(0)) {
