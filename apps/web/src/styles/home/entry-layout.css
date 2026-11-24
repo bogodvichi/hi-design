@@ -10,7 +10,17 @@
    actions, so the entry view does not render `AppChromeHeader`. */
 .entry-shell--no-header {
   grid-template-rows: minmax(0, 1fr);
+}
+
+.entry-shell--no-header,
+.settings-page-shell {
   --entry-rail-width: 228px;
+  --entry-rail-panel-margin: 10px;
+  --entry-rail-panel-padding-top: 10px;
+  --entry-rail-panel-padding-bottom: 5px;
+  --entry-rail-content-inset: 8px;
+  --entry-rail-row-gap: 8px;
+  --entry-rail-panel-border: 1px;
 }
 
 /* `.entry-shell` is always mounted inside `.workspace-shell__body`, which
@@ -102,11 +112,11 @@
   /* Top margin 0: the tab bar already contributes a 10px gap below the tabs
      (its bottom padding), so the single visible gap between the tabs and this
      rail card stays 10px instead of doubling to 20 (tab 10 + rail 10). */
-  margin: 0 10px 10px;
+  margin: 0 var(--entry-rail-panel-margin) var(--entry-rail-panel-margin);
   /* Bottom padding trimmed 12 → 5 so the account row's gap to the panel's
      bottom edge (trigger padding 4 + footer padding 6 + 5 + 1px stroke = 16px)
      matches its 16px left/right inset. */
-  padding: 10px 0 5px;
+  padding: var(--entry-rail-panel-padding-top) 0 var(--entry-rail-panel-padding-bottom);
   position: relative;
   /* Keep the search surface separate from the solid sidebar background. */
   --rail-surface: rgba(255, 255, 255, 0.65);
@@ -114,7 +124,7 @@
   -webkit-backdrop-filter: var(--material-thin-backdrop);
   backdrop-filter: var(--material-thin-backdrop);
   /* Shared light outline for the home rail, chat rail and settings card. */
-  border: 1px solid color-mix(in srgb, var(--border) 66%, transparent);
+  border: var(--entry-rail-panel-border) solid color-mix(in srgb, var(--border) 66%, transparent);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-surface);
 }
@@ -277,11 +287,10 @@
    column, so it is separated from the main content by the panel's margin +
    shadow instead of a seam. */
 .entry-nav-rail__group {
-  --entry-rail-content-inset: 8px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 8px;
+  gap: var(--entry-rail-row-gap);
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -791,7 +800,8 @@
   background: transparent;
   border-color: transparent;
 }
-.entry-nav-rail__btn {
+.entry-nav-rail__btn,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back) {
   appearance: none;
   width: 100%;
   height: 33px;
@@ -835,17 +845,21 @@
   border-radius: 999px;
   background: var(--red);
 }
-.entry-nav-rail__btn-icon > svg {
+.entry-nav-rail__btn-icon > svg,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back) > svg {
   width: 18px;
   height: 18px;
 }
 /* Every glyph in remixicon.ttf has a zero left side bearing (ink hugs x=0), so
    each icon renders ~0.8px left of its box centre — most obvious on asymmetric
    marks (share / kanban / settings). Nudge the rail icons right to centre them. */
-.entry-nav-rail__btn-icon .od-icon {
+.entry-nav-rail__btn-icon .od-icon,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back) > .od-icon {
   transform: translateX(0.8px);
 }
-.entry-nav-rail__btn-label {
+.entry-nav-rail__btn-label,
+:where(.settings-page-shell) .settings-nav-item strong,
+:where(.settings-page-shell) .settings-page-back span {
   font-size: 13px;
   font-weight: 400;
   white-space: nowrap;
@@ -1066,23 +1080,27 @@
   margin: 15px 10px 5px;
   background: var(--border-soft, rgba(0, 0, 0, 0.08));
 }
-.entry-nav-rail__btn:not(.is-active):hover {
+.entry-nav-rail__btn:not(.is-active):hover,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back):not(.active):hover {
   /* Only the fill changes on hover — the label keeps its resting color so
      text doesn't shift tone under the pointer. */
   background: color-mix(in srgb, var(--text) 5%, transparent);
   border-color: transparent;
 }
-.entry-nav-rail__btn.is-active {
+.entry-nav-rail__btn.is-active,
+:where(.settings-page-shell) .settings-nav-item.active {
   /* Strong text and matching neutral icons on the selected gray surface. */
   background: var(--bg-subtle);
   color: var(--text-strong);
   border-color: transparent;
 }
-.entry-nav-rail__btn.is-active:hover {
+.entry-nav-rail__btn.is-active:hover,
+:where(.settings-page-shell) .settings-nav-item.active:hover {
   background: var(--bg-subtle);
   border-color: transparent;
 }
-.entry-nav-rail__btn:focus-visible {
+.entry-nav-rail__btn:focus-visible,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

@@ -85,7 +85,7 @@
 }
 /* Single-line top toolbar: left = up + refresh + breadcrumbs, right = file actions. */
 .df-topbar {
-  margin-block: 0 4px;
+  margin-block: 0;
   margin-inline: var(--spacing-12, 12px) var(--workspace-toolbar-end-inset, 12px);
   /* Vertical padding gives each action button's hover tint room to breathe so
      the rounded box reads as a contained pill instead of bleeding into the tab
@@ -254,7 +254,7 @@
   flex-wrap: wrap;
   /* .df-body already owns the page inset. Keep this bar on that same
      content baseline instead of applying a second horizontal inset. */
-  padding: 8px 0 10px;
+  padding: 0 0 10px;
 }
 .df-section { display: flex; flex-direction: column; gap: 0; }
 .df-section + .df-section { margin-top: 0; }

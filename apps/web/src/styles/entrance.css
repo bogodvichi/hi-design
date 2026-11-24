@@ -129,10 +129,12 @@
    Nav rail
    ================================================================ */
 
-.entry-nav-rail__btn {
+.entry-nav-rail__btn,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back) {
   transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 100ms var(--ease-out);
 }
-.entry-nav-rail__btn:active:not(:disabled) {
+.entry-nav-rail__btn:active:not(:disabled),
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back):active:not(:disabled) {
   transform: scale(0.97);
 }
 
