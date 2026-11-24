@@ -619,6 +619,7 @@ onCopySharedProject,
  const [blankTask, setBlankTask] = useState<{
    target: BlankTaskTarget;
  } | null>(null);
+ const blankTaskTarget = blankTask?.target;
  const view: EntryViewKind = blankTask ? 'home' : entryRoute.view;
  const homeViewIsActive = active && view === 'home';
  // The one shared workspace context. Any non-null context is a real workspace
@@ -1837,7 +1838,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
 
  const homeView = (
    <HomeView
-     key={blankTask ? `blank-task:${blankTask.sourcePath}` : 'home'}
+     key={blankTask ? 'blank-task' : 'home'}
      taskDraft={blankTask !== null}
      isActive={homeViewIsActive}
      projects={homeProjectsList}
@@ -1882,7 +1883,8 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    return (
      <TaskDraftView
        workspaceName={blankTaskTarget?.targetWorkspaceId
-         ? (workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext.workspaceName : null) || t('entry.navTeamSection')
+         ? blankTaskTarget.workspaceName
+           || ((workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext?.workspaceName : null) || t('entry.navTeamSection'))
          : t('entry.navDrafts')}
        onBack={() => navigate(entryRoute)}
      >
@@ -2003,18 +2005,18 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
              <HomeView
                key={blankTask ? 'blank-task' : 'home'}
                taskDraft={blankTask !== null}
-                taskDraftWorkspaceId={blankTask?.target.targetWorkspaceId ?? null}
-                taskDraftWorkspaceName={blankTask?.target.workspaceName ?? null}
-                taskDraftFolder={blankTask?.target.folderId
+                 taskDraftWorkspaceId={blankTaskTarget?.targetWorkspaceId ?? null}
+                 taskDraftWorkspaceName={blankTaskTarget?.workspaceName ?? null}
+                 taskDraftFolder={blankTaskTarget?.folderId
                   ? {
-                      folderId: blankTask.target.folderId,
-                      folderPath: blankTask.target.folderPath,
+                       folderId: blankTaskTarget.folderId,
+                       folderPath: blankTaskTarget.folderPath,
                     }
                   : null}
                isActive={homeViewIsActive}
                projects={homeProjectsList}
                projectsLoading={projectsLoading}
-               onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTask?.target)}
+               onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
                onOpenProject={onOpenProject}
                onViewAllProjects={() => changeView('projects')}
                onDuplicateProject={onDuplicateProject}
