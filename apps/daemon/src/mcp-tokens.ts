@@ -223,6 +223,18 @@ export async function setToken(
   });
 }
 
+/** A late refresh must not recreate credentials cleared by disconnect or replace a newer grant. */
+export async function replaceTokenIfCurrent(dataDir: string, serverId: string, current: StoredMcpToken, next: StoredMcpToken): Promise<boolean> {
+  return withLock(dataDir, async () => {
+    const file = await readTokensFile(dataDir);
+    const stored = file.servers[serverId];
+    if (!stored || stored.accessToken !== current.accessToken || stored.refreshToken !== current.refreshToken) return false;
+    file.servers[serverId] = next;
+    await writeTokensFile(dataDir, file);
+    return true;
+  });
+}
+
 /** Atomically delete the stored token for `serverId`. No-op when absent. */
 export async function clearToken(
   dataDir: string,

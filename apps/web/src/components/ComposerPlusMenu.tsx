@@ -16,7 +16,6 @@ import type {
 } from '@open-design/contracts';
 import { useI18n, useT } from '../i18n';
 import { localizeSkillName } from '../i18n/content';
-import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
 import { resolveFlyoutSide } from './composer-flyout-placement';
 import { skillMatchesQuery } from '../runtime/design-toolbox';
 import { Icon, type IconName } from './Icon';
@@ -198,8 +197,9 @@ export interface ComposerPlusMenuProps {
   /** Opens a native folder picker and stages the folder as local code context. */
   onLinkLocalCode?: () => void;
 
-  /** Opens the "Select from library" picker; omit to hide the row. */
-  onSelectFromLibrary?: () => void;
+  /** Opens the current project’s materials picker. */
+  onAttachLibraryFiles?: () => void;
+  attachLibraryPending?: boolean;
 
   /** Opens the "Import from Figma" dialog (offline .fig decode or a Figma
    *  URL → webpage); omit to hide the row. */
@@ -301,7 +301,8 @@ export function ComposerPlusMenu({
   onSkillsOpen,
   onMcpOpen,
   onLinkLocalCode,
-  onSelectFromLibrary,
+  onAttachLibraryFiles,
+  attachLibraryPending,
   onImportFigma,
   renderToolbox,
   toolboxLabel,
@@ -569,8 +570,25 @@ export function ComposerPlusMenu({
               size={15}
               className="plus-menu__item-icon"
             />
-            <span>{t('chat.attachAria')}</span>
+            <span>{t('chat.plus.attachFiles')}</span>
           </button>
+          {onAttachLibraryFiles || attachLibraryPending ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="plus-menu__item"
+              data-testid="composer-plus-library"
+              disabled={!onAttachLibraryFiles}
+              aria-busy={attachLibraryPending || undefined}
+              onClick={() => {
+                close();
+                onAttachLibraryFiles?.();
+              }}
+            >
+              <Icon name="file" size={15} className="plus-menu__item-icon" />
+              <span>{t('chat.plus.attachLibraryFiles')}</span>
+            </button>
+          ) : null}
           {onReferenceProject ? (
             <button
               type="button"
@@ -597,7 +615,7 @@ export function ComposerPlusMenu({
                 onLinkLocalCode();
               }}
             >
-              <Icon name="folder" size={15} className="plus-menu__item-icon" />
+              <Icon name="file-code" size={15} className="plus-menu__item-icon" />
               <span>{t('chat.plus.linkLocalCode')}</span>
             </button>
           ) : null}
@@ -611,21 +629,6 @@ export function ComposerPlusMenu({
             >
               {renderToolbox(close)}
             </PlusSubmenuRow>
-          ) : null}
-          {LIBRARY_UI_VISIBLE && onSelectFromLibrary ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="plus-menu__item"
-              data-testid="composer-plus-library"
-              onClick={() => {
-                close();
-                onSelectFromLibrary();
-              }}
-            >
-              <Icon name="layers-filled" size={15} className="plus-menu__item-icon" />
-              <span>{t('chat.selectFromLibrary')}</span>
-            </button>
           ) : null}
           <PlusSubmenuRow
            label={t('homeHero.selectSkill')}

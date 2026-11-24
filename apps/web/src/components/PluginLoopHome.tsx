@@ -32,6 +32,8 @@ import { trackPluginLoopClick } from '../analytics/events';
 import { navigate } from '../router';
 import { useWorkspaceContext } from '../collab/useWorkspaceContext';
 
+import type { PendingLibraryFiles } from './workspace-library-model';
+
 export interface PluginLoopSubmit {
   prompt: string;
   pluginId: string | null;
@@ -81,6 +83,7 @@ export interface PluginLoopSubmit {
   // Files staged on Home before the project exists. App uploads them
   // into the created project's Design Files before the first auto-send.
   attachments?: File[];
+  libraryFiles?: PendingLibraryFiles;
   examplePromptContext?: { title: string; artifactType: string; brief: Record<string, string> };
 }
 

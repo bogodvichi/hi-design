@@ -1,7 +1,6 @@
-/* Transparent entry placeholders exposed the body wash during task switches.
-   The route owns its neutral ground before ProjectView's lazy frame mounts. */
+/* Keep the neutral ground visible while the lazy task view loads. */
 :global(html):has(:global(.workspace-shell[data-client-type]) > :global(.workspace-shell__body) > .taskSurface) {
-  --task-surface-ground: var(--content-frame-ground, #f3f3f2);
+  --task-surface-ground: var(--content-frame-ground, #F7F7F7);
   --app-wash: var(--task-surface-ground);
 }
 

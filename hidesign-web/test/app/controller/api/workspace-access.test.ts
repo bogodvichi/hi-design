@@ -563,6 +563,14 @@ test('department reads follow the verified organization, never a caller-supplied
   const publish = await fixture(base).call('resource', 'create', { method: 'POST', request: { body: { kind: 'skill', scope: 'department:other' } } });
   assert.equal(publish.ctx.body.error, 'DEPARTMENT_SCOPE_FORBIDDEN');
 });
+test('department publication requires a verified organization even for the literal null scope', async () => {
+  for (const scope of ['department:null', 'department:platform']) {
+    const result = await fixture().call('resource', 'create', { method: 'POST', request: { body: { kind: 'skill', scope } } });
+    assert.equal(result.invoked, false);
+    assert.equal(result.ctx.status, 403);
+    assert.equal(result.ctx.body.error, 'DEPARTMENT_SCOPE_FORBIDDEN');
+  }
+});
 test('migrated resource aliases retain permission checks and never match arbitrary old workspace IDs', async () => {
   const rows = {
     workspace_members: [{ workspace_id: personal, username: 'alice', workspace_member_id: 'personal-alice', role: 'member' }],

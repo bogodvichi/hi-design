@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProjectView } from '../../src/components/ProjectView';
 import { BROWSER_PAGE_ARCHIVE_SCHEMA } from '../../src/components/design-browser-tools';
+import { useI18n } from '../../src/i18n';
 import type { TodoItem } from '../../src/runtime/todos';
 import type {
   AgentInfo,
@@ -71,11 +72,11 @@ type MockChatPaneProps = {
 };
 
 vi.mock('../../src/i18n', () => ({
-  useI18n: () => ({
+  useI18n: vi.fn(() => ({
     locale: 'en',
     setLocale: () => undefined,
     t: (key: string) => key,
-  }),
+  })),
   useT: () => (key: string) => key,
 }));
 
@@ -322,6 +323,7 @@ describe('ProjectView pending prompt seeding', () => {
   beforeEach(() => {
     window.sessionStorage.clear();
     window.localStorage.clear();
+    vi.mocked(useI18n).mockReset();
     mockedListConversations.mockImplementation(async (projectId) => [
       conversation(projectId),
     ]);
@@ -676,7 +678,32 @@ describe('ProjectView pending prompt seeding', () => {
     expect(window.sessionStorage.getItem(`od:auto-send-prompt:${projectId}`)).toBeNull();
   });
 
-  it('checks existing delivery evidence before continuing an old todo snapshot', async () => {
+  it.each([
+    {
+      language: 'en-US',
+      opening: 'Review these items carried over from the previous turn. Their recorded status may be stale.',
+      checkEvidence: 'Compare them with the current files and existing verification evidence before editing, rebuilding, or running checks.',
+      reuseEvidence: 'Reuse passing results that still apply to the current inputs and deliverable.',
+      finishVerified: 'If all items are verified, finish after updating the list and citing the existing evidence.',
+    },
+    {
+      language: 'zh-HK',
+      opening: '请核对上一轮留下的以下待办项。清单记录可能已过时。',
+      checkEvidence: '在编辑文件、重新构建或运行检查前，请先将待办项与当前项目文件及已有的验证证据核对。',
+      reuseEvidence: '复用仍适用于当前输入和交付物的通过结果。',
+      finishVerified: '若所有事项都已核验完成，更新清单并引用现有证据后结束。',
+    },
+  ])('localizes the todo continuation prompt for $language and checks existing evidence', async ({
+    language,
+    opening,
+    checkEvidence,
+    reuseEvidence,
+    finishVerified,
+  }) => {
+    const { I18nProvider, useI18n: useRealI18n } =
+      await vi.importActual<typeof import('../../src/i18n')>('../../src/i18n');
+    vi.mocked(useI18n).mockImplementation(useRealI18n);
+    vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue([language]);
     const assistant: ChatMessage = {
       id: 'dark-mode-delivery',
       role: 'assistant',
@@ -685,7 +712,7 @@ describe('ProjectView pending prompt seeding', () => {
       runStatus: 'succeeded',
     };
     mockedListMessages.mockResolvedValue([assistant]);
-    renderProjectView(project('continue-todos'));
+    render(<I18nProvider>{projectViewElement(project('continue-todos'))}</I18nProvider>);
     await waitFor(() => expect(latestChatPaneProps().messages).toEqual([assistant]));
 
     await act(async () => {
@@ -697,11 +724,11 @@ describe('ProjectView pending prompt seeding', () => {
 
     const userMessage = mockedSaveMessage.mock.calls.find(([, , message]) => message.role === 'user')?.[2];
     const prompt = userMessage?.content;
-    expect(prompt).toContain('1. Rebuild standalone HTML\n2. Verify dark mode');
+    expect(prompt?.startsWith(opening + '\n\n1. Rebuild standalone HTML\n2. Verify dark mode\n\n')).toBe(true);
     expect(prompt).not.toMatch(/\[pending\]|\[in_progress\]|Verifying dark mode/);
-    expect(prompt).toContain('Compare them with the current files and existing verification evidence before editing, rebuilding, or running checks.');
-    expect(prompt).toContain('Reuse passing results that still apply to the current inputs and deliverable.');
-    expect(prompt).toContain('If all items are verified, finish after updating the list and citing the existing evidence.');
+    expect(prompt).toContain(checkEvidence);
+    expect(prompt).toContain(reuseEvidence);
+    expect(prompt).toContain(finishVerified);
   });
 
   it('keeps the Home auto-send pending when preflight rejects transiently, then retries after recovery', async () => {

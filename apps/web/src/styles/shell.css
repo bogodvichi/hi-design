@@ -284,44 +284,6 @@ html.od-radial-open .workspace-shell {
   height: 0;
   display: none;
 }
-/* Sliding liquid-glass active-tab indicator. Positioned in the strip's
-   CONTENT coordinates (absolute child of the scroll container) so it scrolls
-   together with the tabs. All paint lives on the inner __pill; this shell
-   only carries transform/width so the glass filter never re-attaches while
-   moving. Sits under every .workspace-tab (they are z-index: 1). The
-   overshoot bezier (y1 > 1) is the elastic "snap" on arrival. */
-.workspace-tabs-glide {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 0;
-  height: 100%;
-  z-index: 0;
-  pointer-events: none;
-  /* Hidden until useGlideIndicator has measured once (prevents a flash of a
-     zero-width pill at x=0 on first paint). */
-  opacity: 0;
-  will-change: transform, width;
-  transition:
-    transform 300ms cubic-bezier(0.32, 1.28, 0.36, 1),
-    width 300ms cubic-bezier(0.32, 1.28, 0.36, 1);
-}
-.workspace-tabs-glide[data-ready] {
-  opacity: 1;
-}
-.workspace-tabs-glide__pill {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-}
-@media (prefers-reduced-motion: reduce) {
-  .workspace-tabs-glide {
-    transition: none;
-  }
-  .workspace-tabs-glide__pill {
-    animation: none !important;
-  }
-}
 .workspace-tab {
   position: relative;
   height: 34px;
@@ -346,12 +308,7 @@ html.od-radial-open .workspace-shell {
   color: var(--text-muted);
   overflow: visible;
   contain: layout style;
-  transition-property: background, border-color, color, opacity, transform, box-shadow;
-  transition-duration: 100ms, 100ms, 100ms, 120ms, 150ms, 150ms;
-  /* One easing for every property: entrance.css also declares a .workspace-tab
-     transition shorthand with var(--ease-out), so a diverging list here made
-     the tab's feel depend on stylesheet import order. */
-  transition-timing-function: var(--ease-out);
+  transition: transform 150ms var(--ease-out);
   -webkit-app-region: no-drag;
   cursor: default;
   z-index: 1;

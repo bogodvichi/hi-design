@@ -27,9 +27,11 @@ function setup(mode: Mode, initiallyConnected = false) {
     id: 'local-1', templateId: catalogItem.id, cloudResourceId: catalogItem.resourceId,
     cloudHomeWorkspaceId: catalogItem.homeWorkspaceId,
     workspaceId, ownerMemberId: workspaceMemberId, transport: 'http',
+    enabled: true, connection: { status: 'ready', checkedAt: '2026-11-24T00:00:00Z' },
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.endsWith('/probe')) return Response.json({ status: 'ready', checkedAt: '2026-11-24T00:00:00Z', toolCount: 1 });
     if (url === '/api/mcp/servers') return Response.json({ servers: connected ? [server] : [] });
     if (url.startsWith('/api/workspace/mcp/cloud?')) {
       catalogFetches++;
@@ -37,7 +39,7 @@ function setup(mode: Mode, initiallyConnected = false) {
     }
     if (url.includes('/install') && init?.method === 'POST') {
       connected = true;
-      return Response.json({ installed: true });
+      return Response.json({ installed: true, serverId: 'local-1' });
     }
     if (url.includes('/uninstall') && init?.method === 'DELETE') {
       connected = false;
@@ -49,7 +51,7 @@ function setup(mode: Mode, initiallyConnected = false) {
     throw new Error('Unexpected request: ' + url);
   });
   vi.stubGlobal('fetch', fetchMock);
-  const props = { workspaceId, workspaceMemberId, workspaceType: 'team', mode, ...(mode === 'square' ? { scope: 'public' } : {}) } as const;
+  const props = { workspaceId, workspaceMemberId, workspaceType: 'team', memberRole: 'member', mode, ...(mode === 'square' ? { scope: 'public' } : {}) } as const;
   const renderList = () => render(<I18nProvider initial="zh-CN"><ToastProvider><CloudMcpList {...props} /></ToastProvider></I18nProvider>);
   return { renderList, fetchMock, get catalogFetches() { return catalogFetches; } };
 }
@@ -113,11 +115,13 @@ describe('MCP connection state without page refresh', () => {
       { ...catalogItem, label: 'Workspace A MCP', homeWorkspaceId: 'workspace-a', resourceId: 'resource-a' },
       { ...catalogItem, label: 'Workspace B MCP', homeWorkspaceId: 'workspace-b', resourceId: 'resource-b' },
     ];
+    let installed = false;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === '/api/mcp/servers') return Response.json({ servers: [] });
+      if (url.endsWith('/probe')) return Response.json({ status: 'ready', checkedAt: '2026-11-24T00:00:00Z', toolCount: 1 });
+      if (url === '/api/mcp/servers') return Response.json({ servers: installed ? [{ id: 'local-1', cloudResourceId: 'resource-a', cloudHomeWorkspaceId: 'workspace-a', enabled: true, connection: { status: 'ready' } }] : [] });
       if (url.startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: items });
-      if (init?.method === 'POST' && url.includes('/install')) return Response.json({ installed: true });
+      if (init?.method === 'POST' && url.includes('/install')) { installed = true; return Response.json({ installed: true, serverId: 'local-1' }); }
       if (url === '/api/community/stats/record') return Response.json({});
       throw new Error('Unexpected request: ' + url);
     });
@@ -157,9 +161,10 @@ describe('MCP connection state without page refresh', () => {
     const staleLocalRead = new Promise<Response>((resolve) => { resolveLocalRead = resolve; });
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith('/probe')) return Response.json({ status: 'ready', checkedAt: '2026-11-24T00:00:00Z', toolCount: 1 });
       if (url === '/api/mcp/servers') return staleLocalRead;
       if (url.startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: [catalogItem] });
-      if (init?.method === 'POST') return Response.json({ installed: true });
+      if (init?.method === 'POST') return Response.json({ installed: true, serverId: 'local-1' });
       throw new Error('Unexpected request: ' + url);
     }));
     render(<I18nProvider initial="zh-CN"><ToastProvider><CloudMcpList
@@ -177,9 +182,10 @@ describe('MCP connection state without page refresh', () => {
     const pendingStats = new Promise<Response>((resolve) => { finishStats = resolve; });
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith('/probe')) return Response.json({ status: 'ready', checkedAt: '2026-11-24T00:00:00Z', toolCount: 1 });
       if (url === '/api/mcp/servers') return Response.json({ servers: [] });
       if (url.startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: [catalogItem] });
-      if (init?.method === 'POST' && url.includes('/install')) return Response.json({ installed: true });
+      if (init?.method === 'POST' && url.includes('/install')) return Response.json({ installed: true, serverId: 'local-1' });
       if (url === '/api/community/stats/record') return pendingStats;
       throw new Error('Unexpected request: ' + url);
     }));
@@ -197,6 +203,7 @@ describe('MCP connection state without page refresh', () => {
   it('keeps the previous state and reports a failed connection', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url.endsWith('/probe')) return Response.json({ status: 'ready', checkedAt: '2026-11-24T00:00:00Z', toolCount: 1 });
       if (url === '/api/mcp/servers') return Response.json({ servers: [] });
       if (url.startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: [catalogItem] });
       if (init?.method === 'POST') return Response.json({ error: 'Connect failed' }, { status: 500 });
@@ -215,7 +222,7 @@ describe('MCP connection state without page refresh', () => {
 it('keeps a migrated MCP connected and disconnects the exact legacy installation', async () => {
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     if (String(input) === '/api/mcp/servers') return Response.json({ servers: [{
-      id: 'legacy', cloudResourceId: 'moved-mcp', cloudHomeWorkspaceId: 'old-team', workspaceId: 'personal', ownerMemberId: 'member',
+      id: 'legacy', enabled: true, connection: { status: 'ready', checkedAt: '2026-11-24T00:00:00Z' }, cloudResourceId: 'moved-mcp', cloudHomeWorkspaceId: 'old-team', workspaceId: 'personal', ownerMemberId: 'member',
     }] });
     if (String(input).startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: [{
       ...catalogItem, resourceId: 'moved-mcp', homeWorkspaceId: 'personal', previousHomeWorkspaceId: 'old-team',

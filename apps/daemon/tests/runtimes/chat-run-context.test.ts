@@ -10,6 +10,13 @@ import {
 } from '../../src/runtimes/chat-run-context.js';
 
 describe('chat run context helpers', () => {
+  it.each([renderRunContextPrompt, renderSelectedMcpRunContextPrompt])('defers authorization decisions to the conversation after actual MCP use', (renderPrompt) => {
+    const prompt = renderPrompt({ mcpServerIds: ['docs'] }, {});
+    expect(prompt).toContain('Configuration or selection alone does not require an authorization step');
+    expect(prompt).toContain('Only if actual MCP use reports');
+    expect(prompt).toContain('wait for the user to decide before starting authorization');
+    expect(prompt).toContain('od mcp authorize <server-id> --json');
+  });
   it('preserves the latest viewing path when normalizing and merging run context', () => {
     expect(normalizeRunContextSelection({ currentFile: ' brief.md ' }).currentFile).toBe('brief.md');
     expect(normalizeRunContextSelection({ currentFile: 42 }).currentFile).toBeUndefined();

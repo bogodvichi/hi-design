@@ -249,6 +249,8 @@ export interface SkillSummary {
   workspaceId?: string;
   /** Cloud source binding used to refresh installation state without reloading the catalog. */
   cloudResourceId?: string;
+  /** Published version currently materialized on this device, when known. */
+  installedCloudVersionId?: string;
 }
 
 // Body shape for POST /api/skills/import. The daemon turns this into a

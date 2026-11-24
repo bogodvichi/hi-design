@@ -9372,20 +9372,13 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const handleContinueRemainingTasks = useCallback(
     async (_assistantMessage: ChatMessage, todos: TodoItem[]) => {
       if (currentConversationActionDisabled || todos.length === 0) return false;
-      const remainingList = todos
+      const todoList = todos
         .map((todo, i) => `${i + 1}. ${todo.content}`)
         .join('\n');
-      const prompt =
-        'Review these items carried over from the previous turn. Their recorded status may be stale.\n\n' +
-        `${remainingList}\n\n` +
-        'Compare them with the current files and existing verification evidence before editing, rebuilding, or running checks. ' +
-        'Reuse passing results that still apply to the current inputs and deliverable. ' +
-        'If your runtime has a task-list tool, use it to close verified items before starting work. ' +
-        'If all items are verified, finish after updating the list and citing the existing evidence. ' +
-        'Otherwise, do only the missing work, run checks for changed or unverified scope, and update the list before replying.';
+      const prompt = t('assistant.continueRemainingPrompt', { todoList });
       return handleSend(prompt, [], []);
     },
-    [currentConversationActionDisabled, handleSend],
+    [currentConversationActionDisabled, handleSend, t],
   );
 
   const selectedPluginActionAgent =

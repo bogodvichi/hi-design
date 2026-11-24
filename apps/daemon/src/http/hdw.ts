@@ -128,7 +128,7 @@ export async function hdwPost<T>(
   path: string,
   body: Record<string, unknown>,
   cookies?: Cookie[],
-  options?: { throwOnError?: boolean },
+  options?: { throwOnError?: boolean; signal?: AbortSignal },
 ): Promise<T | null> {
   try {
     const url = new URL(`${HDW_BASE}${path}`);
@@ -142,7 +142,7 @@ export async function hdwPost<T>(
     if (cookies?.length) {
       headers.Cookie = cookies.map(c => `${c.name}=${c.value}`).join('; ');
     }
-    const resp = await fetch(url, { redirect: 'error', method: 'POST', headers, body: bodyStr, signal: AbortSignal.timeout(10_000) });
+    const resp = await fetch(url, { redirect: 'error', method: 'POST', headers, body: bodyStr, signal: options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000) });
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
       console.warn(`[hdw] POST ${path} failed: HTTP ${resp.status} ${resp.statusText} ${text.slice(0, 200)}`);

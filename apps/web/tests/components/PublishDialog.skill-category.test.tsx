@@ -404,7 +404,7 @@ describe('PublishDialog Skill category', () => {
     vi.restoreAllMocks();
   });
 
-  it('requires visibility and blocks department publication before the owned Skill can share', async () => {
+  it('publishes an owned Skill to the chosen department without using public scope', async () => {
     vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue({
       department: '技术平台部', departmentCode: 'gxrj.xt',
       departmentPath: '软件产品研发中心/技术平台部/构架开发部/设计体系管理组',
@@ -414,6 +414,7 @@ describe('PublishDialog Skill category', () => {
     const originalFetch = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation((input, init) => String(input) === '/api/workspace/skills/cloud?owner_member_id=member-1'
       ? Promise.resolve(jsonResponse({ skills: [{ resourceId: 'skill-owned', localId: 'owned-skill', title: 'Owned Skill', category: 'development_tools' }] }))
+      : String(input).includes('/skill-owned/share?scope=department%3Agxrj.xt') ? Promise.resolve(jsonResponse({ shared: true, version: 1 }))
       : originalFetch(input, init));
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill"
       onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
@@ -426,13 +427,12 @@ describe('PublishDialog Skill category', () => {
     expect(Array.from(screen.getByRole('radiogroup', { name: '公开范围' }).querySelectorAll('input')).every((radio) => !radio.checked)).toBe(true);
     expect(screen.queryByRole('radio', { name: /构架开发部|设计体系管理组/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: /^技术平台部/ }));
-    expect(screen.getByRole('status')).toHaveTextContent('部门发布暂不可用');
-    fireEvent.click(confirm);
-    expect(confirm).toBeDisabled();
-    expect(onPublish).not.toHaveBeenCalled();
-    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
-    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
+    expect(screen.queryByText('仅向本部门成员展示；发布范围由服务端验证。')).not.toBeInTheDocument();
     await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ publicationScope: 'department:gxrj.xt' })));
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspace/skills/skill-owned/share?scope=department%3Agxrj.xt', expect.objectContaining({ method: 'POST' }));
+
   });
 
   it('requires a category and sends the canonical category with community publishing', async () => {

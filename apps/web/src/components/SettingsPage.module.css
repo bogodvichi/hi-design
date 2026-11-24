@@ -1,0 +1,12 @@
+.shell {
+  box-sizing: border-box;
+  padding: 0 4px 4px;
+  background: var(--content-frame-ground);
+}
+
+.shell .contentFrame {
+  background: var(--bg);
+  border: 0;
+  border-radius: var(--content-frame-radius);
+  box-shadow: var(--content-frame-stroke), var(--content-frame-shadow);
+}

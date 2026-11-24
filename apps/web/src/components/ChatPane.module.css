@@ -40,8 +40,7 @@
   overflow-wrap: break-word;
 }
 
-/* Share the outer width. The transcript's inline padding in routines.css
-   matches the composer inset plus its shell padding. */
+/* Center the transcript and composer within the same outer width. */
 .centered {
   --chat-centered-content-width: 740px;
 }

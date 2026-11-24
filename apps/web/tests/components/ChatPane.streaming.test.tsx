@@ -1468,6 +1468,69 @@ Expected output:
     expect(spacer!.style.height).toBe('0px');
   });
 
+  it.each([
+    { contentHeight: 360, userTop: 280, scrollBack: false, gesture: 'scrolling down at the anchored limit' },
+    { contentHeight: 900, userTop: 780, scrollBack: true, gesture: 'scrolling back into history' },
+  ])('releases the tail spacer when $gesture', async ({ contentHeight, userTop, scrollBack }) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    const flushFrames = async () => {
+      await act(async () => frames.splice(0).forEach((callback) => callback(0)));
+    };
+    const props = {
+      messages: [{ id: 'old', role: 'assistant' as const, content: 'Previous reply', createdAt: 1 }],
+      streaming: false, error: null, projectId: 'project-1', projectFiles: [],
+      onEnsureProject: async () => 'project-1', onSend: vi.fn(), onStop: vi.fn(),
+      conversations, activeConversationId: 'conv-1',
+      onSelectConversation: vi.fn(), onDeleteConversation: vi.fn(), projectMetadata,
+    };
+    const { container, rerender } = render(<ChatPane {...props} />);
+    const log = container.querySelector<HTMLDivElement>('.chat-log')!;
+    const spacer = log.querySelector<HTMLElement>('.chat-log-tail-spacer')!;
+    const jump = container.querySelector<HTMLButtonElement>('.chat-jump-btn')!;
+    const viewportHeight = 400;
+    let requestedScrollTop = 0;
+    Object.defineProperty(spacer, 'offsetHeight', { get: () => Number.parseFloat(spacer.style.height) || 0 });
+    Object.defineProperties(log, {
+      clientHeight: { value: viewportHeight },
+      scrollHeight: { get: () => Math.max(viewportHeight, contentHeight + spacer.offsetHeight) },
+      scrollTop: {
+        get: () => Math.min(requestedScrollTop, log.scrollHeight - viewportHeight),
+        set: (value: number) => { requestedScrollTop = value; },
+      },
+      scrollTo: { value: (options: ScrollToOptions) => { log.scrollTop = options.top ?? log.scrollTop; } },
+    });
+    spacer.getBoundingClientRect = () => new DOMRect(0, contentHeight - log.scrollTop, 0, spacer.offsetHeight);
+    await flushFrames();
+
+    fireEvent.click(screen.getByTestId('composer-submit'));
+    rerender(<ChatPane {...props} streaming messages={[
+      ...props.messages,
+      { id: 'new', role: 'user', content: 'A new turn', createdAt: 2 },
+    ]} />);
+    const user = log.querySelector<HTMLElement>('[data-chat-message-id="new"]')!;
+    user.getBoundingClientRect = () => new DOMRect(0, userTop - log.scrollTop, 0, 30);
+    await flushFrames();
+
+    expect(log.scrollTop).toBe(userTop - 12);
+    expect(spacer.offsetHeight).toBe(viewportHeight + userTop - 12 - contentHeight);
+    expect(jump.getAttribute('aria-hidden')).toBe('true');
+
+    if (scrollBack) {
+      log.scrollTop = 140;
+      fireEvent.scroll(log);
+      expect(log.scrollTop).toBe(140);
+      expect(spacer.offsetHeight).toBe(0);
+      expect(jump.getAttribute('aria-hidden')).toBe('false');
+      fireEvent.click(jump);
+    } else {
+      fireEvent.wheel(log, { deltaY: 100 });
+    }
+    expect(spacer.offsetHeight).toBe(0);
+    expect(log.scrollTop).toBe(Math.max(0, contentHeight - viewportHeight));
+    expect(jump.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('pins a stopped todo after a terminal run without a final TodoWrite', () => {
     const onContinueRemainingTasks = vi.fn();
     const messages: ChatMessage[] = [

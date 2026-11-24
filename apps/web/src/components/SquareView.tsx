@@ -92,7 +92,7 @@ interface TabDef {
 const TABS: TabDef[] = [
   { id: 'projects', icon: 'folder', labelKey: 'squareScope.tabProjects' },
   { id: 'skill', icon: 'sparkles', labelKey: 'squareScope.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'squareScope.tabMcp' },
+  { id: 'mcp', icon: 'link', labelKey: 'squareScope.tabMcp' },
   { id: 'tool', icon: 'puzzle', labelKey: 'squareScope.tabTool' },
 ];
 const COMMUNITY_SKILL_PROVIDERS = 'all';
@@ -1187,7 +1187,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                       const response = await fetch('/api/workspace/mcp/cloud/' + encodeURIComponent(selection.resourceId) + '/publish', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', ...workspaceProjectHeaders(selection.workspaceContext) },
-                        body: JSON.stringify({ description: selection.description, ...(selection.logoKey ? { logoKey: selection.logoKey } : {}) }),
+                        body: JSON.stringify({ publicationScope: selection.publicationScope, description: selection.description, ...(selection.logoKey ? { logoKey: selection.logoKey } : {}) }),
                       });
                       if (!response.ok) throw await publishResponseError(response, 'MCP publish failed');
                     } else {
@@ -1218,7 +1218,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                     const response = await fetch('/api/workspace/mcp/cloud', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json', ...headers },
-                      body: JSON.stringify({ template, scope: 'public' }),
+                      body: JSON.stringify({ template, scope: selection.publicationScope ?? 'public' }),
                     });
                     if (!response.ok) throw await publishResponseError(response, 'MCP publish failed');
                     }
@@ -1228,7 +1228,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                      const result = await uploadSkillToCloud(
                        selection.upload,
                        selection.workspaceContext,
-                       'public',
+                       selection.publicationScope ?? 'public',
                        selection.category,
                        selection.logoKey,
                      );

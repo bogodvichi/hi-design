@@ -22,6 +22,11 @@ export interface WorkspaceLibraryItem {
   matchesQuery?: boolean;
 }
 
+export interface PendingLibraryFiles {
+  workspaceId: string;
+  items: WorkspaceLibraryItem[];
+}
+
 export type LibraryIssue = 'duplicate' | 'invalidName' | 'sizeLimit' | 'invalidMove';
 export const LIBRARY_MAX_BYTES = WORKSPACE_LIBRARY_MAX_BYTES;
 export const LIBRARY_ACCEPT = '.ppt,.pptx,.xls,.xlsx,.doc,.docx,.pdf,.html,.htm,.jpg,.jpeg,.png,.gif,.webp,.svg,.md,.txt,.csv,.json,.zip';
@@ -37,6 +42,54 @@ export function initializeLibrarySession(scope: string, createItems: () => Works
 }
 export function writeLibrarySession(scope: string, items: WorkspaceLibraryItem[]): void {
   sessions.set(scope, items);
+}
+
+export interface LibrarySort {
+  key: 'name' | 'updatedAt';
+  descending: boolean;
+}
+
+const defaultSort: LibrarySort = { key: 'updatedAt', descending: true };
+const librarySorts = new Map<string, LibrarySort>();
+
+export function readLibrarySort(scope: string): LibrarySort {
+  return librarySorts.get(scope) ?? defaultSort;
+}
+
+export function writeLibrarySort(scope: string, sort: LibrarySort): void {
+  librarySorts.set(scope, sort);
+}
+
+export function libraryChildren(
+  items: WorkspaceLibraryItem[],
+  visible: WorkspaceLibraryItem[],
+  locale: string,
+  sort: LibrarySort,
+): Map<string | null, WorkspaceLibraryItem[]> {
+  const byId = new Map(items.map(item => [item.id, item]));
+  const rows = new Map(visible.map(item => [item.id, item]));
+  // Restore ancestors of matching items so filtered results keep their location.
+  for (const item of visible) {
+    let parent = byId.get(item.parentId ?? '');
+    while (parent && !rows.has(parent.id)) {
+      rows.set(parent.id, parent);
+      parent = byId.get(parent.parentId ?? '');
+    }
+  }
+
+  const children = new Map<string | null, WorkspaceLibraryItem[]>();
+  for (const item of rows.values()) {
+    const parent = item.parentId && rows.has(item.parentId) ? item.parentId : null;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(item);
+    children.set(parent, siblings);
+  }
+  for (const siblings of children.values()) {
+    siblings.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
+      || Number(b.kind === 'folder') - Number(a.kind === 'folder')
+      || (sort.key === 'name' ? a.name.localeCompare(b.name, locale) : a.updatedAt - b.updatedAt) * (sort.descending ? -1 : 1));
+  }
+  return children;
 }
 
 export function libraryKind(name: string): LibraryKind {

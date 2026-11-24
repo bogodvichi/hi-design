@@ -36,8 +36,6 @@ import {
   readStoredRailOpen,
 } from './entryRailBridge';
 import { homeHeroChipLabel } from './home-hero/chip-labels';
-import { useGlideIndicator } from '../hooks/useGlideIndicator';
-import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import {
   dispatchCloseWorkspaceExternalTab,
   dispatchOpenWorkspaceTab,
@@ -1196,19 +1194,6 @@ export function WorkspaceTabsBar({
   );
   const tabsOverflowing = overflowChromeTabs.length > 0;
 
-  // Liquid-glass glide indicator: one persistent pill that slides to the
-  // active tab (see useGlideIndicator + .workspace-tabs-glide in routines.css).
-  const glideRef = useRef<HTMLDivElement | null>(null);
-  const glidePillRef = useRef<HTMLDivElement | null>(null);
-  const glideGlassRef = useLiquidGlass<HTMLDivElement>({ strength: 0.2 });
-  const setGlidePillRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      glidePillRef.current = node;
-      glideGlassRef(node);
-    },
-    [glideGlassRef],
-  );
-
   // FLIP slide for live drag-reordering: when the tab order changes mid-drag,
   // each displaced tab starts at its previous slot (inverted transform) and
   // transitions to its new one instead of teleporting. Positions come from
@@ -1240,39 +1225,6 @@ export function WorkspaceTabsBar({
       element.style.transform = '';
     }
     tabFlipLeftsRef.current = nextLefts;
-  });
-
-  // Layout epoch for the glide indicator: any change in tab identity/order or
-  // the overflow state can shift the active tab without changing which tab is
-  // active — those reposition instantly (no fake slide).
-  const tabsLayoutKey = useMemo(
-    () => `${state.tabs.map((tab) => tab.id).join('|')}:${overflowLayout.visibleTabIds.join(',')}`,
-    [overflowLayout.visibleTabIds, state.tabs],
-  );
-  const activeChromeTab = state.tabs.find((tab) => tab.id === state.activeTabId);
-  // The pinned entry tab renders only a flat rail-toggle whenever it's active —
-  // the sidebar toggle on Home, the Home button in every other entry section
-  // (settings / all-projects / community / design-systems). In ALL of these the
-  // glide pill must not park its filled "active tab" surface over it, so key off
-  // `kind === 'entry'` rather than the Home view alone (which left the pill
-  // filling the button in the other sections).
-  const activeIsEntryRailToggle = activeChromeTab?.kind === 'entry';
-  useGlideIndicator({
-    containerRef: stripRef,
-    indicatorRef: glideRef,
-    pillRef: glidePillRef,
-    // On an entry section, target a never-matching selector so the glide pill
-    // fades out over the toggle instead of filling it. (jsdom-safe — no `:has()`
-    // in querySelector.)
-    activeSelector: activeIsEntryRailToggle
-      ? '.workspace-tab.is-active.__no-glide__'
-      : '.workspace-tab.is-active',
-    activeKey: state.activeTabId,
-    layoutKey: tabsLayoutKey,
-    frozen: draggingTabId !== null,
-    // The pinned entry tab is position: sticky — its visual position diverges
-    // from layout coords while the strip is scrolled, so chase it on scroll.
-    trackScroll: activeChromeTab?.kind === 'entry',
   });
 
   // While the app is on the onboarding (Welcome) route, opening a new tab
@@ -2434,17 +2386,6 @@ export function WorkspaceTabsBar({
             trailing ··· menu. The active tab is always part of the visible
             window, so switching from the menu never leaves the active surface
             hidden behind the fixed account cluster. */}
-        {/* Liquid-glass active-tab pill: positioned by useGlideIndicator in
-            the strip's content coordinates, painted by the __pill (frosted
-            everywhere, SDF refraction on Chromium via useLiquidGlass). First
-            child so `.workspace-tab + .workspace-tab` sibling selectors and
-            [data-workspace-tab-id] queries stay untouched. */}
-        <div className="workspace-tabs-glide" ref={glideRef} aria-hidden="true">
-          <div
-            className="workspace-tabs-glide__pill od-glass-refract"
-            ref={setGlidePillRef}
-          />
-        </div>
         {/* Every tab always renders a strip row — rows are the state/
             measurement/drag DOM the tab machinery (and its tests) rely on.
             The chrome row VISUALLY shows only the pinned Home tab (per

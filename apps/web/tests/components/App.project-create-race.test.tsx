@@ -202,7 +202,14 @@ vi.mock('../../src/components/EntryView', () => ({
             targetWorkspaceId: 'ws-target',
             targetFolderId: 'team-folder',
             pendingFiles: [new File(['brief'], 'brief.txt', { type: 'text/plain' })],
-            ...(autoSendFirstMessage ? { autoSendFirstMessage, pendingPrompt: 'Build a team page' } : {}),
+            ...(autoSendFirstMessage ? {
+              autoSendFirstMessage,
+              pendingPrompt: 'Build a team page',
+              pendingLibraryFiles: {
+                workspaceId: 'ws-target',
+                items: [{ id: 'research', name: 'Research.md', kind: 'document', size: 7 }],
+              },
+            } : {}),
           })}
         >
           {autoSendFirstMessage ? 'Create prompted team project' : 'Create team project'}
@@ -971,7 +978,11 @@ describe('App project creation routing', () => {
     workspaceInvalidationHarness.onActive.length = 0;
   });
 
-  it.each([false, true])('opens a newly moved team project with the destination workspace identity (auto-send=%s)', async (autoSend) => {
+  it.each([
+    { autoSend: false, referenceOk: true },
+    { autoSend: true, referenceOk: true },
+    { autoSend: true, referenceOk: false },
+  ])('opens a newly moved team project with the destination workspace identity (%j)', async ({ autoSend, referenceOk }) => {
     const source = { ...workspaceContext('ws-source', 'wm-source'), workspaceType: 'personal' as const };
     const target = workspaceContext('ws-target', 'wm-target');
     let created = { ...freshProject, workspaceId: source.workspaceId };
@@ -980,8 +991,17 @@ describe('App project creation routing', () => {
       return { project: created, conversationId: 'conv-new' };
     });
     const moveRequests: RequestInit[] = [];
+    const referenceRequests: RequestInit[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname === `/api/projects/${created.id}/library-references`) {
+        expect(moveRequests).toHaveLength(1);
+        referenceRequests.push(init!);
+        return Response.json({
+          references: referenceOk ? [{ materialId: 'research', name: 'Research.md', path: 'Research.md' }] : [],
+          results: [{ id: 'research', ok: referenceOk }],
+        });
+      }
       if (pathname.endsWith('/move')) {
         moveRequests.push(init!);
         return new Response(JSON.stringify({ project: {
@@ -1017,8 +1037,21 @@ describe('App project creation routing', () => {
       created.id, expect.any(Array), undefined,
       expect.objectContaining({ workspaceId: target.workspaceId, workspaceMemberId: target.workspaceMemberId }),
     );
+    expect(referenceRequests).toHaveLength(autoSend ? 1 : 0);
     if (autoSend) {
-      expect(window.sessionStorage.getItem(`od:auto-send-first:${created.id}`)).toBe('1');
+      const request = referenceRequests[0]!;
+      expect(new Headers(request.headers).get('x-od-workspace-member-id')).toBe(target.workspaceMemberId);
+      expect(JSON.parse(String(request.body))).toEqual({ workspaceId: target.workspaceId, itemIds: ['research'] });
+      const autoSendMarker = window.sessionStorage.getItem(`od:auto-send-first:${created.id}`);
+      if (referenceOk) {
+        expect(autoSendMarker).toBe('1');
+        expect(JSON.parse(window.sessionStorage.getItem(`od:auto-send-attachments:${created.id}`)!)).toEqual([
+          { name: 'Research.md', path: 'Research.md', kind: 'file', size: 7 },
+        ]);
+      } else {
+        expect(autoSendMarker).toBeNull();
+        expect(await screen.findByText(/Research\.md/)).toBeInTheDocument();
+      }
     }
   });
 

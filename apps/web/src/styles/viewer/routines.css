@@ -1246,7 +1246,7 @@
   flex: 0 1 156px;
   grid-template-columns: minmax(0, 1fr) 22px;
   align-self: center;
-  border-radius: 12px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   box-shadow: none;
@@ -1268,7 +1268,6 @@
   height: 14px;
   background: color-mix(in srgb, var(--border-strong) 52%, transparent);
   pointer-events: none;
-  transition: opacity 100ms var(--ease-out);
 }
 .workspace-shell .workspace-tab.is-active::before,
 .workspace-shell .workspace-tab.is-active + .workspace-tab::before,
@@ -1297,8 +1296,7 @@
   z-index: 3;
   background: var(--workspace-tab-bar-bg);
 }
-.workspace-shell .workspace-tab.is-pinned,
-.workspace-shell .workspace-tabs-glide:has(~ .workspace-tab.is-pinned.is-active) {
+.workspace-shell .workspace-tab.is-pinned {
   --workspace-tab-height: 32px;
 }
 /* Active Home tab now shows only the sidebar toggle (no icon + divider), so it
@@ -1317,16 +1315,21 @@
   justify-self: stretch;
   width: 100%;
   height: 100%;
-  border-radius: 12px;
+  border-radius: 8px;
 }
 .workspace-shell .workspace-tab.is-active {
-  border-radius: 12px;
   background: #ffffff;
   border-color: var(--workspace-active-tab-border);
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--text) 6%, transparent),
     0 0 0 0.5px color-mix(in srgb, var(--bg-panel) 82%, transparent) inset;
   z-index: 2;
+}
+.workspace-shell .workspace-tab.is-active:not(.is-pinned) {
+  color: #202020;
+}
+.workspace-shell .workspace-tab.is-active:not(.is-pinned) .workspace-tab__close {
+  color: #595959;
 }
 /* Home view: the pinned tab is just the sidebar toggle — keep it flat (no
    white "active pill" fill / border / shadow) so it sits like the other tabs
@@ -1339,7 +1342,6 @@
 }
 .workspace-shell .workspace-tab:not(.is-active):hover,
 .workspace-shell .workspace-tab:not(.is-active):focus-within {
-  border-radius: 12px;
   background: color-mix(in srgb, var(--bg-panel) 78%, transparent);
   border-color: transparent;
   /* No inset stroke ring on hover — the soft fill alone is the affordance;
@@ -1364,94 +1366,6 @@
   background: var(--bg-panel);
   box-shadow: 0 14px 30px color-mix(in srgb, var(--text) 16%, transparent);
   z-index: 4;
-}
-/* ── Liquid-glass glide indicator ─────────────────────────────────────────
-   One persistent frosted pill (structure in shell.css) replaces the static
-   white active pill above: it glides between tabs with an elastic snap and,
-   on Chromium, refracts its backdrop via useLiquidGlass (SDF displacement).
-   The un-gated .is-active rule above stays as the SSR / pre-hydration
-   fallback until the hook stamps data-glide-ready on the strip. */
-.workspace-shell .workspace-tabs-chrome {
-  /* Light mode leans whiter than raw --glass-regular so the pill reads as
-     "the active tab", close to the solid #fff it replaces. Dark mode uses
-     the glass token as-is (also fixes the old hardcoded-#fff dark pill). */
-  --workspace-glide-frost: color-mix(in srgb, #ffffff 34%, var(--glass-regular));
-}
-[data-theme="dark"] .workspace-shell .workspace-tabs-chrome {
-  --workspace-glide-frost: var(--glass-regular);
-}
-@media (prefers-color-scheme: dark) {
-  html:not([data-theme]) .workspace-shell .workspace-tabs-chrome {
-    --workspace-glide-frost: var(--glass-regular);
-  }
-}
-.workspace-shell .workspace-tabs-glide {
-  top: calc(50% - var(--workspace-tab-height) / 2);
-  height: var(--workspace-tab-height);
-  /* 12px (not a full pill) so the active tab reads as a rounded rect. */
-  border-radius: 12px;
-}
-.workspace-shell .workspace-tabs-glide__pill {
-  border: 1px solid var(--workspace-active-tab-border);
-  background: var(--workspace-glide-frost);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--text) 6%, transparent),
-    0 0 0 0.5px color-mix(in srgb, var(--bg-panel) 82%, transparent) inset;
-}
-/* Chromium SDF state: keep the tint for label legibility, add the refraction
-   ring, and replace material.css's heavy 0 6px 18px shadow — wrong scale for
-   a tab pill. (routines.css imports after material.css; the attribute
-   selector also out-specifies the base .od-glass-refract rule.) */
-.workspace-shell .workspace-tabs-glide__pill[data-od-glass-sdf] {
-  background: var(--workspace-glide-frost);
-  -webkit-backdrop-filter: var(--flt) blur(12px) saturate(1.35);
-  backdrop-filter: var(--flt) blur(12px) saturate(1.35);
-  box-shadow:
-    inset 0 1px 0.5px var(--glass-refract-ring-top),
-    inset 0 0 0 1px var(--glass-refract-ring-edge),
-    0 1px 2px color-mix(in srgb, var(--text) 8%, transparent);
-}
-/* Liquid stretch: the pill elongates toward the travel direction and settles.
-   data-dir is stamped per activation by useGlideIndicator, which also replays
-   the animation (style.animation reset), so it fires once per switch. */
-.workspace-shell .workspace-tabs-glide[data-dir="right"] .workspace-tabs-glide__pill {
-  transform-origin: left center;
-}
-.workspace-shell .workspace-tabs-glide[data-dir="left"] .workspace-tabs-glide__pill {
-  transform-origin: right center;
-}
-.workspace-shell .workspace-tabs-glide[data-dir] .workspace-tabs-glide__pill {
-  animation: od-glide-stretch 300ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-@keyframes od-glide-stretch {
-  0% {
-    transform: scale(1, 1);
-  }
-  38% {
-    transform: scale(1.07, 0.965);
-  }
-  72% {
-    transform: scale(0.99, 1.005);
-  }
-  100% {
-    transform: scale(1, 1);
-  }
-}
-/* Once the indicator is live the active tab stops painting its own pill —
-   the glass pill underneath is now the active marker. */
-.workspace-shell .workspace-tabs-strip[data-glide-ready] .workspace-tab.is-active {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-/* Reduced transparency: our skin rule above would out-cascade material.css's
-   token-level fallback, so pin an explicit solid pill here. */
-@media (prefers-reduced-transparency: reduce) {
-  .workspace-shell .workspace-tabs-glide__pill {
-    background: var(--bg-elevated);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 .workspace-shell .workspace-tab__main {
   position: relative;
@@ -1640,8 +1554,7 @@
 }
 .app .chat-log {
   gap: 14px;
-  /* Align message edges with the input surface inside the composer shell. */
-  padding: 18px calc(var(--project-composer-inset) + var(--spacing-4)) 20px;
+  padding: 18px var(--spacing-20) 20px;
   /* The sidebar owns one continuous surface behind the transcript. */
   background: transparent;
 }
@@ -1707,21 +1620,14 @@
   font-size: 13px;
   box-shadow: none;
 }
-.app .msg.user .user-copy-btn {
-  color: var(--text-soft);
-}
-.app .msg.user .user-copy-btn:hover {
-  background: var(--bg-subtle);
-  color: var(--text);
-}
 .app .msg.assistant .assistant-flow {
   gap: 14px;
 }
 .app .msg.assistant .prose-block {
-  max-width: 68ch;
   color: var(--text);
   font-size: var(--prose-font-size, 15px);
   line-height: var(--prose-line-height, 1.75);
+  overflow-wrap: anywhere;
 }
 .app .msg.assistant .prose-block .md-p + .md-p {
   margin-top: 14px;
