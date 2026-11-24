@@ -68,6 +68,7 @@ export type Route =
       /** Folder id for the shared-folder view. */
       sharedFolderId?: string;
     }
+  | { kind: 'new-task'; sourcePath: string }
   | { kind: 'design-system-create' }
   | { kind: 'design-system-detail'; designSystemId: string }
   | {
@@ -119,6 +120,9 @@ export function normalizeExternalToolUrl(value: string): string {
 
 export function parseRoute(pathname: string): Route {
   const parts = pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+  if (parts[0] === 'new-task') {
+    return { kind: 'new-task', sourcePath: parts[1] ? decodeURIComponent(parts[1]) : '/home' };
+  }
   if (parts.length === 0) return { kind: 'home', view: 'home' };
  if (parts[0] === 'home' && !parts[1]) {
    return { kind: 'home', view: 'home' };
@@ -278,6 +282,7 @@ if (parts[0] === 'drafts' && !parts[1]) {
 }
 
 export function buildPath(route: Route): string {
+  if (route.kind === 'new-task') return `/new-task/${encodeURIComponent(route.sourcePath)}`;
   if (route.kind === 'home') {
     if (route.view === 'onboarding') return '/onboarding';
     if (route.view === 'projects') return '/projects';

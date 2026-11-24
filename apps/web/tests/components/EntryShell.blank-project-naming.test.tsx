@@ -25,6 +25,7 @@ import * as deterministicId from '../../src/utils/deterministicId';
 import { EntryShell } from '../../src/components/EntryShell';
 import { I18nProvider } from '../../src/i18n';
 import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
+import { navigate } from '../../src/router';
 import type { AgentInfo, AppConfig, Project } from '../../src/types';
 import {
   notifyWorkspaceContextRefresh,
@@ -859,15 +860,20 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     const props = renderAt(path);
 
     fireEvent.click(await screen.findByRole('button', { name: button }));
+    await screen.findByTestId('blank-task-header');
 
     expect(props.onCreateProject).not.toHaveBeenCalled();
     expect(screen.getByTestId('blank-task-header')).toBeTruthy();
-    expect(window.location.pathname).toBe(path);
+    expect(screen.getByTestId('blank-task-header').closest('.app')).not.toBeNull();
+    expect(screen.getByTestId('blank-task-header').closest('.entry-shell')).toBeNull();
+    expect(window.location.pathname).toBe(`/new-task/${encodeURIComponent(path)}`);
     fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     expect(props.onCreateProject).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('blank-task-header')).toBeNull();
+    await waitFor(() => expect(screen.queryByTestId('blank-task-header')).toBeNull());
+    expect(window.location.pathname).toBe(path);
 
     fireEvent.click(await screen.findByRole('button', { name: button }));
+    await screen.findByTestId('blank-task-header');
     await screen.findByTestId('home-hero-input');
     setHomeHeroPrompt('Build a launch dashboard');
     const send = await screen.findByTestId('home-hero-submit');
@@ -883,12 +889,22 @@ describe('EntryShell defers blank-task creation until the first message', () => 
       autoSendFirstMessage: true,
       ...placement,
     }));
-    expect(window.location.pathname).toBe(path);
+    expect(window.location.pathname).toBe(`/new-task/${encodeURIComponent(path)}`);
+  });
+
+  it('does not carry an unsent personal message into a project task draft', async () => {
+    const props = renderAt('/new-task/%2Fpersonal-all');
+    await screen.findByTestId('blank-task-header');
+    setHomeHeroPrompt('Personal task draft');
+    await act(async () => { navigate({ kind: 'new-task', sourcePath: '/team/ws-1' }); });
+    await waitFor(() => expect(screen.getByTestId('home-hero-input').textContent).toBe(''));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
   });
 
   it('stages attachments without creating a task until a message is sent', async () => {
     const props = renderAt('/drafts');
     fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+    await screen.findByTestId('blank-task-header');
     const file = new File(['Design brief'], 'brief.txt', { type: 'text/plain' });
     fireEvent.change(screen.getByTestId('home-hero-file-input'), { target: { files: [file] } });
     expect(props.onCreateProject).not.toHaveBeenCalled();
@@ -909,11 +925,13 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     try {
       const props = renderAt('/drafts');
       fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+      await screen.findByTestId('blank-task-header');
       expect(screen.getByTestId('home-hero-input').textContent).toBe('');
       setHomeHeroPrompt('Unsent task message');
       expect(props.onCreateProject).not.toHaveBeenCalled();
       expect(localStorage.getItem(key)).toBe(saved);
       fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+      await waitFor(() => expect(screen.queryByTestId('blank-task-header')).toBeNull());
       expect(localStorage.getItem(key)).toBe(saved);
       expect(props.onCreateProject).not.toHaveBeenCalled();
     } finally {

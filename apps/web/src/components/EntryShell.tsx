@@ -66,7 +66,8 @@ import {
   agentIdToTracking,
 } from '@open-design/contracts/analytics';
 import { useI18n, useT } from '../i18n';
-import { navigate, useRoute, type Route } from '../router';
+import { buildPath, navigate, parseRoute, useRoute, type Route } from '../router';
+import { TaskDraftView } from './TaskDraftView';
 import type {
   AgentInfo,
   ApiProtocol,
@@ -579,12 +580,16 @@ onCopySharedProject,
  if (active && route.kind === 'home') {
    lastEntryRouteRef.current = route;
  }
- const entryRoute = active && route.kind === 'home'
-   ? route
-   : lastEntryRouteRef.current;
- const [blankTask, setBlankTask] = useState<{
-   target: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>;
- } | null>(null);
+ const blankTask = active && route.kind === 'new-task' ? route : null;
+ const draftSource = blankTask ? parseRoute(blankTask.sourcePath) : null;
+ const entryRoute = draftSource?.kind === 'home'
+   ? draftSource
+   : active && route.kind === 'home' ? route : lastEntryRouteRef.current;
+ const blankTaskTarget = blankTask
+   ? entryRoute.view === 'team-space' || entryRoute.view === 'team-folder'
+     ? { targetWorkspaceId: entryRoute.teamId, targetFolderId: entryRoute.folderId ?? null }
+     : entryRoute.view === 'personal-folder' ? { folderId: entryRoute.folderId } : {}
+   : undefined;
  const view: EntryViewKind = blankTask ? 'home' : entryRoute.view;
  const homeViewIsActive = active && view === 'home';
  // The one shared workspace context. Any non-null context is a real workspace
@@ -595,9 +600,6 @@ onCopySharedProject,
  // unresolved or unavailable authority into an anonymous, unbound create.
  const workspaceContextState = useWorkspaceContext();
  const { context: workspaceContext, loading: workspaceLoading } = workspaceContextState;
- useEffect(() => {
-   setBlankTask(null);
- }, [route, active, workspaceContextState.accountGeneration, workspaceContextState.identityChangePending]);
  const { username: currentUsername } = useAuth();
  const accountFooterState = resolveEntryRailAccountFooterState(
    workspaceContextState,
@@ -1462,8 +1464,8 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    setNewProjectOpen(true);
  }
 
- function startBlankProjectFromRail(target?: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>) {
-   setBlankTask({ target: target ?? {} });
+ function startBlankProjectFromRail() {
+   navigate({ kind: 'new-task', sourcePath: buildPath(entryRoute) });
  }
 
  function handleCreate(input: CreateInput) {
@@ -1794,6 +1796,62 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    />
  );
 
+ const homeView = (
+   <HomeView
+     key={blankTask ? `blank-task:${blankTask.sourcePath}` : 'home'}
+     taskDraft={blankTask !== null}
+     isActive={homeViewIsActive}
+     projects={homeProjectsList}
+     projectsLoading={projectsLoading}
+     onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
+     onOpenProject={onOpenProject}
+     onViewAllProjects={() => changeView('projects')}
+     onDuplicateProject={onDuplicateProject}
+     onCopySharedProject={onCopySharedProject}
+     onRenameProject={onRenameProject}
+     onBrowseRegistry={() => changeView('plugins')}
+     onOpenIntegrations={() => openIntegrationTab('connectors')}
+     onOpenMcp={() => openIntegrationTab('mcp')}
+     onOpenNewProject={(tab) => {
+       openNewProject(tab);
+     }}
+      onOpenNewTeam={() => {
+        window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
+      }}
+     onStartBlankProject={startBlankProjectFromRail}
+     promptHandoff={blankTask ? null : homePromptHandoff}
+     isSharedProject={isSharedProject}
+     onProjectShared={markProjectShared}
+     onProjectShareFailed={markProjectShareFailed}
+     onProjectUnshared={markProjectUnshared}
+     projectOwnerMemberIds={teamProjectOwnerMemberIds}
+     projectOwnerDisplayNames={teamProjectOwnerDisplayNames}
+    skills={skills}
+    skillsLoading={skillsLoading}
+    connectors={connectors}
+    promptTemplates={promptTemplates}
+    onSkillsRefresh={onSkillsRefresh}
+    executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
+     artifactUpgradeSlot={blankTask ? undefined : artifactUpgradeSlot}
+     deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
+     onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
+     deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}
+     deepSeekV4FlashCampaignInstallationId={config.installationId ?? null}
+   />
+ );
+ if (blankTask) {
+   return (
+     <TaskDraftView
+       workspaceName={blankTaskTarget?.targetWorkspaceId
+         ? (workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext.workspaceName : null) || t('entry.navTeamSection')
+         : t('entry.navDrafts')}
+       onBack={() => navigate(entryRoute)}
+     >
+       {homeView}
+     </TaskDraftView>
+   );
+ }
+
  return (
     <div className={`entry-shell entry-shell--no-header ${styles.shell}${active ? ` ${styles.activeShell}` : ''}`} {...keepAliveSurfaceProps(active)}>
      <div
@@ -1895,55 +1953,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            ].filter(Boolean).join(' ')}
          >
            <div className="entry-main__view-home" data-testid="entry-view-home" data-active={homeViewIsActive ? 'true' : 'false'} {...inactiveViewProps(homeViewIsActive)}>
-             {blankTask ? (
-               <div className="chat-project-header" data-testid="blank-task-header">
-                 <Button variant="ghost" size="icon" onClick={() => setBlankTask(null)} aria-label={t('project.backToProjects')}>
-                   <Icon name="arrow-left" size={16} />
-                 </Button>
-                 <span className="title">{t('entry.navNewProject')}</span>
-               </div>
-             ) : null}
-             <HomeView
-               key={blankTask ? 'blank-task' : 'home'}
-               taskDraft={blankTask !== null}
-               isActive={homeViewIsActive}
-               projects={homeProjectsList}
-               projectsLoading={projectsLoading}
-               onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTask?.target)}
-               onOpenProject={onOpenProject}
-               onViewAllProjects={() => changeView('projects')}
-               onDuplicateProject={onDuplicateProject}
-               onCopySharedProject={onCopySharedProject}
-               onRenameProject={onRenameProject}
-               onBrowseRegistry={() => changeView('plugins')}
-               onOpenIntegrations={() => openIntegrationTab('connectors')}
-               onOpenMcp={() => openIntegrationTab('mcp')}
-               onOpenNewProject={(tab) => {
-                 openNewProject(tab);
-               }}
-                onOpenNewTeam={() => {
-                  window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
-                }}
-               onStartBlankProject={startBlankProjectFromRail}
-               promptHandoff={blankTask ? null : homePromptHandoff}
-               isSharedProject={isSharedProject}
-               onProjectShared={markProjectShared}
-               onProjectShareFailed={markProjectShareFailed}
-               onProjectUnshared={markProjectUnshared}
-               projectOwnerMemberIds={teamProjectOwnerMemberIds}
-               projectOwnerDisplayNames={teamProjectOwnerDisplayNames}
-              skills={skills}
-              skillsLoading={skillsLoading}
-              connectors={connectors}
-              promptTemplates={promptTemplates}
-              onSkillsRefresh={onSkillsRefresh}
-              executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
-               artifactUpgradeSlot={blankTask ? undefined : artifactUpgradeSlot}
-               deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
-               onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
-               deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}
-               deepSeekV4FlashCampaignInstallationId={config.installationId ?? null}
-             />
+             {homeView}
            </div>
            <div data-testid="entry-view-projects" data-active={view === 'projects' ? 'true' : 'false'} {...inactiveViewProps(view === 'projects')}>
              {projectsLoading || skillsLoading ? (
@@ -2163,10 +2173,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
             <TeamSlotPlaceholder icon="settings" title={t('entry.navWorkspaceSettings')} />
           ) : null}
         {view === 'team-space' ? (
-          <TeamSpaceView onCreateTask={(workspaceId, folderId) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId })} teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+          <TeamSpaceView onCreateTask={startBlankProjectFromRail} teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
        ) : null}
         {view === 'team-folder' ? (
-           <FolderView onCreateTask={(workspaceId, folderId) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId })} teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+           <FolderView onCreateTask={startBlankProjectFromRail} teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
         {view === 'personal-all' ? (
         <PersonalAllView
@@ -2181,7 +2191,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
         ) : null}
        {view === 'personal-folder' ? (
          <PersonalFolderView
-           onCreateTask={(folderId) => startBlankProjectFromRail({ folderId })}
+           onCreateTask={startBlankProjectFromRail}
            folderId={entryRoute.folderId}
            onOpenProject={onOpenProject}
            onDeleteProject={onDeleteProject}

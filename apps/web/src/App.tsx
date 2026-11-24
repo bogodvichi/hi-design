@@ -145,7 +145,7 @@ import {
   createPluginUseHandoff,
   stashHomePromptHandoff,
 } from './components/home-hero/plugin-authoring';
-import { navigate, useRoute, type Route } from './router';
+import { navigate, parseRoute, useRoute, type Route } from './router';
 import {
   fetchDaemonConfig,
   DEFAULT_CONFIG,
@@ -1445,7 +1445,9 @@ function AppInner() {
       && previousRoute.kind !== 'external'
       && !(previousRoute.kind === 'home' && previousRoute.view === 'settings')
     ) {
-      projectReturnRouteRef.current = previousRoute;
+      projectReturnRouteRef.current = previousRoute.kind === 'new-task'
+        ? parseRoute(previousRoute.sourcePath)
+        : previousRoute;
     }
     previousRouteForProjectReturnRef.current = route;
   }, [route]);
@@ -2153,9 +2155,10 @@ function AppInner() {
   // context. This runs at the app level (not just inside EntryShell) so it
   // also fires for non-home routes like /community — the context switches
   // underneath, but the route itself never changes.
-  const routeTeamId = route.kind === 'home' ? route.teamId : undefined;
+  const workspaceRoute = route.kind === 'new-task' ? parseRoute(route.sourcePath) : route;
+  const routeTeamId = workspaceRoute.kind === 'home' ? workspaceRoute.teamId : undefined;
   const isTeamRoute =
-    route.kind === 'home' && (route.view === 'team-space' || route.view === 'team-folder');
+    workspaceRoute.kind === 'home' && (workspaceRoute.view === 'team-space' || workspaceRoute.view === 'team-folder');
   // Track whether the folder-context stash (set by the team "New Project"
   // button) still names a team workspace. While it does, the workspace
   // context must stay on the team so the project is created and run under
@@ -2191,7 +2194,7 @@ function AppInner() {
     // stash still names a team workspace (team "New Project" flow).
     // Once the stash is cleared, the effect re-runs via the state
     // dependency and reverts to the default workspace.
-    if (!isTeamRoute && folderContextWorkspaceId) return;
+    if (!isTeamRoute && folderContextWorkspaceId && route.kind !== 'new-task') return;
     void (async () => {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
@@ -2220,7 +2223,7 @@ function AppInner() {
       }
     })();
     return () => { cancelled = true; };
-  }, [isTeamRoute, routeTeamId, folderContextWorkspaceId]);
+  }, [isTeamRoute, routeTeamId, folderContextWorkspaceId, route.kind]);
 
   // Bootstrap — detect daemon, then fan out independent fetches so each
   // entry-view tab can render the moment its own data lands. Earlier this
@@ -5313,9 +5316,10 @@ if (fetchedProject) {
     config.onboardingCompleted !== true &&
     !daemonConfigLoaded;
   const entrySurfaceRouteActive =
-    route.kind === 'home' && route.view !== 'settings';
+    (route.kind === 'home' && route.view !== 'settings') || route.kind === 'new-task';
   const entrySurfaceColdLoading =
     entrySurfaceRouteActive
+    && route.kind === 'home'
     && route.view !== 'onboarding'
     && !entryKeepAliveMountedRef.current
     && (
@@ -5777,7 +5781,7 @@ if (fetchedProject) {
             now remains mounted as a hidden Home keep-alive, but its active prop
             suppresses the rail-owned updater/account overlays; the visible
             project/tool route therefore owns the one top-right cluster on screen. */}
-        {route.kind === 'project' || route.kind === 'external' ? (
+        {route.kind === 'project' || route.kind === 'external' || route.kind === 'new-task' ? (
           <WorkspaceTopRightAccountCluster
             onOpenSettings={openSettings}
             onSignedOut={handleActiveCloudSignOut}
@@ -5823,7 +5827,7 @@ if (fetchedProject) {
           />
         </div>
       </div>
-      {route.kind === 'project' ? null : (
+      {route.kind === 'project' || route.kind === 'new-task' ? null : (
         <>
           <BackToTopButton key={JSON.stringify(route)} />
           <FeedbackFab />

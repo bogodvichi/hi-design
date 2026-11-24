@@ -174,3 +174,14 @@ describe('parseRoute / buildPath (issue #1505)', () => {
     });
   });
 });
+
+// A draft route addresses only its source view, never a persisted task id.
+describe('new task conversation route', () => {
+  it.each(['/personal-all', '/personal/folder/f-1', '/team/ws-1', '/team/ws-1/folder/f-1'])(
+    'round-trips the source view %s without a task id', (sourcePath) => {
+      const route: Route = { kind: 'new-task', sourcePath };
+      expect(roundTrip(route)).toEqual(route);
+      expect(buildPath(route)).toBe(`/new-task/${encodeURIComponent(sourcePath)}`);
+    },
+  );
+});
