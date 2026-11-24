@@ -1911,12 +1911,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
 
  return (
     <div className={`entry-shell entry-shell--no-header ${styles.shell}${active ? ` ${styles.activeShell}` : ''}`} {...keepAliveSurfaceProps(active)}>
-     <div
-       className={`entry${railOpen ? ' entry--rail-open' : ''}`}
-       // The team/local shell is a labeled Manus-style rail, so widen the rail
-       // track (the base 56px icon-rail clips the labels + team affordances).
-       style={{ ['--entry-rail-width' as string]: '228px' }}
-     >
+     <div className={`entry${railOpen ? ' entry--rail-open' : ''}`}>
        <EntryNavRail
          view={view}
          onViewChange={changeView}
