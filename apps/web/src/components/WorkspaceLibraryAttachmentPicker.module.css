@@ -1,0 +1,65 @@
+.files,
+.branch {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.files {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.branch {
+  padding-inline-start: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.files li + li {
+  border-top: 1px solid var(--border);
+}
+
+.files .row {
+  display: grid;
+  grid-template-columns: 15px 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  box-sizing: border-box;
+  color: var(--text);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.folder {
+  border: 0;
+  background: transparent;
+  text-align: start;
+}
+
+.folder:disabled {
+  cursor: default;
+}
+
+.files .row:hover {
+  background: var(--bg-subtle);
+}
+
+.files input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--text-strong);
+}
+
+.files span {
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--red, #d74a49);
+  font-size: 13px;
+}

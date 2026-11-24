@@ -92,7 +92,7 @@ interface TabDef {
 const TABS: TabDef[] = [
   { id: 'projects', icon: 'folder', labelKey: 'squareScope.tabProjects' },
   { id: 'skill', icon: 'sparkles', labelKey: 'squareScope.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'squareScope.tabMcp' },
+  { id: 'mcp', icon: 'link', labelKey: 'squareScope.tabMcp' },
   { id: 'tool', icon: 'puzzle', labelKey: 'squareScope.tabTool' },
 ];
 const COMMUNITY_SKILL_PROVIDERS = 'all';

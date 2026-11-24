@@ -169,6 +169,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.plus.group.designs': string;
   'chat.plus.group.other': string;
   'chat.plus.attachFiles': string;
+  'chat.plus.attachLibraryFiles': string;
   'chat.plus.referenceProject': string;
   'chat.plus.linkLocalCode': string;
   'chat.plus.uploadFig': string;
