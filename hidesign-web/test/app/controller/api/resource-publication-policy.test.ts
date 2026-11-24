@@ -44,15 +44,18 @@ function fixture(seed = [], { ready = true } = {}) {
     const notFilters = {};
     let active = false;
     let refSource = null;
+    let communityOnly = false;
     const matching = () => rows.filter(row =>
       Object.entries(filters).every(([key, value]) => row[key] === value)
       && Object.entries(notFilters).every(([key, value]) => row[key] !== value)
       && (!active || row.deleted_at == null)
+      && (!communityOnly || row.scope === 'public' || /^department:.+/.test(row.scope || ''))
       && (refSource === null || metaOf(row).communitySourceResourceId === refSource));
     return {
       where(fields) { Object.assign(filters, fields); return this; },
       whereNot(key, value) { notFilters[key] = value; return this; },
       whereRaw(sql, values) {
+        if (sql.includes('scope LIKE')) { communityOnly = true; return this; }
         assert.match(sql, /communitySourceResourceId/);
         refSource = values[0];
         return this;
@@ -136,20 +139,20 @@ test('globally unique logical Skill/MCP names across owners and workspaces', asy
   assert.ok(f.locks.every(([sql]) => sql.includes('pg_advisory_xact_lock')));
 });
 
-test('reference snapshots do not occupy source names; duplicate active publications are blocked', async () => {
+for (const publicationScope of ['public', 'department:platform']) test(`reference ${publicationScope} snapshots preserve sources and reject duplicates`, async () => {
   const f = fixture();
   const source = await f.call('create', 'personal', '', {
     kind: 'skill', ownerMemberId: 'alice', metadata: { title: 'Workflow' },
   });
   const sourceId = source.body.data.resource.id;
   const publication = await f.call('create', 'personal', '', {
-    kind: 'skill', ownerMemberId: 'alice', scope: 'public',
+    kind: 'skill', ownerMemberId: 'alice', scope: publicationScope,
     metadata: { title: 'Workflow', communitySourceResourceId: sourceId, publicationSourceType: 'reference' },
   });
   assert.equal(publication.body.code, 0);
   assert.notEqual(publication.body.data.resource.id, sourceId);
   const duplicate = await f.call('create', 'personal', '', {
-    kind: 'skill', ownerMemberId: 'alice', scope: 'public',
+    kind: 'skill', ownerMemberId: 'alice', scope: publicationScope,
     metadata: { title: 'Workflow', communitySourceResourceId: sourceId, publicationSourceType: 'reference' },
   });
   assert.equal(duplicate.status, 409);

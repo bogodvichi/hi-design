@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { isCommunityPublicationScope } from '@open-design/contracts';
+import { refreshMcpAccessToken as refreshAndPersistToken } from './services/mcp-oauth-tokens.js';
 import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
 import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
@@ -547,12 +549,10 @@ import {
 } from './run-tool-bundle.js';
 import {
   PendingAuthCache,
-  refreshAccessToken,
 } from './mcp-oauth.js';
 import {
   isTokenExpired,
   readAllTokens,
-  setToken,
 } from './mcp-tokens.js';
 import {
   agentCliEnvForAgent,
@@ -1360,48 +1360,6 @@ function getPublicBaseUrl(req) {
 
 function mcpOAuthCallbackUrl(req) {
   return `${getPublicBaseUrl(req)}/api/mcp/oauth/callback`;
-}
-
-/**
- * Refresh an expired token using the OAuth client context that the original
- * authorization-code exchange persisted alongside the token. Refresh tokens
- * are bound (RFC 6749 §6) to the client that received them, so we MUST
- * refresh against the same `tokenEndpoint` / `clientId` / `clientSecret`
- * pair — re-running discovery with a different redirect URI would risk
- * registering a new client_id that the upstream then rejects the refresh
- * for. Tokens persisted before that context was recorded can't be safely
- * refreshed; the caller treats `null` as "needs reconnect".
- */
-async function refreshAndPersistToken(dataDir, serverId, current) {
-  if (!current.refreshToken) return null;
-  if (!current.tokenEndpoint || !current.clientId) return null;
-  const tokenResp = await refreshAccessToken({
-    tokenEndpoint: current.tokenEndpoint,
-    clientId: current.clientId,
-    clientSecret: current.clientSecret,
-    refreshToken: current.refreshToken,
-    scope: current.scope,
-    resource: current.resourceUrl,
-  });
-  const next = {
-    accessToken: tokenResp.access_token,
-    refreshToken: tokenResp.refresh_token ?? current.refreshToken,
-    tokenType: tokenResp.token_type ?? 'Bearer',
-    scope: tokenResp.scope ?? current.scope,
-    expiresAt:
-      typeof tokenResp.expires_in === 'number'
-        ? Date.now() + tokenResp.expires_in * 1000
-        : undefined,
-    savedAt: Date.now(),
-    tokenEndpoint: current.tokenEndpoint,
-    clientId: current.clientId,
-    clientSecret: current.clientSecret,
-    authServerIssuer: current.authServerIssuer,
-    redirectUri: current.redirectUri,
-    resourceUrl: current.resourceUrl,
-  };
-  await setToken(dataDir, serverId, next);
-  return next;
 }
 
 const activeChatAgentEventSinks = new Map();
@@ -7306,6 +7264,7 @@ export async function startServer({
         publisherName: (r.metadata as any)?.publisherName ?? r.ownerDisplayName ?? r.ownerMemberId ?? null,
         category: normalizeSkillCategory((r.metadata as any)?.category),
         logoKey: typeof (r.metadata as any)?.logoKey === 'string' ? (r.metadata as any).logoKey : null,
+        scope: r.scope,
         publicationSourceType: (r.metadata as any)?.publicationSourceType ?? ((r.metadata as any)?.communitySourceResourceId ? 'reference' : 'legacy'),
         communitySourceResourceId: (r.metadata as any)?.communitySourceResourceId ?? null,
          peopleCount: r.stats?.actionUserCount ?? 0,
@@ -7653,13 +7612,14 @@ export async function startServer({
       }
     }
     const resourceScope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+    if (resourceScope !== undefined && !isCommunityPublicationScope(resourceScope)) return res.status(400).json({ error: 'INVALID_PUBLICATION_SCOPE' });
     const requestedCategory = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
     const logoCandidate = typeof req.body?.logoKey === 'string' ? req.body.logoKey.trim() : '';
     const requestedLogoKey = [
       'craft', 'code', 'flow', 'research', 'design',
       'data', 'automate', 'docs', 'think', 'agent',
     ].includes(logoCandidate) ? logoCandidate : '';
-    if (resourceScope === 'public' && !isSkillCategory(requestedCategory)) {
+    if (isCommunityPublicationScope(resourceScope) && !isSkillCategory(requestedCategory)) {
       return res.status(400).json({
         error: 'INVALID_SKILL_CATEGORY',
         message: 'category is required for community publishing',
@@ -7711,7 +7671,7 @@ export async function startServer({
      // Community import gets a fresh publication identity, so repeating an
      // upload of the same name is rejected by HDW's global name registry
      // rather than silently overwriting an existing Community publication.
-     communityImportId = resourceScope === 'public' ? `community-import-skill-${randomUUID()}` : null;
+     communityImportId = isCommunityPublicationScope(resourceScope) ? `community-import-skill-${randomUUID()}` : null;
      const sanitizeResourceIdSegment = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '-');
      const scopedIdPrefixFor = (principal?: { teamId?: string } | null) =>
        principal?.teamId ? `skill-${sanitizeResourceIdSegment(principal.teamId)}` : 'skill';
@@ -7723,7 +7683,7 @@ export async function startServer({
           localId: prepared!.slug,
           title: prepared!.title,
           category,
-          ...(resourceScope === 'public' ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
+          ...(isCommunityPublicationScope(resourceScope) ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
           ...(prepared!.description ? { description: prepared!.description } : {}),
           ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
         }),

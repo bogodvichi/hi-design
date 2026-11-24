@@ -63,8 +63,18 @@ it('refreshes a connected MCP from the remote template and preserves its local I
     'https://cloud.example.test/hdw/api/workspaces/personal/resources/cloud-mcp',
   );
   expect((await readMcpConfig(dir)).servers).toMatchObject([{
-    id: 'existing', url: remoteUrl, label: 'Remote review', headers: { Authorization: 'user-configured-secret' },
+    id: 'existing', url: remoteUrl, label: 'Remote review', enabled: true, headers: { Authorization: 'user-configured-secret' },
   }]);
+});
+
+it('accepts device-local credentials and enables the MCP without contacting its upstream or requiring OAuth', async () => {
+  const response = await fetch(`${base}/api/workspace/mcp/cloud/cloud-mcp/install`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ credentials: { headers: { Authorization: 'synthetic-device-value' } } }),
+  });
+  expect(response.status).toBe(200);
+  expect((await readMcpConfig(dir)).servers).toMatchObject([{ id: 'existing', enabled: true, headers: { Authorization: 'synthetic-device-value' } }]);
+  expect(cloudFetch).toHaveBeenCalledTimes(1);
+  expect(String(cloudFetch.mock.calls[0]?.[0])).not.toContain('/oauth/');
 });
 
 it('fails when the remote MCP is unavailable despite a local connection and preserves the old config', async () => {

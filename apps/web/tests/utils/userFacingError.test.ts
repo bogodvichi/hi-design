@@ -17,12 +17,16 @@ describe('user-facing feedback', () => {
 
   it('explains denied access without repeating the failed operation', () => {
     expect(userFacingError({ code: 'RESOURCE_ACCESS_DENIED' }, t, 'feedback.loadSkillsFailed', 'Skill'))
-      .toBe('没有 Skill 的访问权限，请联系所有者或团队管理员。');
+      .toBe('没有 Skill 的访问权限，请联系所有者或项目管理员。');
+  });
+  it('explains a rejected department publication without exposing its backend code', () => {
+    expect(userFacingError({ code: 'DEPARTMENT_SCOPE_FORBIDDEN' }, t, 'feedback.saveFailed', 'Skill'))
+      .toBe('没有 Skill 的操作权限，请联系所有者或项目管理员。');
   });
 
   it('explains a project workspace denial without exposing backend diagnostics', () => {
     expect(userFacingError({ code: 'WORKSPACE_PROJECT_PERMISSION_DENIED' }, t, 'feedback.renameFailed', '项目'))
-      .toBe('没有项目的访问权限，请联系所有者或团队管理员。');
+      .toBe('没有项目的访问权限，请联系所有者或项目管理员。');
   });
 
   it.each(['AUTHENTICATION_REQUIRED', 'INVALID_SESSION'])('maps %s to an actionable sign-in message', (code) => {
@@ -49,7 +53,7 @@ describe('user-facing feedback', () => {
   it('preserves structured server codes and does not treat every 403 as a login failure', async () => {
     const error = await responseError(Response.json({ error: { code: 'RESOURCE_ACCESS_DENIED', message: 'forbidden' } }, { status: 403 }));
     expect(userFacingError(error, t, 'feedback.saveFailed', '项目'))
-      .toBe('没有项目的访问权限，请联系所有者或团队管理员。');
+      .toBe('没有项目的访问权限，请联系所有者或项目管理员。');
     const unknown = await responseError(new Response('gateway failure', { status: 403 }));
     expect(userFacingError(unknown, t, 'feedback.saveFailed')).toBe('保存失败，请稍后重试。');
   });

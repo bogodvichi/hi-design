@@ -49,8 +49,17 @@ export const SKILL_CATEGORIES = [
 
 export type SkillCategory = (typeof SKILL_CATEGORIES)[number];
 
-/** Publish an owned cloud Skill through POST /api/workspace/skills/:resourceId/share?scope=public. */
+/** Community visibility; department writes require server-verified organization membership. */
+export type CommunityPublicationScope = 'public' | `department:${string}`;
+
+export function isCommunityPublicationScope(value: unknown): value is CommunityPublicationScope {
+  return value === 'public' || (typeof value === 'string' && value.startsWith('department:')
+    && value.slice(11).trim().length > 0 && value === value.trim());
+}
+
+/** Publish an owned cloud Skill through POST /api/workspace/skills/:resourceId/share. */
 export interface PublishCloudSkillRequest {
+  publicationScope?: CommunityPublicationScope;
   category: SkillCategory;
   logoKey?: string;
 }

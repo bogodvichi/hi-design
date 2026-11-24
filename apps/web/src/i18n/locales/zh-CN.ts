@@ -68,7 +68,7 @@ export const zhCN: Dict = {
   'communityScope.label': "公开范围",
   'communityScope.public': "全部成员",
   'communityScope.departmentUnavailable': "未获取到部门信息，请重新登录后重试。",
-  'communityScope.departmentPublishUnavailable': "部门发布暂不可用，请稍后重试。",
+  'mcpConnection.savedConnectFailed': 'MCP 已保存，但接入失败。请重试。',
   'communityScope.range': "范围",
   'communityScope.all': "全部",
   'communityScope.defaultSort': "默认",

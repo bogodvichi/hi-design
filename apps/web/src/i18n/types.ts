@@ -80,7 +80,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'communityScope.label': string;
   'communityScope.public': string;
   'communityScope.departmentUnavailable': string;
-  'communityScope.departmentPublishUnavailable': string;
+  'mcpConnection.savedConnectFailed': string;
   'communityScope.range': string;
   'communityScope.all': string;
   'communityScope.defaultSort': string;

@@ -70,9 +70,9 @@ async function validateResourceIdentity(trx, kind, id, metadata, options = {}) {
     : 'source-name:' + kind + ':' + name;
   await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [key]);
   if (reference) {
-    // Indexed on (kind, metadata ->> communitySourceResourceId) for public rows.
+    // Serialize all community visibility ranges for the same source.
     const duplicate = await trx('resources')
-      .where({ kind, scope: 'public' }).whereNull('deleted_at')
+      .where({ kind }).whereRaw("(scope = ? OR scope LIKE ?)", ['public', 'department:_%']).whereNull('deleted_at')
       .whereRaw("metadata ->> 'communitySourceResourceId' = ?", [metadata.communitySourceResourceId])
       .whereNot('id', id).first();
     if (duplicate) {
@@ -391,13 +391,13 @@ class ResourceController extends Controller {
         if (!original) return;
         if (RESOURCE_NAME_KINDS.has(original.kind) && !isPublication(metadataOf(original))) {
           // Legacy direct-publications must first be explicitly unpublished.
-          if (original.scope === 'public') {
+          if (original.scope === 'public' || original.scope?.startsWith('department:')) {
             const error = new Error('Please unpublish this resource before deleting its source');
             error.code = 'SOURCE_HAS_PUBLICATION';
             throw error;
           }
           // An active community reference must be removed before its source.
-          const reference = await trx('resources').where({ kind: original.kind, scope: 'public' })
+          const reference = await trx('resources').where({ kind: original.kind }).whereRaw("(scope = ? OR scope LIKE ?)", ['public', 'department:_%'])
             .whereNull('deleted_at')
             .whereRaw("metadata ->> 'communitySourceResourceId' = ?", [resourceId]).first();
           if (reference) {

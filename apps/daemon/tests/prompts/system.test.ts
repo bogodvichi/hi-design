@@ -3,7 +3,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
-import { INTEGRATIONS_MCP_PATH } from '@open-design/contracts';
 
 import {
   composeSystemPrompt,
@@ -551,11 +550,8 @@ describe('composeSystemPrompt', () => {
         '**Do NOT call any tool whose name matches `mcp__<server>__authenticate` or `mcp__<server>__complete_authentication`',
       );
       expect(directive).toContain('localhost:<random>/callback');
-      // Reconnect lives in the top-level Integrations view, NOT in Settings:
-      // `mcpClient` kept its Settings render block but lost its sidebar nav
-      // item, so "Settings → External MCP" named a place users cannot navigate
-      // to. Asserted through the contract so this cannot drift again.
-      expect(directive).toContain(INTEGRATIONS_MCP_PATH);
+      expect(directive).toContain('wait for the user to decide');
+      expect(directive).toContain('od mcp authorize <server-id> --json');
       expect(directive).not.toContain('Settings → External MCP');
     });
 

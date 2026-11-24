@@ -68,7 +68,7 @@ export const en: Dict = {
   'communityScope.label': "Visibility",
   'communityScope.public': "All members",
   'communityScope.departmentUnavailable': "Department information is unavailable. Please sign in again.",
-  'communityScope.departmentPublishUnavailable': "Department publishing is not available yet. Please try again later.",
+  'mcpConnection.savedConnectFailed': 'MCP saved, but the connection could not be added. Try again.',
   'communityScope.range': "Scope",
   'communityScope.all': "All",
   'communityScope.defaultSort': "Default",
