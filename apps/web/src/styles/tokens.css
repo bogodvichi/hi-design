@@ -38,7 +38,7 @@
   --content-divider: color-mix(in srgb, var(--border) 45%, transparent);
 
   /* Shared page frame for task content and the entry directory workspace. */
-  --content-frame-ground: #f3f3f2;
+  --content-frame-ground: #F7F7F7;
   --content-frame-radius: 16px;
   --content-frame-stroke: 0 0 0 .5px light-dark(
     rgb(from var(--border-strong) r g b / .04),

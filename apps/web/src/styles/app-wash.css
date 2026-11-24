@@ -126,6 +126,19 @@ html.is-window-blurred:has(.workspace-shell--desktop[data-host-platform='darwin'
   backdrop-filter: none;
 }
 
+/* Settings owns the neutral ground before its lazy content mounts. */
+html:has(.workspace-shell[data-client-type][data-settings-page]) {
+  --app-wash: var(--content-frame-ground);
+}
+
+.workspace-shell[data-settings-page] {
+  background: var(--content-frame-ground);
+}
+
+.workspace-shell[data-client-type][data-settings-page] > .workspace-tabs-chrome.app-chrome-header {
+  --workspace-tab-bar-bg: var(--content-frame-ground);
+}
+
 /* Token-level degradation, mirroring material.css: the html:root selector
    (0,1,1) matches the dark-mode html:not([data-theme]) specificity and wins
    by source order, so every consumer degrades together. */

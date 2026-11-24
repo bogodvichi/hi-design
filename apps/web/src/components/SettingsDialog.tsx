@@ -5,6 +5,7 @@ import { mergeCliConfiguration, updateAgentCliEnvValue } from '../state/cli-conf
 export { updateAgentCliEnvValue } from '../state/cli-configuration';
 import cliCardStyles from './SettingsCliCards.module.css';
 import configurationStyles from './SettingsConfiguration.module.css';
+import pageStyles from './SettingsPage.module.css';
 import { applyApiProtocolConfig, currentApiProtocolConfig, defaultApiProtocolConfig, switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 export { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -3718,7 +3719,7 @@ export function SettingsDialog({
               </span>
             </button>
           </aside>
-          <div className="settings-content" ref={settingsContentRef}>
+          <div className={pageMode ? `settings-content ${pageStyles.contentFrame}` : 'settings-content'} ref={settingsContentRef}>
           {activeSection === 'execution' ? (
             <>
               {/* Sticky shell: the 本机 CLI / API 提供商 switch stays pinned
@@ -4789,7 +4790,7 @@ export function SettingsDialog({
 
   if (pageMode) {
     return (
-      <div className="settings-page-shell">
+      <div className={`settings-page-shell ${pageStyles.shell}`}>
         {surface}
         {dshSetup ? (
           <DeepSeekHarnessSetupDialog

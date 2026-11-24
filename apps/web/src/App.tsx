@@ -5745,6 +5745,7 @@ if (fetchedProject) {
       <div
         className={`workspace-shell workspace-shell--${clientType}`}
         data-client-type={clientType}
+        data-settings-page={route.kind === 'home' && route.view === 'settings' ? '' : undefined}
         data-host-platform={hostPlatform}
       >
         <WorkspaceTabsBar

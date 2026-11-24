@@ -544,11 +544,9 @@
   height: 100%;
   overflow: hidden;
   overflow-x: hidden;
-  /* Translucent over the app wash, matching the home ground (app-wash.css
-     veil token restores the solid page in degraded modes). */
-  background: var(--veil-page);
 }
 .settings-page-shell .modal-settings.settings-page-surface {
+  animation: none;
   width: 100%;
   /* Fill the shell edge-to-edge. Without this, the base `.modal`
      `max-width: calc(100vw - 32px)` leaks through and, because the surface is
@@ -617,11 +615,7 @@
   min-height: 0;
   overflow: hidden;
   overflow-x: hidden;
-  /* Same ground as the home board: the page-level veil token from
-     app-wash.css (currently fully transparent, so the wash shows straight
-     through, exactly like the home scroll surface). The reduced-transparency
-     and no-backdrop-filter fallbacks restore it to solid --bg. */
-  background: var(--veil-page, var(--bg));
+  background: transparent;
 }
 .modal-settings.settings-sidebar-collapsed .modal-body {
   grid-template-columns: minmax(0, 1fr);
@@ -1098,8 +1092,7 @@
      edge, dropping the 10px gap on the content-facing side. Left keeps 10px so
      the selected highlight doesn't touch the window edge. */
   padding: 12px 0 18px 10px;
-  /* Share the page ground, including when the shell falls back to a solid
-     surface under reduced transparency. No separate sidebar fill. */
+  /* Share the settings page ground. */
   background: transparent;
 }
 .settings-page-nav-head {
@@ -1337,27 +1330,15 @@
 .settings-page-shell .settings-content {
   grid-column: 2;
   grid-row: 1;
-  /* Fixed 12px gutter on both sides that stays 12px at any window width —
-     no max-width cap, so stretching the window widens the card, not the gaps.
-     `justify-self: center` splits the 24px evenly into 12 + 12. */
-  width: calc(100% - 24px);
+  width: 100%;
   max-width: none;
-  justify-self: center;
-  align-self: start;
-  /* 12px top + 12px bottom outer margin; height leaves exactly that 24px
-     total so the card fills the shell without overflow. */
-  margin: 12px 0 12px;
-  height: calc(100% - 24px);
+  min-height: 0;
+  margin: 0;
   /* 32px top inset between the card edge and the first content row. */
   padding: 32px 24px 24px;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  /* Use the same light outline as the home and conversation sidebars. */
-  background: var(--bg);
-  border: 1px solid color-mix(in srgb, var(--border) 66%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-surface);
 }
 /* Stretching the window widens only the card — the content column stays a
    fixed, centered 992px (= the old 1040px card minus its 48px side padding,
@@ -1423,6 +1404,9 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+  .settings-page-shell .settings-content {
+    flex: 1;
   }
   .settings-page-shell .modal-head,
   .settings-page-shell .settings-content {
