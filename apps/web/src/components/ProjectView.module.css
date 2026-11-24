@@ -21,6 +21,7 @@
   --project-content-frame-stroke: var(--content-frame-stroke);
   --project-content-frame-shadow: var(--content-frame-shadow);
   --project-chat-surface: var(--bg);
+  --project-file-tabs-start-inset: calc(12px - var(--project-chat-handle-width));
   margin: 0;
   border: 0;
   border-radius: var(--project-content-frame-radius);
@@ -48,6 +49,10 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
+}
+
+:global(.app) .contentFrame:not(:global(.split-focus)) > :global(.workspace) > :global(.ws-tabs-shell) {
+  padding-inline-start: var(--project-file-tabs-start-inset);
 }
 
 :global(.app) .contentFrame > :global(.split-resize-handle) {
