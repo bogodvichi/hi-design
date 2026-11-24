@@ -1006,6 +1006,7 @@ import {
 } from './origin-validation.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerWorkspaceLibraryReferenceRoutes } from './routes/project/library-references.js';
+import { registerLibraryRevisionDraftRoutes } from './routes/project/library-revision-draft.js';
 import {
   libraryExtensionAllowedOrigins,
   seedLibraryExtensionOrigins,
@@ -8765,6 +8766,10 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
     hdwClient: hdwCloudClient, enforceWorkspaceProjectMutation: enforceAuthoritativeProjectMutation,
     onLibraryFilesChanged: projectId => collab.scheduler.notifyChanged(projectId, 'file-change'),
+  });
+  registerLibraryRevisionDraftRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
+    conversations: conversationDeps, validation: validationDeps, authorizeProjectRequest,
   });
   app.post('/api/projects/:id/figma/import', (req, res) => {
     figmaUpload.single('file')(req, res, async (err) => {

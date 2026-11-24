@@ -157,7 +157,7 @@ export interface ExamplePromptInfo {
 }
 
 interface Props {
-  showLogo?: boolean;
+  taskDraft?: boolean;
   getResourceOrder?: (key: string) => number;
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
@@ -388,8 +388,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   {
     getResourceOrder,
     workspaceContext = null,
-    defaultSelectedProject,
-    showLogo = true,
+    taskDraft = false,
     active = true,
     prompt,
     onPromptChange,
@@ -503,6 +502,10 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
   useEffect(() => {
     function syncHomeFolderWorkspaceId() {
+      if (taskDraft) {
+        setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
+        return;
+      }
       try {
         const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
         const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
@@ -518,7 +521,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       window.removeEventListener('storage', syncHomeFolderWorkspaceId);
       window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspaceId);
     };
-  }, [workspaceContext?.workspaceId]);
+  }, [taskDraft, workspaceContext?.workspaceId]);
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
@@ -1393,7 +1396,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           static wordmark is now a WebGL pixel-scan effect (round 7) — the
           title heading below it is dropped too, since the animated wordmark
           alone carries the brand moment. */}
-      {showLogo ? <span className="home-hero__logo-wrap">
+      {!taskDraft ? <span className="home-hero__logo-wrap">
         <PixelScanLogo active={active} animate={animationsRequested} className="home-hero__logo home-hero__logo--tiles" />
       </span> : null}
 
@@ -2012,7 +2015,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         {onDesignSystemChange && onPickWorkingDir ? (
             <span className="home-hero__workdir-divider" aria-hidden />
           ) : null}
-          <FolderContextTag active={active} />
+          {!taskDraft ? <FolderContextTag active={active} /> : null}
       </div>
     ) : null}
     </ComposerSurface>

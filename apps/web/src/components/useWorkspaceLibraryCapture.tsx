@@ -8,8 +8,8 @@ import { notifyToast } from './toast-context';
 import { WorkspaceLibraryDialog, type LibraryAction } from './WorkspaceLibraryDialogs';
 import { LIBRARY_MAX_BYTES, readLibrarySession, writeLibrarySession } from './workspace-library-model';
 
-/** Project-task shortcuts share the library's preview session and dialogs. */
-export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | null) {
+/** Project-task shortcuts share the library's dialogs and account-scoped UI cache. */
+export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | null, source?: { taskId: string; conversationId: string }) {
   const t = useT();
   const account = getStoredUsername();
   const scope = JSON.stringify([account ?? '', context?.workspaceId]);
@@ -23,7 +23,7 @@ export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | nul
     setCapture(null);
     setImporting(false);
     return () => controller.current?.abort();
-  }, [scope]);
+  }, [scope, source?.taskId, source?.conversationId]);
 
   async function importTaskFiles(taskId: string, names: string[]) {
     if (!available || !context || importing || !names.length) return;
@@ -52,7 +52,7 @@ export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | nul
     available,
     importing,
     importTaskFiles,
-    createRevision: () => { if (available) setCapture({ scope, action: { kind: 'revision' } }); },
+    createRevision: () => { if (available) setCapture({ scope, action: { kind: 'revision', source } }); },
     dialog: available && context && capture?.scope === scope ? <WorkspaceLibraryDialog
       action={capture.action}
       items={readLibrarySession(scope)}
@@ -60,6 +60,7 @@ export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | nul
       ownerId={context.workspaceMemberId}
       displayName={context.displayName?.trim() || account || ''}
       workspaceId={context.workspaceId}
+      workspaceContext={context}
       onClose={() => setCapture(null)}
       onCommit={(items, message) => {
         if (currentScope.current !== scope) return;

@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input, Select, Textarea } from '@open-design/components';
-import { workspaceLibraryFilenameParts, workspaceLibraryRenameName, type Conversation, type TeamProject, type WorkspaceCollabContext, type WorkspaceLibraryBatchResponse } from '@open-design/contracts';
+import { WORKSPACE_LIBRARY_REVISION_MAX_CHARS, workspaceLibraryFilenameParts, workspaceLibraryRenameName, type Conversation, type TeamProject, type WorkspaceCollabContext, type WorkspaceLibraryBatchResponse } from '@open-design/contracts';
 import { createProject, createConversation, listConversations } from '../state/projects';
 import { navigate } from '../router';
-import { libraryContentUrl, materializeLibraryReferences } from './workspace-library-api';
+import { appendWorkspaceLibraryRevision, generateWorkspaceLibraryRevision, libraryContentUrl, materializeLibraryReferences } from './workspace-library-api';
 import { queueLibraryAttachments } from './workspace-library-handoff';
 import { triggerDownload } from '../runtime/exports';
 import { notifyToast } from './toast-context';
@@ -22,7 +22,8 @@ import { readLibraryDrop } from './workspace-library-drop';
 import styles from './WorkspaceLibraryPanel.module.css';
 
 export type LibraryAction =
-  | { kind: 'folder' | 'text' | 'link' | 'upload' | 'revision'; files?: File[] }
+  | { kind: 'folder' | 'text' | 'link' | 'upload'; files?: File[] }
+  | { kind: 'revision'; source?: { taskId: string; conversationId: string } }
   | { kind: 'rename' | 'preview'; item: WorkspaceLibraryItem }
   | { kind: 'move' | 'delete' | 'task'; ids: string[] };
 
@@ -184,9 +185,13 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   workspaceContext?: WorkspaceCollabContext | null;
   onCommit: (items: WorkspaceLibraryItem[], message: string) => void | Promise<WorkspaceLibraryBatchResponse | void>; onClose: () => void;
 }) {
-  const { t, locale } = useI18n();
+  const t = useT();
   const [name, setName] = useState(action.kind === 'rename' ? workspaceLibraryFilenameParts(action.item).baseName : '');
   const [content, setContent] = useState('');
+  const revisionContentId = useId();
+  const [generating, setGenerating] = useState(false);
+  const generation = useRef<AbortController | null>(null);
+  useEffect(() => () => generation.current?.abort(), []);
   const [url, setUrl] = useState('');
   const [destination, setDestination] = useState(parentId ?? '');
   const [pendingFolders, setPendingFolders] = useState<WorkspaceLibraryItem[]>([]);
@@ -263,11 +268,27 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
     }
   }
   async function submit() {
-    if (busy) return;
+    if (busy || generating) return;
     setBusy(true);
     try { await performSubmit(); }
-    catch { setError(t('workspaceLibrary.requestFailed')); }
+    catch (error) { setError(t(action.kind === 'revision' && error instanceof Error && error.message === 'SIZE_LIMIT' ? 'workspaceLibrary.revisionLimit' : 'workspaceLibrary.requestFailed', { count: WORKSPACE_LIBRARY_REVISION_MAX_CHARS })); }
     finally { setBusy(false); }
+  }
+  async function generateRevision() {
+    if (action.kind !== 'revision' || !action.source || busy || generating) return;
+    const request = new AbortController();
+    generation.current = request;
+    setGenerating(true);
+    setError('');
+    try {
+      const draft = await generateWorkspaceLibraryRevision(action.source.taskId, { workspaceId, conversationId: action.source.conversationId }, workspaceContext, request.signal);
+      if (!request.signal.aborted) setContent(draft.slice(0, WORKSPACE_LIBRARY_REVISION_MAX_CHARS));
+    } catch {
+      if (!request.signal.aborted) setError(t('workspaceLibrary.revisionGenerateFailed'));
+    } finally {
+      if (!request.signal.aborted) setGenerating(false);
+      if (generation.current === request) generation.current = null;
+    }
   }
   async function performSubmit() {
     setError('');
@@ -331,15 +352,20 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
       return;
     }
     if (action.kind === 'preview') return;
+    if (action.kind === 'revision') {
+      if (!content.trim()) { setError(t('workspaceLibrary.issue.empty')); return; }
+      if (content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS) { setError(t('workspaceLibrary.revisionLimit', { count: WORKSPACE_LIBRARY_REVISION_MAX_CHARS })); return; }
+      const { item } = await appendWorkspaceLibraryRevision(workspaceId, content.trim());
+      await commit([...items.filter(existing => existing.id !== item.id), item], t('workspaceLibrary.revisionSaved'));
+      return;
+    }
     let itemName = name.trim();
     if (action.kind === 'rename') itemName = workspaceLibraryRenameName(action.item, itemName);
     if (action.kind === 'text' && !/\.md$/i.test(itemName)) itemName += '.md';
-    if (action.kind === 'revision') itemName = t('workspaceLibrary.revisionName');
-    const target = action.kind === 'rename' ? action.item.parentId : action.kind === 'revision' ? null : action.kind === 'folder' ? destination || null : parentId;
-    const revision = action.kind === 'revision' ? items.find(item => item.pinned) : undefined;
-    const issue = libraryNameIssue(items, target, itemName, action.kind === 'rename' ? action.item.id : revision?.id);
+    const target = action.kind === 'rename' ? action.item.parentId : action.kind === 'folder' ? destination || null : parentId;
+    const issue = libraryNameIssue(items, target, itemName, action.kind === 'rename' ? action.item.id : undefined);
     if (issue) { showIssue(issue); return; }
-    if ((action.kind === 'text' || action.kind === 'revision') && !content.trim()) { setError(t('workspaceLibrary.issue.empty')); return; }
+    if (action.kind === 'text' && !content.trim()) { setError(t('workspaceLibrary.issue.empty')); return; }
     if (action.kind === 'link') {
       try { const parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(); }
       catch { setError(t('workspaceLibrary.issue.invalidUrl')); return; }
@@ -348,18 +374,17 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
       await commit(items.map(item => item.id === action.item.id ? { ...item, name: itemName, updatedBy: displayName, updatedAt: now } : item), t('workspaceLibrary.changed'));
       return;
     }
-    const text = action.kind === 'revision' ? `${revision?.text ?? ''}${revision?.text ? '\n\n---\n\n' : ''}## ${new Date(now).toLocaleString(locale)} · ${displayName}\n\n${content.trim()}\n` : action.kind === 'text' ? content : undefined;
+    const text = action.kind === 'text' ? content : undefined;
     const item: WorkspaceLibraryItem = {
-      id: revision?.id ?? randomUUID(), parentId: target, name: itemName,
+      id: randomUUID(), parentId: target, name: itemName,
       kind: action.kind === 'folder' ? 'folder' : action.kind === 'link' ? 'website' : 'document',
-      ownerId: revision?.ownerId ?? ownerId, updatedBy: displayName, updatedAt: now,
+      ownerId, updatedBy: displayName, updatedAt: now,
       size: new Blob([text ?? url]).size, text, url: action.kind === 'link' ? url.trim() : undefined,
-      pinned: action.kind === 'revision' || undefined,
     };
-    await commit(revision ? items.map(existing => existing.id === revision.id ? item : existing) : [...items, item], t('workspaceLibrary.added'));
+    await commit([...items, item], t('workspaceLibrary.added'));
   }
 
-  const saveDisabled = busy || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (['folder', 'text', 'link', 'rename'].includes(action.kind) && !name.trim()) || (action.kind === 'revision' && !content.trim());
+  const saveDisabled = busy || generating || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (['folder', 'text', 'link', 'rename'].includes(action.kind) && !name.trim()) || (action.kind === 'revision' && (!content.trim() || content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS));
   if (action.kind === 'preview') return <LibraryMaterialPreview item={action.item} onClose={onClose} />;
   return <LibraryModal title={titleFor(action, t)} onClose={busy ? () => {} : onClose} footer={<>
     <Button onClick={onClose} disabled={busy}>{t('workspaceLibrary.cancel')}</Button>
@@ -367,7 +392,15 @@ export function WorkspaceLibraryDialog({ action, items, parentId, ownerId, displ
   </>}>
     <div className={styles.form}>
       {['folder', 'text', 'link', 'rename'].includes(action.kind) ? <label className={styles.field}>{t(action.kind === 'folder' ? 'workspaceLibrary.folderName' : 'workspaceLibrary.nameLabel')}<Input value={name} maxLength={action.kind === 'rename' ? 200 - workspaceLibraryFilenameParts(action.item).extension.length : 200} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && ['folder', 'rename'].includes(action.kind) && !saveDisabled) { event.preventDefault(); void submit(); } }} /></label> : null}
-      {action.kind === 'text' || action.kind === 'revision' ? <label className={styles.field}>{t(action.kind === 'revision' ? 'workspaceLibrary.revisionContent' : 'workspaceLibrary.content')}<Textarea rows={8} value={content} onChange={event => setContent(event.target.value)} /></label> : null}
+      {action.kind === 'text' ? <label className={styles.field}>{t('workspaceLibrary.content')}<Textarea rows={8} value={content} onChange={event => setContent(event.target.value)} /></label> : null}
+      {action.kind === 'revision' ? <div className={styles.field}>
+        <div className={styles.revisionTools}>
+          <label htmlFor={revisionContentId}>{t('workspaceLibrary.revisionContent')}</label>
+          {action.source ? <Button disabled={busy || generating} onClick={() => void generateRevision()}><Icon name={generating ? 'spinner' : 'sparkles'} size={14} />{t(generating ? 'workspaceLibrary.revisionGenerating' : 'workspaceLibrary.revisionGenerate')}</Button> : null}
+        </div>
+        <Textarea id={revisionContentId} rows={8} maxLength={WORKSPACE_LIBRARY_REVISION_MAX_CHARS} disabled={busy || generating} value={content} onChange={event => setContent(event.target.value)} />
+        <span className={styles.revisionCount} aria-live="polite">{content.length} / {WORKSPACE_LIBRARY_REVISION_MAX_CHARS}</span>
+      </div> : null}
       {action.kind === 'link' ? <label className={styles.field}>{t('workspaceLibrary.url')}<Input type="url" placeholder="https://pixso.cn/…" value={url} onChange={event => setUrl(event.target.value)} /><span className={styles.hint}>{t('workspaceLibrary.urlHint')}</span></label> : null}
       {action.kind === 'move' || action.kind === 'folder' ? <label className={styles.field}>{t('workspaceLibrary.uploadLocation')}<Select value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t('workspaceLibrary.root')}</option><FolderOptions items={items} excluded={action.kind === 'move' ? excluded : new Set()} /></Select></label> : null}
       {action.kind === 'delete' ? <p className={styles.hint}>{t('workspaceLibrary.deleteHint', { count: selected.length })}</p> : null}

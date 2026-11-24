@@ -306,6 +306,14 @@ describe('ChatPane streaming state', () => {
     fireEvent.click(screen.getByRole('button', { name: 'workspaceLibrary.revision' }));
     expect(screen.getByRole('dialog')).toBeTruthy();
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'workspaceLibrary.cancel' }));
+    for (const runStatus of ['queued', 'running', 'failed', 'canceled'] as const) {
+      view.rerender(<CollabProvider value={collab}><ChatPane {...props} messages={[{ ...props.messages[0]!, runStatus }]} streaming={false} /></CollabProvider>);
+      expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    }
+    view.rerender(<CollabProvider value={collab}><ChatPane {...props} messages={[...props.messages, { id: 'next-question', role: 'user', content: 'Continue', createdAt: 2 }]} streaming={false} /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    view.rerender(<CollabProvider value={{ ...collab, workspaceContext: { ...team, role: 'guest' } }}><ChatPane {...props} streaming={false} /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
     view.rerender(<CollabProvider value={{ ...collab, workspaceContext: { ...team, workspaceType: 'personal' } }}><ChatPane {...props} streaming={false} /></CollabProvider>);
     expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
   });

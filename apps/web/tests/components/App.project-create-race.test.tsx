@@ -1022,6 +1022,17 @@ describe('App project creation routing', () => {
     }
   });
 
+  it('activates the task draft surface without creating a persisted task', async () => {
+    const path = '/new-task/' + encodeURIComponent('/personal-all');
+    window.history.replaceState(null, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    render(<App />);
+    await waitFor(() => expect(screen.getByTestId('entry-home-surface').closest('main')?.hidden).toBe(false));
+    expect(window.location.pathname).toBe(path);
+    expect(mockedCreateProject).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('project-view')).toBeNull();
+  });
+
   it('refreshes Skills and Plugins while ignoring retired design-system events', async () => {
     const context = workspaceContext('ws-resources', 'wm-resources');
     stubWorkspaceContext(context.workspaceId, context.workspaceMemberId);

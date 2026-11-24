@@ -66,7 +66,8 @@ import {
   agentIdToTracking,
 } from '@open-design/contracts/analytics';
 import { useI18n, useT } from '../i18n';
-import { navigate, useRoute, type Route } from '../router';
+import { buildPath, navigate, parseRoute, useRoute, type Route } from '../router';
+import { TaskDraftView } from './TaskDraftView';
 import type {
   AgentInfo,
   ApiProtocol,
@@ -628,9 +629,6 @@ onCopySharedProject,
  // unresolved or unavailable authority into an anonymous, unbound create.
  const workspaceContextState = useWorkspaceContext();
  const { context: workspaceContext, loading: workspaceLoading } = workspaceContextState;
- useEffect(() => {
-   setBlankTask(null);
- }, [route, active, workspaceContextState.accountGeneration, workspaceContextState.identityChangePending]);
  const { username: currentUsername } = useAuth();
  const accountFooterState = resolveEntryRailAccountFooterState(
    workspaceContextState,
@@ -1836,6 +1834,62 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      onOpenSettings={onOpenSettings}
    />
  );
+
+ const homeView = (
+   <HomeView
+     key={blankTask ? `blank-task:${blankTask.sourcePath}` : 'home'}
+     taskDraft={blankTask !== null}
+     isActive={homeViewIsActive}
+     projects={homeProjectsList}
+     projectsLoading={projectsLoading}
+     onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
+     onOpenProject={onOpenProject}
+     onViewAllProjects={() => changeView('projects')}
+     onDuplicateProject={onDuplicateProject}
+     onCopySharedProject={onCopySharedProject}
+     onRenameProject={onRenameProject}
+     onBrowseRegistry={() => changeView('plugins')}
+     onOpenIntegrations={() => openIntegrationTab('connectors')}
+     onOpenMcp={() => openIntegrationTab('mcp')}
+     onOpenNewProject={(tab) => {
+       openNewProject(tab);
+     }}
+      onOpenNewTeam={() => {
+        window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
+      }}
+     onStartBlankProject={startBlankProjectFromRail}
+     promptHandoff={blankTask ? null : homePromptHandoff}
+     isSharedProject={isSharedProject}
+     onProjectShared={markProjectShared}
+     onProjectShareFailed={markProjectShareFailed}
+     onProjectUnshared={markProjectUnshared}
+     projectOwnerMemberIds={teamProjectOwnerMemberIds}
+     projectOwnerDisplayNames={teamProjectOwnerDisplayNames}
+    skills={skills}
+    skillsLoading={skillsLoading}
+    connectors={connectors}
+    promptTemplates={promptTemplates}
+    onSkillsRefresh={onSkillsRefresh}
+    executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
+     artifactUpgradeSlot={blankTask ? undefined : artifactUpgradeSlot}
+     deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
+     onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
+     deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}
+     deepSeekV4FlashCampaignInstallationId={config.installationId ?? null}
+   />
+ );
+ if (blankTask) {
+   return (
+     <TaskDraftView
+       workspaceName={blankTaskTarget?.targetWorkspaceId
+         ? (workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext.workspaceName : null) || t('entry.navTeamSection')
+         : t('entry.navDrafts')}
+       onBack={() => navigate(entryRoute)}
+     >
+       {homeView}
+     </TaskDraftView>
+   );
+ }
 
  return (
     <div className={`entry-shell entry-shell--no-header ${styles.shell}${active ? ` ${styles.activeShell}` : ''}`} {...keepAliveSurfaceProps(active)}>
