@@ -471,6 +471,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     workingDir = null,
     recentDirs = [],
     defaultGitBranch = null,
+    defaultSelectedProject = null,
     onChangeDefaultGitBranch,
     onOpenNewTeam,
     onPickWorkingDir,
