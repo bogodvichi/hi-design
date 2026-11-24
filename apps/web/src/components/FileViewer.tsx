@@ -3,7 +3,18 @@ import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, 
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
-import { Button, Input, Select, ViewModeSwitch } from '@open-design/components';
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+  ViewModeSwitch,
+} from '@open-design/components';
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
@@ -9704,6 +9715,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // Don't let a pending dismiss outlive the component.
   useEffect(() => cancelHoverCardDismiss, [cancelHoverCardDismiss]);
   const [activePreviewCommentId, setActivePreviewCommentId] = useState<string | null>(null);
+  const activePreviewCommentIdRef = useRef(activePreviewCommentId);
+  useLayoutEffect(() => {
+    activePreviewCommentIdRef.current = activePreviewCommentId;
+  }, [activePreviewCommentId]);
   const [pendingPreviewCommentActivation, setPendingPreviewCommentActivation] =
     useState<PendingPreviewCommentActivation | null>(null);
   const [liveCommentTargets, setLiveCommentTargets] = useState<Map<string, PreviewCommentSnapshot>>(() => new Map());
@@ -9741,6 +9756,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
  const [boardPreviewIndex, setBoardPreviewIndex] = useState<number | null>(null);
  const [replyPreviewImage, setReplyPreviewImage] = useState<{ url: string; name: string } | null>(null);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
+  const [pendingCommentDeletionId, setPendingCommentDeletionId] = useState<string | null>(null);
+  const commentDeletionReturnFocusRef = useRef<HTMLElement | null>(null);
+  const commentDeletionTitleId = useId();
+  const commentDeletionDescriptionId = useId();
   useEffect(() => {
     const next = boardImages.map((file) => ({ file, url: URL.createObjectURL(file) }));
     setBoardImagePreviews(next);
@@ -11118,6 +11137,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setCommentPanelOpen(false);
     setCommentCreateMode(false);
     setActivePreviewCommentId(null);
+    setPendingCommentDeletionId(null);
+    commentDeletionReturnFocusRef.current = null;
     // Re-arm the loading skeleton ONLY for files this pane has never shown:
     // a brand-new file's slow fetch must show the indicator, not a blank
     // iframe (codex P2 finding, issue #4650) — but revisiting a file the
@@ -14424,6 +14445,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const target = e.target as HTMLElement | null;
+      if (target?.closest('[role="alertdialog"]')) return;
       if (target?.isContentEditable) return;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -15177,6 +15199,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function closeCommentMode() {
+    setPendingCommentDeletionId(null);
+    commentDeletionReturnFocusRef.current = null;
     if (commentCreateMode && activeCommentTarget) {
       const draft = readCommentComposerDraftRef.current?.();
       const existing = activeComposerComment;
@@ -15347,9 +15371,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           commentsToAttachments([existingComment]),
         );
         if (!commentSendCompleted(result, existingComment.id)) return;
-        if (!onRemovePreviewComment) return;
-        const removed = await onRemovePreviewComment(existingComment.id);
-        if (!removed) return;
+        // Sending someone else's feedback must not delete it without confirmation.
+        if (commentAuthoredByMe(existingComment)) {
+          if (!onRemovePreviewComment) return;
+          const removed = await onRemovePreviewComment(existingComment.id);
+          if (!removed) return;
+        }
         clearBoardComposer();
       } finally {
         setSendingBoardBatch(false);
@@ -16629,16 +16656,11 @@ async function openReviewListModal() {
     : null;
   const activeComposerAttachments =
     activeComposerComment?.attachments ?? activeCommentExistingAttachments;
-  // Team-collab permission model for a comment's action buttons (庆雨,
-  // 2026-07-09). `myMemberId` is the viewer's presence identity — the same
-  // `workspaceMemberId` the B lane stamps on `authorMemberId`; null off-team.
-  // `iAmProjectOwner` is the collab-resolved project owner (the single writer),
-  // failing closed until the status poll confirms it. A comment with no author
-  // (a brand-new one in the create flow, or any off-team / legacy row) is the
-  // current user's to act on, so it reads as "mine". Only the author may EDIT
-  // their own note; the author OR the project owner may delete it or send it to
-  // the agent. The B lane enforces the same rules server-side.
-  const myMemberId = collab.member?.memberId ?? null;
+  // Match the author identity used by the comments API, including Shared Space.
+  const myMemberId = (workspaceContext?.isSharedSpace ? workspaceContext.collaboratorMemberId : null)
+    || workspaceContext?.workspaceMemberId
+    || collab.member?.memberId
+    || null;
   const iAmProjectOwner = collab.isOwner;
   const commentAuthoredByMe = (comment: PreviewComment | null | undefined): boolean => {
     // No persisted comment means this is the create flow: the draft belongs
@@ -16672,18 +16694,69 @@ async function openReviewListModal() {
     }
   };
   const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
-  const canDeleteActiveComment = canEditActiveComment || iAmProjectOwner;
   const canSendActiveComment = canEditActiveComment || iAmProjectOwner;
-  // Side-panel comment actions use tighter per-comment gates:
-  // mark resolved/reopen is owner-or-editor; delete is comment-author only.
-  const canChangeCommentStatus = (comment: PreviewComment | null | undefined): boolean =>
-    Boolean(comment) && (iAmProjectOwner || collab.writerAuthority === 'allowed');
-  const canDeleteSideComment = (comment: PreviewComment | null | undefined): boolean =>
-    commentAuthoredByMe(comment);
-  const canEditSideReply = (reply: PreviewComment | null | undefined): boolean =>
-    commentAuthoredByMe(reply);
-  const canDeleteSideReply = (reply: PreviewComment | null | undefined): boolean =>
-    commentAuthoredByMe(reply) || iAmProjectOwner;
+  const canManageComment = (comment: PreviewComment | null): boolean =>
+    Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
+
+  async function removeManagedComment(comment: PreviewComment) {
+    if (!onRemovePreviewComment || !canManageComment(comment)) return;
+    if (!await onRemovePreviewComment(comment.id)) return;
+    if (activePreviewCommentIdRef.current === comment.id) clearBoardComposer();
+    setSelectedSideCommentIds((current) => {
+      if (!current.has(comment.id)) return current;
+      const next = new Set(current);
+      next.delete(comment.id);
+      return next;
+    });
+  }
+
+  function requestCommentDeletion(commentId: string) {
+    const comment = allProjectComments.find((item) => item.id === commentId);
+    if (!comment || !canManageComment(comment)) return;
+    if (commentAuthoredByMe(comment)) return removeManagedComment(comment);
+    commentDeletionReturnFocusRef.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+    setPendingCommentDeletionId(commentId);
+  }
+
+  function closeCommentDeletion() {
+    setPendingCommentDeletionId(null);
+    commentDeletionReturnFocusRef.current?.focus();
+    commentDeletionReturnFocusRef.current = null;
+  }
+
+  const pendingCommentDeletion = pendingCommentDeletionId
+    ? allProjectComments.find((comment) => comment.id === pendingCommentDeletionId)
+    : undefined;
+  const commentDeletionDialog = workspaceActive && pendingCommentDeletion && canManageComment(pendingCommentDeletion) ? (
+    <Dialog
+      className="modal-confirm"
+      role="alertdialog"
+      ariaLabelledBy={commentDeletionTitleId}
+      ariaDescribedBy={commentDeletionDescriptionId}
+      closeOnEscape
+      onClose={closeCommentDeletion}
+    >
+      <DialogHeader>
+        <DialogTitle id={commentDeletionTitleId}>
+          {t(pendingCommentDeletion.parentId ? 'chat.comments.deleteReply' : 'chat.comments.deleteComment')}
+        </DialogTitle>
+      </DialogHeader>
+      <DialogBody>
+        <DialogDescription id={commentDeletionDescriptionId}>
+          {t('chat.comments.deleteOtherCommentConfirm')}
+        </DialogDescription>
+      </DialogBody>
+      <DialogFooter className="row">
+        <Button type="button" autoFocus onClick={closeCommentDeletion}>{t('common.cancel')}</Button>
+        <Button type="button" variant="primary" className="primary danger" onClick={() => {
+          closeCommentDeletion();
+          void removeManagedComment(pendingCommentDeletion);
+        }}>{t('common.delete')}</Button>
+      </DialogFooter>
+    </Dialog>
+  ) : null;
   // The viewer's own author identity for the comment cards. Derived from the
   // workspace context this component ALREADY reads (see `workspaceContext`
   // above) — no extra request. Deliberately NOT `collab.member`, which is null
@@ -16741,14 +16814,14 @@ async function openReviewListModal() {
       draftReaderRef={readCommentComposerDraftRef}
       existing={activeComposerComment}
       canEditComment={canEditActiveComment}
-      canDeleteComment={canDeleteActiveComment}
+      canDeleteComment={canManageComment(activeComposerComment)}
       canSendToAgent={canSendActiveComment}
-      canChangeCommentStatus={canEditActiveComment || iAmProjectOwner}
+      canChangeCommentStatus={canManageComment(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
       canReplyComment
       onReplyComment={onReplyPreviewComment}
-      canEditReplyComment={canEditSideReply}
-      canDeleteReplyComment={canDeleteSideReply}
+      canEditReplyComment={commentAuthoredByMe}
+      canDeleteReplyComment={canManageComment}
       onSendComment={sendSingleCommentToChat}
       canSendReplyComment={canSendCommentToAgent}
       onEditReplyComment={
@@ -16773,7 +16846,7 @@ async function openReviewListModal() {
             }
           : undefined
      }
-     onDeleteReplyComment={onRemovePreviewComment ? (replyId) => void onRemovePreviewComment(replyId) : undefined}
+     onDeleteReplyComment={onRemovePreviewComment ? requestCommentDeletion : undefined}
      replies={activeComposerComment
        ? allSideComments.filter((comment) => comment.parentId === activeComposerComment.id)
        : []}
@@ -16817,18 +16890,7 @@ async function openReviewListModal() {
         setCommentPanelOpen(true);
         setCommentSidePanelCollapsed(false);
       }}
-      onDeleteComment={onRemovePreviewComment ? async (commentId) => {
-        const removed = await onRemovePreviewComment(commentId);
-        if (!removed) return;
-        clearBoardComposer();
-        setSelectedSideCommentIds((current) => {
-          if (!current.has(commentId)) return current;
-          const next = new Set(current);
-          next.delete(commentId);
-          return next;
-        });
-        setActivePreviewCommentId((current) => (current === commentId ? null : current));
-      } : undefined}
+      onDeleteComment={onRemovePreviewComment ? requestCommentDeletion : undefined}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
       sendDisabled={commentSendDisabled || viewerOnly}
@@ -16988,10 +17050,10 @@ async function openReviewListModal() {
       renderCreateForm
       t={t}
       composer={null}
-      onDeleteComment={onRemovePreviewComment ? (id) => void onRemovePreviewComment(id) : undefined}
+      onDeleteComment={onRemovePreviewComment ? requestCommentDeletion : undefined}
       onChangeCommentStatus={onChangeCommentStatus}
-      canChangeCommentStatus={canChangeCommentStatus}
-      canDeleteComment={canDeleteSideComment}
+      canChangeCommentStatus={canManageComment}
+      canDeleteComment={canManageComment}
       canReplyComment={undefined}
       onReplyComment={onReplyPreviewComment}
     />
@@ -17950,9 +18012,11 @@ async function openReviewListModal() {
             </div>
           ) : null}
           {inTabPresent && !manualEditMode ? commentSidePanel : null}
+          {commentDeletionDialog}
         </div>,
         document.body,
       ) : null}
+      {!inTabPresent && commentDeletionDialog ? createPortal(commentDeletionDialog, document.body) : null}
       {/* No `!viewerOnly` here: the modal already fails closed on the one
           write action it hosts — `restoreDisabled` includes `viewerOnly` —
           so re-blocking the whole panel only stopped a read-only viewer from

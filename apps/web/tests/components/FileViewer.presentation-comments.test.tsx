@@ -40,8 +40,8 @@ function collabValue(): CollabContextValue {
   };
 }
 
-function Wrap({ children }: { children: ReactNode }) {
-  return <CollabProvider value={collabValue()}>{children}</CollabProvider>;
+function Wrap({ children, collab }: { children: ReactNode; collab?: Partial<CollabContextValue> }) {
+  return <CollabProvider value={{ ...collabValue(), ...collab }}>{children}</CollabProvider>;
 }
 
 function pageFile(): ProjectFile {
@@ -168,6 +168,121 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
+  it.each([
+    { role: 'read-only author', isOwner: false, writer: false, ownsComment: true },
+    { role: 'member with file write access', isOwner: false, writer: true, ownsComment: false },
+    { role: 'conversation owner', isOwner: true, writer: true, ownsComment: false },
+  ])('shares comment action permissions across the sidebar and popover for a $role', async ({ isOwner, writer, ownsComment }) => {
+    const projectId = 'project-comment-action-permissions';
+    installFetchMock(projectId);
+    const comment = {
+      ...savedComment(),
+      authorMemberId: ownsComment ? WORKSPACE_CONTEXT.workspaceMemberId : 'other-member',
+    };
+    const removeComment = vi.fn(async () => true);
+    const changeStatus = vi.fn();
+    render(
+      <Wrap collab={{
+        enabled: true,
+        member: { memberId: WORKSPACE_CONTEXT.workspaceMemberId!, role: 'member' },
+        isOwner,
+        viewerOnly: !writer,
+        writerAuthority: writer ? 'allowed' : 'denied',
+      }}>
+        <FileViewer
+          projectId={projectId}
+          projectKind="prototype"
+          file={pageFile()}
+          previewComments={[comment]}
+          viewerOnly={!writer}
+          onRemovePreviewComment={removeComment}
+          onChangeCommentStatus={changeStatus}
+        />
+      </Wrap>,
+    );
+
+    fireEvent.click(await screen.findByTestId('chrome-comment-panel-toggle'));
+    const card = await screen.findByTestId('comment-side-item');
+    const sidebarResolve = within(card).queryByRole('button', { name: 'Mark as resolved' });
+    const sidebarDelete = within(card).queryByRole('button', { name: 'Delete comment' });
+    fireEvent.click(card);
+    const popover = document.querySelector<HTMLElement>('.comment-popover')!;
+    const popoverResolve = within(popover).queryByRole('button', { name: 'Mark as resolved' });
+    const popoverDelete = within(popover).queryByTestId('comment-popover-delete');
+
+    const canManage = isOwner || ownsComment;
+    expect(Boolean(sidebarResolve)).toBe(canManage);
+    expect(Boolean(sidebarDelete)).toBe(canManage);
+    expect(Boolean(popoverResolve)).toBe(canManage);
+    expect(Boolean(popoverDelete)).toBe(canManage);
+    expect(Boolean(within(popover).queryByTestId('comment-popover-edit'))).toBe(ownsComment);
+    expect(within(popover).getByTestId('comment-popover-reply-bar')).toBeInTheDocument();
+    if (!canManage) return;
+
+    fireEvent.click(sidebarResolve!);
+    fireEvent.click(popoverResolve!);
+    expect(changeStatus.mock.calls).toEqual([[comment.id, 'resolved'], [comment.id, 'resolved']]);
+
+    fireEvent.click(sidebarDelete!);
+    if (isOwner) {
+      const confirmation = screen.getByRole('alertdialog');
+      expect(removeComment).not.toHaveBeenCalled();
+      fireEvent.click(within(confirmation).getByRole('button', { name: 'Cancel' }));
+      expect(removeComment).not.toHaveBeenCalled();
+      fireEvent.click(popoverDelete!);
+      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
+    }
+    await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(comment.id));
+  });
+
+  it('confirms deletion of another author’s reply inside the presentation overlay', async () => {
+    const projectId = 'project-presentation-reply-deletion';
+    installFetchMock(projectId);
+    const reply = {
+      ...replyComment({
+        id: 'other-author-reply',
+        note: 'My review feedback',
+        authorDisplayName: 'Collaborator',
+        authorAvatarUrl: '',
+        createdAt: 20,
+      }),
+      authorMemberId: 'other-member',
+    };
+    const removeComment = vi.fn(async () => true);
+    render(
+      <Wrap collab={{ enabled: true, isOwner: true }}>
+        <FileViewer
+          projectId={projectId}
+          projectKind="prototype"
+          file={pageFile()}
+          previewComments={[savedComment(), reply]}
+          onRemovePreviewComment={removeComment}
+        />
+      </Wrap>,
+    );
+
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
+    await enterPresentation();
+    fireEvent.click(screen.getByTestId('present-comment-toggle'));
+    fireEvent.click(await screen.findByTestId('comment-side-item'));
+    const replyItem = await screen.findByTestId('comment-popover-reply-item');
+    const deleteReply = within(replyItem).getByRole('button', { name: 'Delete reply' });
+    deleteReply.focus();
+    fireEvent.click(deleteReply);
+    const confirmation = within(overlay()).getByRole('alertdialog', { name: 'Delete reply' });
+    const cancel = within(confirmation).getByRole('button', { name: 'Cancel' });
+    expect(cancel).toHaveFocus();
+    fireEvent.keyDown(cancel, { key: 'Escape' });
+    expect(overlay()).toContainElement(deleteReply);
+    expect(deleteReply).toHaveFocus();
+    expect(removeComment).not.toHaveBeenCalled();
+
+    fireEvent.click(deleteReply);
+    const reopenedConfirmation = within(overlay()).getByRole('alertdialog', { name: 'Delete reply' });
+    fireEvent.click(within(reopenedConfirmation).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(reply.id));
+  });
+
   it.each([0, 1])('shares the toolbar comment icon and count (%i), opens comment mode and switches URL-load HTML to bridge-enabled srcdoc', async (count) => {
     const projectId = 'project-presentation-comments-render-mode';
     installFetchMock(projectId);
