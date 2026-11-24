@@ -1640,8 +1640,7 @@
 }
 .app .chat-log {
   gap: 14px;
-  /* Align message edges with the input surface inside the composer shell. */
-  padding: 18px calc(var(--project-composer-inset) + var(--spacing-4)) 20px;
+  padding: 18px var(--spacing-20) 20px;
   /* The sidebar owns one continuous surface behind the transcript. */
   background: transparent;
 }
@@ -1707,21 +1706,14 @@
   font-size: 13px;
   box-shadow: none;
 }
-.app .msg.user .user-copy-btn {
-  color: var(--text-soft);
-}
-.app .msg.user .user-copy-btn:hover {
-  background: var(--bg-subtle);
-  color: var(--text);
-}
 .app .msg.assistant .assistant-flow {
   gap: 14px;
 }
 .app .msg.assistant .prose-block {
-  max-width: 68ch;
   color: var(--text);
   font-size: var(--prose-font-size, 15px);
   line-height: var(--prose-line-height, 1.75);
+  overflow-wrap: anywhere;
 }
 .app .msg.assistant .prose-block .md-p + .md-p {
   margin-top: 14px;

@@ -4295,9 +4295,23 @@ export const zhCN: Dict = {
   "tool.listFiles": "列出文件",
   "tool.searchCode": "搜索代码",
   "tool.readFile": "读取文件",
+  "tool.editFile": "编辑文件",
+  "tool.writeFile": "写入文件",
+  "tool.invokeSkill": "调用技能",
+  "tool.askUser": "询问用户",
+  "tool.callTool": "调用工具",
   "tool.runTests": "运行测试",
   "tool.checkTypes": "检查类型",
   "tool.inspectGit": "查看 Git 信息",
+  "tool.runBuild": "运行构建",
+  "tool.checkSyntax": "检查语法",
+  "tool.checkFileHash": "检查文件哈希",
+  "tool.runPowerShellScript": "运行 PowerShell 脚本",
+  "tool.runShellScript": "运行 Shell 脚本",
+  "tool.runBatchScript": "运行批处理脚本",
+  "tool.runNodeScript": "运行 Node.js 脚本",
+  "tool.runPythonScript": "运行 Python 脚本",
+  "tool.activityCount": "{n} 项",
   "tool.glob": "Glob",
   "tool.grep": "Grep",
   "tool.fetch": "抓取",
@@ -4345,6 +4359,14 @@ export const zhCN: Dict = {
   "assistant.unfinishedSummary": "剩余 {n} 个任务",
   "assistant.unfinishedMore": "还有 {n} 个",
   "assistant.continueRemaining": "继续剩余任务",
+  "assistant.continueRemainingPrompt":
+    "请核对上一轮留下的以下待办项。清单记录可能已过时。\n\n" +
+    "{todoList}\n\n" +
+    "在编辑文件、重新构建或运行检查前，请先将待办项与当前项目文件及已有的验证证据核对。" +
+    "复用仍适用于当前输入和交付物的通过结果。" +
+    "如果当前执行器提供待办管理工具，请先将已核验完成的事项标为完成。" +
+    "若所有事项都已核验完成，更新清单并引用现有证据后结束。" +
+    "否则，只完成缺失的工作，对有改动或尚未验证的范围运行检查，并在回复前更新清单。",
   "chat.resumeRunCta": "继续运行",
   "assistant.outTokens": "{n} 输出",
   "assistant.producedFiles": "本轮产出的文件",

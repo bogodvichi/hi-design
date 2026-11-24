@@ -46,6 +46,7 @@ import { isRetryableAssistantTerminalFailure } from '../runtime/design-delivery'
 import { isInternalStrategySnapshot } from '../runtime/strategy-turn-chrome';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
+import { MessageCopyButton } from './MessageCopyButton';
 import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import { projectRawUrl } from '../providers/registry';
 import { appendResourceQuery } from '../collab/workspace-identity';
@@ -826,6 +827,8 @@ interface QueuedSendUpdate {
 
 // Gap left above the anchored user message when it is pinned to the top.
 const ANCHOR_TOP_PADDING = 12;
+const CHAT_FOLLOW_DISTANCE = 80;
+const CHAT_JUMP_DISTANCE = 120;
 
 /**
  * Fold an OD Next logical task into ONE conversation turn.
@@ -1139,11 +1142,9 @@ export function ChatPane({
   const runFailedToastSurfaceKeysRef = useRef<Set<string>>(new Set());
   const runRecoverySurfaceKeysRef = useRef<Set<string>>(new Set());
   // Tracks whether the user is glued close enough to the bottom that
-  // streamed content should auto-follow. Distinct from the jump-button
-  // state below, which uses a wider threshold (120px) so the affordance
-  // stays visible for short scroll-ups. Auto-follow needs the tighter
-  // 80px cutoff: scrolling ~90px up is an intentional pause that
-  // shouldn't be yanked back the moment the next chunk streams in.
+  // streamed content should auto-follow. The tighter follow cutoff lets
+  // a short intentional scroll-up pause following before the jump button
+  // appears.
   const pinnedToBottomRef = useRef(true);
   const scrolledToFormRef = useRef<Set<string>>(new Set());
   const refreshInlineAmrLoginStatus = useCallback(async (options: { refresh?: boolean } = {}) => {
@@ -1184,9 +1185,8 @@ export function ChatPane({
   // composer's onSend; the messages effect promotes it to `active` once the
   // new user turn actually renders. A dynamic tail spacer reserves just
   // enough real, scrollable blank space below the turn so the message can
-  // reach the top even when the reply is short. The spacer is only resized
-  // while the message sits at its pinned position — once the user scrolls
-  // below it, the reserved blank stays put (no collapse, no jump).
+  // reach the top even when the reply is short. Release that space as soon
+  // as the user leaves the anchor or follows the latest content.
   const anchorPendingRef = useRef(false);
   const anchorActiveRef = useRef(false);
   const tailSpacerRef = useRef<HTMLDivElement | null>(null);
@@ -1247,9 +1247,9 @@ export function ChatPane({
       const log = logRef.current;
       if (!log) return;
       pinnedToBottomRef.current = false;
-      anchorActiveRef.current = false;
-      setScrolledFromBottom(true);
+      releaseAnchor();
       scrollChatLogToMessage(log, displayMessages, message.id, messageIndex);
+      syncJumpButton(log);
       setChatRailHighlightedMessageId(message.id);
       if (chatRailHighlightTimerRef.current) {
         clearTimeout(chatRailHighlightTimerRef.current);
@@ -1840,18 +1840,14 @@ export function ChatPane({
   useEffect(() => {
     didInitialScrollRef.current = false;
     anchorPendingRef.current = false;
-    anchorActiveRef.current = false;
     prevLastUserIdRef.current = undefined;
-    resetTailSpacer();
+    releaseAnchor();
     // A new conversation should land at the bottom (its own initial
     // scroll), not inherit the previous conversation's saved position —
     // including any anchor-to-top reserve still held by the tail spacer, which
     // would otherwise strand the freshly opened conversation below a dead gap.
     savedChatScrollRef.current = null;
     scrolledToFormRef.current = new Set();
-    anchorActiveRef.current = false;
-    anchorPendingRef.current = false;
-    resetTailSpacer();
   }, [activeConversationId]);
 
   // ChatComposer's internal `seededRef` latches after the first
@@ -1930,8 +1926,8 @@ export function ChatPane({
           scrolledToFormRef.current.add(formEl.dataset.formId!);
           const distance = distanceFromBottomAfterAligningTop(el, formEl);
           formEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
-          pinnedToBottomRef.current = distance < 80;
-          setScrolledFromBottom(distance > 120);
+          pinnedToBottomRef.current = distance < CHAT_FOLLOW_DISTANCE;
+          setScrolledFromBottom(distance > CHAT_JUMP_DISTANCE);
           return;
         }
         // Already handled by the auto-scroll effect — don't bottom-scroll.
@@ -1960,14 +1956,9 @@ export function ChatPane({
   useEffect(() => {
     const was = prevStreamingRef.current;
     prevStreamingRef.current = streaming;
-    // The tail spacer only ever holds the anchor-to-top reserve for an actively
-    // streaming reply, so once the turn ends it must collapse unconditionally —
-    // even if a mid-turn scroll already cleared `anchorActiveRef` (which leaves
-    // the spacer sized). Collapsing it lets the bottom-anchored layout settle a
-    // finished short turn against the composer instead of below a dead gap.
     if (was && !streaming) {
-      anchorActiveRef.current = false;
-      resetTailSpacer();
+      releaseAnchor();
+      if (logRef.current) syncJumpButton(logRef.current);
     }
   }, [streaming]);
 
@@ -1987,7 +1978,7 @@ export function ChatPane({
     // next time content streams in. Issue #983.
 
     // A brand-new user turn from a local send: switch to "anchor to top"
-    // mode and smooth-scroll their message to the top of the viewport.
+    // mode and align their message to the top of the viewport.
     const lastUser = [...displayMessages].reverse().find((m) => m.role === 'user');
     const prevUserId = prevLastUserIdRef.current;
     prevLastUserIdRef.current = lastUser?.id;
@@ -1996,10 +1987,11 @@ export function ChatPane({
       resetTailSpacer();
       anchorActiveRef.current = true;
       pinnedToBottomRef.current = false;
-      setScrolledFromBottom(true);
       requestAnimationFrame(() => {
+        if (!anchorActiveRef.current || logRef.current !== el) return;
         sizeAnchorSpacer();
         scrollAnchorToTop();
+        syncJumpButton(el);
       });
       return;
     }
@@ -2007,7 +1999,11 @@ export function ChatPane({
     // it changes), so we only shrink the spacer as the reply grows — never
     // re-scroll. This is what keeps scrolling down and the final settle smooth.
     if (anchorActiveRef.current) {
-      requestAnimationFrame(sizeAnchorSpacer);
+      requestAnimationFrame(() => {
+        if (!anchorActiveRef.current || logRef.current !== el) return;
+        sizeAnchorSpacer();
+        syncJumpButton(el);
+      });
       return;
     }
 
@@ -2023,8 +2019,8 @@ export function ChatPane({
           scrolledToFormRef.current.add(formEl.dataset.formId!);
           const distance = distanceFromBottomAfterAligningTop(el, formEl);
           formEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
-          pinnedToBottomRef.current = distance < 80;
-          setScrolledFromBottom(distance > 120);
+          pinnedToBottomRef.current = distance < CHAT_FOLLOW_DISTANCE;
+          setScrolledFromBottom(distance > CHAT_JUMP_DISTANCE);
           return;
         }
         // Form tag in content but the DOM element isn't ready yet (partial
@@ -2037,6 +2033,7 @@ export function ChatPane({
       // breaking auto-follow for subsequent chunks.
       el.scrollTop = el.scrollHeight;
     }
+    syncJumpButton(el);
   }, [displayMessages, error, streaming]);
 
   // Saved chat-log scroll state, preserved across tab switches. The
@@ -2091,18 +2088,15 @@ export function ChatPane({
         // bottom and returns to find new messages stacked underneath
         // would land hundreds of pixels above the latest turn while
         // scrolledFromBottom remained false until they scrolled.
-        const distance =
-          target.scrollHeight - target.scrollTop - target.clientHeight;
-        setScrolledFromBottom(distance > 120);
-        pinnedToBottomRef.current = distance < 80;
+        pinnedToBottomRef.current = !anchorActiveRef.current &&
+          distanceFromLatest(target) < CHAT_FOLLOW_DISTANCE;
+        syncJumpButton(target);
       });
     }
 
     function snapshot(target: HTMLDivElement) {
-      const distance =
-        target.scrollHeight - target.scrollTop - target.clientHeight;
       savedChatScrollRef.current =
-        distance < 50
+        !anchorActiveRef.current && distanceFromLatest(target) < 50
           ? { pinnedToBottom: true }
           : { pinnedToBottom: false, scrollTop: target.scrollTop };
     }
@@ -2110,40 +2104,47 @@ export function ChatPane({
     function onScroll() {
       const target = logRef.current;
       if (!target) return;
-      // A genuine user scroll (one that moves away from where the anchored
-      // message currently sits) releases the auto-resize behavior. We do NOT
-      // collapse the tail spacer: the reserved blank below stays as real,
-      // scrollable space so scrolling down feels natural instead of snapping.
       if (anchorActiveRef.current) {
         const pinnedTop = lastUserMsgTopInContent(target);
         if (
           pinnedTop !== null &&
-          Math.abs(target.scrollTop - (pinnedTop - ANCHOR_TOP_PADDING)) > 40
+          Math.abs(target.scrollTop - Math.max(0, pinnedTop - ANCHOR_TOP_PADDING)) > 40
         ) {
-          anchorActiveRef.current = false;
+          releaseAnchor();
         }
       }
       syncScrollable(target);
       markScrolling();
       snapshot(target);
-      const distance =
-        target.scrollHeight - target.scrollTop - target.clientHeight;
-      // Functional updater bails out when the value is unchanged so a flood
-      // of scroll events (e.g. programmatic scrollTop + ResizeObserver
-      // follow-up during streaming) does not schedule a re-render per tick
-      // and trip React's "Maximum update depth exceeded" guard.
-      const next = distance > 120;
-      setScrolledFromBottom((prev) => (prev === next ? prev : next));
-      pinnedToBottomRef.current = distance < 80;
+      pinnedToBottomRef.current = !anchorActiveRef.current &&
+        distanceFromLatest(target) < CHAT_FOLLOW_DISTANCE;
+      syncJumpButton(target);
     }
+
+    function onWheel(event: WheelEvent) {
+      // The anchor can already be at the scrollable limit with the latest
+      // message in view. A further downward wheel then emits no scroll event.
+      const target = logRef.current;
+      if (!target || event.ctrlKey || event.deltaY <= 0 || !anchorActiveRef.current ||
+          !tailSpacerRef.current?.offsetHeight || distanceFromLatest(target) > 1) return;
+      for (let child = event.target instanceof Element ? event.target : null; child && child !== el; child = child.parentElement) {
+        if (child.scrollHeight - child.clientHeight - child.scrollTop > 1 &&
+            /^(auto|scroll|overlay)$/.test(getComputedStyle(child).overflowY)) return;
+      }
+      releaseAnchor();
+      onScroll();
+    }
+
     syncScrollable(el);
     el.addEventListener('scroll', onScroll);
+    el.addEventListener('wheel', onWheel, { passive: true });
     return () => {
       // Capture final scroll state before unmount; the ref normally
       // tracks via onScroll, but programmatic scrolls or layout shifts
       // right before unmount can leave it stale.
       snapshot(el);
       el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
       if (chatLogScrollIdleTimerRef.current !== null) {
         window.clearTimeout(chatLogScrollIdleTimerRef.current);
         chatLogScrollIdleTimerRef.current = null;
@@ -2158,26 +2159,15 @@ export function ChatPane({
     if (!el) return;
 
     let followFrame: number | null = null;
-    const followLatestIfPinned = () => {
-      // While anchored, only shrink the tail spacer as the reply grows
-      // (resize-only, never scroll) so the user message stays put without
-      // fighting a manual scroll-down.
-      if (anchorActiveRef.current) {
-        if (followFrame !== null) return;
-        followFrame = requestAnimationFrame(() => {
-          followFrame = null;
-          if (!anchorActiveRef.current) return;
-          sizeAnchorSpacer();
-        });
-        return;
-      }
-      if (!pinnedToBottomRef.current || followFrame !== null) return;
+    const syncLatestAfterLayout = () => {
+      if (followFrame !== null) return;
       followFrame = requestAnimationFrame(() => {
         followFrame = null;
         const target = logRef.current;
-        if (!target || !pinnedToBottomRef.current) return;
-        target.scrollTop = target.scrollHeight;
-        setScrolledFromBottom(false);
+        if (target !== el) return;
+        if (anchorActiveRef.current) sizeAnchorSpacer();
+        else if (pinnedToBottomRef.current) target.scrollTop = target.scrollHeight;
+        syncJumpButton(target);
       });
     };
 
@@ -2190,7 +2180,7 @@ export function ChatPane({
               setChatLogScrollable((prev) => (prev === next ? prev : next));
               if (!next) setChatLogScrolling(false);
             }
-            followLatestIfPinned();
+            syncLatestAfterLayout();
           })
         : null;
     // The composer reservation can resize the viewport without changing
@@ -2201,7 +2191,7 @@ export function ChatPane({
       if (!resizeObserver) return;
       const currentChildren = new Set(Array.from(el.children));
       // The tail spacer's height is driven by the anchor logic; observing it
-      // would feed its own resize back into followLatestIfPinned.
+      // would feed its own resize back into syncLatestAfterLayout.
       if (tailSpacerRef.current) currentChildren.delete(tailSpacerRef.current);
       for (const child of currentChildren) {
         if (observedChildren.has(child)) continue;
@@ -2254,7 +2244,7 @@ export function ChatPane({
             syncObservedChildren();
             syncPinnedTodo();
             syncQueuedSendStrip();
-            followLatestIfPinned();
+            syncLatestAfterLayout();
           })
         : null;
     // childList + subtree only — NOT characterData. Auto-follow during
@@ -2316,6 +2306,24 @@ export function ChatPane({
     if (s) s.style.height = '0px';
   }
 
+  function releaseAnchor() {
+    anchorActiveRef.current = false;
+    resetTailSpacer();
+  }
+
+  function latestScrollTop(el: HTMLDivElement): number {
+    const reservedHeight = tailSpacerRef.current?.offsetHeight ?? 0;
+    return Math.max(0, el.scrollHeight - reservedHeight - el.clientHeight);
+  }
+
+  function distanceFromLatest(el: HTMLDivElement): number {
+    return Math.max(0, latestScrollTop(el) - el.scrollTop);
+  }
+
+  function syncJumpButton(el: HTMLDivElement) {
+    setScrolledFromBottom(distanceFromLatest(el) > CHAT_JUMP_DISTANCE);
+  }
+
   // Content offset (distance from the top of the scroll content) of the most
   // recent user message. Invariant to the current scrollTop, so it's safe to
   // call regardless of where the user has scrolled.
@@ -2325,7 +2333,7 @@ export function ChatPane({
     if (!msgEl) return null;
     const elRect = el.getBoundingClientRect();
     const msgRect = msgEl.getBoundingClientRect();
-    return el.scrollTop + (msgRect.top - elRect.top);
+    return el.scrollTop + msgRect.top - elRect.top - el.clientTop;
   }
 
   // Predicts the post-settle "distance from bottom" (same metric `onScroll`
@@ -2341,8 +2349,8 @@ export function ChatPane({
   function distanceFromBottomAfterAligningTop(el: HTMLDivElement, target: HTMLElement): number {
     const elRect = el.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
-    const targetTopInContent = el.scrollTop + (targetRect.top - elRect.top);
-    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const targetTopInContent = el.scrollTop + targetRect.top - elRect.top - el.clientTop;
+    const maxScrollTop = latestScrollTop(el);
     const predictedScrollTop = Math.min(Math.max(0, targetTopInContent), maxScrollTop);
     return Math.max(0, maxScrollTop - predictedScrollTop);
   }
@@ -2358,32 +2366,36 @@ export function ChatPane({
     if (!el || !spacer) return;
     const msgTopInContent = lastUserMsgTopInContent(el);
     if (msgTopInContent === null) return;
-    const spacerH = spacer.offsetHeight;
-    const contentBelow = el.scrollHeight - spacerH - msgTopInContent;
-    const needed = Math.max(0, el.clientHeight - contentBelow - ANCHOR_TOP_PADDING);
+    const anchorTop = Math.max(0, msgTopInContent - ANCHOR_TOP_PADDING);
+    // scrollHeight is at least the viewport's height, even when the actual
+    // transcript is shorter. The spacer's top gives the real content end.
+    const contentEnd = el.scrollTop + spacer.getBoundingClientRect().top
+      - el.getBoundingClientRect().top - el.clientTop
+      + (Number.parseFloat(getComputedStyle(el).paddingBottom) || 0);
+    const needed = anchorTop > 0 ? Math.max(0, anchorTop + el.clientHeight - contentEnd) : 0;
     spacer.style.height = `${needed}px`;
   }
 
-  // Smooth-scroll the anchored message to the top. Called ONCE per turn (on
-  // send). The message then stays at the top on its own as the reply streams
-  // below it, so we never re-scroll — re-scrolling each chunk is what caused
-  // the scroll-down fight and the settle jitter.
+  // Align once on send. A smooth scroll emits intermediate positions that
+  // look like the user left the anchor before the animation has landed.
   function scrollAnchorToTop() {
     const el = logRef.current;
     if (!el) return;
     const msgTopInContent = lastUserMsgTopInContent(el);
     if (msgTopInContent === null) return;
     const target = Math.max(0, msgTopInContent - ANCHOR_TOP_PADDING);
-    el.scrollTo({ top: target, behavior: 'smooth' });
+    el.scrollTop = target;
   }
 
   function jumpToBottom() {
     const el = logRef.current;
     if (!el) return;
-    anchorActiveRef.current = false;
+    anchorPendingRef.current = false;
+    releaseAnchor();
     pinnedToBottomRef.current = true;
-    resetTailSpacer();
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    el.scrollTop = el.scrollHeight;
+    savedChatScrollRef.current = { pinnedToBottom: true };
+    syncJumpButton(el);
   }
 
   useEffect(() => {
@@ -2518,8 +2530,7 @@ export function ChatPane({
         // the new user turn renders, pinning it to the top of the view.
         // Clear any stale reserve from the previous turn first so a resend
         // doesn't strand the new turn below a leftover gap (release #3653).
-        anchorActiveRef.current = false;
-        resetTailSpacer();
+        releaseAnchor();
         anchorPendingRef.current = true;
         const outcome = onSend(prompt, attachments, commentAttachments, meta);
         if (outcome instanceof Promise) {
@@ -2743,10 +2754,11 @@ export function ChatPane({
                 const toggle = (e.target as HTMLElement).closest(
                   '.thinking-toggle, .action-card-toggle, button.op-card-head, [aria-expanded]',
                 );
-                if (toggle && logRef.current?.contains(toggle)) {
+                const log = logRef.current;
+                if (toggle && log?.contains(toggle)) {
                   pinnedToBottomRef.current = false;
-                  anchorActiveRef.current = false;
-                  setScrolledFromBottom(true);
+                  releaseAnchor();
+                  syncJumpButton(log);
                 }
               }}
             >
@@ -4794,27 +4806,6 @@ function UserMessageImpl({
   const hasRunContext = Boolean(
     visibleWorkspaceItems.length > 0 || appliedContextItems.length > 0,
   );
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-
-  async function handleCopy() {
-    if (!message.content) return;
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    const ok = await copyToClipboard(message.content);
-    if (!ok) return;
-    setCopied(true);
-    copyTimerRef.current = setTimeout(() => {
-      setCopied(false);
-      copyTimerRef.current = undefined;
-    }, 2000);
-  }
-
   const isDesignSystemWorkspaceRequest = isDesignSystemWorkspacePrompt(message.content);
 
   return (
@@ -4906,15 +4897,7 @@ function UserMessageImpl({
         <div className="user-text-wrap">
           <div className="user-text user-bubble">{message.content}</div>
           <div className="user-actions">
-            <button
-              type="button"
-              className="ghost user-copy-btn"
-              onClick={handleCopy}
-              aria-label={copied ? t('chat.copyDone') : t('chat.copyPrompt')}
-              title={copied ? t('chat.copyDone') : t('chat.copyPrompt')}
-            >
-              <Icon name={copied ? 'check' : 'copy'} size={13} />
-            </button>
+            <MessageCopyButton text={message.content} labelKey="chat.copyPrompt" testId="user-copy-prompt" />
           </div>
         </div>
       ) : null}

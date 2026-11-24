@@ -1601,24 +1601,8 @@
   font-variant-numeric: tabular-nums;
 }
 .task-activity .action-card-body {
-  --task-activity-axis: 16px;
-  position: relative;
   padding: 8px 0;
   gap: 6px;
-}
-.task-activity .action-card-body::before {
-  content: '';
-  position: absolute;
-  z-index: 0;
-  top: 20px;
-  bottom: 20px;
-  left: calc(var(--task-activity-axis) - 0.5px);
-  width: 1px;
-  background: var(--border-soft);
-}
-.task-activity .action-card-body > * {
-  position: relative;
-  z-index: 1;
 }
 .task-activity .action-card-toggle .chev {
   transform: rotate(0deg);

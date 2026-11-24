@@ -4128,9 +4128,23 @@ export const en: Dict = {
   'tool.listFiles': 'List files',
   'tool.searchCode': 'Search code',
   'tool.readFile': 'Read file',
+  'tool.editFile': 'Edit file',
+  'tool.writeFile': 'Write file',
+  'tool.invokeSkill': 'Invoke skill',
+  'tool.askUser': 'Ask user',
+  'tool.callTool': 'Call tool',
   'tool.runTests': 'Run tests',
   'tool.checkTypes': 'Check types',
   'tool.inspectGit': 'Inspect Git',
+  'tool.runBuild': 'Run build',
+  'tool.checkSyntax': 'Check syntax',
+  'tool.checkFileHash': 'Check file hash',
+  'tool.runPowerShellScript': 'Run PowerShell script',
+  'tool.runShellScript': 'Run shell script',
+  'tool.runBatchScript': 'Run batch script',
+  'tool.runNodeScript': 'Run Node.js script',
+  'tool.runPythonScript': 'Run Python script',
+  'tool.activityCount': '{n} actions',
   'tool.glob': 'Glob',
   'tool.grep': 'Grep',
   'tool.fetch': 'Fetch',
@@ -4177,6 +4191,14 @@ export const en: Dict = {
   'assistant.unfinishedSummary': '{n} task(s) remain',
   'assistant.unfinishedMore': '+{n} more',
   'assistant.continueRemaining': 'Continue remaining tasks',
+  'assistant.continueRemainingPrompt':
+    'Review these items carried over from the previous turn. Their recorded status may be stale.\n\n' +
+    '{todoList}\n\n' +
+    'Compare them with the current files and existing verification evidence before editing, rebuilding, or running checks. ' +
+    'Reuse passing results that still apply to the current inputs and deliverable. ' +
+    'If your runtime has a task-list tool, use it to close verified items before starting work. ' +
+    'If all items are verified, finish after updating the list and citing the existing evidence. ' +
+    'Otherwise, do only the missing work, run checks for changed or unverified scope, and update the list before replying.',
   'chat.resumeRunCta': 'Continue the run',
   'assistant.outTokens': '{n} out',
   'assistant.producedFiles': 'Files from this turn',

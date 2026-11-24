@@ -10,9 +10,10 @@
  */
 import { useState } from 'react';
 import { Button } from '@open-design/components';
-import { useT } from '../i18n';
+import { useI18n, useT } from '../i18n';
+import type { Dict } from '../i18n/types';
 import { isTodoWriteToolName, parseTodoWriteInput } from '../runtime/todos';
-import { summarizeShellCommand } from '../runtime/shell-command-summary';
+import { summarizeShellCommand, type ShellCommandSummary } from '../runtime/shell-command-summary';
 import { getToolRenderer, toRenderProps } from '../runtime/tool-renderers';
 import type { AgentEvent } from '../types';
 import { Icon, type IconName } from './Icon';
@@ -28,6 +29,7 @@ interface Props {
   // True when the parent run reached a successful terminal status. Missing
   // tool results in successful completed turns are rendered as done.
   runSucceeded?: boolean;
+  activity?: ToolActivitySummary;
   // Set of file names that exist in the project folder. When the tool's
   // `file_path`/`path` argument's basename appears in this set we surface
   // an "open" button on the card. Pass `undefined` to skip the existence
@@ -51,7 +53,7 @@ export type ToolCategory =
   | 'ask'
   | 'other';
 
-const TOOL_CATEGORY_ICON: Record<ToolCategory, IconName> = {
+export const TOOL_CATEGORY_ICON: Readonly<Record<ToolCategory, IconName>> = {
   todo: 'kanban',
   write: 'file-code',
   edit: 'pencil',
@@ -64,11 +66,11 @@ const TOOL_CATEGORY_ICON: Record<ToolCategory, IconName> = {
   other: 'blocks',
 };
 
-export function toolCategoryForName(name: string): ToolCategory {
+function toolCategoryForName(name: string): ToolCategory {
   if (isTodoWriteToolName(name)) return 'todo';
   const normalized = name.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  if (['write', 'create_file'].includes(normalized)) return 'write';
-  if (['edit', 'str_replace_edit', 'multiedit', 'notebookedit'].includes(normalized)) return 'edit';
+  if (['write', 'write_file', 'create_file'].includes(normalized)) return 'write';
+  if (['edit', 'edit_file', 'str_replace_edit', 'multiedit', 'notebookedit'].includes(normalized)) return 'edit';
   if (['read', 'read_file'].includes(normalized)) return 'read';
   if (['bash', 'shell', 'terminal', 'exec', 'exec_command', 'run_command'].includes(normalized)) return 'run';
   if (
@@ -81,11 +83,60 @@ export function toolCategoryForName(name: string): ToolCategory {
   return 'other';
 }
 
+const ACTIVITY_ACTION_LABELS: Record<ToolCategory, keyof Dict> = {
+  todo: 'tool.todos',
+  write: 'tool.writeFile',
+  edit: 'tool.editFile',
+  read: 'tool.readFile',
+  run: 'tool.runCommand',
+  search: 'tool.search',
+  fetch: 'tool.fetch',
+  skill: 'tool.invokeSkill',
+  ask: 'tool.askUser',
+  other: 'tool.callTool',
+};
+
+type ToolActivitySummary = {
+  category: ToolCategory;
+  labels: (keyof Dict)[];
+  command?: ShellCommandSummary;
+};
+
+function commandInput(input: unknown): string {
+  if (typeof input === 'string') return input;
+  const args = input as { command?: unknown; cmd?: unknown } | null | undefined;
+  if (typeof args?.command === 'string') return args.command;
+  return typeof args?.cmd === 'string' ? args.cmd : '';
+}
+
+function filePathInput(input: unknown): string {
+  const args = input as Record<string, unknown> | null | undefined;
+  for (const key of ['file_path', 'filePath', 'path', 'target_file', 'targetFile', 'filename']) {
+    const value = args?.[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return '(unnamed)';
+}
+
+export function summarizeToolActivity(name: string, input?: unknown): ToolActivitySummary {
+  const category = toolCategoryForName(name);
+  if (category !== 'run') return { category, labels: [ACTIVITY_ACTION_LABELS[category]] };
+  const command = summarizeShellCommand(commandInput(input));
+  const labels = [...new Set(command.operations.map(({ label }) => label))];
+  const label = labels.length === 1 ? labels[0] : undefined;
+  const inferredCategory = label === 'tool.readFile' ? 'read'
+    : label === 'tool.writeFile' ? 'write'
+      : label === 'tool.searchCode' || label === 'tool.listFiles' ? 'search'
+        : 'run';
+  return { category: inferredCategory, labels, command };
+}
+
 export function ToolCard({
   use,
   result,
   runStreaming,
   runSucceeded,
+  activity,
   projectFileNames,
   onRequestOpenFile,
 }: Props) {
@@ -107,19 +158,28 @@ export function ToolCard({
     }
   }
   const ctx: FileToolCtx = { projectFileNames, onRequestOpenFile };
+  const tool = { input: use.input, result, runStreaming: isStreaming, runSucceeded: isSucceeded, activity: !!activity };
   if (category === 'todo') return <TodoCard input={use.input} runStreaming={isStreaming} runSucceeded={isSucceeded} />;
   if (category === 'write')
-    return <FileWriteCard input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} ctx={ctx} />;
+    return <FileWriteCard {...tool} ctx={ctx} />;
   if (category === 'edit')
-    return <FileEditCard input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} ctx={ctx} />;
+    return <FileEditCard {...tool} ctx={ctx} />;
   if (category === 'read')
-    return <FileReadCard input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} ctx={ctx} />;
-  if (category === 'run') return <BashCard input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} />;
-  if (category === 'search') return <SearchCard toolName={name} input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} />;
-  if (category === 'fetch') return <WebFetchCard input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} />;
+    return <FileReadCard {...tool} ctx={ctx} />;
+  if (category === 'run') return <BashCard {...tool} summary={activity} />;
+  if (category === 'search') return <SearchCard toolName={name} {...tool} />;
+  if (category === 'fetch') return <WebFetchCard {...tool} />;
   if (category === 'ask')
-    return <LegacyAskUserQuestionCard input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} />;
-  return <GenericCard name={name} category={category} input={use.input} result={result} runStreaming={isStreaming} runSucceeded={isSucceeded} />;
+    return <LegacyAskUserQuestionCard {...tool} />;
+  return <GenericCard name={name} category={category} {...tool} />;
+}
+
+interface ToolCardContentProps {
+  input: unknown;
+  result?: Props['result'];
+  runStreaming: boolean;
+  runSucceeded: boolean;
+  activity?: boolean;
 }
 
 // The interactive `AskUserQuestion` mechanism was retired in favor of the
@@ -196,17 +256,13 @@ function LegacyAskUserQuestionCard({
   result,
   runStreaming,
   runSucceeded,
-}: {
-  input: unknown;
-  result?: Props['result'];
-  runStreaming: boolean;
-  runSucceeded: boolean;
-}) {
+  activity,
+}: ToolCardContentProps) {
   const questions = parseLegacyAskUserQuestion(input);
   const first = questions[0];
   // Unparseable payload → defer to the generic card rather than inventing UI.
   if (!first)
-    return <GenericCard name="AskUserQuestion" category="ask" input={input} result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />;
+    return <GenericCard name="AskUserQuestion" category="ask" input={input} result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} activity={activity} />;
   // Title + summary are model-authored text (already in the user's locale), so
   // no new i18n keys are needed for this historical-only surface.
   const title = first.header ?? truncate(first.question, 60);
@@ -220,6 +276,9 @@ function LegacyAskUserQuestionCard({
     })
     .filter(Boolean)
     .join(' · ');
+  if (activity) {
+    return <CompactResultCard className="op-generic" category="ask" title={title} summary={summary} inputDetail={summary} result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />;
+  }
   return (
     <div className="op-card op-generic">
       <div className="op-card-head">
@@ -241,7 +300,7 @@ function OpenInTabButton({ filePath, ctx }: { filePath: string; ctx: FileToolCtx
   if (!ctx.onRequestOpenFile) return null;
   if (!filePath || filePath === '(unnamed)') return null;
   // The agent uses absolute paths; the project-file API keys on basename.
-  const baseName = filePath.split('/').pop() ?? filePath;
+  const baseName = filePath.split(/[\\/]/).pop() ?? filePath;
   if (!baseName) return null;
   if (ctx.projectFileNames && !ctx.projectFileNames.has(baseName)) return null;
   const open = ctx.onRequestOpenFile;
@@ -366,26 +425,23 @@ function FileWriteCard({
   runStreaming,
   runSucceeded,
   ctx,
-}: {
-  input: unknown;
-  result?: Props['result'];
-  runStreaming: boolean;
-  runSucceeded: boolean;
-  ctx: FileToolCtx;
-}) {
+  activity,
+}: ToolCardContentProps & { ctx: FileToolCtx }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const obj = (input ?? {}) as { file_path?: string; filePath?: string; path?: string; content?: string };
-  const file = obj.file_path ?? obj.filePath ?? obj.path ?? '(unnamed)';
-  const baseName = file.split('/').pop() ?? file;
+  const obj = (input ?? {}) as { content?: string };
+  const file = filePathInput(input);
+  const baseName = file.split(/[\\/]/).pop() ?? file;
   const lines = typeof obj.content === 'string' ? obj.content.split('\n').length : null;
+  const lineCount = lines === null ? '' : t('tool.lines', { n: lines });
   const isRunning = runStreaming && !result;
   return (
     <div className="op-card op-file">
       <button type="button" className="op-card-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <ResultBadge category="write" result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />
-        <span className={`op-title${isRunning ? ' shimmer-text' : ''}`}>{t('tool.write')}</span>
-        <span className="op-meta">{baseName}{lines !== null ? ` · ${t('tool.lines', { n: lines })}` : ''}</span>
+        <span className={`op-title${isRunning && !activity ? ' shimmer-text' : ''}`}>{t(activity ? 'tool.writeFile' : 'tool.write')}</span>
+        {activity ? ' ' : null}
+        <span className="op-meta">{baseName}{!activity && lineCount ? ` · ${lineCount}` : ''}</span>
         <span className="op-expand-chev" aria-hidden>
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
@@ -394,6 +450,7 @@ function FileWriteCard({
         {() => (
           <div className="op-card-detail op-card-file-detail">
             <code className="op-path">{file}</code>
+            {activity && lineCount ? <span>{lineCount}</span> : null}
             <OpenInTabButton filePath={file} ctx={ctx} />
           </div>
         )}
@@ -408,33 +465,27 @@ function FileEditCard({
   runStreaming,
   runSucceeded,
   ctx,
-}: {
-  input: unknown;
-  result?: Props['result'];
-  runStreaming: boolean;
-  runSucceeded: boolean;
-  ctx: FileToolCtx;
-}) {
+  activity,
+}: ToolCardContentProps & { ctx: FileToolCtx }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const obj = (input ?? {}) as {
-    file_path?: string;
-    filePath?: string;
-    path?: string;
     old_string?: string;
     new_string?: string;
     edits?: { old_string?: string; new_string?: string }[];
   };
-  const file = obj.file_path ?? obj.filePath ?? obj.path ?? '(unnamed)';
-  const baseName = file.split('/').pop() ?? file;
+  const file = filePathInput(input);
+  const baseName = file.split(/[\\/]/).pop() ?? file;
   const editCount = Array.isArray(obj.edits) ? obj.edits.length : 1;
+  const changeCount = `${editCount} ${t(editCount === 1 ? 'tool.changeSingular' : 'tool.changePlural')}`;
   const isRunning = runStreaming && !result;
   return (
     <div className="op-card op-file">
       <button type="button" className="op-card-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <ResultBadge category="edit" result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />
-        <span className={`op-title${isRunning ? ' shimmer-text' : ''}`}>{t('tool.edit')}</span>
-        <span className="op-meta">{baseName} · {editCount} {editCount === 1 ? t('tool.changeSingular') : t('tool.changePlural')}</span>
+        <span className={`op-title${isRunning && !activity ? ' shimmer-text' : ''}`}>{t(activity ? 'tool.editFile' : 'tool.edit')}</span>
+        {activity ? ' ' : null}
+        <span className="op-meta">{baseName}{!activity ? ` · ${changeCount}` : ''}</span>
         <span className="op-expand-chev" aria-hidden>
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
@@ -443,6 +494,7 @@ function FileEditCard({
         {() => (
           <div className="op-card-detail op-card-file-detail">
             <code className="op-path">{file}</code>
+            {activity ? <span>{changeCount}</span> : null}
             <OpenInTabButton filePath={file} ctx={ctx} />
           </div>
         )}
@@ -457,24 +509,19 @@ function FileReadCard({
   runStreaming,
   runSucceeded,
   ctx,
-}: {
-  input: unknown;
-  result?: Props['result'];
-  runStreaming: boolean;
-  runSucceeded: boolean;
-  ctx: FileToolCtx;
-}) {
+  activity,
+}: ToolCardContentProps & { ctx: FileToolCtx }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const obj = (input ?? {}) as { file_path?: string; filePath?: string; path?: string };
-  const file = obj.file_path ?? obj.filePath ?? obj.path ?? '(unnamed)';
-  const baseName = file.split('/').pop() ?? file;
+  const file = filePathInput(input);
+  const baseName = file.split(/[\\/]/).pop() ?? file;
   const isRunning = runStreaming && !result;
   return (
     <div className="op-card op-file">
       <button type="button" className="op-card-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <ResultBadge category="read" result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />
-        <span className={`op-title${isRunning ? ' shimmer-text' : ''}`}>{t('tool.read')}</span>
+        <span className={`op-title${isRunning && !activity ? ' shimmer-text' : ''}`}>{t(activity ? 'tool.readFile' : 'tool.read')}</span>
+        {activity ? ' ' : null}
         <span className="op-meta">{baseName}</span>
         <span className="op-expand-chev" aria-hidden>
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
@@ -487,7 +534,7 @@ function FileReadCard({
               <code className="op-path">{file}</code>
               <OpenInTabButton filePath={file} ctx={ctx} />
             </div>
-            {result?.content && !result.isError ? (
+            {result?.content && (activity || !result.isError) ? (
               <pre className="op-output">{truncate(result.content, 4000)}</pre>
             ) : null}
           </div>
@@ -497,25 +544,42 @@ function FileReadCard({
   );
 }
 
-function BashCard({ input, result, runStreaming, runSucceeded }: { input: unknown; result?: Props['result']; runStreaming: boolean; runSucceeded: boolean }) {
+function BashCard({ input, result, runStreaming, runSucceeded, activity, summary }: ToolCardContentProps & { summary: ToolActivitySummary | undefined }) {
   const t = useT();
-  const obj = (input ?? {}) as { command?: string; description?: string };
-  const command = typeof obj.command === 'string' ? obj.command : '';
-  const mediaSummary = mediaGenerateCommandSummary(command);
-  const summary = summarizeShellCommand(command);
+  const { locale } = useI18n();
+  const obj = (input ?? {}) as { description?: string };
+  const command = commandInput(input);
+  const mediaSummary = activity ? undefined : mediaGenerateCommandSummary(command);
+  const action = summary ?? summarizeToolActivity('Bash', input);
+  const [first] = action.command?.operations ?? [];
+  const multipleTypes = activity && action.labels.length > 1;
+  const label = mediaSummary ? 'media generate' : t(
+    multipleTypes ? action.command!.scriptLabel : first?.label ?? 'tool.runCommand',
+  );
   const description = typeof obj.description === 'string' ? obj.description.trim() : '';
-  const desc = description || mediaSummary || summary.detail;
-  const label = mediaSummary ? 'media generate' : t(summary.label);
+  let desc = description || mediaSummary || first?.detail;
+  if (activity) {
+    const operations = action.command?.operations ?? [];
+    const details = multipleTypes
+      ? action.labels.map((key) => {
+        const target = operations.find(({ label, detail }) => label === key && detail)?.detail;
+        return target ? t(key) + ' ' + target : t(key);
+      })
+      : [...new Set(operations.flatMap(({ detail }) => detail ? [detail] : []))];
+    const limit = multipleTypes ? 4 : 2;
+    desc = new Intl.ListFormat(locale).format(details.slice(0, limit));
+    if (details.length > limit) desc += '…';
+  }
   const [open, setOpen] = useState(false);
   const isRunning = runStreaming && !result;
   return (
     <div className="op-card op-bash">
       <button type="button" className="op-card-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <ResultBadge category="run" result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />
-        <span className={`op-title${isRunning ? ' shimmer-text' : ''}`}>
+        <ResultBadge category={activity ? action.category : 'run'} result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />
+        <span className={`op-title${isRunning && !activity ? ' shimmer-text' : ''}`}>
           {label}
         </span>
-        {desc && desc !== label ? <span className="op-meta op-desc">{truncate(desc, 100)}</span> : null}
+        {desc && desc !== label ? <> <span className={activity ? 'op-meta' : 'op-meta op-desc'}>{truncate(desc, 100)}</span></> : null}
         <span className="op-expand-chev" aria-hidden>
           <Icon name={open ? "chevron-down" : "chevron-right"} size={14} />
         </span>
@@ -523,9 +587,9 @@ function BashCard({ input, result, runStreaming, runSucceeded }: { input: unknow
       <ChatDisclosure open={open}>
         {() => (
           <div className="op-card-detail">
-            <pre className="op-command">{truncate(command, 400)}</pre>
-            {result?.content && !result.isError ? (
-              <pre className="op-output">{truncate(result.content, 4000)}</pre>
+            <pre className="op-command">{activity ? command : truncate(command, 400)}</pre>
+            {result?.content && (activity || !result.isError) ? (
+              <pre className="op-output">{activity ? result.content : truncate(result.content, 4000)}</pre>
             ) : null}
           </div>
         )}
@@ -545,7 +609,7 @@ function mediaGenerateCommandSummary(command: string): string | undefined {
     .join(' · ') || undefined;
 }
 
-function SearchCard({ toolName, input, result, runStreaming, runSucceeded }: { toolName: string; input: unknown; result?: Props['result']; runStreaming: boolean; runSucceeded: boolean }) {
+function SearchCard({ toolName, input, result, runStreaming, runSucceeded, activity }: ToolCardContentProps & { toolName: string }) {
   const t = useT();
   const obj = (input ?? {}) as { query?: string; pattern?: string; glob?: string; path?: string };
   const query = obj.query ?? obj.pattern ?? obj.glob ?? '*';
@@ -556,6 +620,7 @@ function SearchCard({ toolName, input, result, runStreaming, runSucceeded }: { t
       category="search"
       title={t('tool.search')}
       summary={`${query}${obj.path ? ` in ${obj.path}` : ''}`}
+      inputDetail={activity ? formatInputDetail(input) : undefined}
       result={result}
       runStreaming={runStreaming}
       runSucceeded={runSucceeded}
@@ -563,7 +628,7 @@ function SearchCard({ toolName, input, result, runStreaming, runSucceeded }: { t
   );
 }
 
-function WebFetchCard({ input, result, runStreaming, runSucceeded }: { input: unknown; result?: Props['result']; runStreaming: boolean; runSucceeded: boolean }) {
+function WebFetchCard({ input, result, runStreaming, runSucceeded, activity }: ToolCardContentProps) {
   const t = useT();
   const obj = (input ?? {}) as { url?: string };
   return (
@@ -572,6 +637,7 @@ function WebFetchCard({ input, result, runStreaming, runSucceeded }: { input: un
       category="fetch"
       title={t('tool.fetch')}
       summary={obj.url ?? ''}
+      inputDetail={activity ? formatInputDetail(input) : undefined}
       result={result}
       runStreaming={runStreaming}
       runSucceeded={runSucceeded}
@@ -584,6 +650,7 @@ function CompactResultCard({
   category,
   title,
   summary,
+  inputDetail,
   result,
   runStreaming,
   runSucceeded,
@@ -592,18 +659,20 @@ function CompactResultCard({
   category: ToolCategory;
   title: string;
   summary: string;
+  inputDetail?: string | undefined;
   result?: Props['result'];
   runStreaming: boolean;
   runSucceeded: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const hasOutput = !!result?.content.trim() && !result.isError;
+  const hasOutput = !!result?.content.trim() && (inputDetail !== undefined || !result.isError);
+  const hasDetails = inputDetail !== undefined || hasOutput;
   const head = (
     <>
       <ResultBadge category={category} result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />
       <span className="op-title">{title}</span>
       {summary ? <span className="op-meta">{summary}</span> : null}
-      {hasOutput ? (
+      {hasDetails ? (
         <span className="op-expand-chev" aria-hidden>
           <Icon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
         </span>
@@ -612,7 +681,7 @@ function CompactResultCard({
   );
   return (
     <div className={`op-card ${className}`}>
-      {hasOutput ? (
+      {hasDetails ? (
         <button
           type="button"
           className="op-card-head"
@@ -624,11 +693,12 @@ function CompactResultCard({
       ) : (
         <div className="op-card-head op-card-head--static">{head}</div>
       )}
-      {hasOutput ? (
+      {hasDetails ? (
         <ChatDisclosure open={open}>
           {() => (
             <div className="op-card-detail">
-              <pre className="op-output">{truncate(result?.content ?? '', 4000)}</pre>
+              {inputDetail ? <pre className="op-command">{truncate(inputDetail, 4000)}</pre> : null}
+              {hasOutput ? <pre className="op-output">{truncate(result?.content ?? '', 4000)}</pre> : null}
             </div>
           )}
         </ChatDisclosure>
@@ -644,15 +714,12 @@ function GenericCard({
   result,
   runStreaming,
   runSucceeded,
-}: {
-  name: string;
-  category: ToolCategory;
-  input: unknown;
-  result?: Props['result'];
-  runStreaming: boolean;
-  runSucceeded: boolean;
-}) {
+  activity,
+}: ToolCardContentProps & { name: string; category: ToolCategory }) {
   const summary = describeInput(input);
+  if (activity) {
+    return <CompactResultCard className="op-generic" category={category} title={name} summary={truncate(summary, 200)} inputDetail={formatInputDetail(input)} result={result} runStreaming={runStreaming} runSucceeded={runSucceeded} />;
+  }
   return (
     <div className="op-card op-generic">
       <div className="op-card-head">
@@ -662,6 +729,15 @@ function GenericCard({
       </div>
     </div>
   );
+}
+
+function formatInputDetail(input: unknown): string {
+  if (typeof input === 'string') return input;
+  try {
+    return JSON.stringify(input ?? {}, null, 2) ?? '';
+  } catch {
+    return describeInput(input);
+  }
 }
 
 function ResultBadge({
