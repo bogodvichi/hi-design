@@ -36,6 +36,7 @@
   --border-soft: #ededed;
   /* Content-pane boundaries: chat/preview, viewer toolbar and comment dock. */
   --content-divider: color-mix(in srgb, var(--border) 45%, transparent);
+  --comment-panel-bg: light-dark(var(--bg), var(--bg-panel));
 
   /* Shared page frame for task content and the entry directory workspace. */
   --content-frame-ground: #f3f3f2;

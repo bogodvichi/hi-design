@@ -212,9 +212,9 @@ describe('FileViewer presentation comments', () => {
 
     const canManage = isOwner || ownsComment;
     expect(Boolean(sidebarResolve)).toBe(canManage);
-    expect(Boolean(sidebarDelete)).toBe(canManage);
+    expect(Boolean(sidebarDelete)).toBe(ownsComment);
     expect(Boolean(popoverResolve)).toBe(canManage);
-    expect(Boolean(popoverDelete)).toBe(canManage);
+    expect(Boolean(popoverDelete)).toBe(ownsComment);
     expect(Boolean(within(popover).queryByTestId('comment-popover-edit'))).toBe(ownsComment);
     expect(within(popover).getByTestId('comment-popover-reply-bar')).toBeInTheDocument();
     if (!canManage) return;
@@ -223,19 +223,12 @@ describe('FileViewer presentation comments', () => {
     fireEvent.click(popoverResolve!);
     expect(changeStatus.mock.calls).toEqual([[comment.id, 'resolved'], [comment.id, 'resolved']]);
 
+    if (!ownsComment) return;
     fireEvent.click(sidebarDelete!);
-    if (isOwner) {
-      const confirmation = screen.getByRole('alertdialog');
-      expect(removeComment).not.toHaveBeenCalled();
-      fireEvent.click(within(confirmation).getByRole('button', { name: 'Cancel' }));
-      expect(removeComment).not.toHaveBeenCalled();
-      fireEvent.click(popoverDelete!);
-      fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
-    }
     await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(comment.id));
   });
 
-  it('confirms deletion of another author’s reply inside the presentation overlay', async () => {
+  it('only offers deletion on the viewer’s own reply inside the presentation overlay', async () => {
     const projectId = 'project-presentation-reply-deletion';
     installFetchMock(projectId);
     const reply = {
@@ -248,6 +241,12 @@ describe('FileViewer presentation comments', () => {
       }),
       authorMemberId: 'other-member',
     };
+    const ownReply = {
+      ...reply,
+      id: 'own-reply',
+      note: 'My reply',
+      authorMemberId: WORKSPACE_CONTEXT.workspaceMemberId,
+    };
     const removeComment = vi.fn(async () => true);
     render(
       <Wrap collab={{ enabled: true, isOwner: true }}>
@@ -255,7 +254,7 @@ describe('FileViewer presentation comments', () => {
           projectId={projectId}
           projectKind="prototype"
           file={pageFile()}
-          previewComments={[savedComment(), reply]}
+          previewComments={[savedComment(), reply, ownReply]}
           onRemovePreviewComment={removeComment}
         />
       </Wrap>,
@@ -265,22 +264,10 @@ describe('FileViewer presentation comments', () => {
     await enterPresentation();
     fireEvent.click(screen.getByTestId('present-comment-toggle'));
     fireEvent.click(await screen.findByTestId('comment-side-item'));
-    const replyItem = await screen.findByTestId('comment-popover-reply-item');
-    const deleteReply = within(replyItem).getByRole('button', { name: 'Delete reply' });
-    deleteReply.focus();
-    fireEvent.click(deleteReply);
-    const confirmation = within(overlay()).getByRole('alertdialog', { name: 'Delete reply' });
-    const cancel = within(confirmation).getByRole('button', { name: 'Cancel' });
-    expect(cancel).toHaveFocus();
-    fireEvent.keyDown(cancel, { key: 'Escape' });
-    expect(overlay()).toContainElement(deleteReply);
-    expect(deleteReply).toHaveFocus();
-    expect(removeComment).not.toHaveBeenCalled();
-
-    fireEvent.click(deleteReply);
-    const reopenedConfirmation = within(overlay()).getByRole('alertdialog', { name: 'Delete reply' });
-    fireEvent.click(within(reopenedConfirmation).getByRole('button', { name: 'Delete' }));
-    await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(reply.id));
+    const [otherReplyItem, ownReplyItem] = await screen.findAllByTestId('comment-popover-reply-item');
+    expect(within(otherReplyItem!).queryByRole('button', { name: 'Delete reply' })).toBeNull();
+    fireEvent.click(within(ownReplyItem!).getByRole('button', { name: 'Delete reply' }));
+    await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(ownReply.id));
   });
 
   it.each([0, 1])('shares the toolbar comment icon and count (%i), opens comment mode and switches URL-load HTML to bridge-enabled srcdoc', async (count) => {

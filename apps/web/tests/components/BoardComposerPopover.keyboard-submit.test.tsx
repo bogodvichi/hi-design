@@ -83,7 +83,7 @@ describe('BoardComposerPopover keyboard submit', () => {
     expect(onSendBatch).toHaveBeenCalledTimes(1);
   });
 
-  it('allows existing saved images to submit without typed text', () => {
+  it('shows a saved image without treating it or a pasted image as a new comment', () => {
     const onSaveComment = vi.fn();
     const onSendBatch = vi.fn();
     renderPopover({
@@ -93,11 +93,17 @@ describe('BoardComposerPopover keyboard submit', () => {
       onSendBatch,
     });
 
-    fireEvent.keyDown(screen.getByTestId('comment-popover-input'), { key: 'Enter' });
-    expect(onSaveComment).toHaveBeenCalledTimes(1);
+    const input = screen.getByTestId('comment-popover-input');
+    fireEvent.paste(input, {
+      clipboardData: { files: [new File(['image'], 'new.png', { type: 'image/png' })] },
+    });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSaveComment).not.toHaveBeenCalled();
+    expect(screen.getByTestId('comment-popover-existing-image')).toBeInTheDocument();
+    expect(screen.getByTestId('comment-popover').querySelector('input[type="file"]')).toBeNull();
 
     fireEvent.click(screen.getByTestId('comment-add-send'));
-    expect(onSendBatch).toHaveBeenCalledTimes(1);
+    expect(onSendBatch).not.toHaveBeenCalled();
   });
 
   it('does not submit while disabled or while IME text is composing', () => {

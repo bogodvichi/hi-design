@@ -170,6 +170,13 @@ describe('BoardComposerPopover reply layout', () => {
     expect(bar.className).not.toContain('comment-popover-reply-bar--expanded');
 
     const input = screen.getByTestId('comment-popover-reply-input') as HTMLTextAreaElement;
+    fireEvent.paste(input, {
+      clipboardData: { files: [new File(['image'], 'reply.png', { type: 'image/png' })] },
+    });
+    expect(bar.querySelector('input[type="file"]')).toBeNull();
+    expect(screen.getByTestId('comment-popover-reply-save')).toBeDisabled();
+    expect(bar.className).not.toContain('comment-popover-reply-bar--expanded');
+
     fireEvent.change(input, { target: { value: 'a reply' } });
 
     expect(bar.className).toContain('comment-popover-reply-bar--expanded');

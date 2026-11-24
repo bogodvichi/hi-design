@@ -12660,7 +12660,7 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
 
     await waitFor(() => expect(onRemovePreviewComment).toHaveBeenCalledWith(comment.id));
-    expect(screen.getByTestId('comment-popover-input')).toBeTruthy();
+    expect(screen.getByTestId('comment-popover-existing-note')).toBeTruthy();
     expect(screen.getByTestId('comment-saved-marker-pin-delete-rejected')).toBeTruthy();
   });
 
@@ -12715,7 +12715,7 @@ describe('FileViewer tweaks toolbar', () => {
     await waitFor(() => {
       expect((screen.getByTestId('comment-add-send') as HTMLButtonElement).disabled).toBe(false);
     });
-    fireEvent.click(screen.getByTestId('comment-popover-send-current'));
+    fireEvent.click(screen.getByTestId('comment-add-send'));
     await waitFor(() => expect(onSendBoardCommentAttachments).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(onRemovePreviewComment).toHaveBeenCalledWith(comment.id));
     await waitFor(() => expect(screen.queryByTestId('comment-popover')).toBeNull());

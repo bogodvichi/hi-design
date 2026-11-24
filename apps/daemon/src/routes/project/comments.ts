@@ -88,8 +88,8 @@ export interface RegisterProjectCommentRoutesDeps extends RouteDeps<'db' | 'proj
   resolveAuthorMemberId?: (authorization: string | undefined) => Promise<string | undefined>;
   /**
    * Resolve a shared project's OWNER workspaceMemberId (server-authoritative,
-   * from the team hub). Used to let the project owner delete / send-to-agent on
-   * another member's comment. Null off-team / when the project is not shared.
+   * from the team hub). Allows the project owner to change another member's
+   * comment status. Null off-team / when the project is not shared.
    */
   resolveProjectOwnerMemberId?: (
     projectId: string,
@@ -97,9 +97,8 @@ export interface RegisterProjectCommentRoutesDeps extends RouteDeps<'db' | 'proj
   ) => Promise<string | null>;
   /**
    * Server-authoritative shared-project test. Legacy comments without an
-   * author remain mutable in personal/unshared projects, but in a shared
-   * project they are owner-only. Resolution failure must deny rather than
-   * degrading open.
+   * author remain mutable in personal/unshared projects. In a shared project,
+   * only the owner can change their status, and no one can delete or edit them.
    */
   isSharedProject?: (
     projectId: string,
@@ -222,7 +221,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
    // its home workspace (not the shared space), so the normal project-row
    // lookup by workspace ID will miss. The shared space grants read +
    // comment to every active member, so we allow the comment capability
-   // here and let the per-comment author rules (callerMayMutate) handle
+   // here and let the per-comment author rules handle
    // edit/delete. resolveCaller already stamps the collaborator member ID.
    if (ctx.resolveWorkspaceContext) {
      try {
@@ -246,7 +245,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
      // project into the team grants every active member comment standing
      // (the read-only banner promises "view and comment"), so this gate
      // checks the wider `comment` capability; author-level rules
-     // (`callerMayMutate` below) still restrict status/delete per comment.
+     // still restrict status/delete per comment.
      'comment',
     );
   }
@@ -355,29 +354,30 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
     }
   }
 
-  /**
-   * Server-authoritative permission gate for status change + delete. Both are
-   * allowed for the comment's author and the project owner (owner drives
-   * send-to-agent and may delete any comment). Degrades open only when the
-   * comment itself has no author (legacy/personal comments). Authored shared
-   * comments fail closed if the current caller cannot be resolved.
-   */
-  async function callerMayMutate(
+  async function isUnsharedCommentProject(
+    projectId: string,
+    context: WorkspaceCollabContext | null,
+  ): Promise<boolean | null> {
+    if (context?.isSharedSpace || commentsAreProjectScoped(projectId, context)) return false;
+    try {
+      return !await ctx.isSharedProject?.(projectId, context);
+    } catch {
+      return null;
+    }
+  }
+
+  async function callerMayManageComment(
     req: Request,
     projectId: string,
     comment: PreviewComment,
     context: WorkspaceCollabContext | null,
+    allowProjectOwner: boolean,
   ): Promise<boolean> {
     const author = comment.authorMemberId;
     if (!author) {
-      if (!ctx.isSharedProject) return true;
-      let shared: boolean;
-      try {
-        shared = await ctx.isSharedProject(projectId, context);
-      } catch {
-        return false;
-      }
-      if (!shared) return true;
+      const unshared = await isUnsharedCommentProject(projectId, context);
+      if (unshared) return true;
+      if (unshared === null || !allowProjectOwner) return false;
     }
     let me: string | undefined;
     try {
@@ -387,7 +387,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
     }
     if (!me) return false;
     if (author && me === author) return true;
-    if (ctx.resolveProjectOwnerMemberId) {
+    if (allowProjectOwner && ctx.resolveProjectOwnerMemberId) {
       try {
         const owner = await ctx.resolveProjectOwnerMemberId(projectId, context);
         if (owner && owner === me) return true;
@@ -449,6 +449,15 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
       // New comments do not use a natural element key; editing requires an id
       // and is author-only.
       const body = { ...(req.body || {}) };
+      if (body.attachments !== undefined && (!Array.isArray(body.attachments) || body.attachments.length > 0)) {
+        return res.status(400).json({ error: 'comment attachments are not supported' });
+      }
+      if (typeof body.note !== 'string' || !body.note.trim()) {
+        return res.status(400).json({ error: 'comment note required' });
+      }
+      // Omit the attachment field so edits preserve previously saved images.
+      delete body.attachments;
+      delete body.authorMemberId;
       const authorMemberId = await resolveCaller(req, workspaceContext);
       const ssoSession = ctx.runtimeDataDir
         ? readSsoConfigFile(ctx.runtimeDataDir)
@@ -489,8 +498,11 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
             return res.status(403).json({ error: 'not permitted' });
           }
           body.authorMemberId = existingAuthor;
-        } else if (authorMemberId) {
-          body.authorMemberId = authorMemberId;
+        } else {
+          if (!await isUnsharedCommentProject(req.params.id, workspaceContext)) {
+            return res.status(403).json({ error: 'not permitted' });
+          }
+          if (authorMemberId) body.authorMemberId = authorMemberId;
         }
         // Preserve the original author's identity snapshot on every edit. A
         // later login/display-name/avatar change by the same caller must not
@@ -610,11 +622,12 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         if (!existing) return res.status(404).json({ error: 'comment not found' });
         // Status change is the send-to-agent lifecycle: allowed for the author
         // and the project owner, blocked for other members.
-        if (!(await callerMayMutate(
+        if (!(await callerMayManageComment(
           req,
           req.params.id,
           existing,
           workspaceContext,
+          true,
         ))) {
           return res.status(403).json({ error: 'not permitted' });
         }
@@ -764,12 +777,12 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         workspaceContext,
       );
       if (!existing) return res.status(404).json({ error: 'comment not found' });
-      // Delete is allowed for the comment's author and the project owner.
-      if (!(await callerMayMutate(
+      if (!(await callerMayManageComment(
         req,
         req.params.id,
         existing,
         workspaceContext,
+        false,
       ))) {
         return res.status(403).json({ error: 'not permitted' });
       }

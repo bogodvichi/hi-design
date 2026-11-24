@@ -93,6 +93,7 @@ export interface NewTabCommentSnapshot {
   authorDisplayName?: string;
   authorAvatarUrl?: string;
   authorAvatarColor?: string;
+  canDelete: boolean;
 }
 
 export interface NewTabCommentAuthor {
@@ -121,6 +122,7 @@ export interface NewTabCommentSessionOptions {
     note: string,
   ) => Promise<PreviewComment | null | void> | PreviewComment | null | void;
   onRemove?: (commentId: string) => Promise<boolean> | boolean;
+  canDeleteComment?: (comment: PreviewComment) => boolean;
   onChangeStatus?: (
     commentId: string,
     status: PreviewCommentStatus,
@@ -311,8 +313,9 @@ export function normalizeNewTabCommentTarget(
 function snapshotComment(
   comment: PreviewComment,
   filePath: string,
-  resolveAuthor?: NewTabCommentSessionOptions['resolveAuthor'],
-  origin?: string,
+  resolveAuthor: NewTabCommentSessionOptions['resolveAuthor'],
+  origin: string,
+  canDelete: boolean,
 ): NewTabCommentSnapshot {
   const snapshot: NewTabCommentSnapshot = {
     id: comment.id,
@@ -327,6 +330,7 @@ function snapshotComment(
     status: comment.status,
     createdAt: comment.createdAt,
     updatedAt: comment.updatedAt,
+    canDelete,
   };
   if (comment.style) snapshot.style = { ...comment.style };
   if (comment.selectionKind) snapshot.selectionKind = comment.selectionKind;
@@ -414,7 +418,7 @@ export function createNewTabCommentSession(
   const capabilities: NewTabCommentCapabilities = {
     canCreate: Boolean(options.onSave),
     canReply: Boolean(options.onReply),
-    canDelete: Boolean(options.onRemove),
+    canDelete: Boolean(options.onRemove && options.canDeleteComment),
     canChangeStatus: Boolean(options.onChangeStatus),
   };
 
@@ -433,15 +437,15 @@ export function createNewTabCommentSession(
     }
   };
 
+  const canDeleteComment = (comment: PreviewComment): boolean =>
+    capabilities.canDelete && options.canDeleteComment?.(comment) === true;
+  const snapshot = (comment: PreviewComment): NewTabCommentSnapshot =>
+    snapshotComment(comment, options.filePath, options.resolveAuthor, origin, canDeleteComment(comment));
+
   const postSnapshot = (): void => {
     post({
       type: 'comments-snapshot',
-      comments: comments.map((comment) => snapshotComment(
-        comment,
-        options.filePath,
-        options.resolveAuthor,
-        origin,
-      )),
+      comments: comments.map(snapshot),
       capabilities,
     });
   };
@@ -507,12 +511,7 @@ export function createNewTabCommentSession(
         }
         materializeOperationComment(saved);
         operationResult(requestId, true, {
-          comment: snapshotComment(
-            saved,
-            options.filePath,
-            options.resolveAuthor,
-            origin,
-          ),
+          comment: snapshot(saved),
         });
         return;
       }
@@ -531,12 +530,7 @@ export function createNewTabCommentSession(
         if (replyComment) materializeOperationComment(replyComment);
         operationResult(requestId, true, replyComment
           ? {
-              comment: snapshotComment(
-                replyComment,
-                options.filePath,
-                options.resolveAuthor,
-                origin,
-              ),
+              comment: snapshot(replyComment),
             }
           : {});
         return;
@@ -549,6 +543,10 @@ export function createNewTabCommentSession(
         }
         if (!existing) {
           operationResult(requestId, false, { error: 'invalid_request' });
+          return;
+        }
+        if (!canDeleteComment(existing)) {
+          operationResult(requestId, false, { error: 'not_permitted' });
           return;
         }
         const removed = await options.onRemove(existing.id);
@@ -585,12 +583,7 @@ export function createNewTabCommentSession(
         comments = upsertComment(comments, updated);
         postSnapshot();
         operationResult(requestId, true, {
-          comment: snapshotComment(
-            updated,
-            options.filePath,
-            options.resolveAuthor,
-            origin,
-          ),
+          comment: snapshot(updated),
         });
         return;
       }
@@ -976,7 +969,8 @@ export function buildNewTabCommentsPreviewDocument(
         authorMemberId:cleanString(value.authorMemberId, 512) || undefined,
         authorDisplayName:cleanString(value.authorDisplayName, 512) || undefined,
         authorAvatarUrl:cleanString(value.authorAvatarUrl, 65536) || undefined,
-        authorAvatarColor:cleanString(value.authorAvatarColor, 128) || undefined
+        authorAvatarColor:cleanString(value.authorAvatarColor, 128) || undefined,
+        canDelete:value.canDelete === true
       };
     }
     function postHost(type, payload) {
@@ -1130,7 +1124,7 @@ export function buildNewTabCommentsPreviewDocument(
       });
     }
     function removeComment(comment) {
-      if (!capabilities.canDelete) return;
+      if (!capabilities.canDelete || !comment.canDelete) return;
       requestOperation("remove-comment", { commentId:comment.id }, function() {
         removeCommentLocally(comment.id);
         if (activeCommentId === comment.id) activeCommentId = null;
@@ -1235,7 +1229,7 @@ export function buildNewTabCommentsPreviewDocument(
         });
         headerActions.appendChild(statusButton);
       }
-      if (capabilities.canDelete) {
+      if (capabilities.canDelete && comment.canDelete) {
         var deleteButton = el("button", "icon-btn danger");
         deleteButton.type = "button";
         deleteButton.innerHTML = iconSvg("trash");

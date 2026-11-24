@@ -40,7 +40,12 @@ import {
   type BrandBrowserPageSnapshotResult,
 } from '../runtime/brand-browser-bridge';
 import { captureHostRegionSnapshot } from '../runtime/exports';
-import { buildBoardCommentAttachments, commentsToAttachments } from '../comments';
+import {
+  buildBoardCommentAttachments,
+  commentsToAttachments,
+  isPreviewCommentAuthor,
+  previewCommentAuthorId,
+} from '../comments';
 import type {
   ChatAttachment,
   ChatCommentAttachment,
@@ -280,9 +285,9 @@ interface DesignBrowserPanelProps {
   onRefreshFiles: () => Promise<void> | void;
   onPageInfoChange?: (info: BrowserPageInfo) => void;
   previewComments?: PreviewComment[];
-  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, images?: File[], commentId?: string) => Promise<PreviewComment | null>;
+  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string) => Promise<PreviewComment | null>;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
-  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[], images?: File[]) => Promise<CommentSendResult> | CommentSendResult;
+  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onAddImageToChat?: (attachment: ChatAttachment) => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
   onPageSnapshotToast?: (event: BrowserPageSnapshotToastEvent) => void;
@@ -933,7 +938,8 @@ export function DesignBrowserPanel({
   browserTabId,
 }: DesignBrowserPanelProps) {
   const t = useT();
-  const { workspaceContext } = useProjectCollabContext();
+  const collab = useProjectCollabContext();
+  const { workspaceContext } = collab;
   const desktopHostAvailable = isOpenDesignHostAvailable();
   const initialState = initialBrowserState(initialUrl, initialTitle);
   // `loadUrl` is the navigation target bound to the <webview>/<iframe> `src`.
@@ -966,9 +972,6 @@ export function DesignBrowserPanel({
   const [activePreviewCommentId, setActivePreviewCommentId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
   const [queuedCommentNotes, setQueuedCommentNotes] = useState<string[]>([]);
-  const [browserImages, setBrowserImages] = useState<File[]>([]);
-  const [browserImagePreviews, setBrowserImagePreviews] = useState<{ file: File; url: string }[]>([]);
-  const [browserPreviewIndex, setBrowserPreviewIndex] = useState<number | null>(null);
   const [sendingComment, setSendingComment] = useState(false);
   const [savingDomEdit, setSavingDomEdit] = useState(false);
   const [browserLiveCommentTargets, setBrowserLiveCommentTargets] = useState<Map<string, BrowserElementSnapshot>>(() => new Map());
@@ -1551,13 +1554,6 @@ export function DesignBrowserPanel({
     };
   }, [activeCommentTarget?.elementId, activeCommentTarget?.selector, activeTool, browserFilePath, isBlank, webviewNode]);
 
-  useEffect(() => {
-    const next = browserImages.map((file) => ({ file, url: URL.createObjectURL(file) }));
-    setBrowserImagePreviews(next);
-    return () => {
-      next.forEach((item) => URL.revokeObjectURL(item.url));
-    };
-  }, [browserImages]);
 
   useEffect(() => {
     onPageInfoChange?.({
@@ -1574,8 +1570,6 @@ export function DesignBrowserPanel({
     setActivePreviewCommentId(null);
     setCommentDraft('');
     setQueuedCommentNotes([]);
-    setBrowserImages([]);
-    setBrowserPreviewIndex(null);
     setTextDraft('');
     void cancelBrowserPicker();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2108,8 +2102,6 @@ export function DesignBrowserPanel({
     setActivePreviewCommentId(null);
     setCommentDraft('');
     setQueuedCommentNotes([]);
-    setBrowserImages([]);
-    setBrowserPreviewIndex(null);
     setTextDraft('');
   }
 
@@ -2125,8 +2117,6 @@ export function DesignBrowserPanel({
     setActivePreviewCommentId(null);
     setCommentDraft('');
     setQueuedCommentNotes([]);
-    setBrowserImages([]);
-    setBrowserPreviewIndex(null);
     setTextDraft('');
     setDrawOverlayOpen(false);
     setMenuOpen(false);
@@ -2258,37 +2248,20 @@ export function DesignBrowserPanel({
     setCommentDraft('');
   }
 
-  function addBrowserImages(files: File[]) {
-    const images = files.filter((file) => file.type.startsWith('image/'));
-    if (images.length === 0) return;
-    setBrowserImages((current) => [...current, ...images]);
-  }
-
-  function removeBrowserImage(index: number) {
-    setBrowserImages((current) => current.filter((_, itemIndex) => itemIndex !== index));
-    setBrowserPreviewIndex((current) => {
-      if (current === null) return current;
-      if (current === index) return null;
-      return current > index ? current - 1 : current;
-    });
-  }
-
   async function saveBrowserComment() {
     if (!activeCommentTarget || !onSavePreviewComment) {
       setStatusMessage(t('designBrowser.status.commentSavingUnavailable'));
       return;
     }
     const note = commentDraft.trim();
-    if (!note && browserImages.length === 0 && (activeSavedComment?.attachments?.length ?? 0) === 0) return;
+    if (!note) return;
     setSendingComment(true);
     try {
-      const saved = await onSavePreviewComment(browserTargetFromSnapshot(activeCommentTarget), note, false, browserImages);
+      const saved = await onSavePreviewComment(browserTargetFromSnapshot(activeCommentTarget), note, false);
       if (saved) {
         setActivePreviewCommentId(saved.id);
         setCommentDraft(saved.note);
         setQueuedCommentNotes([]);
-        setBrowserImages([]);
-        setBrowserPreviewIndex(null);
         setStatusMessage(t('designBrowser.status.commentSaved'));
       }
     } finally {
@@ -2304,7 +2277,6 @@ export function DesignBrowserPanel({
     const sendingUnchangedSavedComment = Boolean(
       activeSavedComment
       && queuedCommentNotes.length === 0
-      && browserImages.length === 0
       && commentDraft.trim() === activeSavedComment.note.trim(),
     );
     if (activeSavedComment && sendingUnchangedSavedComment) {
@@ -2314,9 +2286,10 @@ export function DesignBrowserPanel({
           commentsToAttachments([activeSavedComment]),
         );
         if (!commentSendCompleted(result, activeSavedComment.id)) return;
-        if (!onRemovePreviewComment) return;
-        const removed = await onRemovePreviewComment(activeSavedComment.id);
-        if (!removed) return;
+        if (canDeleteBrowserComment && onRemovePreviewComment) {
+          const removed = await onRemovePreviewComment(activeSavedComment.id);
+          if (!removed) return;
+        }
         clearBrowserTool();
       } finally {
         setSendingComment(false);
@@ -2325,24 +2298,19 @@ export function DesignBrowserPanel({
     }
     const notes = [...queuedCommentNotes];
     if (commentDraft.trim()) notes.push(commentDraft.trim());
-    if (notes.length === 0 && browserImages.length === 0) return;
+    if (notes.length === 0) return;
     setSendingComment(true);
     try {
       const existingAttachments = activeSavedComment?.attachments ?? [];
       const attachments = buildBoardCommentAttachments({
         target: browserTargetFromSnapshot(activeCommentTarget),
         notes,
-        includeImageOnly: browserImages.length > 0,
-        imageAttachmentCount: browserImages.length,
       }).map((attachment) => (
         existingAttachments.length > 0
           ? { ...attachment, imageAttachments: existingAttachments }
           : attachment
       ));
-      const result = await onSendBoardCommentAttachments(
-        attachments,
-        browserImages,
-      );
+      const result = await onSendBoardCommentAttachments(attachments);
       const completedIds = new Set(result.commentIds);
       const pending = attachments.filter(
         (attachment) => !completedIds.has(attachment.id),
@@ -2354,8 +2322,6 @@ export function DesignBrowserPanel({
       if (completedIds.size === 0) return;
       setQueuedCommentNotes(pending.map((attachment) => attachment.comment));
       setCommentDraft('');
-      setBrowserImages([]);
-      setBrowserPreviewIndex(null);
     } finally {
       setSendingComment(false);
     }
@@ -2366,39 +2332,11 @@ export function DesignBrowserPanel({
     if (!rect || rect.width <= 0 || rect.height <= 0) return undefined;
     return { width: rect.width, height: rect.height };
   })();
-  const activeBrowserPreviewImage =
-    browserPreviewIndex !== null ? browserImagePreviews[browserPreviewIndex] ?? null : null;
-  const browserPreviewImageModal = activeBrowserPreviewImage
-    ? createPortal(
-        <div data-dialog-backdrop=""
-          className="staged-preview-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label={activeBrowserPreviewImage.file.name}
-        >
-          <div data-dialog-surface="workspace" className="staged-preview-card">
-            <div data-dialog-part="header" className="staged-preview-head">
-              <span data-dialog-part="title" title={activeBrowserPreviewImage.file.name}>
-                {activeBrowserPreviewImage.file.name}
-              </span>
-              <button
-                data-dialog-part="close"
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => setBrowserPreviewIndex(null)}
-                aria-label={t('common.close')}
-                title={t('common.close')}
-                data-tooltip={t('common.close')}
-              >
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-            <img src={activeBrowserPreviewImage.url} alt={activeBrowserPreviewImage.file.name} />
-          </div>
-        </div>,
-        document.body,
-      )
-    : null;
+  const canDeleteBrowserComment = activeSavedComment !== null && isPreviewCommentAuthor(
+    activeSavedComment,
+    previewCommentAuthorId(workspaceContext, collab.member?.memberId),
+    collab.enabled || workspaceContext?.isSharedSpace === true,
+  );
   const commentComposer = activeTool === 'comment' && activeCommentTarget ? (
     <BoardComposerPopover
       target={activeCommentTarget}
@@ -2413,14 +2351,11 @@ export function DesignBrowserPanel({
       onSendBatch={() => sendBrowserCommentBatch()}
       onRemoveMember={() => {}}
       onDeleteComment={onRemovePreviewComment}
-      images={browserImagePreviews}
+      canDeleteComment={canDeleteBrowserComment}
       existingImages={(activeSavedComment?.attachments ?? []).map((attachment) => ({
         url: projectRawUrl(projectId, attachment.path, workspaceContext),
         name: attachment.name,
       }))}
-      onAttachImages={addBrowserImages}
-      onRemoveImage={removeBrowserImage}
-      onPreviewImage={setBrowserPreviewIndex}
       sending={sendingComment}
       queueOnSend={sendDisabled && Boolean(onSendBoardCommentAttachments)}
       sendDisabled={!onSendBoardCommentAttachments}
@@ -2672,7 +2607,6 @@ export function DesignBrowserPanel({
           ) : null}
         </div>
       ) : null}
-      {browserPreviewImageModal}
       <div className="db-content">
         <PreviewDrawOverlay
           active={drawOverlayOpen}

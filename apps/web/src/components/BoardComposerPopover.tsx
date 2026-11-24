@@ -1,4 +1,4 @@
-import type { ChangeEvent, ClipboardEvent, CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Textarea } from '@open-design/components';
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 
@@ -421,7 +421,6 @@ export function AnnotationHoverPopover({
 export interface BoardComposerDraft {
   editingComment: boolean;
   reply: string;
-  replyFiles: File[];
   editingReplyKey: string | null;
   replyEdit: string;
 }
@@ -441,11 +440,7 @@ export function BoardComposerPopover({
   onHoverMember,
   onDeleteComment,
   onViewAllComments,
-  images = [],
   existingImages = [],
-  onAttachImages,
-  onRemoveImage,
-  onPreviewImage,
   sending,
   queueOnSend = false,
   sendDisabled = false,
@@ -457,7 +452,6 @@ export function BoardComposerPopover({
   onChangeCommentStatus,
   canReplyComment = false,
   onReplyComment,
-  onPreviewReplyImage,
   canEditReplyComment,
   canDeleteReplyComment,
   onEditReplyComment,
@@ -495,14 +489,8 @@ export function BoardComposerPopover({
   onDeleteComment?: (commentId: string) => void | Promise<boolean | void>;
   /** Opens the all-comments side panel without closing this popover. */
   onViewAllComments?: (returnFocusTarget?: HTMLElement | null) => void;
-  /** Object-URL thumbnails for images the user attached to this comment. */
-  images?: { file: File; url: string }[];
   /** Already-saved attachment thumbnails (read-only) for a re-opened comment. */
   existingImages?: { url: string; name: string }[];
-  onAttachImages?: (files: File[]) => void;
-  onRemoveImage?: (index: number) => void;
-  onPreviewImage?: (index: number) => void;
-  onPreviewReplyImage?: (url: string, name: string) => void;
   sending: boolean;
   queueOnSend?: boolean;
   sendDisabled?: boolean;
@@ -514,8 +502,8 @@ export function BoardComposerPopover({
    * comment the caller sets these from the comment's author vs. the current
    * member + project owner:
    *  - `canEditComment`  — only the author may edit their own note (hides the
-   *    save CTA, add-note, attach-image, and makes the textarea read-only).
-   *  - `canDeleteComment` — author OR project owner (hides the trash button,
+   *    save CTA and add-note action, and makes the textarea read-only).
+   *  - `canDeleteComment` — author only (hides the trash button,
    *    falling back to a plain close button).
    *  - `canSendToAgent`  — author OR project owner (hides the send-to-chat CTA).
    * The B lane enforces the same rules server-side; hiding here just keeps a
@@ -531,7 +519,7 @@ export function BoardComposerPopover({
   canReplyComment?: boolean;
   /** Reply is a project-owner action in the popover header. `replyText` lets
   *  the parent persist the appended reply. */
-  onReplyComment?: (comment: PreviewComment, replyText: string, images?: File[]) => void | Promise<void> | Promise<PreviewComment | null>;
+  onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
   /** Team-collab gate: which replies the viewer may edit. Defaults to true (single-user). */
   canEditReplyComment?: (reply: PreviewComment) => boolean;
   /** Team-collab gate: which replies the viewer may delete. Defaults to true (single-user). */
@@ -565,7 +553,6 @@ export function BoardComposerPopover({
   const pendingCount = notes.length + (draft.trim() ? 1 : 0);
   const podMembers = target.podMembers ?? [];
   const composingRef = useRef(false);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLSpanElement | null>(null);
   const [popoverSize, setPopoverSize] = useState<PopoverSize | undefined>(undefined);
@@ -574,22 +561,18 @@ export function BoardComposerPopover({
   const [editingExistingComment, setEditingExistingComment] = useState(initialDraft?.editingComment ?? false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [replyDraft, setReplyDraft] = useState(initialDraft?.reply ?? '');
-  const [replyFiles, setReplyFiles] = useState<File[]>(initialDraft?.replyFiles ?? []);
-  const [replyImages, setReplyImages] = useState<{ file: File; url: string }[]>([]);
-  const replyImageInputRef = useRef<HTMLInputElement | null>(null);
   const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [localReplies, setLocalReplies] = useState<LocalReplyItem[]>([]);
   const [editingReplyKey, setEditingReplyKey] = useState<string | null>(initialDraft?.editingReplyKey ?? null);
   const [replyEditDraft, setReplyEditDraft] = useState(initialDraft?.replyEdit ?? '');
-  const replyExpanded = Boolean(replyDraft.trim()) || replyFiles.length > 0;
+  const replyExpanded = Boolean(replyDraft.trim());
   const replyThreadIdRef = useRef(existing?.id);
   useImperativeHandle(draftReaderRef, () => () => ({
     editingComment: editingExistingComment || Boolean(existing && draft.trim() !== existing.note.trim()),
     reply: replyDraft,
-    replyFiles,
     editingReplyKey,
     replyEdit: replyEditDraft,
-  }), [editingExistingComment, existing, draft, replyDraft, replyFiles, editingReplyKey, replyEditDraft]);
+  }), [editingExistingComment, existing, draft, replyDraft, editingReplyKey, replyEditDraft]);
   const targetPlacementKey = [
     target.filePath,
     target.elementId,
@@ -615,20 +598,10 @@ export function BoardComposerPopover({
     if (replyThreadIdRef.current === existing?.id) return;
     replyThreadIdRef.current = existing?.id;
     setReplyDraft('');
-    setReplyFiles([]);
     setEditingReplyKey(null);
     setReplyEditDraft('');
     setLocalReplies([]);
   }, [existing?.id]);
-  // Revoke object URLs for reply images when they are removed or the comment
-  // changes, so we don't leak blob URLs.
-  useEffect(() => {
-    const previews = replyFiles.map((file) => ({ file, url: URL.createObjectURL(file) }));
-    setReplyImages(previews);
-    return () => {
-      previews.forEach((img) => URL.revokeObjectURL(img.url));
-    };
-  }, [replyFiles]);
   // Auto-resize the reply textarea to fit its content.
   useLayoutEffect(() => {
     const el = replyTextareaRef.current;
@@ -721,7 +694,6 @@ export function BoardComposerPopover({
   };
   const trimmedDraft = draft.trim();
   const existingNote = existing?.note.trim() ?? '';
-  const hasFreshImage = images.length > 0;
   const isExistingComment = Boolean(existing);
   const existingResolved = existing?.status === 'resolved';
   const composeVisible = commenting || (isExistingComment && editingExistingComment);
@@ -729,16 +701,13 @@ export function BoardComposerPopover({
   const isEditingComposer = !isExistingComment || editingExistingComment;
  const authorLabel = authorDisplayName?.trim() || existing?.authorDisplayName?.trim() || '?';
  const currentAuthorLabel = currentAuthorDisplayName?.trim() || authorLabel;
- // An attached image alone is enough to send (the element context rides along
-  // even without a typed note).
-  const hasAnyImage = hasFreshImage || existingImages.length > 0;
   // `sendDisabled` (prop) is the external gate (e.g. the chat can't accept the
   // batch right now); combine it with the local "nothing to send" / sending
   // checks so the send-to-chat CTA reflects both.
-  const sendBlocked = (pendingCount === 0 && !hasAnyImage) || sending || sendDisabled;
+  const sendBlocked = pendingCount === 0 || sending || sendDisabled;
   const isPodSelection = target.selectionKind === 'pod';
-  const hasSaveContent = Boolean(trimmedDraft) || hasAnyImage;
-  const existingChanged = existing ? trimmedDraft !== existingNote || hasFreshImage : true;
+  const hasSaveContent = Boolean(trimmedDraft);
+  const existingChanged = !existing || trimmedDraft !== existingNote;
   const saveDisabled = !hasSaveContent || !existingChanged || sending;
   const sendActionDisabled = sending || sendDisabled;
   const trimmedReply = replyDraft.trim();
@@ -748,22 +717,6 @@ export function BoardComposerPopover({
     : queueOnSend
       ? t('chat.annotationQueue')
       : t('chat.comments.sendToChat');
-  function pickImages(list: FileList | null) {
-    const imgs = Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length > 0) onAttachImages?.(imgs);
-  }
-  function onImageInputChange(e: ChangeEvent<HTMLInputElement>) {
-    pickImages(e.target.files);
-    e.target.value = '';
-  }
-  function onComposerPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    const files = e.clipboardData?.files;
-    if (!files || files.length === 0) return;
-    const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length === 0) return;
-    e.preventDefault();
-    onAttachImages?.(imgs);
-  }
   function submitReply() {
     if (!existing) return;
     const text = trimmedReply;
@@ -775,28 +728,7 @@ export function BoardComposerPopover({
       ]);
     }
     setReplyDraft('');
-    setReplyFiles([]);
-    void onReplyComment?.(existing, text, replyFiles.length > 0 ? replyFiles : undefined);
-  }
-  function pickReplyImages(list: FileList | null) {
-    const imgs = Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length === 0) return;
-    setReplyFiles((current) => [...current, ...imgs]);
-  }
-  function onReplyImageInputChange(e: ChangeEvent<HTMLInputElement>) {
-    pickReplyImages(e.target.files);
-    e.target.value = '';
-  }
-  function onReplyComposerPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    const files = e.clipboardData?.files;
-    if (!files || files.length === 0) return;
-    const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length === 0) return;
-    e.preventDefault();
-    pickReplyImages(files);
-  }
-  function removeReplyImage(index: number) {
-    setReplyFiles((current) => current.filter((_, i) => i !== index));
+    void onReplyComment?.(existing, text);
   }
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -1008,7 +940,7 @@ export function BoardComposerPopover({
                 ))}
               </div>
             ) : null}
-            {existingImages.length > 0 || images.length > 0 ? (
+            {existingImages.length > 0 ? (
               <div className="comment-popover-images">
                 {existingImages.map((item) => (
                   <div key={`saved-${item.url}`} className="comment-popover-image">
@@ -1022,28 +954,6 @@ export function BoardComposerPopover({
                     >
                       <img src={item.url} alt="" aria-hidden />
                     </a>
-                  </div>
-                ))}
-                {images.map((item, index) => (
-                  <div key={item.url} className="comment-popover-image">
-                    <button
-                      type="button"
-                      className="comment-popover-image-thumb"
-                      onClick={() => onPreviewImage?.(index)}
-                      title={item.file.name}
-                      aria-label={item.file.name}
-                    >
-                      <img src={item.url} alt="" aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      className="comment-popover-image-remove"
-                      onClick={() => onRemoveImage?.(index)}
-                      aria-label={t('chat.annotationAttachedRemove')}
-                      title={t('chat.annotationAttachedRemove')}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
                   </div>
                 ))}
               </div>
@@ -1081,7 +991,6 @@ export function BoardComposerPopover({
                 aria-label={t('chat.comments.placeholder')}
                 placeholder={t('chat.comments.placeholder')}
                 onChange={(event) => onDraft(event.target.value)}
-                onPaste={onComposerPaste}
                 onCompositionStart={() => {
                   composingRef.current = true;
                 }}
@@ -1295,27 +1204,6 @@ export function BoardComposerPopover({
       {composeVisible ? (
         <div className="comment-popover-actions">
           <div className="comment-popover-actions-start">
-            {/* {onAttachImages && canEditComment ? (
-              <>
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  style={{ display: 'none' }}
-                  onChange={onImageInputChange}
-                />
-                <button
-                  type="button"
-                  className="comment-popover-close"
-                  onClick={() => imageInputRef.current?.click()}
-                  title={t('chat.annotationAttachImage')}
-                  aria-label={t('chat.annotationAttachImage')}
-                >
-                  <Icon name="attach" size={14} />
-                </button>
-              </>
-            ) : null} */}
             {existing && onDeleteComment && canDeleteComment ? (
               // <button
               //   type="button"
@@ -1411,14 +1299,6 @@ export function BoardComposerPopover({
           className={`comment-popover-reply-bar${replyExpanded ? ' comment-popover-reply-bar--expanded' : ''}`}
           data-testid="comment-popover-reply-bar"
         >
-          <input
-            ref={replyImageInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            style={{ display: 'none' }}
-            onChange={onReplyImageInputChange}
-          />
           <div className="comment-popover-reply-input-wrap">
             <Textarea
               ref={replyTextareaRef}
@@ -1428,7 +1308,6 @@ export function BoardComposerPopover({
               aria-label={t('chat.comments.reply')}
               placeholder={t('chat.comments.reply')}
               onChange={(event) => setReplyDraft(event.target.value)}
-              onPaste={onReplyComposerPaste}
               onKeyDown={(event) => {
                 if (isImeComposing(event, composingRef.current)) return;
                 if (
@@ -1441,42 +1320,7 @@ export function BoardComposerPopover({
                 }
               }}
             />
-            {replyImages.length > 0 ? (
-              <div className="comment-popover-reply-images">
-                {replyImages.map((item, index) => (
-                  <div key={item.url} className="comment-popover-reply-image">
-                    <button
-                      type="button"
-                      className="comment-popover-reply-image-thumb"
-                      onClick={() => onPreviewReplyImage?.(item.url, item.file.name)}
-                      title={item.file.name}
-                      aria-label={item.file.name}
-                    >
-                      <img src={item.url} alt="" aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      className="comment-popover-reply-image-remove"
-                      onClick={() => removeReplyImage(index)}
-                      aria-label={t('chat.annotationAttachedRemove')}
-                      title={t('chat.annotationAttachedRemove')}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
             <div className="comment-popover-reply-floating-actions">
-              {/* <button
-                type="button"
-                className="comment-popover-reply-attach"
-                onClick={() => replyImageInputRef.current?.click()}
-                title={t('chat.annotationAttachImage')}
-                aria-label={t('chat.annotationAttachImage')}
-              >
-                <Icon name="attach" size={14} />
-              </button> */}
               <button
                 type="button"
                 className="primary primary-icon comment-popover-reply-send"

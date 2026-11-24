@@ -247,7 +247,8 @@ import {
   commentsToAttachments,
   historyWithCommentAttachmentContext,
   mergeAttachedComments,
-  mergePreviewCommentAttachments,
+  isPreviewCommentAuthor,
+  previewCommentAuthorId,
   queuedSlideNavTarget,
   removeAttachedComment,
 } from '../comments';
@@ -5298,7 +5299,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       target: PreviewCommentTarget,
       note: string,
       attachAfterSave: boolean,
-      images: File[] = [],
       commentId?: string,
       parentId?: string,
     ) => {
@@ -5313,32 +5313,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
         return null;
       }
       if (projectCollab.materializationPending) return null;
-      // Upload any attached images first so the saved comment carries durable
-      // file paths — this is what lets the comment list / re-opened popover
-      // re-display the images instead of losing them on echo.
-      let uploadedAttachments: PreviewCommentAttachment[] | undefined;
-      if (images.length > 0) {
-        const result = await uploadProjectFiles(
-          project.id,
-          images,
-          undefined,
-          projectRunWorkspaceContext,
-        );
-        if (result.uploaded.length !== images.length) {
-          setProjectActionsToast({
-            message: t('project.previewCommentSaveFailed'),
-            details: null,
-            tone: 'error',
-            ttlMs: 5000,
-          });
-          return null;
-        }
-        uploadedAttachments = result.uploaded.map((file) => ({ path: file.path, name: file.name }));
-      }
-      const existing = commentId
-        ? previewComments.find((comment) => comment.id === commentId)
-        : undefined;
-      const attachments = mergePreviewCommentAttachments(existing?.attachments, uploadedAttachments);
       const saved = await upsertPreviewComment(
         project.id,
         commentConversationId,
@@ -5346,7 +5320,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
           ...(commentId ? { id: commentId } : {}),
           target,
           note,
-          ...(attachments.length > 0 ? { attachments } : {}),
           ...(parentId ? { parentId } : {}),
         },
         projectRunWorkspaceContext,
@@ -5378,7 +5351,6 @@ const coalescedCoverRefresh = useCoalescedCallback(
       activeConversationId,
       routeConversationId,
       commitPreviewComments,
-      previewComments,
       projectRunWorkspaceContext,
       refreshPreviewComments,
       t,
@@ -5387,7 +5359,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   );
 
   const replyPreviewComment = useCallback(
-    async (comment: PreviewComment, replyText: string, images?: File[]) => {
+    async (comment: PreviewComment, replyText: string) => {
       const target: PreviewCommentTarget = {
         filePath: comment.filePath,
         elementId: comment.elementId,
@@ -5403,13 +5375,19 @@ const coalescedCoverRefresh = useCoalescedCallback(
         ...(typeof comment.slideIndex === 'number' ? { slideIndex: comment.slideIndex } : {}),
         ...(typeof comment.anchoredVersion === 'number' ? { anchoredVersion: comment.anchoredVersion } : {}),
       };
-      return savePreviewComment(target, replyText, false, images ?? [], undefined, comment.id);
+      return savePreviewComment(target, replyText, false, undefined, comment.id);
     },
     [savePreviewComment],
   );
 
   const removePreviewComment = useCallback(
     async (commentId: string): Promise<boolean> => {
+      const comment = previewCommentsRef.current.find((item) => item.id === commentId);
+      if (!comment || !isPreviewCommentAuthor(
+        comment,
+        previewCommentAuthorId(projectRunWorkspaceContext, projectCollab.member?.memberId),
+        projectCollab.enabled || projectRunWorkspaceContext?.isSharedSpace === true,
+      )) return false;
       const commentConversationId = activeConversationId ?? routeConversationId;
       if (!commentConversationId) {
         setProjectActionsToast({
@@ -5447,6 +5425,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
       commitPreviewComments,
       projectRunWorkspaceContext,
       t,
+      projectCollab.enabled,
+      projectCollab.member?.memberId,
       projectCollab.materializationPending,
     ],
   );
@@ -9357,51 +9337,24 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const handleSendBoardCommentAttachments = useCallback(
     async (
       commentAttachments: ChatCommentAttachment[],
-      images: File[] = [],
     ): Promise<CommentSendResult> => {
       if (currentConversationQueueDisabled) {
         return { status: 'rejected', commentIds: [] };
       }
-      if (commentAttachments.length === 0 && images.length === 0) {
+      if (commentAttachments.length === 0) {
         return { status: 'rejected', commentIds: [] };
       }
       setWorkspaceFocused(false);
       setCommentInspectorActive(false);
-      // Upload any attached images once, then queue. Each comment becomes its
-      // own task (so multiple notes => multiple queued tasks); the images ride
-      // along the first task rather than being duplicated across every note.
-      let uploaded: ChatAttachment[] = [];
-      if (images.length > 0) {
-        const result = await uploadProjectFiles(
-          project.id,
-          images,
-          undefined,
-          projectRunWorkspaceContext,
-        );
-        if (result.uploaded.length !== images.length) {
-          return { status: 'rejected', commentIds: [] };
-        }
-        uploaded = result.uploaded;
-      }
-      if (commentAttachments.length === 0) {
-        const queued = uploaded.length > 0
-          ? await handleSend('', uploaded, [], { queueOnly: true, entryFrom: 'comment' })
-          : false;
-        return {
-          status: queued ? 'queued' : 'rejected',
-          commentIds: [],
-        };
-      }
       const queuedCommentIds: string[] = [];
-      for (let i = 0; i < commentAttachments.length; i++) {
-        const commentAttachment = commentAttachments[i]!;
+      for (const commentAttachment of commentAttachments) {
         const savedImages = chatAttachmentsFromPreviewCommentImages(commentAttachment.imageAttachments);
         const prompt = commentTaskQuery(commentAttachment);
         // Comment/board pin → run: tag entry_from='comment' so the dashboard
         // separates annotation-driven runs from plain composer sends.
         const queued = await handleSend(
           prompt,
-          mergeChatAttachments(i === 0 ? uploaded : [], savedImages),
+          savedImages,
           [commentTaskContextAttachment(commentAttachment)],
           { queueOnly: true, entryFrom: 'comment' },
         );
@@ -9412,7 +9365,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       }
       return { status: 'queued', commentIds: queuedCommentIds };
     },
-    [handleSend, project.id, currentConversationQueueDisabled, projectRunWorkspaceContext],
+    [handleSend, currentConversationQueueDisabled],
   );
   const commentQueueOnSend = currentConversationBusy && !currentConversationQueueDisabled;
 

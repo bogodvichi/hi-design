@@ -191,7 +191,6 @@ export interface PreviewCommentUpsertRequest {
   id?: string;
   target: PreviewCommentTarget;
   note: string;
-  attachments?: PreviewCommentAttachment[];
   /**
    * Optional reply linkage. When present, this comment is a reply to another
    * comment in the same project. The server validates it in sync paths; the
