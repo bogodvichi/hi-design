@@ -9,7 +9,9 @@
 }
 
 .shell:global(.entry-shell) {
-  padding: 0 4px 4px;
+  --entry-shell-inline-inset: 4px;
+  --entry-rail-width: calc(248px - var(--entry-shell-inline-inset));
+  padding: 0 var(--entry-shell-inline-inset) 4px;
   background: var(--content-frame-ground);
 }
 
@@ -32,8 +34,12 @@
 
 .shell :global(.entry-nav-rail__group) {
   align-self: flex-start;
+  /* Extend the directory scrollport to the content frame. */
   width: calc(100% + var(--entry-rail-panel-end-margin));
-  padding-inline-end: calc(var(--entry-rail-content-inset) + var(--entry-rail-panel-end-margin));
+}
+
+.shell :global(.entry-nav-rail__group > .entry-nav-rail__btn) {
+  width: calc(100% - var(--entry-rail-panel-end-margin));
 }
 
 /* Keep the frame outside the scroll port so its fade remains at the top
