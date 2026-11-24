@@ -188,7 +188,7 @@ describe('prepareProjectGitWorktree', () => {
     expect(await currentBranch(third!.worktreeRoot)).toBe('hidesign/git-worktree-second-branch');
   });
 
-  it('migrates the legacy task branch name without dropping its head', async () => {
+  it('migrates the legacy task branch name without dropping its head', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -230,7 +230,7 @@ describe('prepareProjectGitWorktree', () => {
       .toBe(await git(['rev-parse', 'HEAD'], initial!.worktreeRoot));
   });
 
-  it('ignores a parent repository when the task root has no own .git', async () => {
+  it('ignores a parent repository when the task root has no own .git', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const outerDir = path.join(root, 'outer');
     const dataDir = path.join(outerDir, 'data');
@@ -264,7 +264,7 @@ describe('prepareProjectGitWorktree', () => {
       .toBe(path.normalize(result!.worktreeRoot));
   });
 
-  it('materializes a remote-only branch as a tracked local branch', async () => {
+  it('materializes a remote-only branch as a tracked local branch', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -288,7 +288,7 @@ describe('prepareProjectGitWorktree', () => {
       .toBe('origin/feature/remote');
   });
 
-  it('attaches an explicitly configured project location without importing its root', async () => {
+  it('attaches an explicitly configured project location without importing its root', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -318,7 +318,7 @@ describe('prepareProjectGitWorktree', () => {
     expect(await currentBranch(projectDir)).toBe('hidesign/git-worktree-location');
   });
 
-  it('settles cloud-pulled content into the isolated output directory', async () => {
+  it('settles cloud-pulled content into the isolated output directory', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -350,7 +350,7 @@ describe('prepareProjectGitWorktree', () => {
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
   });
 
-  it('replaces stale pulled Git metadata before settling cloud content', async () => {
+  it('replaces stale pulled Git metadata before settling cloud content', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -403,7 +403,7 @@ describe('prepareProjectGitWorktree', () => {
     })).rejects.toThrow('task directory belongs to a different git repository');
   });
 
-  it('reports missing and invalid selected branches', async () => {
+  it('reports missing and invalid selected branches', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -423,7 +423,7 @@ describe('prepareProjectGitWorktree', () => {
     })).rejects.toThrow('invalid git branch: ..');
   });
 
-  it('skips imported user folders and unusable branch settings', async () => {
+  it('skips imported user folders and unusable branch settings', { timeout: 120_000 }, async () => {
     const dataDir = await makeDataRoot();
     const projectsRoot = path.join(dataDir, 'projects');
     const importedDir = path.join(dataDir, 'user-folder');

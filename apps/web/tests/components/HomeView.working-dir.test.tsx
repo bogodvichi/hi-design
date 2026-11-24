@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import type { ComponentProps } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,6 +47,18 @@ function renderHome() {
   );
 }
 
+function renderHomeWith(overrides: Partial<ComponentProps<typeof HomeView>>) {
+  return render(
+    <HomeView
+      projects={[]}
+      onSubmit={() => undefined}
+      onOpenProject={() => undefined}
+      onViewAllProjects={() => undefined}
+      {...overrides}
+    />,
+  );
+}
+
 describe('HomeView working-dir picker host fallback', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -54,6 +67,74 @@ describe('HomeView working-dir picker host fallback', () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.clear();
+  });
+
+  it('clears a stale team project selection for a personal task draft', () => {
+    localStorage.setItem('od:home-folder-context', JSON.stringify({
+      workspaceId: 'previous-team',
+      workspaceName: 'Previous Team',
+    }));
+
+    renderHomeWith({ taskDraft: true, taskDraftWorkspaceId: null });
+
+    expect(localStorage.getItem('od:home-folder-context')).toBeNull();
+  });
+
+  it('seeds an explicit team project for a team task draft', async () => {
+    renderHomeWith({
+      taskDraft: true,
+      taskDraftWorkspaceId: 'target-team',
+      taskDraftWorkspaceName: 'Target Team',
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('working-dir-trigger').textContent).toContain('Target Team');
+    });
+    expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toEqual({
+      workspaceId: 'target-team',
+      workspaceName: 'Target Team',
+      folderId: null,
+      suppressFolderTag: true,
+    });
+  });
+
+  it('shows the old closable green tag for a personal folder draft', async () => {
+    renderHomeWith({
+      taskDraft: true,
+      taskDraftFolder: { folderId: 'folder-1', folderPath: 'Design / Components' },
+    });
+
+    const tag = await waitFor(() => document.querySelector('.home-hero__folder-tag'));
+    expect(tag?.textContent).toContain('Design / Components');
+    expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toEqual({
+      folderId: 'folder-1',
+      folderPath: 'Design / Components',
+    });
+
+    fireEvent.click(document.querySelector('.home-hero__folder-tag-close')!);
+    expect(localStorage.getItem('od:home-folder-context')).toBeNull();
+    expect(document.querySelector('.home-hero__folder-tag')).toBeNull();
+  });
+
+  it('keeps a folder tag and selected team project for a team folder draft', async () => {
+    renderHomeWith({
+      taskDraft: true,
+      taskDraftWorkspaceId: 'target-team',
+      taskDraftWorkspaceName: 'Target Team',
+      taskDraftFolder: { folderId: 'team-folder-1', folderPath: 'Team Folder' },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('working-dir-trigger').textContent).toContain('Target Team');
+    });
+    expect(document.querySelector('.home-hero__folder-tag')?.textContent).toContain('Team Folder');
+    expect(JSON.parse(localStorage.getItem('od:home-folder-context') ?? 'null')).toEqual({
+      workspaceId: 'target-team',
+      workspaceName: 'Target Team',
+      folderId: 'team-folder-1',
+      folderPath: 'Team Folder',
+    });
   });
 
   // Regression for the "host unavailable + desktop gate active" case. When the

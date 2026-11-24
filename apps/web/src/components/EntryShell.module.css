@@ -20,13 +20,20 @@
 /* The navigation and top tabs share one continuous ground. Retain the rail's
    existing grid transition and staggered row animations in entry-layout.css. */
 .shell :global(.entry-nav-rail__panel) {
-  margin: 0 10px 0 6px;
+  --entry-rail-panel-end-margin: 10px;
+  margin: 0 var(--entry-rail-panel-end-margin) 0 6px;
   background: transparent;
   border: 0;
   border-radius: 0;
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+.shell :global(.entry-nav-rail__group) {
+  align-self: flex-start;
+  width: calc(100% + var(--entry-rail-panel-end-margin));
+  padding-inline-end: calc(var(--entry-rail-content-inset) + var(--entry-rail-panel-end-margin));
 }
 
 /* Keep the frame outside the scroll port so its fade remains at the top
@@ -45,7 +52,7 @@
 }
 
 .contentFrame > :global(.entry-main) {
-  border-radius: inherit;
+  margin: 0;
 }
 
 .contentFrame::before {

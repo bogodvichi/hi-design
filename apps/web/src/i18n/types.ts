@@ -1288,6 +1288,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.tabInfo': string;
   'projectConfig.tabGit': string;
   'projectConfig.changeLink': string;
+  'projectConfig.changeConfirmTitle': string;
+  'projectConfig.changeConfirmMessage': string;
+  'projectConfig.changeConfirmAction': string;
   'projectConfig.unlink': string;
   'projectConfig.link': string;
   'projectConfig.irdmsNameHint': string;
@@ -5655,6 +5658,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.newText': string;
   'workspaceLibrary.newLink': string;
   'workspaceLibrary.revision': string;
+  'workspaceLibrary.revisionSaved': string;
+  'workspaceLibrary.revisionLimit': string;
+  'workspaceLibrary.revisionGenerate': string;
+  'workspaceLibrary.revisionGenerating': string;
+  'workspaceLibrary.revisionGenerateFailed': string;
   'workspaceLibrary.search': string;
   'workspaceLibrary.all': string;
   'workspaceLibrary.document': string;

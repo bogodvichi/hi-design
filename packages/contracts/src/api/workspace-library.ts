@@ -1,5 +1,6 @@
 /** Project conclusions, independent of the global asset registry and task folders. */
 export const WORKSPACE_LIBRARY_MAX_BYTES = 100 * 1024 * 1024;
+export const WORKSPACE_LIBRARY_REVISION_MAX_CHARS = 2000;
 export type WorkspaceLibraryKind = 'folder' | 'document' | 'image' | 'website' | 'archive' | 'other';
 export interface WorkspaceLibraryPermissions {
   download: boolean;
@@ -27,6 +28,16 @@ export interface WorkspaceLibraryMaterial {
   permissions: WorkspaceLibraryPermissions;
 }
 export interface WorkspaceLibraryListResponse { items: WorkspaceLibraryMaterial[] }
+export interface WorkspaceLibraryRevisionRequest { content: string }
+export interface WorkspaceLibraryRevisionResponse { item: WorkspaceLibraryMaterial }
+export interface WorkspaceLibraryRevisionDraftRequest { workspaceId: string; conversationId: string }
+export interface WorkspaceLibraryRevisionDraftResponse { content: string }
+
+export function formatWorkspaceLibraryRevisionTime(value: string | number | Date): string {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(value instanceof Date ? value.getTime() : value));
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value ?? '';
+  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}:${part('second')}`;
+}
 export type WorkspaceLibraryOperation =
   | { action: 'create'; id: string; parentId: string | null; name: string; kind: 'folder' | 'file' | 'link'; text?: string; url?: string; fileKey?: string }
   | { action: 'rename'; id: string; name: string }

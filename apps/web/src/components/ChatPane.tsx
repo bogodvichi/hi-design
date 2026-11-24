@@ -1078,7 +1078,7 @@ export function ChatPane({
   config,
 }: Props) {
   const { workspaceContext } = useProjectCollabContext();
-  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext);
+  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext, projectId && activeConversationId ? { taskId: projectId, conversationId: activeConversationId } : undefined);
   const { t, locale } = useI18n();
   const analytics = useAnalytics();
   const compactPendingRef = useRef(false);
@@ -1372,6 +1372,11 @@ export function ChatPane({
   }, [displayMessages]);
   const hasActiveRunMessage = displayMessages.some(
     (m) => m.role === 'assistant' && isActiveRunStatus(m.runStatus),
+  );
+  const latestMessage = displayMessages.at(-1);
+  const revisionReady = latestMessage?.role === 'assistant' && (
+    latestMessage.runStatus === 'succeeded'
+    || (latestMessage.runStatus == null && Boolean(latestMessage.content.trim()))
   );
   const retryAssistant = retryableAssistantMessage(displayMessages, lastAssistantId, streaming);
   // The failed run's error event lives on the (persisted) assistant message, so
@@ -2858,7 +2863,7 @@ export function ChatPane({
                 scrollContainerRef={logRef}
                 highlightedUserMessageId={chatRailHighlightedMessageId}
               />
-              {!streaming && !displayError && lastAssistantId && libraryCapture.available && !viewerOnly ? (
+              {!streaming && !hasActiveRunMessage && !displayError && revisionReady && libraryCapture.available && !viewerOnly ? (
                 <Button variant="ghost" onClick={libraryCapture.createRevision}>
                   <Icon name="history" size={14} />
                   {t('workspaceLibrary.revision')}

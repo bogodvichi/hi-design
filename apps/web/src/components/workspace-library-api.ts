@@ -1,4 +1,4 @@
-import type { ChatAttachment, WorkspaceCollabContext, WorkspaceLibraryBatchResponse, WorkspaceLibraryListResponse, WorkspaceLibraryOperation, WorkspaceLibraryReferenceResponse } from '@open-design/contracts';
+import type { ChatAttachment, WorkspaceCollabContext, WorkspaceLibraryBatchResponse, WorkspaceLibraryListResponse, WorkspaceLibraryOperation, WorkspaceLibraryReferenceResponse, WorkspaceLibraryRevisionRequest, WorkspaceLibraryRevisionResponse, WorkspaceLibraryRevisionDraftRequest, WorkspaceLibraryRevisionDraftResponse } from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../state/projects';
 import type { WorkspaceLibraryItem } from './workspace-library-model';
 
@@ -13,6 +13,21 @@ export async function loadWorkspaceLibrary(workspaceId: string, query: string, s
   const body: WorkspaceLibraryListResponse = await checked(await fetch(`${workspaceLibraryUrl(workspaceId)}?q=${encodeURIComponent(query)}`, { cache: 'no-store', signal }));
   if (!Array.isArray(body.items)) throw new Error('UNAVAILABLE');
   return body.items;
+}
+export async function appendWorkspaceLibraryRevision(workspaceId: string, content: string): Promise<WorkspaceLibraryRevisionResponse> {
+  const request: WorkspaceLibraryRevisionRequest = { content };
+  const result: WorkspaceLibraryRevisionResponse = await checked(await fetch(`${workspaceLibraryUrl(workspaceId)}/revisions`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+  }));
+  if (!result.item?.id || !result.item.pinned) throw new Error('UNAVAILABLE');
+  return result;
+}
+export async function generateWorkspaceLibraryRevision(taskId: string, request: WorkspaceLibraryRevisionDraftRequest, context: WorkspaceCollabContext | null | undefined, signal: AbortSignal): Promise<string> {
+  const result: WorkspaceLibraryRevisionDraftResponse = await checked(await fetch(`/api/projects/${encodeURIComponent(taskId)}/library-revision-draft`, {
+    method: 'POST', headers: { ...(context ? workspaceProjectHeaders(context) : {}), 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal,
+  }));
+  if (!result.content?.trim()) throw new Error('EMPTY_DRAFT');
+  return result.content;
 }
 export async function saveWorkspaceLibrary(workspaceId: string, previous: WorkspaceLibraryItem[], next: WorkspaceLibraryItem[], query = ''): Promise<WorkspaceLibraryBatchResponse> {
   const operations: WorkspaceLibraryOperation[] = [];

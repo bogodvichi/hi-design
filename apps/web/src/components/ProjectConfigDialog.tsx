@@ -251,6 +251,7 @@ export function ProjectConfigDialog({
   const [irdmsInfoLoading, setIrdmsInfoLoading] = useState(false);
   const [irdmsOpening, setIrdmsOpening] = useState(false);
   const [showUnlinkConfirm, setShowUnlinkConfirm] = useState(false);
+  const [showChangeConfirm, setShowChangeConfirm] = useState(false);
   const [unlinking, setUnlinking] = useState(false);
   const [unlinkError, setUnlinkError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
@@ -308,7 +309,7 @@ export function ProjectConfigDialog({
   }
 
   function handleClose() {
-    if (isGitMutating || unlinking || showUnlinkConfirm || nestedDialogOpen) return;
+    if (isGitMutating || unlinking || showUnlinkConfirm || showChangeConfirm || nestedDialogOpen) return;
     if (savingRef.current) {
       closeAfterSaveRef.current = true;
       return;
@@ -345,6 +346,11 @@ export function ProjectConfigDialog({
     if (!canEdit || saving || isGitMutating) return;
     setUnlinkError(null);
     setShowUnlinkConfirm(true);
+  }
+
+  function openChangeProjectConfirm() {
+    if (!canEdit || nestedDialogOpen) return;
+    setShowChangeConfirm(true);
   }
 
   async function unlinkIrdms() {
@@ -1060,7 +1066,7 @@ export function ProjectConfigDialog({
       as="form"
       className={styles.dialog}
       onClose={handleClose}
-      closeOnEscape={!showUnlinkConfirm && !nestedDialogOpen}
+      closeOnEscape={!showUnlinkConfirm && !showChangeConfirm && !nestedDialogOpen}
       ariaLabelledBy="project-config-title"
       onSubmit={handleSubmit}
     >
@@ -1071,7 +1077,7 @@ export function ProjectConfigDialog({
           data-dialog-part="close"
           aria-label={t('newTeam.close')}
           onClick={handleClose}
-          disabled={nestedDialogOpen || isGitMutating || unlinking || showUnlinkConfirm}
+          disabled={nestedDialogOpen || isGitMutating || unlinking || showUnlinkConfirm || showChangeConfirm}
         >
           <Icon name="close" size={16} />
         </button>
@@ -1113,7 +1119,7 @@ export function ProjectConfigDialog({
                     <button
                       type="button"
                       className={styles.linkBtn}
-                      onClick={onChangeProject}
+                      onClick={openChangeProjectConfirm}
                       disabled={actionDisabled}
                     >
                       {t('projectConfig.changeLink')}
@@ -1590,6 +1596,16 @@ export function ProjectConfigDialog({
         {error ? <p className={styles.error}>{error}</p> : null}
       </DialogBody>
     </Dialog>
+    {showChangeConfirm ? createPortal(
+      <ChangeIrdmsConfirmDialog
+        onCancel={() => setShowChangeConfirm(false)}
+        onConfirm={() => {
+          setShowChangeConfirm(false);
+          onChangeProject?.();
+        }}
+      />,
+      document.body,
+    ) : null}
     {showUnlinkConfirm ? createPortal(
       <UnlinkIrdmsConfirmDialog
         busy={unlinking}
@@ -1648,6 +1664,47 @@ function UnlinkIrdmsConfirmDialog({
         </button>
         <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
           {busy ? t('projectConfig.unlinking') : t('projectConfig.unlinkConfirmAction')}
+        </button>
+      </DialogFooter>
+    </Dialog>
+  );
+}
+
+function ChangeIrdmsConfirmDialog({
+  onCancel,
+  onConfirm,
+}: {
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+  const titleId = useId();
+  const descriptionId = useId();
+  return (
+    <Dialog
+      className="modal-confirm"
+      backdropClassName={styles.confirmBackdrop}
+      role="alertdialog"
+      onClose={onCancel}
+      closeOnEscape
+      ariaLabelledBy={titleId}
+      ariaDescribedBy={descriptionId}
+      data-testid="change-irdms-confirm-dialog"
+    >
+      <DialogHeader>
+        <DialogTitle id={titleId}>{t('projectConfig.changeConfirmTitle')}</DialogTitle>
+      </DialogHeader>
+      <DialogBody>
+        <DialogDescription id={descriptionId}>
+          {t('projectConfig.changeConfirmMessage')}
+        </DialogDescription>
+      </DialogBody>
+      <DialogFooter className="row">
+        <button type="button" onClick={onCancel}>
+          {t('newTeam.cancel')}
+        </button>
+        <button type="button" className="primary" onClick={onConfirm}>
+          {t('projectConfig.changeConfirmAction')}
         </button>
       </DialogFooter>
     </Dialog>

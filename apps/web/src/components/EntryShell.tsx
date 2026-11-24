@@ -66,7 +66,8 @@ import {
   agentIdToTracking,
 } from '@open-design/contracts/analytics';
 import { useI18n, useT } from '../i18n';
-import { navigate, useRoute, type Route } from '../router';
+import { buildPath, navigate, parseRoute, useRoute, type Route } from '../router';
+import { TaskDraftView } from './TaskDraftView';
 import type {
   AgentInfo,
   ApiProtocol,
@@ -321,6 +322,39 @@ onboardingEntry?: OnboardingEntry;
   targetWorkspaceId?: string;
   targetFolderId?: string | null;
 };
+
+type BlankTaskTarget = Pick<
+  EntryCreateProjectInput,
+  'folderId' | 'targetWorkspaceId' | 'targetFolderId'
+> & {
+  workspaceName?: string;
+  folderPath?: string;
+};
+
+function writeHomeFolderContext(
+  target: BlankTaskTarget | undefined,
+  fallbackFolderPath: string,
+) {
+  try {
+    if (!target?.targetWorkspaceId && !target?.folderId) {
+      localStorage.removeItem('od:home-folder-context');
+    } else if (target.targetWorkspaceId) {
+      localStorage.setItem('od:home-folder-context', JSON.stringify({
+        workspaceId: target.targetWorkspaceId,
+        ...(target.workspaceName ? { workspaceName: target.workspaceName } : {}),
+        folderId: target.folderId ?? null,
+        ...(target.folderId ? { folderPath: target.folderPath || fallbackFolderPath } : {}),
+        ...(target.folderId ? {} : { suppressFolderTag: true }),
+      }));
+    } else {
+      localStorage.setItem('od:home-folder-context', JSON.stringify({
+        folderId: target.folderId,
+        folderPath: target.folderPath || fallbackFolderPath,
+      }));
+    }
+  } catch { /* ignore */ }
+  window.dispatchEvent(new Event('od:folder-context-changed'));
+}
 
 export interface ProjectTitleHint {
   name: string;
@@ -583,8 +617,9 @@ onCopySharedProject,
    ? route
    : lastEntryRouteRef.current;
  const [blankTask, setBlankTask] = useState<{
-   target: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>;
+   target: BlankTaskTarget;
  } | null>(null);
+ const blankTaskTarget = blankTask?.target;
  const view: EntryViewKind = blankTask ? 'home' : entryRoute.view;
  const homeViewIsActive = active && view === 'home';
  // The one shared workspace context. Any non-null context is a real workspace
@@ -595,9 +630,6 @@ onCopySharedProject,
  // unresolved or unavailable authority into an anonymous, unbound create.
  const workspaceContextState = useWorkspaceContext();
  const { context: workspaceContext, loading: workspaceLoading } = workspaceContextState;
- useEffect(() => {
-   setBlankTask(null);
- }, [route, active, workspaceContextState.accountGeneration, workspaceContextState.identityChangePending]);
  const { username: currentUsername } = useAuth();
  const accountFooterState = resolveEntryRailAccountFooterState(
    workspaceContextState,
@@ -1462,8 +1494,15 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    setNewProjectOpen(true);
  }
 
- function startBlankProjectFromRail(target?: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>) {
-   setBlankTask({ target: target ?? {} });
+ function startBlankProjectFromRail(target?: BlankTaskTarget) {
+  // Rail callers express a team destination as `targetFolderId` and a
+  // personal one as `folderId`. The draft tag and the shared folder context
+  // both key off `folderId`, so mirror the team folder before writing either.
+  const draftTarget: BlankTaskTarget | undefined = target
+    ? { ...target, folderId: target.folderId ?? target.targetFolderId ?? undefined }
+    : undefined;
+  writeHomeFolderContext(draftTarget, t('teamSpace.folderSubtitle'));
+  setBlankTask({ target: draftTarget ?? {} });
  }
 
  function handleCreate(input: CreateInput) {
@@ -1503,7 +1542,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  // plugin or skill.
  async function handlePluginLoopSubmit(
    payload: PluginLoopSubmit,
-   target?: Pick<EntryCreateProjectInput, 'folderId' | 'targetWorkspaceId' | 'targetFolderId'>,
+   target?: BlankTaskTarget,
  ) {
    if (amrAuthRequired) {
      navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
@@ -1669,25 +1708,28 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      // require for write access.
   autoSendFirstMessage: true,
   ...(amrGatePrecheckWitness ? { amrGatePrecheckWitness } : {}),
-  ...(target ?? (() => {
+  ...(() => {
     try {
       const raw = localStorage.getItem('od:home-folder-context');
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as { folderId?: string; workspaceId?: string };
-      const out: Record<string, string> = {};
-      if (parsed.workspaceId) {
-        // Team context: pass target workspace/folder for post-creation move.
-        // Do NOT set folderId here — that field is for personal folder
-        // association and the team folder id is not a personal folder id.
-        out.targetWorkspaceId = parsed.workspaceId;
-        if (parsed.folderId) out.targetFolderId = parsed.folderId;
-      } else if (parsed.folderId) {
+      const context = raw
+        ? JSON.parse(raw) as { folderId?: string | null; workspaceId?: string }
+        : null;
+      const next: BlankTaskTarget = {};
+      if (context?.workspaceId) {
+        // A user selection in WorkingDirPicker overrides the draft target.
+        next.targetWorkspaceId = context.workspaceId;
+        next.targetFolderId = context.folderId ?? null;
+      } else if (context?.folderId) {
         // Personal folder context: associate the new project with the folder.
-        out.folderId = parsed.folderId;
+        next.folderId = context.folderId;
+      } else if (target?.targetWorkspaceId) {
+        // Closing the folder tag keeps the workspace but drops the folder.
+        next.targetWorkspaceId = target.targetWorkspaceId;
+        next.targetFolderId = null;
       }
-      return out;
+      return next;
     } catch { return {}; }
-  })()),
+  })(),
 };
   const create = () => Promise.resolve(onCreateProject(createInput));
    try {
@@ -1793,6 +1835,63 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      onOpenSettings={onOpenSettings}
    />
  );
+
+ const homeView = (
+   <HomeView
+     key={blankTask ? 'blank-task' : 'home'}
+     taskDraft={blankTask !== null}
+     isActive={homeViewIsActive}
+     projects={homeProjectsList}
+     projectsLoading={projectsLoading}
+     onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
+     onOpenProject={onOpenProject}
+     onViewAllProjects={() => changeView('projects')}
+     onDuplicateProject={onDuplicateProject}
+     onCopySharedProject={onCopySharedProject}
+     onRenameProject={onRenameProject}
+     onBrowseRegistry={() => changeView('plugins')}
+     onOpenIntegrations={() => openIntegrationTab('connectors')}
+     onOpenMcp={() => openIntegrationTab('mcp')}
+     onOpenNewProject={(tab) => {
+       openNewProject(tab);
+     }}
+      onOpenNewTeam={() => {
+        window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
+      }}
+     onStartBlankProject={startBlankProjectFromRail}
+     promptHandoff={blankTask ? null : homePromptHandoff}
+     isSharedProject={isSharedProject}
+     onProjectShared={markProjectShared}
+     onProjectShareFailed={markProjectShareFailed}
+     onProjectUnshared={markProjectUnshared}
+     projectOwnerMemberIds={teamProjectOwnerMemberIds}
+     projectOwnerDisplayNames={teamProjectOwnerDisplayNames}
+    skills={skills}
+    skillsLoading={skillsLoading}
+    connectors={connectors}
+    promptTemplates={promptTemplates}
+    onSkillsRefresh={onSkillsRefresh}
+    executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
+     artifactUpgradeSlot={blankTask ? undefined : artifactUpgradeSlot}
+     deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
+     onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
+     deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}
+     deepSeekV4FlashCampaignInstallationId={config.installationId ?? null}
+   />
+ );
+ if (blankTask) {
+   return (
+     <TaskDraftView
+       workspaceName={blankTaskTarget?.targetWorkspaceId
+         ? blankTaskTarget.workspaceName
+           || ((workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext?.workspaceName : null) || t('entry.navTeamSection'))
+         : t('entry.navDrafts')}
+       onBack={() => navigate(entryRoute)}
+     >
+       {homeView}
+     </TaskDraftView>
+   );
+ }
 
  return (
     <div className={`entry-shell entry-shell--no-header ${styles.shell}${active ? ` ${styles.activeShell}` : ''}`} {...keepAliveSurfaceProps(active)}>
@@ -1906,10 +2005,18 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
              <HomeView
                key={blankTask ? 'blank-task' : 'home'}
                taskDraft={blankTask !== null}
+                 taskDraftWorkspaceId={blankTaskTarget?.targetWorkspaceId ?? null}
+                 taskDraftWorkspaceName={blankTaskTarget?.workspaceName ?? null}
+                 taskDraftFolder={blankTaskTarget?.folderId
+                  ? {
+                       folderId: blankTaskTarget.folderId,
+                       folderPath: blankTaskTarget.folderPath,
+                    }
+                  : null}
                isActive={homeViewIsActive}
                projects={homeProjectsList}
                projectsLoading={projectsLoading}
-               onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTask?.target)}
+               onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
                onOpenProject={onOpenProject}
                onViewAllProjects={() => changeView('projects')}
                onDuplicateProject={onDuplicateProject}
@@ -2163,10 +2270,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
             <TeamSlotPlaceholder icon="settings" title={t('entry.navWorkspaceSettings')} />
           ) : null}
         {view === 'team-space' ? (
-          <TeamSpaceView onCreateTask={(workspaceId, folderId) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId })} teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+           <TeamSpaceView onCreateTask={(workspaceId, folderId, folderPath, workspaceName) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId, folderPath, workspaceName })} teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
        ) : null}
         {view === 'team-folder' ? (
-           <FolderView onCreateTask={(workspaceId, folderId) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId })} teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+           <FolderView onCreateTask={(workspaceId, folderId, folderPath, workspaceName) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId, folderPath, workspaceName })} teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
         {view === 'personal-all' ? (
         <PersonalAllView
@@ -2181,7 +2288,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
         ) : null}
        {view === 'personal-folder' ? (
          <PersonalFolderView
-           onCreateTask={(folderId) => startBlankProjectFromRail({ folderId })}
+            onCreateTask={(folderId, folderPath) => startBlankProjectFromRail({ folderId, folderPath })}
            folderId={entryRoute.folderId}
            onOpenProject={onOpenProject}
            onDeleteProject={onDeleteProject}
