@@ -1910,6 +1910,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.spacesLoading': string;
   'homeWorkingDir.spacesEmpty': string;
   'homeWorkingDir.spacesError': string;
+  'homeWorkingDir.expandFolders': string;
+  'homeWorkingDir.collapseFolders': string;
+  'homeWorkingDir.foldersLoading': string;
+  'homeWorkingDir.foldersEmpty': string;
+  'homeWorkingDir.foldersError': string;
   'homeWorkingDir.hint': string;
   'homeWorkingDir.missing': string;
   'homeWorkingDir.applyFailed': string;
@@ -1921,6 +1926,15 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.reposLoading': string;
   'homeGitBranch.reposLoadFailed': string;
   'homeGitBranch.reposEmpty': string;
+  'homeGitBranch.newRepository': string;
+  'homeGitBranch.createRepository': string;
+  'homeGitBranch.createRepositoryHint': string;
+  'homeGitBranch.addToProjectConfig': string;
+  'homeGitBranch.create': string;
+  'homeGitBranch.creating': string;
+  'homeGitBranch.createFailed': string;
+  'homeGitBranch.joinProjectConfigFailed': string;
+  'homeGitBranch.repositoryExists': string;
   'homeGitBranch.branchesLoading': string;
   'homeGitBranch.branchesLoadFailed': string;
   'homeGitBranch.branchesEmpty': string;
