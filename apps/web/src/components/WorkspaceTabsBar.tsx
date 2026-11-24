@@ -60,6 +60,13 @@ type WorkspaceChromeTab =
     }
   | {
       id: string;
+      kind: 'task-draft';
+      sourcePath: string;
+      createdAt: number;
+      lastActiveAt: number;
+    }
+  | {
+      id: string;
       kind: 'project';
       projectId: string;
       conversationId: string | null;
@@ -374,6 +381,9 @@ function createEntryTab(
 }
 
 function tabFromRoute(route: Route, timestamp = Date.now()): WorkspaceChromeTab {
+  if (route.kind === 'new-task') {
+    return { id: `task-draft:${nowId()}`, kind: 'task-draft', sourcePath: route.sourcePath, createdAt: timestamp, lastActiveAt: timestamp };
+  }
   if (route.kind === 'project') {
     return {
       id: `project:${route.projectId}:${nowId()}`,
@@ -411,6 +421,7 @@ function tabFromRoute(route: Route, timestamp = Date.now()): WorkspaceChromeTab 
 }
 
 function routeForTab(tab: WorkspaceChromeTab): Route {
+  if (tab.kind === 'task-draft') return { kind: 'new-task', sourcePath: tab.sourcePath };
   if (tab.kind === 'project') {
     return {
       kind: 'project',
@@ -454,6 +465,9 @@ function reviveTab(value: unknown): WorkspaceChromeTab | null {
         lastActiveAt,
       };
     }
+  }
+  if (record.kind === 'task-draft' && typeof record.sourcePath === 'string') {
+    return { id, kind: 'task-draft', sourcePath: record.sourcePath, createdAt, lastActiveAt };
   }
   if (record.kind === 'project' && typeof record.projectId === 'string') {
     return {
@@ -501,6 +515,7 @@ function reviveTab(value: unknown): WorkspaceChromeTab | null {
 }
 
 function uniqueIdForTab(tab: WorkspaceChromeTab): string {
+  if (tab.kind === 'task-draft') return `task-draft:${nowId()}`;
   if (tab.kind === 'project') return `project:${tab.projectId}:${nowId()}`;
  if (tab.kind === 'marketplace') {
    return `marketplace:${tab.pluginId ?? 'index'}:${nowId()}`;
@@ -837,16 +852,36 @@ function syncStateToRoute(state: WorkspaceTabsState, route: Route): WorkspaceTab
   const current = normalizeTabsState(state);
   const currentActive = current.tabs.find((tab) => tab.id === current.activeTabId) ?? null;
 
+  if (route.kind === 'new-task') {
+    const existing = current.tabs.find((tab) => tab.kind === 'task-draft' && tab.sourcePath === route.sourcePath);
+    if (existing) return { ...current, activeTabId: existing.id };
+    const nextTab = tabFromRoute(route, timestamp);
+    return normalizeTabsState({ tabs: [...current.tabs, nextTab], activeTabId: nextTab.id });
+  }
+
+  // A first send materializes the draft in its existing tab.
+  if (currentActive?.kind === 'task-draft' && route.kind === 'project') {
+    return normalizeTabsState({
+      tabs: current.tabs.map((tab) => tab.id === currentActive.id
+        ? { ...tabFromRoute(route, currentActive.createdAt), id: tab.id, lastActiveAt: timestamp }
+        : tab),
+      activeTabId: currentActive.id,
+    });
+  }
+
   // 1. If we are navigating to any entry view (home / projects / tasks /
   // design-systems / plugins / integrations / onboarding), reuse the single
   // entry tab and switch its view IN PLACE — all sidebar sections collapse
   // into the one leftmost tab. Only create one if none exists.
   if (route.kind === 'home') {
-    const existingEntryTab = current.tabs.find((tab) => tab.kind === 'entry');
+    const remainingTabs = currentActive?.kind === 'task-draft'
+      ? current.tabs.filter((tab) => tab.id !== currentActive.id)
+      : current.tabs;
+    const existingEntryTab = remainingTabs.find((tab) => tab.kind === 'entry');
     if (existingEntryTab) {
       return normalizeTabsState({
         ...current,
-        tabs: current.tabs.map((tab) =>
+        tabs: remainingTabs.map((tab) =>
           tab.id === existingEntryTab.id
             ? {
                 ...tab,
@@ -861,7 +896,7 @@ function syncStateToRoute(state: WorkspaceTabsState, route: Route): WorkspaceTab
     }
     const nextTab = tabFromRoute(route, timestamp);
     return normalizeTabsState({
-      tabs: [...current.tabs, nextTab],
+      tabs: [...remainingTabs, nextTab],
       activeTabId: nextTab.id,
     });
   }
@@ -1535,13 +1570,14 @@ export function WorkspaceTabsBar({
     // no-bounce behavior. Separately, leaving a team directory can make the
     // route change one render before the ambient scope changes; in that narrow
     // handoff the user's new route must win over a stale restored snapshot.
-    const isScopeViewRoute = route.kind === 'home' && (
+    const preserveTaskDraft = mayRestore && route.kind === 'new-task';
+    const isScopeViewRoute = preserveTaskDraft || (route.kind === 'home' && (
       route.view === 'personal-all'
       || route.view === 'team-space'
       || route.view === 'team-folder'
       || route.view === 'personal-folder'
       || route.view === 'shared-with-me'
-    );
+    ));
     const pendingTeamDirectoryExit = pendingTeamDirectoryExitRef.current;
     const preserveTeamDirectoryExit = Boolean(
       pendingTeamDirectoryExit
@@ -1556,7 +1592,7 @@ export function WorkspaceTabsBar({
     const restoredState = mayRestore
       ? persistedTabsStore.scopes[identityScopeKey]?.state ?? freshHomeTabsState()
       : freshHomeTabsState();
-    const nextState = preserveTeamDirectoryExit
+    const nextState = preserveTeamDirectoryExit || preserveTaskDraft
       ? syncStateToRoute(restoredState, route)
       : scopeJustResolved && !isScopeViewRoute
         ? syncStateToRoute(restoredState, route)
@@ -1605,6 +1641,11 @@ export function WorkspaceTabsBar({
       if (!nextRoute) return;
       setState((current) => {
         const normalized = normalizeTabsState(current);
+        const active = normalized.tabs.find((tab) => tab.id === normalized.activeTabId);
+        if (nextRoute.kind === 'project' && active?.kind === 'task-draft') {
+          return syncStateToRoute(normalized, nextRoute);
+        }
+        if (nextRoute.kind === 'new-task') return syncStateToRoute(normalized, nextRoute);
         // Mirror syncStateToRoute: reuse an existing project tab for the same
         // projectId instead of appending a duplicate on repeated opens.
         if (nextRoute.kind === 'project') {
@@ -2646,6 +2687,9 @@ function displayTabFor(
   t: ReturnType<typeof useT>,
   knownProjectNames?: Map<string, string>,
 ): DisplayTab {
+  if (tab.kind === 'task-draft') {
+    return { id: tab.id, title: t('entry.navNewProject'), meta: t('workspaceTabs.project'), icon: 'folder', tab };
+  }
   if (tab.kind === 'project') {
     const project = projectById.get(tab.projectId);
     // recvq5eKj2kdF0: `projectById` only covers this render's fetched list
