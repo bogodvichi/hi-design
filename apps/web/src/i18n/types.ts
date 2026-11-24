@@ -1368,6 +1368,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
  'personalScope.skillUploadZoneFile': string;
  'personalScope.skillUploadZoneFileHint': string;
 'personalScope.skillConfirmAdd': string;
+  'personalScope.skillReplace': string;
+  'personalScope.skillReplaceSubtitle': string;
+  'personalScope.skillUpdateInstallation': string;
+  'personalScope.skillUpdateAvailable': string;
+  'personalScope.skillUpdating': string;
+  'personalScope.skillUpdateInstallationFailed': string;
+  'personalScope.skillReplaceFailed': string;
+  'personalScope.skillSourceUpdatedInstallFailed': string;
 'personalScope.skillDropZoneHint': string;
 'personalScope.skillDropZoneHintFolder': string;
 'personalScope.skillDropZoneSubhint': string;
@@ -1494,6 +1502,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'squareScope.publicationFilter': string;
 'squareScope.published': string;
 'squareScope.unpublished': string;
+  'squareScope.updatePublication': string;
 'squareScope.unpublish': string;
 'squareScope.republish': string;
 'squareScope.noPublishedProjects': string;
@@ -2112,6 +2121,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'communitySkills.sortAria': string;
   'communitySkills.sortPopular': string;
   'communitySkills.sortUpdated': string;
+  'communitySkills.source': string;
+  'communitySkills.localUpload': string;
   'pluginsHome.sortAria': string;
   'pluginsHome.sortHot': string;
   'pluginsHome.sortNewest': string;

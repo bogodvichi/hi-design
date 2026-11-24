@@ -47,10 +47,10 @@ describe('Skillhub cloud skill wiring', () => {
       'const teamResourceListByKind =',
     );
 
-    expect(uploadRoute).toContain("resourceScope === 'public' && !isSkillCategory(requestedCategory)");
+    expect(uploadRoute).toContain("isCommunityPublicationScope(resourceScope) && !isSkillCategory(requestedCategory)");
     expect(uploadRoute).toContain("const category = isSkillCategory(requestedCategory) ? requestedCategory : 'other'");
     expect(uploadRoute).toContain('category,');
-    expect(uploadRoute).toContain("res.json({ shared: true, title: prepared.title, category");
+    expect(uploadRoute).toContain("res.json({ shared: true, title, category: metadata.category");
   });
 
   it('downloads the selected MAAS Skill ZIP into the local skill directory and binds it', () => {
@@ -64,7 +64,7 @@ describe('Skillhub cloud skill wiring', () => {
     expect(installRoute).toContain('maasWorkspaceId,');
     expect(installRoute).toContain('installMaasSkillLocally(');
     expect(installRoute).toContain('USER_SKILLS_DIR,');
-    expect(installRoute).toContain("ensureWorkspaceResource(db, 'skill', workspaceId, localId");
+    expect(installRoute).toContain("ensureWorkspaceResource(db, 'skill', localOwner.workspaceId, localId");
     expect(installRoute).toContain("visibility: 'personal'");
     expect(installRoute).toContain('resourceHubResourceId: hubResourceId');
   });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { isCommunityPublicationScope } from '@open-design/contracts';
-import { readFileSync } from 'node:fs';
+import { isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { basename } from 'node:path';
@@ -10106,8 +10106,10 @@ async function runSkills(args) {
   od skill team <list|install|uninstall> [resource-id] --workspace <id> --workspace-member <id> [--json]
   od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub update <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill unpublish <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
+  od skill update <cloud-resource-id> <skill.zip|SKILL.md> --workspace <id> --workspace-member <id> [--json]
   od skill update-publication <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od skill publish <cloud-resource-id> --scope <public|department:id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
   od skill delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
@@ -10121,11 +10123,47 @@ async function runSkills(args) {
   if (args[0] === 'team') return runTeamSkills(args.slice(1));
   if (args[0] === 'hub') return runSkillHub(args.slice(1));
   if (['unpublish', 'update-publication'].includes(args[0])) return runCloudPublicationAction('skills', args[0], args.slice(1));
+  if (args[0] === 'update') return runSkillUpdate(args.slice(1));
   if (args[0] === 'publish') return runSkillPublish(args.slice(1));
   if (args[0] === 'delete') return runCloudResourceDelete('skills', args.slice(1));
   if (args[0] === 'install' || args[0] === 'add') return runSkillInstall(args.slice(1));
   if (args[0] === 'uninstall' || args[0] === 'remove') return runSkillUninstall(args.slice(1));
   return runLibraryList('skills', args);
+}
+
+async function runSkillUpdate(rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const [id, file] = positionalArgs(rest, LIBRARY_STRING_FLAGS);
+  if (!id || !file || !/\.(zip|md)$/i.test(file)) {
+    console.error('Usage: od skill update <cloud-resource-id> <skill.zip|SKILL.md> --workspace <id> --workspace-member <id> [--json]');
+    process.exit(2);
+  }
+  const headers = workspaceHeadersFromExplicitFlags(flags, true);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const form = new FormData();
+  const blob = await openAsBlob(file).catch(() => null);
+  if (!blob) {
+    console.error('Could not open the Skill package.');
+    process.exit(2);
+  }
+  if (blob.size > SKILL_UPLOAD_MAX_BYTES) {
+    console.error(`Skill upload exceeds ${SKILL_UPLOAD_MAX_MB} MB.`);
+    process.exit(2);
+  }
+  if (/\.zip$/i.test(file)) {
+    form.append('zip', blob, basename(file));
+  } else {
+    form.append('files', blob, 'SKILL.md');
+    form.append('paths', JSON.stringify(['SKILL.md']));
+  }
+  const params = new URLSearchParams({ resource_id: id });
+  const response = await fetch(`${base}/api/workspace/skills/cloud/upload?${params}`, {
+    method: 'POST', headers, body: form,
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  console.log(`Updated ${result.title || id}`);
 }
 
 async function runSkillPublish(rest) {
@@ -10186,6 +10224,7 @@ async function runSkillHub(rest) {
     console.log(`Usage:
   od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
+  od skill hub update <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]`);
     process.exit(action ? 0 : 2);
   }
@@ -10220,7 +10259,7 @@ async function runSkillHub(rest) {
     }
     return;
   }
-  if (action !== 'install' && action !== 'uninstall') {
+  if (action !== 'install' && action !== 'update' && action !== 'uninstall') {
     console.error(`unknown subcommand: od skill hub ${action}`);
     process.exit(2);
   }
@@ -10233,9 +10272,10 @@ async function runSkillHub(rest) {
   if (!['hdw', 'maas-skillhub'].includes(source)) { console.error('Install source must be hdw or maas-skillhub.'); process.exit(2); }
   const params = new URLSearchParams({ source });
   if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
+  if (action === 'update') params.set('update', '1');
   const resp = await fetch(
-    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action}?${params}`,
-    { method: action === 'install' ? 'POST' : 'DELETE', headers: workspaceHeaders },
+    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action === 'update' ? 'install' : action}?${params}`,
+    { method: action === 'uninstall' ? 'DELETE' : 'POST', headers: workspaceHeaders },
   );
   if (!resp.ok) return structuredHttpFailure(resp);
   const body = await resp.json();

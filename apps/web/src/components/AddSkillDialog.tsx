@@ -25,6 +25,8 @@ interface Props {
   open: boolean;
   onClose: () => void;
   scope?: string;
+  replacement?: { resourceId: string; title: string; headers: HeadersInit; isPublication: boolean };
+  onReplaced?: () => Promise<void>;
   /** Fires with the freshly installed skill so the caller can insert a
    *  MentionNode into the chat composer. Only called for the URL-install
    *  path (which returns a full SkillSummary); the upload-to-cloud path
@@ -42,12 +44,15 @@ type UploadSource =
   | { kind: 'zip'; file: File }
   | { kind: 'file'; file: File };
 
-export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overrideContext }: Props & { workspaceContext?: WorkspaceCollabContext | null }) {
+export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced, workspaceContext: overrideContext }: Props & { workspaceContext?: WorkspaceCollabContext | null }) {
   const t = useT();
   const { locale } = useI18n();
   const { context: hookContext, loading: hookLoading } = useCommunityWorkspaceContext();
   const workspaceContext = overrideContext ?? hookContext;
-  const workspaceContextLoading = overrideContext ? false : hookLoading;
+  const workspaceContextLoading = !replacement && !overrideContext && hookLoading;
+  const dialogTitle = replacement
+    ? t(replacement.isPublication ? 'squareScope.updatePublication' : 'personalScope.skillReplace')
+    : t('personalScope.addSkill');
 
   const [activeTab, setActiveTab] = useState<SkillSource>('upload');
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -142,19 +147,28 @@ export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overr
   }
 
   async function handleUpload() {
-    if (!uploadSource || !validatedSkillName || validatingUpload || busy || workspaceContextLoading || !workspaceContext) return;
+    if (!uploadSource || !validatedSkillName || validatingUpload || busy || workspaceContextLoading || (!replacement && !workspaceContext)) return;
     setBusy('upload');
     setUploadError(null);
     try {
       const skillName = validatedSkillName;
-      if (await checkCloudSkillDuplicate(skillName)) {
+      if (!replacement && await checkCloudSkillDuplicate(skillName)) {
         notifyToast({ message: t('personalScope.skillDuplicateName' as any), tone: 'error' });
         return;
       }
       const uploadInput = await buildCloudUploadInput(uploadSource);
-      const result = await uploadSkillToCloud(uploadInput, workspaceContext);
+      const result = replacement
+        ? await uploadSkillToCloud(uploadInput, null, undefined, undefined, undefined, replacement)
+        : await uploadSkillToCloud(uploadInput, workspaceContext);
       if ('error' in result) {
         showUploadError(result.error);
+        return;
+      }
+      if (replacement) {
+        if (onReplaced) await onReplaced();
+        else notifyToast({ message: t('feedback.updated'), tone: 'success' });
+        onClose();
+        window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
         return;
       }
       // A Personal Skill must be usable immediately after being added.
@@ -193,7 +207,7 @@ export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overr
 
   function showUploadError(error: unknown) {
     const message = skillUploadErrorMessage(error, locale)
-      ?? userFacingError(error, t, 'feedback.importFailed', t('feedback.objectSkill'));
+      ?? userFacingError(error, t, replacement ? 'personalScope.skillReplaceFailed' : 'feedback.importFailed', t('feedback.objectSkill'));
     setUploadError(message);
   }
 
@@ -354,16 +368,16 @@ export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overr
         className={styles.dialog}
         role="dialog"
         aria-modal="true"
-        aria-label={t('personalScope.addSkill')}
+        aria-label={dialogTitle}
         onClick={(event) => event.stopPropagation()}
       >
         <header data-dialog-part="header" className={styles.dialogHeader}>
           <div className={styles.headerText}>
             <h2 data-dialog-part="title" className={styles.dialogTitle}>
-              {t('personalScope.addSkill')}
+              {dialogTitle}
             </h2>
             <p data-dialog-part="description" className={styles.dialogSubtitle}>
-              {t('personalScope.addSkillSubtitle')}
+              {replacement ? t('personalScope.skillReplaceSubtitle', { name: replacement.title }) : t('personalScope.addSkillSubtitle')}
             </p>
           </div>
           <button
@@ -377,7 +391,7 @@ export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overr
             <Icon name="close" size={17} aria-hidden />
           </button>
         </header>
-        <div data-dialog-part="toolbar" data-dialog-tabs="" className={styles.tabBar} role="tablist">
+        {!replacement && <div data-dialog-part="toolbar" data-dialog-tabs="" className={styles.tabBar} role="tablist">
           <button
             type="button"
             role="tab"
@@ -400,7 +414,7 @@ export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overr
           >
             {t('personalScope.skillTabUrl')}
           </button>
-        </div>
+        </div>}
         <div data-dialog-part="body" className={styles.dialogBody} ref={bodyRef}>
           {activeTab === 'upload' ? (
             <div className={styles.section}>
@@ -526,7 +540,7 @@ export function AddSkillDialog({ open, onClose, onAdded, workspaceContext: overr
             }}
           >
             {busy !== null
-              ? t('pluginsView.importing')
+              ? t(replacement ? 'personalScope.skillUpdating' : 'pluginsView.importing')
               : validatingUpload
                 ? locale.startsWith('zh')
                   ? '校验中...'

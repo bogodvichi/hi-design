@@ -110,7 +110,7 @@ describe('CloudSkillList Skillhub integration', () => {
     );
 
     expect(await screen.findByText('Skillhub Design Review')).toBeTruthy();
-    expect(screen.getByText(/MAAS Skillhub/)).toBeTruthy();
+    expect(screen.getByText('来源：MaaS Skillhub').closest('a')).toBeNull();
     expect(screen.getByText(/张三/)).toBeTruthy();
     expect(screen.getByLabelText('接入人数 12, 接入次数 428')).toBeTruthy();
     expect(container.querySelector('img[src="https://maas.example.test/design-review.png"]'))

@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as pathResolve } from 'node:path';
@@ -156,6 +158,39 @@ describe('od skill install CLI', () => {
       '--workspace', 'personal', '--workspace-member', 'personal-member', '--daemon-url', baseUrl, '--json']);
     expect(result.code).toBe(0);
     expect(new URL(requests[0]!.url, baseUrl).searchParams.get('sort')).toBe(sort);
+    expect(() => JSON.parse(result.stdout)).not.toThrow();
+  });
+
+  it('uploads a replacement package for the specified cloud Skill', async () => {
+    const dir = await mkdtemp(pathResolve(tmpdir(), 'skill-update-'));
+    try {
+      const file = pathResolve(dir, 'SKILL.md');
+      await writeFile(file, '# Replacement instructions');
+      const result = await runCli(['skill', 'update', 'id/opaque', file,
+        '--workspace', 'team-a', '--workspace-member', 'member-a', '--daemon-url', baseUrl, '--json']);
+      expect(result.code).toBe(0);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        method: 'POST', url: '/api/workspace/skills/cloud/upload?resource_id=id%2Fopaque',
+        headers: { 'x-od-workspace-id': 'team-a', 'x-od-workspace-member-id': 'member-a' },
+      });
+      expect(requests[0]?.body).toContain('# Replacement instructions');
+      expect(() => JSON.parse(result.stdout)).not.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('updates a local Skillhub copy through the same upgrade request as the card', async () => {
+    const result = await runCli(['skill', 'hub', 'update', 'remote-id', '--source', 'maas-skillhub',
+      '--home-workspace', 'source-home', '--workspace', 'team-a', '--workspace-member', 'member-a',
+      '--daemon-url', baseUrl, '--json']);
+    expect(result.code).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/workspace/skills/cloud/remote-id/install?source=maas-skillhub&home_workspace_id=source-home&update=1',
+    });
     expect(() => JSON.parse(result.stdout)).not.toThrow();
   });
 

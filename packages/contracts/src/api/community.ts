@@ -69,6 +69,22 @@ export interface PublishCloudSkillResponse {
   version?: number | null;
 }
 
+/** Multipart upload, or replacement of an existing owned Skill via resource_id. */
+export interface CloudSkillUploadResponse {
+  shared: boolean;
+  title: string;
+  resourceId?: string;
+  localId?: string;
+  version?: number | null;
+}
+
+/** POST /api/workspace/skills/cloud/:resourceId/install, with update=1 for an existing installation. */
+export interface CloudSkillInstallResponse {
+  installed: boolean;
+  localId: string;
+  versionId?: string;
+}
+
 /** Source identity for a public resource collected from another accessible workspace. */
 export interface CloudResourceWorkspaceContext {
   homeWorkspaceId: string;
