@@ -11,7 +11,8 @@
 - 普通成员可以移动其他成员创建的资料；重命名、删除限创建者、项目 owner/admin。删除文件夹时校验所有后代的删除权限，永久删除整个树，不提供回收站或恢复接口。
 - guest 仅预览，不能写入、下载或引用；服务端独立校验身份、成员关系、项目状态与每项权限，不依赖客户端传入的角色。
 - 项目创建事务自动创建根目录的置顶 `修改记录.md`，包含“时间、人员、具体事项”表格和“创建项目”初始记录。置顶文档不可移动、重命名或删除。
-- 主动生成修改记录及摘要留待后续开发，本期不提供生成入口，也不自动生成 AI 摘要。
+- 项目会话每轮回复成功结束后提供“生成修改记录”快捷操作，打开填写弹窗。单次最多 2000 字符，输入框显示计数，服务端独立校验。可手动填写，或点击“AI 自动生成”读取当前会话记录及其中最近的文本成果物，生成可编辑草稿；点击保存后才写入资料库。正在生成时禁止重复生成与保存，失败保留原文，关闭弹窗取消请求。guest、个人会话和只读访问不提供该操作。
+- 保存时由服务端填写当前操作人和北京时间，按 `2026-11-23 20:05:30` 格式原子追加到置顶的 `修改记录.md`，保留历史；旧 UTC 记录在预览、下载和引用时也转换为北京时间。正在运行、失败或取消的回复不提供入口，空白记录不可保存。保存失败时保留输入供重试，成功后提示已同步到资料库。
 
 ## 存储与检索
 
@@ -27,12 +28,18 @@
 | --- | --- |
 | `GET /api/workspaces/:workspaceId/library?q=` | 获取资料及权限、关键词匹配标记 |
 | `POST /api/workspaces/:workspaceId/library/batch` | 创建、重命名、移动、删除；上传使用 multipart `operations` 与对应文件字段 |
+| `POST /api/workspaces/:workspaceId/library/revisions` | 接收 `{content}`，服务端校验写权限并原子追加修改记录，返回 `{item}` |
 | `GET /api/workspaces/:workspaceId/library/:itemId/content` | 原始内容预览；`download=1` 额外校验下载权限 |
 | `GET /api/workspaces/:workspaceId/library/:itemId/preview` | Office 等资料的提取文本预览 |
 | `GET /api/workspaces/:workspaceId/library/:itemId/reference` | 成员专属，返回原始字节及资料元数据供会话复制 |
 | `POST /api/projects/:id/library-references`（daemon） | 校验目标会话项目写入权限和同 workspace 来源，复制文件并记录来源 |
+| `POST /api/projects/:id/library-revision-draft`（daemon） | 接收 `{workspaceId,conversationId}`，校验来源权限并生成 `{content}` 草稿，不保存记录或发送会话消息 |
 
 批量响应为 `{results:[{id,ok,error?}],items:[...]}`。项目或身份整体不可用、整批超限返回 HTTP 错误；单项重名、无权限、缺失、移动成环等返回该项错误，其他项继续执行。
+
+CLI `od project-library revision <content> --workspace <id> --json` 调用相同的修改记录接口；长文本支持 `--prompt-file <path|->`。记录中的换行、表格分隔符与 HTML 字符按正文转义，不允许用户提交时间或人员覆盖服务端身份。旧项目缺少置顶文档时，首次提交创建该文档，不伪造“创建项目”的历史记录。
+
+AI 草稿通过当前登录账号的 Lanz 默认文本模型生成，不启动设计 Agent 或修改成果文件。上下文限当前会话最近 20 条用户/助手消息（合计最多 24000 字符），以及该会话记录的最多 3 个可读文本成果物（每个最多 8000 字符）；不可读文件跳过。模型调用前和结果返回前复核项目权限，60 秒超时，返回草稿最多 2000 字符。CLI 使用 `od project-library revision --generate --workspace <id> --project <taskId> --conversation <conversationId> --member <memberId> --json`，返回草稿供检查，再调用 `revision` 保存。
 
 ## 带入会话
 

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Knex } from 'knex';
 import { createWorkspaceLibraryService, initializeWorkspaceLibrary, type LibraryActor } from '../../../../app/utils/workspace-library.ts';
-import { WORKSPACE_LIBRARY_MAX_BYTES } from '../../../../../packages/contracts/src/api/workspace-library.ts';
+import { WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime } from '../../../../../packages/contracts/src/api/workspace-library.ts';
 
 // A transactional database double: no network or shared development database is used.
 function database() {
@@ -65,7 +65,7 @@ test('project creation initializes exactly one pinned change log with time, pers
   assert.equal(items.length, 1);
   assert.equal(items[0].pinned, true);
   const preview = await service.content('workspace', items[0].id, guest, false);
-  assert.match(preview.bytes.toString(), /2026-11-23T00:00:00.000Z.*Alice.*创建项目/);
+  assert.match(preview.bytes.toString(), /2026-11-23 08:00:00.*Alice.*创建项目/);
   for (const action of ['delete', 'rename', 'move'] as const) {
     const result = await service.batch('workspace', alice, [{ action, id: items[0].id, name: 'changed.md', parentId: null }]);
     assert.equal(result.results[0].error, 'FORBIDDEN');
@@ -86,6 +86,63 @@ test('folders and original file bytes persist across service instances and canno
   await assert.rejects(service.content('two', 'file', alice, false), { code: 'NOT_FOUND' });
   const cross = await service.batch('two', alice, [{ action: 'create', id: 'outside', kind: 'file', name: 'x.md', parentId: 'folder', text: 'x' }]);
   assert.equal(cross.results[0].error, 'INVALID_PARENT');
+});
+
+test('manual revisions append authoritative time and author to the pinned log without overwriting history', async () => {
+  const { k, service } = setup();
+  await initializeWorkspaceLibrary(k, 'workspace', alice, new Date('2026-11-23T00:00:00Z'));
+  const { item } = await service.appendRevision('workspace', bob, '确认导航 | 布局\n下一步评审');
+  assert.equal(item.pinned, true);
+  assert.equal(item.updatedBy, 'bob');
+  assert.equal(item.ownerId, 'alice');
+  const original = (await service.content('workspace', item.id, guest, false)).bytes.toString();
+  assert.match(original, /2026-11-23 08:00:00.*Alice.*创建项目/);
+  assert.match(original, /\| \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \| bob \| 确认导航 &#124; 布局<br>下一步评审 \|/);
+  await service.appendRevision('workspace', alice, '第二次修改');
+  const updated = (await service.content('workspace', item.id, guest, false)).bytes.toString();
+  assert.ok(updated.startsWith(original));
+  assert.match(updated, /Alice \| 第二次修改/);
+  assert.equal((await service.list('workspace', bob)).length, 1);
+  assert.equal((await service.list('workspace', bob, '第二次修改'))[0].matchesQuery, true);
+  assert.deepEqual(await service.list('other', alice), []);
+});
+
+test('revision append rejects guests and blank content without writing, and initializes missing logs', async () => {
+  const { service } = setup();
+  await assert.rejects(service.appendRevision('workspace', guest, 'change'), { code: 'FORBIDDEN' });
+  for (const content of ['', ' \n ', null, 123]) {
+    await assert.rejects(service.appendRevision('workspace', alice, content), { code: 'INVALID_REQUEST' });
+  }
+  assert.deepEqual(await service.list('workspace', alice), []);
+  const { item } = await service.appendRevision('workspace', alice, '<script>test</script>');
+  const text = (await service.content('workspace', item.id, guest, false)).bytes.toString();
+  assert.match(text, /&lt;script&gt;test&lt;\/script&gt;/);
+  assert.ok(!text.includes('创建项目'));
+});
+
+test('initializing a missing revision log never replaces a user file with the same name', async () => {
+  const { service } = setup();
+  await service.batch('workspace', alice, [{ action: 'create', id: 'original', kind: 'file', name: '修改记录.md', parentId: null, text: 'Existing user document' }]);
+  await assert.rejects(service.appendRevision('workspace', bob, 'New change'), { code: 'DUPLICATE_NAME' });
+  assert.equal((await service.list('workspace', alice)).length, 1);
+  assert.equal((await service.content('workspace', 'original', alice, false)).bytes.toString(), 'Existing user document');
+});
+
+test('revision length is capped at 2000 characters and historical UTC rows display in Beijing time', async () => {
+  const { k, service, tables } = setup();
+  await initializeWorkspaceLibrary(k, 'workspace', alice);
+  const row = tables.resources[0];
+  const item = JSON.parse(String(row.metadata));
+  item.text = '# 修改记录\n\n| 时间 | 人员 | 具体事项 |\n| --- | --- | --- |\n| 2026-11-23T12:05:30.000Z | Alice | 历史记录 |\n';
+  row.metadata = JSON.stringify(item);
+  assert.equal(formatWorkspaceLibraryRevisionTime('2026-11-23T12:05:30.000Z'), '2026-11-23 20:05:30');
+  assert.equal(formatWorkspaceLibraryRevisionTime('2026-11-23T16:00:00.000Z'), '2026-11-24 00:00:00');
+  assert.match((await service.content('workspace', item.id, guest, false)).bytes.toString(), /2026-11-23 20:05:30/);
+  await assert.rejects(service.appendRevision('workspace', alice, '中'.repeat(WORKSPACE_LIBRARY_REVISION_MAX_CHARS + 1)), { code: 'SIZE_LIMIT' });
+  await service.appendRevision('workspace', alice, '中'.repeat(WORKSPACE_LIBRARY_REVISION_MAX_CHARS));
+  const preview = (await service.content('workspace', item.id, guest, false)).bytes.toString();
+  assert.match(preview, /2026-11-23 20:05:30/);
+  assert.ok(preview.includes('中'.repeat(WORKSPACE_LIBRARY_REVISION_MAX_CHARS)));
 });
 
 test('guests may preview but cannot download, reference or mutate materials', async () => {

@@ -10,6 +10,26 @@ afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); process.exi
 const base = async () => 'http://daemon';
 
 describe('od project-library', () => {
+  it('generates revision drafts without appending them and rejects oversized manual entries', async () => {
+    const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => Response.json({ content: 'Generated draft' }));
+    vi.stubGlobal('fetch', fetcher); vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runWorkspaceLibraryCli(['revision', '--generate', '--workspace', 'workspace', '--project', 'task', '--conversation', 'conversation', '--member', 'member', '--json'], base);
+    expect(fetcher.mock.calls[0]?.[0]).toBe('http://daemon/api/projects/task/library-revision-draft');
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({ workspaceId: 'workspace', conversationId: 'conversation' });
+    await expect(runWorkspaceLibraryCli(['revision', '中'.repeat(2001), '--workspace', 'workspace'], base)).rejects.toThrow('2000');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('appends manual revisions using the same endpoint as the web dialog and supports prompt files', async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'library-revision-cli-'));
+    const file = path.join(directory, 'revision.txt');
+    await writeFile(file, '确认导航布局\n调整间距');
+    const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => Response.json({ item: { id: 'revision-log', pinned: true } }));
+    vi.stubGlobal('fetch', fetcher); vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runWorkspaceLibraryCli(['revision', '--prompt-file', file, '--workspace', 'workspace', '--json'], base);
+    expect(fetcher).toHaveBeenCalledWith('http://daemon/api/hdw/api/workspaces/workspace/library/revisions', expect.objectContaining({ method: 'POST', body: JSON.stringify({ content: '确认导航布局\n调整间距' }) }));
+    await expect(runWorkspaceLibraryCli(['revision', '--workspace', 'workspace'], base)).rejects.toThrow('requires content');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it('sends more than ten files as original multipart bytes through the shared API', async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'library-cli-'));
     const files = await Promise.all(Array.from({ length: 25 }, async (_, index) => { const file = path.join(directory!, `${index}.md`); await writeFile(file, 'original'); return file; }));

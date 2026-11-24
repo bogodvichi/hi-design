@@ -4,9 +4,9 @@ import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
 import { extractWorkspaceLibraryText } from './workspace-library-text.ts';
 import {
-  WORKSPACE_LIBRARY_MAX_BYTES, validWorkspaceLibraryName, workspaceLibraryKind, workspaceLibraryRenameName,
+  WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime, validWorkspaceLibraryName, workspaceLibraryKind, workspaceLibraryRenameName,
   type WorkspaceLibraryBatchResponse, type WorkspaceLibraryMaterial, type WorkspaceLibraryOperation,
-  type WorkspaceLibraryErrorCode,
+  type WorkspaceLibraryErrorCode, type WorkspaceLibraryRevisionResponse,
 } from '../../../packages/contracts/src/api/workspace-library.ts';
 
 const require = createRequire(import.meta.url);
@@ -25,6 +25,10 @@ export class WorkspaceLibraryError extends Error {
 function issue(code: WorkspaceLibraryErrorCode, status = 400): never { throw new WorkspaceLibraryError(code, status); }
 const metadata = (row: ResourceRow): StoredMaterial => typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata;
 const writable = (actor: LibraryActor) => ['owner', 'admin', 'member'].includes(actor.role);
+const revisionHeader = '# 修改记录\n\n| 时间 | 人员 | 具体事项 |\n| --- | --- | --- |\n';
+const revisionId = (workspaceId: string) => `wl-log-${createHash('sha256').update(workspaceId).digest('hex')}`;
+const revisionCell = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '&#124;').replace(/\r\n?|\n/g, '<br>');
+const revisionDisplayText = (text: string) => text.replace(/^\| (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) \|/gm, (_row, time: string) => `| ${formatWorkspaceLibraryRevisionTime(time)} |`);
 function permissions(item: StoredMaterial, actor: LibraryActor) {
   const edit = writable(actor) && !item.pinned && (item.ownerId === actor.workspace_member_id || ['owner', 'admin'].includes(actor.role));
   return { download: writable(actor), reference: writable(actor), rename: edit, delete: edit, move: writable(actor) && !item.pinned };
@@ -34,8 +38,8 @@ function publicMaterial(item: StoredMaterial, actor: LibraryActor, query = ''): 
   return { ...details, matchesQuery: !query || [item.name, text, item.url].some(value => value?.toLocaleLowerCase().includes(query)), permissions: permissions(item, actor) };
 }
 export async function initializeWorkspaceLibrary(k: Knex, workspaceId: string, actor: LibraryActor, now = new Date()) {
-  const id = `wl-log-${createHash('sha256').update(workspaceId).digest('hex')}`;
-  const text = `# 修改记录\n\n| 时间 | 人员 | 具体事项 |\n| --- | --- | --- |\n| ${now.toISOString()} | ${(actor.displayname || actor.username).replace(/[|\r\n]/g, ' ')} | 创建项目 |\n`;
+  const id = revisionId(workspaceId);
+  const text = `${revisionHeader}| ${formatWorkspaceLibraryRevisionTime(now)} | ${revisionCell(actor.displayname || actor.username)} | 创建项目 |\n`;
   const item: StoredMaterial = { id, workspaceId, parentId: null, name: '修改记录.md', kind: 'document', ownerId: actor.workspace_member_id, updatedBy: actor.displayname || actor.username, updatedAt: now.getTime(), size: Buffer.byteLength(text), mime: 'text/markdown', text, pinned: true };
   await k('resources').insert({ id, workspace_id: workspaceId, kind: WORKSPACE_LIBRARY_RESOURCE_KIND, owner_member_id: actor.workspace_member_id, metadata: JSON.stringify(item), created_at: now, updated_at: now }).onConflict('id').ignore();
 }
@@ -51,7 +55,7 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
     const item = metadata(row);
     if (download && !permissions(item, actor).download) issue('FORBIDDEN', 403);
     if (item.kind === 'folder') issue('INVALID_REQUEST');
-    const bytes = item.digest ? await blobs.readBlob(item.digest) : Buffer.from(item.text ?? item.url ?? '');
+    const bytes = item.digest ? await blobs.readBlob(item.digest) : Buffer.from(item.pinned ? revisionDisplayText(item.text ?? '') : item.text ?? item.url ?? '');
     return { item: publicMaterial(item, actor), bytes };
   }
   async function batch(workspaceId: string, actor: LibraryActor, operations: WorkspaceLibraryOperation[], files: Map<string, LibraryUpload> = new Map()): Promise<WorkspaceLibraryBatchResponse> {
@@ -140,7 +144,29 @@ export function createWorkspaceLibraryService(k: Knex, blobs = blobStore) {
     }
     return { results, items: await list(workspaceId, actor) };
   }
-  return { list, batch, content };
+  async function appendRevision(workspaceId: string, actor: LibraryActor, content: unknown): Promise<WorkspaceLibraryRevisionResponse> {
+    if (!writable(actor)) issue('FORBIDDEN', 403);
+    if (typeof content !== 'string' || !content.trim()) issue('INVALID_REQUEST');
+    if (content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS) issue('SIZE_LIMIT', 413);
+    return k.transaction(async trx => {
+      await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`workspace-library:${workspaceId}`]);
+      const items = await stored(trx, workspaceId);
+      const existing = items.find(item => item.pinned);
+      if (!existing && items.some(item => item.parentId === null && item.name.toLocaleLowerCase() === '修改记录.md')) issue('DUPLICATE_NAME', 409);
+      const now = new Date();
+      const author = actor.displayname || actor.username;
+      const text = `${revisionDisplayText(existing?.text ?? revisionHeader)}| ${formatWorkspaceLibraryRevisionTime(now)} | ${revisionCell(author)} | ${revisionCell(content.trim())} |\n`;
+      const item: StoredMaterial = {
+        ...existing, id: existing?.id ?? revisionId(workspaceId), workspaceId, parentId: null,
+        name: existing?.name ?? '修改记录.md', kind: 'document', ownerId: existing?.ownerId ?? actor.workspace_member_id,
+        updatedBy: author, updatedAt: now.getTime(), size: Buffer.byteLength(text), mime: 'text/markdown', indexStatus: 'ready', pinned: true, text,
+      };
+      if (existing) await rows(trx, workspaceId).where({ id: item.id }).update({ metadata: JSON.stringify(item), updated_at: now });
+      else await trx('resources').insert({ id: item.id, workspace_id: workspaceId, kind: WORKSPACE_LIBRARY_RESOURCE_KIND, owner_member_id: item.ownerId, metadata: JSON.stringify(item), created_at: now, updated_at: now });
+      return { item: publicMaterial(item, actor) };
+    });
+  }
+  return { list, batch, content, appendRevision };
 }
 
 export async function readWorkspaceLibraryBatch(ctx: Context) {
@@ -188,6 +214,9 @@ export function registerWorkspaceLibraryRoutes(app: Application, access: (domain
     const { operations, files } = await readWorkspaceLibraryBatch(ctx);
     const result = await service().batch(ctx.params.workspaceId, actor, operations, files);
     ctx.body = { ...result, items: await service().list(ctx.params.workspaceId, actor, String(ctx.query.q || '')) };
+  }));
+  app.router.post(`${prefix}/revisions`, access('workspaceLibrary', 'write'), handle(async (ctx, actor) => {
+    ctx.body = await service().appendRevision(ctx.params.workspaceId, actor, ctx.request.body?.content);
   }));
   app.router.get(`${prefix}/:itemId/content`, access('workspaceLibrary', 'preview'), handle(async (ctx, actor) => {
     const download = ctx.query.download === '1';

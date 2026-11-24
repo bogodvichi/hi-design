@@ -5654,6 +5654,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.newText': string;
   'workspaceLibrary.newLink': string;
   'workspaceLibrary.revision': string;
+  'workspaceLibrary.revisionSaved': string;
+  'workspaceLibrary.revisionLimit': string;
+  'workspaceLibrary.revisionGenerate': string;
+  'workspaceLibrary.revisionGenerating': string;
+  'workspaceLibrary.revisionGenerateFailed': string;
   'workspaceLibrary.search': string;
   'workspaceLibrary.all': string;
   'workspaceLibrary.document': string;
