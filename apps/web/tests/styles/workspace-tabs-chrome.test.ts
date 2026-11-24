@@ -45,6 +45,12 @@ describe('workspace tabs chrome styles', () => {
     expect(ruleValue(projectStrip, 'align-items')).toBe('center');
   });
 
+  it('keeps a stale tab indicator out of the strip layout during hot reload', () => {
+    const legacyIndicator = cssDeclarations(shellCss, '.workspace-tabs-strip > .workspace-tabs-glide');
+
+    expect(ruleValue(legacyIndicator, 'display')).toBe('none');
+  });
+
   it('keeps the project composer input inset and focus ring polished', () => {
     const composerShell = cssDeclarations(routinesCss, '.app .composer-shell');
     const focusedComposerShell = cssDeclarations(routinesCss, '.app .composer-shell:focus-within');

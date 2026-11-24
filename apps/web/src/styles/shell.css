@@ -284,6 +284,10 @@ html.od-radial-open .workspace-shell {
   height: 0;
   display: none;
 }
+/* Hot updates can replace this stylesheet before React removes the old indicator. */
+.workspace-tabs-strip > .workspace-tabs-glide {
+  display: none;
+}
 .workspace-tab {
   position: relative;
   height: 34px;
