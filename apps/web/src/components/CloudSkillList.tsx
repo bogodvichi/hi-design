@@ -332,7 +332,7 @@ export function CloudSkillList({
       if (showCommunityControls && catalogCategory !== 'all') params.set('category', catalogCategory);
       const headers = workspaceHeaders(workspaceId, workspaceMemberId, workspaceType);
       if (useCommunityCatalog) {
-        const sources = sourceProvider === 'all' ? communityRange === 'department' ? ['hdw'] : ['maas-skillhub', 'hdw'] : [sourceProvider!];
+        const sources = sourceProvider === 'all' ? communityRange === 'department' ? ['hdw'] : ['hdw', 'maas-skillhub'] : [sourceProvider!];
         const reads = sources.map((source) => {
           const sourceParams = new URLSearchParams(params);
           sourceParams.set('source', source);
@@ -960,6 +960,8 @@ useEffect(() => {
             source = skill.sourceLabel || t('personalScope.cloudSkillSource');
             if (skill.provider === 'maas-skillhub') {
               source = t('communitySkills.source', { source: 'MaaS Skillhub' });
+            } else if (!isResourceOwner) {
+              source = t('communitySkills.source', { source: t('communitySkills.hiDesignCommunity') });
             } else if (isReference) {
               source = (
                 <a className={styles.cardSourceLink} href={buildPath(personalSkillRoute)} onClick={(event) => {

@@ -11,7 +11,8 @@ import type { WorkspaceTeamResourceRefreshInput, WorkspaceTeamResourceRefreshRes
 
 const remote = vi.hoisted(() => ({
   getResource: vi.fn(), pullResource: vi.fn(), downloadBlob: vi.fn(), listResources: vi.fn(), publishResource: vi.fn(),
-  getMaasSkill: vi.fn(), downloadMaasSkill: vi.fn(),
+  getMaasSkill: vi.fn(), downloadMaasSkill: vi.fn(), listMaasSkills: vi.fn(),
+  request: vi.fn(), queryCommunityStats: vi.fn(),
   refreshTeam: undefined as undefined | ((input: WorkspaceTeamResourceRefreshInput<TeamResourceRequestScope>) => Promise<WorkspaceTeamResourceRefreshResult>),
 }));
 vi.mock('../../src/collab/workspace-resources-reconciler.js', async (original) => {
@@ -30,7 +31,7 @@ vi.mock('../../src/http/hdw.js', async (original) => ({
 }));
 vi.mock('../../src/integrations/maas-skillhub.js', async (original) => ({
   ...await original<typeof import('../../src/integrations/maas-skillhub.js')>(),
-  createMaasSkillhubClient: () => ({ getSkill: remote.getMaasSkill, downloadSkillInto: remote.downloadMaasSkill }),
+  createMaasSkillhubClient: () => ({ getSkill: remote.getMaasSkill, downloadSkillInto: remote.downloadMaasSkill, listSkills: remote.listMaasSkills }),
 }));
 vi.mock('../../src/integrations/hdw-cloud.js', async (original) => ({
   ...await original<typeof import('../../src/integrations/hdw-cloud.js')>(),
@@ -67,6 +68,24 @@ afterEach(async () => {
 async function install() {
   return fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install`, { method: 'POST', headers });
 }
+
+it('lists HiDesign Skills before MaaS Skills in the default community order', async () => {
+  const requestHeaders = { ...headers, 'x-od-workspace-id': 'test-personal' };
+  remote.listMaasSkills.mockResolvedValueOnce({ workspaceId: 'maas-workspace', skills: [
+    { id: 'maas-skill', skillName: 'MaaS Skill' },
+  ] });
+  remote.queryCommunityStats.mockResolvedValueOnce([]);
+  remote.request.mockResolvedValueOnce({ payload: { code: 0, data: { resources: [
+    { id: 'hidesign-skill', ownerMemberId: 'publisher', metadata: { title: 'HiDesign Skill' } },
+  ] } } });
+
+  const response = await fetch(`${runtime.url}/api/workspace/skills/cloud?scope=community&source=all`, { headers: requestHeaders });
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toMatchObject({ skills: [
+    { resourceId: 'hidesign-skill', provider: 'hdw' },
+    { resourceId: 'maas-skill', provider: 'maas-skillhub' },
+  ] });
+});
 
 it.each([
   ['test-personal', 'public'],

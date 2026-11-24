@@ -7282,7 +7282,7 @@ export async function startServer({
          peopleCount: r.stats?.actionUserCount ?? 0,
          actionCount: r.stats?.actionCount ?? 0,
        })).filter((skill) => communitySkillMatchesQuery(skill, searchQuery));
-      res.json(finalizeSkillList([...maasSkills, ...skills]));
+      res.json(finalizeSkillList([...skills, ...maasSkills]));
     } catch (err: any) {
       if (maasSkillhubResolved && resourceScope !== 'public' && resourceScope !== 'community') return res.json(finalizeSkillList(maasSkills));
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill list failed' });

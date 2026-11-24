@@ -1763,6 +1763,7 @@ export const zhCN: Dict = {
   "communitySkills.sortUpdated": "最近更新",
   'communitySkills.source': '来源：{source}',
   'communitySkills.localUpload': '本地上传',
+  'communitySkills.hiDesignCommunity': 'HiDesign 社区',
   "pluginsHome.sortAria": "排序方式",
   "pluginsHome.sortHot": "热门",
   "pluginsHome.sortNewest": "最新",

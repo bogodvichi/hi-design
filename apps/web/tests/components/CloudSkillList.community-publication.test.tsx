@@ -7,7 +7,8 @@ import { parseRoute } from '../../src/router';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function fixture(mode: 'personal' | 'square' = 'square', installed = false) {
+function fixture(mode: 'personal' | 'square' = 'square', installed = false, viewerMemberId = 'publisher') {
+  const canManage = viewerMemberId === 'publisher';
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url === '/api/skills') return Response.json({ skills: installed ? [
@@ -16,14 +17,15 @@ function fixture(mode: 'personal' | 'square' = 'square', installed = false) {
     if (url.startsWith('/api/workspace/skills/cloud?')) return Response.json({ skills: [
       {
         resourceId: 'community-reference', localId: 'source-skill', title: 'Referenced Skill',
-        ownerMemberId: 'publisher', homeWorkspaceId: 'team', homeWorkspaceMemberId: 'publisher',
-        homeWorkspaceType: 'team', canManage: true, publicationSourceType: 'reference',
+        ownerMemberId: 'source-member', homeWorkspaceId: 'source-team',
+        homeWorkspaceMemberId: canManage ? 'source-member' : 'viewer-source-member',
+        homeWorkspaceType: 'team', canManage, publicationSourceType: 'reference',
         communitySourceResourceId: 'source-id', version: 1, createdAt: '', updatedAt: '',
       },
       {
         resourceId: 'community-import', localId: 'imported-skill', title: 'Uploaded Skill',
-        ownerMemberId: 'publisher', homeWorkspaceId: 'team', homeWorkspaceMemberId: 'publisher',
-        homeWorkspaceType: 'team', canManage: true, publicationSourceType: mode === 'square' ? 'local_import' : 'legacy',
+        ownerMemberId: 'publisher', homeWorkspaceId: 'team', homeWorkspaceMemberId: viewerMemberId,
+        homeWorkspaceType: 'team', canManage, publicationSourceType: mode === 'square' ? 'local_import' : 'legacy',
         version: 1, createdAt: '', updatedAt: '',
       },
       {
@@ -42,7 +44,7 @@ function fixture(mode: 'personal' | 'square' = 'square', installed = false) {
   });
   vi.stubGlobal('fetch', fetchMock);
   render(<I18nProvider initial="zh-CN"><CloudSkillList
-    workspaceId="team" workspaceMemberId="publisher" workspaceType="team"
+    workspaceId="team" workspaceMemberId={viewerMemberId} workspaceType="team"
     mode={mode} scope={mode === 'square' ? 'public' : undefined}
   /></I18nProvider>);
   return fetchMock;
@@ -54,7 +56,7 @@ function openMenu(title: string) {
   fireEvent.click(within(article!).getByRole('button', { name: '更多' }));
 }
 
-it('shows the publication origin and opens the personal Skill tab from the source link', async () => {
+it('keeps the source information and personal Skill link for the publisher', async () => {
   const previousPath = window.location.pathname;
   const previousState = window.history.state;
   window.history.replaceState(null, '', '/my-publishes/skill');
@@ -76,6 +78,15 @@ it('shows the publication origin and opens the personal Skill tab from the sourc
     }));
   } finally {
     window.history.replaceState(previousState, '', previousPath);
+  }
+});
+
+it('shows HiDesign Community as the source for another user’s publications', async () => {
+  fixture('square', false, 'viewer');
+  for (const title of ['Referenced Skill', 'Uploaded Skill', 'Legacy Skill']) {
+    const card = (await screen.findByText(title)).closest('article')!;
+    const source = within(card).getByText('来源：HiDesign 社区');
+    expect(source.closest('a')).toBeNull();
   }
 });
 

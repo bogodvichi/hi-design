@@ -1747,6 +1747,7 @@ export const en: Dict = {
   'communitySkills.sortUpdated': 'Recently updated',
   'communitySkills.source': 'Source: {source}',
   'communitySkills.localUpload': 'Local upload',
+  'communitySkills.hiDesignCommunity': 'HiDesign Community',
   'pluginsHome.sortAria': 'Sort order',
   'pluginsHome.sortHot': 'Trending',
   'pluginsHome.sortNewest': 'Newest',

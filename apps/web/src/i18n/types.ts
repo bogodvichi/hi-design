@@ -2124,6 +2124,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'communitySkills.sortUpdated': string;
   'communitySkills.source': string;
   'communitySkills.localUpload': string;
+  'communitySkills.hiDesignCommunity': string;
   'pluginsHome.sortAria': string;
   'pluginsHome.sortHot': string;
   'pluginsHome.sortNewest': string;
