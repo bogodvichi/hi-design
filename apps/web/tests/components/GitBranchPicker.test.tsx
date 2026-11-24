@@ -11,11 +11,29 @@ afterEach(() => {
 });
 
 describe('GitBranchPicker', () => {
-  it('hides the trigger when the project has no linked git refs', async () => {
-    const fetchMock = vi.fn(async () => Response.json({
-      code: 0,
-      data: { git_refs: [] },
-    }));
+  it('always shows the trigger and exposes shared options for a team project', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({
+          ok: true,
+          options: [
+            {
+              id: 'shared-1',
+              repositoryUrl: 'https://example.com/me/shared-repo.git',
+              branch: 'main',
+            },
+          ],
+        });
+      }
+      if (url === '/api/hdw/api/team/team-1/git-refs') {
+        return Response.json({ code: 0, data: { git_refs: [] } });
+      }
+      if (url.startsWith('/api/git/remote-branches?url=')) {
+        return Response.json({ ok: true, branches: ['main'] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
     vi.stubGlobal('fetch', fetchMock);
 
     render(
@@ -23,13 +41,25 @@ describe('GitBranchPicker', () => {
         <GitBranchPicker
           value={null}
           teamId="team-1"
+          isTeamProject
           onChange={vi.fn()}
         />
       </I18nProvider>,
     );
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    expect(screen.queryByTestId('git-branch-trigger')).toBeNull();
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/git/repository-options',
+      expect.anything(),
+    ));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
+      '/api/hdw/api/team/team-1/git-refs',
+      expect.anything(),
+    ));
+    fireEvent.click(await screen.findByTestId('git-branch-trigger'));
+    expect(screen.getByTestId('git-branch-trigger')).toBeTruthy();
+    expect(screen.getByTestId('git-branch-panel')).toBeTruthy();
+    expect(await screen.findByText('main')).toBeTruthy();
+    expect(screen.getByTestId('git-branch-new-repository')).toBeTruthy();
   });
 
   it('copies a locked branch instead of opening the selection panel', async () => {
@@ -62,6 +92,7 @@ describe('GitBranchPicker', () => {
             gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
           }}
           teamId="team-1"
+          isTeamProject
           readOnly
           onCopyFeedback={onChange}
           onChange={vi.fn()}
@@ -80,6 +111,9 @@ describe('GitBranchPicker', () => {
     const onChange = vi.fn();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
       if (url === '/api/hdw/api/team/team-1/git-refs') {
         return Response.json({
           code: 0,
@@ -115,6 +149,7 @@ describe('GitBranchPicker', () => {
         <GitBranchPicker
           value={null}
           teamId="team-1"
+          isTeamProject
           onChange={onChange}
         />
       </I18nProvider>,
@@ -141,6 +176,9 @@ describe('GitBranchPicker', () => {
     const onChange = vi.fn();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
       if (url === '/api/hdw/api/team/team-1/git-refs') {
         return Response.json({
           code: 0,
@@ -171,6 +209,7 @@ describe('GitBranchPicker', () => {
             gitRefId: 'd2494142-5702-4a4f-9b78-c885bd03002c',
           }}
           teamId="team-1"
+          isTeamProject
           onChange={onChange}
         />
       </I18nProvider>,

@@ -110,7 +110,10 @@ function hasGitWorktreeMetadata(metadata?) {
 }
 
 export function usesProjectGitWorktree(metadata?) {
-  return hasGitWorktreeMetadata(metadata);
+  return hasGitWorktreeMetadata(metadata)
+    // A switching selection must keep resolving the existing managed output
+    // directory while it waits for the next conversation to move `.git`.
+    && metadata?.defaultGitBranch?.worktreeState !== 'pending';
 }
 
 // A Git-backed task has two roots: the outer root holds `.git` (a worktree
@@ -165,7 +168,7 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
   if (!opts.allowUnavailableSandboxImportedProject) {
     assertSandboxProjectRootAvailable(metadata);
   }
-  if (hasGitWorktreeMetadata(metadata)) {
+  if (usesProjectGitWorktree(metadata)) {
     const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
     return path.join(worktreeRoot, '.hidesign', projectId);
   }
@@ -178,7 +181,7 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
 
 export async function ensureProject(projectsRoot, projectId, metadata?) {
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
-  if (hasGitWorktreeMetadata(metadata)) {
+  if (usesProjectGitWorktree(metadata)) {
     // Only create the outer worktree root. `prepareProjectGitWorktree` owns
     // attaching `.git` before the nested content directory is materialized.
     await mkdir(resolveProjectWorktreeRoot(projectsRoot, projectId, metadata), {

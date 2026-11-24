@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import type { ProjectMetadata } from '@open-design/contracts';
 
@@ -50,8 +50,23 @@ export interface PrepareProjectGitWorktreeResult {
   worktreeCreated: boolean;
 }
 
+export interface ActivatePendingProjectGitWorktreeInput {
+  metadata: ProjectMetadata | null | undefined;
+  projectId: string;
+  projectsRoot: string;
+  dataDir: string;
+}
+
 export const PROJECT_GIT_TASK_BRANCH_PREFIX = 'hidesign';
 const LEGACY_PROJECT_GIT_TASK_BRANCH_PREFIX = 'hideisgn';
+
+type DeferredProjectGitWorktreeState = 'pending' | 'switching';
+
+function isDeferredProjectGitWorktreeState(
+  state: unknown,
+): state is DeferredProjectGitWorktreeState {
+  return state === 'pending' || state === 'switching';
+}
 
 /**
  * Natural-language Git requests are otherwise free to invent a feature branch.
@@ -227,6 +242,34 @@ function samePath(left: string, right: string): boolean {
   return process.platform === 'win32'
     ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
     : path.resolve(left) === path.resolve(right);
+}
+
+async function isManagedGitCachePath(commonDir: string, dataDir: string): Promise<boolean> {
+  const cacheRoot = await canonicalGitPath(path.resolve(dataDir, 'git-cache'));
+  return commonDir === cacheRoot
+    || commonDir.startsWith(`${cacheRoot}${path.sep}`);
+}
+
+async function detachManagedWorktreeAdminPath(
+  worktreeRoot: string,
+  dataDir: string,
+): Promise<void> {
+  const adminPath = path.join(worktreeRoot, '.git');
+  const adminStat = await lstat(adminPath);
+  if (adminStat.isDirectory()) {
+    throw new Error('task directory belongs to a different git repository');
+  }
+
+  const commonDir = await gitCommonDir(worktreeRoot);
+  if (!await isManagedGitCachePath(commonDir, dataDir)) {
+    throw new Error('task directory belongs to a different git repository');
+  }
+  if (await configuredValue(worktreeRoot, 'od.selectedBranch') == null) {
+    throw new Error('task directory is not a managed git worktree');
+  }
+
+  await rm(adminPath, { force: true });
+  await runGit(['worktree', 'prune'], commonDir);
 }
 
 async function gitCommonDir(cwd: string): Promise<string> {
@@ -466,37 +509,40 @@ export async function prepareProjectGitWorktree(
     if (hasOwnGit && await gitSucceeds(['rev-parse', '--git-dir'], worktreeRoot)) {
       const targetCommonDir = await gitCommonDir(worktreeRoot);
       if (!samePath(cacheDir, targetCommonDir)) {
-        throw new Error('task directory belongs to a different git repository');
-      }
-
-      const activeBranch = await currentGitBranch(worktreeRoot);
-      const configuredSelectedBranch = await configuredValue(
-        worktreeRoot,
-        'od.selectedBranch',
-      );
-      if (activeBranch !== taskBranch || configuredSelectedBranch !== branch) {
+        // A repository switch intentionally happens only at the next run.
+        // Detach the daemon-owned admin link so checkout contents stay intact.
+        await assertNoUnmanagedWorktreeRootEntries(worktreeRoot);
+        await detachManagedWorktreeAdminPath(worktreeRoot, input.dataDir);
+      } else {
+        const activeBranch = await currentGitBranch(worktreeRoot);
+        const configuredSelectedBranch = await configuredValue(
+          worktreeRoot,
+          'od.selectedBranch',
+        );
+        if (activeBranch !== taskBranch || configuredSelectedBranch !== branch) {
+          await runGit(
+            ['checkout', '-B', taskBranch, remoteRef],
+            worktreeRoot,
+          );
+        }
+        else if (!(await refExists(cacheDir, `refs/heads/${taskBranch}`))) {
+          throw new Error(`git task branch does not exist: ${taskBranch}`);
+        }
+        await applyTaskSparseCheckout(worktreeRoot, input.projectId);
         await runGit(
-          ['checkout', '-B', taskBranch, remoteRef],
+          ['config', 'od.selectedBranch', branch],
           worktreeRoot,
         );
+        await mkdir(targetDir, { recursive: true });
+        return {
+          cacheDir,
+          worktreeRoot,
+          targetDir,
+          branch: taskBranch,
+          selectedBranch: branch,
+          worktreeCreated: false,
+        };
       }
-      else if (!(await refExists(cacheDir, `refs/heads/${taskBranch}`))) {
-        throw new Error(`git task branch does not exist: ${taskBranch}`);
-      }
-      await applyTaskSparseCheckout(worktreeRoot, input.projectId);
-      await runGit(
-        ['config', 'od.selectedBranch', branch],
-        worktreeRoot,
-      );
-      await mkdir(targetDir, { recursive: true });
-      return {
-        cacheDir,
-        worktreeRoot,
-        targetDir,
-        branch: taskBranch,
-        selectedBranch: branch,
-        worktreeCreated: false,
-      };
     }
 
     // A cloud pull stages content at the outer root, then settles outputs
@@ -539,6 +585,75 @@ export async function prepareProjectGitWorktree(
     selectedBranch: branch,
     worktreeCreated: true,
   };
+}
+
+/**
+ * Promote a deferred Git selection on the next run. A pending selection
+ * migrates legacy task-root outputs before Git is attached; a switching
+ * selection keeps its existing output directory and moves only the admin path.
+ * Callers must persist the returned metadata atomically.
+ */
+export async function activateProjectGitWorktreeSelection(
+  input: ActivatePendingProjectGitWorktreeInput,
+): Promise<ProjectMetadata> {
+  const metadata = input.metadata!;
+  const defaultGitBranch = metadata?.defaultGitBranch;
+  if (!defaultGitBranch || !isDeferredProjectGitWorktreeState(defaultGitBranch.worktreeState)) {
+    return metadata;
+  }
+  if (!isSafeId(input.projectId)) throw new Error('invalid project id');
+
+  const worktreeRoot = resolveProjectWorktreeRoot(
+    input.projectsRoot,
+    input.projectId,
+    metadata,
+  );
+  const outputDir = path.join(worktreeRoot, '.hidesign', input.projectId);
+  await mkdir(worktreeRoot, { recursive: true });
+  await mkdir(outputDir, { recursive: true });
+
+  if (defaultGitBranch.worktreeState === 'pending') {
+    const entries = await readdir(worktreeRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === '.hidesign') continue;
+      const source = path.join(worktreeRoot, entry.name);
+      const destination = path.join(outputDir, entry.name);
+      try {
+        await stat(destination);
+        // Preserve existing daemon-owned output on retries; never overwrite it.
+        continue;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+      await rename(source, destination);
+    }
+  }
+
+  const activeMetadata: ProjectMetadata = {
+    ...metadata,
+    defaultGitBranch: {
+      ...defaultGitBranch,
+      worktreeState: 'active',
+    },
+  };
+  await prepareProjectGitWorktree({
+    metadata: activeMetadata,
+    projectId: input.projectId,
+    projectsRoot: input.projectsRoot,
+    dataDir: input.dataDir,
+  });
+
+  try {
+    await runGit(
+      ['add', '--all', '--', path.join('.hidesign', input.projectId)],
+      worktreeRoot,
+    );
+  } catch {
+    // Files remain safe in the managed output directory. A subsequent file
+    // mutation will retry staging through the daemon's project-file writer.
+  }
+
+  return activeMetadata;
 }
 
 /**

@@ -13,6 +13,7 @@ import type {
   OdNextDevicePlatformV1,
   ProjectBrowserWorkspaceTab,
   ProjectTabsState,
+  SharedGitRepositoryOption,
 } from '@open-design/contracts';
 import { eventsEndedWithUnfinishedWork } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
@@ -396,6 +397,18 @@ function migrate(db: SqliteDb): void {
 
    CREATE INDEX IF NOT EXISTS idx_folders_workspace
      ON folders(workspace_id, folder_id);
+
+   CREATE TABLE IF NOT EXISTS shared_git_repositories (
+     id TEXT PRIMARY KEY,
+     workspace_id TEXT NOT NULL,
+     workspace_member_id TEXT NOT NULL,
+     repository_url TEXT NOT NULL,
+     repository_url_key TEXT NOT NULL,
+     branch TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     UNIQUE(workspace_id, workspace_member_id, repository_url_key, branch)
+   );
  `);
  // Forward-compatible column add for owner_member_id on folders. Identifies
  // which workspace member created (owns) the folder, so personal-scope views
@@ -1153,6 +1166,106 @@ export function listProjects(db: SqliteDb) {
     )
     .all() as DbRow[];
   return rows.map(normalizeProject);
+}
+
+function normalizeSharedGitRepository(row: DbRow): SharedGitRepositoryOption {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspaceId),
+    repositoryUrl: String(row.repositoryUrl),
+    branch: String(row.branch),
+    createdAt: new Date(Number(row.createdAt)).toISOString(),
+    updatedAt: new Date(Number(row.updatedAt)).toISOString(),
+  };
+}
+
+export function listSharedGitRepositories(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+): SharedGitRepositoryOption[] {
+  const rows = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE workspace_id = ? AND workspace_member_id = ?
+        ORDER BY repository_url_key COLLATE NOCASE, branch COLLATE NOCASE`,
+    )
+    .all(workspaceId, workspaceMemberId) as DbRow[];
+  return rows.map(normalizeSharedGitRepository);
+}
+
+export function findSharedGitRepository(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+  repositoryUrlKey: string,
+  branch: string,
+): SharedGitRepositoryOption | null {
+  const row = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND repository_url_key = ?
+          AND branch = ?`,
+    )
+    .get(workspaceId, workspaceMemberId, repositoryUrlKey, branch) as DbRow | undefined;
+  return row ? normalizeSharedGitRepository(row) : null;
+}
+
+export function createSharedGitRepository(
+  db: SqliteDb,
+  input: {
+    workspaceId: string;
+    workspaceMemberId: string;
+    repositoryUrl: string;
+    repositoryUrlKey: string;
+    branch: string;
+  },
+): SharedGitRepositoryOption {
+  const now = Date.now();
+  const id = `gitrepo-${randomUUID()}`;
+  db.prepare(
+    `INSERT INTO shared_git_repositories
+       (id, workspace_id, workspace_member_id, repository_url,
+        repository_url_key, branch, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.workspaceId,
+    input.workspaceMemberId,
+    input.repositoryUrl,
+    input.repositoryUrlKey,
+    input.branch,
+    now,
+    now,
+  );
+  const row = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE id = ?`,
+    )
+    .get(id) as DbRow | undefined;
+  if (!row) throw new Error('failed to read shared git repository');
+  return normalizeSharedGitRepository(row);
 }
 
 /**

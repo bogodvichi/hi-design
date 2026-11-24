@@ -39,6 +39,7 @@ import {
   stopReasonIsTruncation,
   todoItemsFromTodoWriteInput,
 } from '@open-design/contracts';
+import type { ProjectMetadata } from '@open-design/contracts';
 import {
   loadOdNextTaskResourcesForSnapshot,
   materializeOdNextDeviceFrames,
@@ -89,6 +90,7 @@ import {
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
+  activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
   resolveDefaultGitCacheDir,
@@ -725,6 +727,7 @@ import { registerHikHikkeRoutes } from './routes/hik/_routes/hikke.js';
 import { registerHikIrdmsRoutes } from './routes/hik/_routes/irdms.js';
 import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
 import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
+import { registerSharedGitRepositoryRoutes } from './routes/git-repository-options.js';
 import { registerGenuiRoutes } from './routes/genui.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
@@ -1280,6 +1283,7 @@ const ARTIFACTS_DIR = path.join(RUNTIME_DATA_DIR, 'artifacts');
 // read path so project-membership, size, and CSP guards cannot be bypassed.
 const CRITIQUE_ARTIFACTS_DIR = path.join(RUNTIME_DATA_DIR, 'critique-artifacts');
 const PROJECTS_DIR = path.join(RUNTIME_DATA_DIR, 'projects');
+const pendingProjectGitWorktreeActivations = new Map<string, Promise<ProjectMetadata | null>>();
 const USER_SKILLS_DIR = path.join(RUNTIME_DATA_DIR, 'skills');
 const USER_DESIGN_SYSTEMS_DIR = path.join(RUNTIME_DATA_DIR, 'design-systems');
 // Brand metadata (brand.json + meta.json per brand) lives here; each brand
@@ -3086,6 +3090,44 @@ export async function startServer({
   } catch {
     // best-effort: a fresh db with no library_tokens is fine
   }
+  const isDeferredProjectGitWorktree = (metadata: ProjectMetadata | null | undefined) => {
+    const state = metadata?.defaultGitBranch?.worktreeState;
+    return state === 'pending' || state === 'switching';
+  };
+  const activateProjectGitWorktreeForRun = async (
+    projectId: string,
+    requestedMetadata: ProjectMetadata | null,
+  ): Promise<ProjectMetadata | null> => {
+    const previousActivation = pendingProjectGitWorktreeActivations.get(projectId)
+      ?? Promise.resolve(null);
+    const activation = (async () => {
+      await previousActivation.catch(() => null);
+      // The latest metadata wins when a queued run was superseded by a new
+      // branch/repository selection while an older activation was in flight.
+      const metadata = getProject(db, projectId)?.metadata ?? requestedMetadata;
+      if (!isDeferredProjectGitWorktree(metadata)) return metadata;
+      const activeMetadata = await activateProjectGitWorktreeSelection({
+        metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
+      const updatedProject = updateProject(db, projectId, {
+        metadata: activeMetadata,
+      });
+      if (!updatedProject) {
+        throw new Error('Project disappeared during Git worktree activation.');
+      }
+      return updatedProject.metadata;
+    })();
+    pendingProjectGitWorktreeActivations.set(projectId, activation);
+    activation.catch(() => undefined).finally(() => {
+      if (pendingProjectGitWorktreeActivations.get(projectId) === activation) {
+        pendingProjectGitWorktreeActivations.delete(projectId);
+      }
+    });
+    return activation;
+  };
   const pluginInstallation = createPluginInstallationHelpers({
     db,
     installFromLocalFolder,
@@ -8384,6 +8426,12 @@ const teamResourceListByKind = {
     http: { requireLocalDaemonRequest },
   });
 
+  registerSharedGitRepositoryRoutes(app, {
+    db,
+    paths: { RUNTIME_DATA_DIR },
+    http: { requireLocalDaemonRequest },
+  });
+
   registerModelConnectionRoutes(app, {
     paths: { RUNTIME_DATA_DIR },
     http: { requireLocalDaemonRequest },
@@ -11102,6 +11150,26 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           return failRun('NOT_FOUND', 'Project not found.');
         }
         chatMeta = chatProject?.metadata ?? null;
+        if (
+          chatMeta?.defaultGitBranch
+          && (chatMeta.defaultGitBranch.worktreeState === 'pending'
+            || chatMeta.defaultGitBranch.worktreeState === 'switching')
+        ) {
+          try {
+            const activatedMetadata = await activateProjectGitWorktreeForRun(
+              projectId,
+              chatMeta,
+            );
+            if (activatedMetadata) chatMeta = activatedMetadata;
+          } catch (error) {
+            console.error(
+              `[project-git-worktree] activation failed for ${projectId}`,
+              error,
+            );
+            throw new Error('Git worktree activation failed.');
+          }
+        }
+        
         // ensureProject/resolveProjectDir now resolve external baseDir folders
         // internally (and assertSandboxProjectRootAvailable rejects imported
         // folders with no managed copy in sandbox mode), so we pass chatMeta

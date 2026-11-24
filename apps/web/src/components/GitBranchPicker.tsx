@@ -1,18 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   GitRemoteBranchesResponse,
   ProjectDefaultGitBranch,
+  WorkspaceCollabContext,
 } from '@open-design/contracts';
+import { normalizeGitRepositoryUrl } from '@open-design/contracts';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { useT } from '../i18n';
+import { CreateGitRepositoryDialog } from './CreateGitRepositoryDialog';
 import { Icon } from './Icon';
 import styles from './GitBranchPicker.module.css';
 
 interface Props {
   /** Currently selected default branch, or null to show the default label. */
   value: ProjectDefaultGitBranch | null;
-  /** HDW team id whose configured git refs the panel lists. */
-  teamId: string;
+  /** Selected project workspace id, when the picker is bound to a project. */
+  teamId: string | null;
+  /** Team projects also expose the git refs configured in Project Config. */
+  isTeamProject?: boolean;
+  /** Current workspace context used when creating a shared repository. */
+  workspaceContext?: WorkspaceCollabContext | null;
   /** Select a branch, or pass null to clear the default branch. */
   onChange: (value: ProjectDefaultGitBranch | null) => void;
   /** Lock the selected branch and turn the trigger into a copy control. */
@@ -45,21 +52,134 @@ interface GitRefsListPayload {
   git_refs?: unknown;
 }
 
+interface SharedGitRepositoriesPayload {
+  ok?: unknown;
+  options?: unknown;
+}
+
 const GIT_REF_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type GitBranchRepositorySource = 'shared' | 'team';
 
 interface GitBranchRepositoryGroup {
   /** First configured URL for the normalized repository key. */
   repositoryUrl: string;
   /** Normalized repository URL used to merge `.git`/case/slash variants. */
   key: string;
-  /** HDW git-ref row ids, when configured rows include one. */
-  refIds: string[];
-  /** Branches configured through the project config dialog. */
+  /** Shared option ids or HDW git-ref row ids that own a branch. */
+  ownerIds: string[];
+  /** Branches explicitly configured for the current user or project. */
   configuredBranches: string[];
+  /** Which configured source won each branch, in `configuredBranches` order. */
+  branchSources: GitBranchRepositorySource[];
+}
+
+interface BranchLoadState {
+  status: 'loading' | 'ready' | 'error';
+  branches: string[];
+}
+
+interface ExistingGitRepository {
+  repositoryUrl: string;
+  branch: string;
+}
+
+function toGitRefId(value: unknown): string | null {
+  if (typeof value === 'string' && GIT_REF_UUID_PATTERN.test(value.trim())) return value.trim();
+  return null;
 }
 
 function repositoryUrlKey(repositoryUrl: string): string {
-  return repositoryUrl.trim().replace(/\/+$/, '').replace(/\.git$/i, '').toLowerCase();
+  return normalizeGitRepositoryUrl(repositoryUrl);
+}
+
+function parseBranches(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((branch): branch is string => (
+    typeof branch === 'string' && branch.trim().length > 0
+  ));
+}
+
+function mergeConfiguredBranch(
+  group: GitBranchRepositoryGroup,
+  branch: string,
+  owner: string,
+  source: GitBranchRepositorySource,
+): void {
+  const configuredIndex = group.configuredBranches.indexOf(branch);
+  if (configuredIndex < 0) {
+    group.configuredBranches.push(branch);
+    group.ownerIds.push(owner);
+    group.branchSources.push(source);
+    return;
+  }
+  if (source === 'team' || group.branchSources[configuredIndex] !== 'team') {
+    group.ownerIds[configuredIndex] = owner;
+    group.branchSources[configuredIndex] = source;
+  }
+}
+
+/** Merge shared and configured groups that point to the same repository. */
+function mergeRepositoryGroups(
+  groups: GitBranchRepositoryGroup[],
+): GitBranchRepositoryGroup[] {
+  const merged = new Map<string, GitBranchRepositoryGroup>();
+  for (const group of groups) {
+    const target = merged.get(group.key) ?? {
+      repositoryUrl: group.repositoryUrl,
+      key: group.key,
+      ownerIds: [],
+      configuredBranches: [],
+      branchSources: [],
+    };
+    group.configuredBranches.forEach((branch, index) => {
+      mergeConfiguredBranch(
+        target,
+        branch,
+        group.ownerIds[index] ?? '',
+        group.branchSources[index] ?? 'shared',
+      );
+    });
+    merged.set(group.key, target);
+  }
+  return Array.from(merged.values());
+}
+
+async function fetchSharedOptions(signal: AbortSignal): Promise<GitBranchRepositoryGroup[]> {
+  const res = await fetch('/api/git/repository-options', { signal });
+  const body = await res.json().catch(() => null) as SharedGitRepositoriesPayload | null;
+  if (!res.ok || body?.ok !== true) throw new Error('shared git repositories failed');
+
+  const groups = new Map<string, GitBranchRepositoryGroup>();
+  const options = Array.isArray(body.options) ? body.options : [];
+  for (const option of options) {
+    const payload = (option ?? {}) as {
+      repositoryUrl?: unknown;
+      branch?: unknown;
+      id?: unknown;
+    };
+    const repositoryUrl = typeof payload.repositoryUrl === 'string'
+      ? payload.repositoryUrl.trim()
+      : '';
+    const branch = typeof payload.branch === 'string' ? payload.branch.trim() : '';
+    if (!repositoryUrl || !branch) continue;
+    const key = repositoryUrlKey(repositoryUrl);
+    const group = groups.get(key) ?? {
+      repositoryUrl,
+      key,
+      ownerIds: [],
+      configuredBranches: [],
+      branchSources: [],
+    };
+    mergeConfiguredBranch(
+      group,
+      branch,
+      typeof payload.id === 'string' ? payload.id : '',
+      'shared',
+    );
+    groups.set(key, group);
+  }
+  return Array.from(groups.values());
 }
 
 async function fetchGitRefGroups(
@@ -78,40 +198,26 @@ async function fetchGitRefGroups(
   for (const row of rows) {
     const payload = (row ?? {}) as GitRefPayload;
     const repositoryUrl = typeof payload.git_url === 'string' ? payload.git_url.trim() : '';
-    if (!repositoryUrl) continue;
-    const key = repositoryUrlKey(repositoryUrl);
-    if (!key) continue;
     const branch = typeof payload.git_branch_name === 'string'
       ? payload.git_branch_name.trim()
       : '';
+    if (!repositoryUrl || !branch) continue;
+    const key = repositoryUrlKey(repositoryUrl);
     const group = groups.get(key) ?? {
       repositoryUrl,
       key,
-      refIds: [],
+      ownerIds: [],
       configuredBranches: [],
+      branchSources: [],
     };
-    const refId = toGitRefId(payload.id);
-    if (refId) group.refIds.push(refId);
-    if (branch && !group.configuredBranches.includes(branch)) {
-      group.configuredBranches.push(branch);
-    }
+    mergeConfiguredBranch(group, branch, toGitRefId(payload.id) ?? '', 'team');
     groups.set(key, group);
   }
 
   return Array.from(groups.values());
 }
 
-interface BranchLoadState {
-  status: 'loading' | 'ready' | 'error';
-  branches: string[];
-}
-
-function toGitRefId(value: unknown): string | null {
-  if (typeof value === 'string' && GIT_REF_UUID_PATTERN.test(value.trim())) return value.trim();
-  return null;
-}
-
-/** "https://host/owner/repo(.git)" → "owner / repo"; URL otherwise. */
+/** "https://host/owner/repo(.git)" -> "owner / repo"; URL otherwise. */
 function repositoryName(repositoryUrl: string): string {
   const input = repositoryUrl.trim();
   if (!input) return '';
@@ -136,23 +242,17 @@ function repositoryName(repositoryUrl: string): string {
   return input;
 }
 
-function parseBranches(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((branch): branch is string => (
-    typeof branch === 'string' && branch.trim().length > 0
-  ));
-}
-
 /**
- * Default git branch picker shared by the Home composer and the in-project
- * composer. Lists the team's configured git refs grouped by repository URL,
- * merges in live remote branches per URL, and reports the pick through
- * `onChange` — persistence (project metadata on the task side, create
- * metadata on the Home side) stays with the host.
+ * Repository branch picker shared by the Home composer and the in-project
+ * composer. Shared-space options are always available; a team project merges
+ * its configured refs into the same normalized repository groups. Persistence
+ * of the selected branch remains with the host.
  */
 export function GitBranchPicker({
   value,
   teamId,
+  isTeamProject = false,
+  workspaceContext = null,
   onChange,
   readOnly = false,
   onCopyFeedback,
@@ -166,14 +266,10 @@ export function GitBranchPicker({
   const [reposError, setReposError] = useState(false);
   const [branchStates, setBranchStates] = useState<Record<string, BranchLoadState>>({});
   const [copied, setCopied] = useState(false);
+  const [repositoryRequest, setRepositoryRequest] = useState(0);
+  const [createOpen, setCreateOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  function resetRefs() {
-    setRepos(null);
-    setReposLoading(false);
-    setReposError(false);
-    setBranchStates({});
-  }
+  const branchStatesRef = useRef<Record<string, BranchLoadState>>({});
 
   useEffect(() => {
     if (!open) return;
@@ -182,7 +278,7 @@ export function GitBranchPicker({
       setOpen(false);
     }
     function onKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape' && !createOpen) setOpen(false);
     }
     document.addEventListener('mousedown', onPointer);
     document.addEventListener('keydown', onKey);
@@ -190,7 +286,7 @@ export function GitBranchPicker({
       document.removeEventListener('mousedown', onPointer);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [createOpen, open]);
 
   useEffect(() => {
     if (!copied) return;
@@ -198,60 +294,47 @@ export function GitBranchPicker({
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  // Linked refs gate the trigger, so resolve them as soon as the host mounts.
   useEffect(() => {
-    if (!teamId) {
-      resetRefs();
-      return;
-    }
+    branchStatesRef.current = branchStates;
+  }, [branchStates]);
+
+  // Resolve configured refs and shared options in parallel. The trigger stays
+  // visible while loading or when no options exist so users can create one.
+  useEffect(() => {
     const controller = new AbortController();
     setReposError(false);
     setReposLoading(true);
     setBranchStates({});
 
-    void fetchGitRefGroups(teamId, controller.signal)
-      .then((groups) => {
+    async function loadRepositories() {
+      try {
+        const requests: Array<Promise<GitBranchRepositoryGroup[]>> = [
+          fetchSharedOptions(controller.signal),
+        ];
+        if (isTeamProject && teamId) {
+          requests.push(fetchGitRefGroups(teamId, controller.signal));
+        }
+        const results = await Promise.all(requests);
         if (controller.signal.aborted) return;
-        setRepos(groups);
+        setRepos(mergeRepositoryGroups(results.flat()));
         setReposError(false);
-      })
-      .catch(() => {
+      } catch {
         if (controller.signal.aborted) return;
         setRepos([]);
         setReposError(true);
-      })
-      .finally(() => {
+      } finally {
         if (!controller.signal.aborted) setReposLoading(false);
-      });
+      }
+    }
 
+    void loadRepositories();
     return () => controller.abort();
-  }, [teamId]);
-
-  // Opening refreshes configured refs without hiding a known non-empty picker.
-  // A failed refresh hides the trigger so stale repositories are not offered.
-  useEffect(() => {
-    if (!open || !teamId) return;
-    const controller = new AbortController();
-    setReposError(false);
-
-    void fetchGitRefGroups(teamId, controller.signal)
-      .then((groups) => {
-        if (controller.signal.aborted) return;
-        setRepos(groups);
-        setBranchStates({});
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return;
-        setReposError(true);
-      });
-
-    return () => controller.abort();
-  }, [open, teamId]);
+  }, [isTeamProject, repositoryRequest, teamId]);
 
   useEffect(() => {
     if (!open || reposError) return;
     if (!repos) return;
-    const groups = repos.filter((repo) => !branchStates[repo.key]);
+    const groups = repos.filter((repo) => !branchStatesRef.current[repo.key]);
     if (groups.length === 0) return;
     const controller = new AbortController();
     setBranchStates((current) => {
@@ -283,11 +366,21 @@ export function GitBranchPicker({
       }));
     }));
     return () => controller.abort();
-  }, [open, repos, reposError, branchStates]);
+  }, [open, repos, reposError]);
+
+  const existingRepositories = useMemo<ExistingGitRepository[]>(() => {
+    if (!repos) return [];
+    return repos.flatMap((repo) => repo.configuredBranches.map((branch) => ({
+      repositoryUrl: repo.repositoryUrl,
+      branch,
+    })));
+  }, [repos]);
 
   function selectBranch(repo: GitBranchRepositoryGroup, branch: string) {
     const configuredIndex = repo.configuredBranches.indexOf(branch);
-    const gitRefId = (configuredIndex >= 0 ? repo.refIds[configuredIndex] : repo.refIds[0]) ?? undefined;
+    const source = configuredIndex >= 0 ? repo.branchSources[configuredIndex] : 'shared';
+    const owner = configuredIndex >= 0 ? repo.ownerIds[configuredIndex] : '';
+    const gitRefId = source === 'team' && owner ? owner : undefined;
     onChange({
       repositoryUrl: repo.repositoryUrl,
       branch,
@@ -306,11 +399,6 @@ export function GitBranchPicker({
 
   const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
-
-  // The trigger only exists once the project is known to have linked refs.
-  if (!teamId || repos === null || reposLoading || reposError || repos.length === 0) {
-    return null;
-  }
 
   return (
     <div
@@ -343,7 +431,7 @@ export function GitBranchPicker({
         />
       </button>
 
-      {open ? (
+      {open && !createOpen ? (
         <div
           className={`${styles.panel}${placement === 'up' ? ` ${styles.panelUp}` : ''}`}
           role="menu"
@@ -352,77 +440,104 @@ export function GitBranchPicker({
           data-placement={placement}
         >
           <div className={styles.repoList}>
-            {repos.map((repo) => {
-              const state = branchStates[repo.key];
-              const options = Array.from(new Set([
-                ...repo.configuredBranches,
-                ...(state?.branches ?? []),
-              ]));
-              const branchPending = !state || state.status === 'loading';
-              return (
-                <div
-                  key={repo.key}
-                  className={styles.repoGroup}
-                  data-testid="git-branch-repo-group"
-                >
-                  <div className={styles.repoHeader} title={repo.repositoryUrl}>
-                    {repositoryName(repo.repositoryUrl)}
-                  </div>
-                  {options.length === 0 ? (
-                    <div className={styles.empty}>
-                      {branchPending
-                        ? t('homeGitBranch.branchesLoading')
-                        : state?.status === 'error'
-                          ? t('homeGitBranch.branchesLoadFailed')
-                          : t('homeGitBranch.branchesEmpty')}
+            {reposLoading && repos === null ? (
+              <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
+            ) : reposError ? (
+              <div className={styles.empty}>{t('homeGitBranch.reposLoadFailed')}</div>
+            ) : repos?.length === 0 ? (
+              <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>
+            ) : (
+              repos?.map((repo) => {
+                const state = branchStates[repo.key];
+                const options = Array.from(new Set([
+                  ...repo.configuredBranches,
+                  ...(state?.branches ?? []),
+                ]));
+                const branchPending = !state || state.status === 'loading';
+                return (
+                  <div
+                    key={repo.key}
+                    className={styles.repoGroup}
+                    data-testid="git-branch-repo-group"
+                  >
+                    <div className={styles.repoHeader} title={repo.repositoryUrl}>
+                      {repositoryName(repo.repositoryUrl)}
                     </div>
-                  ) : (
-                    options.map((branch) => {
-                      const isSelected = selectedRepositoryKey === repo.key
-                        && value?.branch === branch;
-                      return (
-                        <button
-                          key={branch}
-                          type="button"
-                          role="menuitem"
-                          className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
-                          aria-current={isSelected ? 'true' : undefined}
-                          data-testid="git-branch-item"
-                          title={branch}
-                          onClick={() => selectBranch(repo, branch)}
-                        >
-                          <Icon name="fork" size={14} className={styles.itemIcon} />
-                          <span className={styles.itemLabel}>{branch}</span>
-                          {isSelected ? (
-                            <Icon name="check" size={13} className={styles.itemActiveIcon} />
-                          ) : null}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              );
-            })}
+                    {options.length === 0 ? (
+                      <div className={styles.empty}>
+                        {branchPending
+                          ? t('homeGitBranch.branchesLoading')
+                          : state?.status === 'error'
+                            ? t('homeGitBranch.branchesLoadFailed')
+                            : t('homeGitBranch.branchesEmpty')}
+                      </div>
+                    ) : (
+                      options.map((branch) => {
+                        const isSelected = selectedRepositoryKey === repo.key
+                          && value?.branch === branch;
+                        return (
+                          <button
+                            key={branch}
+                            type="button"
+                            role="menuitem"
+                            className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
+                            aria-current={isSelected ? 'true' : undefined}
+                            data-testid="git-branch-item"
+                            title={branch}
+                            onClick={() => selectBranch(repo, branch)}
+                          >
+                            <Icon name="fork" size={14} className={styles.itemIcon} />
+                            <span className={styles.itemLabel}>{branch}</span>
+                            {isSelected ? (
+                              <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                            ) : null}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
+          <div className={styles.divider} aria-hidden />
+          <button
+            type="button"
+            role="menuitem"
+            className={styles.item}
+            data-testid="git-branch-new-repository"
+            onClick={() => setCreateOpen(true)}
+          >
+            <Icon name="plus" size={14} className={styles.itemIcon} />
+            <span className={styles.itemLabel}>{t('homeGitBranch.newRepository')}</span>
+          </button>
           {value ? (
-            <>
-              <div className={styles.divider} aria-hidden />
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.item}
-                data-testid="git-branch-clear"
-                onClick={() => {
-                  onChange(null);
-                  setOpen(false);
-                }}
-              >
-                <Icon name="close" size={14} className={styles.itemIcon} />
-                <span className={styles.itemLabel}>{t('homeGitBranch.clear')}</span>
-              </button>
-            </>
+            <button
+              type="button"
+              role="menuitem"
+              className={styles.item}
+              data-testid="git-branch-clear"
+              onClick={() => {
+                onChange(null);
+                setOpen(false);
+              }}
+            >
+              <Icon name="close" size={14} className={styles.itemIcon} />
+              <span className={styles.itemLabel}>{t('homeGitBranch.clear')}</span>
+            </button>
           ) : null}
         </div>
+      ) : null}
+
+      {createOpen ? (
+        <CreateGitRepositoryDialog
+          teamId={teamId}
+          isTeamProject={isTeamProject}
+          workspaceContext={workspaceContext}
+          existingRepositories={existingRepositories}
+          onClose={() => setCreateOpen(false)}
+          onCreated={() => setRepositoryRequest((token) => token + 1)}
+        />
       ) : null}
     </div>
   );

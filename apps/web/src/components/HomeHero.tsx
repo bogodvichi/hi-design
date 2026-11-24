@@ -373,8 +373,22 @@ function FolderContextTag({ active }: { active: boolean }) {
         className="home-hero__folder-tag-close"
         aria-label="clear"
        onClick={() => {
-        localStorage.removeItem(FOLDER_CONTEXT_KEY);
-        setCtx(null);
+        const next = ctx?.workspaceId
+          ? {
+              workspaceId: ctx.workspaceId,
+              ...(ctx.workspaceName ? { workspaceName: ctx.workspaceName } : {}),
+              folderId: null,
+              suppressFolderTag: true,
+            }
+          : null;
+        try {
+          if (next) {
+            localStorage.setItem(FOLDER_CONTEXT_KEY, JSON.stringify(next));
+          } else {
+            localStorage.removeItem(FOLDER_CONTEXT_KEY);
+          }
+        } catch { /* ignore */ }
+        setCtx(next);
         window.dispatchEvent(new Event('od:folder-context-changed'));
      }}
   >
@@ -501,10 +515,15 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   // git refs are per-team, so the branch panel reads that id (falling back to
   // the current workspace) the same way the working-dir picker does.
   const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
+  const selectedProjectIsTeam = Boolean(
+    homeFolderWorkspaceId && teamWorkspaceIds?.includes(homeFolderWorkspaceId),
+  );
   useEffect(() => {
     function syncHomeFolderWorkspaceId() {
       if (taskDraft) {
-        setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
+        setHomeFolderWorkspaceId(
+          defaultSelectedProject?.workspaceId?.trim() || workspaceContext?.workspaceId || null,
+        );
         return;
       }
       try {
@@ -522,7 +541,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       window.removeEventListener('storage', syncHomeFolderWorkspaceId);
       window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspaceId);
     };
-  }, [taskDraft, workspaceContext?.workspaceId]);
+  }, [
+    taskDraft,
+    workspaceContext?.workspaceId,
+    defaultSelectedProject?.workspaceId,
+  ]);
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
@@ -1582,7 +1605,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             />
           </div>
         </ComposerSurfaceEditor>
-        <CaretFloatingLayer caret={caretRect} open={pickerOpen} placementPreference="below">
+        <CaretFloatingLayer caret={caretRect} open={pickerOpen} placementPreference={taskDraft ? 'above' : 'below'}>
           <div
             ref={mentionPickerRef}
             id="home-hero-context-picker"
@@ -1718,7 +1741,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             <ComposerPlusMenu
               workspaceContext={workspaceContext}
               triggerTestId="home-hero-plus-trigger"
-              placementPreference="down"
+              placementPreference={taskDraft ? 'up' : 'down'}
               onOpen={() =>
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1976,6 +1999,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               workingDir={workingDir}
               recentDirs={recentDirs}
               enableProjectSelection
+              placement={taskDraft ? 'up' : 'down'}
               onOpenNewTeam={onOpenNewTeam}
               defaultSelectedProject={defaultSelectedProject}
               onClearProjectSelection={() => onChangeDefaultGitBranch?.(null)}
@@ -2009,14 +2033,17 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           <GitBranchPicker
             className="home-hero__git-branch-picker"
             value={defaultGitBranch}
-            teamId={homeFolderWorkspaceId ?? ''}
+            teamId={homeFolderWorkspaceId}
+            isTeamProject={selectedProjectIsTeam}
+            workspaceContext={workspaceContext}
             onChange={onChangeDefaultGitBranch}
+            placement={taskDraft ? 'up' : 'down'}
           />
         ) : null}
         {onDesignSystemChange && onPickWorkingDir ? (
             <span className="home-hero__workdir-divider" aria-hidden />
           ) : null}
-          {!taskDraft ? <FolderContextTag active={active} /> : null}
+          <FolderContextTag active={active} />
       </div>
     ) : null}
     </ComposerSurface>

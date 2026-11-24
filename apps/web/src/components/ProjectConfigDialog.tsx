@@ -12,6 +12,7 @@ import {
 import type { GitRemoteBranchesResponse, WorkspaceCollabContext } from '@open-design/contracts';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
+import { parseGitRepository } from '../lib/git-repository';
 import { userFacingError } from '../utils/userFacingError';
 import { openIrdmsProject } from './irdmsLaunch';
 import { notifyToast } from './toast-context';
@@ -102,8 +103,6 @@ interface GitRepository extends GitRepositoryDraft {
 
 const GIT_REF_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type ParsedGitRepository = Pick<GitRepository, 'name' | 'provider'>;
-
 function toGitRefId(value: unknown): string | null {
   if (typeof value === 'string' && GIT_REF_UUID_PATTERN.test(value.trim())) return value.trim();
   return null;
@@ -160,49 +159,6 @@ function toGitRefCheck(payload: unknown): GitRefCheckState {
   if (available.available === true) return { status: 'available' };
   if (available.available === false) return { status: 'unavailable' };
   return { status: 'error' };
-}
-
-function parseGitRepository(value: string): ParsedGitRepository | null {
-  const input = value.trim();
-  if (!input) return null;
-
-  let normalized = input;
-  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
-  const scpHost = scpLikeMatch?.[2];
-  const scpPath = scpLikeMatch?.[3];
-  if (input.startsWith('ssh://')) {
-    normalized = input.replace(/^ssh:\/\//i, 'https://');
-  } else if (scpHost && scpPath?.includes('/')) {
-    normalized = `https://${scpHost}/${scpPath}`;
-  }
-
-  let url: URL;
-  try {
-    url = new URL(normalized);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'https:') return null;
-
-  const pathParts = url.pathname.split('/').filter(Boolean);
-  if (pathParts.length < 2) return null;
-  const repositoryName = pathParts.at(-1)!.replace(/\.git$/i, '');
-  const owner = pathParts.at(-2);
-  if (!owner || !repositoryName) return null;
-
-  const host = url.hostname.toLowerCase();
-  const provider = host.includes('github')
-    ? 'GitHub'
-    : host.includes('gitlab')
-      ? 'GitLab'
-      : host.includes('gitee')
-        ? 'Gitee'
-        : host;
-
-  return {
-    name: `${owner} / ${repositoryName}`,
-    provider,
-  };
 }
 
 interface Props {

@@ -9,6 +9,7 @@ import type { RegisterChatRoutesDeps } from './routes/chat.js';
 import type { RegisterDeployRoutesDeps, RegisterDeploymentCheckRoutesDeps } from './routes/deploy.js';
 import type { RegisterFinalizeRoutesDeps, RegisterImportRoutesDeps, RegisterProjectExportRoutesDeps } from './import-export-routes.js';
 import type { RegisterGenuiRoutesDeps } from './routes/genui.js';
+import type { RegisterSharedGitRepositoryRoutesDeps } from './routes/git-repository-options.js';
 import type { RegisterHandoffRoutesDeps } from './routes/handoff.js';
 import type { RegisterHostToolsRoutesDeps } from './routes/host-tools.js';
 import type { RegisterLiveArtifactRoutesDeps } from './routes/live-artifact.js';
@@ -37,6 +38,7 @@ type AllRegisteredRouteDeps =
   & RegisterDeploymentCheckRoutesDeps
   & RegisterFinalizeRoutesDeps
   & RegisterGenuiRoutesDeps
+  & RegisterSharedGitRepositoryRoutesDeps
   & RegisterHandoffRoutesDeps
   & RegisterHostToolsRoutesDeps
   & RegisterImportRoutesDeps

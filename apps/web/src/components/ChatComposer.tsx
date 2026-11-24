@@ -3597,19 +3597,19 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 void clearWorkingDir();
               }}
             />
-            {projectId ? (
-              <GitBranchPicker
-                className="composer-git-branch-picker"
-                value={projectMetadata?.defaultGitBranch ?? null}
-                teamId={workspaceContext?.workspaceId ?? ''}
-                placement="up"
-                readOnly={conversationStarted && Boolean(projectMetadata?.defaultGitBranch)}
-                onCopyFeedback={(copied) => {
-                  onShowToast?.(copied ? t('homeGitBranch.copied') : t('homeGitBranch.copyFailed'));
-                }}
-                onChange={(value) => void setDefaultGitBranch(value)}
-              />
-            ) : null}
+            <GitBranchPicker
+              className="composer-git-branch-picker"
+              value={projectMetadata?.defaultGitBranch ?? null}
+              teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
+              isTeamProject={workspaceContext?.workspaceType === 'team'}
+              workspaceContext={workspaceContext}
+              placement="up"
+              readOnly={streaming}
+              onCopyFeedback={(copied) => {
+                onShowToast?.(copied ? t('homeGitBranch.copied') : t('homeGitBranch.copyFailed'));
+              }}
+              onChange={(value) => void setDefaultGitBranch(value)}
+            />
           </div>
         </ComposerSurface>
         {uploadError ? <span className="composer-hint">{uploadError}</span> : null}

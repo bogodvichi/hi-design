@@ -210,7 +210,17 @@ export interface ProjectDefaultGitBranch {
   branch: string;
   /** Canonical HDW git-ref row UUID the branch was picked from, when known. */
   gitRefId?: string;
+  /**
+   * `pending` keeps legacy project output at the outer task root until the
+   * next conversation activates its managed Git worktree. `switching` keeps
+   * the existing worktree and its outputs while the next conversation moves
+   * the admin path to the newly selected repository and branch. Absent state
+   * means the pre-existing `active` behavior for backward compatibility.
+   */
+  worktreeState?: ProjectGitWorktreeState;
 }
+
+export type ProjectGitWorktreeState = 'pending' | 'switching' | 'active';
 
 export interface ProjectMetadata {
   /** Source-tracked copies of project-library materials already brought into this session. */

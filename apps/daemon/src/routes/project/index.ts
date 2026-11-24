@@ -79,9 +79,7 @@ import {
 } from '../../project-locations.js';
 import { parseOrchestratorWorkspace } from '../../workspace-contract.js';
 import {
-  prepareProjectGitWorktree,
   removeProjectGitWorktree,
-  type PrepareProjectGitWorktreeResult,
 } from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
 import { workspaceProjectGroupCountProperties } from './analytics.js';
@@ -1947,6 +1945,48 @@ function normalizePendingPrompt(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+function isSameProjectGitBranchSelection(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  return String(left.repositoryUrl ?? '').trim()
+    === String(right.repositoryUrl ?? '').trim()
+    && String(left.branch ?? '').trim() === String(right.branch ?? '').trim()
+    && String(left.gitRefId ?? '') === String(right.gitRefId ?? '');
+}
+
+function normalizeProjectMetadataGitWorktreeState(
+  metadata: Record<string, unknown>,
+  existingMetadata: ProjectMetadata | null | undefined,
+): Record<string, unknown> {
+  const branch = metadata.defaultGitBranch;
+  if (!branch || typeof branch !== 'object') return metadata;
+  const currentBranch = branch as Record<string, unknown>;
+
+  const existingBranch = existingMetadata?.defaultGitBranch;
+  const existingWorktreeState = existingBranch?.worktreeState
+    ?? (existingBranch ? 'active' : 'pending');
+  const worktreeState = isSameProjectGitBranchSelection(currentBranch, existingBranch)
+    ? existingWorktreeState
+    : (existingWorktreeState === 'pending' ? 'pending' : 'switching');
+  return {
+    ...metadata,
+    defaultGitBranch: { ...currentBranch, worktreeState },
+  };
+}
+
+function markNewProjectGitWorktreePending(
+  metadata: Record<string, unknown>,
+): Record<string, unknown> {
+  const branch = metadata?.defaultGitBranch;
+  if (!branch || typeof branch !== 'object') return metadata;
+  const currentBranch = branch as Record<string, unknown>;
+  return {
+    ...metadata,
+    defaultGitBranch: { ...currentBranch, worktreeState: 'pending' },
+  };
+}
+
 function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, unknown> {
   const sourceMetadata =
     sourceProject?.metadata && typeof sourceProject.metadata === 'object'
@@ -1956,6 +1996,15 @@ function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, un
   delete sourceMetadata.projectLocationId;
   delete sourceMetadata.fromTrustedPicker;
   delete sourceMetadata.orchestratorWorkspace;
+  if (
+    sourceMetadata.defaultGitBranch
+    && typeof sourceMetadata.defaultGitBranch === 'object'
+  ) {
+    sourceMetadata.defaultGitBranch = {
+      ...sourceMetadata.defaultGitBranch as Record<string, unknown>,
+      worktreeState: 'pending',
+    };
+  }
   return {
     ...sourceMetadata,
     sourceProjectId: sourceProject.id,
@@ -5007,21 +5056,17 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             ...(exampleBinding ? { exampleBinding } : {}),
           }
        : baseProjectMetadata;
+      const pendingProjectMetadata = markNewProjectGitWorktreePending(
+        projectMetadata as Record<string, unknown>,
+      );
       const resolveBody =
         explicitPlugin ? (req.body as Record<string, unknown>) : null;
       let project;
-      let preparedWorktree: PrepareProjectGitWorktreeResult | null = null;
       const pluginResolutionState: {
         snapshot: ResolveSnapshotOk | null;
         failure: ResolveSnapshotError | null;
       } = { snapshot: null, failure: null };
       try {
-        preparedWorktree = await prepareProjectGitWorktree({
-          metadata: projectMetadata as ProjectMetadata | null,
-          projectId: id,
-          projectsRoot: PROJECTS_DIR,
-          dataDir: RUNTIME_DATA_DIR,
-        });
         if (externalProjectDir) {
           await writeProjectManifest(externalProjectDir, {
             schemaVersion: 1,
@@ -5065,7 +5110,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             skillId: normalizedSkillId,
             designSystemId: normalizedDesignSystemId,
             pendingPrompt: pendingPrompt || null,
-            metadata: projectMetadata,
+            metadata: pendingProjectMetadata,
             customInstructions:
               typeof customInstructions === 'string'
                 ? customInstructions
@@ -5117,13 +5162,6 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         // any manifest or database transaction failure.
         if (externalProjectDir) {
           await rm(externalProjectDir, { recursive: true, force: true }).catch(() => {});
-        } else if (preparedWorktree) {
-          await removeProjectGitWorktree({
-            metadata: projectMetadata as ProjectMetadata | null,
-            projectId: id,
-            projectsRoot: PROJECTS_DIR,
-            dataDir: RUNTIME_DATA_DIR,
-          }).catch(() => {});
         }
         if (pluginResolutionState.failure) {
           return res
@@ -6550,12 +6588,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
         patch.metadata = accumulateUsedSkillIds(metaForAccum, [patch.skillId]);
       }
       if (patch.metadata && typeof patch.metadata === 'object') {
-        await prepareProjectGitWorktree({
-          metadata: patch.metadata,
-          projectId: req.params.id,
-          projectsRoot: PROJECTS_DIR,
-          dataDir: RUNTIME_DATA_DIR,
-        });
+        patch.metadata = normalizeProjectMetadataGitWorktreeState(
+          patch.metadata,
+          patchProject?.metadata,
+        );
       }
       const project = updateProject(db, req.params.id, patch);
       if (!project)

@@ -7,9 +7,15 @@ import { useT } from '../i18n';
 import {
   activateDefaultWorkspace,
   readWorkspaceDirectoryForCurrentGeneration,
+  TEAM_PROJECTS_CHANGED_EVENT,
   useSharedSpaceTeamId,
+  WORKSPACE_CONTEXT_REFRESH_EVENT,
 } from '../collab/useWorkspaceContext';
 import { Icon } from './Icon';
+import {
+  fetchProjectFolderIndex,
+  type ProjectFolderNode,
+} from './project-picker-data';
 import styles from './WorkingDirPicker.module.css';
 
 interface Props {
@@ -67,6 +73,68 @@ const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
 interface HomeFolderContext {
   workspaceId?: string;
   workspaceName?: string;
+  folderId?: string | null;
+  folderPath?: string;
+  suppressFolderTag?: boolean;
+}
+
+interface FolderTreeState {
+  status: 'loading' | 'ready' | 'error';
+  folders: ProjectFolderNode[];
+}
+
+interface FolderCacheEntry {
+  folders: ProjectFolderNode[];
+  fetchedAt: number;
+}
+
+// Folder/group trees are several requests per workspace. Keep the resolved
+// index hot across mounts and revalidate it when the relevant spaces change.
+const FOLDER_INDEX_TTL_MS = 30_000;
+const folderIndexCache = new Map<string, FolderCacheEntry>();
+const folderIndexInflight = new Map<string, Promise<ProjectFolderNode[]>>();
+
+function isPersonalWorkspace(item: WorkspaceDirectoryItem): boolean {
+  return item.workspaceType === 'personal';
+}
+
+function clearFolderIndexCache(): void {
+  folderIndexCache.clear();
+  folderIndexInflight.clear();
+}
+
+async function readFolderIndex(item: WorkspaceDirectoryItem): Promise<ProjectFolderNode[]> {
+  const key = item.workspaceId;
+  const cache = folderIndexCache.get(key);
+  if (cache && Date.now() - cache.fetchedAt < FOLDER_INDEX_TTL_MS) return cache.folders;
+  let request = folderIndexInflight.get(key);
+  if (!request) {
+    request = fetchProjectFolderIndex(item)
+      .then((folders) => {
+        folderIndexCache.set(key, { folders, fetchedAt: Date.now() });
+        return folders;
+      })
+      .finally(() => {
+        folderIndexInflight.delete(key);
+      });
+    folderIndexInflight.set(key, request);
+  }
+  return request;
+}
+
+function folderPathFor(folders: ProjectFolderNode[], folderId: string): string {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  const names: string[] = [];
+  let current = byId.get(folderId);
+  while (current) {
+    names.unshift(current.name);
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  return names.join(' / ') || folderId;
+}
+
+function descendantsOf(folders: ProjectFolderNode[], parentId: string): ProjectFolderNode[] {
+  return folders.filter((folder) => folder.parentId === parentId);
 }
 
 /**
@@ -101,6 +169,8 @@ export function WorkingDirPicker({
   const [spacesLoading, setSpacesLoading] = useState(false);
   const [spacesError, setSpacesError] = useState(false);
   const [selectedSpace, setSelectedSpace] = useState<HomeFolderContext | null>(null);
+  const [expandedWorkspaces, setExpandedWorkspaces] = useState<Set<string>>(() => new Set());
+  const [folderStates, setFolderStates] = useState<Record<string, FolderTreeState>>({});
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const defaultSelectionRef = useRef<HomeFolderContext | null>(null);
@@ -147,6 +217,39 @@ export function WorkingDirPicker({
       window.removeEventListener('od:folder-context-changed', syncSelectedSpace);
     };
   }, [enableProjectSelection, defaultSelectedProject?.workspaceId, defaultSelectedProject?.workspaceName]);
+
+  useEffect(() => {
+    function invalidateFolderTrees() {
+      clearFolderIndexCache();
+      if (!enableProjectSelection) return;
+      setFolderStates((states) => Object.fromEntries(Object.keys(states).map((key) => (
+        [key, { status: 'loading', folders: [] } satisfies FolderTreeState]
+      ))));
+      expandedWorkspaces.forEach((workspaceId) => {
+        const item = spaces?.find((candidate) => candidate.workspaceId === workspaceId);
+        if (!item) return;
+        void readFolderIndex(item)
+          .then((folders) => {
+            setFolderStates((states) => ({
+              ...states,
+              [workspaceId]: { status: 'ready', folders },
+            }));
+          })
+          .catch(() => {
+            setFolderStates((states) => ({
+              ...states,
+              [workspaceId]: { status: 'error', folders: [] },
+            }));
+          });
+      });
+    }
+    window.addEventListener(TEAM_PROJECTS_CHANGED_EVENT, invalidateFolderTrees);
+    window.addEventListener(WORKSPACE_CONTEXT_REFRESH_EVENT, invalidateFolderTrees);
+    return () => {
+      window.removeEventListener(TEAM_PROJECTS_CHANGED_EVENT, invalidateFolderTrees);
+      window.removeEventListener(WORKSPACE_CONTEXT_REFRESH_EVENT, invalidateFolderTrees);
+    };
+  }, [enableProjectSelection, expandedWorkspaces, spaces]);
 
   useEffect(() => {
     if (!open) {
@@ -217,6 +320,13 @@ export function WorkingDirPicker({
     }
   }
 
+  function writeFolderContext(context: HomeFolderContext) {
+    try {
+      localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify(context));
+    } catch { /* ignore */ }
+    window.dispatchEvent(new Event('od:folder-context-changed'));
+  }
+
   function selectSpace(item: WorkspaceDirectoryItem) {
     if (!enableProjectSelection) return;
     if (selectedSpace?.workspaceId === item.workspaceId) return;
@@ -225,17 +335,86 @@ export function WorkingDirPicker({
       workspaceId: item.workspaceId,
       workspaceName: item.workspaceName,
     });
+    writeFolderContext({
+      workspaceId: item.workspaceId,
+      workspaceName: item.workspaceName,
+      folderId: null,
+      folderPath: item.workspaceName,
+      suppressFolderTag: true,
+    });
+    setOpen(false);
+  }
+
+  function selectPersonalRoot() {
+    if (!enableProjectSelection) return;
+    if (workingDir && onClear) onClear();
+    defaultSelectionActiveRef.current = false;
+    setSelectedSpace(null);
     try {
-      localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify({
-        workspaceId: item.workspaceId,
-        workspaceName: item.workspaceName,
-        folderId: null,
-        folderPath: item.workspaceName,
-        suppressFolderTag: true,
-      }));
+      localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
     } catch { /* ignore */ }
     window.dispatchEvent(new Event('od:folder-context-changed'));
     setOpen(false);
+  }
+
+  function selectFolder(item: WorkspaceDirectoryItem, folder: ProjectFolderNode) {
+    if (!enableProjectSelection) return;
+    const personal = isPersonalWorkspace(item);
+    const folders = folderStates[item.workspaceId]?.folders ?? [];
+    const folderPath = folderPathFor(folders, folder.id);
+    if (personal && !selectedSpace?.workspaceId && selectedSpace?.folderId === folder.id) return;
+    if (!personal
+      && selectedSpace?.workspaceId === item.workspaceId
+      && selectedSpace?.folderId === folder.id) return;
+    if (workingDir && onClear) onClear();
+    if (personal) {
+      const next = { folderId: folder.id, folderPath };
+      setSelectedSpace(next);
+      writeFolderContext(next);
+    } else {
+      const next = {
+        workspaceId: item.workspaceId,
+        workspaceName: item.workspaceName,
+        folderId: folder.id,
+        folderPath,
+      };
+      setSelectedSpace(next);
+      writeFolderContext(next);
+    }
+    setOpen(false);
+  }
+
+  function toggleWorkspaceFolders(item: WorkspaceDirectoryItem) {
+    if (!enableProjectSelection) return;
+    setExpandedWorkspaces((current) => {
+      const next = new Set(current);
+      if (next.has(item.workspaceId)) {
+        next.delete(item.workspaceId);
+        return next;
+      }
+      next.add(item.workspaceId);
+      const cached = folderIndexCache.get(item.workspaceId);
+      setFolderStates((states) => ({
+        ...states,
+        [item.workspaceId]: cached
+          ? { status: 'ready', folders: cached.folders }
+          : { status: 'loading', folders: [] },
+      }));
+      void readFolderIndex(item)
+        .then((folders) => {
+          setFolderStates((states) => ({
+            ...states,
+            [item.workspaceId]: { status: 'ready', folders },
+          }));
+        })
+        .catch(() => {
+          setFolderStates((states) => ({
+            ...states,
+            [item.workspaceId]: { status: 'error', folders: [] },
+          }));
+        });
+      return next;
+    });
   }
 
   const visibleSpaces = useMemo(() => (spaces ?? []).filter((item) => (
@@ -247,6 +426,7 @@ export function WorkingDirPicker({
   )), [spaces, sharedSpaceTeamId]);
 
   const triggerLabel = (enableProjectSelection ? selectedSpace?.workspaceName : null)
+    ?? (enableProjectSelection && !selectedSpace?.workspaceId ? selectedSpace?.folderPath : null)
     ?? (workingDir ? basename(workingDir) : null);
 
   return (
@@ -313,24 +493,95 @@ export function WorkingDirPicker({
                     .filter((item) => item.workspaceName.toLowerCase().includes(query.trim().toLowerCase()))
                     .map((item) => {
                       const isSelected = item.workspaceId === selectedSpace?.workspaceId;
+                      const expanded = expandedWorkspaces.has(item.workspaceId);
+                      const folderState = folderStates[item.workspaceId];
+                      const rootSelected = isSelected && !selectedSpace?.folderId;
+                      const personal = isPersonalWorkspace(item);
+                      const children = folderState?.status === 'ready'
+                        ? descendantsOf(folderState.folders, null)
+                        : [];
+
+                      function renderFolder(folder: ProjectFolderNode, depth: number) {
+                        const folderSelected = personal
+                          ? !selectedSpace?.workspaceId && selectedSpace?.folderId === folder.id
+                          : selectedSpace?.workspaceId === item.workspaceId
+                            && selectedSpace?.folderId === folder.id;
+                        return (
+                          <div key={`${item.workspaceId}:folder:${folder.id}`}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className={`${styles.folderItem}${folderSelected ? ` ${styles.itemActive}` : ''}`}
+                              aria-current={folderSelected ? 'true' : undefined}
+                              disabled={folderSelected}
+                              data-testid="working-dir-folder-item"
+                              title={folder.name}
+                              style={{ paddingLeft: 22 + depth * 14 }}
+                              onClick={() => selectFolder(item, folder)}
+                            >
+                              <Icon name="folder" size={13} className={styles.itemIcon} />
+                              <span>{folder.name}</span>
+                              {folderSelected ? (
+                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                              ) : null}
+                            </button>
+                            {descendantsOf(folderState?.folders ?? [], folder.id).map(
+                              (child) => renderFolder(child, depth + 1),
+                            )}
+                          </div>
+                        );
+                      }
+
                       return (
-                        <button
+                        <div
                           key={`${item.workspaceId}:${item.workspaceMemberId}`}
-                          type="button"
-                          role="menuitem"
-                          className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
-                          aria-current={isSelected ? 'true' : undefined}
-                          disabled={isSelected}
-                          data-testid="working-dir-space-item"
-                          title={item.workspaceName}
-                          onClick={() => selectSpace(item)}
+                          data-testid="working-dir-space-row"
                         >
-                          <Icon name="layers-filled" size={14} className={styles.itemIcon} />
-                          <span>{item.workspaceName}</span>
-                          {isSelected ? (
-                            <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                          <div className={styles.spaceRow}>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className={`${styles.item}${rootSelected ? ` ${styles.itemActive}` : ''}${personal ? ` ${styles.personalItem}` : ''}`}
+                              aria-current={rootSelected ? 'true' : undefined}
+                              disabled={rootSelected}
+                              data-testid="working-dir-space-item"
+                              title={item.workspaceName}
+                              onClick={() => (personal ? selectPersonalRoot() : selectSpace(item))}
+                            >
+                              <Icon name={personal ? 'user' : 'layers-filled'} size={14} className={styles.itemIcon} />
+                              <span>{item.workspaceName}</span>
+                              {rootSelected ? (
+                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                              ) : null}
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.expandToggle}
+                              aria-label={expanded ? t('homeWorkingDir.collapseFolders') : t('homeWorkingDir.expandFolders')}
+                              aria-expanded={expanded}
+                              data-testid="working-dir-folder-toggle"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleWorkspaceFolders(item);
+                              }}
+                            >
+                              <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={12} />
+                            </button>
+                          </div>
+                          {expanded ? (
+                            <div data-testid="working-dir-folder-tree">
+                              {folderState?.status === 'loading' ? (
+                                <div className={styles.empty}>{t('homeWorkingDir.foldersLoading')}</div>
+                              ) : folderState?.status === 'error' ? (
+                                <div className={styles.empty}>{t('homeWorkingDir.foldersError')}</div>
+                              ) : children.length === 0 ? (
+                                <div className={styles.empty}>{t('homeWorkingDir.foldersEmpty')}</div>
+                              ) : (
+                                children.map((folder) => renderFolder(folder, 0))
+                              )}
+                            </div>
                           ) : null}
-                        </button>
+                        </div>
                       );
                     })
                 )}
