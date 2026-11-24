@@ -10,8 +10,8 @@ import { notifyToast } from './toast-context';
 import { downloadLibraryItem, WorkspaceLibraryDialog, type LibraryAction } from './WorkspaceLibraryDialogs';
 import { loadWorkspaceLibrary, saveWorkspaceLibrary } from './workspace-library-api';
 import {
-  formatLibrarySize, libraryDescendants, readLibrarySession, writeLibrarySession,
-  type LibraryKind, type WorkspaceLibraryItem,
+  formatLibrarySize, libraryChildren, libraryDescendants, readLibrarySession, readLibrarySort,
+  writeLibrarySession, writeLibrarySort, type LibraryKind, type LibrarySort, type WorkspaceLibraryItem,
 } from './workspace-library-model';
 import styles from './WorkspaceLibraryPanel.module.css';
 import teamStyles from './TeamSpaceView.module.css';
@@ -36,7 +36,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<Category>('all');
   const [selection, setSelection] = useState<string[]>([]);
-  const [sort, setSort] = useState<{ key: 'name' | 'updatedAt'; descending: boolean }>({ key: 'updatedAt', descending: true });
+  const [sort, setSort] = useState(() => readLibrarySort(scope));
   const [action, setAction] = useState<LibraryAction | null>(null);
   const [menu, setMenu] = useState<{ item: WorkspaceLibraryItem; left: number; top: number } | null>(null);
   const [filterMenu, setFilterMenu] = useState<{ left: number; top: number } | null>(null);
@@ -60,28 +60,10 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
   const scopedItems = context?.memberStatus === 'active' && context.lifecycleState === 'active' ? items.filter(item => !item.deletedAt) : [];
   const candidates = scopedItems.filter(matches);
   const filtered = candidates.filter(item => category === 'all' || item.kind === category);
-  const compare = (a: WorkspaceLibraryItem, b: WorkspaceLibraryItem) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
-    || Number(b.kind === 'folder') - Number(a.kind === 'folder')
-    || (sort.key === 'name' ? a.name.localeCompare(b.name, locale) : a.updatedAt - b.updatedAt) * (sort.descending ? -1 : 1);
-  // Keep matching files beside their ancestors so search/category results retain their location.
-  const rowItems = new Map(filtered.map(item => [item.id, item]));
-  for (const item of filtered) {
-    let parent = scopedItems.find(candidate => candidate.id === item.parentId);
-    while (parent) {
-      rowItems.set(parent.id, parent);
-      parent = scopedItems.find(candidate => candidate.id === parent?.parentId);
-    }
-  }
-  const children = new Map<string | null, WorkspaceLibraryItem[]>();
-  for (const item of rowItems.values()) {
-    const parent = item.parentId && rowItems.has(item.parentId) ? item.parentId : null;
-    const siblings = children.get(parent) ?? [];
-    siblings.push(item);
-    children.set(parent, siblings);
-  }
+  const children = libraryChildren(scopedItems, filtered, locale, sort);
   const rows: { item: WorkspaceLibraryItem; depth: number }[] = [];
   function appendRows(parent: string | null, depth: number) {
-    for (const item of (children.get(parent) ?? []).sort(compare)) {
+    for (const item of children.get(parent) ?? []) {
       rows.push({ item, depth });
       if (!collapsedFolders.has(item.id)) appendRows(item.id, depth + 1);
     }
@@ -148,7 +130,11 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     }
   }
   function toggle(id: string) { setSelection(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]); }
-  function sortBy(key: 'name' | 'updatedAt') { setSort(current => ({ key, descending: current.key === key ? !current.descending : key === 'updatedAt' })); }
+  function sortBy(key: LibrarySort['key']) {
+    const next = { key, descending: sort.key === key ? !sort.descending : key === 'updatedAt' };
+    writeLibrarySort(scope, next);
+    setSort(next);
+  }
   function openAction(next: LibraryAction) { if (menu) menuTrigger.current?.focus(); setMenu(null); setAction(next); }
   function typeLabel(item: WorkspaceLibraryItem) {
     if (item.kind === 'folder') return t('workspaceLibrary.folder');

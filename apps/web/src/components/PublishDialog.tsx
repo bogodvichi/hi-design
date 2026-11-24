@@ -398,6 +398,7 @@ export interface PublishToolSelection {
 
 /** What the caller receives when the user confirms an MCP publish. */
 export interface PublishMcpSelection {
+  publicationScope?: PublicationScope;
   label: string;
   description: string;
   config: string;
@@ -408,6 +409,7 @@ export interface PublishMcpSelection {
 
 /** What the caller receives when the user confirms a skill publish. */
 export interface PublishSkillSelection {
+  publicationScope?: PublicationScope;
   name: string;
   description: string;
   body: string;
@@ -1448,12 +1450,14 @@ function SkillTab({
   confirmRef,
   onCanConfirmChange,
   publicationScopeField,
+  publicationScope,
   onManagePublications,
 }: {
   onPublish: (selection: PublishSkillSelection) => void;
   confirmRef: MutableRefObject<{ canConfirm: boolean; onConfirm: () => void }>;
   onCanConfirmChange?: (canConfirm: boolean) => void;
   publicationScopeField: ReactNode;
+  publicationScope: PublicationScope | null;
   onManagePublications: () => void;
 }) {
   const t = useT();
@@ -1813,7 +1817,7 @@ function SkillTab({
         const shareContext = workspaceContext ? communitySourceContext(selectedSkill, workspaceContext) : null;
         const headers = shareContext ? workspaceProjectHeaders(shareContext) : {};
         const response = await fetch(
-          `/api/workspace/skills/${encodeURIComponent(selectedSkill.resourceId ?? selectedSkill.id)}/share?scope=public`,
+          `/api/workspace/skills/${encodeURIComponent(selectedSkill.resourceId ?? selectedSkill.id)}/share?scope=${encodeURIComponent(publicationScope ?? 'public')}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...headers },
@@ -2094,8 +2098,8 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
   const [publicationScope, setPublicationScope] = useState<PublicationScope | null>(null);
   const department = publicationDepartmentFromUserInfo(getStoredUserInfo());
   const needsScope = activeCategory === 'skill' || activeCategory === 'mcp';
-  // Department publication must never fall through to the existing public endpoints.
-  const scopeReady = !needsScope || publicationScope === 'public';
+  // Carry the chosen visibility through every publication path.
+  const scopeReady = !needsScope || publicationScope !== null;
 
   const dialogId = useId();
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -2126,7 +2130,8 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
     setPublishing(true);
 
     try {
-      await onPublish(selection);
+      await onPublish(('body' in selection || 'config' in selection) && publicationScope
+        ? { ...selection, publicationScope } : selection);
       notifyToast({ message: t('feedback.published'), tone: 'success' });
       onClose();
     } catch (error) {
@@ -2219,6 +2224,7 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
             />
           ) : activeCategory === 'skill' ? (
             <SkillTab
+              publicationScope={publicationScope}
               onManagePublications={() => { onClose(); navigate({ kind: 'home', view: 'my-publishes', tab: 'skill' }); }}
               publicationScopeField={<PublicationScopeField department={department} value={publicationScope} onChange={setPublicationScope} />}
               confirmRef={confirmRef}

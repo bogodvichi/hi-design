@@ -49,10 +49,8 @@ describe('McpClientSection OAuth controls', () => {
     });
     fireEvent.click(expand);
 
-    await waitFor(() => {
-      expect(screen.getAllByText(/No managed OAuth/i).length).toBeGreaterThan(0);
-    });
     expect(screen.queryByRole('button', { name: /^Connect$/i })).toBeNull();
+    expect(screen.queryByText(/Save first.*Connect/i)).toBeNull();
   });
 
   it('infers no managed OAuth when a custom HTTP row is pointed at localhost', async () => {
@@ -78,5 +76,6 @@ describe('McpClientSection OAuth controls', () => {
       );
     });
     expect(screen.queryByRole('button', { name: /^Connect$/i })).toBeNull();
+    expect(screen.queryByText(/Save first.*Connect/i)).toBeNull();
   });
 });

@@ -2,7 +2,7 @@
 
 import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
-import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, LibraryAsset, LibraryElementMeta, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
   Fragment,
   forwardRef,
@@ -41,7 +41,7 @@ import type {
 } from '@open-design/contracts/analytics';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
-import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists, applyLibraryAsset, fetchLibraryAssetElementHtml } from "../providers/registry";
+import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists } from "../providers/registry";
 import {
   duplicatePluginAsProject,
   patchProject,
@@ -53,14 +53,13 @@ import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, Project
 import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../comments';
 import { Icon, type IconName } from "./Icon";
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND, type PlusMenuSubmenu } from './ComposerPlusMenu';
-import { LibraryPicker } from './LibraryPicker';
+import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
 import { FigmaImportModal } from './FigmaImportModal';
 import { FigmaHelpModal } from './FigmaHelpModal';
 import {
   ProjectReferenceModal,
   type ProjectReferenceSelection,
 } from './ProjectReferenceModal';
-import { assetTitle, elementMetaOf } from './LibraryAssetMeta';
 import { WorkingDirPicker } from './WorkingDirPicker';
 import { GitBranchPicker } from './GitBranchPicker';
 import {
@@ -564,7 +563,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
   ) {
     const { locale, t } = useI18n();
     const analytics = useAnalytics();
-    const { workspaceContext, workspaceContextLoading } = useProjectCollabContext();
+    const { workspaceContext, workspaceContextLoading, writerAuthority } = useProjectCollabContext();
     const { accountGeneration = currentWorkspaceAccountGeneration() } = useWorkspaceContext();
     const viewedFilePath = activeWorkspaceContext?.kind === 'file'
       ? activeWorkspaceContext.path ?? null
@@ -627,7 +626,18 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // null = the default auto-grow min/max behavior.
     const [manualEditorHeight, setManualEditorHeight] = useState<number | null>(null);
     const nextAttachmentOrderRef = useRef(nextChatAttachmentOrder(restoredTransientDraft?.attachments ?? []));
-    const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+    const hasProjectLibrary = projectId
+      && workspaceContext?.workspaceType === 'team'
+      && !workspaceContext.isDefaultTeam
+      && !workspaceContext.isSharedSpace
+      && workspaceContext.memberStatus === 'active'
+      && workspaceContext.lifecycleState === 'active';
+    const libraryPickerScope = hasProjectLibrary && !workspaceContextLoading && !inputDisabled
+      ? JSON.stringify([accountGeneration, workspaceContext.workspaceId, workspaceContext.workspaceMemberId, projectId, draftStorageKey])
+      : null;
+    const attachLibraryPending = Boolean(hasProjectLibrary && !libraryPickerScope
+      && writerAuthority !== 'denied' && (workspaceContextLoading || writerAuthority === 'pending'));
+    const [openLibraryPickerScope, setOpenLibraryPickerScope] = useState<string | null>(null);
     const [figmaModalOpen, setFigmaModalOpen] = useState(false);
     const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
@@ -2179,70 +2189,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       }
     }
 
-    // "Select from library" (资源库): copy each chosen asset into the project's
-    // design files and stage it as an attachment chip, mirroring how the native
-    // file picker materializes uploads into the project on attach. The apply
-    // call records a provenance back-link so the registry knows the asset was
-    // consumed.
-    async function addAssetsFromLibrary(assets: LibraryAsset[]) {
-      if (assets.length === 0) return;
-      const orderStart = reserveAttachmentOrders(assets.length);
-      const id = await ensureProject();
-      if (!id) return;
-      setUploading(true);
-      setUploadError(null);
-      try {
-        const applied: ChatAttachment[] = [];
-        // Element-pick captures carry their picked node's markup; collect it so
-        // we can drop the HTML straight into the composer input (the image still
-        // attaches as a normal reference).
-        const elementBlocks: string[] = [];
-        let failed = 0;
-        for (const asset of assets) {
-          const res = await applyLibraryAsset(
-            asset.id,
-            id,
-            undefined,
-            undefined,
-            workspaceContext,
-          );
-          if (!res?.relPath) {
-            failed += 1;
-            continue;
-          }
-          applied.push({
-            path: res.relPath,
-            name: assetTitle(asset),
-            kind: asset.kind === 'image' ? 'image' : 'file',
-          });
-          const element = elementMetaOf(asset);
-          if (element?.hasHtml) {
-            const html = await fetchLibraryAssetElementHtml(asset.id);
-            if (html) elementBlocks.push(formatElementHtmlBlock(asset, element, html));
-          }
-        }
-        if (applied.length > 0) {
-          appendOrderedStagedAttachments(assignChatAttachmentOrders(applied, orderStart));
-        }
-        if (elementBlocks.length > 0) {
-          const existing = editorRef.current?.getText() ?? '';
-          editorRef.current?.insertText((existing.trim() ? '\n\n' : '') + elementBlocks.join('\n\n'));
-          editorRef.current?.focus();
-        }
-        if (failed > 0) {
-          setUploadError(
-            applied.length > 0
-              ? t('feedback.addAssetsPartial', { succeeded: applied.length, failed })
-              : t('feedback.addAssetsFailed'),
-          );
-        }
-      } catch (err) {
-        setUploadError(userFacingError(err, t, 'feedback.addAssetsFailed'));
-      } finally {
-        setUploading(false);
-      }
-    }
-
     async function uploadClipboardImagesFromAsyncClipboard() {
       if (!navigator.clipboard?.read) return false;
       try {
@@ -3503,14 +3449,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 void handleLinkLocalCodeContext();
               }}
               attachLoading={uploading}
-              onSelectFromLibrary={() => {
+              attachLibraryPending={attachLibraryPending}
+              onAttachLibraryFiles={libraryPickerScope ? () => {
                 trackChatPanelClick(analytics.track, {
                   page_name: 'chat_panel',
                   area: 'chat_panel',
                   element: 'library',
                 });
-                setLibraryPickerOpen(true);
-              }}
+                setOpenLibraryPickerScope(libraryPickerScope);
+              } : undefined}
               onImportFigma={projectId ? () => {
                 trackChatPanelClick(analytics.track, {
                   page_name: 'chat_panel',
@@ -3634,10 +3581,19 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             onClose={() => setDetailsSkill(null)}
           />
         ) : null}
-        {libraryPickerOpen ? (
-          <LibraryPicker
-            onClose={() => setLibraryPickerOpen(false)}
-            onConfirm={(assets) => addAssetsFromLibrary(assets)}
+        {projectId && workspaceContext && libraryPickerScope && openLibraryPickerScope === libraryPickerScope ? (
+          <WorkspaceLibraryAttachmentPicker
+            key={libraryPickerScope}
+            taskId={projectId}
+            workspaceContext={workspaceContext}
+            onClose={() => {
+              setOpenLibraryPickerScope(null);
+              editorRef.current?.focus();
+            }}
+            onAttach={(attachments) => {
+              const orderStart = reserveAttachmentOrders(attachments.length);
+              appendOrderedStagedAttachments(assignChatAttachmentOrders(attachments, orderStart));
+            }}
           />
         ) : null}
         {figmaModalOpen && projectId ? (
@@ -3814,31 +3770,6 @@ function buildComposerMentionEntities({
 
 function isFiniteAttachmentOrder(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-// Upper bound on element markup folded into the composer input so a huge node's
-// outerHTML can't swamp the prompt; the screenshot still attaches in full.
-const MAX_ELEMENT_HTML_CHARS = 8000;
-
-/**
- * Render a captured element's markup as a composer-input block: a one-line
- * descriptor (selector + rendered size) followed by a fenced HTML code block.
- * Used when an element-pick library asset is pulled into the chat so the user
- * sees — and can edit — the element's HTML inline before sending.
- */
-function formatElementHtmlBlock(
-  asset: LibraryAsset,
-  element: LibraryElementMeta,
-  html: string,
-): string {
-  const descriptor = element.selector || element.tag || assetTitle(asset);
-  const size = element.width && element.height ? ` · ${element.width}×${element.height}` : '';
-  const trimmed = html.trim();
-  const body =
-    trimmed.length > MAX_ELEMENT_HTML_CHARS
-      ? `${trimmed.slice(0, MAX_ELEMENT_HTML_CHARS)}\n<!-- …truncated -->`
-      : trimmed;
-  return `Captured element ${descriptor}${size}\n\n\`\`\`html\n${body}\n\`\`\``;
 }
 
 function normalizeChatAttachmentOrders(attachments: ChatAttachment[]): ChatAttachment[] {

@@ -141,6 +141,9 @@ import { deriveTabIdentityScope, UNSET_ACCOUNT_BUCKET } from './collab/tab-scope
 import { CommunityView } from './components/CommunityView';
 import { COMMUNITY_UI_VISIBLE } from './features/communityUi';
 import { seedHomeComposerPrompt } from './components/HomeView';
+import { materializeLibraryReferences } from './components/workspace-library-api';
+import { queueLibraryAttachments } from './components/workspace-library-handoff';
+import type { PendingLibraryFiles } from './components/workspace-library-model';
 import {
   createPluginUseHandoff,
   stashHomePromptHandoff,
@@ -251,6 +254,7 @@ type AppCreateProjectInput = Omit<CreateInput, 'metadata'> & {
   amrGatePrecheckWitness?: AmrBalanceGateScope;
   requestId?: string;
   pendingFiles?: File[];
+  pendingLibraryFiles?: PendingLibraryFiles;
   userWorkingDirToken?: string;
   linkedDirs?: string[] | null;
   onboardingEntry?: OnboardingEntry;
@@ -3277,6 +3281,28 @@ function AppInner() {
               : {}),
           });
         }
+        let libraryAttachmentError: string | null = null;
+        const libraryFiles = input.pendingLibraryFiles;
+        if (!workingDirHandoffFailed && libraryFiles?.items.length) {
+          try {
+            if (!createWorkspaceContext
+              || createWorkspaceContext.workspaceId !== libraryFiles.workspaceId
+              || project.workspaceId !== libraryFiles.workspaceId) {
+              throw new Error('WORKSPACE_MISMATCH');
+            }
+            const referenced = await materializeLibraryReferences(createWorkspaceContext, project.id, libraryFiles.items);
+            firstMessageAttachments = [...firstMessageAttachments, ...referenced.attachments];
+            if (referenced.failed.length) {
+              libraryAttachmentError = `${t('workspaceLibrary.requestFailed')} ${referenced.failed.join('、')}`;
+            }
+          } catch {
+            libraryAttachmentError = t('workspaceLibrary.requestFailed');
+          }
+          if (libraryAttachmentError) {
+            queueLibraryAttachments(project.id, result.conversationId, firstMessageAttachments);
+            setProjectCreateError(libraryAttachmentError);
+          }
+        }
         trackProjectCreateResult(
           analytics.track,
           {
@@ -3299,6 +3325,7 @@ function AppInner() {
         // reload after the run has started does not refire.
         if (
           !workingDirHandoffFailed &&
+          !libraryAttachmentError &&
           input.autoSendFirstMessage &&
           (derivedPendingPrompt !== undefined || firstMessageAttachments.length > 0)
         ) {
@@ -3411,7 +3438,7 @@ function AppInner() {
       recordRecentlyOpenedProject(project);
      return true;
    },
-   [analytics.track, clearLocalProject, rememberLocalProject],
+   [analytics.track, clearLocalProject, rememberLocalProject, t],
  );
 
  const resolveSourceProjectWorkspaceContext = useCallback(async (

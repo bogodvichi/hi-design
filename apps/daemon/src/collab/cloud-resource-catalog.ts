@@ -1,5 +1,6 @@
 import type { CloudResourceWorkspaceContext, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type { HdwCloudClient, HdwResourceRecord } from '../integrations/hdw-cloud.js';
+import { isCommunityPublicationScope } from '@open-design/contracts';
 import { isCommunityPublicationCopy } from './community-resource-copy.js';
 
 export async function listCloudResourceRecords(input: {
@@ -43,7 +44,15 @@ export async function listCloudResourceRecords(input: {
     }));
   }));
   const resources = groups.flat();
-  const publications = new Map(resources.filter((resource) => resource.scope === 'public').map((resource) => [
+  let publicationResources = resources;
+  if (mine && !input.scope && input.client.request) {
+    const { payload } = await input.client.request<{ code: number; data?: { resources: Array<HdwResourceRecord & CloudResourceWorkspaceContext> } }>(
+      'GET', `/api/community/resources?kind=${input.kind}&range=all&mine=true`,
+    );
+    if (payload.code !== 0 || !payload.data) throw new Error('community catalog unavailable');
+    publicationResources = [...resources, ...payload.data.resources];
+  }
+  const publications = new Map(publicationResources.filter((resource) => isCommunityPublicationScope(resource.scope)).map((resource) => [
     JSON.stringify([
       resource.metadata?.communitySourceWorkspaceId ?? resource.homeWorkspaceId,
       resource.metadata?.communitySourceResourceId ?? resource.id,

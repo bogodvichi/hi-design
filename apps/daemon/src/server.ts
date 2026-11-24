@@ -1,4 +1,6 @@
 // @ts-nocheck
+import { isCommunityPublicationScope } from '@open-design/contracts';
+import { refreshMcpAccessToken as refreshAndPersistToken } from './services/mcp-oauth-tokens.js';
 import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
 import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
@@ -11,6 +13,8 @@ import {
 } from '@open-design/sidecar-proto';
 import express from 'express';
 import multer from 'multer';
+import { parseFrontmatter } from './design-systems/frontmatter.js';
+import type { CloudSkillInstallResponse, CloudSkillUploadResponse } from '@open-design/contracts';
 import { createSkillCloudUpload } from './skills/cloud-upload-middleware.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -547,12 +551,10 @@ import {
 } from './run-tool-bundle.js';
 import {
   PendingAuthCache,
-  refreshAccessToken,
 } from './mcp-oauth.js';
 import {
   isTokenExpired,
   readAllTokens,
-  setToken,
 } from './mcp-tokens.js';
 import {
   agentCliEnvForAgent,
@@ -1360,48 +1362,6 @@ function getPublicBaseUrl(req) {
 
 function mcpOAuthCallbackUrl(req) {
   return `${getPublicBaseUrl(req)}/api/mcp/oauth/callback`;
-}
-
-/**
- * Refresh an expired token using the OAuth client context that the original
- * authorization-code exchange persisted alongside the token. Refresh tokens
- * are bound (RFC 6749 §6) to the client that received them, so we MUST
- * refresh against the same `tokenEndpoint` / `clientId` / `clientSecret`
- * pair — re-running discovery with a different redirect URI would risk
- * registering a new client_id that the upstream then rejects the refresh
- * for. Tokens persisted before that context was recorded can't be safely
- * refreshed; the caller treats `null` as "needs reconnect".
- */
-async function refreshAndPersistToken(dataDir, serverId, current) {
-  if (!current.refreshToken) return null;
-  if (!current.tokenEndpoint || !current.clientId) return null;
-  const tokenResp = await refreshAccessToken({
-    tokenEndpoint: current.tokenEndpoint,
-    clientId: current.clientId,
-    clientSecret: current.clientSecret,
-    refreshToken: current.refreshToken,
-    scope: current.scope,
-    resource: current.resourceUrl,
-  });
-  const next = {
-    accessToken: tokenResp.access_token,
-    refreshToken: tokenResp.refresh_token ?? current.refreshToken,
-    tokenType: tokenResp.token_type ?? 'Bearer',
-    scope: tokenResp.scope ?? current.scope,
-    expiresAt:
-      typeof tokenResp.expires_in === 'number'
-        ? Date.now() + tokenResp.expires_in * 1000
-        : undefined,
-    savedAt: Date.now(),
-    tokenEndpoint: current.tokenEndpoint,
-    clientId: current.clientId,
-    clientSecret: current.clientSecret,
-    authServerIssuer: current.authServerIssuer,
-    redirectUri: current.redirectUri,
-    resourceUrl: current.resourceUrl,
-  };
-  await setToken(dataDir, serverId, next);
-  return next;
 }
 
 const activeChatAgentEventSinks = new Map();
@@ -6678,15 +6638,20 @@ export async function startServer({
     scope: TeamResourceRequestScope,
     cloudInstall = false,
     homeWorkspaceId?: string,
-  ): Promise<void> {
+    existingInstall?: { workspaceId: string; installerId: string },
+  ): Promise<string | undefined> {
     const dirId = stripPrefixAndValidateId(
       resource.id,
       resource.id.startsWith('user:') ? 'user:' : '',
     );
-    if (!dirId) return;
+    if (!dirId) {
+      if (cloudInstall) throw new Error('Invalid Skill installation identity');
+      return;
+    }
     const accountScope = cloudInstall ? accountResourceScope(RUNTIME_DATA_DIR) : null;
-    const workspaceId = accountScope?.workspaceId ?? scope.principal.teamId;
-    const installerId = accountScope?.workspaceMemberId ?? scope.principal.memberId;
+    const workspaceId = existingInstall?.workspaceId ?? accountScope?.workspaceId ?? scope.principal.teamId;
+    const installerId = existingInstall?.installerId ?? accountScope?.workspaceMemberId ?? scope.principal.memberId;
+    let installedVersionId = resource.versionId;
     const targetDir = teamResourceMaterializationDir(USER_SKILLS_DIR, workspaceId, resource.id, dirId);
     const hubResourceId =
       resource.hubResourceId ??
@@ -6807,14 +6772,18 @@ export async function startServer({
               const result = await hdwCloudClient?.pullResource(homeWorkspaceId || scope.principal.teamId, hubResourceId, 'published');
               if (!result) throw new Error('cloud skill not found on hub');
               for (const entry of result.manifest.entries) {
-                const normalized = entry.path.replaceAll('\\', '/').replace(/^\/+/u, '');
-                if (!normalized || normalized.split('/').some((s) => s === '..' || s === '.')) continue;
-                const blob = await hdwCloudClient?.downloadBlob(homeWorkspaceId || scope.principal.teamId, entry.digest);
-                if (!blob) continue;
+                const normalized = entry.path.replaceAll('\\', '/');
+                if (/^(?:\/|[a-zA-Z]:)/u.test(normalized) || normalized.split('/').some((s) => !s || s === '..' || s === '.')) {
+                  throw new Error('Skill package contains an invalid file path');
+                }
+                const blob = await hdwCloudClient.downloadBlob(homeWorkspaceId || scope.principal.teamId, entry.digest);
                 const filePath = path.join(stagedFolder, normalized);
                 await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
                 await fs.promises.writeFile(filePath, blob, { mode: entry.mode ?? 0o644 });
               }
+              const manifest = await fs.promises.readFile(path.join(stagedFolder, 'SKILL.md'), 'utf8');
+              if (!parseFrontmatter(manifest).body.trim()) throw new Error('Skill package has no workflow instructions');
+              installedVersionId = result.versionId;
             }
           : (stagedFolder) =>
               pullSharedTeamResource(workspaceId, 'skill', hubResourceId, stagedFolder, scope),
@@ -6844,14 +6813,15 @@ export async function startServer({
         });
         if (!activated) return;
       }
-      if (workspaceId && resource.versionId) {
+      if (workspaceId && installedVersionId) {
         await teamResourceVersions.set(
           workspaceId,
           'skill',
           resource.id,
-          resource.versionId,
+          installedVersionId,
         );
       }
+      return installedVersionId;
     } catch (error) {
       if (cloudInstall) throw error;
       console.warn(
@@ -7306,20 +7276,37 @@ export async function startServer({
         publisherName: (r.metadata as any)?.publisherName ?? r.ownerDisplayName ?? r.ownerMemberId ?? null,
         category: normalizeSkillCategory((r.metadata as any)?.category),
         logoKey: typeof (r.metadata as any)?.logoKey === 'string' ? (r.metadata as any).logoKey : null,
+        scope: r.scope,
         publicationSourceType: (r.metadata as any)?.publicationSourceType ?? ((r.metadata as any)?.communitySourceResourceId ? 'reference' : 'legacy'),
         communitySourceResourceId: (r.metadata as any)?.communitySourceResourceId ?? null,
          peopleCount: r.stats?.actionUserCount ?? 0,
          actionCount: r.stats?.actionCount ?? 0,
        })).filter((skill) => communitySkillMatchesQuery(skill, searchQuery));
-      res.json(finalizeSkillList([...maasSkills, ...skills]));
+      res.json(finalizeSkillList([...skills, ...maasSkills]));
     } catch (err: any) {
       if (maasSkillhubResolved && resourceScope !== 'public' && resourceScope !== 'community') return res.json(finalizeSkillList(maasSkills));
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill list failed' });
     }
   });
 
- app.post('/api/workspace/skills/cloud/:resourceId/install', async (req: any, res: any) => {
-   const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
+ const busyCloudSkillCopies = new Set<string>();
+ const withCloudSkillCopyMutation = (handler: express.RequestHandler): express.RequestHandler => async (req, res, next) => {
+   const source = req.query.source === MAAS_SKILLHUB_PROVIDER ? MAAS_SKILLHUB_PROVIDER : 'hdw';
+   const key = JSON.stringify([source, req.params.resourceId]);
+   if (busyCloudSkillCopies.has(key)) {
+     res.status(409).json({ error: 'SKILL_INSTALLATION_BUSY' });
+     return;
+   }
+   busyCloudSkillCopies.add(key);
+   try {
+     await handler(req, res, next);
+   } finally {
+     busyCloudSkillCopies.delete(key);
+   }
+ };
+
+ app.post('/api/workspace/skills/cloud/:resourceId/install', withCloudSkillCopyMutation(async (req: any, res: any) => {
+   const resourceId = typeof req.params.resourceId === 'string' ? req.params.resourceId : '';
    if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
    const resolution = await resolveTeamResourceScope(req);
    if (!resolution.ok) {
@@ -7329,6 +7316,14 @@ export async function startServer({
    const workspaceId = scope.principal.teamId;
    const localOwner = accountResourceScope(RUNTIME_DATA_DIR) ?? { workspaceId, workspaceMemberId: scope.principal.memberId };
    const sourceProvider = typeof req.query.source === 'string' ? req.query.source : '';
+   const updating = req.query.update === '1';
+   const cloudId = sourceProvider === MAAS_SKILLHUB_PROVIDER ? `${MAAS_SKILLHUB_PROVIDER}:${resourceId}` : resourceId;
+   let existingSkill;
+   if (updating) {
+     const skills = await listAllSkills({ workspaceId, workspaceMemberId: scope.principal.memberId });
+     existingSkill = skills.find((skill) => !skill.parentSkillId && skill.cloudResourceId === cloudId);
+     if (!existingSkill?.workspaceId) return res.status(404).json({ error: 'CLOUD_SKILL_NOT_INSTALLED' });
+   }
    if (sourceProvider === MAAS_SKILLHUB_PROVIDER) {
      try {
        const preferredMaasWorkspaceId = typeof req.query.home_workspace_id === 'string'
@@ -7338,8 +7333,30 @@ export async function startServer({
          resourceId,
          preferredMaasWorkspaceId,
        );
-       if (!skill?.id) return res.status(404).json({ error: 'MAAS_SKILL_NOT_FOUND' });
+       if (skill?.id !== resourceId) return res.status(404).json({ error: 'MAAS_SKILL_NOT_FOUND' });
        const hubResourceId = `${MAAS_SKILLHUB_PROVIDER}:${skill.id}`;
+       const storageName = `maas-skill-${skill.id}`;
+       const download = (stagedFolder: string) => maasSkillhubClient.downloadSkillInto(maasWorkspaceId, skill.id, stagedFolder);
+       if (existingSkill) {
+         const localId = existingSkill.id;
+         const installedWorkspace = existingSkill.workspaceId;
+         const verify = async () => {
+           if (!await teamResourceScopeStillAuthorized(scope)) return false;
+           const binding = getWorkspaceResourceByResourceId(db, 'skill', localId);
+           return binding?.workspaceId === installedWorkspace && binding.visibility === 'personal'
+             && binding.resourceState !== 'deleted' && binding.resourceHubResourceId === hubResourceId
+             && (installedWorkspace === localOwner.workspaceId
+               ? binding.createdByWorkspaceMemberId === localOwner.workspaceMemberId
+               : accountOwnsLegacyResource(RUNTIME_DATA_DIR, installedWorkspace, binding.createdByWorkspaceMemberId));
+         };
+         if (existingSkill.dir !== path.join(USER_SKILLS_DIR, storageName)) {
+           return res.status(409).json({ error: 'SKILL_INSTALLATION_CHANGED' });
+         }
+         await installMaasSkillLocally(USER_SKILLS_DIR, storageName, localId, download, undefined, { localId, verify });
+         if (skill.skillVersion) await teamResourceVersions.set(installedWorkspace, 'skill', localId, skill.skillVersion);
+         else await teamResourceVersions.delete(installedWorkspace, 'skill', localId);
+         return res.json({ installed: true, localId, versionId: skill.skillVersion } satisfies CloudSkillInstallResponse);
+       }
        const resourceBindings = listWorkspaceResources(db, 'skill', localOwner.workspaceId)
          .filter((binding) => binding.resourceHubResourceId === hubResourceId);
        const existingInstall = resourceBindings.find((binding) => binding.visibility === 'personal');
@@ -7350,7 +7367,9 @@ export async function startServer({
            existingInstall.resourceId,
          );
          if (ownedByCaller && existingInstall.resourceState !== 'deleted' && installed) {
-           return res.json({ installed: true, localId: existingInstall.resourceId });
+           return res.json({ installed: true, localId: existingInstall.resourceId,
+             versionId: teamResourceVersions.get(localOwner.workspaceId, 'skill', existingInstall.resourceId) ?? undefined,
+           } satisfies CloudSkillInstallResponse);
          }
          if (!ownedByCaller) {
            return res.status(409).json({
@@ -7363,13 +7382,9 @@ export async function startServer({
 
        const materialized = await installMaasSkillLocally(
          USER_SKILLS_DIR,
-         `maas-skill-${skill.id}`,
+         storageName,
          skill.skillName || maasSkillLocalId(skill),
-         (stagedFolder) => maasSkillhubClient.downloadSkillInto(
-           maasWorkspaceId,
-           skill.id,
-           stagedFolder,
-         ),
+         download,
          async (candidateId) => {
            if (getWorkspaceResourceByResourceId(db, 'skill', candidateId)) return false;
            return !findSkillById(await listSkills(USER_SKILLS_DIR), candidateId);
@@ -7408,13 +7423,16 @@ export async function startServer({
          deleteWorkspaceResourceByResourceId(db, 'skill', legacyBinding.resourceId);
          if (legacyLocalId) await teamResourceVersions.delete(workspaceId, 'skill', legacyLocalId);
        }
-       return res.json({ installed: true, localId });
+       if (skill.skillVersion) await teamResourceVersions.set(localOwner.workspaceId, 'skill', localId, skill.skillVersion);
+       else await teamResourceVersions.delete(localOwner.workspaceId, 'skill', localId);
+       return res.json({ installed: true, localId, versionId: skill.skillVersion } satisfies CloudSkillInstallResponse);
      } catch (err: any) {
        const message = err instanceof Error ? err.message : 'MAAS Skillhub install failed';
        return res.status(/already installed/iu.test(message) ? 409 : 502).json({ error: message });
      }
    }
    if (!shouldUseHdwHttpResourceTransport(process.env)) {
+     if (updating) return res.status(409).json({ error: 'CLOUD_SKILL_UPDATE_UNAVAILABLE' });
      try {
        const resources = await skillsTeamShare.sharedResources(scope, { authoritative: true });
        const resource = resources.find((item) => (item.hubResourceId ?? item.id) === resourceId);
@@ -7434,7 +7452,7 @@ export async function startServer({
     const homeWsId = typeof req.query.home_workspace_id === 'string' ? req.query.home_workspace_id : '';
     const lookupWsId = homeWsId || workspaceId;
     const cloudResource = await hdwCloudClient.getResource(lookupWsId, resourceId);
-    if (!cloudResource) {
+    if (!cloudResource || cloudResource.kind !== 'skill') {
       return res.status(404).json({ error: 'CLOUD_SKILL_NOT_FOUND' });
     }
     if (!canInstallCloudResource(cloudResource, {
@@ -7443,7 +7461,18 @@ export async function startServer({
       return res.status(410).json({ error: 'COMMUNITY_PUBLICATION_UNAVAILABLE', message: '该发布已取消，无法新增接入或从社区更新' });
     }
     let localId = (cloudResource.metadata as any)?.localId ?? cloudResource.id;
-    if (accountResourceScope(RUNTIME_DATA_DIR)) {
+    let existingInstall;
+    if (existingSkill) {
+      localId = existingSkill.id;
+      const installedWorkspace = existingSkill.workspaceId;
+      const binding = getWorkspaceResourceByResourceId(db, 'skill', workspaceTeamSkillBindingResourceId(installedWorkspace, localId));
+      if (!binding || binding.visibility !== 'team' || binding.resourceState === 'deleted'
+        || binding.resourceHubResourceId !== resourceId) {
+        return res.status(409).json({ error: 'SKILL_INSTALLATION_CHANGED' });
+      }
+      existingInstall = { workspaceId: installedWorkspace,
+        installerId: binding.updatedByWorkspaceMemberId ?? localOwner.workspaceMemberId };
+    } else if (accountResourceScope(RUNTIME_DATA_DIR)) {
       const installedBindings = listWorkspaceResources(db, 'skill', localOwner.workspaceId);
       const previous = installedBindings.find((binding) => binding.resourceHubResourceId === resourceId);
       const previousId = previous ? skillIdFromWorkspaceTeamBinding(localOwner.workspaceId, previous.resourceId) : null;
@@ -7460,14 +7489,14 @@ export async function startServer({
       versionId: cloudResource.versionId ?? undefined,
       version: cloudResource.version ?? undefined,
     };
-   await syncSharedTeamSkill(record, scope, true, lookupWsId);
-   res.json({ installed: true, localId });
+   const versionId = await syncSharedTeamSkill(record, scope, true, lookupWsId, existingInstall);
+   res.json({ installed: true, localId, versionId } satisfies CloudSkillInstallResponse);
   } catch (err: any) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill install failed' });
   }
-});
- app.delete('/api/workspace/skills/cloud/:resourceId/uninstall', async (req: any, res: any) => {
-   const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
+}));
+ app.delete('/api/workspace/skills/cloud/:resourceId/uninstall', withCloudSkillCopyMutation(async (req: any, res: any) => {
+   const resourceId = typeof req.params.resourceId === 'string' ? req.params.resourceId : '';
    if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
    if (!isLocalSameOrigin(req, resolvedPort)) return res.status(403).json({ error: 'cross-origin request rejected' });
    const account = accountResourceScope(RUNTIME_DATA_DIR);
@@ -7505,6 +7534,7 @@ export async function startServer({
        const result = await uninstallById(localId, USER_SKILLS_DIR, SKILLS_DIR, 'skill');
        if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
        deleteWorkspaceResourceByResourceId(db, 'skill', localId);
+       await teamResourceVersions.delete(localOwner.workspaceId, 'skill', localId);
        return res.json({ ok: true, localId });
      } catch (err: any) {
        return res.status(502).json({ error: err instanceof Error ? err.message : 'MAAS Skillhub uninstall failed' });
@@ -7520,7 +7550,7 @@ export async function startServer({
     } catch (err: any) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill uninstall failed' });
     }
-  });
+  }));
  // Stop exposing a cloud skill in the public community while keeping its
  // cloud record available in the owner's personal scope.
 
@@ -7645,7 +7675,11 @@ export async function startServer({
      return res.status(resolution.status).json({ error: resolution.code, message: resolution.message });
     }
     const scope = resolution.scope;
-    if (accountResourceScope(RUNTIME_DATA_DIR)) {
+    const targetId = typeof req.query.resource_id === 'string' ? req.query.resource_id.trim() : '';
+    if (req.query.resource_id !== undefined && (!targetId || req.query.scope !== undefined)) {
+      return res.status(400).json({ error: 'INVALID_SKILL_UPDATE_TARGET' });
+    }
+    if (!targetId && accountResourceScope(RUNTIME_DATA_DIR)) {
       const directory = await fetchWorkspaceDirectoryForAccountSurface();
       if (!directory.items.some((item) => item.isDefaultTeam && item.workspaceId === scope.principal.teamId
         && item.workspaceMemberId === scope.principal.memberId)) {
@@ -7653,13 +7687,14 @@ export async function startServer({
       }
     }
     const resourceScope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+    if (resourceScope !== undefined && !isCommunityPublicationScope(resourceScope)) return res.status(400).json({ error: 'INVALID_PUBLICATION_SCOPE' });
     const requestedCategory = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
     const logoCandidate = typeof req.body?.logoKey === 'string' ? req.body.logoKey.trim() : '';
     const requestedLogoKey = [
       'craft', 'code', 'flow', 'research', 'design',
       'data', 'automate', 'docs', 'think', 'agent',
     ].includes(logoCandidate) ? logoCandidate : '';
-    if (resourceScope === 'public' && !isSkillCategory(requestedCategory)) {
+    if (isCommunityPublicationScope(resourceScope) && !isSkillCategory(requestedCategory)) {
       return res.status(400).json({
         error: 'INVALID_SKILL_CATEGORY',
         message: 'category is required for community publishing',
@@ -7668,6 +7703,26 @@ export async function startServer({
     const category = isSkillCategory(requestedCategory) ? requestedCategory : 'other';
     if (!hdwCloudClient) {
      return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
+   }
+   let existingSkill;
+   if (targetId) {
+     try {
+       const existing = await hdwCloudClient.getResource(scope.principal.teamId, targetId);
+       if (!existing || existing.kind !== 'skill') {
+         return res.status(404).json({ error: 'CLOUD_SKILL_NOT_FOUND' });
+       }
+       if (existing.ownerMemberId !== scope.principal.memberId || scope.principal.lifecycleState !== 'active'
+         || scope.principal.role === 'guest' || (isCommunityPublicationScope(existing.scope) && !scope.canShare)) {
+         return res.status(403).json({ error: 'WORKSPACE_RESOURCE_MANAGE_DENIED' });
+       }
+       if (existing.metadata?.communitySourceResourceId || existing.metadata?.publicationSourceType === 'reference') {
+         return res.status(409).json({ error: 'SKILL_REFERENCE_REQUIRES_SOURCE_UPDATE' });
+       }
+       existingSkill = existing;
+     } catch (err: any) {
+       if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
+       return res.status(500).json({ error: 'Skill update source could not be loaded' });
+     }
    }
    const uploadedFiles = Array.isArray(req.files) ? req.files as Express.Multer.File[] : [];
    if (uploadedFiles.length === 0) {
@@ -7707,28 +7762,40 @@ export async function startServer({
 
    let communityImportId: string | null = null;
    try {
+     if (existingSkill) {
+       const manifest = await fs.promises.readFile(path.join(prepared.dir, 'SKILL.md'), 'utf8');
+       if (!parseFrontmatter(manifest).body.trim()) {
+         return res.status(400).json({ error: 'SKILL_PACKAGE_EMPTY', message: 'Skill package has no workflow instructions' });
+       }
+     }
+     const existingMetadata = existingSkill?.metadata;
+     const localId = existingMetadata?.localId ?? existingSkill?.id ?? prepared.slug;
+     const title = existingMetadata?.title ?? (existingSkill ? existingSkill.id : prepared.title);
+     const finalScope = existingSkill?.scope ?? resourceScope;
+     const metadata = existingSkill ? { ...existingMetadata, localId, title } : {
+       localId,
+       title,
+       category,
+       ...(isCommunityPublicationScope(resourceScope) ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
+       ...(prepared.description ? { description: prepared.description } : {}),
+       ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
+     };
      // Personal uploads preserve their stable logical-source ID. Each local
      // Community import gets a fresh publication identity, so repeating an
      // upload of the same name is rejected by HDW's global name registry
      // rather than silently overwriting an existing Community publication.
-     communityImportId = resourceScope === 'public' ? `community-import-skill-${randomUUID()}` : null;
+     communityImportId = isCommunityPublicationScope(resourceScope) ? `community-import-skill-${randomUUID()}` : null;
      const sanitizeResourceIdSegment = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '-');
      const scopedIdPrefixFor = (principal?: { teamId?: string } | null) =>
        principal?.teamId ? `skill-${sanitizeResourceIdSegment(principal.teamId)}` : 'skill';
      const resourceIdFor = (id: string, principal?: { teamId?: string } | null) =>
-       communityImportId ?? `${scopedIdPrefixFor(principal)}-${sanitizeResourceIdSegment(id)}`;
+       targetId || communityImportId || `${scopedIdPrefixFor(principal)}-${sanitizeResourceIdSegment(id)}`;
      const adapter = createHdwHttpResourceAdapter({
        resolveProjectDir: async () => prepared!.dir,
-        describeProject: async () => ({
-          localId: prepared!.slug,
-          title: prepared!.title,
-          category,
-          ...(resourceScope === 'public' ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
-          ...(prepared!.description ? { description: prepared!.description } : {}),
-          ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
-        }),
+       describeProject: async () => metadata,
        resourceIdFor,
        kind: 'skill',
+       updateOnly: !!existingSkill,
        hasTeamIdentity: () => true,
        client: hdwCloudClient,
      });
@@ -7736,11 +7803,13 @@ export async function startServer({
        projectId: prepared.slug,
        principal: scope.principal,
        reason: 'share',
-       ...(resourceScope ? { resourceScope } : {}),
+       ...(finalScope ? { resourceScope: finalScope } : {}),
      });
      // Invalidate the cached team listing so the client's refetch sees it.
      skillsTeamList.invalidate(scope);
-      res.json({ shared: true, title: prepared.title, category, version: result?.version, resourceId: result?.resourceId, localId: prepared.slug });
+      res.json({ shared: true, title, category: metadata.category, version: result?.version,
+        resourceId: result?.resourceId, localId,
+      } satisfies CloudSkillUploadResponse & { category?: string });
    } catch (err: any) {
      // HDW's two-phase upload may have reserved a name before blobs arrived.
      // Roll back only this newly-generated community import on failure; never
@@ -9184,6 +9253,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     verifyWorkspaceReadAuthority,
     verifyWorkspaceRequestAuthority,
     teamResources: collab.teamResources,
+    installedSkillVersion: (workspaceId, skillId) => teamResourceVersions.get(workspaceId, 'skill', skillId),
     resources: {
       listAllSkills,
       listAllDesignTemplates,

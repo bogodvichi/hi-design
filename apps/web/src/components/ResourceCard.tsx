@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Button } from '@open-design/components';
 import { Icon } from './Icon';
 import { CardActionMenu, type CardActionMenuItem } from './CardActionMenu';
-import { useI18n, useT } from '../i18n';
+import { useT } from '../i18n';
 import styles from './CloudSkillList.module.css';
 
 interface ResourceCardProps {
@@ -15,6 +15,7 @@ interface ResourceCardProps {
   stats?: ReactNode;
   installed: boolean;
   installing: boolean;
+  updating?: boolean;
   uninstalling?: boolean;
   busy: boolean;
   onInstall: () => void;
@@ -24,27 +25,30 @@ interface ResourceCardProps {
     uninstall?: () => void;
     unpublish?: () => void;
     updatePublication?: () => void;
+    replaceContent?: () => void;
+    updateInstallation?: () => void;
     delete?: () => void;
     removeShare?: () => void;
   };
 }
 
 /** One visual contract for Skill/MCP cards; callers supply only permitted actions. */
-export function ResourceCard({ kind, title, icon, meta, source, description, stats, installed, installing, uninstalling = false, busy, onInstall, canConnect = true, actions }: ResourceCardProps) {
+export function ResourceCard({ kind, title, icon, meta, source, description, stats, installed, installing, updating = false, uninstalling = false, busy, onInstall, canConnect = true, actions }: ResourceCardProps) {
   const t = useT();
-  const { locale } = useI18n();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const prefix = kind === 'skill' ? 'personalScope.cloudSkill' : 'personalScope.cloudMcp';
   const canUninstall = installed && !!actions.uninstall;
   const showUninstall = canUninstall && (hovered || focused) && !busy;
-  const label = t(`${prefix}${uninstalling ? 'Uninstalling' : installing ? 'Installing' : installed ? 'Installed' : 'Add'}`);
+  const label = updating ? t('personalScope.skillUpdating') : t(`${prefix}${uninstalling ? 'Uninstalling' : installing ? 'Installing' : installed ? 'Installed' : 'Add'}`);
   const uninstallLabel = t(`${prefix}Uninstall`);
 
   const menuItems: CardActionMenuItem[] = [
     ...(actions.share ? [{ id: 'share' as const, label: t(`${prefix}Share`), onClick: actions.share }] : []),
     ...(actions.unpublish ? [{ id: 'unpublish' as const, label: t('squareScope.unpublish'), onClick: actions.unpublish }] : []),
-    ...(actions.updatePublication ? [{ id: 'update-publication' as const, label: locale.startsWith('zh') ? '更新发布' : 'Update publication', onClick: actions.updatePublication }] : []),
+    ...(actions.updatePublication ? [{ id: 'update-publication' as const, label: t('squareScope.updatePublication'), onClick: actions.updatePublication }] : []),
+    ...(actions.replaceContent ? [{ id: 'replace-content' as const, label: t('personalScope.skillReplace'), onClick: actions.replaceContent }] : []),
+    ...(actions.updateInstallation ? [{ id: 'update-installation' as const, label: t('personalScope.skillUpdateInstallation'), onClick: actions.updateInstallation }] : []),
     ...(actions.delete ? [{ id: 'delete' as const, label: t('common.delete'), onClick: actions.delete }] : []),
     ...(actions.removeShare ? [{ id: 'remove-share' as const, label: t('sharedSpace.removeFromSharedWithMe'), onClick: actions.removeShare }] : []),
   ];
@@ -65,7 +69,7 @@ export function ResourceCard({ kind, title, icon, meta, source, description, sta
         <div className="community-template-card__actions">
           <Button className={styles.resourceCardInstallButton} data-installed={installed}
             data-reversing={showUninstall} aria-label={showUninstall ? uninstallLabel : label}
-            aria-busy={installing || uninstalling}
+            aria-busy={installing || updating || uninstalling}
             disabled={!canConnect || busy || installing || uninstalling || (installed && !canUninstall)}
             onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
             onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
@@ -75,7 +79,7 @@ export function ResourceCard({ kind, title, icon, meta, source, description, sta
               if (installed) actions.uninstall?.(); else onInstall();
             }}>
             <span className={styles.resourceCardActionLabel} aria-hidden style={{ visibility: showUninstall ? 'hidden' : 'visible' }}>
-              <Icon name={installing || uninstalling ? 'spinner' : installed ? 'check' : 'plus'} size={14} aria-hidden />
+              <Icon name={installing || updating || uninstalling ? 'spinner' : installed ? 'check' : 'plus'} size={14} aria-hidden />
               {label}
             </span>
             {canUninstall ? <span className={styles.resourceCardActionLabel} aria-hidden style={{ visibility: showUninstall ? 'visible' : 'hidden' }}>

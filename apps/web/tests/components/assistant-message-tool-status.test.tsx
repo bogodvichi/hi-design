@@ -17,6 +17,10 @@ function messageWithEvents(events: AgentEvent[]): ChatMessage {
   };
 }
 
+function openActionGroup(scope = document.body) {
+  fireEvent.click(within(scope).getByTestId('task-activity-actions-toggle'));
+}
+
 describe('AssistantMessage tool status', () => {
   afterEach(() => {
     cleanup();
@@ -46,6 +50,7 @@ describe('AssistantMessage tool status', () => {
     expect(activity.getAttribute('data-run-state')).toBe('completed');
     expect(activity.querySelector('.task-activity-complete-icon')).toBeNull();
     fireEvent.click(activity);
+    openActionGroup();
     expect(container.querySelector('[data-tool-category="run"]')).not.toBeNull();
     expect(container.querySelector('.op-status-error')).toBeNull();
     expect(container.querySelector('.op-status-done')).toBeNull();
@@ -74,6 +79,7 @@ describe('AssistantMessage tool status', () => {
 
     expect(screen.getByTestId('task-activity-toggle').textContent).toContain('Done');
     fireEvent.click(screen.getByTestId('task-activity-toggle'));
+    openActionGroup();
     expect(container.querySelector('[data-tool-category="run"]')).not.toBeNull();
     expect(container.querySelector('.op-status-error')).toBeNull();
   });
@@ -170,6 +176,7 @@ describe('AssistantMessage tool status', () => {
 
     fireEvent.click(activity);
     expect(activity.getAttribute('aria-expanded')).toBe('true');
+    openActionGroup();
     const failedRead = container.querySelector(
       '[data-tool-category="read"][data-tool-state="error"]',
     );
@@ -205,6 +212,7 @@ describe('AssistantMessage tool status', () => {
     expect(container.querySelector('.action-card-toggle.running')).toBeNull();
     expect(screen.getByTestId('task-activity-toggle').textContent).toContain('Done');
     fireEvent.click(screen.getByTestId('task-activity-toggle'));
+    openActionGroup();
     expect(container.querySelectorAll('[data-tool-category="run"]')).toHaveLength(2);
   });
 
@@ -243,6 +251,7 @@ describe('AssistantMessage tool status', () => {
     expect(activity.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(activity);
     expect(activity.getAttribute('aria-expanded')).toBe('true');
+    openActionGroup();
     expect(container.querySelectorAll('.op-card.op-file')).toHaveLength(1);
     expect(screen.getByTestId('file-ops-row-index.html')).toBeTruthy();
     expect(container.querySelector('[data-testid="file-ops-toggle"]')).toBeNull();
@@ -268,17 +277,20 @@ describe('AssistantMessage tool status', () => {
   });
 
   it('collapses mixed tool families into one execution record', () => {
+    const source = 'C:\\repo\\source.ts';
+    const command = 'pwsh -NoProfile -Command "Get-Content -LiteralPath \'input.ts\'; pnpm --filter @open-design/web typecheck"';
+    const output = 'Typecheck output\n' + 'x'.repeat(4_001) + '\nTypecheck passed';
     const { container } = render(
       <AssistantMessage
         projectKind="prototype"
         conversationId="conv-1"
         message={messageWithEvents([
-          { kind: 'tool_use', id: 'tool-1', name: 'Read', input: { file_path: '/repo/source.ts' } },
+          { kind: 'tool_use', id: 'tool-1', name: 'read_file', input: { filePath: source, command: 'Set-Content other.ts' } },
           { kind: 'tool_result', toolUseId: 'tool-1', content: 'source', isError: false },
           { kind: 'tool_use', id: 'tool-2', name: 'Write', input: { file_path: '/repo/result.ts', content: 'export {}' } },
           { kind: 'tool_result', toolUseId: 'tool-2', content: 'ok', isError: false },
-          { kind: 'tool_use', id: 'tool-3', name: 'Bash', input: { command: 'pnpm typecheck' } },
-          { kind: 'tool_result', toolUseId: 'tool-3', content: 'ok', isError: false },
+          { kind: 'tool_use', id: 'tool-3', name: 'exec_command', input: { command } },
+          { kind: 'tool_result', toolUseId: 'tool-3', content: output, isError: false },
         ])}
         streaming={false}
         projectId="project-1"
@@ -290,10 +302,20 @@ describe('AssistantMessage tool status', () => {
     expect(activity.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(activity);
     expect(activity.getAttribute('aria-expanded')).toBe('true');
+    const summary = screen.getByTestId('task-activity-actions-toggle');
+    expect(summary.getAttribute('aria-expanded')).toBe('false');
+    expect(summary.textContent).toBe('Read file, Write file, and Check types · 3 actions');
+    expect(container.querySelector('.op-card')).toBeNull();
+    fireEvent.click(summary);
     expect(container.querySelectorAll('.op-card')).toHaveLength(3);
     expect(container.querySelector('[data-tool-category="read"]')).not.toBeNull();
     expect(container.querySelector('[data-tool-category="write"]')).not.toBeNull();
     expect(container.querySelector('[data-tool-category="run"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Read file source.ts' }));
+    expect(container.querySelector('.op-path')?.textContent).toBe(source);
+    fireEvent.click(screen.getByRole('button', { name: 'Run PowerShell script Read file input.ts and Check types @open-design/web' }));
+    expect(container.querySelector('.op-command')?.textContent).toBe(command);
+    expect(container.querySelector('.op-bash .op-output')?.textContent).toBe(output);
   });
 
   it('does not show Done when a failed run is missing a tool result', () => {
@@ -322,6 +344,7 @@ describe('AssistantMessage tool status', () => {
     expect(activity.getAttribute('data-run-state')).toBe('error');
     expect(activity.querySelector('.task-activity-status')).toBeNull();
     fireEvent.click(activity);
+    openActionGroup();
     expect(container.querySelector('[data-tool-category="run"][data-tool-state="error"]')).not.toBeNull();
     expect(container.querySelector('.op-status-done')).toBeNull();
   });
@@ -351,6 +374,7 @@ describe('AssistantMessage tool status', () => {
     expect(activity.textContent).toContain('Canceled');
     expect(activity.getAttribute('data-run-state')).toBe('canceled');
     fireEvent.click(activity);
+    openActionGroup();
     expect(container.querySelector('[data-tool-category="run"][data-tool-state="error"]')).not.toBeNull();
     expect(container.querySelector('.op-status-done')).toBeNull();
   });
@@ -435,7 +459,8 @@ describe('AssistantMessage tool status', () => {
     const activity = screen.getByTestId('task-activity-toggle');
     expect(activity.textContent).toContain('Working');
     expect(screen.getByText('Run command')).toBeTruthy();
-    expect(screen.getByText('Run guard')).toBeTruthy();
+    openActionGroup();
+    expect(screen.getByRole('button', { name: 'Run command', expanded: false })).toBeTruthy();
     expect(activity.getAttribute('data-run-state')).toBe('running');
     expect(activity.getAttribute('aria-expanded')).toBe('true');
     expect(activity.querySelector('.task-activity-complete-icon')).toBeNull();
@@ -475,6 +500,9 @@ describe('AssistantMessage tool status', () => {
 
     const liveActivity = screen.getByTestId('task-activity-toggle');
     expect(liveActivity.getAttribute('aria-expanded')).toBe('true');
+    const step = screen.getByRole('group', { name: 'Writing the result now.' });
+    openActionGroup(step);
+    fireEvent.click(within(step).getByRole('button', { name: 'Write file result.ts' }));
     expect(container.querySelector('.live-code-box')?.textContent).toContain('export const value = 1;');
 
     rerender(
@@ -585,6 +613,7 @@ describe('AssistantMessage tool status', () => {
     expect(screen.getByTestId('task-activity-toggle')).toBe(header);
     expect(header.disabled).toBe(false);
     expect(header.getAttribute('aria-expanded')).toBe('true');
+    openActionGroup();
     expect(screen.getByText('source.ts')).toBeTruthy();
     fireEvent.click(header);
     act(() => vi.advanceTimersByTime(600));
@@ -666,6 +695,7 @@ describe('AssistantMessage tool status', () => {
     expect(flow?.textContent).toContain('Here is the finished answer.');
 
     fireEvent.click(activity);
+    openActionGroup();
     const activityCard = activity.closest('.task-activity');
     expect(activityCard?.querySelector('.thinking-block')).not.toBeNull();
     expect(activityCard?.querySelector('[data-tool-category="read"]')).not.toBeNull();
@@ -705,8 +735,11 @@ describe('AssistantMessage tool status', () => {
     const steps = within(body).getAllByRole('group');
     expect(steps).toHaveLength(2);
     expect(within(steps[0]!).getByText('I’ll read the current colors first.')).toBeTruthy();
+    expect(steps[0]!.querySelector('.op-card')).toBeNull();
+    openActionGroup(steps[0]);
     expect(steps[0]!.querySelectorAll('[data-tool-category="read"]')).toHaveLength(2);
     expect(within(steps[1]!).getByText('I’ll verify the updated theme.')).toBeTruthy();
+    openActionGroup(steps[1]);
     expect(steps[1]!.querySelectorAll('[data-tool-category="run"]')).toHaveLength(1);
     expect(within(body).queryByText('暗色模式已适配，切换测试通过。')).toBeNull();
 
@@ -752,16 +785,20 @@ describe('AssistantMessage tool status', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     const preview = screen.getByTestId('task-activity-preview');
     const narration = within(preview).getByText(first.text);
-    const icon = within(preview).getByTestId('task-activity-preview-icon');
-    expect(icon.getAttribute('aria-hidden')).toBe('true');
+    expect(narration.closest('.prose-block')?.querySelector('svg')).toBeNull();
     rerender(view([first, read]));
     expect(within(preview).getByText(first.text)).toBe(narration);
-    expect(within(preview).getByTestId('task-activity-preview-icon')).toBe(icon);
-    expect(preview.querySelector('[data-tool-category="read"]')).not.toBeNull();
+    const summary = within(preview).getByTestId('task-activity-actions-toggle');
+    expect(summary.textContent).toBe('Read file');
+    expect(summary.getAttribute('aria-expanded')).toBe('false');
 
     rerender(view([first, read, check]));
     expect(within(preview).getByText(first.text)).toBe(narration);
-    expect(preview.querySelector('[data-tool-category="read"]')).toBeNull();
+    expect(within(preview).getByTestId('task-activity-actions-toggle')).toBe(summary);
+    expect(summary.textContent).toBe('Read file and Run tests · 2 actions');
+    expect(preview.querySelector('.op-card')).toBeNull();
+    fireEvent.click(summary);
+    expect(preview.querySelector('[data-tool-category="read"]')).not.toBeNull();
     expect(preview.querySelector('[data-tool-category="run"]')).not.toBeNull();
 
     rerender(view([first, read, check, second]));
@@ -770,9 +807,12 @@ describe('AssistantMessage tool status', () => {
     expect(preview.querySelector('[data-tool-category]')).toBeNull();
 
     rerender(view([first, read, check, second, readHeader]));
-    expect(preview.querySelector('[data-tool-category="read"]')).not.toBeNull();
+    expect(within(preview).getByTestId('task-activity-actions-toggle').getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
     expect(screen.queryByTestId('task-activity-preview')).toBeNull();
+    const groups = within(timeline).getAllByTestId('task-activity-actions-toggle');
+    expect(groups).toHaveLength(2);
+    for (const group of groups) fireEvent.click(group);
     expect(timeline.querySelectorAll('[data-tool-category]')).toHaveLength(3);
     expect(within(timeline).getByText(first.text)).toBeTruthy();
     expect(within(timeline).getByText(second.text)).toBeTruthy();

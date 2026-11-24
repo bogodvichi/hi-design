@@ -24,6 +24,7 @@ export interface CloudSkill extends Partial<CloudResourceWorkspaceContext> {
   category?: SkillCategory;
   peopleCount?: number | null;
   actionCount?: number | null;
+  scope?: string | null;
   publicationSourceType?: 'reference' | 'local_import' | 'legacy';
   communitySourceResourceId?: string | null;
 }

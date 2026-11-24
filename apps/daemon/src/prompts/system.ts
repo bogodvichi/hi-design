@@ -48,7 +48,6 @@ import { defaultCritiqueConfig, type CritiqueConfig } from '@open-design/contrac
 import {
   composeOdNextStrategyRequestPromptV2,
   executionProfileFromStreamFormat,
-  INTEGRATIONS_MCP_PATH,
   SETTINGS_MEDIA_PROVIDERS_PATH,
   type ByokMediaDefaults,
   type ChatSessionMode,
@@ -1428,7 +1427,7 @@ export function renderConnectedExternalMcpDirective(
     lines.join('\n'),
     '\n\n',
     '**Do NOT call any tool whose name matches `mcp__<server>__authenticate` or `mcp__<server>__complete_authentication` for the servers above.** Those are synthetic fallback tools Claude Code exposes when its first HTTP connect briefly flipped the server into a needs-auth state. The flow they drive (a `localhost:<random>/callback` redirect) cannot complete in this environment, and the real tools (e.g. `generate_image`, `models_explore`, `balance`, …) are already reachable.\n\n',
-    `If a real tool actually fails with an auth-related error, report the exact tool name and error text and stop — the user will reconnect the server in ${INTEGRATIONS_MCP_PATH}. Do not retry by invoking any \`*_authenticate\` tool.\n`,
+    'If a real tool fails because its authorization has expired or requires additional access, explain the server, action and required access in this conversation, ask through <question-form>, and wait for the user to decide. Only after explicit consent use `od mcp authorize <server-id> --json` and share the returned authorizeUrl here. Do not retry by invoking the synthetic `*_authenticate` tool.\n',
   ].join('');
 }
 

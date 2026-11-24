@@ -38,8 +38,11 @@ class CommunityResourcesController extends Controller {
         .leftJoin('resource_versions as rv', 'rv.id', 'rr.version_id')
         .where('r.kind', kind).whereNull('r.deleted_at')
         .where(function () {
-          if (range === 'all') this.where('r.scope', 'public');
-          if (profile) this.orWhere('r.scope', `department:${profile.department_id}`);
+          if (mine === 'true' && range === 'all') this.where('r.scope', 'public').orWhere('r.scope', 'like', 'department:_%');
+          else {
+            if (range === 'all') this.where('r.scope', 'public');
+            if (profile) this.orWhere('r.scope', `department:${profile.department_id}`);
+          }
         });
       if (mine === 'true') query = query.where('owner.username', username);
       const rows = await query.select('r.*', 'owner.username as owner_username', 'owner.displayname as owner_displayname', 'm.source_workspace_id', 'rv.version', 'rv.id as version_id').orderBy('r.updated_at', 'desc');

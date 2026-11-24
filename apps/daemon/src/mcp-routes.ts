@@ -1,10 +1,13 @@
+import { registerMcpConnectionRoutes } from './routes/mcp-connection.js';
+import { mcpConnectionConfigKey } from './services/mcp-connection.js';
+import { isCommunityPublicationScope } from '@open-design/contracts';
 import type { Express } from 'express';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { SIDECAR_ENV } from '@open-design/sidecar-proto';
 import { buildMcpInstallPayload, type McpInstallPayload } from './mcp-install-info.js';
 import { installCodexMcp, probeCodexInstall, uninstallCodexMcp } from './codex-cli.js';
-import { MCP_TEMPLATES, buildAcpMcpServers, buildClaudeMcpJson, isManagedProjectCwd, readMcpConfig, writeMcpConfig } from './mcp-config.js';
+import { MCP_TEMPLATES, buildAcpMcpServers, buildClaudeMcpJson, isManagedProjectCwd, readMcpConfig, updateMcpServer, writeMcpConfig } from './mcp-config.js';
 import { sanitizeMcpServer, type McpTemplate, type McpServerConfig } from './mcp-config.js';
 import { beginAuth, exchangeCodeForToken, refreshAccessToken } from './mcp-oauth.js';
 import { clearToken, getToken, isTokenExpired, readAllTokens, setToken } from './mcp-tokens.js';
@@ -28,6 +31,7 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
   const { pendingAuth, daemonUrlRef } = ctx.mcp;
   const hdwClient = ctx.hdwClient;
   const getResolvedPort = () => resolvedPortRef.current;
+  registerMcpConnectionRoutes(app, { dataDir: RUNTIME_DATA_DIR, isLocalSameOrigin, getPort: getResolvedPort });
   const getDaemonUrl = () => daemonUrlRef.current;
   const getSsoCookies = () => readSsoConfigFile(RUNTIME_DATA_DIR)?.cookies ?? [];
   const getWorkspaceId = (req: any) =>
@@ -291,7 +295,17 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
       return res.status(403).json({ error: 'cross-origin request rejected' });
     }
     try {
-      const cfg = await writeMcpConfig(RUNTIME_DATA_DIR, req.body);
+      const previous = await readMcpConfig(RUNTIME_DATA_DIR);
+      const servers = Array.isArray(req.body?.servers) ? req.body.servers.map((raw: unknown) => {
+        const server = sanitizeMcpServer(raw);
+        if (!server) return raw;
+        delete server.connection;
+        delete server.connectionAttemptId;
+        const existing = previous.servers.find(item => item.id === server.id);
+        if (existing?.connection && mcpConnectionConfigKey(existing) === mcpConnectionConfigKey(server) && existing.enabled === server.enabled) server.connection = existing.connection;
+        return server;
+      }) : req.body?.servers;
+      const cfg = await writeMcpConfig(RUNTIME_DATA_DIR, { servers });
       res.json({ servers: cfg.servers, templates: MCP_TEMPLATES });
     } catch (err: any) {
       res
@@ -432,7 +446,10 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
       const connected = current.servers.find((server) => server.id === pending.serverId);
       if (!connected) return res.status(403).type('html').send(renderOAuthResultPage({ ok: false, message: 'Connection was removed or the account changed.' }));
       await setToken(RUNTIME_DATA_DIR, pending.serverId, stored);
-      if (!connected.enabled) await writeMcpConfig(RUNTIME_DATA_DIR, { servers: current.servers.map((server) => server.id === pending.serverId ? { ...server, enabled: true } : server) });
+      await updateMcpServer(RUNTIME_DATA_DIR, pending.serverId, server => {
+        delete server.connection; delete server.connectionAttemptId;
+        return { ...server, enabled: true };
+      });
       res.type('html').send(renderOAuthResultPage({
         ok: true,
         serverId: pending.serverId,
@@ -483,7 +500,10 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
       const cfg = await readMcpConfig(RUNTIME_DATA_DIR);
       if (!cfg.servers.some((server) => server.id === serverId)) return res.status(404).json({ error: 'MCP_NOT_CONNECTED' });
       await clearToken(RUNTIME_DATA_DIR, serverId);
-      await writeMcpConfig(RUNTIME_DATA_DIR, { servers: cfg.servers.map((server) => server.id === serverId ? { ...server, enabled: false } : server) });
+      await updateMcpServer(RUNTIME_DATA_DIR, serverId, server => {
+        delete server.connection; delete server.connectionAttemptId;
+        return { ...server, enabled: false };
+      });
       res.json({ ok: true });
     } catch (err: any) {
       res.status(500).json({ error: String(err && err.message ? err.message : err) });
@@ -589,11 +609,12 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
       const authority = await ctx.cloudResourceAccess.resolveScope(req);
       if (!authority.ok) return res.status(authority.status).json({ error: authority.code, message: authority.message });
       if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
+      if (req.body?.publicationScope !== undefined && !isCommunityPublicationScope(req.body.publicationScope)) return res.status(400).json({ error: 'INVALID_PUBLICATION_SCOPE' });
       const published = await publishCloudMcp(hdwClient, String(req.params.resourceId), authority.scope, req.body ?? {});
       res.json({ ok: true, resourceId: published.resourceId });
     } catch (error) {
       if (error instanceof TeamResourceShareForbiddenError) return res.status(403).json({ error: 'NOT_RESOURCE_OWNER' });
-      if (error instanceof HdwCloudError && error.status === 409) return res.status(409).json({ error: error.code, message: error.message });
+      if (error instanceof HdwCloudError) return res.status(error.status).json({ error: error.code, message: error.message });
       res.status(500).json({ error: error instanceof Error ? error.message : 'cloud MCP publish failed' });
     }
   });
@@ -634,7 +655,8 @@ export function registerMcpRoutes(app: Express, ctx: RegisterMcpRoutesDeps) {
    tplObj.label = tplObj.id;
  }
 try {
-     const scope = typeof req.body?.scope === 'string' ? req.body.scope : null;
+     const scope = req.body?.scope ?? null;
+     if (scope !== null && !isCommunityPublicationScope(scope)) return res.status(400).json({ error: 'INVALID_PUBLICATION_SCOPE' });
       if (!hdwClient) return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
       const response = await hdwClient.request<{
         code: number; msg?: string; data?: { resource: Record<string, unknown> };
@@ -643,7 +665,7 @@ try {
         ownerMemberId,
         metadata: {
           ...sanitizeCloudMcpMetadata(tplObj),
-          ...(scope === 'public' ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
+          ...(isCommunityPublicationScope(scope) ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
         },
         ...(scope ? { scope } : {}),
       }, { 'x-hdw-workspace-id': workspaceId });
@@ -868,7 +890,11 @@ app.post('/api/workspace/mcp/cloud/:resourceId/install', async (req, res) => {
     server.cloudResourceId = resourceId;
     server.cloudHomeWorkspaceId = lookupWsId;
     server.workspaceId = workspaceId;
-    const sanitized = sanitizeMcpServer(server);
+    const credentials = req.body?.credentials;
+    const sanitized = sanitizeMcpServer({ ...server,
+      ...(credentials?.env ? { env: credentials.env } : {}),
+      ...(credentials?.headers ? { headers: credentials.headers } : {}),
+    });
      if (!sanitized) {
        return res.status(400).json({ error: 'derived server config failed validation' });
      }
@@ -1008,7 +1034,8 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
       return res.status(400).json({ error: 'metadata is required' });
     }
    try {
-     const scope = typeof req.body?.scope === 'string' ? req.body.scope : null;
+     const scope = req.body?.scope ?? null;
+     if (scope !== null && !isCommunityPublicationScope(scope)) return res.status(400).json({ error: 'INVALID_PUBLICATION_SCOPE' });
      const data = await hdwPost<{ resource: Record<string, unknown> }>(`/workspaces/${encodeURIComponent(workspaceId)}/resources`, {
        kind: 'tool',
        ownerMemberId,

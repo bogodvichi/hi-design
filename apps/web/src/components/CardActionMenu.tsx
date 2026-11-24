@@ -8,6 +8,8 @@ const ACTION_ICONS = {
   publish: 'arrow-up',
   unpublish: 'eye-off',
   'update-publication': 'refresh',
+  'replace-content': 'refresh',
+  'update-installation': 'download',
   delete: 'trash',
   'remove-share': 'minus-circle',
 } as const satisfies Record<string, IconName>;

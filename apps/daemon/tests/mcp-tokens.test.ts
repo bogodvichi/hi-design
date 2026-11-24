@@ -11,6 +11,7 @@ import {
   readTokensFile,
   sanitizeTokensFile,
   setToken,
+  replaceTokenIfCurrent,
   type StoredMcpToken,
 } from '../src/mcp-tokens.js';
 
@@ -28,6 +29,16 @@ describe('mcp-tokens storage', () => {
   it('returns no servers when the file is missing', async () => {
     expect(await readTokensFile(dataDir)).toEqual({ servers: {} });
     expect(await getToken(dataDir, 'higgsfield')).toBeNull();
+  });
+  it('does not let a late refresh recreate a disconnected grant or replace a newer grant', async () => {
+    const token: StoredMcpToken = { accessToken: 'synthetic-old', refreshToken: 'synthetic-refresh', tokenType: 'Bearer', savedAt: 1 };
+    const next = { ...token, accessToken: 'synthetic-renewed' };
+    await setToken(dataDir, 'docs', token);
+    await clearToken(dataDir, 'docs');
+    expect(await replaceTokenIfCurrent(dataDir, 'docs', token, next)).toBe(false);
+    expect(await getToken(dataDir, 'docs')).toBeNull();
+    await setToken(dataDir, 'docs', next);
+    expect(await replaceTokenIfCurrent(dataDir, 'docs', token, next)).toBe(false);
   });
 
   it('persists, re-reads, and overwrites a token', async () => {

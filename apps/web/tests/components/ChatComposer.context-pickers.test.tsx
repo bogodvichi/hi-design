@@ -20,8 +20,9 @@ vi.mock('../../src/analytics/events', async (importOriginal) => {
 import { ChatComposer, STAGE_ATTACHMENT_EVENT, type ChatComposerHandle } from '../../src/components/ChatComposer';
 import { I18nProvider } from '../../src/i18n';
 import { queueLibraryAttachments } from '../../src/components/workspace-library-handoff';
+import { CollabProvider, useProjectCollabContext } from '../../src/collab/collab-context';
 import type { Locale } from '../../src/i18n/types';
-import type { AppliedPluginSnapshot, ProjectMetadata } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ProjectMetadata, WorkspaceCollabContext } from '@open-design/contracts';
 import { getComposerEditor, composerText, pressEnter, typeAndSettle, typeInComposer } from '../helpers/lexical-composer';
 
 const COMMUNITY_PLUGIN = {
@@ -128,7 +129,7 @@ const APPLY_RESULT = {
   projectMetadata: {},
 };
 
-let fetchMock: ReturnType<typeof vi.fn>;
+let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 let plugins = [COMMUNITY_PLUGIN, USER_PLUGIN];
 let skills = [SKILL];
 let servers = [MCP_SERVER];
@@ -174,6 +175,29 @@ function renderComposer(
   return options.locale
     ? render(<I18nProvider initial={options.locale}>{tree}</I18nProvider>)
     : render(tree);
+}
+
+function ScopedComposer({
+  workspaceType, isDefaultTeam, onSend, workspaceContextLoading = false, inputDisabled = false, writerAuthority = 'allowed',
+}: {
+  workspaceType: WorkspaceCollabContext['workspaceType'];
+  isDefaultTeam?: boolean;
+  onSend?: ComponentProps<typeof ChatComposer>['onSend'];
+  workspaceContextLoading?: boolean;
+  inputDisabled?: boolean;
+  writerAuthority?: ReturnType<typeof useProjectCollabContext>['writerAuthority'];
+}) {
+  const collab = useProjectCollabContext();
+  const workspaceContext = {
+    workspaceId: 'workspace-1', workspaceMemberId: 'member-1', workspaceType, isDefaultTeam,
+    role: 'owner', memberStatus: 'active', lifecycleState: 'active',
+    permissions: { canShareProjects: true, canWriteSyncedFiles: true },
+  } as WorkspaceCollabContext;
+  return (
+    <CollabProvider value={{ ...collab, workspaceContext, workspaceContextLoading, writerAuthority }}>
+      {composerElement({ inputDisabled, ...(onSend ? { onSend } : {}) })}
+    </CollabProvider>
+  );
 }
 
 // Flush the composer's lazy mount fetches (MCP servers, installed plugins,
@@ -316,6 +340,126 @@ afterEach(() => {
 });
 
 describe('ChatComposer context pickers', () => {
+  it.each([
+    { workspaceType: 'personal' },
+    { workspaceType: 'team', isDefaultTeam: true },
+  ] as const)('keeps local attachment and hides project materials in personal conversations (%j)', async (workspace) => {
+    render(<ScopedComposer {...workspace} />);
+    await flushMounts();
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    expect(screen.getByRole('menuitem', { name: 'Attach local files' })).toBeInTheDocument();
+    expect(screen.queryByTestId('composer-plus-library')).toBeNull();
+  });
+
+  it.each([
+    { workspaceContextLoading: true },
+    { inputDisabled: true, writerAuthority: 'pending' as const },
+  ])('shows project materials in the first menu render while authority settles (%j)', async (pending) => {
+    const view = render(<ScopedComposer workspaceType="team" {...pending} />);
+    await flushMounts();
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    const entry = screen.getByRole('menuitem', { name: 'Attach project materials' });
+    expect(entry).toBeDisabled();
+    fireEvent.click(entry);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/library?'))).toBe(false);
+
+    view.rerender(<ScopedComposer workspaceType="team" />);
+    expect(screen.getByRole('menuitem', { name: 'Attach project materials' })).toBe(entry);
+    expect(entry).toBeEnabled();
+  });
+
+  it('omits project materials when write access is denied', async () => {
+    render(<ScopedComposer workspaceType="team" inputDisabled writerAuthority="denied" />);
+    await flushMounts();
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    expect(screen.queryByRole('menuitem', { name: 'Attach project materials' })).toBeNull();
+  });
+
+  it('attaches files from the current project library and retries only unsuccessful selections', async () => {
+    const baseFetch = fetchMock.getMockImplementation()!;
+    const libraryUrl = '/api/hdw/api/workspaces/workspace-1/library?q=';
+    const referenceUrl = '/api/projects/project-1/library-references';
+    const first = { materialId: 'brief', path: 'Brief.md', name: 'Brief.md' };
+    const second = { materialId: 'photo', path: 'Photo.png', name: 'Photo.png' };
+    const onSend = vi.fn();
+    const requests: string[][] = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === libraryUrl) return Response.json({ items: [
+        { id: 'folder', name: 'Research', kind: 'folder', parentId: null, updatedAt: 1 },
+        { id: 'brief', name: first.name, parentId: 'reviews', kind: 'document', size: 12, updatedAt: 2, permissions: { reference: true } },
+        { id: 'photo', name: second.name, parentId: null, kind: 'image', size: 24, updatedAt: 3, permissions: { reference: true } },
+        { id: 'reviews', name: 'Reviews', kind: 'folder', parentId: 'folder', updatedAt: 1 },
+        { id: 'revision', name: 'Revision.md', parentId: null, kind: 'document', pinned: true, updatedAt: 1, permissions: { reference: true } },
+        { id: 'link', name: 'Link', kind: 'website', url: 'https://example.invalid', permissions: { reference: true } },
+        { id: 'restricted', name: 'Restricted.md', kind: 'document', permissions: { reference: false } },
+      ] });
+      if (url === referenceUrl) {
+        expect(init?.method).toBe('POST');
+        const body = JSON.parse(String(init?.body));
+        expect(body.workspaceId).toBe('workspace-1');
+        requests.push(body.itemIds);
+        return Response.json(requests.length === 1 ? {
+          references: [first], results: [{ id: 'brief', ok: true }, { id: 'photo', ok: false }],
+        } : { references: [second], results: [{ id: 'photo', ok: true }] });
+      }
+      return baseFetch(url, init);
+    });
+
+    render(<ScopedComposer workspaceType="team" onSend={onSend} />);
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Attach project materials' }));
+    const briefName = 'Research / Reviews / Brief.md';
+    await dialog.findByRole('checkbox', { name: briefName });
+    expect(dialog.getAllByRole('checkbox').map(input => input.getAttribute('aria-label'))).toEqual([
+      'Revision.md', briefName, 'Photo.png',
+    ]);
+    const research = dialog.getByRole('button', { name: 'Collapse Research' });
+    const reviews = within(research.closest('li')!);
+    expect(reviews.getByRole('button', { name: 'Collapse Reviews' }).closest('li')).toContainElement(
+      reviews.getByRole('checkbox', { name: briefName }),
+    );
+
+    fireEvent.click(research);
+    expect(dialog.queryByRole('checkbox', { name: briefName })).toBeNull();
+    const search = dialog.getByRole('searchbox', { name: 'Search materials' });
+    fireEvent.change(search, { target: { value: 'Brief' } });
+    expect(dialog.getByRole('button', { name: 'Collapse Research' })).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Collapse Reviews' })).toBeInTheDocument();
+    expect(dialog.getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.change(search, { target: { value: '' } });
+
+    const brief = dialog.getByRole('checkbox', { name: briefName });
+    const photo = dialog.getByRole('checkbox', { name: 'Photo.png' });
+    fireEvent.click(brief);
+    fireEvent.click(photo);
+    fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Photo.png');
+    expect(brief).not.toBeChecked();
+    expect(photo).toBeChecked();
+    fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(requests).toEqual([['brief', 'photo'], ['photo']]);
+    expect(fetchMock).toHaveBeenCalledWith(referenceUrl, expect.objectContaining({
+      headers: expect.objectContaining({
+        'x-od-workspace-id': 'workspace-1',
+        'x-od-workspace-member-id': 'member-1',
+      }),
+    }));
+    const staged = within(screen.getByTestId('staged-outside-contexts'));
+    expect(staged.getByLabelText('Remove Brief.md')).toBeInTheDocument();
+    expect(staged.getByLabelText('Remove Photo.png')).toBeInTheDocument();
+    await typeAndSettle('Use these materials');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0]?.[1]).toEqual([
+      expect.objectContaining({ path: first.path, kind: 'file' }),
+      expect.objectContaining({ path: second.path, kind: 'image' }),
+    ]);
+  });
+
   it('keeps a removed library file excluded across sends and remounts until manually reopened', async () => {
     const onSend = vi.fn();
     const attachment = { path: 'Dismissed.md', name: 'Dismissed.md', kind: 'file' as const, size: 12 };

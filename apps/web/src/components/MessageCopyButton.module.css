@@ -1,0 +1,14 @@
+button.button {
+  box-sizing: border-box;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+}
+
+.button > :global(.od-icon) {
+  display: block;
+  flex-shrink: 0;
+  line-height: 1;
+}

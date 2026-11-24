@@ -164,14 +164,15 @@ describe('ToolCard secondary result disclosures', () => {
 
   it.each([
     ['"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "Get-Content -LiteralPath \'src\\test file.ts\'"', 'Read file', 'test file.ts'],
-    ['C:\\Program Files\\PowerShell\\7\\pwsh.exe -Command "Get-ChildItem src"', 'List files', undefined],
-    ['/bin/zsh -lc \'rg -n "private-search-term" src\'', 'Search code', undefined],
+    ['C:\\Program Files\\PowerShell\\7\\pwsh.exe -Command "Get-ChildItem src"', 'List files', 'src'],
+    ['/bin/zsh -lc \'rg -n "private-search-term" src\'', 'Search code', 'src'],
     ['/bin/bash -lc \'rg --files\'', 'List files', undefined],
-    ['pnpm --filter @open-design/web test', 'Run tests', 'pnpm'],
+    ['pnpm --filter @open-design/web test', 'Run tests', '@open-design/web'],
     ['some-program --key private-argument', 'Run command', undefined],
-  ])('summarizes persisted Bash command %s without exposing its arguments in the header', (command, title, detail) => {
+  ])('summarizes persisted Bash command %s using only safe targets in the header', (command, title, detail) => {
     const { container } = renderTool({ kind: 'tool_use', id: 'saved-command', name: 'Bash', input: { command } });
     expect(container.querySelector('.op-card-head .op-title')?.textContent).toBe(title);
     expect(container.querySelector('.op-card-head .op-meta')?.textContent).toBe(detail);
+    expect(container.querySelector('.op-card-head')?.textContent).not.toMatch(/private-search-term|private-argument|NoProfile/);
   });
 });

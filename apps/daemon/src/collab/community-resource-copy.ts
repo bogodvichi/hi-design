@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isCommunityPublicationScope, type CommunityPublicationScope } from '@open-design/contracts';
 import { HdwCloudError, type HdwCloudClient, type HdwPullResult, type HdwResourceRecord } from '../integrations/hdw-cloud.js';
 import {
   TeamResourceShareForbiddenError,
@@ -53,11 +54,13 @@ export async function publishCommunityResourceCopy(input: {
   sourceResourceId: string;
   scope: TeamResourceRequestScope;
   kind: 'skill' | 'mcp';
+  publicationScope?: CommunityPublicationScope | undefined;
   metadata: (source: HdwResourceRecord) => Record<string, unknown>;
 }): Promise<{ resourceId: string; version: number | null }> {
   const { client, sourceResourceId, scope, kind } = input;
   if (!scope.canShare) throw new TeamResourceShareForbiddenError();
   const { teamId, memberId } = scope.principal;
+  const publicationScope = input.publicationScope ?? 'public';
   const original = await client.getResource(teamId, sourceResourceId);
   if (!original) throw new Error('cloud resource not found');
   if (original.kind !== kind || original.ownerMemberId !== memberId || isCommunityPublicationCopy(original.metadata)) {
@@ -65,7 +68,7 @@ export async function publishCommunityResourceCopy(input: {
   }
 
   const publications = await client.listResources(teamId, kind, memberId, 'public');
-  if (original.scope === 'public' || publications.some((resource) => resource.id === original.id
+  if (isCommunityPublicationScope(original.scope) || publications.some((resource) => resource.id === original.id
     || (resource.metadata?.[COMMUNITY_SOURCE_RESOURCE_ID] === original.id
       && (resource.metadata?.communitySourceWorkspaceId ?? teamId) === teamId))) {
     throw new HdwCloudError(409, 'RESOURCE_ALREADY_PUBLISHED', 'This resource is already published. Manage it in My publications.');
@@ -88,7 +91,7 @@ export async function publishCommunityResourceCopy(input: {
       msg?: string;
       data?: { resource?: { id?: string } };
     }>('POST', `/api/workspaces/${encodeURIComponent(teamId)}/resources`, {
-      kind, ownerMemberId: memberId, metadata, scope: 'public',
+      kind, ownerMemberId: memberId, metadata, scope: publicationScope,
     }, { 'x-hdw-workspace-id': teamId });
     if (payload.code !== 0 || !payload.data?.resource?.id) {
       throw new Error(payload.msg || 'community MCP copy creation failed');
@@ -101,7 +104,7 @@ export async function publishCommunityResourceCopy(input: {
   const snapshot = await loadValidSkillSourceSnapshot(client, teamId, original.id);
   const resourceId = `community-skill-${randomUUID()}`;
   try {
-    const version = await publishSkillCommunitySnapshot(client, teamId, resourceId, memberId, original.id, metadata, snapshot);
+    const version = await publishSkillCommunitySnapshot(client, teamId, resourceId, memberId, original.id, metadata, publicationScope, snapshot);
     return { resourceId, version };
   } catch (error) {
     // A partially committed version is never left as a discoverable card.
@@ -126,6 +129,7 @@ async function publishSkillCommunitySnapshot(
   ownerMemberId: string,
   sourceId: string,
   metadata: Record<string, unknown>,
+  publicationScope: CommunityPublicationScope,
   validatedSourceSnapshot?: HdwPullResult,
 ): Promise<number> {
   const snapshot = validatedSourceSnapshot ?? await loadValidSkillSourceSnapshot(client, workspaceId, sourceId);
@@ -135,7 +139,7 @@ async function publishSkillCommunitySnapshot(
     metadata,
     ref: 'published',
     ownerMemberId,
-    scope: 'public',
+    scope: publicationScope,
   } as const;
   let result = await client.publishResource(workspaceId, publicationId, publication);
   for (let attempt = 0; result.missingBlobs.length > 0 && attempt < 3; attempt += 1) {
@@ -158,7 +162,7 @@ export async function updateCommunityPublication(
   if (!scope.canShare) throw new TeamResourceShareForbiddenError();
   const { teamId, memberId } = scope.principal;
   const published = await client.getResource(teamId, publicationId);
-  if (!published || published.ownerMemberId !== memberId || published.scope !== 'public'
+  if (!published || published.ownerMemberId !== memberId || !isCommunityPublicationScope(published.scope)
       || !isCommunityPublicationCopy(published.metadata)) {
     throw new TeamResourceShareForbiddenError();
   }
@@ -183,14 +187,14 @@ export async function updateCommunityPublication(
   };
   if (published.kind === 'skill') {
     const version = await publishSkillCommunitySnapshot(
-      client, teamId, publicationId, memberId, sourceId, metadata,
+      client, teamId, publicationId, memberId, sourceId, metadata, published.scope,
     );
     return { resourceId: publicationId, version };
   }
   const { payload } = await client.request<{ code: number; msg?: string }>(
     'PUT',
     `/api/workspaces/${encodeURIComponent(teamId)}/resources/${encodeURIComponent(publicationId)}`,
-    { metadata, scope: 'public' },
+    { metadata, scope: published.scope },
     { 'x-hdw-workspace-id': teamId },
   );
   if (payload.code !== 0) throw new Error(payload.msg || 'community MCP update failed');
@@ -234,9 +238,9 @@ export function canInstallCloudResource(
   // Historical direct publications share identity with the logical source.
   // After unpublish their scope becomes private; HDW then allows only its
   // owner, team members or individually granted recipients to read it.
-  if (resource.metadata?.legacyCommunityUnpublishedAt && resource.scope === 'public') return false;
-  if (resource.metadata?.publicationSourceType === 'local_import') return resource.scope === 'public';
-  if (isCommunityPublicationCopy(resource.metadata)) return resource.scope === 'public';
+  if (resource.metadata?.legacyCommunityUnpublishedAt && isCommunityPublicationScope(resource.scope)) return false;
+  if (resource.metadata?.publicationSourceType === 'local_import') return isCommunityPublicationScope(resource.scope);
+  if (isCommunityPublicationCopy(resource.metadata)) return isCommunityPublicationScope(resource.scope);
   // A regular logical source may be private and explicitly shared with the
   // authenticated recipient; permission was verified by HDW's getResource.
   return true;
