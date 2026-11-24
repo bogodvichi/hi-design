@@ -1288,6 +1288,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.tabInfo': string;
   'projectConfig.tabGit': string;
   'projectConfig.changeLink': string;
+  'projectConfig.changeConfirmTitle': string;
+  'projectConfig.changeConfirmMessage': string;
+  'projectConfig.changeConfirmAction': string;
   'projectConfig.unlink': string;
   'projectConfig.link': string;
   'projectConfig.irdmsNameHint': string;

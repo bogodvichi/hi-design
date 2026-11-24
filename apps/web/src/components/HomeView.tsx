@@ -285,10 +285,21 @@ const AUTHORING_DEFAULT_SCENARIO_INPUTS = {
   topic: 'packaging a reusable workflow as an HiDesign plugin',
 };
 
+const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
+
 
 interface Props {
   /** Unsent task: keep selections in memory and leave the Home draft untouched. */
   taskDraft?: boolean;
+  /** The team explicitly targeted by this task draft; null means a personal draft. */
+  taskDraftWorkspaceId?: string | null;
+  /** Display name for the team targeted by this task draft. */
+  taskDraftWorkspaceName?: string | null;
+  /** Folder explicitly carried into this task draft, if the create button was inside a folder. */
+  taskDraftFolder?: {
+    folderId: string;
+    folderPath?: string;
+  } | null;
   isActive?: boolean;
   projects: Project[];
   projectsLoading?: boolean;
@@ -628,6 +639,9 @@ export function HomeView({
   designSystems = EMPTY_DESIGN_SYSTEMS,
  designSystemsLoading = false,
  onSubmit,
+  taskDraftWorkspaceId = null,
+  taskDraftWorkspaceName = null,
+  taskDraftFolder = null,
   onOpenProject,
   onViewAllProjects,
   onDuplicateProject,
@@ -1295,6 +1309,64 @@ export function HomeView({
   const personalWorkspaceContext = personalWorkspace
     ? workspaceContextFromDirectoryItem(personalWorkspace)
     : null;
+
+  // Team "New task" starts the Home task draft in its explicitly targeted
+  // team workspace. The draft target wins while a stale context is still
+  // switching asynchronously, so the picker shows the intended project.
+  const defaultSelectedProject = taskDraft
+    && taskDraftWorkspaceId
+    ? {
+        workspaceId: taskDraftWorkspaceId,
+        workspaceName: taskDraftWorkspaceName
+          || workspaceContext?.workspaceName
+          || workspaceContext?.teamName
+          || workspaceContext?.teamId
+          || workspaceContext?.workspaceId
+          || taskDraftWorkspaceId,
+      }
+    : null;
+
+  // A personal draft must not inherit a team project stash from a previous
+  // task. Clearing it also lets App revert workspace authority to the default
+  // workspace instead of creating the personal task under the old team.
+  // Folder drafts rely on the same key so submit and the old green tag share
+  // one source of truth; EntryShell seeds the explicit team target.
+  useEffect(() => {
+    if (!taskDraft) return;
+    const taskDraftFolderId = taskDraftFolder?.folderId?.trim() ?? null;
+    if (taskDraftWorkspaceId || taskDraftFolderId) {
+      try {
+        if (localStorage.getItem(HOME_FOLDER_CONTEXT_KEY)) return;
+        localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify(
+          taskDraftWorkspaceId
+            ? {
+                workspaceId: taskDraftWorkspaceId,
+                ...(taskDraftWorkspaceName ? { workspaceName: taskDraftWorkspaceName } : {}),
+                folderId: taskDraftFolderId,
+                ...(taskDraftFolderId ? { folderPath: taskDraftFolder?.folderPath || '' } : {}),
+                ...(taskDraftFolderId ? {} : { suppressFolderTag: true }),
+              }
+            : {
+                folderId: taskDraftFolderId,
+                folderPath: taskDraftFolder?.folderPath || '',
+              },
+        ));
+      } catch { /* ignore */ }
+      window.dispatchEvent(new Event('od:folder-context-changed'));
+      return;
+    }
+    try {
+      localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+    } catch { /* ignore */ }
+    window.dispatchEvent(new Event('od:folder-context-changed'));
+    setDefaultGitBranch(null);
+  }, [
+    taskDraft,
+    taskDraftWorkspaceId,
+    taskDraftWorkspaceName,
+    taskDraftFolder?.folderId,
+    taskDraftFolder?.folderPath,
+  ]);
 
  // Cloud-derived skill ID sets -- fetched the same way `/personal-all`
  // (owner_member_id filter) and `/team/xx` (mode=square, no owner filter)
@@ -3544,6 +3616,7 @@ const handleMcpOpen = useCallback(() => {
         showLogo={!taskDraft}
         getResourceOrder={resourceOrder.get}
         workspaceContext={workspaceContext}
+        defaultSelectedProject={defaultSelectedProject}
         ref={inputRef}
         active={isActive}
         firstRunGuide={taskDraft ? false : projectsLoading ? undefined : projects.length === 0}

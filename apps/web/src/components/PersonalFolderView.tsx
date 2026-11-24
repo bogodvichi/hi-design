@@ -49,7 +49,7 @@ interface PersonalFolderItem {
 }
 
 interface Props {
-  onCreateTask?: (folderId: string) => void;
+  onCreateTask?: (folderId: string, folderPath?: string) => void;
   folderId?: string;
   designSystems?: DesignSystemSummary[];
   onOpenProject?: (
@@ -162,7 +162,15 @@ const [showCreateFolder, setShowCreateFolder] = useState(false);
          type="button"
           className={styles.solidBtn}
           onClick={() => {
-            if (folderId) onCreateTask?.(folderId);
+            if (folderId) {
+              onCreateTask?.(
+                folderId,
+                breadcrumb
+                  .map((item) => item.folderName.trim())
+                  .filter(Boolean)
+                  .join(' / '),
+              );
+            }
           }}
          >
            <Icon name="plus" size={16} aria-hidden />

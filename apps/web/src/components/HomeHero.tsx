@@ -277,6 +277,11 @@ interface Props {
   onChangeDefaultGitBranch?: (value: ProjectDefaultGitBranch | null) => void;
   /** Opens the existing create-team / new-project dialog from the working-directory panel. */
   onOpenNewTeam?: () => void;
+  /** Initial project selection for a team task draft, until the user changes or clears it. */
+  defaultSelectedProject?: {
+    workspaceId: string;
+    workspaceName?: string;
+  } | null;
   onPickWorkingDir?: () => Promise<string | null> | string | null | void;
   onPickLocalCodeDir?: () => Promise<string | null> | string | null | void;
   onSelectRecentWorkingDir?: (dir: string) => void;
@@ -383,6 +388,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   {
     getResourceOrder,
     workspaceContext = null,
+    defaultSelectedProject,
     showLogo = true,
     active = true,
     prompt,
@@ -1967,6 +1973,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               recentDirs={recentDirs}
               enableProjectSelection
               onOpenNewTeam={onOpenNewTeam}
+              defaultSelectedProject={defaultSelectedProject}
+              onClearProjectSelection={() => onChangeDefaultGitBranch?.(null)}
               onPickDirectory={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',

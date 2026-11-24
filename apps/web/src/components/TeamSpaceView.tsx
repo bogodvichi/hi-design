@@ -94,7 +94,12 @@ interface Props {
  teamId?: string;
  tab?: string;
  onInvite?: () => void;
- onCreateTask?: (workspaceId: string, folderId: string | null) => void;
+ onCreateTask?: (
+   workspaceId: string,
+   folderId: string | null,
+   folderPath?: string,
+   workspaceName?: string,
+ ) => void;
  designSystems?: DesignSystemSummary[];
  onOpenProject?: (
    id: string,
@@ -435,7 +440,9 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
             type="button"
             className={styles.solidBtn}
             onClick={() => {
-              if (teamId) onCreateTask?.(teamId, null);
+              if (teamId) {
+                onCreateTask?.(teamId, null, undefined, teamName?.trim() || undefined);
+              }
             }}
           >
             <Icon name="plus" size={16} aria-hidden />
@@ -1877,7 +1884,12 @@ function MembersTable({
 // ---------------------------------------------------------------------------
 
 interface FolderViewProps {
-  onCreateTask?: (workspaceId: string, folderId: string | null) => void;
+  onCreateTask?: (
+    workspaceId: string,
+    folderId: string | null,
+    folderPath?: string,
+    workspaceName?: string,
+  ) => void;
   teamId?: string;
   folderId?: string;
   designSystems?: DesignSystemSummary[];
@@ -2067,7 +2079,17 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
             type="button"
             className={styles.solidBtn}
             onClick={() => {
-              if (teamId && folderId) onCreateTask?.(teamId, folderId);
+              if (teamId && folderId) {
+                onCreateTask?.(
+                  teamId,
+                  folderId,
+                  breadcrumb
+                    .map((item) => item.folderName.trim())
+                    .filter(Boolean)
+                    .join(' / '),
+                  teamName?.trim() || undefined,
+                );
+              }
             }}
           >
             <Icon name="plus" size={16} aria-hidden />

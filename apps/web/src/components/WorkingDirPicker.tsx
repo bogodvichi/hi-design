@@ -45,6 +45,17 @@ interface Props {
   onOpenNewTeam?: () => void;
   /** Treat a workspace item as the target for the next Home-created project. */
   enableProjectSelection?: boolean;
+  /** Reports that a selected project was cleared, so linked composer state can reset. */
+  onClearProjectSelection?: () => void;
+  /**
+   * The host-provided default for a task draft. Used only until the user makes
+   * or clears an explicit selection, so "Choose folder" and "Stop project"
+   * keep their existing behavior.
+   */
+  defaultSelectedProject?: {
+    workspaceId: string;
+    workspaceName?: string;
+  } | null;
 }
 
 function basename(dir: string): string {
@@ -79,6 +90,8 @@ export function WorkingDirPicker({
   onOpen,
   onOpenNewTeam,
   enableProjectSelection = false,
+  defaultSelectedProject = null,
+  onClearProjectSelection,
 }: Props) {
   const t = useT();
   const sharedSpaceTeamId = useSharedSpaceTeamId();
@@ -90,16 +103,38 @@ export function WorkingDirPicker({
   const [selectedSpace, setSelectedSpace] = useState<HomeFolderContext | null>(null);
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const defaultSelectionRef = useRef<HomeFolderContext | null>(null);
+  const defaultSelectionActiveRef = useRef(false);
 
   useEffect(() => {
+    const defaultWorkspaceId = defaultSelectedProject?.workspaceId.trim();
+    defaultSelectionRef.current = defaultWorkspaceId
+      ? {
+          workspaceId: defaultWorkspaceId,
+          workspaceName: defaultSelectedProject?.workspaceName,
+        }
+      : null;
     if (!enableProjectSelection) {
+      defaultSelectionActiveRef.current = false;
       setSelectedSpace(null);
       return;
+    }
+    if (defaultWorkspaceId) {
+      setSelectedSpace((current) => {
+        if (current) return current;
+        defaultSelectionActiveRef.current = true;
+        return defaultSelectionRef.current;
+      });
     }
     function syncSelectedSpace() {
       try {
         const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
-        setSelectedSpace(raw ? JSON.parse(raw) : null);
+        if (raw) {
+          defaultSelectionActiveRef.current = false;
+          setSelectedSpace(JSON.parse(raw));
+          return;
+        }
+        setSelectedSpace(defaultSelectionActiveRef.current ? defaultSelectionRef.current : null);
       } catch {
         setSelectedSpace(null);
       }
@@ -111,7 +146,7 @@ export function WorkingDirPicker({
       window.removeEventListener('storage', syncSelectedSpace);
       window.removeEventListener('od:folder-context-changed', syncSelectedSpace);
     };
-  }, [enableProjectSelection]);
+  }, [enableProjectSelection, defaultSelectedProject?.workspaceId, defaultSelectedProject?.workspaceName]);
 
   useEffect(() => {
     if (!open) {
@@ -136,11 +171,11 @@ export function WorkingDirPicker({
   useEffect(() => {
     if (!open) return;
     let mounted = true;
-    setSpaces(null);
+    const hasCachedSpaces = spaces !== null;
     setSpacesError(false);
     setQuery('');
-    setSpacesLoading(true);
-    readWorkspaceDirectoryForCurrentGeneration({ fresh: true })
+    setSpacesLoading(!hasCachedSpaces);
+    readWorkspaceDirectoryForCurrentGeneration()
       .then((directory: WorkspaceDirectoryResponse) => {
         if (!mounted) return;
         setSpaces((directory.items ?? []).filter((item) => (
@@ -167,12 +202,14 @@ export function WorkingDirPicker({
   function clearSelectedSpace() {
     if (!enableProjectSelection) return;
     const hadProjectSelection = Boolean(selectedSpace?.workspaceId);
+    defaultSelectionActiveRef.current = false;
     setSelectedSpace(null);
     try {
       localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
     } catch { /* ignore */ }
     window.dispatchEvent(new Event('od:folder-context-changed'));
     if (hadProjectSelection) {
+      onClearProjectSelection?.();
       void activateDefaultWorkspace().catch(() => {
         // The App-level route effect remains the fallback if the explicit
         // revert is unavailable.
