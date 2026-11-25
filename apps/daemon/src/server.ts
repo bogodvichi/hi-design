@@ -9346,6 +9346,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     projectPreviewScopes,
   });
   registerProjectFileRoutes(app, {
+    dependencyActorIdentity: () => workspaceAccountIdentity(),
     db,
     http: httpDeps,
     paths: pathDeps,

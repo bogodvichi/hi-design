@@ -90,3 +90,4 @@ export * from './observability/index.js';
 
 export * from './api/native-commands.js';
 export * from './api/workspace-library.js';
+export * from './api/workspace-overview.js';

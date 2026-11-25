@@ -617,3 +617,25 @@ test('library writes support the current workspace schema while honoring explici
     assert.equal(write.invoked, !state || state === 'active');
   }
 });
+
+test('overview permissions distinguish guests, members and managers and prevent direct resource writes', async () => {
+  for (const role of ['guest', 'member', 'admin', 'owner']) {
+    const f = fixture({
+      workspaces: [{ workspace_id: 'team', lifecycle_state: 'active' }],
+      workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'team-alice', role }],
+    });
+    const request = { params: { workspaceId: 'team' } };
+    assert.equal((await f.call('workspaceOverview', 'read', request)).invoked, true);
+    for (const action of ['manage', 'write']) {
+      const result = await f.call('workspaceOverview', action, request);
+      assert.equal(result.invoked, role === 'owner' || role === 'admin');
+      if (!result.invoked) assert.equal(result.ctx.body.error, 'ADMIN_REQUIRED');
+    }
+    const genericWrite = await f.call('resource', 'publish', {
+      ...request, method: 'PUT', request: { body: { kind: 'workspace_overview' } },
+    });
+    assert.equal(genericWrite.invoked, false);
+    assert.equal(genericWrite.ctx.status, 403);
+  }
+  assert.equal((await fixture().call('workspaceOverview', 'read', { params: { workspaceId: 'other' } })).ctx.status, 403);
+});

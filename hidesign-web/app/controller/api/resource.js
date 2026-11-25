@@ -620,7 +620,7 @@ class ResourceController extends Controller {
         })
         .where('r.workspace_id', workspaceId)
         .whereNull('r.deleted_at')
-        .whereNot('r.kind', 'workspace_library')
+        .whereNotIn('r.kind', ['workspace_library', 'workspace_overview'])
         .where('r.id', resourceId)
         .select(
           'r.id',
@@ -683,7 +683,7 @@ class ResourceController extends Controller {
         })
         .where('r.workspace_id', workspaceId)
         .whereNull('r.deleted_at')
-        .whereNot('r.kind', 'workspace_library')
+        .whereNotIn('r.kind', ['workspace_library', 'workspace_overview'])
         .select(
           'r.id',
           'r.kind',

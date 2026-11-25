@@ -248,7 +248,7 @@ function proxyToUpstream(
             }
           }
           if (!res.headersSent) {
-            copyResponseHeaders(resp, res);
+            copyResponseHeaders(resp, res, /\/workspaces\/[^/]+\/overview\/references\//u.test(u.pathname));
             res.status(status);
             res.send(body);
           }
@@ -261,7 +261,7 @@ function proxyToUpstream(
 
       // 二进制响应：逐块 pipe，不缓存。
       if (!res.headersSent) {
-        copyResponseHeaders(resp, res);
+        copyResponseHeaders(resp, res, /\/workspaces\/[^/]+\/overview\/references\//u.test(u.pathname));
         res.status(status);
       }
       resp.pipe(res);
@@ -329,7 +329,7 @@ function proxyToUpstream(
 }
 
 /** 把上游响应头里需要透传的字段复制给客户端响应。 */
-function copyResponseHeaders(upstreamResp: any, res: any): void {
+function copyResponseHeaders(upstreamResp: any, res: any, overviewPreview = false): void {
   const passthrough = [
     'content-type',
     'content-disposition',
@@ -337,6 +337,7 @@ function copyResponseHeaders(upstreamResp: any, res: any): void {
     'etag',
     'last-modified',
     'expires',
+    ...(overviewPreview ? ['content-security-policy', 'x-content-type-options'] : []),
   ];
   for (const key of passthrough) {
     const val = upstreamResp.headers[key];

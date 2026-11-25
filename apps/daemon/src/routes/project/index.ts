@@ -1,3 +1,4 @@
+import { validOverviewPath, type ProjectPreviewUrlResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -7010,6 +7011,7 @@ export function registerProjectArtifactRoutes(app: Express, ctx: RegisterProject
 }
 
 export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'uploads' | 'node' | 'projectStore' | 'projectFiles' | 'documents' | 'artifacts' | 'projectPreviewScopes' | 'collabSync'> {
+  dependencyActorIdentity?: () => string | null;
   verifyWorkspaceRequestAuthority?: VerifyWorkspaceRequestAuthority;
   authorizeProjectRequest?: AuthorizeProjectRequest;
   /** Startup-hydrated O(1) quarantine lookup for stale Team mirrors. */
@@ -7022,6 +7024,8 @@ export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' |
   daemonUrlRef?: { current: string };
   /** HDW cloud client for team project cover_digest updates. Null when not configured. */
   hdwCloudClient?: {
+    getTeamProject?: import('../../integrations/hdw-cloud.js').HdwCloudClient['getTeamProject'];
+    pullResource?: import('../../integrations/hdw-cloud.js').HdwCloudClient['pullResource'];
     listTeamProjects?(workspaceId: string, folderId?: string | null): Promise<Array<{
       projectId: string;
       coverDigest?: string | null;
@@ -7125,6 +7129,79 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', projectPreviewCsp);
+  }
+
+  type ReadonlyPreviewFile = { mime: string; buffer: Buffer };
+  type ReadonlyPreviewSnapshot = {
+    scope: string;
+    taskId: string;
+    actor: string;
+    localRevision: string;
+    files: Map<string, ReadonlyPreviewFile>;
+    bytes: number;
+  };
+  const readonlySnapshots = new Map<string, ReadonlyPreviewSnapshot>();
+  const maxReadonlyPreviewBytes = 32 * 1024 * 1024;
+
+  async function resolveReadonlyPreview(req: Request, taskId: string, entry: string, metadata: ProjectMetadata | null, version: number) {
+    const actor = ctx.dependencyActorIdentity?.();
+    const cloud = ctx.hdwCloudClient;
+    if (!actor || !cloud?.getTeamProject || !cloud.pullResource || !ctx.verifyWorkspaceRequestAuthority) return null;
+    const verified = await ctx.verifyWorkspaceRequestAuthority(req);
+    if (!verified.ok || verified.context.workspaceType !== 'team' || verified.context.role === 'guest') return null;
+    const { workspaceId, workspaceMemberId, role } = verified.context;
+    if (getWorkspaceProjectByProjectId(db, taskId)?.workspaceId !== workspaceId) return null;
+    const task = await cloud.getTeamProject(workspaceId, taskId);
+    if (!task) return null;
+    const published = await cloud.pullResource(workspaceId, task.resourceId);
+    if (!published || published.version !== version) return null;
+    const entries = published.manifest.entries.filter(file => validOverviewPath(file.path));
+    if (entries.length > 1000 || !entries.some(file => file.path === entry)) return null;
+    const bytes = entries.reduce((total, file) => total + file.size, 0);
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > maxReadonlyPreviewBytes) return null;
+    const key = JSON.stringify([actor, workspaceId, workspaceMemberId, role, taskId, published.versionId]);
+    const fileDigests = new Map(entries.map(file => [file.path, file]));
+    const readLocalRevision = async () => {
+      const local = (await listFiles(PROJECTS_DIR, taskId, { metadata }) as ProjectFile[])
+        .filter(file => validOverviewPath(file.name));
+      if (local.length !== entries.length || local.some(file => fileDigests.get(file.name)?.size !== file.size)) return null;
+      return JSON.stringify(local.map(file => [file.name, file.size, file.mtime]).sort());
+    };
+    const localRevision = await readLocalRevision();
+    if (localRevision === null || ctx.dependencyActorIdentity?.() !== actor) return null;
+    const cached = readonlySnapshots.get(key);
+    if (cached?.localRevision === localRevision && projectPreviewScopes.validate(taskId, cached.scope)) {
+      readonlySnapshots.delete(key);
+      readonlySnapshots.set(key, cached);
+      return cached.scope;
+    }
+    const files = new Map<string, ReadonlyPreviewFile>();
+    for (const file of entries) {
+      if (!/^[a-f0-9]{64}$/u.test(file.digest) || !Number.isSafeInteger(file.size) || file.size < 0) return null;
+      const local = await readProjectFile(PROJECTS_DIR, taskId, file.path, metadata);
+      if (local.name !== file.path || local.buffer.length !== file.size
+        || createHash('sha256').update(local.buffer).digest('hex') !== file.digest) return null;
+      files.set(file.path, { mime: local.mime, buffer: local.buffer });
+    }
+    if (await readLocalRevision() !== localRevision || ctx.dependencyActorIdentity?.() !== actor) return null;
+    const retained = readonlySnapshots.get(key);
+    if (retained?.localRevision === localRevision && projectPreviewScopes.validate(taskId, retained.scope)) {
+      readonlySnapshots.delete(key);
+      readonlySnapshots.set(key, retained);
+      return retained.scope;
+    }
+    if (retained) {
+      projectPreviewScopes.revoke(retained.scope);
+      readonlySnapshots.delete(key);
+    }
+    while (readonlySnapshots.size >= 2) {
+      const oldest = readonlySnapshots.entries().next().value!;
+      projectPreviewScopes.revoke(oldest[1].scope);
+      readonlySnapshots.delete(oldest[0]);
+    }
+    const scope = projectPreviewScopes.mint(taskId, { workspaceId, workspaceMemberId });
+    readonlySnapshots.set(key, { scope, taskId, actor, localRevision, files, bytes });
+    return scope;
   }
 
   // "Powered preview" headers — the opposite trade-off from setProjectPreviewHeaders.
@@ -8299,6 +8376,23 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project.metadata,
       );
       const requestContext = workspaceProjectContextFromRequest(req);
+      if (req.query.publishedVersion !== undefined) {
+        const version = typeof req.query.publishedVersion === 'string' ? Number(req.query.publishedVersion) : NaN;
+        const scope = Number.isSafeInteger(version) && version > 0 && /^text\/html(?:;|$)/iu.test(meta.mime)
+          ? await resolveReadonlyPreview(req, project.id, meta.name, project.metadata, version).catch(() => null) : null;
+        const expiresAt = scope ? projectPreviewScopes.expiresAt(project.id, scope) : undefined;
+        if (!scope || expiresAt === undefined) {
+          sendApiError(res, 409, 'PUBLISHED_PREVIEW_UNAVAILABLE', 'A matching published snapshot is unavailable');
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          url: `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(meta.name)}`,
+          file: meta.name, csp: projectPreviewCsp, iframeSandbox: 'allow-scripts', opaqueOrigin: true, expiresAt,
+          publishedEntryRevision: { mtime: meta.mtime, size: meta.size },
+        } satisfies ProjectPreviewUrlResponse);
+        return;
+      }
       const scope = projectPreviewScopes.mint(
         project.id,
         requestContext === null || requestContext === 'missing'
@@ -8489,6 +8583,22 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       )) return;
       if (req.headers.origin === 'null') {
         res.header('Access-Control-Allow-Origin', '*');
+      }
+      const snapshot = [...readonlySnapshots.values()].find(candidate => candidate.scope === scope);
+      if (snapshot) {
+        if (snapshot.actor !== ctx.dependencyActorIdentity?.() || snapshot.taskId !== projectId
+          || getWorkspaceProjectByProjectId(db, projectId)?.workspaceId !== previewWorkspace?.workspaceId) {
+          sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
+          return;
+        }
+        const file = snapshot.files.get(relPath);
+        if (!file || !projectPreviewScopes.validate(projectId, scope)) {
+          sendApiError(res, 404, 'FILE_NOT_FOUND', 'Preview file unavailable');
+          return;
+        }
+        setProjectPreviewHeaders(res);
+        res.type(file.mime).send(applyUrlPreviewBridgesToHtml(file.buffer, file.mime, ['scroll', 'selection', 'snapshot', 'observability', 'scrollbars']));
+        return;
       }
       await sendProjectFile(
         req,
@@ -8730,6 +8840,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         'writeFiles',
       )) return;
       await deleteProjectFile(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
+      recordOverviewFileMove(projectId, rawSplat, null);
       await markProjectFileVersionStoreDeleted(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
@@ -9393,6 +9504,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     },
   );
 
+  function recordOverviewFileMove(taskId: string, from: string, to: string | null) {
+    if (from === to || !validOverviewPath(from) || (to !== null && !validOverviewPath(to))) return;
+    const project = getProject(db, taskId);
+    if (!project || !getWorkspaceProjectByProjectId(db, taskId)) return;
+    const metadata = project.metadata ?? {};
+    const move: WorkspaceOverviewFileMove = { id: randomUUID(), from, to };
+    updateProject(db, taskId, { metadata: { ...metadata, overviewFileMoves: [...(metadata.overviewFileMoves ?? []).slice(-255), move] } });
+  }
+
   app.post('/api/projects/:id/files/rename', async (req, res) => {
     try {
       const { from, to } = req.body || {};
@@ -9421,6 +9541,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         to,
         project?.metadata,
       );
+      recordOverviewFileMove(project.id, result.oldName, result.newName);
       await renameProjectFileVersionStore(
         PROJECTS_DIR,
         req.params.id,
@@ -9461,6 +9582,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         'writeFiles',
       )) return;
       await deleteProjectFile(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
+      recordOverviewFileMove(delProject.id, req.params.name, null);
       await markProjectFileVersionStoreDeleted(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };

@@ -1,3 +1,4 @@
+import type { ProjectMetadata } from '@open-design/contracts';
 // hdw HTTP transport for the publish/pull machinery. Instead of shelling out
 // to `vela resource push/pull/head/remove`, this adapter talks directly to
 // the hdw REST API through the HdwCloudClient. It implements the same
@@ -159,11 +160,12 @@ export function createHdwHttpResourceAdapter(
    async publish({ projectId, principal, resourceScope, metadata: metadataOverride }) {
       return gated(principal, async () => {
        const dir = await options.resolveProjectDir(projectId);
+       const describedMetadata = await options.describeProject?.(projectId);
+       const moves = kind === PROJECT_KIND ? (describedMetadata?.metadata as ProjectMetadata | undefined)?.overviewFileMoves : undefined;
        const resourceId = await resolveResourceId(projectId, principal);
        const workspaceId = principal!.teamId;
        const entries = await collectManifestEntries(dir);
-       const manifest: HdwManifest = { entries };
-       const describedMetadata = await options.describeProject?.(projectId);
+       const manifest: HdwManifest = { entries, ...(moves?.length ? { overviewFileMoves: moves } : {}) };
        const metadata = {
          ...(describedMetadata ?? {}),
          ...(metadataOverride ?? {}),
