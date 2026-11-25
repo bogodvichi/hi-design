@@ -7,7 +7,8 @@ import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projec
 import { configureHdwSession, hdwSessionIdentity } from './http/hdw-session.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
 import { activeClaudeCompactions } from './runtimes/claude-compact.js';
-import { configureOpenCodeCompactionPlugin } from './runtimes/opencode-compaction.js';
+import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, openCodeVisionResultDraftName } from './runtimes/opencode-compaction.js';
+import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -116,6 +117,7 @@ import {
   describeStablePromptCache,
   resolveResearchCommandContract,
   resolveSafeProjectAttachments,
+  resolveByokImageAttachments,
   resolveSafePromptImagePaths,
   resolveOdNextRequestUserPrompt,
   excludeAcpImagePathsAlreadyDeliveredAsResources,
@@ -11884,6 +11886,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             : null;
       return requestPrompt ? { prompt: requestPrompt, promptSource: 'message' as const } : { prompt: null };
     };
+    let visionResultPath: string | undefined;
     const resolveRunArtifactOutcomeBeforeFinish = (afterSnapshot?: ReturnType<typeof snapshotProjectArtifacts>) => {
       if (!run?.id) return null;
       if (run.artifactOutcome) return run.artifactOutcome;
@@ -11926,6 +11929,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         } catch {
           outcome = fallbackOutcome();
         }
+      }
+      if (visionResultPath && !run.artifactPaths?.includes(visionResultPath)) {
+        run.artifactPaths = [...(run.artifactPaths ?? []), visionResultPath];
+        outcome.artifactCount += 1;
       }
       run.artifactCount = outcome.artifactCount;
       run.artifactOutcome = outcome;
@@ -12336,6 +12343,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       transportSourceImages,
       amrStagedImages,
     );
+    const byokImagePaths = byokOpenCodeProvider?.supportsImageInput
+      ? [...new Set([
+          ...resolveByokImageAttachments(
+            odNextTaskInputSnapshot?.projectionDir ?? cwd,
+            odNextTaskInputSnapshot?.attachmentPaths ?? safeAttachments,
+          ),
+          ...resolveByokImageAttachments(odNextTaskInputSnapshot?.projectionDir ?? UPLOAD_DIR, promptImagePaths),
+        ])]
+      : [];
+    const visionCheckpoint = !strategyTaskAtStart && byokImagePaths.length > 0
+      ? `.hidesign-vision-${run.id}.md`
+      : undefined;
+    const visionOriginalRequest = visionCheckpoint && typeof currentPrompt === 'string'
+      ? currentPrompt.trim()
+      : undefined;
     const acpPromptImagePaths = odNextTaskInputSnapshot
       ? excludeAcpImagePathsAlreadyDeliveredAsResources(
           promptImagePaths,
@@ -12376,7 +12398,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       linkedDirectoryReferences,
       echoGuard: agentEchoGuard,
       requestOrStageText: userRequestPrompt,
-      projectAttachmentReferences: attachmentHint,
+      projectAttachmentReferences: visionCheckpoint
+        ? [attachmentHint, formatOpenCodeVisionBatchingHint(visionCheckpoint, openCodeVisionResultDraftName(run.id))].filter(Boolean).join('\n\n')
+        : attachmentHint,
       commentAttachmentReferences: commentHint,
       imageReferences: promptImagePaths.map((p) => `@${p}`).join(' '),
       strategyInputStage: strategyTaskAtStart?.inputStage ?? null,
@@ -12884,9 +12908,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         terminalTrigger: run.terminalTrigger ?? null,
         events: run.events,
       });
+      const sizeFailure = failure?.failure_category;
       if (
         result === 'failed' &&
-        failure?.failure_category === 'prompt_too_large' &&
+        (sizeFailure === 'prompt_too_large' || sizeFailure === 'request_too_large') &&
         def.resumesSessionViaAcpLoad === true &&
         agentResumeCtx.isResuming &&
         agentResumeCtx.resumeSessionId &&
@@ -12894,9 +12919,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ) {
         clearAgentSession(db, run.conversationId, def.id);
         design.runs.emit(run, 'diagnostic', {
-          type: 'agent_session_cleared_after_prompt_too_large',
+          type: `agent_session_cleared_after_${sizeFailure}`,
           agent_id: def.id,
-          reason: 'prompt_too_large',
+          reason: sizeFailure,
           previous_session_id: agentResumeCtx.resumeSessionId,
           stale_session_cleared: true,
         });
@@ -13665,7 +13690,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         traceCodexResumeStart('after_runtime_capabilities');
         args = def.buildArgs(
           composed,
-          promptImagePaths,
+          byokOpenCodeProvider ? byokImagePaths : promptImagePaths,
           extraAllowedDirs,
           agentOptions,
           {
@@ -14351,7 +14376,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if ((def.id === 'opencode' || def.id === 'byok-opencode') &&
         !run.cancelRequested && !design.runs.isTerminal(run.status)) {
         try {
-          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env);
+          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest);
           const finalize = run.onFinalize;
           run.onFinalize = () => {
             try {
@@ -14785,6 +14810,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // plain streams (most other CLIs) we forward raw chunks unchanged so
     // the browser can append them to the assistant's text buffer.
     let agentStreamError = null;
+    let openCodeSizeErrorRecovered = false;
     // Preserve whether a latched error predates a later cancel request. The
     // close handler runs after cancel() has already flipped cancelRequested,
     // so consulting only the current flag loses the ordering of those events.
@@ -15616,6 +15642,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         sendAgentEvent,
         def.id === 'opencode'
           ? {
+              deferOpenCodeSizeErrors: true,
               openCodeChildEvidence: {
                 cliVersion:
                   run.preflightAgentCliVersion
@@ -15628,14 +15655,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
                 }),
               },
             }
-          : {},
+          : { deferOpenCodeSizeErrors: def.id === 'byok-opencode' },
       );
       jsonEventStreamHandler = handler;
       child.stdout.on('data', (chunk) => handler.feed(chunk));
       child.on('close', (code, signal) => {
         handler.flush();
+        openCodeSizeErrorRecovered = handler.finishOpenCodeTurn(code, signal, run.cancelRequested);
         publishRuntimeChildEvidenceCoverage(handler.childEvidenceCoverage(
-          code === 0 && signal === null && !run.cancelRequested && !agentStreamError,
+          (code === 0 || openCodeSizeErrorRecovered) && signal === null && !run.cancelRequested && !agentStreamError,
         ));
       });
     } else if (def.id === 'antigravity') {
@@ -15732,6 +15760,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     });
     child.on('close', async (code, signal) => {
       try {
+      if (openCodeSizeErrorRecovered && !agentStreamError) code = 0;
       clearInactivityWatchdog();
       clearFirstOutputWatchdog();
       clearForcedChildShutdown();
@@ -16393,6 +16422,35 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           }
         }
         try {
+          if (visionCheckpoint && run.projectId && !run.cancelRequested) {
+            const chineseReply = typeof locale === 'string' && locale.startsWith('zh');
+            try {
+              const result = await publishOpenCodeVisionResult({
+                projectsRoot: PROJECTS_DIR,
+                projectId: run.projectId,
+                metadata: projectRecord?.metadata,
+                runId: run.id,
+                startedAt: run.createdAt,
+                inputPaths: safeAttachments,
+                canPublish: () => attemptStillOwnsRun() && !run.cancelRequested,
+              });
+              if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+              if (result) {
+                visionResultPath = result.path || result.name;
+                const title = chineseReply ? '图片提取结果' : 'Image extraction result';
+                send('agent', { type: 'text_delta', delta: `\n\n[${title}](${visionResultPath})` });
+              }
+            } catch (error) {
+              if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+              console.warn('[opencode] could not publish the image extraction result:', error);
+              send('error', createSseErrorPayload(
+                'VISION_RESULT_PERSIST_FAILED',
+                chineseReply ? '图片提取结果未能发布到成果物。' : 'Could not publish the image extraction result.',
+              ));
+              finishStrategyAwarePhysicalRun('failed', 1, signal);
+              return;
+            }
+          }
           await snapshotAiHtmlVersionsBeforeSuccess();
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);

@@ -7577,7 +7577,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               effectiveSelectedAgentChoice?.model,
             )
           : configuredApiModelLabel(config);
-      const preTurnFileNames = projectFiles.map((f) => f.name);
+      const preTurnFileNames = [...new Set([
+        ...projectFiles.map((file) => file.name),
+        ...runAttachments.map((attachment) => attachment.path),
+      ])];
       const assistantId = meta?.assistantMessageId ?? randomUUID();
       const assistantMsg: ChatMessage = {
         id: assistantId,

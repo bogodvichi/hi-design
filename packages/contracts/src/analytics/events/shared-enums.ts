@@ -265,6 +265,7 @@ export type TrackingRunFailureCategory =
   | 'entitlement_required'
   | 'model_unavailable'
   | 'prompt_too_large'
+  | 'request_too_large'
   | 'upstream_unavailable'
   | 'timeout'
   | 'empty_output'
@@ -390,6 +391,7 @@ export type TrackingRunFailureUserAction =
   | 'upgrade'
   | 'switch_model'
   | 'reduce_context'
+  | 'reduce_request'
   | 'install_cli'
   | 'fix_config'
   | 'none';

@@ -1408,6 +1408,33 @@ describe('AssistantMessage question forms', () => {
 });
 
 describe('AssistantMessage recovered produced files', () => {
+  it('excludes a read-only input uploaded immediately before the turn even if the reply mentions it', () => {
+    const content = '输入文件 `source.jpg` 用于提取。已生成 [report.md](report.md)。';
+    const input = { name: 'source.jpg', path: 'source.jpg', size: 100, mtime: 9_536, kind: 'image', mime: 'image/jpeg' } satisfies ProjectFile;
+    const report = { name: 'report.md', path: 'report.md', size: 75, mtime: 10_500, kind: 'text', mime: 'text/markdown' } satisfies ProjectFile;
+    render(<AssistantMessage
+      message={baseMessage({ content, startedAt: 10_000, endedAt: 11_000, producedFiles: [input, report], events: [{ kind: 'text', text: content }] })}
+      inputPaths={[input.path]}
+      streaming={false}
+      projectId="proj-1"
+      projectFiles={[input, report]}
+    />);
+    const panel = document.querySelector('.produced-files');
+    expect(panel?.textContent).toContain('report.md');
+    expect(panel?.textContent).not.toContain('source.jpg');
+  });
+
+  it('uses the run start rather than an output-sounding reference when legacy input metadata is missing', () => {
+    const content = '成果：[source.jpg](source.jpg)';
+    render(<AssistantMessage
+      message={baseMessage({ content, startedAt: 10_000, endedAt: 11_000, events: [{ kind: 'text', text: content }] })}
+      streaming={false}
+      projectId="proj-1"
+      projectFiles={[{ name: 'source.jpg', size: 100, mtime: 9_536, kind: 'image', mime: 'image/jpeg' }]}
+    />);
+    expect(document.querySelector('.produced-files')).toBeNull();
+  });
+
   it('shows linked project files from the assistant summary as files this turn', () => {
     const content = '已创建计划文档：[browser-war-deck-outline.md](browser-war-deck-outline.md)。';
     render(

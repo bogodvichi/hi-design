@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL } from '@open-design/contracts';
 
 import { agentCapabilities } from '../../src/runtimes/capabilities.js';
 import {
@@ -13,6 +14,27 @@ describe('byok-opencode runtime config', () => {
   it('applies model-specific context and output limits', () => {
     const result = buildOpenCodeByokProviderConfig({ protocol: 'openai', apiKey: 'test-key', contextWindow: 1000000, maxTokens: 128000 }, 'custom');
     expect(result?.config).toMatchObject({ provider: { [BYOK_OPENCODE_PROVIDER_ID]: { models: { custom: { limit: { context: 1000000, output: 128000 } } } } } });
+  });
+  it('enables the verified Lanz image input by default and honors explicit model overrides', () => {
+    const provider = { protocol: 'openai' as const, apiKey: 'test-key', baseUrl: LANZ_OPENAI_BASE_URL };
+    const imageModel = buildOpenCodeByokProviderConfig(provider, LANZ_DEFAULT_MODEL);
+    expect(imageModel).toMatchObject({
+      supportsImageInput: true,
+      config: { provider: { [BYOK_OPENCODE_PROVIDER_ID]: { models: {
+        [LANZ_DEFAULT_MODEL]: { attachment: true, modalities: { input: ['text', 'image'] } },
+      } } } },
+    });
+    expect(buildOpenCodeByokProviderConfig(provider, 'another-model')?.supportsImageInput).toBe(false);
+    expect(buildOpenCodeByokProviderConfig({ ...provider, supportsImageInput: false }, LANZ_DEFAULT_MODEL)?.supportsImageInput).toBe(false);
+    expect(buildOpenCodeByokProviderConfig({ ...provider, supportsImageInput: true }, 'another-model')?.supportsImageInput).toBe(true);
+  });
+
+  it('passes images in the file argument while leaving the prompt on stdin', () => {
+    const image = 'C:\\test workspace\\example.png';
+    expect(byokOpenCodeAgentDef.promptViaStdin).toBe(true);
+    expect(byokOpenCodeAgentDef.buildArgs('Read the image', [image], [], { model: LANZ_DEFAULT_MODEL }).slice(-4)).toEqual([
+      '-m', `open-design-byok/${LANZ_DEFAULT_MODEL}`, '--file', image,
+    ]);
   });
   it('applies the selected connection output limit and falls back for invalid values', () => {
     const provider = { protocol: 'openai' as const, apiKey: 'test-key', baseUrl: 'https://api.openai.com/v1' };

@@ -16,6 +16,10 @@ export interface ConnectionModelDefinition {
   label: string;
   contextWindow?: number;
   maxOutputTokens?: number;
+  /** Image input capability reported by the provider's model catalogue. */
+  supportsImageInput?: boolean;
+  /** User override. Omit to use the reported or preset capability. */
+  imageInput?: boolean;
 }
 
 /** Per-connection defaults shared by the composer, run API and CLI. */

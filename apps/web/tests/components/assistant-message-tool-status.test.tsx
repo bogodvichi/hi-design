@@ -860,6 +860,64 @@ describe('AssistantMessage tool status', () => {
     expect(finalReply?.textContent).toBe('Verification passed.');
   });
 
+  it('folds an OpenCode image-task handoff while keeping the partial reply visible', () => {
+    const handoff: AgentEvent = {
+      kind: 'text',
+      text: [
+        '## Objective\nExtract text from a long image.',
+        '## Important Details\nKeep the original order.',
+        '## Work State\n### Completed\nSplit the image into crops.',
+        '### Active\nRead the next crop.',
+        '### Blocked\nNone.',
+        '## Next Move\nContinue with the remaining crops.',
+        '## Relevant Files\n- crop-2.png',
+      ].join('\n\n'),
+    };
+    const first: AgentEvent = { kind: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: 'crop-1.png' } };
+    const second: AgentEvent = { kind: 'tool_use', id: 'read-2', name: 'Read', input: { file_path: 'crop-2.png' } };
+    const reply: AgentEvent = { kind: 'text', text: 'The first crop contains three entries.' };
+    const view = (events: AgentEvent[], agentId: string) => (
+      <AssistantMessage
+        message={{ ...messageWithEvents(events), agentId, content: handoff.text + '\n' + reply.text, runStatus: 'failed' }}
+        streaming={false}
+        projectId="project-1"
+      />
+    );
+    const { rerender } = render(view([first, handoff, second, reply], 'openai-api'));
+    expect(screen.getByText(reply.text)).toBeTruthy();
+    fireEvent.click(screen.getByTestId('task-activity-toggle'));
+    const node = screen.getByRole('button', { name: /Context compacted/ });
+    expect(node.className).toBe(screen.getAllByTestId('task-activity-actions-toggle')[0]?.className);
+    expect(node.getAttribute('aria-expanded')).toBe('false');
+    expect(node.textContent).toContain('Resumed execution');
+    expect(screen.queryByText('Extract text from a long image.')).toBeNull();
+    fireEvent.click(node);
+    expect(screen.getByRole('group', { name: 'Resume summary' }).textContent).toContain('Extract text from a long image.');
+
+    rerender(view([first, second, handoff], 'openai-api'));
+    expect(screen.queryByRole('button', { name: /Context compacted/ })).toBeNull();
+    expect(screen.getByText('Extract text from a long image.')).toBeTruthy();
+
+    rerender(view([first, handoff, second, reply], 'claude'));
+    expect(screen.queryByRole('button', { name: /Context compacted/ })).toBeNull();
+  });
+
+  it('keeps a recovered size error in the completed activity instead of the answer', () => {
+    const { container } = render(<AssistantMessage
+      message={messageWithEvents([
+        { kind: 'text', text: 'The report is ready.' },
+        { kind: 'status', label: 'request_size_recovered' },
+      ])}
+      streaming={false}
+      projectId="project-1"
+    />);
+    expect(container.querySelector('.assistant-flow > .prose-block')?.textContent).toBe('The report is ready.');
+    const activity = screen.getByTestId('task-activity-toggle');
+    expect(activity.getAttribute('data-run-state')).toBe('completed');
+    fireEvent.click(activity);
+    expect(screen.getByTestId('task-activity-size-recovery').textContent).toBe('Resumed after a request size error');
+  });
+
   it('keeps a clarifying form visible when a later tool call follows it', () => {
     const form = [
       '<question-form id="theme" title="Theme preferences">',

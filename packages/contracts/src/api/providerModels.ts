@@ -16,7 +16,7 @@ export interface ProviderModelsRequest extends ReasoningExecutionRequestFields {
   apiVersion?: string;
 }
 
-export type ProviderModelOption = AgentModelOption;
+export type ProviderModelOption = AgentModelOption & { supportsImageInput?: boolean };
 
 export interface ProviderModelsResponse {
   ok: boolean;

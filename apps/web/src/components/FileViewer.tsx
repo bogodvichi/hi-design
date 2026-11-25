@@ -1,11 +1,16 @@
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
 import {
   Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   Select,
   ViewModeSwitch,
@@ -29,6 +34,7 @@ import {
   type CommentSendResult,
 } from './comment-send-result';
 import {
+  applyProjectFileTextEdits,
   buildSocialSharePayload,
   normalizePreviewCommentInteractionSteps,
   normalizePreviewCommentPageAnchor,
@@ -95,6 +101,7 @@ import { MarkdownRenderer, artifactRendererRegistry } from '../artifacts/rendere
 import { renderMarkdownToSafeHtml } from '../artifacts/markdown';
 import {
   artifactExportOriginProps,
+  artifactVersionContentDigest,
   matchingArtifactVersionId,
   type ArtifactExportOriginProps,
 } from '../artifacts/version-origin';
@@ -322,11 +329,13 @@ import { isProjectHtmlFile } from './project-file-html';
 import {
   applyManualEditPatch,
   isManualEditFullHtmlDocument,
+  prepareManualEditSource,
   readManualEditAttributes,
   readManualEditFields,
   readManualEditOuterHtml,
   readManualEditStyles,
 } from '../edit-mode/source-patches';
+import { createProjectFileTextPatch, reverseProjectFileTextEdits } from '../runtime/project-file-text-patch';
 import { MANUAL_EDIT_STYLE_PROPS, type ManualEditBridgeMessage, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
 import { isRenderableSketchJson, SketchPreview } from './SketchPreview';
 import { UnifiedShareDialog } from './UnifiedShareDialog';
@@ -7892,6 +7901,8 @@ interface PendingPreviewCommentActivation {
   nonce: number;
 }
 
+const PageEditPilot = lazy(async () => ({ default: (await import('../page-edit-pilot/PageEditPilot')).PageEditPilot }));
+
 function HtmlViewer({
   projectId,
   projectKind,
@@ -8888,14 +8899,22 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
+  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; width?: number; height?: number } | null>(null);
+  const [pagePilotLoading, setPagePilotLoading] = useState(false);
+  const [pagePilotDiscardOpen, setPagePilotDiscardOpen] = useState(false);
+  const pagePilotDirtyRef = useRef(false);
+  const pagePilotSavingRef = useRef(false);
+  const pagePilotDiscardRef = useRef<((discard: boolean) => void) | null>(null);
+  const requestPagePilotExitRef = useRef<() => Promise<boolean>>(async () => true);
+  const pagePilotOpen = pagePilot !== null;
   const manualEditLiveStylesRef = useRef<Map<string, {
     styles: Partial<ManualEditStyles>;
     version: number;
   }>>(new Map());
   useEffect(() => {
-    onRetainActivityChange?.(file.name, manualEditMode);
+    onRetainActivityChange?.(file.name, manualEditMode || pagePilotOpen);
     return () => onRetainActivityChange?.(file.name, false);
-  }, [file.name, manualEditMode, onRetainActivityChange]);
+  }, [file.name, manualEditMode, pagePilotOpen, onRetainActivityChange]);
   const [manualEditSrcDocActive, setManualEditSrcDocActive] = useState(false);
   const [manualEditFrozenSource, setManualEditFrozenSource] = useState<string | null>(null);
   // A successful Manual Edit save mutates the active iframe through the edit
@@ -13683,14 +13702,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return pending;
   };
   useEffect(() => {
-    if (!manualEditMode) {
+    if (!manualEditMode && !pagePilotOpen) {
       onManualEditExitHandlerChange?.(file.name, null);
       return;
     }
-    const handler = () => requestManualEditSafeExitRef.current();
+    const handler = () => pagePilotOpen ? requestPagePilotExitRef.current() : requestManualEditSafeExitRef.current();
     onManualEditExitHandlerChange?.(file.name, handler);
     return () => onManualEditExitHandlerChange?.(file.name, null);
-  }, [file.name, manualEditMode, onManualEditExitHandlerChange]);
+  }, [file.name, manualEditMode, pagePilotOpen, onManualEditExitHandlerChange]);
+  useEffect(() => () => pagePilotDiscardRef.current?.(false), []);
   useEffect(() => {
     if (workspaceActive || !manualEditMode) return;
     void requestManualEditSafeExitRef.current();
@@ -13807,16 +13827,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     await settlePendingManualEditCommit();
   }
 
-  function syncRetainedManualEditDocument(savedSource: string, patch: ManualEditPatch): void {
+  function syncRetainedManualEditDocument(savedSource: string, patch: ManualEditPatch | null): void {
     let liveDocumentMatchesSavedSource = false;
-    if (patch.kind === 'set-text') {
+    if (patch?.kind === 'set-text') {
       const savedText = readManualEditFields(savedSource, patch.id).text;
       const pending = manualEditAutosave.contentFor(patch.id);
       liveDocumentMatchesSavedSource = savedText !== undefined
         && previewTextToIframe(patch.id, pending?.kind === 'set-text' ? pending.value : savedText);
-    } else if (patch.kind === 'set-link' || patch.kind === 'set-image') {
+    } else if (patch?.kind === 'set-link' || patch?.kind === 'set-image') {
       liveDocumentMatchesSavedSource = previewManualEditContent(manualEditAutosave.contentFor(patch.id) ?? patch);
-    } else if (patch.kind === 'set-style') {
+    } else if (patch?.kind === 'set-style') {
       const targetStillExists = patch.id === '__body__'
         || Boolean(readManualEditOuterHtml(savedSource, patch.id));
       const livePreview = manualEditLiveStylesRef.current.get(patch.id);
@@ -13843,7 +13863,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   function reconcileRetainedManualEditHistoryDocument(
     savedSource: string,
     patch: ManualEditPatch,
-  ): ManualEditPatch {
+  ): ManualEditPatch | null {
+    // Reload from the restored source to preserve absent attributes and
+    // runtime-generated link or image values that have no stored override.
+    if (patch.kind === 'set-link' || patch.kind === 'set-image') return null;
     const restoredStyles = manualEditHistoryStyleSnapshot(savedSource, patch);
     if (patch.kind !== 'set-style' || !restoredStyles) return patch;
     const version = nextManualEditPreviewVersion();
@@ -13876,7 +13899,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setManualEditError(null);
     try {
       const baseSource = sourceRef.current;
-      const result = applyManualEditPatch(baseSource, patch);
+      const result = await prepareManualEditSource(baseSource, patch);
+      if (manualEditIdentityRef.current !== identity) return false;
       if (!result.ok) {
         setManualEditError(userFacingError(result, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
         return false;
@@ -13885,8 +13909,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         if (patch.kind === 'set-text') manualEditTextFailedSessionIdsRef.current.delete(patch.id);
         return true;
       }
-      if (patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(baseSource))) return false;
-      const parentVersionId = await resolveManualEditParentVersionId(baseSource);
+      const [textPatch, afterDigest, parentVersionId] = await Promise.all([
+        createProjectFileTextPatch(baseSource, result.source, result.edits),
+        artifactVersionContentDigest(result.source),
+        resolveManualEditParentVersionId(baseSource),
+      ]);
       // A committed content patch can notify the file watcher as soon as the
       // write lands. Capture the opaque iframe's exact scroll position before
       // that write so neither the watcher nor our local source update can
@@ -13897,7 +13924,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (manualEditIdentityRef.current !== identity) return false;
       const saved = await writeProjectTextFileDetailed(projectId, file.name, result.source, {
-        ...(patch.kind !== 'set-full-source' ? { baseSource } : {}),
+        textPatch,
         artifactManifest: file.artifactManifest,
         versionSource: 'manual',
         versionLabel: label,
@@ -13907,7 +13934,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (!saved.ok) {
         if (saved.code === 'FILE_EDIT_CONFLICT') {
           setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(baseSource);
+          await refreshManualEditConflict(baseSource);
           return false;
         }
         setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
@@ -13918,8 +13945,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         id: `${Date.now()}-${manualEditHistory.length}`,
         label,
         patch,
-        beforeSource: baseSource,
-        afterSource: result.source,
+        forward: textPatch,
+        inverse: { baseDigest: afterDigest, edits: reverseProjectFileTextEdits(baseSource, textPatch.edits) },
         createdAt: Date.now(),
       };
       setSource(result.source);
@@ -13977,25 +14004,29 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }
 
-  async function confirmManualEditHistorySource(expectedSource: string): Promise<boolean> {
+  async function refreshManualEditConflict(expectedSource: string): Promise<void> {
     const persisted = await fetchProjectFileText(projectId, file.name, {
       cache: 'no-store',
       cacheBustKey: Date.now(),
       workspaceContext,
     });
-    if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-    if (persisted == null || persisted === expectedSource) return true;
+    if (manualEditIdentityRef.current !== currentSourceIdentity || persisted == null || persisted === expectedSource) return;
+    adoptConflictingManualEditSource(persisted);
+  }
+
+  function adoptConflictingManualEditSource(persisted: string): void {
     setSource(persisted);
     sourceRef.current = persisted;
     setInlinedSource(null);
     manualEditPersistedDocumentRef.current = null;
     setManualEditFrozenSource(persisted);
+    manualEditHistoryRef.current = [];
+    manualEditUndoneRef.current = [];
     setManualEditHistory([]);
     setManualEditUndone([]);
     manualEditPendingStyleRef.current = null;
     setManualEditDraft((current) => ({ ...current, fullSource: persisted }));
     setManualEditError(t('feedback.manualEditConflictRefreshed'));
-    return false;
   }
 
   async function undoManualEdit() {
@@ -14003,64 +14034,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!(await flushManualEditStyleSave())) return;
     const write = manualEditWriteQueueRef.current.then(async () => {
       if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-      await performManualEditUndo();
+      await performManualEditHistory('undo');
       return true;
     });
     manualEditWriteQueueRef.current = write.catch(() => false);
     await write;
-  }
-
-  async function performManualEditUndo() {
-    if (manualEditSavingRef.current) return;
-    const [latest, ...rest] = manualEditHistoryRef.current;
-    if (!latest) return;
-    manualEditSavingRef.current = true;
-    setManualEditSaving(true);
-    try {
-      if (latest.patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(latest.afterSource))) return;
-      const parentVersionId = await resolveManualEditParentVersionId(latest.afterSource);
-      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, latest.beforeSource, {
-        ...(latest.patch.kind !== 'set-full-source' ? { baseSource: latest.afterSource } : {}),
-        artifactManifest: file.artifactManifest,
-        versionSource: 'manual',
-        versionLabel: `Undo ${latest.label}`,
-        ...(parentVersionId ? { parentVersionId } : {}),
-      }, workspaceContext);
-      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      if (!saved.ok) {
-        if (saved.code === 'FILE_EDIT_CONFLICT') {
-          setManualEditError(userFacingError(saved, t, 'feedback.saveUndoFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(latest.afterSource);
-          return;
-        }
-        setManualEditError(userFacingError(saved, t, 'feedback.saveUndoFailed', t('feedback.objectFile')));
-        return;
-      }
-      // Same srcDoc rebuild as a committed patch — keep the scroll position
-      // across the reload (#92).
-      await capturePreviewScrollPosition();
-      setSource(latest.beforeSource);
-      sourceRef.current = latest.beforeSource;
-      setInlinedSource(null);
-      syncRetainedManualEditDocument(
-        latest.beforeSource,
-        reconcileRetainedManualEditHistoryDocument(latest.beforeSource, latest.patch),
-      );
-      setManualEditFrozenSource(latest.beforeSource);
-      if (selectedManualEditTarget) {
-        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, latest.beforeSource));
-      }
-      manualEditHistoryRef.current = rest;
-      setManualEditHistory(rest);
-      manualEditUndoneRef.current = [latest, ...manualEditUndoneRef.current];
-      setManualEditUndone(manualEditUndoneRef.current);
-      setManualEditDraft((current) => ({ ...current, fullSource: latest.beforeSource }));
-      await onFileSaved?.();
-    } finally {
-      manualEditSavingRef.current = false;
-      setManualEditSaving(false);
-    }
   }
 
   async function redoManualEdit() {
@@ -14068,60 +14046,74 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!(await flushManualEditStyleSave())) return;
     const write = manualEditWriteQueueRef.current.then(async () => {
       if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-      await performManualEditRedo();
+      await performManualEditHistory('redo');
       return true;
     });
     manualEditWriteQueueRef.current = write.catch(() => false);
     await write;
   }
 
-  async function performManualEditRedo() {
+  async function performManualEditHistory(direction: 'undo' | 'redo') {
     if (manualEditSavingRef.current) return;
-    const [latest, ...rest] = manualEditUndoneRef.current;
-    if (!latest) return;
+    const undo = direction === 'undo';
+    const from = undo ? manualEditHistoryRef : manualEditUndoneRef;
+    const to = undo ? manualEditUndoneRef : manualEditHistoryRef;
+    const [latest, ...rest] = from.current;
+    const baseSource = sourceRef.current;
+    if (!latest || baseSource == null) return;
+    const textPatch = undo ? latest.inverse : latest.forward;
+    const errorKey = undo ? 'feedback.saveUndoFailed' : 'feedback.saveRedoFailed';
     manualEditSavingRef.current = true;
     setManualEditSaving(true);
+    setManualEditError(null);
     try {
-      if (latest.patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(latest.beforeSource))) return;
-      const parentVersionId = await resolveManualEditParentVersionId(latest.beforeSource);
+      const digest = await artifactVersionContentDigest(baseSource);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, latest.afterSource, {
-        ...(latest.patch.kind !== 'set-full-source' ? { baseSource: latest.beforeSource } : {}),
+      if (digest !== textPatch.baseDigest) {
+        adoptConflictingManualEditSource(baseSource);
+        return;
+      }
+      const next = applyProjectFileTextEdits(baseSource, textPatch.edits);
+      const parentVersionId = await resolveManualEditParentVersionId(baseSource);
+      await capturePreviewScrollPosition();
+      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
+      const saved = await writeProjectTextFileDetailed(projectId, file.name, next, {
+        textPatch,
         artifactManifest: file.artifactManifest,
         versionSource: 'manual',
-        versionLabel: `Redo ${latest.label}`,
+        versionLabel: `${undo ? 'Undo' : 'Redo'} ${latest.label}`,
         ...(parentVersionId ? { parentVersionId } : {}),
       }, workspaceContext);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
       if (!saved.ok) {
+        setManualEditError(userFacingError(saved, t, errorKey, t('feedback.objectFile')));
         if (saved.code === 'FILE_EDIT_CONFLICT') {
-          setManualEditError(userFacingError(saved, t, 'feedback.saveRedoFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(latest.beforeSource);
-          return;
+          await refreshManualEditConflict(baseSource);
         }
-        setManualEditError(userFacingError(saved, t, 'feedback.saveRedoFailed', t('feedback.objectFile')));
         return;
       }
-      // Same srcDoc rebuild as a committed patch — keep the scroll position
-      // across the reload (#92).
-      await capturePreviewScrollPosition();
-      setSource(latest.afterSource);
-      sourceRef.current = latest.afterSource;
+      setSource(next);
+      sourceRef.current = next;
       setInlinedSource(null);
       syncRetainedManualEditDocument(
-        latest.afterSource,
-        reconcileRetainedManualEditHistoryDocument(latest.afterSource, latest.patch),
+        next,
+        reconcileRetainedManualEditHistoryDocument(next, latest.patch),
       );
-      setManualEditFrozenSource(latest.afterSource);
+      setManualEditFrozenSource(next);
       if (selectedManualEditTarget) {
-        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, latest.afterSource));
+        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, next));
       }
-      manualEditUndoneRef.current = rest;
-      setManualEditUndone(rest);
-      manualEditHistoryRef.current = [latest, ...manualEditHistoryRef.current];
+      from.current = rest;
+      to.current = [latest, ...to.current];
       setManualEditHistory(manualEditHistoryRef.current);
-      setManualEditDraft((current) => ({ ...current, fullSource: latest.afterSource }));
+      setManualEditUndone(manualEditUndoneRef.current);
+      setManualEditDraft((current) => ({ ...current, fullSource: next }));
+      captureCoverAfterSave(next);
       await onFileSaved?.();
+    } catch (error) {
+      if (manualEditIdentityRef.current === currentSourceIdentity) {
+        setManualEditError(userFacingError(error, t, errorKey, t('feedback.objectFile')));
+      }
     } finally {
       manualEditSavingRef.current = false;
       setManualEditSaving(false);
@@ -15333,7 +15325,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   function selectMode(nextMode: 'preview' | 'source') {
     // Read-only viewer of a team-shared project can preview but not inspect source.
-    if (viewerOnly && nextMode === 'source') return;
+    if ((viewerOnly || pagePilotOpen || pagePilotLoading) && nextMode === 'source') return;
     if (nextMode === 'source') {
       if (commentPanelOpen) closeCommentMode();
       setDrawOverlayOpen(false);
@@ -15527,7 +15519,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function activateManualEditTool() {
-    if (viewerOnly || (!manualEditMode && !manualEditEntryAllowed)) return;
+    if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;
     fireArtifactToolbarClick('edit');
     void capturePreviewScrollPosition();
     if (!manualEditMode) {
@@ -16760,6 +16752,129 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
+  const pagePilotEntryVisible = showPreviewToolbarControls && !!onManualEditExitHandlerChange && !effectiveDeck && !needsPowered;
+  const pagePilotCanOpen = pagePilotEntryVisible && manualEditEntryAllowed && !viewerOnly && !isTeamGuest
+    && !streaming && !manualEditMode && workspaceActive;
+  const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
+  const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
+  const pilotStylesheetPaths = useRef(new Set<string>());
+  const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
+    const paths = new Set<string>();
+    for (const href of refs) {
+      const rootRelative = href.startsWith('/') && !href.startsWith('//');
+      const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(file.name, href);
+      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) paths.add(path);
+    }
+    const results = await Promise.all([...paths].map(async filePath => ({
+      filePath, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
+    })));
+    const stylesheets = results.flatMap(({ filePath, text }) => text === null ? [] : [{ filePath, text }]);
+    if (!signal.aborted) pilotStylesheetPaths.current = new Set(stylesheets.map(sheet => sheet.filePath));
+    return stylesheets;
+  }, [projectId, file.name, projectFilePathSet, workspaceContext]);
+  const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
+    inlineRelativeAssets(markup, projectId, file.name, projectFilePathSet, workspaceContext, {
+      preserveSemantics: true, stylesheets,
+    }),
+  [projectId, file.name, projectFilePathSet, workspaceContext]);
+  useEffect(() => {
+    if (pagePilot && pagePilot.identity !== currentSourceIdentity) {
+      pagePilotDirtyRef.current = false;
+      setPagePilot(null);
+      setPagePilotDiscardOpen(false);
+      pagePilotDiscardRef.current?.(false);
+      pagePilotDiscardRef.current = null;
+    }
+  }, [currentSourceIdentity, pagePilot]);
+
+  function finishPagePilotDiscard(discard: boolean) {
+    const resolve = pagePilotDiscardRef.current;
+    pagePilotDiscardRef.current = null;
+    setPagePilotDiscardOpen(false);
+    if (discard) {
+      pagePilotDirtyRef.current = false;
+      setPagePilot(null);
+    }
+    resolve?.(discard);
+  }
+
+  requestPagePilotExitRef.current = () => {
+    if (pagePilotSavingRef.current || pagePilotDiscardRef.current) return Promise.resolve(false);
+    if (!pagePilotDirtyRef.current) {
+      setPagePilot(null);
+      return Promise.resolve(true);
+    }
+    return new Promise(resolve => {
+      pagePilotDiscardRef.current = resolve;
+      setPagePilotDiscardOpen(true);
+    });
+  };
+
+  async function openPagePilot() {
+    if (pagePilotOpen) {
+      void requestPagePilotExitRef.current();
+      return;
+    }
+    if (!pagePilotCanOpen || pagePilotLoading) return;
+    const identity = currentSourceIdentityRef.current;
+    setPagePilotLoading(true);
+    try {
+      const baseline = await loadFullSource();
+      if (currentSourceIdentityRef.current !== identity) return;
+      if (baseline == null) {
+        setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+        return;
+      }
+      closeCommentMode();
+      setInspectMode(false);
+      setDrawOverlayOpen(false);
+      closeArtifactToolMenus();
+      const preset = PREVIEW_VIEWPORT_PRESETS.find(item => item.id === previewViewport);
+      const desktopWidth = iframeRef.current?.clientWidth || (previewBodyRef.current?.clientWidth ?? 0) / previewScale;
+      const desktopHeight = iframeRef.current?.clientHeight || (previewBodyRef.current?.clientHeight ?? 0) / previewScale;
+      setPagePilot({
+        identity, source: baseline,
+        width: previewViewport === 'desktop' ? desktopWidth || undefined : preset?.width ?? undefined,
+        height: preset?.height ?? (desktopHeight || undefined),
+      });
+    } finally {
+      setPagePilotLoading(false);
+    }
+  }
+
+  async function savePagePilot(targetPath: string, before: string, after: string): Promise<string | null> {
+    const identity = pagePilot?.identity;
+    const isPage = targetPath === file.name;
+    if (!identity || currentSourceIdentityRef.current !== identity || viewerOnly || isTeamGuest || streaming
+      || (!isPage && !pilotStylesheetPaths.current.has(targetPath))) {
+      return t('pagePilot.saveFailed');
+    }
+    const [textPatch, parentVersionId] = await Promise.all([
+      createProjectFileTextPatch(before, after),
+      isPage ? resolveManualEditParentVersionId(before) : undefined,
+    ]);
+    if (currentSourceIdentityRef.current !== identity) return t('pagePilot.saveFailed');
+    const saved = await writeProjectTextFileDetailed(projectId, targetPath, after, {
+      textPatch,
+      ...(isPage ? { artifactManifest: file.artifactManifest } : {}),
+      versionSource: 'manual',
+      versionLabel: t('pagePilot.title'),
+      ...(parentVersionId ? { parentVersionId } : {}),
+    }, workspaceContext);
+    if (!saved.ok) return saved.code === 'FILE_EDIT_CONFLICT' ? t('pagePilot.conflict')
+      : userFacingError(saved, t, 'pagePilot.saveFailed', t('feedback.objectFile'));
+    if (currentSourceIdentityRef.current === identity) {
+      if (isPage) {
+        sourceRef.current = after;
+        setSource(after);
+        captureCoverAfterSave(after);
+      }
+      setInlinedSource(null);
+      setReloadKey(key => key + 1);
+      void Promise.resolve().then(() => onFileSaved?.()).catch(() => undefined);
+    }
+    return null;
+  }
   const showDeckFloatingNav = effectiveDeck && deckSlideTotal > 0 && !manualEditMode && !inTabPresent;
   const deckNavTotal = Math.max(deckSlideTotal, activeDeckSlideIndex + 1, 1);
   const versioningAvailable = isProjectHtmlFile(file);
@@ -17276,7 +17391,7 @@ async function openReviewListModal() {
             options={[
               { value: 'preview', label: t('fileViewer.preview'), icon: <RemixIcon name="eye-line" size={14} /> },
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} />,
-                disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined },
+                disabled: viewerOnly || pagePilotOpen || pagePilotLoading, title: viewerOnly ? viewerOnlyDisabledTitle : undefined },
             ]} />
         </div>
         <FileViewerActionBar open={toolbarMoreOpen && workspaceActive} onOpenChange={setToolbarMoreOpen}
@@ -17286,15 +17401,21 @@ async function openReviewListModal() {
             if (id === 'review') fireArtifactHeaderClick('review_dropdown');
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
+          pagePilot={pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
+            disabled: pagePilotLoading || (!pagePilotOpen && !pagePilotCanOpen),
+            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined } : undefined}
+          moreDisabled={pagePilotOpen || pagePilotLoading}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
-            disabled: viewerOnly || isTeamGuest || (!manualEditMode && !manualEditEntryAllowed),
+            disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed),
             title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
           present={showPreviewToolbarControls && showPresent ? {
+            disabled: pagePilotOpen || pagePilotLoading,
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
           comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
+            disabled: pagePilotOpen || pagePilotLoading,
             ref: commentPanelToggleRef, onClick: toggleCommentMode } : undefined}
-          share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog,
+          share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog || pagePilotOpen || pagePilotLoading,
             title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
           openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete}
             projectId={projectId} projectName={projectName} projectDir={projectDir} agents={agents} artifactId={artifactId}
@@ -17528,7 +17649,16 @@ async function openReviewListModal() {
       {(rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
         width={1920} height={1080} className={toolbarStyles.pixsoBridge} /> : null}
       <div className="viewer-body" ref={previewBodyRef}>
-        {initialPreviewLoading ? (
+        {pagePilot?.identity === currentSourceIdentity ? (
+          <Suspense fallback={<FileViewerLoading />}>
+            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} fileName={file.name}
+              active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
+              viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
+              preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}
+              onDirtyChange={setPagePilotDirty} onSavingChange={setPagePilotSaving}
+              onClose={() => void requestPagePilotExitRef.current()} />
+          </Suspense>
+        ) : initialPreviewLoading ? (
           <FileViewerLoading />
         ) : (
           <>
@@ -18828,6 +18958,16 @@ async function openReviewListModal() {
         />,
         document.body,
      ) : null}
+    {pagePilotDiscardOpen && workspaceActive && typeof document !== 'undefined' ? createPortal(
+      <Dialog role="alertdialog" ariaLabel={t('pagePilot.discardTitle')} onClose={() => finishPagePilotDiscard(false)} closeOnEscape>
+        <DialogHeader><DialogTitle>{t('pagePilot.discardTitle')}</DialogTitle></DialogHeader>
+        <DialogBody>{t('pagePilot.discardDescription')}</DialogBody>
+        <DialogFooter>
+          <Button autoFocus onClick={() => finishPagePilotDiscard(false)}>{t('common.cancel')}</Button>
+          <Button variant="primary" onClick={() => finishPagePilotDiscard(true)}>{t('pagePilot.discard')}</Button>
+        </DialogFooter>
+      </Dialog>, document.body,
+    ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
     {unifiedShareOpen ? (
       <UnifiedShareDialog
@@ -18897,6 +19037,7 @@ async function inlineRelativeAssets(
   fileName: string,
   projectFilePaths: ReadonlySet<string> | null = null,
   workspaceContext?: WorkspaceCollabContext | null,
+  options?: { preserveSemantics: boolean; stylesheets?: ReadonlyMap<string, string> },
 ): Promise<string> {
   const toRawUrl = (projectPath: string) =>
     projectRawUrl(projectId, projectPath, workspaceContext);
@@ -18913,14 +19054,20 @@ async function inlineRelativeAssets(
     const rel = readHtmlAttr(tag, 'rel');
     const href = readHtmlAttr(tag, 'href');
     if (!rel || !/\bstylesheet\b/i.test(rel) || !href) continue;
+    const media = options?.preserveSemantics ? readHtmlAttr(tag, 'media') : null;
+    const path = options?.stylesheets && resolveProjectRelativePath(fileName, href);
+    const draftCss = path ? options?.stylesheets?.get(path) : undefined;
+    const stylesheet = path && draftCss !== undefined
+      ? Promise.resolve({ filePath: path, text: draftCss })
+      : fetchProjectRelativeText(projectId, fileName, href, workspaceContext);
     replacements.push(
-      fetchProjectRelativeText(projectId, fileName, href, workspaceContext).then((asset) =>
+      stylesheet.then((asset) =>
         asset == null
           ? null
           : {
               from: tag,
               to:
-                `<style data-od-inline-asset="${escapeHtmlAttr(href)}">\n` +
+                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
                 `${rewriteInlinedCssAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
                   .replace(/<\/style/gi, '<\\/style')}\n</style>`,
             },
@@ -18932,6 +19079,7 @@ async function inlineRelativeAssets(
   for (const tag of scripts) {
     const src = readHtmlAttr(tag, 'src');
     if (!src) continue;
+    if (options?.preserveSemantics && workspaceContext?.workspaceType !== 'team' && readHtmlAttr(tag, 'type') === 'module') continue;
     replacements.push(
       fetchProjectRelativeText(projectId, fileName, src, workspaceContext).then((asset) => {
         if (asset == null) return null;

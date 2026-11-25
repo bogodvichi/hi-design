@@ -63,6 +63,7 @@
 
 .icon > svg { width: 16px; height: 16px; }
 .label { white-space: nowrap; }
+.switch[data-icon-only='true'] .option { padding-inline: 7px; }
 
 @container (max-width: 720px) {
   .switch[data-collapse-labels='true'] .option { padding-inline: 7px; }

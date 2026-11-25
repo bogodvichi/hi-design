@@ -3,6 +3,7 @@ import type { ConnectionModelDefinition } from '@open-design/contracts';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
+import { SearchableModelSelect } from './modelOptions';
 import styles from './ModelCatalogEditor.module.css';
 
 const tokenLimitFields = [
@@ -104,7 +105,7 @@ export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, o
           onKeyDown={event => { if (event.key === 'ArrowUp' || event.key === 'ArrowDown') { event.preventDefault(); move(index, index + (event.key === 'ArrowUp' ? -1 : 1)); } }}>
           <Icon name="grip-dots" size={16} />
         </button>
-        <input aria-label={t('modelConnections.modelId')} placeholder={t('modelConnections.modelId')} value={model.id} onChange={e => update(index, { id: e.target.value })} />
+        <input aria-label={t('modelConnections.modelId')} placeholder={t('modelConnections.modelId')} value={model.id} onChange={e => update(index, { id: e.target.value, supportsImageInput: undefined })} />
         <input aria-label={t('modelConnections.displayName')} placeholder={t('modelConnections.displayName')} value={model.label} onChange={e => update(index, { label: e.target.value })} />
         <button type="button" className={styles.default} aria-label={t('modelConnections.defaultModel')} title={t('modelConnections.defaultModel')} aria-pressed={model.id === selectedModel && Boolean(model.id)}
           disabled={!model.id.trim()} onClick={() => onChange(models, model.id)}><Icon name="check" size={14} /><span>{t('modelConnections.defaultModel')}</span></button>
@@ -149,6 +150,22 @@ export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, o
         <span id={tokenHintId} className={styles.tokenHint} data-invalid={invalidTokenCount || undefined}>
           {t(invalidTokenCount ? 'modelConnections.invalidTokenCount' : 'modelConnections.tokenCountHint')}
         </span>
+        <label className="field">
+          <span>{t('modelConnections.imageInput')}</span>
+          <SearchableModelSelect
+            className="inline-switcher__select"
+            aria-label={t('modelConnections.imageInput')}
+            searchPlaceholder={t('modelConnections.imageInput')}
+            minSearchableOptions={Infinity}
+            value={model.imageInput === undefined ? 'auto' : model.imageInput ? 'enabled' : 'disabled'}
+            models={[
+              { id: 'auto', label: t('modelConnections.imageInputAuto') },
+              { id: 'enabled', label: t('modelConnections.imageInputEnabled') },
+              { id: 'disabled', label: t('modelConnections.imageInputDisabled') },
+            ]}
+            onChange={(value) => update(index, { imageInput: value === 'auto' ? undefined : value === 'enabled' })}
+          />
+        </label>
       </div>}
     </div>)}
     <Button className={styles.add} onClick={() => { setExpanded(null); onChange([...models, { id: '', label: '' }], selectedModel); }}><Icon name="plus" size={14} />{t('modelConnections.addModel')}</Button>

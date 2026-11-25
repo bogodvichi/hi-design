@@ -2,7 +2,7 @@ import { expect, test } from '@/playwright/suite';
 import { expectStableCount } from '@/playwright/assertions';
 import { applyStandardMocks, routeAgents, routeSuccessfulRuns } from '@/playwright/mock-factory';
 import { clickDeckNextSlide, openAllProjectFiles } from '@/playwright/workspace';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
 import { T } from '@/timeouts';
 
@@ -19,6 +19,275 @@ function artifactPreviewFrame(page: Page) {
   return page.frameLocator(ACTIVE_ARTIFACT_PREVIEW_SELECTOR);
 }
 
+test('[P1] page edit pilot selects disabled controls, previews interaction and saves scoped edits', async ({ page }, testInfo) => {
+  let assetGate: Promise<void> | undefined;
+  await page.route('**/pilot/refresh-gate.svg', async route => {
+    await assetGate;
+    await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' });
+  });
+  const projectId = await createEmptyProject(page, 'Page edit pilot');
+  const fileName = 'pilot/index.html';
+  await seedProjectFile(page, projectId, 'pilot/page.css',
+    ':root { --layout-surface: #ffffff; } .actions { display:flex; gap:12px; background:var(--layout-surface) } button { min-height:36px }');
+  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html>
+<html><head><link rel="stylesheet" href="page.css"><style>
+:root { --brand-primary: #3456de; --brand-text: var(--brand-primary); }
+[data-theme="dark"] { --brand-primary: #abcdef; }
+.actions { color: var(--brand-text) }
+h1 { font-size: clamp(30px, 4.6vw, 52px); }
+</style></head><body><main>
+  <h1>Prototype preview</h1>
+  <div class="actions"><button type="button" id="disabled" disabled><span>Disabled action</span></button>
+    <button type="button" id="enabled" onclick="document.querySelector('details').open = true">Show details</button></div>
+  <details><summary>Details</summary><p>Editable detail</p></details>
+  <p id="late-content" hidden>Loading example</p>
+  <img src="refresh-gate.svg" alt="" hidden>
+  <script>
+    let pulse;
+    window.addEventListener('pilot-example-data-ready', () => {
+      const content = document.querySelector('#late-content');
+      content.textContent = 'Loaded automatically';
+      content.hidden = false;
+      let tick = 0;
+      pulse = setInterval(() => document.documentElement.dataset.pilotPulse = String(++tick), 30);
+    });
+    window.addEventListener('pilot-example-data-settled', () => clearInterval(pulse));
+    document.documentElement.dataset.pilotExampleReady = 'true';
+  </script>
+</main></body></html>`);
+  await page.goto(`/projects/${projectId}/files/${fileName}`);
+  await expect(artifactPreviewFrame(page).getByRole('heading', { name: 'Prototype preview' })).toBeVisible();
+  const initialWidth = await artifactPreviewFrame(page).locator('body').evaluate(() => innerWidth);
+  const entry = page.getByTestId('page-pilot-mode-toggle');
+  await expect(entry.locator('xpath=following-sibling::*[1]')).toHaveAttribute('data-testid', 'manual-edit-mode-toggle');
+  await entry.click();
+  const editor = page.getByTestId('page-edit-pilot');
+  await expect(editor).toBeVisible();
+  const selection = editor.frameLocator('[data-testid="page-pilot-selection-frame"]');
+  const runtime = editor.frameLocator('[data-testid="page-pilot-runtime-frame"]');
+  await expect(selection.locator('.actions')).toHaveCSS('display', 'flex');
+  const inspector = editor.getByRole('complementary', { name: 'Parameters' });
+  await expect(inspector).toHaveAttribute('aria-busy', 'false');
+  const header = editor.locator('header');
+  const views = header.getByRole('tablist', { name: 'Canvas view' });
+  const fillView = views.getByRole('tab', { name: 'Fill available space' });
+  const widthView = views.getByRole('tab', { name: 'Fixed width' });
+  const ratioView = views.getByRole('tab', { name: 'Fixed aspect ratio' });
+  await expect(fillView).toHaveAttribute('aria-selected', 'true');
+  await expect(ratioView).toHaveText('');
+  const size = editor.getByRole('combobox', { name: 'Canvas size' });
+  const zoom = header.getByRole('group', { name: 'Zoom', exact: true }).getByRole('button', { name: /^[\d.]+%$/ });
+  async function chooseZoom(label: string) {
+    await zoom.click();
+    await page.getByRole('menu', { name: 'Zoom', exact: true }).getByRole('menuitem', { name: label, exact: true }).click();
+  }
+  const frame = selection.locator('body');
+  const viewportWidth = () => frame.evaluate(() => innerWidth);
+  const viewportHeight = () => frame.evaluate(() => innerHeight);
+  const iframe = editor.getByTestId('page-pilot-selection-frame');
+  const canvasHorizontalOverflow = () => iframe.evaluate(element => {
+    const canvas = element.closest('[data-canvas-view]')!;
+    return canvas.scrollWidth - canvas.clientWidth;
+  });
+  async function expectNoOuterHorizontalOverflow() {
+    await expect.poll(() => editor.evaluate(element => [element, element.parentElement!].some(container => {
+      const overflow = getComputedStyle(container).overflowX;
+      return overflow === 'scroll' || (overflow === 'auto' && container.scrollWidth > container.clientWidth);
+    }))).toBe(false);
+  }
+  async function centered() {
+    await expect.poll(() => iframe.evaluate(element => {
+      const canvas = element.closest('[data-canvas-view]')!.getBoundingClientRect();
+      const rect = element.getBoundingClientRect();
+      return Math.max(Math.abs((rect.left - canvas.left) - (canvas.right - rect.right)),
+        Math.abs((rect.top - canvas.top) - (canvas.bottom - rect.bottom)));
+    })).toBeLessThanOrEqual(2);
+  }
+  await expect(zoom).toHaveText('100%');
+  await expect(size).toHaveCount(0);
+  await expect.poll(canvasHorizontalOverflow).toBe(0);
+  await expectNoOuterHorizontalOverflow();
+  await ratioView.click();
+  await expect(ratioView).toHaveAttribute('aria-selected', 'true');
+  await expect(size).toHaveValue('original');
+  await expect.poll(viewportWidth).toBe(initialWidth);
+  await size.selectOption('1920x1080');
+  await expect.poll(viewportWidth).toBe(1920);
+  await expect.poll(viewportHeight).toBe(1080);
+  await expect.poll(async () => parseFloat(await zoom.innerText())).toBeLessThan(100);
+  await expect.poll(canvasHorizontalOverflow).toBe(0);
+  await chooseZoom('100%');
+  await expect(zoom).toHaveText('100%');
+  await expect.poll(viewportWidth).toBe(1920);
+  await expect.poll(canvasHorizontalOverflow).toBeGreaterThan(0);
+  await expectNoOuterHorizontalOverflow();
+  await chooseZoom('Fit canvas');
+  await expect.poll(async () => parseFloat(await zoom.innerText())).toBeLessThan(100);
+  await size.selectOption('390x844');
+  await chooseZoom('25%');
+  await expect.poll(viewportHeight).toBe(844);
+  await centered();
+  await widthView.click();
+  await size.selectOption('390');
+  await expect.poll(viewportWidth).toBe(390);
+  await chooseZoom('25%');
+  const canvasHeight = await iframe.evaluate(element => element.closest('[data-canvas-view]')!.clientHeight);
+  await expect.poll(async () => Math.abs((await viewportHeight()) * 0.25 - canvasHeight)).toBeLessThanOrEqual(1);
+  await centered();
+  await chooseZoom('100%');
+  await expect.poll(canvasHorizontalOverflow).toBeGreaterThan(0);
+  await expect.poll(() => iframe.evaluate(element => Math.abs(
+    element.getBoundingClientRect().height - element.closest('[data-canvas-view]')!.clientHeight,
+  ))).toBeLessThanOrEqual(1);
+  await fillView.click();
+  await expect(size).toHaveCount(0);
+  await expect(zoom).toHaveText('100%');
+  await expect.poll(viewportWidth).toBe(await iframe.evaluate(element => (element.closest('[data-canvas-view]') as HTMLElement).offsetWidth));
+  await ratioView.click();
+  await expect(size).toHaveValue('390x844');
+  await size.selectOption('custom');
+  const width = editor.getByRole('spinbutton', { name: 'Canvas width (px)' });
+  await width.fill('960');
+  await width.press('Enter');
+  await expect(size).toHaveValue('custom');
+  await expect.poll(viewportWidth).toBe(960);
+  await size.selectOption('original');
+  await expect.poll(viewportWidth).toBe(initialWidth);
+  const wideViewport = page.viewportSize()!;
+  await page.setViewportSize({ ...wideViewport, width: wideViewport.width - 150 });
+  await expect(views).toBeVisible();
+  await expectNoOuterHorizontalOverflow();
+  await page.setViewportSize(wideViewport);
+
+  const lateContent = selection.locator('#late-content');
+  await expect(lateContent).toBeHidden();
+  await expect(selection.locator('html')).toHaveAttribute('data-pilot-example-ready', 'true');
+  await runtime.locator('body').evaluate(() => window.dispatchEvent(new Event('pilot-example-data-ready')));
+  try {
+    await expect(lateContent).toHaveText('Loaded automatically');
+    await expect(lateContent).toBeVisible();
+  } finally {
+    await runtime.locator('body').evaluate(() => window.dispatchEvent(new Event('pilot-example-data-settled')));
+  }
+  await expect(inspector).toHaveAttribute('aria-busy', 'false');
+
+  const layersPanel = editor.getByRole('complementary', { name: 'Layers', exact: true });
+  const resizeLayers = editor.getByRole('separator', { name: 'Resize layers panel' });
+  const resizeInspector = editor.getByRole('separator', { name: 'Resize properties panel' });
+  async function drag(handle: Locator, offset: number) {
+    const bounds = (await handle.boundingBox())!;
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + offset, y);
+    await page.mouse.up();
+  }
+  await expect(layersPanel).toHaveCSS('width', '280px');
+  await expect(inspector).toHaveCSS('width', '280px');
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ ...viewport, width: viewport.width + 240 });
+  await expect(layersPanel).toHaveCSS('width', '280px');
+  await expect(inspector).toHaveCSS('width', '280px');
+  await drag(resizeLayers, 220);
+  await expect(layersPanel).toHaveCSS('width', '400px');
+  await drag(resizeInspector, -220);
+  await expect(inspector).toHaveCSS('width', '400px');
+  await page.setViewportSize({ ...viewport, width: viewport.width + 300 });
+  await expect(layersPanel).toHaveCSS('width', '400px');
+  await expect(inspector).toHaveCSS('width', '400px');
+  await drag(resizeLayers, -220);
+  await expect(layersPanel).toHaveCSS('width', '200px');
+  await drag(resizeInspector, 180);
+  await expect(inspector).toHaveCSS('width', '280px');
+  await page.setViewportSize(viewport);
+  await expect(layersPanel).toHaveCSS('width', '200px');
+  await expect(inspector).toHaveCSS('width', '280px');
+
+  await selection.getByRole('heading', { name: 'Prototype preview' }).click();
+  await expect(inspector.getByRole('textbox', { name: 'Font size', exact: true })).toHaveValue('clamp(30px, 4.6vw, 52px)');
+  await expect(inspector.getByText(/^Computed value .+px$/)).toBeVisible();
+  const copy = inspector.getByRole('textbox', { name: 'Text', exact: true });
+  function visibleLines() {
+    return copy.evaluate(element => {
+      const css = getComputedStyle(element);
+      return Math.round((element.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / parseFloat(css.lineHeight));
+    });
+  }
+  await expect.poll(visibleLines).toBe(1);
+  await copy.fill('First\nSecond\nThird');
+  await expect.poll(visibleLines).toBe(3);
+  await copy.fill('First\nSecond\nThird\nFourth\nFifth\nSixth');
+  await expect.poll(visibleLines).toBe(5);
+  expect(await copy.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+  await copy.fill('Prototype preview');
+  await expect.poll(visibleLines).toBe(1);
+
+  const disabled = selection.locator('#disabled span');
+  await expect(disabled).toBeVisible();
+  const rect = (await disabled.boundingBox())!;
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await expect(inspector.getByRole('heading')).toHaveText('Disabled action');
+  await page.screenshot({ path: testInfo.outputPath('page-edit-pilot-inspector.png') });
+
+  await page.keyboard.down('Control');
+  await expect(runtime.locator('#disabled')).toBeDisabled();
+  await runtime.locator('#enabled').click();
+  await page.keyboard.up('Control');
+  await expect(selection.getByText('Editable detail')).toBeVisible();
+
+  const moveEarlier = inspector.getByRole('button', { name: 'Move earlier' });
+  const moveLater = inspector.getByRole('button', { name: 'Move later' });
+  const firstAction = selection.locator('.actions > button').first();
+  let releaseAsset!: () => void;
+  assetGate = new Promise(resolve => { releaseAsset = resolve; });
+  try {
+    await moveLater.click();
+    await expect(firstAction).toHaveAttribute('id', 'enabled');
+    // Keep the new DOM parsed but loading, and trigger a host render in that gap.
+    await editor.getByRole('searchbox', { name: 'Search elements' }).fill('Disabled');
+    await expect(inspector.getByRole('heading')).toHaveText('Disabled action');
+  } finally {
+    releaseAsset();
+    assetGate = undefined;
+  }
+  await expect(moveEarlier).toBeEnabled();
+  await moveEarlier.click();
+  await expect(firstAction).toHaveAttribute('id', 'disabled');
+  await expect(moveLater).toBeEnabled();
+  await moveLater.click();
+  await expect(firstAction).toHaveAttribute('id', 'enabled');
+  await expect(moveEarlier).toBeEnabled();
+  await expect(inspector.getByRole('heading')).toHaveText('Disabled action');
+  await editor.getByRole('button', { name: 'Variables', exact: true }).click();
+  const variableSearch = editor.getByRole('searchbox', { name: 'Search variables' });
+  await variableSearch.fill('layout-surface');
+  const surface = editor.getByRole('textbox', { name: '--layout-surface', exact: true });
+  await surface.fill('#f1f2f3');
+  await surface.press('Enter');
+  await expect(selection.locator('.actions')).toHaveCSS('background-color', 'rgb(241, 242, 243)');
+  await variableSearch.clear();
+  await editor.getByRole('combobox', { name: 'Variable scope' }).selectOption('[data-theme="dark"]');
+  const theme = editor.getByRole('textbox', { name: '--brand-primary', exact: true });
+  await theme.fill('#123456');
+  await theme.press('Enter');
+  const save = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/projects/${projectId}/files`
+    && response.request().postDataJSON()?.name === fileName);
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  expect((await save).ok()).toBe(true);
+  await expectFileSource(page, projectId, fileName, [
+    ':root { --brand-primary: #3456de; --brand-text: var(--brand-primary); }',
+    '[data-theme="dark"] { --brand-primary: #123456;', 'href="page.css"', 'id="disabled" disabled',
+  ]);
+  await expectFileSourceExcludes(page, projectId, fileName, ['data-od-page-pilot']);
+  await expectFileSource(page, projectId, 'pilot/page.css', [':root { --layout-surface: #f1f2f3; }']);
+  await entry.click();
+  await expect(artifactPreviewFrame(page).locator('.actions > button').first()).toHaveAttribute('id', 'enabled');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(page.locator('.manual-edit-right')).toBeVisible();
+});
+
 test.beforeEach(async ({ page }) => {
   await applyStandardMocks(page);
   await page.route('**/api/auth/valid', (route) => route.fulfill({
@@ -30,7 +299,7 @@ test('[P0] manual edit inspector previews and persists page and selected element
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'Manual edit smoke');
   await seedHtmlArtifact(page, projectId, 'manual-edit.html', manualEditHtml());
-  await page.goto(`/projects/${projectId}/files/manual-edit.html`);
+  await page.reload();
   await openDesignFile(page, 'manual-edit.html');
 
   await expect(artifactPreview(page)).toBeVisible();
@@ -143,7 +412,7 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
     .chart h3, .chart p { margin: 12px 0; }
   </style></head><body><div id="root"></div><script>
     document.getElementById('root').innerHTML = '<div class="dashboard"><div class="card"><div class="chart"><span class="recommendation-label">建议动作</span><h3 class="recommendation-title">建议调整目标拆解</h3><p><strong>经营信号</strong> <span class="recommendation-detail">进入客流未达到当前目标</span></p><p class="recommendation-related">关联图表：客流目标达成分析</p></div><div class="other">Other chart</div></div></div>';
-  </script><!--${'x'.repeat(7 * 1024 * 1024)}--></body></html>`;
+  </script><!--${'x'.repeat(7 * 1024 * 1024)}--></body></html>`.replaceAll('\n', '\r\n');
   await seedHtmlArtifact(page, projectId, 'nested.html', content);
   await page.goto(`/projects/${projectId}/files/nested.html`);
   await openDesignFile(page, 'nested.html');
@@ -178,6 +447,8 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
   const stylePayload = styleResponse.request().postDataJSON();
   expect(stylePayload).not.toHaveProperty('content');
   expect(Buffer.byteLength(styleResponse.request().postData()!)).toBeLessThan(4096);
+  expect(stylePayload.patch.edits).toHaveLength(1);
+  expect(stylePayload.patch.edits[0].deleteCount).toBe(0);
   await expectFileSource(page, projectId, 'nested.html', ['data-od-manual-edit-runtime-overrides', 'background-color:']);
   await expect(frame.locator('.recommendation-title')).toHaveCSS('background-color', 'rgb(255, 204, 0)');
   await expect(page.locator('.manual-edit-error')).toHaveCount(0);
@@ -192,16 +463,24 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
   expect(Buffer.byteLength(textResponse.request().postData()!)).toBeLessThan(8192);
   await expectFileSource(page, projectId, 'nested.html', ['od-manual-edit-runtime-overrides', '已调整目标拆解']);
 
+  // The development issue badge can cover the history buttons at this viewport.
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
   for (const [action, expected] of [['Undo', '建议调整目标拆解'], ['Redo', '已调整目标拆解']] as const) {
+    const historyButton = page.getByRole('button', { name: action, exact: true });
+    await expect(historyButton).toBeEnabled();
     const written = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === `/api/projects/${projectId}/files`);
-    await page.getByRole('button', { name: action, exact: true }).click();
+    await historyButton.click();
     const response = await written;
     expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON().versionLabel).toMatch(new RegExp(`^${action} `));
     expect(response.request().postDataJSON()).not.toHaveProperty('content');
     expect(Buffer.byteLength(response.request().postData()!)).toBeLessThan(8192);
     await expect(frame.locator('.recommendation-title')).toHaveText(expected);
   }
+  const persisted = await page.request.get(`/api/projects/${projectId}/files/nested.html`);
+  expect(persisted.ok()).toBe(true);
+  expect((await persisted.text()).includes(content.slice(content.indexOf('<body>'), content.indexOf('</body>')))).toBe(true);
   expect(sourceRefreshes.every((status) => status === 304)).toBe(true);
 
   await page.reload();
@@ -1104,11 +1383,10 @@ async function createEmptyProject(page: Page, name: string): Promise<string> {
   return projectId;
 }
 
-// Export is its own header button now — no Share detour, no tab strip. The
-// popover shell is still shared with Share, so the locator is unchanged.
 async function openShareExportMenu(page: Page): Promise<ReturnType<Page['locator']>> {
-  await page.getByRole('button', { name: /^Export$/ }).click();
-  const menu = page.locator('.share-menu-popover[role="menu"]');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Export', exact: true }).click();
+  const menu = page.getByRole('menu', { name: 'Export', exact: true });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: /^Export as/ }).first()).toBeVisible();
   return menu;

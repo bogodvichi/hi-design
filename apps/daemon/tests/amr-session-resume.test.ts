@@ -233,8 +233,8 @@ describe('AMR (vela) ACP session resume — full server cycle', () => {
 
     const turn2Events = await readRunEvents(turn2.eventsLogPath);
     expect(hasDiagnostic(turn2Events, {
-      type: 'agent_session_cleared_after_prompt_too_large',
-      reason: 'prompt_too_large',
+      type: 'agent_session_cleared_after_request_too_large',
+      reason: 'request_too_large',
       stale_session_cleared: true,
     })).toBe(true);
 

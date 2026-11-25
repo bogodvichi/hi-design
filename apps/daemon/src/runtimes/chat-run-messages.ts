@@ -16,6 +16,7 @@ type ChatRunMessageState = {
   assistantMessageId?: string | null;
   conversationId?: string | null;
   agentId?: string | null;
+  assistantAgentName?: string | null;
   status?: string;
   createdAt?: number;
   sessionMode?: string | null;
@@ -574,6 +575,7 @@ export function pinAssistantMessageOnRunCreate(
         role: 'assistant',
         content: '',
         agentId: run.agentId ?? undefined,
+        agentName: run.assistantAgentName ?? undefined,
         events: [],
         runId: run.id,
         runStatus: claimStatus,
@@ -606,6 +608,7 @@ export function pinAssistantMessageOnRunCreate(
       `UPDATE messages
           SET run_id = ?,
               run_status = ?,
+              agent_name = COALESCE(?, agent_name),
               session_mode = ?,
               run_context_json = ?,
               events_json = CASE WHEN run_id = ? THEN events_json ELSE NULL END,
@@ -629,6 +632,7 @@ export function pinAssistantMessageOnRunCreate(
     ).run(
       run.id,
       claimStatus,
+      run.assistantAgentName ?? null,
       run.sessionMode ?? null,
       run.context ? JSON.stringify(run.context) : null,
       run.id, // same-run: preserve events_json
