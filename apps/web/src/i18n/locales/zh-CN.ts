@@ -5808,7 +5808,7 @@ export const zhCN: Dict = {
   'fileViewer.reviewHistory': '历史评审',
   'fileViewer.pushToPixso': '推送到 Pixso',
   'fileViewer.zoom': '缩放',
-  'fileViewer.presentInCurrentTab': '当前标签页演示',
+  'fileViewer.presentInCurrentTab': '全屏预览',
   'fileViewer.exportAxure': '导出 Axure 压缩包',
   'fileViewer.editScreenshotToChat': '截图发送到对话输入框',
   'manualEdit.textAlignLeft': '左对齐',

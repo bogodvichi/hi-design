@@ -1843,7 +1843,7 @@ describe('FileViewer SVG artifacts', () => {
       );
     });
     expect(rawReads).toHaveLength(0);
-    expect(moreMenuItem('Present in current tab')).toBeTruthy();
+    expect(moreMenuItem('Fullscreen preview')).toBeTruthy();
     expect(moreMenuItem('Version history')).toBeTruthy();
     expect(moreMenuItem('Export')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy();

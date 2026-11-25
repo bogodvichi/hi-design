@@ -120,7 +120,7 @@ async function enterPresentation() {
   const trigger = document.querySelector('button[aria-label="More"]');
   if (!(trigger instanceof HTMLButtonElement)) throw new Error('present trigger not rendered');
   fireEvent.click(trigger);
-  const inTab = await screen.findByRole('menuitem', { name: /Present in current tab|当前标签页演示/i });
+  const inTab = await screen.findByRole('menuitem', { name: /Fullscreen preview|全屏预览/i });
   fireEvent.click(inTab);
   await waitFor(() => expect(overlay()).not.toBeNull());
 }
@@ -169,6 +169,58 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
 
     expect(presentation.compareDocumentPosition(browser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull();
+  });
+
+  it('requests fullscreen on the presentation layer and returns to the same preview on native exit', async () => {
+    const projectId = 'proj-present-native-exit';
+    installFetchMock(projectId);
+    let fullscreenElement: HTMLElement | null = null;
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fullscreenElement });
+    const requestFullscreen = vi.fn(function (this: HTMLElement) {
+      fullscreenElement = this;
+      return Promise.resolve();
+    });
+    Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: requestFullscreen });
+
+    try {
+      render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} /></Wrap>);
+      await screen.findByRole('button', { name: /^More$/ });
+      const preview = document.querySelector('iframe');
+      expect(preview).not.toBeNull();
+
+      await enterPresentation();
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(fullscreenElement).toBe(overlay());
+      fireEvent(document, new Event('fullscreenchange'));
+      fullscreenElement = null;
+      fireEvent(document, new Event('fullscreenchange'));
+
+      expect(overlay()).toBeNull();
+      expect(document.querySelector('iframe')).toBe(preview);
+    } finally {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+      Reflect.deleteProperty(HTMLElement.prototype, 'requestFullscreen');
+    }
+  });
+
+  it('keeps the presentation layer available after a fullscreen rejection and closes it on Escape', async () => {
+    const projectId = 'proj-present-fullscreen-denied';
+    installFetchMock(projectId);
+    const requestFullscreen = vi.fn().mockRejectedValue(new Error('Fullscreen denied'));
+    Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: requestFullscreen });
+
+    try {
+      render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} /></Wrap>);
+      await screen.findByRole('button', { name: /^More$/ });
+      await enterPresentation();
+
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      expect(overlay()).not.toBeNull();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(overlay()).toBeNull();
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'requestFullscreen');
+    }
   });
 
   it('renders an exit control inside the overlay', async () => {

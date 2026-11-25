@@ -10038,9 +10038,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   );
   const presenterWindowRef = useRef<Window | null>(null);
   const presentOverlayRef = useRef<HTMLDivElement | null>(null);
-  const presentFullscreenRequestedRef = useRef(false);
   const presentationCommentActivatedRef = useRef(false);
-  const [presentFullscreenPending, setPresentFullscreenPending] = useState(false);
   // Brief "Press Esc to exit" hint shown in the main window whenever a
   // presentation (fullscreen stage + presenter popup) starts.
   const [presentEscHint, setPresentEscHint] = useState(false);
@@ -10067,9 +10065,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setTemplateModalOpen(false);
     setDeployModalOpen(false);
     setInTabPresent(false);
-    setPresentFullscreenPending(false);
     setPresentEscHint(false);
-    presentFullscreenRequestedRef.current = false;
     setBoardMode(false);
     setCommentPanelOpen(false);
     setCommentCreateMode(false);
@@ -14407,8 +14403,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (frame?.contentWindow && ev.source !== frame.contentWindow) return;
       closeInTabPresentation();
     };
+    let overlayWasFullscreen = false;
     const onFullscreenChange = () => {
-      if (presentFullscreenRequestedRef.current && !document.fullscreenElement) {
+      if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
+        overlayWasFullscreen = true;
+      } else if (overlayWasFullscreen && !document.fullscreenElement) {
         closeInTabPresentation();
       }
     };
@@ -14434,31 +14433,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
   }, [inTabPresent, workspaceActive]);
 
-  useEffect(() => {
-    if (!workspaceActive || !inTabPresent || !presentFullscreenPending) return;
-    const overlay = presentOverlayRef.current;
-    if (!overlay || typeof overlay.requestFullscreen !== 'function') {
-      setPresentFullscreenPending(false);
-      return;
-    }
-    let cancelled = false;
-    overlay.requestFullscreen()
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setPresentFullscreenPending(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [inTabPresent, presentFullscreenPending, workspaceActive]);
-
   function closeInTabPresentation() {
     if (presentationCommentActivatedRef.current) {
       closeCommentMode();
     }
     setInTabPresent(false);
-    setPresentFullscreenPending(false);
-    presentFullscreenRequestedRef.current = false;
     setPresentEscHint(false);
     // Tear the presenter popup down together with the fullscreen stage so one
     // Esc dismisses the whole "presenting" state, not just the main window.
@@ -14467,7 +14446,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       try { popup.close(); } catch { /* already gone */ }
     }
     presenterWindowRef.current = null;
-    if (typeof document !== 'undefined' && document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+    if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
       document.exitFullscreen().catch(() => undefined);
     }
   }
@@ -14846,24 +14825,19 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function presentInThisTab() {
-    setPresentMenuOpen(false);
-    presentFullscreenRequestedRef.current = false;
     presentationCommentActivatedRef.current = false;
-    setMode('preview');
+    // Mount the stage and request fullscreen within the initiating click.
+    flushSync(() => {
+      setPresentMenuOpen(false);
+      setMode('preview');
+      setInTabPresent(true);
+      setPresentEscHint(true);
+    });
+    const overlay = presentOverlayRef.current;
+    void overlay?.requestFullscreen?.().catch(() => {
+      // The presentation layer remains available when fullscreen is denied.
+    });
     if (effectiveDeck) openPresenterWindow();
-    setInTabPresent(true);
-    setPresentEscHint(true);
-  }
-
-  function presentFullscreen() {
-    setPresentMenuOpen(false);
-    if (effectiveDeck) openPresenterWindow();
-    presentationCommentActivatedRef.current = false;
-    setMode('preview');
-    presentFullscreenRequestedRef.current = true;
-    setPresentFullscreenPending(true);
-    setInTabPresent(true);
-    setPresentEscHint(true);
   }
 
   async function openBrowserPreview() {
@@ -17663,9 +17637,7 @@ async function openReviewListModal() {
           role="dialog"
           aria-label={t('fileViewer.present')}
         >
-          <div ref={presentStageRef} className="present-stage">
-            {/* This toolbar lives inside the stage so it stays anchored to the
-                top-right corner of the page while the comment dock opens. */}
+          <div className="present-toolbar-reveal">
             <div className="present-toolbar" data-preview-overlay-toolbar="">
               <button
                 type="button"
@@ -17686,6 +17658,8 @@ async function openReviewListModal() {
                 onClick={(event) => toggleCommentMode(event.currentTarget)}
               />
             </div>
+          </div>
+          <div ref={presentStageRef} className="present-stage">
             {effectiveDeck || !useUrlLoadPreview || boardMode ? (
               <iframe
                 ref={presentIframeRef}

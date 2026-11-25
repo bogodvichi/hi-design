@@ -3729,7 +3729,7 @@ export const en: Dict = {
   'fileViewer.reviewHistory': 'Review history',
   'fileViewer.pushToPixso': 'Push to Pixso',
   'fileViewer.zoom': 'Zoom',
-  'fileViewer.presentInCurrentTab': 'Present in current tab',
+  'fileViewer.presentInCurrentTab': 'Fullscreen preview',
   'fileViewer.exportAxure': 'Export Axure archive',
   'fileViewer.editScreenshotToChat': 'Screenshot to chat',
   'manualEdit.layers': 'Layers',
