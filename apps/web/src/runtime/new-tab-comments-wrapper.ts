@@ -1,6 +1,10 @@
 import { buildNativeScrollbarsScript, PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
 import { REMIX_ICON_PATHS } from '../components/remix-icon-paths';
-import { COMMENT_APPEARANCE_CSS, COMMENT_POPOVER_DISMISS_EXCLUSIONS } from './comment-appearance';
+import {
+  COMMENT_APPEARANCE_CSS,
+  COMMENT_POPOVER_DISMISS_EXCLUSIONS,
+  COMMENT_POPOVER_MAX_HEIGHT_RATIO,
+} from './comment-appearance';
 import type { NewTabCommentWrapperOptions } from './new-tab-comments';
 
 function escapeHtmlAttribute(value: string): string {
@@ -133,8 +137,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-card-anchor { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); font-size:11px; }
     .comment-card-replies { display:inline-flex; flex-shrink:0; align-items:center; gap:4px; color:var(--text-muted); font-size:11px; white-space:nowrap; }
     .comment-card-replies svg { width:12px; height:12px; }
-    .comment-card-actions { display:flex; flex-shrink:0; align-items:center; gap:2px; }
-    .comment-card-actions input { width:14px; height:14px; margin:0 4px; accent-color:var(--text); }
     .comment-selection { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-top:1px solid var(--border); }
     .comment-selection[hidden] { display:none; }
     button:disabled { cursor:not-allowed; opacity:.45; }
@@ -168,8 +170,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
       position:absolute;
       z-index:40;
       display:flex;
-      width:min(320px,calc(100% - 28px));
-      max-height:calc(100% - 28px);
       flex-direction:column;
       overflow:hidden;
       padding:10px;
@@ -181,7 +181,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
       box-shadow:var(--shadow-lg);
     }
     .comment-popover[hidden] { display:none; }
-    .comment-popover-composer { max-height:calc(100% - var(--comment-popover-top,120px)) !important; }
     .comment-popover-composer-wrap { display:flex; flex:1 1 auto; min-height:0; flex-direction:column; overflow-y:auto; }
     .comment-popover-body { flex:1 1 auto; min-height:0; overflow:auto; }
     .comment-popover-composer-wrap > .comment-popover-body { flex:0 0 auto; min-height:auto; overflow:visible; }
@@ -223,7 +222,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover button > svg { display:block; flex:0 0 auto; }
     .comment-popover-reply-send > svg { width:14px; height:14px; }
     @media (max-width:720px) {
-      .comment-popover { width:calc(100% - 20px); max-height:calc(100% - 20px); }
       .panel { position:absolute; top:calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-top) + 40px + var(--od-preview-overlay-gap)); right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; border-top:1px solid var(--content-divider); }
     }
     ${COMMENT_APPEARANCE_CSS}
@@ -349,7 +347,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var POPOVER_GAP = 6;
     var POPOVER_DEFAULT_WIDTH = 320;
     var POPOVER_EXPANDED_ESTIMATED_HEIGHT = 320;
-    var POPOVER_MIN_VISIBLE_HEIGHT = 120;
 
     function el(tag, className, text) {
       var node = document.createElement(tag);
@@ -1127,18 +1124,25 @@ export function buildNewTabCommentsPreviewDocumentV2(
           header.appendChild(status);
         }
         var actions = el("span", "comment-card-actions");
+        actions.setAttribute("data-comment-card-actions", "");
         actions.setAttribute("data-comment-hover-actions", "");
+        if (capabilities.canDelete && comment.canDelete) {
+          actions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment,
+            function() { removeComment(comment); }));
+        }
         if (capabilities.canChangeStatus && comment.canChangeStatus) {
           var resolved = comment.status === "resolved";
           actions.appendChild(createHeaderAction(resolved ? "reopen" : "resolved",
             resolved ? CONFIG.labels.reopen : CONFIG.labels.markResolved,
             function() { changeStatus(comment, resolved ? "open" : "resolved"); }));
         }
-        if (capabilities.canDelete && comment.canDelete) {
-          actions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment,
-            function() { removeComment(comment); }));
-        }
         if (capabilities.canSend && comment.canSend && CONFIG.labels.select) {
+          if (actions.childElementCount) {
+            var divider = el("span");
+            divider.setAttribute("data-comment-action-divider", "");
+            divider.setAttribute("aria-hidden", "true");
+            actions.appendChild(divider);
+          }
           var select = el("input");
           select.type = "checkbox";
           select.checked = selectedCommentIds.has(comment.id);
@@ -1157,11 +1161,13 @@ export function buildNewTabCommentsPreviewDocumentV2(
         var footer = el("footer", "comment-card-footer");
         var metadata = [comment.taskPinNumber ? "#" + comment.taskPinNumber : "", comment.filePath, comment.targetType].filter(Boolean).join(" · ");
         var anchor = el("span", "comment-card-anchor", metadata);
+        anchor.setAttribute("data-comment-card-meta", "");
         anchor.title = metadata;
         footer.appendChild(anchor);
         var replyCount = repliesFor(comment).length;
         if (replyCount) {
           var replies = el("span", "comment-card-replies");
+          replies.setAttribute("data-comment-card-meta", "");
           replies.innerHTML = iconSvg("message");
           replies.appendChild(el("span", "", String(CONFIG.labels.nReplies || "{n}").replace("{n}", String(replyCount))));
           footer.appendChild(replies);
@@ -1378,31 +1384,18 @@ export function buildNewTabCommentsPreviewDocumentV2(
         y:position.y + Math.min(position.height, 24)
       };
     }
-    function clampPopoverCoordinate(value, min) {
-      if (!finite(value)) return min;
-      return Math.max(min, Math.round(value));
-    }
     function clampPopoverRange(value, min, max) {
       if (!finite(value)) return min;
       return Math.max(min, Math.min(max, Math.round(value)));
     }
-    function clampPopoverPosition(left, top, size, width, height, maxHeightLimit) {
+    function clampPopoverPosition(left, top, size, width, height) {
       var minLeft = POPOVER_PAD;
       var minTop = POPOVER_PAD;
       var maxLeft = Math.max(minLeft, width - size.width - POPOVER_PAD);
-      var effectiveHeight = finite(maxHeightLimit)
-        ? Math.min(size.height, Math.max(POPOVER_MIN_VISIBLE_HEIGHT, Math.floor(maxHeightLimit)))
-        : size.height;
-      var maxTop = Math.max(minTop, height - effectiveHeight - POPOVER_PAD);
-      var clampedTop = clampPopoverRange(top, minTop, maxTop);
-      var visibleHeight = Math.floor(height - clampedTop - POPOVER_PAD);
-      var limitedHeight = finite(maxHeightLimit)
-        ? Math.min(visibleHeight, Math.floor(maxHeightLimit))
-        : visibleHeight;
+      var maxTop = Math.max(minTop, height - size.height - POPOVER_PAD);
       return {
         left:clampPopoverRange(left, minLeft, maxLeft),
-        top:clampedTop,
-        maxHeight:Math.max(POPOVER_MIN_VISIBLE_HEIGHT, limitedHeight)
+        top:clampPopoverRange(top, minTop, maxTop)
       };
     }
     function positionPopover() {
@@ -1412,12 +1405,9 @@ export function buildNewTabCommentsPreviewDocumentV2(
       if (!anchor) return;
       var width = Math.max(1, stage.clientWidth || window.innerWidth);
       var height = Math.max(1, stage.clientHeight || window.innerHeight);
-      var availableHeight = Math.max(POPOVER_MIN_VISIBLE_HEIGHT, height - POPOVER_PAD * 2);
-      popover.style.setProperty("--comment-popover-top", "0px");
-      popover.style.maxHeight = availableHeight + "px";
       var size = {
         width:popover.offsetWidth || Math.min(POPOVER_DEFAULT_WIDTH, width - POPOVER_PAD * 2),
-        height:Math.min(popover.offsetHeight || POPOVER_EXPANDED_ESTIMATED_HEIGHT, availableHeight)
+        height:Math.min(popover.offsetHeight || POPOVER_EXPANDED_ESTIMATED_HEIGHT, height * ${COMMENT_POPOVER_MAX_HEIGHT_RATIO})
       };
       var viewportRight = width;
       var viewportBottom = height;
@@ -1474,20 +1464,15 @@ export function buildNewTabCommentsPreviewDocumentV2(
       var best = ranked[0];
       var style;
       if (best) {
-        var nextHeightLimit = best.fits
-          ? size.height
-          : Math.max(POPOVER_MIN_VISIBLE_HEIGHT, best.availableHeight);
-        style = clampPopoverPosition(best.left, best.top, size, width, height, nextHeightLimit);
+        style = clampPopoverPosition(best.left, best.top, size, width, height);
       } else {
         var fallbackLeft = anchor.x + POPOVER_PAD + size.width <= viewportRight - POPOVER_PAD
           ? anchor.x + POPOVER_PAD
           : anchor.x - size.width - POPOVER_PAD;
         style = clampPopoverPosition(fallbackLeft, anchor.y + POPOVER_PAD, size, width, height);
       }
-      popover.style.setProperty("--comment-popover-top", style.top + "px");
-      popover.style.left = clampPopoverCoordinate(style.left, POPOVER_PAD) + "px";
-      popover.style.top = clampPopoverCoordinate(style.top, POPOVER_PAD) + "px";
-      popover.style.maxHeight = style.maxHeight + "px";
+      popover.style.left = style.left + "px";
+      popover.style.top = style.top + "px";
     }
     function showHover(target) {
       if (!target || !commentMode) return;

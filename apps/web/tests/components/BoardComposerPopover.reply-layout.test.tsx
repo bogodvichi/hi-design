@@ -98,7 +98,7 @@ function renderReplyPopover({
 }
 
 describe('BoardComposerPopover reply layout', () => {
-  it('fits the saved thread to its content and restores the editor layout when editing', () => {
+  it('switches from the saved thread to the editor actions when editing', () => {
     renderReplyPopover();
 
     expect(screen.getByTestId('comment-popover')).toHaveAttribute('data-comment-thread');
@@ -109,8 +109,8 @@ describe('BoardComposerPopover reply layout', () => {
     fireEvent.click(screen.getByTestId('comment-popover-edit'));
 
     expect(screen.getByTestId('comment-popover')).not.toHaveAttribute('data-comment-thread');
-    expect(screen.getByTestId('comment-add-send')).not.toBeNull();
-    expect(screen.getByTestId('comment-popover-save')).not.toBeNull();
+    expect(screen.getByTestId('comment-add-send')).not.toHaveClass('ghost');
+    expect(screen.getByTestId('comment-popover-save')).toHaveClass('primary');
   });
 
   it('shows send-to-chat on the saved comment and every saved reply', () => {

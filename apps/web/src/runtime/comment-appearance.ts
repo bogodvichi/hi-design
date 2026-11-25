@@ -1,6 +1,8 @@
 export const COMMENT_POPOVER_DISMISS_EXCLUSIONS =
   '.comment-popover, .comment-saved-marker, [data-comment-card], button, a, input, textarea, select, label, [role="button"], [contenteditable="true"]';
 
+export const COMMENT_POPOVER_MAX_HEIGHT_RATIO = 0.5;
+
 // Embedded in both the React workspace and the standalone preview document.
 export const COMMENT_APPEARANCE_CSS = `
 .comment-saved-pin {
@@ -9,8 +11,8 @@ export const COMMENT_APPEARANCE_CSS = `
   transition: width 120ms ease, height 120ms ease;
 }
 .comment-saved-pin[data-comment-hovered] {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
 }
 .comment-saved-pin[aria-expanded="true"] {
   /* Keep the avatar clickable when the popover overlaps its anchor. */
@@ -54,6 +56,31 @@ export const COMMENT_APPEARANCE_CSS = `
 [data-comment-card]:focus-visible {
   outline: 2px solid var(--text-soft, #666);
   outline-offset: -2px;
+}
+[data-comment-card-actions] {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0;
+}
+[data-comment-card-actions] > input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  /* Center the checkbox over the 32px send button in the card footer. */
+  margin-inline-end: 9px;
+  accent-color: var(--text);
+  cursor: pointer;
+}
+[data-comment-action-divider] {
+  flex: 0 0 1px;
+  height: 16px;
+  margin-inline: 2px 4px;
+  background: var(--content-divider);
+}
+[data-comment-card] [data-comment-card-meta] {
+  color: color-mix(in srgb, var(--text) 50%, transparent);
 }
 [data-comment-hover-actions] > * {
   opacity: 0;
@@ -125,11 +152,12 @@ button[data-comment-action]:disabled {
   opacity: .42;
   cursor: not-allowed;
 }
-/* Saved threads size to note content, then wrap within the canvas. */
-.comment-popover[data-comment-thread] {
-  width: max-content;
-  min-width: min(256px, calc(100% - 28px));
-  max-width: min(420px, calc(100% - 28px));
+.comment-popover {
+  width: 320px;
+  max-width: calc(100% - 28px);
+}
+.comment-popover-composer {
+  max-height: ${COMMENT_POPOVER_MAX_HEIGHT_RATIO * 100}%;
 }
 [data-comment-thread] :is(.comment-popover-title, .comment-popover-meta-line, .comment-popover-reply-meta) {
   contain: inline-size;
@@ -213,5 +241,18 @@ button[data-comment-action]:disabled {
 }
 .comment-popover .comment-popover-reply-send {
   flex: 0 0 auto;
+}
+.comment-popover :is(.comment-popover-actions, .comment-popover-actions-end, .comment-popover-reply-actions) {
+  gap: 8px;
+}
+.comment-popover :is(.comment-popover-actions, .comment-popover-reply-actions) button {
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  padding-inline: 18px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
 }
 `;

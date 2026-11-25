@@ -1514,8 +1514,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   left: 14px;
   top: 14px;
   z-index: 40;
-  width: min(320px, calc(100% - 28px));
-  max-height: calc(100% - 28px);
   overflow: auto;
   padding: 10px;
   border: 1px solid var(--material-separator);
@@ -1525,17 +1523,14 @@ button.comment-saved-pin:hover:not(:disabled) {
   backdrop-filter: var(--glass-backdrop);
   box-shadow: var(--shadow-lg);
 }
-/* Composer variant (BoardComposerPopover). The card's height is clamped to the
-   space left in the preview stage, so when the anchored element sits low the
-   card is shorter than its content. Keep the close button and titlebar outside
-   the scroller so they remain available while the rest of the composer scrolls.
-   The read-only `.annotation-hover-popover` keeps the plain scrolling card;
-   it has no `.comment-popover-body` and no actions to protect. */
+.annotation-hover-popover {
+  max-height: calc(100% - 28px);
+}
+/* Keep the titlebar and close button visible while the composer scrolls. */
 .comment-popover-composer {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  max-height: calc(100% - var(--comment-popover-top, 120px)) !important;
 }
 .comment-popover-composer-wrap {
   display: flex;
@@ -1961,7 +1956,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
   margin-top: 8px;
   padding: 8px 0;
 }
@@ -1978,7 +1972,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   align-items: center;
   justify-content: flex-end;
   flex-wrap: wrap;
-  gap: 10px;
   min-width: 0;
 }
 .comment-popover-actions-start {
@@ -2764,19 +2757,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   gap: 3px;
   font-size: 11px;
   color: var(--text-muted);
-}
-.comment-card-header-actions {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-.comment-card-header-actions > input[type='checkbox'] {
-  width: 14px;
-  height: 14px;
-  margin: 0 5px;
-  accent-color: var(--text);
-  cursor: pointer;
 }
 .studio-comment-list .comment-card-copy {
   line-height: 1.55;

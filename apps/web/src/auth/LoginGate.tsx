@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { LanzAccountCredentials } from '@open-design/contracts';
+import type { GetCurrentUserAvatarResponse, LanzAccountCredentials } from '@open-design/contracts';
 import { loadLanzAccount } from './lanz-account';
 
 import { motion, useReducedMotion } from 'motion/react';
@@ -38,6 +38,7 @@ export interface AuthContextValue {
   username: string | null;
   /** 服务端返回的用户信息 */
   userInfo: any | null;
+  accountAvatarUrl?: string | null;
   lanzAccount?: LanzAccountCredentials | null;
 }
 
@@ -108,6 +109,28 @@ export function LoginGate({ children }: LoginGateProps) {
   const [username, setUsername] = useState<string | null>(null);
   const [userInfo, setUserInfo] = useState<any | null>(null);
   const [lanzAccount, setLanzAccount] = useState<LanzAccountCredentials | null>(null);
+  const [accountAvatar, setAccountAvatar] = useState<{ username: string; url: string } | null>(null);
+  const storedAvatarUrl = typeof userInfo?.avatarUrl === 'string' ? userInfo.avatarUrl.trim() : '';
+  const accountAvatarUrl = accountAvatar && accountAvatar.username === username ? accountAvatar.url : null;
+
+  useEffect(() => {
+    if (authed !== true || !username) {
+      setAccountAvatar(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fetch('/api/auth/avatar', { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => response.ok ? (await response.json()) as GetCurrentUserAvatarResponse : null)
+      .then((profile) => {
+        if (controller.signal.aborted || !profile) return;
+        const url = typeof profile.avatarUrl === 'string' ? profile.avatarUrl.trim() : '';
+        setAccountAvatar(url ? { username, url } : null);
+      })
+      .catch(() => {
+        // The login profile remains available while the account avatar lookup fails.
+      });
+    return () => controller.abort();
+  }, [authed, username, storedAvatarUrl]);
 
   useEffect(() => {
     setLanzAccount(null);
@@ -174,7 +197,12 @@ export function LoginGate({ children }: LoginGateProps) {
    );
  }
  return (
-   <AuthContext.Provider value={{ username, userInfo, lanzAccount: lanzAccount?.username.toLowerCase() === username?.toLowerCase() ? lanzAccount : null }}>
+   <AuthContext.Provider value={{
+     username,
+     userInfo,
+     accountAvatarUrl: accountAvatarUrl || storedAvatarUrl || null,
+     lanzAccount: lanzAccount?.username.toLowerCase() === username?.toLowerCase() ? lanzAccount : null,
+   }}>
      <div
        className={authed ? undefined : styles.appLocked}
        inert={!authed}

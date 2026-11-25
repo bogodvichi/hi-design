@@ -3,12 +3,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
+import { useAuth } from '../../src/auth/LoginGate';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
 import { FileViewer } from '../../src/components/FileViewer';
 import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { resetSharedCancellableGet } from '../../src/lib/shared-cancellable-get';
 import type { PreviewComment, ProjectFile } from '../../src/types';
 import { workspaceContextFixture } from '../helpers/workspace-context';
+
+vi.mock('../../src/auth/LoginGate', () => ({
+  useAuth: vi.fn(),
+}));
 
 const WORKSPACE_CONTEXT = workspaceContextFixture({
   workspaceId: 'ws-presentation-comments',
@@ -187,6 +192,7 @@ function otherPageComment(): PreviewComment {
 
 beforeEach(() => {
   resetSharedCancellableGet();
+  vi.mocked(useAuth).mockReturnValue({ username: null, userInfo: null });
 });
 
 afterEach(() => {
@@ -196,6 +202,66 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
+  it('opens a saved thread after its anchor is revealed when comments started in the URL preview', async () => {
+    const projectId = 'project-url-preview-comment-focus';
+    installFetchMock(projectId);
+    const comment = savedComment();
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={[comment]} />
+      </Wrap>,
+    );
+
+    const urlFrame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(urlFrame).toHaveAttribute('data-od-render-mode', 'url-load');
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: urlFrame.contentWindow,
+        data: { type: 'od:url-selection-bridge-ready', href: urlFrame.src },
+      }));
+    });
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(urlFrame);
+
+    const fullBridgeFrame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame-srcdoc');
+    const card = await screen.findByTestId('comment-side-item');
+    const popover = await openAnchoredComment(card, fullBridgeFrame, comment);
+
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(fullBridgeFrame);
+    expect(card).toHaveAttribute('aria-current', 'true');
+    expect(popover).toHaveTextContent(comment.note);
+    const pin = screen.getByRole('button', { name: /open comment for/i });
+    expect(pin).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(pin);
+    expect(screen.queryByTestId('comment-popover')).toBeNull();
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(fullBridgeFrame);
+
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(urlFrame);
+  });
+
+  it('uses the signed-in account avatar in the reply field when the workspace has no avatar', async () => {
+    const projectId = 'project-reply-account-avatar';
+    const accountAvatar = 'https://example.test/account-avatar.png';
+    vi.mocked(useAuth).mockReturnValue({
+      username: 'reviewer',
+      userInfo: { displayName: 'Reviewer', avatarUrl: accountAvatar },
+    });
+    installFetchMock(projectId);
+    const comment = savedComment();
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={[comment]} />
+      </Wrap>,
+    );
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const card = await screen.findByTestId('comment-side-item');
+    await openAnchoredComment(card, screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame'), comment);
+    expect(screen.getByTestId('comment-popover-reply-bar').querySelector('img')).toHaveAttribute('src', accountAvatar);
+  });
+
   it('resizes the docked comment panel and remembers the width after reopening it', () => {
     const projectId = 'project-comment-dock-resize';
     const storageKey = `open-design:comment-dock-width:${projectId}`;

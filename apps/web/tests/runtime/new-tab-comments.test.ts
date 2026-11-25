@@ -797,7 +797,8 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('.comment-popover-titlebar { display:flex; flex:0 0 auto; align-items:center; gap:8px; min-height:24px; margin:-2px 0 8px; }');
     expect(wrapper).toContain('class="comment-popover-header-actions"');
     expect(wrapper).toContain('popover.toggleAttribute("data-comment-thread", Boolean(comment));');
-    expect(wrapper).toContain('max-width: min(420px, calc(100% - 28px));');
+    expect(wrapper).toMatch(/\.comment-popover \{\s+width: 320px;\s+max-width: calc\(100% - 28px\);/);
+    expect(wrapper).toMatch(/\.comment-popover-composer \{\s+max-height: 50%;\s*\}/);
     expect(wrapper).toContain('padding: 6px 8px 6px 32px;');
     expect(wrapper).toContain('field-sizing: content;');
     expect(wrapper).toContain('row.appendChild(createAvatar(CONFIG.currentAuthor, "comment-popover-meta-avatar"));');

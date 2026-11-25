@@ -27,6 +27,8 @@ export interface UrlLoadDecision {
   isDeck: boolean;
   /** Comment mode is active. Needs either srcDoc injection or a URL-load bridge. */
   commentMode: boolean;
+  /** Saved anchors need the srcDoc bridge to reveal their target and report when scrolling finishes. */
+  commentAnchorFocus?: boolean;
   /** Inspect mode is active — needs the srcdoc selection bridge for live tuning. */
   inspectMode?: boolean;
   /** Direct text edit is active. Needs host-owned srcDoc injection for source-path round trips. */
@@ -102,7 +104,7 @@ export function hasTweaksTemplate(source: string | null | undefined): boolean {
 export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
   if (d.mode !== 'preview') return false;
   if (d.isDeck) return false;
-  if (d.commentMode && !(d.urlCommentBridge || d.urlModeBridge)) return false;
+  if (d.commentMode && (d.commentAnchorFocus || !(d.urlCommentBridge || d.urlModeBridge))) return false;
   // Inspect needs the selection bridge injected via buildSrcdoc; a raw
   // URL-loaded iframe has no listener to apply per-element overrides.
   if (d.inspectMode) return false;

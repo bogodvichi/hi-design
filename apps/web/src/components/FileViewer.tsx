@@ -1,4 +1,5 @@
 import { userFacingError } from '../utils/userFacingError';
+import { useAuth } from '../auth/LoginGate';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
@@ -5130,7 +5131,12 @@ export function CommentSidePanel({
            || author?.displayName?.trim()
            || '?';
          const isDragging = dragState?.draggingId === comment.id;
-          const isResolved = comment.status === 'resolved';
+         const isResolved = comment.status === 'resolved';
+         const changeStatus = !canChangeCommentStatus || canChangeCommentStatus(comment)
+           ? onChangeCommentStatus
+           : undefined;
+         const deleteComment = !canDeleteComment || canDeleteComment(comment) ? onDeleteComment : undefined;
+         const statusLabel = t(isResolved ? 'chat.comments.reopen' : 'chat.comments.markResolved');
           const canReply = !canReplyComment || canReplyComment(comment);
           const replyDraft = replyDraftById[comment.id] ?? '';
           const localReplies = localRepliesById[comment.id] ?? [];
@@ -5194,37 +5200,14 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                <span className="comment-card-header-actions" data-comment-hover-actions="">
-                  {onChangeCommentStatus && (!canChangeCommentStatus || canChangeCommentStatus(comment)) ? (
-                    isResolved ? (
-                      <button
-                        type="button"
-                        data-comment-action=""
-                        aria-label={t('chat.comments.reopen')}
-                        title={t('chat.comments.reopen')}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void onChangeCommentStatus(comment.id, 'open');
-                        }}
-                      >
-                        <Icon name="rotate-ccw" size={14} />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        data-comment-action=""
-                        aria-label={t('chat.comments.markResolved')}
-                        title={t('chat.comments.markResolved')}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void onChangeCommentStatus(comment.id, 'resolved');
-                        }}
-                      >
-                        <RemixIcon name="checkbox-circle-line" size={14} />
-                      </button>
-                    )
-                  ) : null}
-                  {onDeleteComment && (!canDeleteComment || canDeleteComment(comment)) ? (
+                {isResolved ? (
+                  <span className="comment-status">
+                    <RemixIcon name="checkbox-circle-line" size={11} />
+                    {t('chat.comments.resolved')}
+                  </span>
+                ) : null}
+                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions="">
+                  {deleteComment ? (
                     <button
                       type="button"
                       data-comment-action=""
@@ -5232,11 +5215,28 @@ export function CommentSidePanel({
                       title={t('chat.comments.deleteComment')}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void onDeleteComment(comment.id);
+                        void deleteComment(comment.id);
                       }}
                     >
                       <Icon name="trash" size={14} />
                     </button>
+                  ) : null}
+                  {changeStatus ? (
+                    <button
+                      type="button"
+                      data-comment-action=""
+                      aria-label={statusLabel}
+                      title={statusLabel}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void changeStatus(comment.id, isResolved ? 'open' : 'resolved');
+                      }}
+                    >
+                      {isResolved ? <Icon name="rotate-ccw" size={14} /> : <RemixIcon name="checkbox-circle-line" size={14} />}
+                    </button>
+                  ) : null}
+                  {sendable && (deleteComment || changeStatus) ? (
+                    <span data-comment-action-divider="" aria-hidden="true" />
                   ) : null}
                   {sendable ? (
                     <input
@@ -5249,12 +5249,6 @@ export function CommentSidePanel({
                     />
                   ) : null}
                 </span>
-                {isResolved ? (
-                  <span className="comment-status">
-                    <RemixIcon name="checkbox-circle-line" size={11} />
-                    {t('chat.comments.resolved')}
-                  </span>
-                ) : null}
               </header>
               <p className="comment-card-copy">{comment.note}</p>
               {canReply && replyEditorId === comment.id ? (
@@ -5383,14 +5377,14 @@ export function CommentSidePanel({
                 </div>
               ) : null}
               <footer className="comment-card-footer-row">
-                <span className="comment-anchor" title={`${comment.filePath} · ${anchorLabel}`}>
+                <span className="comment-anchor" data-comment-card-meta="" title={`${comment.filePath} · ${anchorLabel}`}>
                   <Icon name="mouse-pointer" size={12} />
                   {num === undefined ? null : <span className="comment-card-pin">{`#${num} ·`}</span>}
                   <span className="comment-card-file">{comment.filePath}</span>
                   <span className="comment-card-target">{`· ${anchorLabel}`}</span>
                 </span>
                 {replyCount > 0 ? (
-                  <span className="comment-card-user-inline">
+                  <span className="comment-card-user-inline" data-comment-card-meta="">
                     <RemixIcon name="question-answer-line" size={12} />
                     <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
@@ -8866,6 +8860,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const urlPreviewLoadedKeysRef = useRef<Set<string>>(new Set());
   const [urlPreviewFirstLoadPending, setUrlPreviewFirstLoadPending] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
+  const [commentAnchorFocusFile, setCommentAnchorFocusFile] = useState<string | null>(null);
   const [hiddenCommentIds, setHiddenCommentIds] = useState<ReadonlySet<string> | null>(null);
   const [commentFocus, setCommentFocus] = useState<{
     id: string;
@@ -10902,6 +10897,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     mode,
     isDeck: effectiveDeck,
     commentMode: boardMode,
+    commentAnchorFocus: commentAnchorFocusFile === previewFileIdentityRef.current,
     urlCommentBridge: urlSelectionBridgeReady,
     urlSnapshotBridge: urlSelectionBridgeReady,
     editMode: manualEditMode,
@@ -13006,6 +13002,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
+      setCommentAnchorFocusFile(null);
       setCommentCreateMode(false);
       setHoveredCommentId(null);
       setHiddenCommentIds(null);
@@ -15351,6 +15348,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setMode('preview');
     const hasState = Boolean(comment.position.interactionSteps?.length);
     const shouldFocus = comment.selectionKind !== 'pod' && (!comment.elementId.startsWith('pin-') || hasState);
+    // Keep the focus bridge active until comment mode closes so completing
+    // a scroll or dismissing its popover doesn't swap the preview back.
+    if (shouldFocus && !inTabPresent) setCommentAnchorFocusFile(previewFileIdentityRef.current);
     const available = !hiddenCommentIds?.has(comment.id) && (!hasState || hiddenCommentIds !== null);
     const focus = shouldFocus ? {
       id: `${commentFocusPrefix}-${++commentFocusSerial.current}`,
@@ -16893,7 +16893,13 @@ async function openReviewListModal() {
    ),
    [workspaceContext, projectResourceReadBlocked],
  );
- const { resolve: resolveCommentAuthor } = useTeamMembers(commentAuthorSelf);
+ const account = useAuth();
+ const accountName = typeof account.userInfo?.displayName === 'string' ? account.userInfo.displayName.trim() : '';
+ const profileAvatar = typeof account.userInfo?.avatarUrl === 'string' ? account.userInfo.avatarUrl.trim() : '';
+ const accountAvatar = !projectResourceReadBlocked && account.username
+   ? account.accountAvatarUrl || profileAvatar
+   : null;
+ const { resolve: resolveCommentAuthor } = useTeamMembers(commentAuthorSelf, workspaceContext);
  const activeCommentAuthor = activeComposerComment
    ? resolveCommentAuthor(activeComposerComment.authorMemberId)
    : null;
@@ -16904,12 +16910,15 @@ async function openReviewListModal() {
    activeCommentAuthor?.displayName?.trim()
    || activeComposerComment?.authorDisplayName?.trim()
    || undefined;
- const currentCommentAuthorDisplayName = commentAuthorSelf?.displayName?.trim() || undefined;
+ const currentCommentAuthorDisplayName = accountName || commentAuthorSelf?.displayName?.trim() || account.username || undefined;
  const activeCommentAuthorAvatarUrl =
    activeComposerComment?.authorAvatarUrl
    || activeCommentAuthor?.avatarUrl
    || null;
- const currentCommentAuthorAvatarUrl = commentAuthorSelf?.avatarUrl ?? null;
+ const currentCommentAuthorAvatarUrl = accountAvatar
+   || commentAuthorSelf?.avatarUrl?.trim()
+   || resolveCommentAuthor(commentAuthorSelf?.memberId)?.avatarUrl?.trim()
+   || null;
   const commentComposerPortalMetrics = (() => {
     if (inTabPresent) return null;
     if (!commentComposerHost || !commentPreviewCanvasNode) return null;
@@ -16959,6 +16968,7 @@ async function openReviewListModal() {
      currentAuthorDisplayName={currentCommentAuthorDisplayName}
      currentAuthorAvatarUrl={currentCommentAuthorAvatarUrl}
      currentAuthorMemberId={commentAuthorSelf?.memberId ?? null}
+     resolveReplyAuthor={resolveCommentAuthor}
      draft={commentDraft}
      notes={queuedBoardNotes}
      onDraft={setCommentDraft}

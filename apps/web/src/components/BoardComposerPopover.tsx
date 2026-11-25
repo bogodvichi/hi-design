@@ -4,6 +4,7 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 
 import type { PreviewCommentSnapshot } from '../comments';
 import type { Dict } from '../i18n/types';
+import { COMMENT_POPOVER_MAX_HEIGHT_RATIO } from '../runtime/comment-appearance';
 import type { PreviewComment, PreviewCommentMember, PreviewCommentStatus } from '../types';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 import { isImeComposing } from '../utils/imeComposing';
@@ -74,9 +75,11 @@ function CommentPopoverAvatar({ name, url, reply = false }: {
       {commentAuthorInitial(name)}
       {url ? (
         <img
+          key={url}
           className="comment-user-avatar-image"
           src={url}
           alt=""
+          hidden
           onError={(event) => { event.currentTarget.hidden = true; }}
           onLoad={(event) => { event.currentTarget.hidden = false; }}
         />
@@ -100,7 +103,6 @@ const POPOVER_PAD = 14;
 const POPOVER_DEFAULT_WIDTH = 320;
 const POPOVER_EXPANDED_ESTIMATED_HEIGHT = 320;
 const POPOVER_COLLAPSED_ESTIMATED_HEIGHT = 112;
-const POPOVER_MIN_VISIBLE_HEIGHT = 120;
 
 function annotationStyleRows(target: PreviewCommentSnapshot): AnnotationStyleRow[] {
   const rows: AnnotationStyleRow[] = [];
@@ -138,17 +140,15 @@ function clampPopoverRange(value: number, min: number, max: number): number {
 
 function popoverSizeForPositioning(
   expanded: boolean,
-  measuredSize?: PopoverSize,
+  measuredSize: PopoverSize | undefined,
+  previewHeight: number | undefined,
 ): PopoverSize {
+  const height = measuredSize?.height || (
+    expanded ? POPOVER_EXPANDED_ESTIMATED_HEIGHT : POPOVER_COLLAPSED_ESTIMATED_HEIGHT
+  );
   return {
-    width: measuredSize?.width && measuredSize.width > 0
-      ? measuredSize.width
-      : POPOVER_DEFAULT_WIDTH,
-    height: measuredSize?.height && measuredSize.height > 0
-      ? measuredSize.height
-      : expanded
-        ? POPOVER_EXPANDED_ESTIMATED_HEIGHT
-        : POPOVER_COLLAPSED_ESTIMATED_HEIGHT,
+    width: measuredSize?.width || POPOVER_DEFAULT_WIDTH,
+    height: previewHeight ? Math.min(height, previewHeight * COMMENT_POPOVER_MAX_HEIGHT_RATIO) : height,
   };
 }
 
@@ -157,7 +157,6 @@ function clampPopoverPositionStyle(
   top: number,
   bounds: PopoverBounds | undefined,
   size: PopoverSize,
-  maxHeightLimit?: number,
 ): CSSProperties {
   if (!bounds?.width || bounds.width <= 0) {
     return {
@@ -172,25 +171,13 @@ function clampPopoverPositionStyle(
   const minLeft = viewportLeft + POPOVER_PAD;
   const minTop = viewportTop + POPOVER_PAD;
   const maxLeft = Math.max(minLeft, viewportRight - size.width - POPOVER_PAD);
-  const effectiveHeight = typeof maxHeightLimit === 'number' && Number.isFinite(maxHeightLimit)
-    ? Math.min(size.height, Math.max(POPOVER_MIN_VISIBLE_HEIGHT, Math.floor(maxHeightLimit)))
-    : size.height;
   const maxTop = Number.isFinite(viewportBottom)
-    ? Math.max(minTop, viewportBottom - effectiveHeight - POPOVER_PAD)
+    ? Math.max(minTop, viewportBottom - size.height - POPOVER_PAD)
     : top;
-  const clampedTop = clampPopoverRange(top, minTop, maxTop);
-  const style: CSSProperties = {
+  return {
     left: clampPopoverRange(left, minLeft, maxLeft),
-    top: clampedTop,
+    top: clampPopoverRange(top, minTop, maxTop),
   };
-  if (Number.isFinite(viewportBottom)) {
-    const visibleHeight = Math.floor(viewportBottom - clampedTop - POPOVER_PAD);
-    const limitedHeight = typeof maxHeightLimit === 'number' && Number.isFinite(maxHeightLimit)
-      ? Math.min(visibleHeight, Math.floor(maxHeightLimit))
-      : visibleHeight;
-    style.maxHeight = Math.max(POPOVER_MIN_VISIBLE_HEIGHT, limitedHeight);
-  }
-  return style;
 }
 
 function numericStyleValue(style: CSSProperties, key: 'left' | 'top'): number | null {
@@ -204,10 +191,9 @@ function numericStyleValue(style: CSSProperties, key: 'left' | 'top'): number | 
 function popoverAnchorStyle(
   target: PreviewCommentSnapshot,
   scale: number,
+  measured: PopoverSize,
   bounds?: PopoverBounds,
   offset: PopoverOffset = { x: 0, y: 0 },
-  expanded = true,
-  measuredSize?: PopoverSize,
 ): CSSProperties {
   const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
   const anchor = target.hoverPoint ?? {
@@ -223,7 +209,6 @@ function popoverAnchorStyle(
     const viewportTop = Math.max(0, bounds.scrollTop ?? 0);
     const viewportRight = viewportLeft + bounds.width;
     const viewportBottom = bounds.height ? viewportTop + bounds.height : Number.POSITIVE_INFINITY;
-    const measured = popoverSizeForPositioning(expanded, measuredSize);
     // The popover should visually attach to the comment marker itself, not to
     // the bounds of the annotated element. Align the card edge with the marker
     // point and only add a small gap so the relationship remains obvious.
@@ -276,24 +261,13 @@ function popoverAnchorStyle(
       );
     const best = ranked[0];
     if (best) {
-      const availableHeight = Number.isFinite(best.availableHeight)
-        ? Math.floor(best.availableHeight)
-        : measured.height;
-      const nextHeightLimit = best.fits
-        ? measured.height
-        : Math.max(POPOVER_MIN_VISIBLE_HEIGHT, availableHeight);
-      return clampPopoverPositionStyle(
-        best.left,
-        best.top,
-        bounds,
-        measured,
-        nextHeightLimit,
-      );
+      return clampPopoverPositionStyle(best.left, best.top, bounds, measured);
     }
     const fallbackLeft = anchorX + POPOVER_PAD + measured.width <= viewportRight - POPOVER_PAD
       ? anchorX + POPOVER_PAD
       : anchorX - measured.width - POPOVER_PAD;
-    return clampPopoverPositionStyle(fallbackLeft, anchorY + POPOVER_PAD, bounds, measured);  }
+    return clampPopoverPositionStyle(fallbackLeft, anchorY + POPOVER_PAD, bounds, measured);
+  }
   return {
     left: preferredLeft,
     top: preferredTop,
@@ -489,6 +463,7 @@ export function BoardComposerPopover({
  currentAuthorDisplayName,
  currentAuthorAvatarUrl,
  currentAuthorMemberId,
+ resolveReplyAuthor,
  allowSendToChat = true,
   t,
   scale = 1,
@@ -565,6 +540,7 @@ export function BoardComposerPopover({
  currentAuthorDisplayName?: string;
  currentAuthorAvatarUrl?: string | null;
  currentAuthorMemberId?: string | null;
+ resolveReplyAuthor?: (memberId: string | null | undefined) => { displayName?: string; avatarUrl?: string | null } | null;
  allowSendToChat?: boolean;
   t: TranslateFn;
   scale?: number;
@@ -650,19 +626,15 @@ export function BoardComposerPopover({
     // ResizeObserver itself, so listing draft/images/notes here only churned a
     // teardown + re-observe + synchronous getBoundingClientRect on every keystroke.
   }, [commenting]);
-  const measuredPopover = popoverSizeForPositioning(commenting, popoverSize);
+  const measuredPopover = popoverSizeForPositioning(commenting, popoverSize, bounds?.height);
   const autoStyle = docked
     ? undefined
-    : popoverAnchorStyle(target, scale, bounds, offset, commenting, popoverSize);
+    : popoverAnchorStyle(target, scale, measuredPopover, bounds, offset);
   const popoverStyle = docked
     ? undefined
     : manualPosition
       ? clampPopoverPositionStyle(manualPosition.left, manualPosition.top, bounds, measuredPopover)
       : autoStyle;
-  const popoverTop = numericStyleValue(popoverStyle ?? {}, 'top');
-  const popoverStyleWithTop = popoverStyle
-    ? { ...popoverStyle, '--comment-popover-top': `${popoverTop ?? 0}px` } as CSSProperties
-    : undefined;
   const startPopoverDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (docked) return;
     event.preventDefault();
@@ -804,7 +776,7 @@ export function BoardComposerPopover({
       role="dialog"
       aria-modal="false"
       aria-label="Annotation"
-      style={popoverStyleWithTop}
+      style={popoverStyle}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -1019,21 +991,20 @@ export function BoardComposerPopover({
             {existing && !editingExistingComment && (replies.length > 0 || localReplies.length > 0) ? (
               <div className="comment-popover-replies">
                 {[
-                  ...replies.map((reply) => ({
-                    localKey: undefined as string | undefined,
-                    reply: reply as PreviewComment | undefined,
-                    note: reply.note,
-                   createdAt: reply.createdAt,
-                   authorName: reply.authorDisplayName?.trim() || '?',
-                   authorAvatarUrl:
-                     reply.authorAvatarUrl
-                     || (
-                       reply.authorMemberId
-                       && reply.authorMemberId === currentAuthorMemberId
-                         ? currentAuthorAvatarUrl
-                         : null
-                     ),
-                  })),
+                  ...replies.map((reply) => {
+                    const author = resolveReplyAuthor?.(reply.authorMemberId);
+                    const ownReply = Boolean(reply.authorMemberId && reply.authorMemberId === currentAuthorMemberId);
+                    return {
+                      localKey: undefined as string | undefined,
+                      reply: reply as PreviewComment | undefined,
+                      note: reply.note,
+                      createdAt: reply.createdAt,
+                      authorName: reply.authorDisplayName?.trim() || author?.displayName?.trim()
+                        || (ownReply ? currentAuthorLabel : '?'),
+                      authorAvatarUrl: reply.authorAvatarUrl?.trim() || (ownReply ? currentAuthorAvatarUrl : null)
+                        || author?.avatarUrl?.trim(),
+                    };
+                  }),
                   ...localReplies.map((reply) => ({
                     localKey: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
                     reply: undefined as PreviewComment | undefined,
@@ -1149,7 +1120,6 @@ export function BoardComposerPopover({
                         </div>
                         <div className="comment-popover-reply-actions">
                           <Button
-                            variant="ghost"
                             onClick={() => {
                               setEditingReplyKey(null);
                               setReplyEditDraft('');
@@ -1195,7 +1165,6 @@ export function BoardComposerPopover({
                 {isEditingComposer && canEditComment ? (
                   <Button
                     data-editing-action="true"
-                    variant="ghost"
                     data-testid="comment-popover-add-note"
                     disabled={!draft.trim()}
                     onClick={onAddDraft}
@@ -1225,7 +1194,6 @@ export function BoardComposerPopover({
                 {isEditingComposer && canSendToAgent && allowSendToChat ? (
                   <Button
                     data-editing-action="true"
-                    variant="ghost"
                     data-testid="comment-add-send"
                     disabled={sendBlocked}
                     title={sendDisabled ? sendDisabledReason : undefined}
