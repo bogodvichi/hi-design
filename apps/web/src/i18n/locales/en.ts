@@ -3630,6 +3630,7 @@ export const en: Dict = {
   'fileViewer.loading': 'Loading…',
   'fileViewer.exportPptx': 'Export as PPTX',
   'fileViewer.openInNewTab': 'Open in new tab',
+  'fileViewer.openBrowserPreview': 'Open in browser',
   'fileViewer.copyPath': 'Copy path',
   'fileViewer.copied': 'Copied!',
   'fileViewer.share': 'Share',

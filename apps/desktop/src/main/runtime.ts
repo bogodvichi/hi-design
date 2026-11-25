@@ -412,6 +412,7 @@ export type DesktopRuntimeOptions = {
   // secret to mint a fresh token after re-handshaking with the daemon.
   desktopAuthSecret?: Buffer | null;
   discoverUrl(): Promise<string | null>;
+  discoverBrowserWebUrl?: () => Promise<string | null>;
   /**
    * Round-7 (lefarcen P2 @ runtime.ts:336): packaged desktop loads the
    * renderer from `od://app/`, which only resolves through Electron's
@@ -2148,8 +2149,15 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     // http(s) as before, plus a mailto strictly to our support address (the
     // crash screen's "Email us"); no other scheme opens.
     if (isSupportMailtoUrl(url)) return openFirstPartyMailto(url);
-    if (!isHttpUrl(url)) return false;
     try {
+      if (url.startsWith("od://app/")) {
+        const internal = new URL(url);
+        if (internal.pathname !== "/artifact-preview") return false;
+        const webUrl = await options.discoverBrowserWebUrl?.();
+        if (!webUrl || !isHttpUrl(webUrl)) return false;
+        url = new URL(internal.pathname + internal.search, webUrl).href;
+      }
+      if (!isHttpUrl(url)) return false;
       await shell.openExternal(url);
       return true;
     } catch {

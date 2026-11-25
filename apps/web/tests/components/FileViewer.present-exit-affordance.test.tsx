@@ -158,6 +158,19 @@ function installDeckFetchMock(projectId: string) {
 }
 
 describe('presentation overlay exit affordance (OPEND-2156)', () => {
+  it('lists fullscreen preview above the browser action and omits the old new-tab action', async () => {
+    const projectId = 'proj-present-more-menu';
+    installFetchMock(projectId);
+    render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} /></Wrap>);
+
+    fireEvent.click(await screen.findByRole('button', { name: /^More$/ }));
+    const presentation = await screen.findByRole('menuitem', { name: /^(Fullscreen preview|Present in current tab)$/ });
+    const browser = screen.getByRole('menuitem', { name: 'Open in browser' });
+
+    expect(presentation.compareDocumentPosition(browser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull();
+  });
+
   it('renders an exit control inside the overlay', async () => {
     const projectId = 'proj-present-exit-control';
     installFetchMock(projectId);

@@ -187,10 +187,6 @@ import {
   type ExportProgress,
   type ImageExportFormat,
 } from '../runtime/exports';
-import {
-  createNewTabCommentSession,
-  type NewTabCommentSession,
-} from '../runtime/new-tab-comments';
 import { fetchAppVersionInfo } from '../providers/registry';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { partialHtmlToIframeWeb } from '../utils/formatDsl';
@@ -241,6 +237,7 @@ import {
   rewriteInlinedScriptAssetRefs,
 } from './file-viewer-preview-assets';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
+import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { saveTemplate } from '../state/projects';
 import type {
   LiveArtifactEventItem,
@@ -8001,26 +7998,6 @@ function HtmlViewer({
   const appliedFilesRefreshKeyRef = useRef(filesRefreshKey);
   const workspaceActiveRef = useRef(workspaceActive);
   workspaceActiveRef.current = workspaceActive;
-  const newTabCommentSessionRef = useRef<NewTabCommentSession | null>(null);
-  useEffect(() => {
-    const session = newTabCommentSessionRef.current;
-    if (session) session.updateSnapshot(previewComments);
-  }, [previewComments]);
-  useEffect(() => () => {
-    const session = newTabCommentSessionRef.current;
-    if (!session) return;
-    session.close();
-    if (newTabCommentSessionRef.current === session) {
-      newTabCommentSessionRef.current = null;
-    }
-  }, [projectId, file.name]);
-  useEffect(() => {
-    if (workspaceActive) return;
-    const session = newTabCommentSessionRef.current;
-    if (!session) return;
-    session.close();
-    newTabCommentSessionRef.current = null;
-  }, [workspaceActive]);
   const filesRefreshPending = filesRefreshKey !== 0
     && appliedFilesRefreshKeyRef.current !== filesRefreshKey;
   const analytics = useAnalytics();
@@ -14510,82 +14487,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }, '*');
   }
 
-  async function openInNewTab() {
-    const content = await loadFullSource();
-    if (!content) {
-      setExportToast({ message: t('fileViewer.exportFailed'), tone: 'error' });
-      return;
-    }
-    newTabCommentSessionRef.current?.close();
-    const commentSession = createNewTabCommentSession({
-      filePath: file.name,
-      comments: previewComments,
-      resolveAuthor: (memberId) => {
-        const author = resolveActiveCommentAuthor(memberId);
-        if (!author) return null;
-        return {
-          displayName: author.displayName,
-          avatarUrl: author.avatarUrl,
-        };
-      },
-      onSave: onSavePreviewComment
-        ? (target, note) => onSavePreviewComment(target, note, false)
-        : undefined,
-      onReply: onReplyPreviewComment,
-      onRemove: onRemovePreviewComment,
-      canDeleteComment,
-      onChangeStatus: onChangeCommentStatus,
-    });
-    newTabCommentSessionRef.current = commentSession;
-    openSandboxedPreviewInNewTab(content, exportTitle, {
-      deck: effectiveDeck,
-      baseHref: latestSrcDocPreviewBaseHref,
-      initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
-      hideDeckChrome: effectiveDeck,
-      deckClickNavigation: effectiveDeck,
-      selectionBridge: true,
-    }, {
-      token: commentSession.token,
-      channelName: commentSession.channelName,
-      filePath: file.name,
-      currentMemberId: commentAuthorSelf?.memberId ?? null,
-      labels: {
-        comments: t('chat.tabComments'),
-        openComments: t('fileViewer.openComments'),
-        closeComments: t('fileViewer.closeComments'),
-        comment: t('chat.comments.comment'),
-        placeholder: t('chat.comments.placeholder'),
-        empty: t('chat.comments.emptySaved'),
-        showResolved: t('chat.comments.filterResolved'),
-        unresolved: t('chat.comments.unresolved', { n: '{n}' }),
-        searchPlaceholder: t('chat.comments.searchPlaceholder'),
-        sortAndFilter: t('chat.comments.sortAndFilter'),
-        sortNewest: t('chat.comments.sortNewest'),
-        sortOldest: t('chat.comments.sortOldest'),
-        filterOpen: t('chat.comments.filterOpen'),
-        filterResolved: t('chat.comments.filterResolved'),
-        filterMentioned: t('chat.comments.filterMentioned'),
-        nComments: t('chat.comments.nComments', { n: '{n}' }),
-        resolved: t('chat.comments.resolved'),
-        markResolved: t('chat.comments.markResolved'),
-        reopen: t('chat.comments.reopen'),
-        deleteComment: t('chat.comments.deleteComment'),
-        deleteReply: t('chat.comments.deleteReply'),
-        reply: t('chat.comments.reply'),
-        nReplies: t('chat.comments.nReplies', { n: '{n}' }),
-        saved: t('chat.comments.savedToast'),
-        sending: t('chat.comments.sending'),
-        failed: t('project.previewCommentSaveFailed'),
-        close: t('common.close'),
-        cancel: t('common.cancel'),
-        justNow: t('common.justNow'),
-        minutesAgo: t('common.minutesAgo', { n: '{n}' }),
-        hoursAgo: t('common.hoursAgo', { n: '{n}' }),
-        daysAgo: t('common.daysAgo', { n: '{n}' }),
-      },
-    });
-  }
-
   // Snapshot this project as a reusable template. The daemon snapshots
   // EVERY html/text/code file in the project (not just the file open in
   // the viewer), so the template captures the whole design, not a single
@@ -14965,9 +14866,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setPresentEscHint(true);
   }
 
-  function presentNewTab() {
+  async function openBrowserPreview() {
     setPresentMenuOpen(false);
-    void openInNewTab();
+    const href = artifactPreviewHref(projectId, file.name, effectiveDeck ? activeDeckSlideIndex : null);
+    const opened = await openArtifactPreview(href).catch(() => false);
+    if (!opened) {
+      setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+    }
   }
 
   async function reloadHtmlPreview() {
@@ -17185,10 +17090,13 @@ async function openReviewListModal() {
                       </div> }] : []),
             ],
             showPresent ? [
-              { id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={15} />,
-                onSelect: () => { firePresentPopoverClick('new_tab'); presentNewTab(); } },
               { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={15} />,
                 onSelect: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); } },
+              ...(/\.html?$/i.test(file.name) ? [{
+                id: 'browser-preview', label: t('fileViewer.openBrowserPreview'),
+                icon: <RemixIcon name="external-link-line" size={15} />,
+                onSelect: () => { void openBrowserPreview(); },
+              }] : []),
             ] : [],
             showPreviewToolbarControls ? [
               { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={15} />,

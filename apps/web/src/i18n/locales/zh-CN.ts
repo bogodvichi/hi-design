@@ -3849,6 +3849,7 @@ export const zhCN: Dict = {
   "fileViewer.loading": "加载中…",
   "fileViewer.exportPptx": "导出为 PPTX",
   "fileViewer.openInNewTab": "新标签页打开",
+  "fileViewer.openBrowserPreview": "在浏览器打开",
   "fileViewer.copyPath": "复制路径",
   "fileViewer.copied": "已复制！",
   "fileViewer.share": "分享",

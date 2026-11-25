@@ -2379,12 +2379,22 @@ export async function fetchProjectPreviewBaseHref(
   name: string,
   _workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<ProjectPreviewBaseScope | null> {
+  const preview = await fetchProjectPreviewDocument(projectId, name);
+  return preview ? { href: preview.href, expiresAt: preview.expiresAt } : null;
+}
+
+export async function fetchProjectPreviewDocument(
+  projectId: string,
+  name: string,
+  signal?: AbortSignal,
+): Promise<(ProjectPreviewBaseScope & { documentUrl: string }) | null> {
   const params = new URLSearchParams({ file: name });
   const requestUrl =
     `/api/projects/${encodeURIComponent(projectId)}/preview-url?${params.toString()}`;
   try {
     const response = await fetch(requestUrl, {
       cache: 'no-store',
+      ...(signal ? { signal } : {}),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as ProjectPreviewUrlResponse;
@@ -2404,6 +2414,7 @@ export async function fetchProjectPreviewBaseHref(
       // capability against the host document while it still has a real origin.
       href: previewCapabilityHref(parsed.pathname.slice(0, directoryEnd)),
       expiresAt,
+      documentUrl: previewCapabilityHref(parsed.pathname + parsed.search),
     };
   } catch {
     return null;

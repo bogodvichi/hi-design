@@ -4681,6 +4681,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.presentInTab': string;
   'fileViewer.presentFullscreen': string;
   'fileViewer.presentNewTab': string;
+  'fileViewer.openBrowserPreview': string;
   'fileViewer.presentFromBeginning': string;
   'fileViewer.presentFromCurrentSlide': string;
   'fileViewer.presenterMode': string;
