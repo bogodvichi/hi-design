@@ -55,11 +55,16 @@
 .titleBlock {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-width: 0;
   gap: 8px;
 }
 
 .title {
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--serif);
   font-size: var(--module-title-size, 24px);
   font-weight: 600;
@@ -74,6 +79,66 @@
   gap: 6px;
   font-size: 13px;
   color: var(--text-muted);
+}
+
+.projectNumberGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.projectNumberLink {
+  appearance: none;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent !important;
+  color: var(--blue, #1a74ff);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 500;
+}
+
+.projectNumberLink:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.projectNumberLink:is(:hover, :focus, :focus-visible, :active):not(:disabled) {
+  background: transparent !important;
+  border: 0;
+  box-shadow: none;
+  transform: none;
+}
+
+.projectNumberLink:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.projectNumberLink:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.projectNumberCopyButton {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent !important;
+  color: var(--blue, #1a74ff);
+  cursor: pointer;
+}
+
+.projectNumberCopyButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
 }
 
 .dot {

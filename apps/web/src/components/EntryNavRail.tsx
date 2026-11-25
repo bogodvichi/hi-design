@@ -80,6 +80,7 @@ import {
   workspaceContextFromDirectoryItem,
   workspaceBillingSummaryForContext,
   workspaceIdentityCacheKey,
+  activateDefaultWorkspace,
 } from '../collab/useWorkspaceContext';
 import { canUpgradeFromPlanTier, resolvePlanLabelTier } from '../collab/team-plan';
 import { shouldShowCreditsBalance } from './entry-rail-account-state';
@@ -89,6 +90,7 @@ import { resolveDeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4
 import { useDeepSeekV4FlashCampaignVisibility } from '../campaigns/use-deepseek-v4-flash-campaign';
 import { COMMUNITY_UI_VISIBLE } from '../features/communityUi';
 import { navigate, type EntryHomeView } from '../router';
+import { notifyWorkspaceDeleted } from '../lib/project-events';
 import { TeamTreeSection } from './TeamTreeSection';
 import { PersonalFuncSection } from './PersonalFuncSection';
 import { isMacPlatform } from '../utils/platform';
@@ -2126,6 +2128,31 @@ export function EntryNavRail({
           setWorkspaceItems((prev) =>
             prev.filter((item) => item.workspaceId !== teamId),
           );
+          cachedWorkspaceDirectory = cachedWorkspaceDirectory?.filter(
+            (item) => item.workspaceId !== teamId,
+          ) ?? null;
+          notifyWorkspaceDeleted(teamId);
+          let clearedHomeTarget = false;
+          try {
+            const raw = localStorage.getItem('od:home-folder-context');
+            const parsed = raw
+              ? JSON.parse(raw) as { workspaceId?: string }
+              : null;
+            if (parsed?.workspaceId === teamId) {
+              localStorage.removeItem('od:home-folder-context');
+              clearedHomeTarget = true;
+            }
+          } catch { /* ignore */ }
+          if (clearedHomeTarget) {
+            window.dispatchEvent(new Event('od:folder-context-changed'));
+          }
+          invalidateWorkspaceDirectory();
+          void loadWorkspaceDirectory({ force: true }).then(() => (
+            activateDefaultWorkspace()
+          )).catch(() => {
+            // The deleted-selection cleanup still applies even if the ambient
+            // workspace cannot be reset here.
+          });
           if (activeTeamId === teamId) {
             navigate({ kind: 'home', view: 'home' }, { replace: true });
           }

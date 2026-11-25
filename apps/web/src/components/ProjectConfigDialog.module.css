@@ -351,7 +351,7 @@
 
 .gitFields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 132px;
+  grid-template-columns: minmax(0, 1fr) 168px;
   gap: 14px;
 }
 
@@ -364,7 +364,27 @@
 }
 
 .gitBranchControl {
-  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gitBranchControl select[data-dialog-control] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.gitBranchStatus {
+  min-height: 18px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.gitBranchStatusError {
+  color: var(--red, #d94c4c);
 }
 
 .gitListStatus {
@@ -439,6 +459,40 @@
 }
 
 .gitCopyButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.gitBranchRefreshButton {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.gitBranchRefreshButton:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-strong, var(--text));
+}
+
+.gitBranchRefreshButton:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.gitBranchRefreshButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.gitBranchRefreshButton:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

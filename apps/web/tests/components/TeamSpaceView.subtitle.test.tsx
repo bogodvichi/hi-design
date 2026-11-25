@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import type { WorkspaceKind } from '@open-design/contracts';
 
 vi.mock('../../src/components/CloudSkillList', () => ({ CloudSkillList: () => <div>Skill content</div> }));
@@ -37,12 +38,17 @@ function renderTeamSpace(workspaceKind?: WorkspaceKind) {
     if (url === '/api/hdw/api/team/team-1/member/member-1') {
       return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'member' } });
     }
+    if (url === '/api/hdw/api/team/team-1') {
+      return Response.json({ code: 0, data: { irdms_project_id: 'IRDMS-001' } });
+    }
     return Response.json({ code: 0, data: { folders: [], projects: [] }, projects: [] });
   }));
 
   render(
     <I18nProvider initial="zh-CN">
-      <TeamSpaceView teamId="team-1" />
+      <ToastProvider>
+        <TeamSpaceView teamId="team-1" />
+      </ToastProvider>
     </I18nProvider>,
   );
 }
@@ -58,6 +64,21 @@ describe('TeamSpaceView workspace subtitle', () => {
 
     await screen.findByText('Design Team');
     expect(screen.getByText('IRDMS项目')).toBeInTheDocument();
+  });
+
+  it('copies an IRDMS project number and reports success', async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal('navigator', {
+      ...window.navigator,
+      clipboard: { writeText },
+    });
+    renderTeamSpace('irdms');
+
+    await screen.findByText('Design Team');
+    fireEvent.click(await screen.findByRole('button', { name: '复制项目编号' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('IRDMS-001'));
+    expect(await screen.findByText('项目编号已复制。')).toBeInTheDocument();
   });
 
   it('labels normal workspaces from the directory context', async () => {
