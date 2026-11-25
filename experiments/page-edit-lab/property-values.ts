@@ -135,19 +135,26 @@ type ValueControlsOptions = {
   canBind: boolean;
   choices: () => BindingChoice[];
   presets?: string[];
+  sizing?: { mode: 'auto' | 'fit' | 'fill'; label: string; value: string; selected: boolean }[];
   restore?: { action: () => void; value: string };
   commit: (value: string) => boolean;
 };
 
 function cssValueControls(options: ValueControlsOptions) {
-  const { label, fieldLabel, value, resolved, color, choices, presets, commit } = options;
+  const { label, fieldLabel, value, resolved, color, choices, presets, sizing, commit } = options;
   const binding = readVariableBinding(value);
   const items: [string, string][] = [['direct', '赋值']];
   if (options.canBind || binding) items.push(['variable', '变量']);
-  const originalMode = binding ? 'variable' : 'direct';
+  for (const strategy of sizing ?? []) items.push([strategy.mode, strategy.label]);
+  const selectedSizing = sizing?.find((strategy) => strategy.selected);
+  const originalMode = binding ? 'variable' : selectedSizing?.mode ?? 'direct';
   const row = node('div', undefined, 'value-controls');
   const editor = node('div', undefined, 'value-control');
-  const mode = selectField(`${label}方式`, items, originalMode, draw);
+  const mode = selectField(`${label}方式`, items, originalMode, (selected) => {
+    const strategy = sizing?.find(({ mode }) => mode === selected);
+    if (strategy && selected !== originalMode && !commit(strategy.value)) mode.value = originalMode;
+    draw(mode.value);
+  });
   const reset = resetValueButton(label, () => {
     if (options.restore) options.restore.action();
     else {
@@ -159,14 +166,23 @@ function cssValueControls(options: ValueControlsOptions) {
   mode.className = 'value-mode';
   row.append(mode, editor);
   function draw(selectedMode: string) {
+    const strategy = sizing?.find(({ mode }) => mode === selectedMode);
+    if (strategy) row.dataset.sizeMode = strategy.mode;
+    else delete row.dataset.sizeMode;
     reset.hidden = !options.restore && selectedMode === originalMode;
     editor.replaceChildren();
+    if (strategy) {
+      const result = node('div', resolved, 'size-result');
+      result.setAttribute('aria-label', `${label}实际尺寸`);
+      editor.append(result);
+      return;
+    }
     if (selectedMode === 'variable') {
       editor.append(searchableVariables(label, choices, binding, (name) => name === binding?.[1] || commit(variableReference(name, binding?.[2]))));
       return;
     }
     const input = node('input');
-    input.value = binding ? resolved || binding[2] || '' : value;
+    input.value = binding ? resolved || binding[2] || '' : selectedSizing ? resolved || value : value;
     input.setAttribute('aria-label', fieldLabel);
     input.spellcheck = false;
     function apply() {
@@ -236,15 +252,63 @@ function drawStyle(el: HTMLElement, source: HTMLElement, key: StyleKey, patch: E
     return true;
   }
   const isColor = key.includes('color');
-  const presets = key === 'width' ? ['fit-content', '100%', '50%'] : key === 'height' ? ['auto']
-    : key === 'font-size' ? ['clamp(14px, 2vw, 26px)'] : undefined;
+  const presets = key === 'width' ? ['50%'] : key === 'font-size' ? ['clamp(14px, 2vw, 26px)'] : undefined;
+  const sizing = key === 'width' || key === 'height' ? dimensionModes(key, el, current) : undefined;
   const control = cssValueControls({
     label, fieldLabel: label + (isColor ? '值' : '数值'), value: current, resolved: display, color: isColor,
-    canBind: available.length > 0, choices: () => available, presets, commit,
+    canBind: available.length > 0, choices: () => available, presets, sizing, commit,
     restore: active ? { value: original, action: () => editElement(id, label, (next) => {
       if (next.styles) delete next.styles[key];
     }) } : undefined,
   });
-  const hint = display && (readVariableBinding(current) || current === 'auto') ? `当前解析为 ${display}` : undefined;
+  const hint = display && readVariableBinding(current) ? `当前解析为 ${display}` : undefined;
   return propertyField(label, control.row, control.reset, hint);
+}
+
+function dimensionModes(key: 'width' | 'height', el: HTMLElement, current: string) {
+  const modes: ValueControlsOptions['sizing'] = [
+    { mode: 'auto', label: '自动', value: 'auto', selected: current === 'auto' },
+  ];
+  if (CSS.supports(key, 'fit-content')) {
+    modes.push({ mode: 'fit', label: '按内容自适应', value: 'fit-content', selected: current === 'fit-content' });
+  }
+  const fill = fillDimension(key, el);
+  if (fill) modes.push({ mode: 'fill', label: '填充容器', value: fill, selected: current === fill || current === '100%' });
+  return modes;
+}
+
+function fillDimension(key: 'width' | 'height', el: HTMLElement) {
+  const parent = el.parentElement;
+  if (!parent) return;
+  const window = el.ownerDocument.defaultView!;
+  const container = window.getComputedStyle(parent);
+  if (!['block', 'flow-root', 'flex', 'inline-flex', 'grid', 'inline-grid'].includes(container.display)) return;
+  const flex = container.display.includes('flex');
+  if (key === 'width' && flex && container.flexDirection.startsWith('row')) return;
+  const shrinkWrapping = container.display.startsWith('inline-') || container.cssFloat !== 'none'
+    || container.position === 'absolute' || container.position === 'fixed';
+  if ((key === 'height' || shrinkWrapping) && !hasIndependentSize(key, parent, container)) return;
+  if (key === 'height') {
+    if (!container.display.includes('grid') && (!flex || container.flexDirection.startsWith('column'))) {
+      const competingText = [...parent.childNodes].some((child) => child.nodeType === Node.TEXT_NODE && child.textContent?.trim());
+      const competingElement = [...parent.children].some((child) => {
+        if (child === el) return false;
+        const style = window.getComputedStyle(child);
+        return style.display !== 'none' && style.position !== 'absolute' && style.position !== 'fixed';
+      });
+      if (competingText || competingElement) return;
+    }
+  }
+  if (CSS.supports(key, 'stretch')) return 'stretch';
+  const style = window.getComputedStyle(el);
+  const margins = key === 'width' ? [style.marginLeft, style.marginRight] : [style.marginTop, style.marginBottom];
+  return style.boxSizing === 'border-box' && margins.every((value) => parseFloat(value) === 0) ? '100%' : undefined;
+}
+
+function hasIndependentSize(key: 'width' | 'height', parent: HTMLElement, computed: CSSStyleDeclaration) {
+  const source = originalStyleValue(parent, parent, key, false);
+  const binding = readVariableBinding(source);
+  const value = binding ? computed.getPropertyValue(binding[1]).trim() || binding[2] || '' : source;
+  // A computed pixel size alone can come from the element's children.
+  return /^(?:\d+(?:\.\d+)?|\.\d+)(?:px|r?em|ch|[dls]?v[wh]|vmin|vmax)$/i.test(value) && parseFloat(value) > 0;
 }

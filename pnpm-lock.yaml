@@ -399,6 +399,9 @@ importers:
       '@zumer/snapdom':
         specifier: 2.18.0
         version: 2.18.0
+      css-tree:
+        specifier: 3.2.1
+        version: 3.2.1
       diff:
         specifier: 8.0.4
         version: 8.0.4

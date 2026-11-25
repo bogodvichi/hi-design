@@ -63,10 +63,13 @@ button:disabled{color:#798294;opacity:.62;cursor:default}
 .variable code{font-size:12px;overflow-wrap:anywhere}
 .variable small{font-size:12px;color:var(--muted)}
 .variable-group summary>small{float:right;color:var(--muted)}
-.value-controls{display:grid;grid-template-columns:67px minmax(0,1fr);align-items:start;gap:6px}
+.value-controls{display:grid;grid-template-columns:var(--value-mode-width,67px) minmax(0,1fr);align-items:start;gap:6px}
+.value-controls[data-size-mode=fit]{--value-mode-width:116px}
+.value-controls[data-size-mode=fill]{--value-mode-width:94px}
 .value-controls .value-mode{min-width:0;width:100%;padding-inline:7px;font-size:13px}
 .value-control{min-width:0}
 .value-control>input{width:100%;min-width:0;min-height:36px;padding:6px 8px}
+.size-result{display:flex;align-items:center;min-height:36px;color:var(--muted);font-size:13px}
 .color-value{min-height:36px;display:grid;grid-template-columns:31px minmax(0,1fr);align-items:center;border:1px solid #d8dce6;border-radius:7px;background:#fff}
 .color-value input:not([type=color]){border:0;background:none;min-width:0;width:100%;padding:6px 7px 6px 3px}
 .color-value .color-picker{position:relative;display:grid;place-items:center;min-height:34px}

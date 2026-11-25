@@ -9,6 +9,7 @@ export function CommentDockResizeHandle({
   width,
   minWidth,
   maxWidth,
+  edge = 'start',
   onPreviewWidth,
   onFinishWidth,
 }: {
@@ -17,6 +18,7 @@ export function CommentDockResizeHandle({
   width: number;
   minWidth: number;
   maxWidth: number;
+  edge?: 'start' | 'end';
   onPreviewWidth: (width: number) => void;
   onFinishWidth: (width: number | null) => void;
 }) {
@@ -44,6 +46,11 @@ export function CommentDockResizeHandle({
     return Math.min(maxWidth, Math.max(minWidth, Math.round(next)));
   }
 
+  function resizeDirection(handle: HTMLDivElement) {
+    const inlineDirection = getComputedStyle(handle).direction === 'rtl' ? -1 : 1;
+    return edge === 'end' ? inlineDirection : -inlineDirection;
+  }
+
   function widthAt(clientX: number) {
     const start = drag.current;
     return start ? clamp(start.startWidth + (clientX - start.startX) * start.direction) : width;
@@ -67,7 +74,7 @@ export function CommentDockResizeHandle({
       pointerId: event.pointerId,
       startX: event.clientX,
       startWidth: width,
-      direction: getComputedStyle(handle).direction === 'rtl' ? 1 : -1,
+      direction: resizeDirection(handle),
       clientX: event.clientX,
     };
     setResizing(true);
@@ -85,6 +92,7 @@ export function CommentDockResizeHandle({
       aria-valuenow={width}
       tabIndex={0}
       title={label}
+      data-edge={edge}
       data-resizing={resizing ? '' : undefined}
       onPointerDown={handlePointerDown}
       onPointerMove={(event) => {
@@ -111,7 +119,7 @@ export function CommentDockResizeHandle({
       onBlur={() => finish(null)}
       onKeyDown={(event) => {
         let next = width;
-        const direction = getComputedStyle(event.currentTarget).direction === 'rtl' ? 1 : -1;
+        const direction = resizeDirection(event.currentTarget);
         switch (event.key) {
           case 'ArrowLeft': next -= direction * KEYBOARD_STEP; break;
           case 'ArrowRight': next += direction * KEYBOARD_STEP; break;

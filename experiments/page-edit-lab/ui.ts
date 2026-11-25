@@ -499,11 +499,41 @@ frame.onload = () => {
     selected = targets.find((target) => target.tag === 'h1' && target.visible)?.id
       ?? targets.find((target) => target.visible)?.id ?? '';
   }
-  doc.addEventListener('click', (event) => {
+  const disabledControl = ':disabled, [disabled], [aria-disabled="true"], .is-disabled, .disabled';
+  const disabledTarget = `[${marker}]:is(${disabledControl})`;
+  // Keep disabled controls hit-testable in the selection frame.
+  for (const el of doc.querySelectorAll<HTMLElement>(disabledTarget)) {
+    if (doc.defaultView!.getComputedStyle(el).pointerEvents === 'none') {
+      el.style.setProperty('pointer-events', 'auto', 'important');
+    }
+  }
+  function selectFrom(el: Element) {
     closeVariablePopup();
+    const disabledId = el.closest(disabledTarget)?.getAttribute(marker);
+    const hitId = el.closest(`[${marker}]`)?.getAttribute(marker);
+    const target = targets.find(({ id }) => id === disabledId) ?? targets.find(({ id }) => id === hitId);
+    if (target) choose(target.id);
+  }
+  // Native disabled controls receive pointer events but suppress click.
+  let pressedDisabled: { control: Element; pointerId: number } | undefined;
+  doc.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    const control = (event.target as Element).closest(':disabled');
+    pressedDisabled = control ? { control, pointerId: event.pointerId } : undefined;
+  }, true);
+  doc.addEventListener('pointerup', (event) => {
+    if (pressedDisabled?.pointerId !== event.pointerId) return;
+    const { control } = pressedDisabled;
+    pressedDisabled = undefined;
+    const hit = doc.elementFromPoint(event.clientX, event.clientY);
+    if (event.button === 0 && hit?.closest(':disabled') === control) selectFrom(hit);
+  }, true);
+  doc.addEventListener('pointercancel', (event) => {
+    if (pressedDisabled?.pointerId === event.pointerId) pressedDisabled = undefined;
+  }, true);
+  doc.addEventListener('click', (event) => {
     event.preventDefault();
-    const id = (event.target as Element).closest(`[${marker}]`)?.getAttribute(marker);
-    if (id && targets.some((target) => target.id === id)) choose(id);
+    selectFrom(event.target as Element);
   }, true);
   doc.addEventListener('submit', (event) => event.preventDefault());
   doc.addEventListener('keydown', editShortcut);

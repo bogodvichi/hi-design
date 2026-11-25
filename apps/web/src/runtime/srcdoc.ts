@@ -49,6 +49,7 @@ import {
   MANUAL_EDIT_SOURCE_PATH_ATTR,
 } from '../edit-mode/bridge';
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
+import { buildPagePilotSnapshotBridge } from './page-pilot-snapshot';
 
 export type SrcdocOptions = {
   /** Product preview scrollbars, executed inside the existing opaque sandbox. */
@@ -62,6 +63,7 @@ export type SrcdocOptions = {
   inspectBridge?: boolean;
   selectionBridge?: boolean;
   editBridge?: boolean;
+  pagePilotSnapshot?: string;
   paletteBridge?: boolean;
   initialPalette?: string | null;
   previewFocusGuard?: boolean;
@@ -467,7 +469,9 @@ export function buildSrcdoc(
   // toggles a `.tw-panel`'s visibility in response to host postMessage. Tying
   // it to a per-call option would force iframe srcdoc regeneration (and a
   // visible flash) every time the host toggle flips.
-  const withTweaks = injectTweaksBridge(withEdit);
+  const withPilot = options.pagePilotSnapshot
+    ? injectAfterHeadOpen(withEdit, buildPagePilotSnapshotBridge(options.pagePilotSnapshot)) : withEdit;
+  const withTweaks = injectTweaksBridge(withPilot);
   const withTransport = injectSrcdocTransportActivationBridge(
     injectExportCaptureBridge(injectSnapshotBridge(injectPreviewContentSizeBridge(
       withTweaks,
