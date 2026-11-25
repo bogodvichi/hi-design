@@ -1598,13 +1598,6 @@ button.comment-saved-pin:hover:not(:disabled) {
 .comment-popover-view-all:hover {
   color: var(--text);
 }
-.comment-popover-existing-actions {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-right:24px;
-}
 .comment-popover-more {
   position: relative;
   display: inline-flex;
@@ -1748,21 +1741,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.comment-popover-reply-item-actions {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-.comment-popover-reply-item:hover .comment-popover-reply-item-actions,
-.comment-popover-reply-item:focus-within .comment-popover-reply-item-actions {
-  opacity: 1;
-}
 .comment-popover-reply-editor {
   display: grid;
   gap: 8px;
@@ -1770,71 +1748,12 @@ button.comment-saved-pin:hover:not(:disabled) {
   padding-top: 10px;
   border-top: 1px solid var(--border-soft);
 }
-.comment-popover-reply-input {
-  min-height: 24px;
-  max-height: 120px;
-  resize: none;
-  overflow: hidden;
-}
-/* Inline reply edit keeps a taller fixed textarea so it reads as an edit
-   surface, not the compact always-visible reply bar. */
-.comment-popover-reply-edit-inline .comment-popover-reply-input {
-  height: 84px;
-  max-height: 84px;
-}
 .comment-popover-reply-actions {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
   min-width: 0;
-}
-.comment-popover-reply-bar {
-  flex: 0 0 auto;
-  /* Keep the reply input and its floating actions reachable while the
-     composer body scrolls. */
-  position: sticky;
-  bottom: -1px;
-  z-index: 1;
-  /* padding: 8px 12px 10px; */
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-}
-.comment-popover-reply-input-wrap {
-  position: relative;
-  min-width: 0;
-}
-/* Reserve right padding so typed text never slides under the floating
-   action buttons (two 28px icon buttons + gap). */
-.comment-popover-reply-bar .comment-popover-reply-input {
-  width: 100%;
-  padding-right: 68px;
-  resize: none;
-  min-height: 36px;
-  border: 0;
-  background: transparent;
-}
-.comment-popover-reply-bar--expanded {
-  padding: 8px 12px 10px;
-}
-.comment-popover-reply-bar--expanded .comment-popover-reply-input {
-  padding-right: 10px;
-}
-.comment-popover-reply-floating-actions {
-  position: absolute;
-  bottom: 12px;
-  right: 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding-top: 8px;
-}
-.comment-popover-reply-bar--expanded .comment-popover-reply-floating-actions {
-  position: static;
-  justify-content: flex-end;
-  border-top: 1px solid var(--border-soft);
-  width: 100%;
 }
 .comment-popover-reply-send {
   display: inline-flex;
@@ -2037,10 +1956,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   color: var(--text);
   overflow-wrap: anywhere;
 }
-.comment-popover textarea {
-  max-height: 300px;
-  overflow: overlay;
-}
 .comment-popover-actions {
   display: flex;
   justify-content: space-between;
@@ -2071,55 +1986,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   align-items: center;
   gap: 6px;
   min-width: 0;
-}
-.comment-popover-actions-existing {
-  margin-top: 10px;
-}
-.comment-popover-close {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  cursor: pointer;
-  line-height: 0;
-  box-shadow: var(--shadow-xs);
-}
-.comment-popover-close:hover:not(:disabled) {
-  background: var(--bg-subtle);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-/* Always-visible close button pinned to the popover's top-right corner so
-   the user can dismiss the popover from any state (composing, viewing an
-   existing comment, replying). */
-.comment-popover-close-btn {
-  position: absolute;
-  top: 10px;
-  right: 6px;
-  z-index: 10;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  line-height: 0;
-}
-.comment-popover-close-btn:hover {
-  background: var(--bg-subtle);
-  color: var(--text);
 }
 .comment-popover button > svg {
   display: block;
@@ -2153,11 +2019,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   height: 100%;
   object-fit: cover;
   display: block;
-}
-.comment-popover-delete:hover {
-  background: var(--red-bg);
-  border-color: var(--red-border);
-  color: var(--red);
 }
 /* Right-side comment thread panel. Shown while board (comment) mode
    is on; it docks beside the artifact preview so canvas clicks remain

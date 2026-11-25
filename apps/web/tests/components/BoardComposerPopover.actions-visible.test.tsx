@@ -60,7 +60,7 @@ describe('BoardComposerPopover action row', () => {
   it('keeps the close button outside the scrolling composer wrapper', () => {
     renderPopover();
     const popover = screen.getByTestId('comment-popover');
-    const closeButton = popover.querySelector('.comment-popover-close-btn');
+    const closeButton = screen.getByRole('button', { name: 'common.close' });
     const wrapper = popover.querySelector('.comment-popover-composer-wrap');
     const body = popover.querySelector('.comment-popover-body');
     const titlebar = popover.querySelector('.comment-popover-titlebar');
@@ -72,7 +72,8 @@ describe('BoardComposerPopover action row', () => {
     expect(titlebar).not.toBeNull();
     expect(actions).not.toBeNull();
     // The close button and titlebar stay pinned while composer content scrolls.
-    expect(closeButton!.parentElement).toBe(popover);
+    expect(titlebar!.contains(closeButton)).toBe(true);
+    expect(closeButton).toHaveAttribute('data-comment-action');
     expect(wrapper!.parentElement).toBe(popover);
     expect(titlebar!.parentElement).toBe(popover);
     expect(wrapper!.contains(titlebar!)).toBe(false);

@@ -306,6 +306,40 @@ describe('new-tab comment protocol', () => {
     expect(isNewTabCommentStatus('applied')).toBe(false);
   });
 
+  it('persists edits to owned comments and rejects edits to another author’s comment', async () => {
+    const own = makeComment('own', { note: 'Original note' });
+    const other = makeComment('other');
+    const edited = { ...own, note: 'Updated note' };
+    const onEdit = vi.fn().mockResolvedValue(edited);
+    const { session, channel } = makeSession({
+      filePath: FILE_PATH,
+      comments: [own, other],
+      onEdit,
+      canEditComment: (comment) => comment.id === own.id,
+    });
+    channel.emit(channelMessage(session, 'ready'));
+    expect(channel.posted.at(-1)?.comments).toEqual([
+      expect.objectContaining({ id: own.id, canEdit: true }),
+      expect.objectContaining({ id: other.id, canEdit: false }),
+    ]);
+
+    channel.emit(channelMessage(session, 'edit-comment', {
+      requestId: 'denied', commentId: other.id, note: 'Updated note',
+    }));
+    expect(channel.posted.at(-1)).toMatchObject({ ok: false, error: 'not_permitted' });
+    expect(onEdit).not.toHaveBeenCalled();
+
+    channel.emit(channelMessage(session, 'edit-comment', {
+      requestId: 'edited', commentId: own.id, note: 'Updated note',
+    }));
+    await flushOperations();
+    expect(onEdit).toHaveBeenCalledWith(own, 'Updated note');
+    expect(channel.posted.at(-1)).toMatchObject({
+      ok: true,
+      comment: { id: own.id, note: 'Updated note' },
+    });
+  });
+
   it('saves a comment and materializes it into the shared snapshot', async () => {
     const saved = makeComment('saved', {
       filePath: FILE_PATH,
@@ -691,8 +725,8 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('comment-popover');
     expect(wrapper).toContain('comment-popover-meta-avatar');
     expect(wrapper).toContain('comment-popover-reply-bar');
-    expect(wrapper).toContain('comment-popover-reply-floating-actions');
-    expect(wrapper).toContain('comment-popover-close-btn');
+    expect(wrapper).toContain('comment-popover-reply-input-wrap');
+    expect(wrapper).toContain('<button data-comment-action="" id="comment-popover-close"');
     expect(wrapper).toContain('authorAvatarUrl');
     expect(wrapper).toContain('comment-card');
     expect(wrapper).toContain('comment-card-avatar');
@@ -761,22 +795,18 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('--glass-backdrop: blur(28px) saturate(1.8);');
     expect(wrapper).toContain('--material-separator: rgba(73, 73, 73, 0.18);');
     expect(wrapper).toContain('.comment-popover-titlebar { display:flex; flex:0 0 auto; align-items:center; gap:8px; min-height:24px; margin:-2px 0 8px; }');
-    expect(wrapper).toContain('.comment-popover-existing-actions { display:inline-flex; flex:0 0 auto; align-items:center; gap:4px; margin-right:24px; }');
+    expect(wrapper).toContain('class="comment-popover-header-actions"');
     expect(wrapper).toContain('popover.toggleAttribute("data-comment-thread", Boolean(comment));');
     expect(wrapper).toContain('max-width: min(420px, calc(100% - 28px));');
     expect(wrapper).toContain('padding: 6px 8px 6px 32px;');
-    expect(wrapper).toContain('position:sticky; bottom:0;');
-    expect(wrapper).toContain('.comment-popover-reply-bar .comment-popover-reply-input { width:100%; min-height:36px; padding:8px 68px 8px 8px;');
-    expect(wrapper).toContain('.comment-popover-reply-bar--expanded { padding:8px 12px 10px; }');
-    expect(wrapper).toContain('.comment-popover-reply-floating-actions { position:absolute; right:12px; bottom:12px;');
-    expect(wrapper).toContain('function resizeReplyInput(area)');
+    expect(wrapper).toContain('field-sizing: content;');
+    expect(wrapper).toContain('row.appendChild(createAvatar(CONFIG.currentAuthor, "comment-popover-meta-avatar"));');
     expect(wrapper).toContain('popoverComposerWrap.appendChild(replyBar);');
     expect(wrapper).toContain('avatar.style.background = avatarColor(name);');
     expect(wrapper).not.toContain('avatar.style.background = comment.authorAvatarColor');
     expect(wrapper).toContain('new ResizeObserver(schedulePopoverPosition)');
     expect(wrapper).toContain('popoverResizeObserver.observe(popover);');
     expect(wrapper).toContain('popoverResizeObserver.observe(popoverComposerWrap);');
-    expect(wrapper).toContain('resizeReplyInput(area);\n        positionPopover();');
 
     const popoverRenderer = wrapper.slice(
       wrapper.indexOf('function renderPopover()'),

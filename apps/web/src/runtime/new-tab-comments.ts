@@ -59,6 +59,8 @@ export interface NewTabCommentLabels {
   reopen: string;
   deleteComment: string;
   deleteReply: string;
+  edit?: string;
+  save?: string;
   reply: string;
   nReplies: string;
   select?: string;
@@ -95,6 +97,7 @@ export interface NewTabCommentSnapshot {
   taskPinNumber?: number;
   targetType?: string;
   canSend?: boolean;
+  canEdit?: boolean;
   canChangeStatus?: boolean;
   parentId?: string;
   rootCommentId?: string;
@@ -126,6 +129,8 @@ export interface NewTabCommentSessionOptions {
     target: PreviewCommentTarget,
     note: string,
   ) => Promise<PreviewComment | null>;
+  onEdit?: (comment: PreviewComment, note: string) => Promise<PreviewComment | null>;
+  canEditComment?: (comment: PreviewComment) => boolean;
   onReply?: (
     comment: PreviewComment,
     note: string,
@@ -155,6 +160,7 @@ export interface NewTabCommentWrapperOptions {
   filePath: string;
   labels: NewTabCommentLabels;
   currentMemberId?: string | null;
+  currentAuthor?: NewTabCommentAuthor;
   allowModals?: boolean;
 }
 
@@ -457,6 +463,8 @@ export function createNewTabCommentSession(
 
   const canDeleteComment = (comment: PreviewComment): boolean =>
     capabilities.canDelete && options.canDeleteComment?.(comment) === true;
+  const canEditComment = (comment: PreviewComment) =>
+    Boolean(options.onEdit && options.canEditComment?.(comment));
   const canChangeStatus = (comment: PreviewComment) =>
     capabilities.canChangeStatus && (options.canChangeCommentStatus?.(comment) ?? true);
   const canSendComment = (comment: PreviewComment) =>
@@ -466,6 +474,7 @@ export function createNewTabCommentSession(
     taskPinNumber: comment.taskPinNumber ?? pinNumbers.get(comment.id),
     targetType: options.describeTarget?.(comment),
     canSend: canSendComment(comment),
+    canEdit: canEditComment(comment),
     canChangeStatus: canChangeStatus(comment),
   });
 
@@ -540,6 +549,25 @@ export function createNewTabCommentSession(
         operationResult(requestId, true, {
           comment: snapshot(saved),
         });
+        return;
+      }
+
+      if (message.type === 'edit-comment') {
+        if (!existing || noteValue === null) {
+          operationResult(requestId, false, { error: 'invalid_request' });
+          return;
+        }
+        if (!options.onEdit || !canEditComment(existing)) {
+          operationResult(requestId, false, { error: 'not_permitted' });
+          return;
+        }
+        const edited = await options.onEdit(existing, noteValue);
+        if (!edited || edited.id !== existing.id || edited.filePath !== options.filePath) {
+          operationResult(requestId, false, { error: 'save_failed' });
+          return;
+        }
+        materializeOperationComment(edited);
+        operationResult(requestId, true, { comment: snapshot(edited) });
         return;
       }
 
@@ -661,6 +689,7 @@ export function createNewTabCommentSession(
     }
     if (
       data.type === 'save-comment'
+      || data.type === 'edit-comment'
       || data.type === 'reply-comment'
       || data.type === 'remove-comment'
       || data.type === 'change-comment-status'

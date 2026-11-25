@@ -25,11 +25,19 @@ export function buildNewTabCommentsPreviewDocumentV2(
 ): string {
   const safeTitle = escapeHtmlAttribute(title || 'Preview');
   const sandbox = options.allowModals ? 'allow-scripts allow-modals' : 'allow-scripts';
+  const avatarUrl = options.currentAuthor?.avatarUrl;
+  const parsedAvatarUrl = avatarUrl && typeof window !== 'undefined'
+    ? URL.parse(avatarUrl, window.location.href)
+    : null;
   const config = safeJson({
     token: options.token,
     channelName: options.channelName,
     filePath: options.filePath,
     currentMemberId: options.currentMemberId ?? null,
+    currentAuthor: {
+      authorDisplayName: options.currentAuthor?.displayName,
+      authorAvatarUrl: parsedAvatarUrl?.href ?? avatarUrl,
+    },
     labels: options.labels,
   });
   return `<!doctype html>
@@ -185,10 +193,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover-drag-handle span { width:12px; height:16px; background-image:radial-gradient(currentColor 1.3px,transparent 1.4px); background-position:0 0; background-size:6px 5px; }
     .comment-popover-dragging .comment-popover-drag-handle { cursor:grabbing; }
     .comment-popover-title { min-width:0; flex:1 1 auto; overflow:hidden; color:var(--text); font-size:12px; font-weight:650; line-height:1.25; text-overflow:ellipsis; white-space:nowrap; }
-    .comment-popover-existing-actions { display:inline-flex; flex:0 0 auto; align-items:center; gap:4px; margin-right:24px; }
-    .comment-popover-close-btn { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:var(--radius-xs); background:transparent; color:var(--text-muted); cursor:pointer; }
-    .comment-popover-close-btn:hover { background:var(--bg-subtle); color:var(--text); }
-    .comment-popover-close-btn { position:absolute; top:10px; right:6px; z-index:10; }
     .comment-popover-section { min-width:0; }
     .comment-popover-section-params { display:grid; gap:8px; }
     .comment-popover-meta-line { display:flex; min-width:0; align-items:center; gap:8px; }
@@ -206,19 +210,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover-reply-item { position:relative; min-width:0; color:var(--text); font-size:12px; line-height:1.45; }
     .comment-popover-reply-meta { display:flex; min-width:0; align-items:center; gap:6px; }
     .comment-popover-reply-note { min-width:0; color:var(--text); overflow-wrap:anywhere; white-space:pre-wrap; }
-    .comment-popover-reply-item-actions { position:absolute; top:0; right:0; display:inline-flex; align-items:center; justify-content:flex-end; gap:2px; opacity:0; transition:opacity 120ms ease; }
-    .comment-popover-reply-item:hover .comment-popover-reply-item-actions,.comment-popover-reply-item:focus-within .comment-popover-reply-item-actions { opacity:1; }
-    .comment-popover-reply-bar { position:sticky; bottom:0; z-index:1; flex:0 0 auto; border:1px solid var(--border-soft); border-radius:var(--radius-sm); background:var(--bg-panel); }
-    .comment-popover-reply-input-wrap { position:relative; min-width:0; }
-    .comment-popover textarea { width:100%; min-height:66px; max-height:300px; resize:vertical; padding:8px; border:1px solid var(--border); border-radius:var(--radius-sm); outline:none; background:var(--bg); }
-    textarea:focus { border-color:#a3a3a3; box-shadow:0 0 0 3px rgb(53 53 53 / 8%); }
-    .comment-popover-new-input { min-height:96px !important; resize:none !important; }
-    .comment-popover textarea.comment-popover-reply-input { max-height:120px; resize:none; overflow:hidden; }
-    .comment-popover-reply-bar .comment-popover-reply-input { width:100%; min-height:36px; padding:8px 68px 8px 8px; border:0; background:transparent; }
-    .comment-popover-reply-bar--expanded { padding:8px 12px 10px; }
-    .comment-popover-reply-bar--expanded .comment-popover-reply-input { padding-right:10px; }
-    .comment-popover-reply-floating-actions { position:absolute; right:12px; bottom:12px; display:inline-flex; align-items:center; gap:4px; padding-top:8px; }
-    .comment-popover-reply-bar--expanded .comment-popover-reply-floating-actions { position:static; width:100%; justify-content:flex-end; border-top:1px solid var(--border-soft); }
+    .comment-popover textarea { border:1px solid var(--border); border-radius:var(--radius-sm); outline:none; background:var(--bg); }
+    .comment-popover textarea:focus { border-color:#a3a3a3; }
     .comment-popover-reply-send { display:inline-flex; width:28px; height:28px; align-items:center; justify-content:center; padding:0; border:0; border-radius:var(--radius-xs); background:var(--accent); color:var(--accent-contrast,#fff); cursor:pointer; }
     .comment-popover-reply-send:hover:not(:disabled) { opacity:.88; }
     .comment-popover-reply-send:disabled { opacity:.4; cursor:not-allowed; }
@@ -228,11 +221,9 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover-actions button.primary { border-color:var(--accent); background:var(--accent); color:var(--accent-contrast); }
     .comment-popover-actions button.primary:hover:not(:disabled) { background:#202020; }
     .comment-popover button > svg { display:block; flex:0 0 auto; }
-    .comment-popover-close-btn > svg { width:14px; height:14px; }
     .comment-popover-reply-send > svg { width:14px; height:14px; }
     @media (max-width:720px) {
       .comment-popover { width:calc(100% - 20px); max-height:calc(100% - 20px); }
-      .comment-popover-reply-item-actions { opacity:1; }
       .panel { position:absolute; top:calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-top) + 40px + var(--od-preview-overlay-gap)); right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; border-top:1px solid var(--content-divider); }
     }
     ${COMMENT_APPEARANCE_CSS}
@@ -253,11 +244,13 @@ export function buildNewTabCommentsPreviewDocumentV2(
         </button>
       </div>
       <section class="comment-popover comment-popover-composer" id="comment-popover" role="dialog" aria-modal="false" hidden>
-        <button class="comment-popover-close-btn" id="comment-popover-close" type="button"></button>
         <div class="comment-popover-titlebar">
           <button class="comment-popover-drag-handle" id="comment-popover-drag" type="button"><span aria-hidden="true"></span></button>
           <span class="comment-popover-title" id="comment-popover-title"></span>
-          <span class="comment-popover-existing-actions" id="comment-popover-actions"></span>
+          <span class="comment-popover-header-actions">
+            <span class="comment-popover-header-actions" id="comment-popover-actions"></span>
+            <button data-comment-action="" id="comment-popover-close" type="button"></button>
+          </span>
         </div>
         <div class="comment-popover-composer-wrap">
           <div class="comment-popover-body" id="comment-popover-body"></div>
@@ -343,6 +336,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var currentTarget = null;
     var newDraft = "";
     var drafts = Object.create(null);
+    var editDraft = null;
     var busy = Object.create(null);
     var pending = Object.create(null);
     var capabilities = { canCreate:false, canReply:false, canDelete:false, canChangeStatus:false };
@@ -454,6 +448,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
         targetType:cleanString(value.targetType, 128),
         canChangeStatus:value.canChangeStatus !== false,
         canSend:!!value.canSend,
+        canEdit:value.canEdit === true,
         slideIndex:typeof value.slideIndex === "number" && Number.isInteger(value.slideIndex) && value.slideIndex >= 0 ? value.slideIndex : undefined,
         parentId:cleanString(value.parentId, 512) || undefined,
         rootCommentId:cleanString(value.rootCommentId, 512) || undefined,
@@ -576,6 +571,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     }
     function focusComment(comment) {
       cancelCommentFocus();
+      if (activeCommentId !== comment.id) editDraft = null;
       activeCommentId = comment.id;
       currentTarget = null;
       activateTarget(comment);
@@ -618,6 +614,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       activeCommentId = null;
       currentTarget = null;
       newDraft = "";
+      editDraft = null;
       hoverBox.style.display = "none";
       activateTarget(null);
       render();
@@ -647,14 +644,14 @@ export function buildNewTabCommentsPreviewDocumentV2(
       }
       comments = comments.filter(function(comment) { return !removed[comment.id]; });
     }
-    function requestOperation(type, payload, onSuccess) {
+    function requestOperation(type, payload, onSuccess, onFailure) {
       if (!connected) {
         setStatus(CONFIG.labels.failed, true);
         return;
       }
       var id = requestId();
       busy[id] = true;
-      pending[id] = { type:type, onSuccess:onSuccess };
+      pending[id] = { type:type, onSuccess:onSuccess, onFailure:onFailure };
       setStatus(CONFIG.labels.sending, false);
       postHost(type, Object.assign({ requestId:id }, payload || {}));
       render();
@@ -798,6 +795,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       if (remix[name]) return "<svg viewBox='0 0 24 24' fill='currentColor' aria-hidden='true' focusable='false'><path d='" + remix[name] + "'/></svg>";
       var paths = {
         check:"<path d='M20 6 9 17l-5-5'/>",
+        edit:"<path d='m16 3 5 5-12 12-6 1 1-6 12-12z'/><path d='m13 6 5 5'/>",
         close:"<path d='M18 6 6 18'/><path d='m6 6 12 12'/>",
         reopen:"<path d='M3 12a9 9 0 1 0 3-6.7L3 8'/><path d='M3 3v5h5'/>",
         trash:"<path d='M3 6h18'/><path d='M8 6V4h8v2'/><path d='M19 6l-1 14H6L5 6'/><path d='M10 11v6'/><path d='M14 11v6'/>",
@@ -816,10 +814,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
       button.title = label;
       button.addEventListener("click", onClick);
       return button;
-    }
-    function resizeReplyInput(area) {
-      area.style.height = "auto";
-      area.style.height = (area.scrollHeight - 8) + "px";
     }
     function schedulePopoverPosition() {
       if (popover.hidden || popoverPositionFrame) return;
@@ -851,82 +845,133 @@ export function buildNewTabCommentsPreviewDocumentV2(
         ));
       }
     }
-    function appendSendToChat(container, comment) {
-      if (!capabilities.canSend || !comment.canSend || !CONFIG.labels.sendToChat) return;
-      var action = el("div", "comment-popover-content-action");
-      var button = createHeaderAction("chat", CONFIG.labels.sendToChat, function() {
-        sendComments([comment.id]);
+    function appendMessageActions(meta, comment) {
+      var actions = el("span", "comment-popover-message-actions");
+      actions.setAttribute("data-comment-hover-actions", "");
+      if (comment.parentId && capabilities.canDelete && comment.canDelete) {
+        actions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteReply, function() {
+          removeComment(comment);
+        }));
+      }
+      if (comment.canEdit && CONFIG.labels.edit && CONFIG.labels.save) {
+        actions.appendChild(createHeaderAction("edit", CONFIG.labels.edit, function() {
+          editDraft = { id:comment.id, note:comment.note };
+          renderPopover();
+          document.getElementById("edit-comment-input")?.focus();
+        }));
+      }
+      if (capabilities.canSend && comment.canSend && CONFIG.labels.sendToChat) {
+        var send = createHeaderAction("chat", CONFIG.labels.sendToChat, function() {
+          sendComments([comment.id]);
+        });
+        send.disabled = Object.keys(busy).length > 0;
+        actions.appendChild(send);
+      }
+      if (actions.childElementCount) meta.appendChild(actions);
+    }
+    function createComposerRow() {
+      var row = el("div", "comment-popover-input-row");
+      row.appendChild(createAvatar(CONFIG.currentAuthor, "comment-popover-meta-avatar"));
+      return row;
+    }
+    function renderMessageEditor(message, comment, draft) {
+      var row = createComposerRow();
+      var area = el("textarea", "comment-popover-input");
+      area.rows = 1;
+      area.id = "edit-comment-input";
+      area.value = draft.note;
+      area.setAttribute("aria-label", CONFIG.labels.edit);
+      row.appendChild(area);
+      message.appendChild(row);
+
+      var actions = el("div", "comment-popover-actions");
+      var cancel = el("button", "", CONFIG.labels.cancel);
+      var save = el("button", "primary", CONFIG.labels.save);
+      cancel.type = save.type = "button";
+      cancel.disabled = !!draft.saving;
+      function updateSave() {
+        save.disabled = !!draft.saving || !draft.note.trim() || draft.note.trim() === comment.note.trim();
+      }
+      updateSave();
+      area.readOnly = !!draft.saving;
+      area.addEventListener("input", function() {
+        draft.note = area.value;
+        updateSave();
       });
-      button.setAttribute("data-comment-action", "label");
-      button.disabled = Object.keys(busy).length > 0;
-      button.appendChild(document.createTextNode(CONFIG.labels.sendToChat));
-      action.appendChild(button);
-      container.appendChild(action);
+      function submit() {
+        if (save.disabled || !connected) return;
+        draft.saving = true;
+        requestOperation("edit-comment", { commentId:comment.id, note:draft.note.trim() }, function(edited) {
+          if (edited) upsertComment(edited);
+          if (editDraft === draft) editDraft = null;
+          setStatus(CONFIG.labels.saved, false);
+        }, function() { draft.saving = false; });
+      }
+      area.addEventListener("keydown", function(event) {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          submit();
+        }
+      });
+      cancel.addEventListener("click", function() {
+        editDraft = null;
+        renderPopover();
+      });
+      save.addEventListener("click", submit);
+      actions.appendChild(cancel);
+      actions.appendChild(save);
+      message.appendChild(actions);
+    }
+    function renderMessage(comment, isReply) {
+      var message = el("div", isReply ? "comment-popover-reply-item" : "");
+      message.setAttribute("data-comment-message", "");
+      var meta = el("div", isReply ? "comment-popover-reply-meta" : "comment-popover-meta-line");
+      var prefix = isReply ? "comment-popover-reply-" : "comment-popover-meta-";
+      meta.appendChild(createAvatar(comment, prefix + "avatar"));
+      meta.appendChild(el("strong", prefix + "author", commentAuthorName(comment)));
+      appendTime(meta, prefix + "time", comment.createdAt || comment.updatedAt);
+      message.appendChild(meta);
+      if (editDraft && editDraft.id === comment.id && comment.canEdit) {
+        renderMessageEditor(message, comment, editDraft);
+      } else {
+        appendMessageActions(meta, comment);
+        var noteClass = isReply ? "comment-popover-reply-note" : "comment-popover-existing-note";
+        message.appendChild(el("div", noteClass, comment.note));
+      }
+      return message;
     }
     function renderExistingComment(comment) {
       var section = el("section", "comment-popover-section comment-popover-section-params");
-      var meta = el("div", "comment-popover-meta-line");
-      meta.appendChild(createAvatar(comment, "comment-popover-meta-avatar"));
-      meta.appendChild(el("strong", "comment-popover-meta-author", commentAuthorName(comment)));
-      appendTime(meta, "comment-popover-meta-time", comment.createdAt || comment.updatedAt);
-      section.appendChild(meta);
-      section.appendChild(el("div", "comment-popover-existing-note", comment.note));
-      appendSendToChat(section, comment);
+      section.appendChild(renderMessage(comment, false));
       var replies = repliesFor(comment).sort(function(a, b) {
         return (a.createdAt || 0) - (b.createdAt || 0);
       });
       if (replies.length) {
         var list = el("div", "comment-popover-replies");
-        replies.forEach(function(reply) {
-          var item = el("div", "comment-popover-reply-item");
-          var replyMeta = el("div", "comment-popover-reply-meta");
-          replyMeta.appendChild(createAvatar(reply, "comment-popover-reply-avatar"));
-          replyMeta.appendChild(el("strong", "comment-popover-reply-author", commentAuthorName(reply)));
-          appendTime(replyMeta, "comment-popover-reply-time", reply.createdAt || reply.updatedAt);
-          if (capabilities.canDelete && reply.canDelete) {
-            var actions = el("span", "comment-popover-reply-item-actions");
-            var remove = el("button");
-            remove.setAttribute("data-comment-action", "");
-            remove.type = "button";
-            remove.innerHTML = iconSvg("trash");
-            remove.setAttribute("aria-label", CONFIG.labels.deleteReply);
-            remove.title = CONFIG.labels.deleteReply;
-            remove.addEventListener("click", function() { removeComment(reply); });
-            actions.appendChild(remove);
-            replyMeta.appendChild(actions);
-          }
-          item.appendChild(replyMeta);
-          item.appendChild(el("div", "comment-popover-reply-note", reply.note));
-          appendSendToChat(item, reply);
-          list.appendChild(item);
-        });
+        replies.forEach(function(reply) { list.appendChild(renderMessage(reply, true)); });
         section.appendChild(list);
       }
       popoverBody.appendChild(section);
       if (!capabilities.canReply) return;
-      var bar = el("div", "comment-popover-reply-bar");
+      var bar = createComposerRow();
+      bar.classList.add("comment-popover-reply-bar");
       var wrap = el("div", "comment-popover-reply-input-wrap");
-      var area = el("textarea", "comment-popover-reply-input");
+      var area = el("textarea", "comment-popover-input");
+      area.rows = 1;
       area.id = "reply-input-" + comment.id;
       area.placeholder = CONFIG.labels.reply;
       area.setAttribute("aria-label", CONFIG.labels.reply);
       area.value = drafts[comment.id] || "";
-      var hasDraft = Boolean(area.value.trim());
-      if (hasDraft) bar.classList.add("comment-popover-reply-bar--expanded");
-      var actions = el("div", "comment-popover-reply-floating-actions");
       var send = el("button", "comment-popover-reply-send");
       send.type = "button";
       send.innerHTML = iconSvg("send");
       send.title = CONFIG.labels.reply;
       send.setAttribute("aria-label", CONFIG.labels.reply);
-      send.disabled = !hasDraft;
+      send.disabled = !area.value.trim();
       area.addEventListener("input", function() {
         drafts[comment.id] = area.value;
-        var nextHasDraft = Boolean(area.value.trim());
-        bar.classList.toggle("comment-popover-reply-bar--expanded", nextHasDraft);
-        send.disabled = !nextHasDraft;
-        resizeReplyInput(area);
-        positionPopover();
+        send.disabled = !area.value.trim();
       });
       area.addEventListener("compositionstart", function() { composingReply = true; });
       area.addEventListener("compositionend", function() { composingReply = false; });
@@ -939,20 +984,21 @@ export function buildNewTabCommentsPreviewDocumentV2(
       });
       send.addEventListener("click", function() { submitReply(comment); });
       wrap.appendChild(area);
-      actions.appendChild(send);
-      wrap.appendChild(actions);
+      wrap.appendChild(send);
       bar.appendChild(wrap);
-      requestAnimationFrame(function() { resizeReplyInput(area); });
       return bar;
     }
     function renderComposer(target) {
       var section = el("section", "comment-popover-section");
-      var area = el("textarea", "comment-popover-new-input");
+      var row = createComposerRow();
+      var area = el("textarea", "comment-popover-input");
+      area.rows = 1;
       area.id = "new-comment-input";
       area.placeholder = CONFIG.labels.placeholder;
       area.value = newDraft;
       area.setAttribute("aria-label", CONFIG.labels.placeholder);
-      section.appendChild(area);
+      row.appendChild(area);
+      section.appendChild(row);
       if (capabilities.canCreate) {
         var actions = el("div", "comment-popover-actions");
         var cancel = el("button", "", CONFIG.labels.cancel);
@@ -1220,6 +1266,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
             return;
           }
           cancelCommentFocus();
+          editDraft = null;
           activeCommentId = comment.id;
           currentTarget = null;
           activateTarget(comment);
@@ -1499,6 +1546,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
         if (!target || !commentMode || !capabilities.canCreate) return;
         if (!currentTarget || target.elementId !== currentTarget.elementId) newDraft = "";
         currentTarget = target;
+        editDraft = null;
         activeCommentId = null;
         cancelCommentFocus();
         activateTarget(target);
@@ -1544,7 +1592,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
         var operation = pending[data.requestId];
         if (!operation) return;
         if (data.ok && typeof operation.onSuccess === "function") operation.onSuccess(data.comment || null);
-        else setStatus(CONFIG.labels.failed, true);
+        else {
+          if (typeof operation.onFailure === "function") operation.onFailure();
+          setStatus(CONFIG.labels.failed, true);
+        }
         finishBusy(data.requestId);
         return;
       }

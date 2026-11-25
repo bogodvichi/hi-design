@@ -137,9 +137,81 @@ button[data-comment-action]:disabled {
 .comment-popover :is(.comment-popover-existing-note, .comment-popover-reply-note) {
   padding: 6px 8px 6px 32px;
 }
-.comment-popover .comment-popover-content-action {
+/* Keep the header and per-comment controls on the shared toolbar button contract. */
+.comment-popover :is(.comment-popover-header-actions, .comment-popover-message-actions) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  margin-inline-start: auto;
+}
+.comment-popover :is(.comment-popover-meta-time, .comment-popover-reply-time) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  [data-comment-message]:not(:hover, :has(:focus-visible)) [data-comment-hover-actions] > button {
+    opacity: 0;
+    pointer-events: none;
+  }
+  [data-comment-message]:is(:hover, :has(:focus-visible)) [data-comment-hover-actions] > button {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  [data-comment-message]:is(:hover, :has(:focus-visible)) [data-comment-hover-actions] > button:disabled {
+    opacity: .42;
+  }
+}
+.comment-popover .comment-popover-input-row {
   display: flex;
-  justify-content: flex-end;
-  padding: 0 8px 0 32px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.comment-popover textarea.comment-popover-input {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  field-sizing: content;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  max-height: 120px;
+  padding: 7px 8px;
+  font-size: 13px;
+  line-height: 20px;
+  resize: none;
+  overflow-y: auto;
+}
+.comment-popover .comment-popover-reply-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  flex: 0 0 auto;
+  background: var(--glass-regular, var(--bg-panel));
+}
+.comment-popover .comment-popover-reply-input-wrap {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding-inline-end: 3px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+.comment-popover .comment-popover-reply-input-wrap:focus-within {
+  border-color: var(--selected, var(--border-strong));
+}
+.comment-popover .comment-popover-reply-input-wrap textarea {
+  min-height: 34px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  box-shadow: none;
+}
+.comment-popover .comment-popover-reply-send {
+  flex: 0 0 auto;
 }
 `;

@@ -14752,6 +14752,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       onSave: onSavePreviewComment
         ? (target, note) => onSavePreviewComment(target, note, false)
         : undefined,
+      onEdit: viewerOnly ? undefined : saveCommentEdit,
+      canEditComment: commentAuthoredByMe,
       onReply: onReplyPreviewComment,
       onRemove: onRemovePreviewComment,
       canDeleteComment,
@@ -14780,6 +14782,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       channelName: commentSession.channelName,
       filePath: file.name,
       currentMemberId: commentAuthorSelf?.memberId ?? null,
+      currentAuthor: {
+        displayName: currentCommentAuthorDisplayName,
+        avatarUrl: currentCommentAuthorAvatarUrl,
+      },
       labels: {
         comments: t('chat.tabComments'),
         openComments: t('fileViewer.openComments'),
@@ -14802,6 +14808,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         reopen: t('chat.comments.reopen'),
         deleteComment: t('chat.comments.deleteComment'),
         deleteReply: t('chat.comments.deleteReply'),
+        edit: t('chat.comments.edit'),
+        save: t('common.save'),
         reply: t('chat.comments.reply'),
         nReplies: t('chat.comments.nReplies', { n: '{n}' }),
         select: t('chat.comments.select'),
@@ -16843,6 +16851,19 @@ async function openReviewListModal() {
       setSendingBoardBatch(false);
     }
   };
+  const saveCommentEdit = onSavePreviewComment
+    ? (comment: PreviewComment, note: string) => {
+        const {
+          filePath, elementId, selector, label, text, position, htmlHint, style,
+          selectionKind = 'element', memberCount, podMembers, slideIndex, anchoredVersion,
+        } = comment;
+        const target: PreviewCommentTarget = {
+          filePath, elementId, selector, label, text, position, htmlHint, style,
+          selectionKind, memberCount, podMembers, slideIndex, anchoredVersion,
+        };
+        return onSavePreviewComment(target, note, false, comment.id, comment.parentId);
+      }
+    : undefined;
   const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
   const canSendActiveComment = canEditActiveComment || iAmProjectOwner;
   const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
@@ -16928,28 +16949,7 @@ async function openReviewListModal() {
       canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
       canSendReplyComment={canSendCommentToAgent}
-      onEditReplyComment={
-        onSavePreviewComment
-          ? async (reply, newText) => {
-              const target: PreviewCommentTarget = {
-                filePath: reply.filePath,
-                elementId: reply.elementId,
-                selector: reply.selector,
-                label: reply.label,
-                text: reply.text,
-                position: reply.position,
-                htmlHint: reply.htmlHint,
-                style: reply.style,
-                selectionKind: reply.selectionKind ?? 'element',
-                memberCount: reply.memberCount,
-                podMembers: reply.podMembers,
-                ...(typeof reply.slideIndex === 'number' ? { slideIndex: reply.slideIndex } : {}),
-                ...(typeof reply.anchoredVersion === 'number' ? { anchoredVersion: reply.anchoredVersion } : {}),
-              };
-              return onSavePreviewComment(target, newText, false, reply.id, reply.parentId);
-            }
-          : undefined
-     }
+      onEditReplyComment={saveCommentEdit}
      onDeleteReplyComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
      replies={activeComposerComment
        ? allSideComments.filter((comment) => comment.parentId === activeComposerComment.id)
