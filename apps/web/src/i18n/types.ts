@@ -103,6 +103,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'invite.landing.invitedEmail': string;
   'invite.landing.expires': string;
   'invite.role.admin': string;
+  'invite.role.owner': string;
   'invite.role.member': string;
   'invite.role.guest': string;
   'invite.role.admin.desc': string;
@@ -1302,7 +1303,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.gitNameAutoDetected': string;
   'projectConfig.gitRepositoryUrl': string;
   'projectConfig.gitBranch': string;
-  'projectConfig.gitRepositoryUrlHint': string;
   'projectConfig.gitRepositoryUrlRequired': string;
   'projectConfig.gitRepositoryUrlInvalid': string;
   'projectConfig.gitBranchRequired': string;
@@ -1310,6 +1310,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'projectConfig.gitBranchLoading': string;
   'projectConfig.gitBranchEmptyManual': string;
   'projectConfig.gitBranchFetchFailed': string;
+  'projectConfig.gitBranchRetry': string;
   'projectConfig.gitRefChecking': string;
   'projectConfig.gitRefAvailable': string;
   'projectConfig.gitRefUnavailable': string;
@@ -1558,6 +1559,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'publishDialog.mcpFormat': string;
 'teamSpace.defaultTitle': string;
   'teamSpace.subtitle': string;
+  'teamSpace.projectNumber': string;
+  'teamSpace.copyProjectNumber': string;
+  'teamSpace.projectNumberCopied': string;
+  'teamSpace.projectNumberCopyFailed': string;
   'teamSpace.tabTasks': string;
   'teamSpace.tabLibrary': string;
   'teamSpace.tabDeliverables': string;
@@ -1926,14 +1931,13 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.reposLoading': string;
   'homeGitBranch.reposLoadFailed': string;
   'homeGitBranch.reposEmpty': string;
-  'homeGitBranch.newRepository': string;
-  'homeGitBranch.createRepository': string;
-  'homeGitBranch.createRepositoryHint': string;
-  'homeGitBranch.addToProjectConfig': string;
-  'homeGitBranch.create': string;
-  'homeGitBranch.creating': string;
-  'homeGitBranch.createFailed': string;
-  'homeGitBranch.joinProjectConfigFailed': string;
+  'homeGitBranch.configure': string;
+  'homeGitBranch.configureHint': string;
+  'homeGitBranch.tabsLabel': string;
+  'homeGitBranch.scopeHint': string;
+  'homeGitBranch.tabProject': string;
+  'homeGitBranch.tabPersonal': string;
+  'homeGitBranch.projectOwner': string;
   'homeGitBranch.repositoryExists': string;
   'homeGitBranch.branchesLoading': string;
   'homeGitBranch.branchesLoadFailed': string;

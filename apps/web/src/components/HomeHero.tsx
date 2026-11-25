@@ -33,6 +33,7 @@ import type {
   McpServerConfig,
   ProjectDefaultGitBranch,
   WorkspaceCollabContext,
+  WorkspaceDirectoryItem,
   WorkspaceContextItem,
 } from '@open-design/contracts';
 import type { SkillSummary } from '../types';
@@ -87,6 +88,8 @@ import { comparePluginGalleryOrder } from './plugins-home/pluginPopularity';
 import { sortByVisualAppeal } from './plugins-home/visualScore';
 import { applyFacetSelection } from './plugins-home/facets';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
+import { workspaceContextFromDirectoryItem } from '../collab/useWorkspaceContext';
+import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
 import { inferPluginPreview } from './plugins-home/preview';
 import { pluginSubfacetLabel } from './plugins-home/subfacetLabel';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
@@ -243,7 +246,7 @@ interface Props {
   mcpLoading?: boolean;
   personalMemberId?: string;
   personalWorkspaceId?: string;
-  teamWorkspaceIds?: string[];
+  teamWorkspaceItems?: WorkspaceDirectoryItem[];
   personalWorkspaceContext?: WorkspaceCollabContext | null;
   connectorOptions?: ConnectorDetail[];
   onSkillsOpen?: () => void;
@@ -377,7 +380,7 @@ function FolderContextTag({ active }: { active: boolean }) {
           ? {
               workspaceId: ctx.workspaceId,
               ...(ctx.workspaceName ? { workspaceName: ctx.workspaceName } : {}),
-              folderId: null,
+              folderId: undefined,
               suppressFolderTag: true,
             }
           : null;
@@ -458,7 +461,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     mcpLoading = false,
   personalMemberId,
   personalWorkspaceId,
-  teamWorkspaceIds,
+  teamWorkspaceItems = [],
   personalWorkspaceContext = null,
   connectorOptions = EMPTY_CONNECTOR_OPTIONS,
     onSkillsOpen,
@@ -515,37 +518,81 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   // git refs are per-team, so the branch panel reads that id (falling back to
   // the current workspace) the same way the working-dir picker does.
   const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
+  const [homeFolderWorkspaceName, setHomeFolderWorkspaceName] = useState<string | null>(null);
   const selectedProjectIsTeam = Boolean(
-    homeFolderWorkspaceId && teamWorkspaceIds?.includes(homeFolderWorkspaceId),
+    homeFolderWorkspaceId
+    && teamWorkspaceItems.some((item) => item.workspaceId === homeFolderWorkspaceId),
   );
+  const selectedProjectWorkspaceItem = homeFolderWorkspaceId
+    ? teamWorkspaceItems.find((item) => item.workspaceId === homeFolderWorkspaceId)
+    : undefined;
+  const selectedProjectContext = selectedProjectWorkspaceItem
+    ? workspaceContextFromDirectoryItem(selectedProjectWorkspaceItem)
+    : workspaceContext?.workspaceId === homeFolderWorkspaceId
+      ? workspaceContext
+      : null;
   useEffect(() => {
-    function syncHomeFolderWorkspaceId() {
+    function syncHomeFolderWorkspace() {
       if (taskDraft) {
         setHomeFolderWorkspaceId(
           defaultSelectedProject?.workspaceId?.trim() || workspaceContext?.workspaceId || null,
+        );
+        setHomeFolderWorkspaceName(
+          defaultSelectedProject?.workspaceName?.trim()
+          || workspaceContext?.workspaceName?.trim()
+          || null,
         );
         return;
       }
       try {
         const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
-        const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
-        setHomeFolderWorkspaceId(parsed?.workspaceId?.trim() || workspaceContext?.workspaceId || null);
+        const parsed = raw
+          ? JSON.parse(raw) as { workspaceId?: string; workspaceName?: string }
+          : null;
+        const nextWorkspaceId = parsed?.workspaceId?.trim()
+          || workspaceContext?.workspaceId
+          || null;
+        setHomeFolderWorkspaceId(nextWorkspaceId);
+        setHomeFolderWorkspaceName(
+          parsed?.workspaceName?.trim()
+          || (nextWorkspaceId === workspaceContext?.workspaceId
+            ? workspaceContext?.workspaceName?.trim()
+            : null)
+          || null,
+        );
       } catch {
         setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
+        setHomeFolderWorkspaceName(workspaceContext?.workspaceName?.trim() || null);
       }
     }
-    syncHomeFolderWorkspaceId();
-    window.addEventListener('storage', syncHomeFolderWorkspaceId);
-    window.addEventListener('od:folder-context-changed', syncHomeFolderWorkspaceId);
+    syncHomeFolderWorkspace();
+    window.addEventListener('storage', syncHomeFolderWorkspace);
+    window.addEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
     return () => {
-      window.removeEventListener('storage', syncHomeFolderWorkspaceId);
-      window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspaceId);
+      window.removeEventListener('storage', syncHomeFolderWorkspace);
+      window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
     };
   }, [
     taskDraft,
     workspaceContext?.workspaceId,
+    workspaceContext?.workspaceName,
     defaultSelectedProject?.workspaceId,
+    defaultSelectedProject?.workspaceName,
   ]);
+  useEffect(() => {
+    function onWorkspaceDeleted(event: Event) {
+      const deletedId = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
+      if (!deletedId) return;
+      if (
+        deletedId !== homeFolderWorkspaceId
+        && deletedId !== defaultSelectedProject?.workspaceId
+      ) return;
+      setHomeFolderWorkspaceId(null);
+      setHomeFolderWorkspaceName(null);
+    }
+    window.addEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+    return () => window.removeEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+  }, [homeFolderWorkspaceId, defaultSelectedProject?.workspaceId]);
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
@@ -2035,7 +2082,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             value={defaultGitBranch}
             teamId={homeFolderWorkspaceId}
             isTeamProject={selectedProjectIsTeam}
-            workspaceContext={workspaceContext}
+            workspaceName={homeFolderWorkspaceName}
+            workspaceContext={selectedProjectContext || workspaceContext}
             onChange={onChangeDefaultGitBranch}
             placement={taskDraft ? 'up' : 'down'}
           />

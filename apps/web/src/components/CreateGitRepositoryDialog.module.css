@@ -2,14 +2,290 @@
   width: min(700px, calc(100vw - 48px));
 }
 
+.toolbar {
+  display: flex;
+}
+
+.tabs {
+  display: flex;
+  width: 100%;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--bg-subtle) 64%, transparent);
+}
+
+.tab {
+  appearance: none;
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  transition:
+    background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.roleTag {
+  display: inline-flex;
+  flex: 0 0 auto;
+  overflow: hidden;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.role_owner {
+  background: rgba(135, 234, 92, 0.16);
+  color: #4d8a2a;
+}
+
+.role_admin {
+  background: rgba(99, 102, 241, 0.14);
+  color: #6366f1;
+}
+
+.role_member {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.role_guest {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.tab:hover:not(:disabled) {
+  color: var(--text-strong, var(--text));
+}
+
+.tab[aria-selected='true'] {
+  background: var(--bg-panel);
+  color: var(--text-strong, var(--text));
+  box-shadow: 0 1px 2px color-mix(in srgb, #000 8%, transparent);
+}
+
+.tab:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.projectField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.projectFieldIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.projectFieldLabel {
+  flex: 0 0 auto;
+  color: var(--text-strong, var(--text));
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.projectFieldValue {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-strong, var(--text));
+  font-size: 13px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panelHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.panelTitle {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-strong, var(--text));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.panelIcon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+}
+
+.addButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    border-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.addButton:hover:not(:disabled),
+.addButton:focus-visible:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-strong, var(--text));
+}
+
+.addButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.addButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.listStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 52px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.retryButton {
+  appearance: none;
+  flex: 0 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.retryButton:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-strong, var(--text));
+}
+
+.retryButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 200px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 24px;
+  text-align: center;
+}
+
+.emptyIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--bg-subtle) 88%, transparent);
+  color: var(--text-faint, var(--text-muted));
+}
+
+.emptyTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-strong, var(--text));
+}
+
 .card {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 14px;
 }
 
+.newCard {
+  background: color-mix(in srgb, var(--accent) 3%, var(--bg-panel));
+}
+
 .cardHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 16px;
+}
+
+.cardActions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
 }
 
 .cardIdentity {
@@ -59,7 +335,7 @@
 
 .fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 132px;
+  grid-template-columns: minmax(0, 1fr) 168px;
   gap: 14px;
 }
 
@@ -89,6 +365,30 @@
   padding-right: 40px;
 }
 
+.branchControl {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.branchControl select[data-dialog-control] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.field input[data-dialog-control]:disabled,
+.field textarea[data-dialog-control]:disabled,
+.field select[data-dialog-control]:disabled {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-faint, var(--text-muted));
+  cursor: not-allowed;
+}
+
+.urlControl input[data-dialog-control]:disabled {
+  color: var(--text-muted);
+}
+
 .hint {
   margin: 6px 0 0;
   font-size: 12px;
@@ -100,6 +400,19 @@
   margin: 6px 0 0;
   font-size: 12px;
   line-height: 1.5;
+  color: var(--red, #d94c4c);
+}
+
+.branchStatus {
+  min-height: 18px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.branchStatusError {
   color: var(--red, #d94c4c);
 }
 
@@ -121,6 +434,60 @@
 .saveButton {
   composes: primary from global;
   border-radius: 6px;
+}
+
+.textButton {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 0 10px;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.textButton:hover:not(:disabled) {
+  color: var(--text-strong, var(--text));
+}
+
+.textButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 0;
+  cursor: pointer;
+  transition:
+    background-color 120ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.iconButton:hover:not(:disabled),
+.iconButton:focus-visible:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-strong, var(--text));
+}
+
+.iconButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.iconButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .cancelButton {
@@ -150,6 +517,77 @@
 }
 
 .cancelButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.copyButton {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 0;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.copyButton:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-strong, var(--text));
+}
+
+.copyButton:active:not(:disabled) {
+  transform: translateY(calc(-50% + 1px));
+}
+
+.copyButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.copyButton:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.branchRefreshButton {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 0;
+  cursor: pointer;
+}
+
+.branchRefreshButton:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--text-strong, var(--text));
+}
+
+.branchRefreshButton:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.branchRefreshButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.branchRefreshButton:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }

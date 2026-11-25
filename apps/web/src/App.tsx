@@ -206,6 +206,7 @@ import {
 } from './state/projects';
 import { useModalWindowDragGuard } from './hooks/useModalWindowDragGuard';
 import { resumeThumbnailLoads, suspendThumbnailLoads } from './lib/thumbnail-load-gate';
+import { notifyProjectDeleted } from './lib/project-events';
 import {
   recordRecentlyOpenedProject,
   recentlyOpenedSharedWithMeWorkspaceId,
@@ -4329,6 +4330,7 @@ if (fetchedProject) {
     if (route.kind === 'project' && route.projectId === id) {
       navigate({ kind: 'home', view: 'home' });
     }
+    notifyProjectDeleted(id);
     return true;
   }, [clearLocalProject, iframeKeepAlivePool, route]);
 

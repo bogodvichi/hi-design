@@ -29,9 +29,6 @@ describe('GitBranchPicker', () => {
       if (url === '/api/hdw/api/team/team-1/git-refs') {
         return Response.json({ code: 0, data: { git_refs: [] } });
       }
-      if (url.startsWith('/api/git/remote-branches?url=')) {
-        return Response.json({ ok: true, branches: ['main'] });
-      }
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -59,7 +56,7 @@ describe('GitBranchPicker', () => {
     expect(screen.getByTestId('git-branch-trigger')).toBeTruthy();
     expect(screen.getByTestId('git-branch-panel')).toBeTruthy();
     expect(await screen.findByText('main')).toBeTruthy();
-    expect(screen.getByTestId('git-branch-new-repository')).toBeTruthy();
+    expect(screen.getByTestId('git-branch-configure')).toBeTruthy();
   });
 
   it('copies a locked branch instead of opening the selection panel', async () => {
@@ -133,13 +130,6 @@ describe('GitBranchPicker', () => {
           },
         });
       }
-      if (url.startsWith('/api/git/remote-branches?url=')) {
-        return Response.json({
-          ok: true,
-          url,
-          branches: ['main', 'develop'],
-        });
-      }
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -162,7 +152,6 @@ describe('GitBranchPicker', () => {
     await waitFor(() => expect(screen.getAllByTestId('git-branch-repo-group')).toHaveLength(1));
     expect(screen.getByText('main')).toBeTruthy();
     expect(screen.getByText('release')).toBeTruthy();
-    expect(await screen.findByText('develop')).toBeTruthy();
 
     fireEvent.click(screen.getByText('release'));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({
@@ -192,9 +181,6 @@ describe('GitBranchPicker', () => {
             ],
           },
         });
-      }
-      if (url.startsWith('/api/git/remote-branches?url=')) {
-        return Response.json({ ok: true, branches: ['dev', 'main'] });
       }
       throw new Error(`Unexpected request: ${url}`);
     });

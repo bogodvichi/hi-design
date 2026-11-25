@@ -118,6 +118,7 @@ import {
 import { homeHeroChipLabel } from './home-hero/chip-labels';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import { consumePendingHomeChip, HOME_CHIP_INTENT_EVENT } from '../runtime/home-intent';
+import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
 import { navigate } from '../router';
 import { setPendingDesignSystemCreateEntry } from '../analytics/ds-create-entry';
 import { workspaceContextLinkedDirs } from './workspace-context';
@@ -1276,7 +1277,12 @@ export function HomeView({
  // The verified workspace directory is the authority for both personal
  // ownership and which team resource bindings this user may see.
   const [personalWorkspace, setPersonalWorkspace] = useState<WorkspaceDirectoryItem | null>(null);
-  const [teamWorkspaceIds, setTeamWorkspaceIds] = useState<string[]>([]);
+  const [teamWorkspaceItems, setTeamWorkspaceItems] = useState<WorkspaceDirectoryItem[]>([]);
+  const teamWorkspaceIds = useMemo(
+    () => teamWorkspaceItems.map((item) => item.workspaceId),
+    [teamWorkspaceItems],
+  );
+  const [teamWorkspaceIdsVerified, setTeamWorkspaceIdsVerified] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -1284,11 +1290,12 @@ export function HomeView({
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
+        setTeamWorkspaceIdsVerified(true);
         const personal = body.items?.find((item) => item.isDefaultTeam === true);
         if (personal) {
           setPersonalWorkspace(personal);
         }
-        setTeamWorkspaceIds(
+        setTeamWorkspaceItems(
           (body.items ?? [])
             .filter((item) => (
               item.workspaceType === 'team'
@@ -1297,7 +1304,6 @@ export function HomeView({
               && item.memberStatus === 'active'
               && item.lifecycleState === 'active'
             ))
-            .map((item) => item.workspaceId),
         );
       } catch {
         // leave null -- tabs fall back to legacy client-side filtering
@@ -1315,6 +1321,7 @@ export function HomeView({
   // switching asynchronously, so the picker shows the intended project.
   const defaultSelectedProject = taskDraft
     && taskDraftWorkspaceId
+    && (!teamWorkspaceIdsVerified || teamWorkspaceIds.includes(taskDraftWorkspaceId))
     ? {
         workspaceId: taskDraftWorkspaceId,
         workspaceName: taskDraftWorkspaceName
@@ -3105,6 +3112,22 @@ const handleMcpOpen = useCallback(() => {
     return () => window.removeEventListener(HOME_CHIP_INTENT_EVENT, bumpChipIntent);
   }, []);
   useEffect(() => {
+    function onWorkspaceDeleted(event: Event) {
+      const detail = (event as CustomEvent<{ workspaceId?: string }>).detail;
+      try {
+        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+        const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
+        if (!detail?.workspaceId || parsed?.workspaceId !== detail.workspaceId) return;
+        localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+      } catch { /* ignore */ }
+      setWorkingDir(null);
+      setWorkingDirToken(null);
+      setDefaultGitBranch(null);
+    }
+    window.addEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+    return () => window.removeEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+  }, []);
+  useEffect(() => {
     // Guard on the plugin catalog being loaded — chip dispatch resolves a
     // bundled plugin — and re-run when `plugins` arrives so an intent queued
     // before the catalog loaded is still honored once it does.
@@ -3687,7 +3710,7 @@ const handleMcpOpen = useCallback(() => {
         personalMemberId={personalWorkspace?.workspaceMemberId}
         personalWorkspaceId={personalWorkspace?.workspaceId}
         personalWorkspaceContext={personalWorkspaceContext}
-        teamWorkspaceIds={teamWorkspaceIds}
+        teamWorkspaceItems={teamWorkspaceItems}
         onSkillsOpen={handleSkillsOpen}
         onMcpOpen={handleMcpOpen}
         connectorOptions={connectors.filter((connector) => connector.status === 'connected')}

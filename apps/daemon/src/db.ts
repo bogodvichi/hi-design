@@ -1268,6 +1268,80 @@ export function createSharedGitRepository(
   return normalizeSharedGitRepository(row);
 }
 
+export function getSharedGitRepository(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+  id: string,
+): SharedGitRepositoryOption | null {
+  const row = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND id = ?`,
+    )
+    .get(workspaceId, workspaceMemberId, id) as DbRow | undefined;
+  return row ? normalizeSharedGitRepository(row) : null;
+}
+
+export function updateSharedGitRepository(
+  db: SqliteDb,
+  input: {
+    workspaceId: string;
+    workspaceMemberId: string;
+    id: string;
+    repositoryUrl: string;
+    repositoryUrlKey: string;
+    branch: string;
+  },
+): SharedGitRepositoryOption | null {
+  const updated = db
+    .prepare(
+      `UPDATE shared_git_repositories
+          SET repository_url = ?,
+              repository_url_key = ?,
+              branch = ?,
+              updated_at = ?
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND id = ?`,
+    )
+    .run(
+      input.repositoryUrl,
+      input.repositoryUrlKey,
+      input.branch,
+      Date.now(),
+      input.workspaceId,
+      input.workspaceMemberId,
+      input.id,
+    );
+  if (updated.changes === 0) return null;
+  return getSharedGitRepository(db, input.workspaceId, input.workspaceMemberId, input.id);
+}
+
+export function deleteSharedGitRepository(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+  id: string,
+): boolean {
+  return db
+    .prepare(
+      `DELETE FROM shared_git_repositories
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND id = ?`,
+    )
+    .run(workspaceId, workspaceMemberId, id).changes > 0;
+}
+
 /**
  * Every project with NO `workspace_projects` binding row at all — the "no
  * scope" catalog `GET /api/projects` must actually serve (spec 04 §10.2#1).
