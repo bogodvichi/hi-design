@@ -2714,18 +2714,31 @@ export function ProjectView({
     projectCollab.writerAuthority,
     readOnlyFocusProjectId,
   );
-  // The share entry already knows this is a received project before the first
-  // collab poll. Start in preview layout while that poll is pending; a settled
-  // writer verdict still wins over a stale history hint.
-  const openingSharedLayoutRef = useRef({ projectId: project.id, pending: initialSharedWithMe });
-  if (openingSharedLayoutRef.current.projectId !== project.id) {
-    openingSharedLayoutRef.current = { projectId: project.id, pending: initialSharedWithMe };
+  // A shared task can be identified before the first collaboration response
+  // whether opened from the project list or from a received share. Keep Chat
+  // hidden during that first check, without restarting the layout on refresh.
+  const initialWriterCheckRef = useRef({ projectId: project.id, settled: false });
+  if (initialWriterCheckRef.current.projectId !== project.id) {
+    initialWriterCheckRef.current = { projectId: project.id, settled: false };
   }
   if (projectCollab.writerAuthority !== 'pending') {
-    openingSharedLayoutRef.current.pending = false;
+    initialWriterCheckRef.current.settled = true;
   }
-  const workspaceFocused = stableReadOnlyFocus || workspaceFocusRequested
-    || openingSharedLayoutRef.current.pending;
+  const taskVisibility = resolvedProjectScope && 'visibility' in resolvedProjectScope
+    ? resolvedProjectScope.visibility
+    : project.workspaceVisibility;
+  const teamTask = taskVisibility === 'team' || (
+    taskVisibility === undefined
+    && projectRunWorkspaceContext?.workspaceType === 'team'
+    && projectCollab.viewerOnly
+  );
+  const openingSharedPreview = !initialWriterCheckRef.current.settled && (
+    initialSharedWithMe
+    || projectCollab.isSharedNonOwner
+    || (teamTask && !projectCollab.isEffectiveOwner)
+  );
+  const readOnlyPreview = stableReadOnlyFocus || openingSharedPreview;
+  const workspaceFocused = readOnlyPreview || workspaceFocusRequested;
   const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
     () => initialDesignFilesCollapsed ? project.id : null,
   );
@@ -2755,6 +2768,7 @@ export function ProjectView({
   // chat pane stays mounted/visible until the `.split` width transition
   // actually finishes — see the sync effect near the ResizeObserver below.
   const [chatSlotHidden, setChatSlotHidden] = useState(workspaceFocused);
+  const hideChatSlot = readOnlyPreview || chatSlotHidden;
   const [chatTransitionSettled, setChatTransitionSettled] = useState(true);
   const previousChatFocusRef = useRef(workspaceFocused);
   const [commentInspectorActive, setCommentInspectorActive] = useState(false);
@@ -11646,9 +11660,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
           className={[
             'split-chat-slot',
             splitStyles.chatSlot,
-            chatSlotHidden ? 'split-chat-slot-hidden' : '',
+            hideChatSlot ? 'split-chat-slot-hidden' : '',
           ].filter(Boolean).join(' ')}
-          aria-hidden={chatSlotHidden || undefined}
+          aria-hidden={hideChatSlot || undefined}
         >
           {activeConversationId || conversationLoadError || emptyConversationReadOnlySettled ? (
             <ChatPane
