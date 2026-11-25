@@ -1,0 +1,9 @@
+:global(.split-resize-handle).handle {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: -5px;
+}
+
+:global(.comment-side-dock[data-comment-panel-moved]) > .handle {
+  display: none;
+}

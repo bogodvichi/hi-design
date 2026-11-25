@@ -83,23 +83,19 @@
     .loading-overlay p { margin-top: 14px; font-size: 13px; color: #999; }
     @keyframes loading-spin { to { transform: rotate(360deg); } }
     .comment-fab {
-      position: absolute; top: 16px; right: 16px; z-index: 1001;
-      height: 36px; padding: 0 12px 0 10px; background: #000;
-      border: 1px solid rgba(255,255,255,0.1); border-radius: 18px;
-      cursor: pointer; display: flex; align-items: center; gap: 6px;
-      box-shadow: 0 2px 12px rgba(0,0,0,0.4); transition: all 0.2s ease;
-      color: #c0c0c0; font-size: 13px; font-family: inherit;
+      position: absolute; top: 40px; right: 30px; z-index: 1001;
+      min-width: 40px; height: 40px; padding: 0 8px; background: rgb(53 53 53 / 70%);
+      border: 0; border-radius: 20px; cursor: pointer; display: inline-flex; align-items: center;
+      justify-content: center; gap: 6px; color: #fff; font-family: inherit; font-size: 12px; line-height: 1;
+      transition: background-color 200ms ease;
     }
-    .comment-fab:hover { box-shadow: 0 4px 20px rgba(0,0,0,0.5); color: #fff; border-color: rgba(255,255,255,0.2); }
-    .comment-fab svg { width: 16px; height: 16px; }
-    .comment-fab-badge {
-      min-width: 18px; height: 18px; padding: 0 5px; background: #ef4444; color: #fff;
-      font-size: 11px; font-weight: 600; border-radius: 9px;
-      display: flex; align-items: center; justify-content: center; line-height: 1;
-    }
+    .comment-fab:is(:hover, :active, [aria-pressed="true"]) { background: #353535; }
+    .comment-fab:is(:active, [aria-pressed="true"]) { transition: none; }
+    .comment-fab svg { width: 20px; height: 20px; }
+    .comment-fab-badge { font-variant-numeric: tabular-nums; }
     .comment-fab-badge:empty { display: none; }
     .comment-popup {
-      position: absolute; top: 62px; right: 16px; width: 360px; max-height: 70%; z-index: 1002;
+      position: absolute; top: 88px; right: min(30px, 5vw); width: min(360px, 90%); max-height: min(70%, 540px); z-index: 1002;
       background: #fff; border: 1px solid #e5e5e5; border-radius: 10px;
       box-shadow: 0 8px 32px rgba(0,0,0,0.12); display: flex; flex-direction: column;
       opacity: 0; visibility: hidden; transform: translateY(-8px);
@@ -108,11 +104,19 @@
     .comment-popup.visible { opacity: 1; visibility: visible; transform: translateY(0); }
     .comment-popup-header {
       display: flex; align-items: center; justify-content: space-between;
-      padding: 14px 16px; border-bottom: 1px solid #eee; flex-shrink: 0;
+      padding: 10px 12px; border-bottom: 1px solid #eee; flex-shrink: 0;
+      cursor: grab; touch-action: none; user-select: none;
     }
-    .comment-popup-header h3 { font-size: 15px; font-weight: 600; color: #1a1a1a; }
-    .comment-popup-header .icon-btn { background: #f5f5f5; border-color: #e5e5e5; color: #666; width: 28px; height: 28px; border-radius: 6px; }
-    .comment-popup-header .icon-btn:hover { background: #e8e8e8; color: #333; }
+    .comment-popup-header h3 { display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: #494949; }
+    .comment-popup-header h3 svg { width: 15px; height: 15px; }
+    .comment-popup-header [data-comment-action] {
+      width: 32px; height: 32px; padding: 0; display: inline-flex; align-items: center;
+      justify-content: center; border: 1px solid transparent; border-radius: 8px;
+      background: transparent; color: #5c5c5c; cursor: pointer;
+    }
+    .comment-popup-header [data-comment-action]:is(:hover, :active) { background: #ededed; color: #494949; }
+    .comment-popup-header [data-comment-action] svg { width: 16px; height: 16px; }
+    .comment-popup-header [data-comment-action]:focus-visible, .comment-fab:focus-visible { outline: 2px solid #666; outline-offset: 2px; }
     .comment-popup-list { flex: 1; overflow-y: auto; padding: 8px; }
     .comment-popup-list::-webkit-scrollbar { width: 4px; }
     .comment-popup-list::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.15); border-radius: 2px; }
@@ -122,13 +126,15 @@
     }
     .comment-empty svg { width: 40px; height: 40px; margin-bottom: 12px; opacity: 0.3; }
     .comment-card {
-      padding: 12px; margin-bottom: 8px; background: #fff; border: 1px solid #e5e5e5;
-      border-radius: 8px; transition: all 0.2s ease; cursor: pointer;
+      display: flex; flex-direction: column; gap: 8px; min-width: 0;
+      padding: 12px 12px 8px; margin-bottom: 8px; background: #fff; border: 1px solid #e5e5e5;
+      border-radius: 8px; transition: background-color 150ms ease; cursor: pointer;
     }
-    .comment-card:hover { border-color: #c0c0c0; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
-    .comment-card.highlight { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37,99,235,0.2); }
-    .comment-card.resolved { opacity: 0.6; }
-    .comment-card-header { display: flex; align-items: center; margin-bottom: 6px; }
+    [data-comment-card]:hover { background-color: rgb(242 242 242 / 50%); }
+    [data-comment-card][aria-current="true"] { border-color: #a3a3a3; background-color: #f2f2f2; }
+    [data-comment-card]:focus-visible { outline: 2px solid #666; outline-offset: -2px; }
+    .comment-card.resolved .comment-card-text { text-decoration: line-through; text-decoration-color: #a3a3a3; }
+    .comment-card-header { display: flex; align-items: center; }
    .comment-card-author { flex: 1; font-size: 13px; font-weight: 500; color: #333; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
    .comment-card-time { font-size: 12px; color: #999; flex-shrink: 0; }
    .comment-avatar {
@@ -140,9 +146,13 @@
      position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit;
      object-fit: cover; display: block;
    }
-   .comment-card-text { font-size: 14px; color: #444; line-height: 1.5; word-break: break-word; }
-    .comment-card-status { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 10px; margin-top: 6px; background: #d1fae5; color: #059669; }
-    .comment-card-reply-count { margin-top: 8px; font-size: 12px; color: #888; }
+   .comment-card-text { font-size: 14px; color: #444; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .comment-card-status, .comment-card-reply-count { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #5c5c5c; white-space: nowrap; }
+    .comment-card-status { margin-left: 6px; }
+    .comment-card-status svg, .comment-card-reply-count svg { width: 12px; height: 12px; }
+    .comment-card-footer { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    [data-comment-card] > .comment-card-text + .comment-card-footer { margin-block-start: -4px; }
+    .comment-card-location { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #5c5c5c; white-space: nowrap; }
   </style>
 </head>
 <body>
@@ -164,14 +174,14 @@
         <p>暂无页面数据</p>
       </div>
     </div>
-    <button class="comment-fab" id="commentFab" title="评论">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <button class="comment-fab" id="commentFab" type="button" title="打开评论" aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>
       <span class="comment-fab-badge" id="commentBadge"></span>
     </button>
     <div class="comment-popup" id="commentPopup">
       <div class="comment-popup-header">
-        <h3>页面评论</h3>
-        <button class="icon-btn" id="closeCommentPopup" title="关闭">
+        <h3><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>评论</h3>
+        <button data-comment-action="" id="closeCommentPopup" type="button" title="关闭评论" aria-label="关闭评论">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
@@ -189,9 +199,13 @@
       var currentIframe = null;
       var activeItem = null;
       var pinPopupState = null;
+      var taskPinNumbers = new Map();
+      var selectedCommentId = null;
       var commentPinRoots = new WeakMap();
       var pinSyncFrame = null;
       var iframeResizeObserver = null;
+      var commentStateObserver = null;
+      var focusRequest = 0;
       var loadingTimer = null;
 
       var sidebar = document.getElementById('sidebar');
@@ -364,8 +378,15 @@
           { width: viewportWidth, height: viewportHeight },
           scroll
         );
-        popup.style.left = popupPosition.left + 'px';
-        popup.style.top = popupPosition.top + 'px';
+        var origin = pinLayerOrigin(doc);
+        popup.style.left = (popupPosition.left - origin.x) + 'px';
+        popup.style.top = (popupPosition.top - origin.y) + 'px';
+      }
+
+      function pinLayerOrigin(doc) {
+        var host = doc.getElementById('__comment_pins__');
+        var rect = host ? host.getBoundingClientRect() : { left: 0, top: 0 };
+        return { x: rect.left + doc.defaultView.scrollX, y: rect.top + doc.defaultView.scrollY };
       }
 
       function getCommentPinRoot(doc) {
@@ -379,20 +400,102 @@
         return root ? root.querySelectorAll('.__comment_pin__') : [];
       }
 
+      var commentStateSelector = '[role="tabpanel"], .tab-pane, dialog, [role="dialog"], [aria-modal="true"], .modal, details, [popover]';
+      function queryCommentElement(doc, selector) {
+        if (typeof selector !== 'string' || selector.length > 1024) return null;
+        try { return doc.querySelector(selector); } catch (e) { return null; }
+      }
+      function stateKind(node) {
+        if (node.matches('[role="tabpanel"], .tab-pane')) return 'tab';
+        if (node.matches('dialog, [role="dialog"], [aria-modal="true"], .modal')) return 'dialog';
+        if (node.matches('details')) return 'details';
+        if (node.matches('[popover]')) return 'popover';
+        return '';
+      }
+      function commentStateSteps(comment, doc) {
+        var steps = comment.position && comment.position.interactionSteps;
+        if (Array.isArray(steps) && steps.length) {
+          return steps.slice(0, 8).map(function(step) {
+            return { node: step && queryCommentElement(doc, step.selector), kind: step && step.kind };
+          });
+        }
+        var target = queryCommentElement(doc, comment.selector);
+        var inferred = [];
+        for (var node = target; node && node !== doc.body; node = node.parentElement) {
+          var kind = stateKind(node);
+          if (kind === 'details' && target.closest('summary')?.parentElement === node) continue;
+          if (kind) inferred.unshift({ node: node, kind: kind });
+        }
+        return inferred;
+      }
+      function stateIsVisible(step) {
+        var node = step.node;
+        if (!node || stateKind(node) !== step.kind) return false;
+        if (step.kind === 'details') return node.open;
+        if (step.kind === 'popover') return node.matches(':popover-open');
+        if (node.tagName === 'DIALOG' && !node.open) return false;
+        var style = node.ownerDocument.defaultView.getComputedStyle(node);
+        return !node.hidden && node.getAttribute('aria-hidden') !== 'true'
+          && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0
+          && node.getClientRects().length > 0;
+      }
+      function commentAnchorIsVisible(comment, doc) {
+        if (!comment || !commentStateSteps(comment, doc).every(stateIsVisible)) return false;
+        var target = queryCommentElement(doc, comment.selector);
+        return !target || target.getClientRects().length > 0;
+      }
+      function openCommentState(step, doc) {
+        var node = step.node;
+        if (!node || stateKind(node) !== step.kind) return;
+        if (step.kind === 'details') {
+          node.open = true;
+          return;
+        }
+        var controls = doc.querySelectorAll('[role="tab"], [aria-controls], [popovertarget], [data-target], [data-bs-target], [data-tab], [data-dialog], [commandfor]');
+        var control = Array.prototype.find.call(controls, function(button) {
+          if (button.disabled || !button.matches('button, input[type="button"], [role="tab"], [role="button"], a[href^="#"]')
+            || (button.form && button.type !== 'button')
+            || (button.tagName === 'A' && !(button.getAttribute('href') || '').startsWith('#'))) return false;
+          return (button.id && (node.getAttribute('aria-labelledby') || '').split(' ').includes(button.id))
+            || (node.id && ['aria-controls', 'popovertarget', 'data-target', 'data-bs-target', 'data-tab', 'data-dialog', 'commandfor', 'href'].some(function(attr) {
+              var value = button.getAttribute(attr);
+              return value === node.id || value === '#' + node.id;
+            }));
+        });
+        if (control) control.click();
+        else if (node.tagName === 'DIALOG' && !node.open) node.showModal?.();
+        else if (step.kind === 'popover') node.showPopover?.();
+      }
+
       function syncCommentPinPositions(doc, comments) {
         if (!doc || !comments) return;
         var commentsById = Object.create(null);
         comments.forEach(function(comment) {
           if (comment && comment.id) commentsById[String(comment.id)] = comment;
         });
+        // A native dialog or popover sits above ordinary document layers.
+        // Attach the pins inside its top layer while the state is open.
+        var host = doc.getElementById('__comment_pins__');
+        if (!host) return;
+        var layers = doc.querySelectorAll('dialog:modal, [popover]:popover-open');
+        var layer = layers[layers.length - 1] || doc.body;
+        if (host.parentNode !== layer) layer.appendChild(host);
+        var origin = pinLayerOrigin(doc);
         var pins = getCommentPins(doc);
         for (var i = 0; i < pins.length; i++) {
           var pin = pins[i];
           var comment = commentsById[String(pin.getAttribute('data-comment-id') || '')];
           var point = commentPinPoint(comment, doc);
-          if (!point) continue;
-          pin.style.left = point.x + 'px';
-          pin.style.top = point.y + 'px';
+          var target = comment && queryCommentElement(doc, comment.selector);
+          var inLayer = layer === doc.body || (target && layer.contains(target))
+            || (comment && commentStateSteps(comment, doc).some(function(step) { return step.node === layer; }));
+          pin.hidden = !point || !inLayer || !commentAnchorIsVisible(comment, doc);
+          if (pin.hidden) {
+            if (pinPopupState?.pin === pin) closeCommentPinPopup();
+            continue;
+          }
+          pin.style.left = (point.x - origin.x) + 'px';
+          pin.style.top = (point.y - origin.y) + 'px';
           if (pinPopupState && pinPopupState.doc === doc && pinPopupState.pin === pin) {
             positionCommentPinPopup(doc, point, pinPopupState.popup);
           }
@@ -491,14 +594,35 @@
 
       function loadPage(file, item) {
         showLoading();
+        focusRequest += 1;
+        setSelectedComment(null);
+        if (commentStateObserver) commentStateObserver.disconnect();
         if (currentIframe) { currentIframe.remove(); currentIframe = null; }
         if (emptyState) { emptyState.style.display = 'none'; }
         var iframe = document.createElement('iframe');
         iframe.addEventListener('load', function() {
+          if (iframe !== currentIframe) return;
+          if (commentStateObserver) commentStateObserver.disconnect();
           hideLoading();
           try {
             var doc = iframe.contentDocument;
             if (doc && doc.title) { document.title = doc.title; }
+            if (doc && doc.body) {
+              commentStateObserver = new MutationObserver(function(records) {
+                if (records.some(function(record) {
+                  return record.type === 'childList' || record.attributeName === 'hidden'
+                    || record.attributeName === 'aria-selected' || record.target.matches(commentStateSelector);
+                })) scheduleCommentPinSync();
+              });
+              commentStateObserver.observe(doc.body, {
+                subtree: true, childList: true, attributes: true,
+                attributeFilter: ['class', 'style', 'hidden', 'open', 'aria-hidden', 'aria-selected']
+              });
+              doc.addEventListener('click', scheduleCommentPinSync, true);
+              doc.addEventListener('toggle', scheduleCommentPinSync, true);
+              doc.addEventListener('close', scheduleCommentPinSync, true);
+              doc.addEventListener('transitionend', scheduleCommentPinSync, true);
+            }
             if (iframe.contentWindow) {
               iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);
             }
@@ -526,10 +650,63 @@
         loadingOverlay.classList.remove('visible');
       }
 
+      // Match the task's saved numbers, including old snapshots that only have
+      // creation dates and whose pinSeq contains a global relay sequence.
+      function buildTaskPinNumbers(comments) {
+        var roots = comments.filter(isTopLevelComment).sort(function(a, b) {
+          return (Number(a.createdAt) - Number(b.createdAt)) || String(a.id).localeCompare(String(b.id));
+        });
+        var numbers = new Map();
+        roots.forEach(function(comment) {
+          if (typeof comment.taskPinNumber === 'number') numbers.set(comment.id, comment.taskPinNumber);
+        });
+        var assigned = new Set(numbers.values());
+        var next = 1;
+        roots.forEach(function(comment) {
+          if (numbers.has(comment.id)) return;
+          while (assigned.has(next)) next++;
+          numbers.set(comment.id, next++);
+        });
+        return numbers;
+      }
+
+      function commentTargetType(comment) {
+        var label = String(comment.label || '').trim().toLowerCase();
+        var html = String(comment.htmlHint || '').trim().toLowerCase();
+        var id = String(comment.elementId || '').trim().toLowerCase();
+        var source = label + ' ' + html + ' ' + id;
+        if (id.indexOf('pin-') === 0) return '图钉';
+        if (/\b(img|picture|video|canvas|svg)\b/.test(source)) return '图片';
+        if (/\b(button|input|textarea|select|label)\b/.test(source)) return '控件';
+        if (/^<a\b/.test(html)) return '链接';
+        if (/\b(h[1-6]|p|span|strong|em|small|li|dt|dd)\b/.test(source)) return '文本';
+        if (/\b(section|main|header|footer|nav|article|aside)\b/.test(source)) return '分区';
+        if (label.endsWith('.html') || id.indexOf('file-comment-') === 0) return '页面';
+        return String(comment.text || '').trim() ? '文本' : '区域';
+      }
+
+      function setSelectedComment(id) {
+        selectedCommentId = id;
+        commentList.querySelectorAll('[data-comment-id]').forEach(function(card) {
+          if (card.getAttribute('data-comment-id') === id) card.setAttribute('aria-current', 'true');
+          else card.removeAttribute('aria-current');
+        });
+      }
+
+      function setCommentPanelOpen(open) {
+        commentPopup.classList.toggle('visible', open);
+        commentFab.setAttribute('aria-expanded', String(open));
+        commentFab.setAttribute('aria-pressed', String(open));
+        var action = open ? '关闭评论' : '打开评论';
+        commentFab.setAttribute('aria-label', action);
+        commentFab.title = action;
+      }
+
       function loadComments() {
         // Use embedded comments data injected at share-link generation time.
         // Falls back to empty if no comments were collected.
-        allComments = (COMMENTS_DATA || []).filter(function(c) { return !c.deleted; });
+        allComments = (COMMENTS_DATA || []).filter(function(c) { return c && !c.deleted; });
+        taskPinNumbers = buildTaskPinNumbers(allComments);
         updateSidebarBadges();
         if (currentIframe) { renderPageComments(currentIframe); }
       }
@@ -581,35 +758,33 @@
             '.__comment_pin__{position:absolute;width:32px;height:32px;border-radius:50%;' +
             'background:#2563eb;color:#fff;border:2px solid #fff;font-size:12px;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',sans-serif;font-weight:600;' +
             'display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;pointer-events:auto;' +
-            'box-shadow:0 2px 10px rgba(0,0,0,0.24),0 0 0 1px rgba(37,99,235,0.72);' +
+            'box-shadow:0 10px 22px rgba(33,24,18,0.22);' +
             'transform:translate(-50%,-50%);transition:transform .2s,box-shadow .2s,opacity .2s;}' +
+            '.__comment_pin__[hidden]{display:none;}' +
             '.__comment_pin__>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;}' +
-            '.__comment_pin__:hover{transform:translate(-50%,-50%) scale(1.12);' +
-            'box-shadow:0 4px 14px rgba(0,0,0,0.3),0 0 0 2px rgba(37,99,235,0.82);}' +
-            '.__comment_pin_resolved__{opacity:.72;box-shadow:0 2px 10px rgba(0,0,0,0.2),0 0 0 1px rgba(16,185,129,0.9);}' +
-            '.__comment_pin_active__{transform:translate(-50%,-50%) scale(1.12);' +
-            'box-shadow:0 5px 16px rgba(0,0,0,0.32),0 0 0 3px rgba(37,99,235,0.34);}' +
-            '.__comment_pin_highlight__{animation:__comment_pulse__ 1s ease 2;}' +
-            '@keyframes __comment_pulse__{0%,100%{transform:translate(-50%,-50%) scale(1);}' +
-            '50%{transform:translate(-50%,-50%) scale(1.35);}}' +
-            '.__comment_pin_popup__{position:absolute;width:320px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);' +
+            '.__comment_pin__:hover{filter:brightness(.9);transform:translate(-50%,calc(-50% - 1px));}' +
+            '.__comment_pin_resolved__{opacity:.72;}' +
+            '.__comment_pin_active__{border-color:#d96a46;}' +
+            '.__comment_pin_popup__{position:absolute;width:max-content;min-width:min(256px,calc(100vw - 24px));' +
+            'max-width:min(420px,calc(100vw - 24px));max-height:calc(100vh - 24px);' +
             'display:flex;flex-direction:column;overflow:hidden;background:#fff;color:#1a1a1a;border:1px solid #e4e4e7;border-radius:10px;' +
             'box-shadow:0 16px 44px rgba(0,0,0,0.18);pointer-events:auto;font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',sans-serif;text-align:left;}' +
             '.__comment_pin_popup__ *{box-sizing:border-box;}' +
-            '.__comment_pin_popup_header__{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-bottom:1px solid #eee;}' +
+            '.__comment_pin_popup_header__{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;border-bottom:1px solid #eee;}' +
             '.__comment_pin_popup_header__ strong{font-size:14px;font-weight:600;color:#18181b;}' +
-            '.__comment_pin_popup_close__{width:26px;height:26px;padding:0;border:1px solid #e4e4e7;border-radius:6px;background:#f7f7f8;color:#666;font:16px/1 sans-serif;cursor:pointer;}' +
-            '.__comment_pin_popup_close__:hover{background:#ededf0;color:#222;}' +
-            '.__comment_pin_popup_body__{overflow-y:auto;padding:14px;}' +
-            '.__comment_pin_popup_comment__{display:flex;flex-direction:column;gap:8px;}' +
+            '.__comment_pin_popup_close__{width:32px;height:32px;padding:0;border:1px solid transparent;border-radius:8px;background:transparent;color:#5c5c5c;font:16px/1 sans-serif;cursor:pointer;}' +
+            '.__comment_pin_popup_close__:is(:hover,:active){background:#ededed;color:#494949;}' +
+            '.__comment_pin_popup_close__:focus-visible{outline:2px solid #666;outline-offset:2px;}' +
+            '.__comment_pin_popup_body__{overflow-y:auto;padding:8px 12px;}' +
+            '.__comment_pin_popup_comment__{display:flex;flex-direction:column;}' +
             '.__comment_pin_popup_comment_reply__{margin-top:10px;padding:10px;border-radius:7px;background:#f7f8fa;}' +
-            '.__comment_pin_popup_meta__{display:flex;align-items:center;gap:8px;min-width:0;}' +
+            '.__comment_pin_popup_meta__{display:flex;align-items:center;gap:8px;min-width:0;contain:inline-size;}' +
             '.__comment_pin_popup_avatar__{width:24px;height:24px;border-radius:50%;color:#fff;font-size:11px;font-weight:600;' +
             'display:flex;align-items:center;justify-content:center;flex-shrink:0;position:relative;overflow:hidden;text-transform:uppercase;}' +
             '.__comment_pin_popup_avatar__>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;}' +
             '.__comment_pin_popup_author__{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;color:#27272a;}' +
             '.__comment_pin_popup_time__{margin-left:auto;flex-shrink:0;font-size:11px;color:#9a9aa1;}' +
-            '.__comment_pin_popup_text__{margin:0;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.55;color:#4b4b52;}' +
+            '.__comment_pin_popup_text__{margin:0;padding:6px 8px 6px 32px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.5;color:#4b4b52;}' +
             '.__comment_pin_popup_status__{align-self:flex-start;padding:2px 8px;border-radius:10px;background:#d1fae5;color:#059669;font-size:11px;}' +
             '.__comment_pin_popup_replies_title__{margin:14px 0 0;padding-top:12px;border-top:1px solid #eee;font-size:12px;font-weight:600;color:#71717a;}';
           pinRoot.appendChild(style);
@@ -624,18 +799,25 @@
             pin.setAttribute('aria-label', '查看 ' + commentDisplayName(comment) + ' 的评论');
             pin.style.left = point.x + 'px';
             pin.style.top = point.y + 'px';
+            pin.hidden = !commentAnchorIsVisible(comment, doc);
             appendCommentAvatar(pin, comment, doc);
             var previewText = commentBodyText(comment);
-            pin.title = commentDisplayName(comment) + (previewText ? '：' + previewText : '');
+            var number = taskPinNumbers.get(comment.id);
+            pin.title = (number ? '#' + number + ' · ' : '') + commentDisplayName(comment) + (previewText ? '：' + previewText : '');
+            pin.setAttribute('aria-expanded', 'false');
+            var togglePin = function() {
+              if (pinPopupState?.pin === pin) closeCommentPinPopup();
+              else openCommentPinPopup(doc, comment, pin);
+            };
             pin.addEventListener('click', function(event) {
               event.stopPropagation();
-              openCommentPinPopup(doc, comment, pin);
+              togglePin();
             });
             pin.addEventListener('keydown', function(event) {
               if (event.key !== 'Enter' && event.key !== ' ') return;
               event.preventDefault();
               event.stopPropagation();
-              openCommentPinPopup(doc, comment, pin);
+              togglePin();
             });
             pinRoot.appendChild(pin);
           });
@@ -697,8 +879,12 @@
         if (pinPopupState.popup && pinPopupState.popup.parentNode) {
           pinPopupState.popup.parentNode.removeChild(pinPopupState.popup);
         }
-        if (pinPopupState.pin) pinPopupState.pin.classList.remove('__comment_pin_active__');
+        if (pinPopupState.pin) {
+          pinPopupState.pin.classList.remove('__comment_pin_active__');
+          pinPopupState.pin.setAttribute('aria-expanded', 'false');
+        }
         pinPopupState = null;
+        setSelectedComment(null);
       }
 
       function openCommentPinPopup(doc, comment, pin) {
@@ -750,37 +936,49 @@
           event.stopPropagation();
         });
         pin.classList.add('__comment_pin_active__');
+        pin.setAttribute('aria-expanded', 'true');
         pinPopupState = { doc: doc, popup: popup, pin: pin };
+        setSelectedComment(comment.id);
         return true;
       }
 
-      function openCommentPinPopupForId(commentId) {
-        if (!currentIframe) return false;
-        try {
-          var doc = currentIframe.contentDocument;
-          if (!doc) return false;
-          var pins = getCommentPins(doc);
-          var pin = null;
-          for (var i = 0; i < pins.length; i++) {
-            if (pins[i].getAttribute('data-comment-id') === commentId) {
-              pin = pins[i];
-              break;
-            }
-          }
-          var comment = null;
-          for (var j = 0; j < allComments.length; j++) {
-            if (allComments[j].id === commentId) {
-              comment = allComments[j];
-              break;
-            }
-          }
-          if (pin && pin.scrollIntoView) {
-            pin.scrollIntoView({ block: 'center', inline: 'center' });
-          }
-          return openCommentPinPopup(doc, comment, pin);
-        } catch (e) {
-          return false;
+      function openCommentFromCard(comment) {
+        var iframe = currentIframe;
+        var doc = iframe && iframe.contentDocument;
+        if (!doc) return;
+        var request = ++focusRequest;
+        var attempted = new Set();
+        var deadline = Date.now() + 1600;
+        var wanted = commentStateSteps(comment, doc);
+        doc.querySelectorAll('dialog[open]').forEach(function(dialog) {
+          if (!wanted.some(function(step) { return step.node === dialog; })) dialog.close?.();
+        });
+        function retry() {
+          if (Date.now() < deadline) setTimeout(reveal, 50);
         }
+        function reveal() {
+          if (request !== focusRequest || iframe !== currentIframe) return;
+          var steps = commentStateSteps(comment, doc);
+          for (var i = 0; i < steps.length; i++) {
+            var step = steps[i];
+            if (stateIsVisible(step)) continue;
+            if (step.node && !attempted.has(step.node)) {
+              attempted.add(step.node);
+              openCommentState(step, doc);
+            }
+            if (!stateIsVisible(step)) { retry(); return; }
+          }
+          if (!commentAnchorIsVisible(comment, doc)) { retry(); return; }
+          syncCurrentCommentPinPositions();
+          var pin = Array.prototype.find.call(getCommentPins(doc), function(node) {
+            return node.getAttribute('data-comment-id') === comment.id;
+          });
+          if (!pin) return;
+          var target = queryCommentElement(doc, comment.selector) || pin;
+          target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          openCommentPinPopup(doc, comment, pin);
+        }
+        reveal();
       }
 
       function getRepliesForComment(commentId, comments) {
@@ -795,7 +993,7 @@
         // the page anchor popup instead of expanding inside the sidebar.
         var topLevel = comments.filter(isTopLevelComment);
         if (topLevel.length === 0) {
-          commentList.innerHTML = '<div class="comment-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><p>当前页面暂无评论</p></div>';
+          commentList.innerHTML = '<div class="comment-empty"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg><p>当前页面暂无评论</p></div>';
           return;
         }
         commentList.innerHTML = '';
@@ -803,6 +1001,8 @@
           var card = document.createElement('div');
           card.className = 'comment-card' + (comment.status === 'resolved' ? ' resolved' : '');
           card.setAttribute('data-comment-id', comment.id);
+          card.setAttribute('data-comment-card', '');
+          if (comment.id === selectedCommentId) card.setAttribute('aria-current', 'true');
           card.setAttribute('role', 'button');
           card.setAttribute('tabindex', '0');
           card.setAttribute('aria-label', '在页面中查看 ' + commentDisplayName(comment) + ' 的评论');
@@ -831,19 +1031,30 @@
           if (comment.status === 'resolved') {
             var status = document.createElement('span');
             status.className = 'comment-card-status';
-            status.textContent = '已解决';
-            card.appendChild(status);
+            status.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M4 12C4 7.58172 7.58172 4 12 4C16.4183 4 20 7.58172 20 12C20 16.4183 16.4183 20 12 20C7.58172 20 4 16.4183 4 12ZM12 2C6.47715 2 2 6.47715 2 12C2 17.5228 6.47715 22 12 22C17.5228 22 22 17.5228 22 12C22 6.47715 17.5228 2 12 2ZM17.4571 9.45711L16.0429 8.04289L11 13.0858L8.20711 10.2929L6.79289 11.7071L11 15.9142L17.4571 9.45711Z"/></svg>';
+            status.appendChild(document.createTextNode('已解决'));
+            header.appendChild(status);
           }
+          var footer = document.createElement('div');
+          footer.className = 'comment-card-footer';
+          var location = document.createElement('span');
+          location.className = 'comment-card-location';
+          var number = taskPinNumbers.get(comment.id);
+          location.textContent = [number ? '#' + number : '', comment.filePath, commentTargetType(comment)].filter(Boolean).join(' · ');
+          location.title = location.textContent;
+          footer.appendChild(location);
           var replies = getRepliesForComment(comment.id, comments);
           if (replies.length > 0) {
-            var replyCount = document.createElement('div');
+            var replyCount = document.createElement('span');
             replyCount.className = 'comment-card-reply-count';
-            replyCount.textContent = replies.length + ' 条回复';
-            card.appendChild(replyCount);
+            replyCount.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>';
+            replyCount.appendChild(document.createTextNode(replies.length + ' 条回复'));
+            footer.appendChild(replyCount);
           }
+          card.appendChild(footer);
           var openInPage = function() {
-            openCommentPinPopupForId(comment.id);
-            highlightPin(comment.id);
+            setSelectedComment(comment.id);
+            openCommentFromCard(comment);
           };
           card.addEventListener('click', openInPage);
           card.addEventListener('keydown', function(event) {
@@ -875,39 +1086,40 @@
         });
       }
 
-      function highlightCommentInPanel(commentId) {
-        if (!commentPopup.classList.contains('visible')) { commentPopup.classList.add('visible'); }
-        var card = commentList.querySelector('[data-comment-id="' + commentId + '"]');
-        if (card) {
-          card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          card.classList.add('highlight');
-          setTimeout(function() { card.classList.remove('highlight'); }, 2000);
-        }
+      var panelHeader = commentPopup.querySelector('.comment-popup-header');
+      var panelDrag = null;
+      var panelOffset = { x: 0, y: 0 };
+      function placeCommentPanel(x, y) {
+        var bounds = commentPopup.parentElement.getBoundingClientRect();
+        var rect = commentPopup.getBoundingClientRect();
+        var left = rect.left - panelOffset.x;
+        var top = rect.top - panelOffset.y;
+        panelOffset.x = Math.max(bounds.left - left, Math.min(bounds.right - rect.width - left, x));
+        panelOffset.y = Math.max(bounds.top - top, Math.min(bounds.bottom - rect.height - top, y));
+        commentPopup.style.translate = panelOffset.x + 'px ' + panelOffset.y + 'px';
       }
-
-      function highlightPin(commentId) {
-        if (!currentIframe) return;
-        try {
-          var doc = currentIframe.contentDocument;
-          if (!doc) return;
-          var root = getCommentPinRoot(doc);
-          var pin = root ? root.querySelector('.__comment_pin__[data-comment-id="' + commentId + '"]') : null;
-          if (pin) {
-            pin.classList.add('__comment_pin_highlight__');
-            setTimeout(function() { pin.classList.remove('__comment_pin_highlight__'); }, 2000);
-          }
-        } catch (e) {}
-      }
+      panelHeader.addEventListener('pointerdown', function(event) {
+        if (event.button !== 0 || event.target.closest('button')) return;
+        panelHeader.setPointerCapture(event.pointerId);
+        panelDrag = { id: event.pointerId, x: event.clientX - panelOffset.x, y: event.clientY - panelOffset.y };
+      });
+      panelHeader.addEventListener('pointermove', function(event) {
+        if (panelDrag && event.pointerId === panelDrag.id) placeCommentPanel(event.clientX - panelDrag.x, event.clientY - panelDrag.y);
+      });
+      panelHeader.addEventListener('lostpointercapture', function() { panelDrag = null; });
 
       fabBtn.addEventListener('click', expandMenu);
       collapseBtn.addEventListener('click', collapseMenu);
-      window.addEventListener('resize', scheduleCommentPinSync);
-      commentFab.addEventListener('click', function() { commentPopup.classList.toggle('visible'); });
-      closeCommentPopup.addEventListener('click', function() { commentPopup.classList.remove('visible'); });
+      window.addEventListener('resize', function() {
+        scheduleCommentPinSync();
+        if (commentPopup.classList.contains('visible')) placeCommentPanel(panelOffset.x, panelOffset.y);
+      });
+      commentFab.addEventListener('click', function() { setCommentPanelOpen(!commentPopup.classList.contains('visible')); });
+      closeCommentPopup.addEventListener('click', function() { setCommentPanelOpen(false); commentFab.focus(); });
       document.addEventListener('click', function(e) {
         if (!commentPopup.classList.contains('visible')) return;
         if (commentPopup.contains(e.target) || commentFab.contains(e.target)) return;
-        commentPopup.classList.remove('visible');
+        setCommentPanelOpen(false);
       });
       document.addEventListener('keydown', function(e) {
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;

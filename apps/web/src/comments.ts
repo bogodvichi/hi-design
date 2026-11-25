@@ -1,4 +1,4 @@
-import type { WorkspaceCollabContext } from '@open-design/contracts';
+import { normalizePreviewCommentInteractionSteps, type WorkspaceCollabContext } from '@open-design/contracts';
 import type {
   ChatCommentAttachment,
   ChatCommentSelectionKind,
@@ -102,6 +102,8 @@ export function commentTargetDisplayName(
 export function targetFromSnapshot(snapshot: PreviewCommentSnapshot): PreviewCommentTarget {
   const podMembers = normalizeMembers(snapshot.podMembers);
   const position = normalizePosition(snapshot.position);
+  const interactionSteps = normalizePreviewCommentInteractionSteps(snapshot.position.interactionSteps);
+  if (interactionSteps) position.interactionSteps = interactionSteps;
   const hoverX = optionalFinite(snapshot.hoverPoint?.x);
   const hoverY = optionalFinite(snapshot.hoverPoint?.y);
   if (hoverX !== undefined && hoverY !== undefined) {
@@ -469,31 +471,23 @@ export function commentsToAttachments(comments: PreviewComment[]): ChatCommentAt
   return comments.map((comment, index) => commentToAttachment(comment, index + 1));
 }
 
-/**
- * Provisional canvas pin number for a comment that has not been saved yet.
- *
- * Invariant: a new pin gets one past the HIGHEST pin number the daemon could
- * already have handed out for this file — mirroring its `MAX(pin_seq)+1`
- * assignment rule (`upsertPreviewComment` in apps/daemon/src/db.ts), which
- * scans every row for the project/file regardless of status — never
- * `count + 1`. Pin numbers are permanent: deleting a comment retires its
- * number, and a non-open comment (resolved / attached / applying /
- * needs_review / failed) keeps its row — and therefore its number — even
- * though the canvas renders no marker for it. Callers must therefore pass
- * the file's comments across ALL statuses, not just the open ones on screen.
- *
- * A comment without a server-assigned `pinSeq` yet (legacy row / test
- * fixture) contributes its creation rank (`index + 1` — callers pass
- * `comments` in creation order), matching the daemon's creation-ordered
- * `pin_seq` backfill for pre-`pin_seq` rows.
- */
-export function provisionalNextPinNumber(comments: readonly PreviewComment[]): number {
-  let highest = 0;
-  comments.forEach((comment, index) => {
-    const rendered = typeof comment.pinSeq === 'number' ? comment.pinSeq : index + 1;
-    if (rendered > highest) highest = rendered;
-  });
-  return highest + 1;
+/** Number root comments across the task, independently of the relay sequence and display order. */
+export function taskCommentPinNumbers(comments: readonly PreviewComment[]): ReadonlyMap<string, number> {
+  const roots = comments.filter((comment) => !comment.parentId).sort((a, b) =>
+    (a.createdAt - b.createdAt) || a.id.localeCompare(b.id),
+  );
+  const numbers = new Map<string, number>();
+  for (const comment of roots) {
+    if (typeof comment.taskPinNumber === 'number') numbers.set(comment.id, comment.taskPinNumber);
+  }
+  let next = 1;
+  const assigned = new Set(numbers.values());
+  for (const comment of roots) {
+    if (numbers.has(comment.id)) continue;
+    while (assigned.has(next)) next += 1;
+    numbers.set(comment.id, next++);
+  }
+  return numbers;
 }
 
 export function buildBoardCommentAttachments(input: {

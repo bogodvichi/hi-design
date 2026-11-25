@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -123,6 +123,12 @@ vi.mock('../../src/components/FileWorkspace', () => ({
         <output data-testid="workspace-design-system-id">{designSystemProject?.id ?? ''}</output>
         <button
           type="button"
+          onClick={() => onTabsStateChange({ tabs: ['preview.html'], active: 'preview.html' })}
+        >
+          Open preview
+        </button>
+        <button
+          type="button"
           data-testid="close-all-tabs"
           onClick={() => onTabsStateChange({ tabs: [], active: null })}
         >
@@ -231,6 +237,25 @@ describe('ProjectView tab URL hydration', () => {
     expect(mockedNavigate.mock.calls.some(([route]) => route.kind === 'project' && route.fileName !== 'Brief.md')).toBe(false);
     resolveTabs({ tabs: [], active: null });
     await waitFor(() => expect(screen.getByTestId('workspace-active-tab').textContent).toBe('Brief.md'));
+  });
+
+  it('keeps a preview opened while the saved tabs are still loading', async () => {
+    let resolveTabs!: (state: { tabs: string[]; active: string | null }) => void;
+    mockedLoadTabs.mockReturnValueOnce(new Promise(resolve => { resolveTabs = resolve; }));
+    renderProjectView();
+    await waitFor(() => expect(mockedLoadTabs).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open preview' }));
+    expect(screen.getByTestId('workspace-active-tab').textContent).toBe('preview.html');
+
+    await act(async () => resolveTabs({ tabs: ['saved.html'], active: null }));
+
+    expect(screen.getByTestId('workspace-active-tab').textContent).toBe('preview.html');
+    expect(mockedCacheTabsLocally).toHaveBeenCalledWith(
+      project.id,
+      expect.objectContaining({ tabs: ['saved.html', 'preview.html'], active: 'preview.html' }),
+      null,
+    );
   });
 
   it('syncs a persisted active tab to the URL before the file list has hydrated', async () => {

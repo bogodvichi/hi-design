@@ -2749,6 +2749,7 @@ export const en: Dict = {
   'chat.comments.nReplies': '{n} replies',
   'chat.comments.unresolved': '{n} unresolved',
   'chat.comments.searchPlaceholder': 'Search comments',
+  'chat.comments.resizePanel': 'Resize comments panel',
   'chat.comments.sortAndFilter': 'Sort & filter',
   'chat.comments.notificationSettings': 'Comment notifications: relevant to me',
   'chat.comments.hint': 'Click the preview to add a comment',

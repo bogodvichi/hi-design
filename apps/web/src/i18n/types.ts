@@ -3553,6 +3553,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.nReplies': string;
   'chat.comments.unresolved': string;
   'chat.comments.searchPlaceholder': string;
+  'chat.comments.resizePanel': string;
   'chat.comments.sortAndFilter': string;
   'chat.comments.notificationSettings': string;
   'chat.comments.hint': string;

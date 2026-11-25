@@ -10,6 +10,7 @@ import { isImeComposing } from '../utils/imeComposing';
 import { relativeTimeLong } from '../utils/chatTime';
 
 import { Icon } from './Icon';
+import { RemixIcon } from './RemixIcon';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
@@ -764,6 +765,7 @@ export function BoardComposerPopover({
     <div
       ref={popoverRef}
       className={`comment-popover comment-popover-composer${docked ? ' comment-popover-docked' : ''}${dragging ? ' comment-popover-dragging' : ''}`}
+      data-comment-thread={existing && !docked && !editingExistingComment && !editingReplyKey ? '' : undefined}
       data-testid="comment-popover"
       role="dialog"
       aria-modal="false"
@@ -804,7 +806,7 @@ export function BoardComposerPopover({
               {canEditComment ? (
                 <button
                   type="button"
-                  className="comment-popover-header-action"
+                  data-comment-action=""
                   data-testid="comment-popover-edit"
                   aria-label={t('chat.comments.edit')}
                   title={t('chat.comments.edit')}
@@ -816,7 +818,7 @@ export function BoardComposerPopover({
               {existing && onDeleteComment && canDeleteComment ? (
                 <button
                   type="button"
-                  className="comment-popover-header-action"
+                  data-comment-action=""
                   data-testid="comment-popover-delete"
                   aria-label={t('common.delete')}
                   title={t('common.delete')}
@@ -828,7 +830,7 @@ export function BoardComposerPopover({
               {existing && canChangeCommentStatus && onChangeCommentStatus ? (
                 <button
                   type="button"
-                  className="comment-popover-header-action"
+                  data-comment-action=""
                   title={existingResolved ? t('chat.comments.reopen') : t('chat.comments.markResolved')}
                   aria-label={existingResolved ? t('chat.comments.reopen') : t('chat.comments.markResolved')}
                   onClick={() => {
@@ -838,7 +840,9 @@ export function BoardComposerPopover({
                     );
                   }}
                 >
-                  <Icon name={existingResolved ? 'rotate-ccw' : 'check'} size={15} />
+                  {existingResolved
+                    ? <Icon name="rotate-ccw" size={16} />
+                    : <RemixIcon name="checkbox-circle-line" size={16} />}
                 </button>
               ) : null}
             </span>
@@ -970,12 +974,13 @@ export function BoardComposerPopover({
                   <div className="comment-popover-content-action">
                     <button
                       type="button"
-                      className="comment-popover-send-to-chat"
+                      data-comment-action="label"
                       data-testid="comment-popover-send-current"
                       disabled={sendActionDisabled}
                       title={sendDisabled ? sendDisabledReason : undefined}
                       onClick={() => void onSendComment(existing)}
                     >
+                      <RemixIcon name="chat-ai-line" size={16} />
                       {t('chat.comments.sendToChat')}
                     </button>
                   </div>
@@ -1099,7 +1104,7 @@ export function BoardComposerPopover({
                           {canEditReply ? (
                             <button
                               type="button"
-                              className="icon-btn"
+                              data-comment-action=""
                               aria-label={t('chat.comments.edit')}
                               title={t('chat.comments.edit')}
                               onClick={() => {
@@ -1113,7 +1118,7 @@ export function BoardComposerPopover({
                           {canDeleteReply ? (
                             <button
                               type="button"
-                              className="icon-btn danger"
+                              data-comment-action=""
                               aria-label={t('chat.comments.deleteReply')}
                               title={t('chat.comments.deleteReply')}
                               onClick={() => {
@@ -1181,12 +1186,13 @@ export function BoardComposerPopover({
                           <div className="comment-popover-content-action">
                             <button
                               type="button"
-                              className="comment-popover-send-to-chat"
+                              data-comment-action="label"
                               data-testid="comment-popover-send-reply"
                               disabled={sendActionDisabled}
                               title={sendDisabled ? sendDisabledReason : undefined}
                               onClick={() => void onSendComment?.(reply.reply!)}
                             >
+                              <RemixIcon name="chat-ai-line" size={16} />
                               {t('chat.comments.sendToChat')}
                             </button>
                           </div>
@@ -1243,6 +1249,7 @@ export function BoardComposerPopover({
                     title={sendDisabled ? sendDisabledReason : undefined}
                     onClick={() => void onSendBatch()}
                   >
+                    <RemixIcon name="chat-ai-line" size={16} />
                     {primaryLabel}
                   </Button>
                 ) : null}
@@ -1261,6 +1268,7 @@ export function BoardComposerPopover({
                     title={sendDisabled ? sendDisabledReason : undefined}
                     onClick={() => void onSendBatch()}
                   >
+                    <RemixIcon name="chat-ai-line" size={16} />
                     {primaryLabel}
                   </Button>
                 ) : null}

@@ -1893,6 +1893,11 @@ function injectSelectionBridge(
       var cs = window.getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
     } catch (_) {}
+    for (var parent = el; parent && parent !== document.body; parent = parent.parentElement) {
+      if (!parent.matches(commentStateSelector)) continue;
+      if (parent.tagName === 'DETAILS' && (parent === el || el.closest('summary')?.parentElement === parent)) continue;
+      if (!commentStateVisible(parent, commentStateKind(parent))) return false;
+    }
     return true;
   }
   function esc(value){ try { return window.CSS && CSS.escape ? CSS.escape(value) : String(value).replace(/"/g, '\\\\"'); } catch (_) { return String(value); } }
@@ -2111,7 +2116,202 @@ function meaningfulDomFallbackTarget(el) {
   function generatedRootAnnotation(el, id){
     return id === 'path-0' && el && el.parentElement === document.body && el.id === 'root';
   }
-  function targetFrom(el, allowDomFallback, clickedEl, clickPoint){
+  var commentStateSelector = '[role="tabpanel"], dialog, [role="dialog"], [aria-modal="true"], details, [popover], .tab-pane, .modal';
+  var commentControlSelector = '[role="tab"], [aria-controls], [popovertarget], [data-target], [data-bs-target], [data-tab], [data-dialog], [data-dismiss], [data-bs-dismiss], [commandfor], details > summary';
+  function queryCommentElement(selector){
+    if (typeof selector !== 'string' || !selector || selector.length > 1024) return null;
+    try { return document.querySelector(selector); } catch (_) { return null; }
+  }
+  function commentStateKind(el){
+    if (el.matches('[role="tabpanel"], .tab-pane')) return 'tab';
+    if (el.matches('dialog, [role="dialog"], [aria-modal="true"], .modal')) return 'dialog';
+    if (el.matches('details')) return 'details';
+    if (el.matches('[popover]')) return 'popover';
+    return null;
+  }
+  function commentStatePath(el){
+    return el.id ? '#' + esc(el.id) : annotatedSelectorFor(el) || domSelectorFor(el);
+  }
+  function linkedCommentControl(control, container){
+    if (!control || !container) return false;
+    var id = container.id;
+    if (control.id && (container.getAttribute('aria-labelledby') || '').split(' ').includes(control.id)) {
+      if (control.matches('button, [role="tab"], [role="button"]')) return true;
+    }
+    if (!id) return false;
+    return ['aria-controls', 'popovertarget', 'data-target', 'data-bs-target', 'data-tab', 'data-dialog', 'commandfor', 'href']
+      .some(function(attr){
+        var value = control.getAttribute(attr);
+        return value === id || value === '#' + id;
+      });
+  }
+  function safeCommentControl(control){
+    if (!control || typeof control.click !== 'function' || control.matches(':disabled')) return false;
+    if (control.matches('button, input')) return control.type === 'button' || (control.tagName === 'BUTTON' && !control.form);
+    if (control.matches('a')) return (control.getAttribute('href') || '').startsWith('#');
+    return control.matches('[role="tab"], [role="button"], summary');
+  }
+  function findCommentControl(container){
+    var controls = document.querySelectorAll(commentControlSelector);
+    for (var i = 0; i < controls.length; i++) {
+      if (safeCommentControl(controls[i]) && linkedCommentControl(controls[i], container)) return controls[i];
+    }
+    return null;
+  }
+  function commentInteractionSteps(el){
+    var steps = [];
+    for (var node = el; node && node !== document.body; node = node.parentElement) {
+      if (!node.matches(commentStateSelector)) continue;
+      var kind = commentStateKind(node);
+      if (!kind) continue;
+      // A closed details element still displays its own summary.
+      if (kind === 'details' && el.closest('summary')?.parentElement === node) continue;
+      var selector = commentStatePath(node);
+      if (!selector) continue;
+      var trigger = kind === 'tab' || kind === 'dialog' || kind === 'popover' ? findCommentControl(node) : null;
+      var triggerSelector = trigger && commentStatePath(trigger);
+      steps.unshift(Object.assign({ kind:kind, selector:selector }, triggerSelector ? { trigger:triggerSelector } : {}));
+    }
+    return steps.slice(0, 8);
+  }
+  function commentStateVisible(el, kind){
+    if (kind === 'details') return el.open;
+    if (kind === 'popover') {
+      try { return el.matches(':popover-open'); } catch (_) { return false; }
+    }
+    if (kind === 'dialog' && el.tagName === 'DIALOG' && !el.open) return false;
+    var style = window.getComputedStyle(el);
+    return !el.hidden && el.getAttribute('aria-hidden') !== 'true'
+      && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0
+      && el.getClientRects().length > 0;
+  }
+  function commentStateControlAt(el){
+    if (el?.closest?.('form[method="dialog"] button, form[method="dialog"] input[type="submit"]')) return true;
+    var control = el && el.closest && el.closest(commentControlSelector);
+    if (!safeCommentControl(control)) return false;
+    if (control.matches('[role="tab"], summary, [popovertarget], [data-dismiss], [data-bs-dismiss]')) return true;
+    var containers = document.querySelectorAll(commentStateSelector);
+    for (var i = 0; i < containers.length; i++) {
+      if (linkedCommentControl(control, containers[i])) return true;
+    }
+    return false;
+  }
+  var commentFocusRequest = 0;
+  var latestCommentFocusId = '';
+  async function revealCommentAnchor(target, offset, request){
+    var x = Number.isFinite(offset?.x) ? offset.x : 0;
+    var y = Number.isFinite(offset?.y) ? offset.y : 0;
+    var reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    function delta(point, start, size){
+      var margin = Math.min(20, size / 2);
+      var min = start + margin;
+      var max = start + size - margin;
+      return point < min || point > max ? point - (start + size / 2) : 0;
+    }
+    function scrollPoint(scroller, left, top, width, height){
+      if (request !== commentFocusRequest || !target.isConnected || !scroller.scrollTo) return;
+      var rect = target.getBoundingClientRect();
+      var fromX = scroller.scrollLeft;
+      var fromY = scroller.scrollTop;
+      var toX = width > 0 ? Math.min(scroller.scrollWidth - scroller.clientWidth,
+        Math.max(0, fromX + delta(rect.left + x, left, width))) : fromX;
+      var toY = height > 0 ? Math.min(scroller.scrollHeight - scroller.clientHeight,
+        Math.max(0, fromY + delta(rect.top + y, top, height))) : fromY;
+      if (toX === fromX && toY === fromY) return;
+      if (reduceMotion) {
+        scroller.scrollTo({ left:toX, top:toY, behavior:'instant' });
+        return;
+      }
+      return new Promise(function(resolve){
+        var started;
+        function tick(now){
+          if (request !== commentFocusRequest || !target.isConnected) { resolve(); return; }
+          if (started === undefined) started = now;
+          var progress = Math.min(1, (now - started) / 260);
+          var eased = 1 - Math.pow(1 - progress, 3);
+          scroller.scrollTo({
+            left:fromX + (toX - fromX) * eased,
+            top:fromY + (toY - fromY) * eased,
+            behavior:'instant'
+          });
+          if (progress < 1) window.requestAnimationFrame(tick);
+          else resolve();
+        }
+        window.requestAnimationFrame(tick);
+      });
+    }
+    var root = document.scrollingElement || document.documentElement;
+    var scrollable = /^(auto|scroll|hidden|overlay)$/;
+    for (var ancestor = target.parentElement; ancestor && ancestor !== root; ancestor = ancestor.parentElement) {
+      var style = window.getComputedStyle(ancestor);
+      var bounds = ancestor.getBoundingClientRect();
+      await scrollPoint(ancestor, bounds.left + ancestor.clientLeft, bounds.top + ancestor.clientTop,
+        scrollable.test(style.overflowX) && ancestor.scrollWidth > ancestor.clientWidth ? ancestor.clientWidth : 0,
+        scrollable.test(style.overflowY) && ancestor.scrollHeight > ancestor.clientHeight ? ancestor.clientHeight : 0);
+    }
+    await scrollPoint(root, 0, 0, root.clientWidth || window.innerWidth, root.clientHeight || window.innerHeight);
+  }
+  function focusSavedComment(data){
+    if (typeof data.requestId !== 'string' || data.requestId === latestCommentFocusId) return;
+    latestCommentFocusId = data.requestId;
+    var request = ++commentFocusRequest;
+    var steps = Array.isArray(data.interactionSteps) ? data.interactionSteps.slice(0, 8) : [];
+    var target = findCommentTargetByIdentity(data.elementId, data.selector);
+    var freePin = typeof data.elementId === 'string' && data.elementId.indexOf('pin-') === 0;
+    // Older comments can still replay states when their target exists in the DOM.
+    if (!steps.length && target) steps = commentInteractionSteps(target);
+    var wantedDialogs = new Set(steps.filter(function(step){
+      return step?.kind === 'dialog';
+    }).map(function(step){ return queryCommentElement(step.selector); }));
+    document.querySelectorAll('dialog[open]').forEach(function(dialog){
+      if (!wantedDialogs.has(dialog) && !dialog.contains(target)) dialog.close();
+    });
+    var attempted = new Set();
+    var deadline = Date.now() + 1600;
+    function finish(payload, stateOpened){
+      window.parent.postMessage(Object.assign({}, payload, {
+        type:'od:comment-focus-result', requestId:data.requestId,
+        hidden:Boolean(!stateOpened && !payload && (target || steps.length))
+      }), '*');
+      schedulePostTargets();
+    }
+    function retry(){
+      if (request !== commentFocusRequest) return;
+      if (Date.now() >= deadline) { finish(null); return; }
+      window.setTimeout(apply, 50);
+    }
+    async function apply(){
+      if (request !== commentFocusRequest) return;
+      for (var i = 0; i < steps.length; i++) {
+        var step = steps[i];
+        if (!step || typeof step !== 'object') continue;
+        var el = queryCommentElement(step.selector);
+        if (!el || commentStateKind(el) !== step.kind) { retry(); return; }
+        if (commentStateVisible(el, step.kind)) continue;
+        if (!attempted.has(el)) {
+          attempted.add(el);
+          var trigger = queryCommentElement(step.trigger) || findCommentControl(el);
+          if (step.kind === 'details') el.open = true;
+          else if (safeCommentControl(trigger) && linkedCommentControl(trigger, el)) trigger.click();
+          else {
+            try {
+              if (step.kind === 'dialog' && el.tagName === 'DIALOG') el.showModal();
+              if (step.kind === 'popover') el.showPopover();
+            } catch (_) {}
+          }
+        }
+        if (!commentStateVisible(el, step.kind)) { retry(); return; }
+      }
+      if (freePin) { finish(null, true); return; }
+      target = findCommentTargetByIdentity(data.elementId, data.selector);
+      var payload = target && targetFrom(target, true, null, null, true);
+      if (!payload) { retry(); return; }
+      await revealCommentAnchor(target, data.anchorOffset, request);
+      if (request === commentFocusRequest) finish(targetFrom(target, true, null, null, true));
+    }
+    apply();
+  }
+  function targetFrom(el, allowDomFallback, clickedEl, clickPoint, includeInteraction){
     var id = el.getAttribute('data-od-id') || el.getAttribute('data-screen-label');
     if (allowDomFallback && id && generatedRootAnnotation(el, id)) return null;
     var selector = annotatedSelectorFor(el);
@@ -2127,6 +2327,10 @@ function meaningfulDomFallbackTarget(el) {
     try { html = (el.outerHTML || '').replace(/\\s+/g, ' ').match(/^<[^>]+>/)?.[0] || ''; } catch (_) {}
     var position = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
     if (!elementVisibleForComment(el, position)) return null;
+    if (includeInteraction || clickPoint) {
+      var interactionSteps = commentInteractionSteps(el);
+      if (interactionSteps.length) position.interactionSteps = interactionSteps;
+    }
     var payload = {
       type: 'od:comment-target',
       elementId: id,
@@ -2253,9 +2457,24 @@ function meaningfulDomFallbackTarget(el) {
       postActiveCommentTarget();
     });
   }
+  var watchedComments = null;
+  function hiddenCommentAnchors(){
+    return (watchedComments || []).filter(function(comment){
+      var target = findCommentTargetByIdentity(comment.elementId, comment.selector);
+      if (target && !elementVisibleForComment(target, target.getBoundingClientRect())) return true;
+      if (!Array.isArray(comment.interactionSteps)) return false;
+      return comment.interactionSteps.slice(0, 8).some(function(step){
+        var container = step && queryCommentElement(step.selector);
+        return !container || commentStateKind(container) !== step.kind || !commentStateVisible(container, step.kind);
+      });
+    }).map(function(comment){ return comment.id; });
+  }
   function postTargets(){
     if (!active()) return;
-    window.parent.postMessage({ type: 'od:comment-targets', targets: allTargets() }, '*');
+    window.parent.postMessage({
+      type:'od:comment-targets', targets:allTargets(),
+      hiddenCommentIds:watchedComments ? hiddenCommentAnchors() : undefined
+    }, '*');
   }
   function schedulePostTargets(){
     if (!active() || postTargetsPending) return;
@@ -2513,6 +2732,19 @@ function meaningfulDomFallbackTarget(el) {
   window.addEventListener('message', function(ev){
     var data = ev && ev.data;
     if (!data || !data.type) return;
+    if (data.type === 'od:comment-watch-anchors' && ev.source === window.parent) {
+      watchedComments = Array.isArray(data.comments) ? data.comments : [];
+      schedulePostTargets();
+      return;
+    }
+    if (data.type === 'od:comment-focus' && ev.source === window.parent) {
+      focusSavedComment(data);
+      return;
+    }
+    if (data.type === 'od:comment-focus-cancel' && ev.source === window.parent) {
+      if (data.requestId === latestCommentFocusId) commentFocusRequest += 1;
+      return;
+    }
     if (data.type === 'od:preview-runtime-state-restore') {
       scheduleRuntimeStateRestore(data.state);
       return;
@@ -2528,6 +2760,7 @@ function meaningfulDomFallbackTarget(el) {
       document.documentElement.setAttribute('data-od-comment-mode-kind', mode);
       if (active()) setTimeout(postTargets, 0);
       else {
+        commentFocusRequest += 1;
         hoveredId = null;
         activeCommentElementId = null;
         activeCommentSelector = null;
@@ -2637,7 +2870,12 @@ function meaningfulDomFallbackTarget(el) {
   }, true);
   document.addEventListener('click', function(ev){
     if (!pickerActive()) return;
+    // View controls remain operable while comments are visible. Alt-click
+    // annotates a view control itself. Shift-click operates custom controls.
+    if (commentEnabled && !inspectEnabled && !ev.altKey
+        && (ev.shiftKey || commentStateControlAt(ev.target))) return;
     if (ev.target && ev.target.closest && ev.target.closest('.od-scrollbar-layer')) return;
+    if (commentEnabled && !inspectEnabled) commentFocusRequest += 1;
     var result = closestTarget(ev);
     if (result) {
       ev.preventDefault();
@@ -2646,6 +2884,9 @@ function meaningfulDomFallbackTarget(el) {
       var clickPoint = commentPickerClick ? { x: ev.clientX, y: ev.clientY } : null;
       var payload = targetFrom(result.target, commentPickerClick, result.clicked, clickPoint);
       if (payload) {
+        if (commentPickerClick && /^path-/.test(payload.elementId) && !meaningfulDomFallbackTarget(result.target)) {
+          payload.blankArea = true;
+        }
         activeCommentElementId = payload.elementId || activeCommentElementId;
         activeCommentSelector = payload.selector || activeCommentSelector;
         window.parent.postMessage(payload, '*');
@@ -2688,6 +2929,8 @@ function meaningfulDomFallbackTarget(el) {
       style: null,
       freePin: true
     };
+    var pinSteps = ev.target && ev.target.nodeType === 1 ? commentInteractionSteps(ev.target) : [];
+    if (pinSteps.length) pinPayload.position.interactionSteps = pinSteps;
     pinPayload.elementId = pinId;
     if (typeof pinSlideIndex === 'number') pinPayload.slideIndex = pinSlideIndex;
     window.parent.postMessage(pinPayload, '*');
@@ -2730,13 +2973,26 @@ function meaningfulDomFallbackTarget(el) {
     schedulePostTargets();
     schedulePostPreviewScroll();
   }, true);
-  var mo = new MutationObserver(schedulePostTargets);
-  // childList only — NOT attributes/characterData. Re-walking every annotated
-  // target on every attribute/text mutation made an animated artifact (inline
-  // style/text changes per frame) churn schedulePostTargets continuously while
-  // in comment/inspect mode. Structural changes (childList) still re-walk, and
-  // scroll/resize already re-post geometry for layout shifts.
-  mo.observe(document.documentElement, { subtree: true, childList: true });
+  document.addEventListener('click', schedulePostTargets, true);
+  document.addEventListener('change', schedulePostTargets, true);
+  document.addEventListener('toggle', schedulePostTargets, true);
+  document.addEventListener('close', schedulePostTargets, true);
+  document.addEventListener('transitionend', function(ev){
+    if (ev.target?.matches?.(commentStateSelector)) schedulePostTargets();
+  }, true);
+  var mo = new MutationObserver(function(records){
+    if (!active()) return;
+    if (records.some(function(record){
+      return record.type === 'childList'
+        || record.attributeName === 'hidden'
+        || record.attributeName === 'aria-selected'
+        || record.target.matches(commentStateSelector);
+    })) schedulePostTargets();
+  });
+  mo.observe(document.documentElement, {
+    subtree:true, childList:true, attributes:true,
+    attributeFilter:['class', 'style', 'hidden', 'aria-hidden', 'aria-selected', 'open']
+  });
   // The active comment marker still has to follow its own element's text and
   // attribute edits, but schedulePostActiveCommentTarget re-posts exactly ONE
   // element (the active comment), so it stays cheap even on animated artifacts —

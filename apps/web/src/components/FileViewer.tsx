@@ -1,5 +1,5 @@
 import { userFacingError } from '../utils/userFacingError';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
@@ -12,6 +12,7 @@ import {
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
+import { CommentDockResizeHandle } from './CommentDockResizeHandle';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
 import {
@@ -28,6 +29,7 @@ import {
 } from './comment-send-result';
 import {
   buildSocialSharePayload,
+  normalizePreviewCommentInteractionSteps,
   OPEN_DESIGN_GITHUB_REPO_URL,
   workspaceContextHasTeamIdentity,
   type CollabCloudMemberDirectoryEntry,
@@ -191,6 +193,7 @@ import {
   createNewTabCommentSession,
   type NewTabCommentSession,
 } from '../runtime/new-tab-comments';
+import { COMMENT_POPOVER_DISMISS_EXCLUSIONS } from '../runtime/comment-appearance';
 import { fetchAppVersionInfo } from '../providers/registry';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { partialHtmlToIframeWeb } from '../utils/formatDsl';
@@ -279,7 +282,7 @@ import {
   liveSnapshotForComment,
   overlayBoundsFromSnapshot,
   planLostAnchorWriteBacks,
-  provisionalNextPinNumber,
+  taskCommentPinNumbers,
   resolveCommentAnchor,
   savedCommentHoverPoint,
   selectionKindLabel,
@@ -352,6 +355,8 @@ type PreviewCanvasSize = { width: number; height: number; scrollLeft?: number; s
 type CommentPreviewCanvasOptions = {
   boardMode: boolean;
   sidePanelCollapsed: boolean;
+  sidePanelWidth?: number;
+  thumbnailRailWidth?: number;
   viewport?: PreviewViewportId;
 };
 type PreviewScaleOptions = {
@@ -592,10 +597,16 @@ function previewViewportIcon(viewport: PreviewViewportId): string {
 
 const EXPORT_READY_NUDGE_STORAGE_PREFIX = 'open-design:export-ready-nudge:';
 const COMMENT_SIDE_DOCK_WIDTH = 320;
+const COMMENT_SIDE_DOCK_MIN_WIDTH = 280;
 const COMMENT_SIDE_DOCK_RAIL_WIDTH = 42;
 const COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH = 280;
 const COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT = 220;
 const COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT = 48;
+const commentDockWidths = new Map<string, number>();
+
+function commentDockWidthStorageKey(projectId: string) {
+  return `open-design:comment-dock-width:${projectId}`;
+}
 
 // The five basic style facets the inspect panel exposes. Kept narrow on
 // purpose — open-slide's design tokens panel only edits global tokens, so
@@ -1246,19 +1257,21 @@ export function commentPreviewCanvasSize(
 ): PreviewCanvasSize | undefined {
   if (!canvasSize || !options.boardMode) return canvasSize;
   // The dock is flush with the preview; its border is included in its width.
-  const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
-  const dockedWidth = canvasSize.width - sideDockWidth;
+  const sideDockWidth = options.sidePanelCollapsed
+    ? COMMENT_SIDE_DOCK_RAIL_WIDTH
+    : options.sidePanelWidth ?? COMMENT_SIDE_DOCK_WIDTH;
+  const canvasWidth = canvasSize.width - (options.thumbnailRailWidth ?? 0);
   if (usesStackedCommentSideDock(canvasSize, options)) {
     const stackedHeightDeduction = options.sidePanelCollapsed
       ? COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT
       : COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT;
     return {
-      width: Math.max(1, canvasSize.width),
+      width: Math.max(1, canvasWidth),
       height: Math.max(1, canvasSize.height - stackedHeightDeduction),
     };
   }
   return {
-    width: Math.max(1, dockedWidth),
+    width: Math.max(1, canvasWidth - sideDockWidth),
     height: Math.max(1, canvasSize.height),
   };
 }
@@ -1269,7 +1282,7 @@ function usesStackedCommentSideDock(
 ) {
   if (!canvasSize || !options.boardMode) return false;
   const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
-  const dockedWidth = canvasSize.width - sideDockWidth;
+  const dockedWidth = canvasSize.width - (options.thumbnailRailWidth ?? 0) - sideDockWidth;
   return dockedWidth < COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH;
 }
 
@@ -4438,6 +4451,11 @@ function commentTargetIntersectsPreview(
   if (!target || !bounds?.width || !bounds.height) return true;
   const rect = overlayBoundsFromSnapshot(target, scale, offset);
   const margin = 8;
+  if (target.hoverPoint) {
+    const x = rect.left + (target.hoverPoint.x - target.position.x) * scale;
+    const y = rect.top + (target.hoverPoint.y - target.position.y) * scale;
+    return x > -margin && y > -margin && x < bounds.width + margin && y < bounds.height + margin;
+  }
   return (
     rect.left + rect.width > margin &&
     rect.top + rect.height > margin &&
@@ -4453,6 +4471,25 @@ function commentAuthorInitials(name: string): string {
   if (!trimmed) return '?';
   const [first] = Array.from(trimmed);
   return (first ?? '?').toUpperCase();
+}
+
+function CommentAuthorAvatarImage({ src }: { src?: string | null }) {
+  if (!src) return null;
+  return (
+    <img
+      key={src}
+      className="comment-user-avatar-image"
+      src={src}
+      alt=""
+      hidden
+      onError={(event) => {
+        event.currentTarget.hidden = true;
+      }}
+      onLoad={(event) => {
+        event.currentTarget.hidden = false;
+      }}
+    />
+  );
 }
 
 function commentMatchesSearch(
@@ -4485,6 +4522,99 @@ function commentDisplayLabel(comment: PreviewComment, t: TranslateFn): string {
   if (label.endsWith('.html') || elementId.startsWith('file-comment-')) return t('chat.comments.targetPage');
   if (comment.text.trim()) return t('chat.comments.targetText');
   return t('chat.comments.targetArea');
+}
+
+const commentPanelPositions = new Map<string, { x: number; y: number }>();
+
+function useCommentPanelDrag(projectId: string | undefined, collapsed: boolean) {
+  const panelRef = useRef<HTMLElement>(null);
+  const boundsRef = useRef<HTMLElement | null>(null);
+  const position = useRef({ x: 0, y: 0 });
+  const drag = useRef<{ pointerId: number; x: number; y: number; originX: number; originY: number } | null>(null);
+
+  const place = useCallback((x: number, y: number) => {
+    const host = boundsRef.current;
+    if (!host) return;
+    const rect = host.getBoundingClientRect();
+    const view = host.ownerDocument.documentElement;
+    const boundary = host.closest('.comment-preview-layer, .present-overlay')?.getBoundingClientRect();
+    const minX = Math.max(0, boundary?.left ?? 0);
+    const minY = Math.max(0, boundary?.top ?? 0);
+    const maxX = Math.min(view.clientWidth, boundary?.right ?? view.clientWidth);
+    const maxY = Math.min(view.clientHeight, boundary?.bottom ?? view.clientHeight);
+    const left = rect.left - position.current.x;
+    const top = rect.top - position.current.y;
+    const next = {
+      x: Math.max(minX - left, Math.min(maxX - rect.width - left, x)),
+      y: Math.max(minY - top, Math.min(maxY - rect.height - top, y)),
+    };
+    position.current = next;
+    host.style.setProperty('--comment-panel-offset-x', `${next.x}px`);
+    host.style.setProperty('--comment-panel-offset-y', `${next.y}px`);
+  }, []);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel || collapsed) return;
+    const host = panel.closest<HTMLElement>('.comment-float-host')
+      ?? panel.closest<HTMLElement>('.comment-side-dock');
+    if (!host) return;
+    boundsRef.current = host;
+    position.current = { x: 0, y: 0 };
+    const saved = projectId ? commentPanelPositions.get(projectId) : undefined;
+    if (saved) {
+      host.dataset.commentPanelMoved = 'true';
+      place(saved.x, saved.y);
+    }
+    const resize = () => place(position.current.x, position.current.y);
+    window.addEventListener('resize', resize);
+    return () => {
+      window.removeEventListener('resize', resize);
+      host.style.removeProperty('--comment-panel-offset-x');
+      host.style.removeProperty('--comment-panel-offset-y');
+      delete host.dataset.commentPanelMoved;
+      boundsRef.current = null;
+      drag.current = null;
+    };
+  }, [collapsed, place, projectId]);
+
+  function start(event: ReactPointerEvent<HTMLElement>) {
+    if (!boundsRef.current || event.button !== 0 || drag.current) return;
+    if (event.target instanceof Element && event.target.closest('button, input, select, a, [role="button"]')) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      originX: position.current.x,
+      originY: position.current.y,
+    };
+  }
+
+  function move(event: ReactPointerEvent<HTMLElement>) {
+    const start = drag.current;
+    const host = boundsRef.current;
+    if (!start || !host || start.pointerId !== event.pointerId) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4
+      && !host.dataset.commentPanelMoved) return;
+    host.dataset.commentPanelMoved = 'true';
+    place(start.originX + event.clientX - start.x, start.originY + event.clientY - start.y);
+    if (projectId) commentPanelPositions.set(projectId, position.current);
+  }
+
+  return {
+    panelRef,
+    headerEvents: {
+      onPointerDown: start,
+      onPointerMove: move,
+      onLostPointerCapture: () => { drag.current = null; },
+    },
+  };
+}
+
+interface CommentHoverProps {
+  hoveredCommentId: string | null;
+  onCommentHover: (commentId: string, hovered: boolean) => void;
 }
 
 export function CommentSidePanel({
@@ -4523,7 +4653,9 @@ export function CommentSidePanel({
   currentFilePath,
   lockCurrentPageOnly = false,
   onVisibleCommentIdsChange,
-}: {
+  hoveredCommentId,
+  onCommentHover,
+}: Partial<CommentHoverProps> & {
   comments: PreviewComment[];
   /** Full comment list including replies, used to populate reply threads.
    *  Defaults to `comments` (top-level-only callers are unaffected). */
@@ -4573,6 +4705,7 @@ export function CommentSidePanel({
   onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   const { workspaceContext } = useProjectCollabContext();
+  const { panelRef, headerEvents } = useCommentPanelDrag(projectId, collapsed);
   const [newCommentDraft, setNewCommentDraft] = useState('');
   const [dragState, setDragState] = useState<CommentSideDragState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -4606,14 +4739,7 @@ export function CommentSidePanel({
   const sortMenuRef = useRef<HTMLSpanElement | null>(null);
   const notifMenuRef = useRef<HTMLSpanElement | null>(null);
   const { resolve: resolveCommentAuthor } = useTeamMembers(currentUser);
-  const creationRankById = useMemo(() => {
-    const byCreation = [...comments].sort((a, b) => commentCreatedAt(a) - commentCreatedAt(b));
-    return new Map(byCreation.map((comment, index) => [comment.id, index + 1]));
-  }, [comments]);
-  function displayCommentNumber(comment: PreviewComment, fallbackIndex: number): number {
-    if (typeof comment.pinSeq === 'number') return comment.pinSeq;
-    return creationRankById.get(comment.id) ?? fallbackIndex + 1;
-  }
+  const commentNumbers = useMemo(() => taskCommentPinNumbers(replySource), [replySource]);
 
   // Derived: filter by search query + filter mode, then sort.
   const filteredComments = useMemo(() => {
@@ -4673,6 +4799,15 @@ export function CommentSidePanel({
   useEffect(() => {
     onVisibleCommentIdsChange?.(filteredCommentIds);
   }, [filteredCommentIds, onVisibleCommentIdsChange]);
+
+  const activeCardVisible = activeCommentId !== null && filteredCommentIds.has(activeCommentId);
+  useLayoutEffect(() => {
+    if (collapsed || !activeCardVisible) return;
+    const activeCard = panelRef.current?.querySelector<HTMLElement>('[data-comment-card][aria-current="true"]');
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const options = { block: 'nearest', inline: 'nearest', container: 'nearest', behavior: reduceMotion ? 'instant' : 'smooth' } as const;
+    activeCard?.scrollIntoView?.(options);
+  }, [activeCardVisible, activeCommentId, collapsed, panelRef]);
 
   const unresolvedCount = useMemo(
     () => comments.filter((c) =>
@@ -4795,7 +4930,7 @@ export function CommentSidePanel({
         title={t('preview.showSidebar', { label: commentsLabel })}
         onClick={() => handleCollapsedChange(false, 'expanded')}
       >
-        <RemixIcon name="message-3-line" size={15} />
+        <RemixIcon name="question-answer-line" size={15} />
         <span>{commentsLabel}</span>
         {comments.length > 0 ? <strong>{comments.length}</strong> : null}
       </button>
@@ -4804,6 +4939,7 @@ export function CommentSidePanel({
 
   return (
     <aside
+      ref={panelRef}
       id={panelId}
       className="comment-side-panel"
       data-testid="comment-side-panel"
@@ -4815,9 +4951,9 @@ export function CommentSidePanel({
         onDismiss();
       }}
     >
-      <div className="comment-side-header">
+      <div className="comment-side-header" {...headerEvents}>
         <div className="comment-side-title">
-          <RemixIcon name="message-3-line" size={15} />
+          <RemixIcon name="question-answer-line" size={15} />
           <span>{commentsLabel}</span>
         </div>
         <div className="comment-side-header-actions">
@@ -4830,6 +4966,7 @@ export function CommentSidePanel({
             ref={expandedToggleRef}
             type="button"
             className="comment-side-collapse"
+            data-comment-action=""
             aria-label={t('preview.hideSidebar', { label: commentsLabel })}
             aria-controls={panelId}
             aria-expanded={true}
@@ -4859,6 +4996,7 @@ export function CommentSidePanel({
         <span className="comment-tool-control" ref={sortMenuRef}>
           <button
             type="button"
+            data-comment-action=""
             aria-label={t('chat.comments.sortAndFilter')}
             aria-haspopup="menu"
             aria-expanded={sortMenuOpen}
@@ -4980,7 +5118,7 @@ export function CommentSidePanel({
           <div className="comment-side-empty">
             {t('chat.comments.emptySaved')}
           </div>
-        ) : filteredComments.map((comment, index) => {
+        ) : filteredComments.map((comment) => {
          const selected = visibleSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
@@ -4997,31 +5135,7 @@ export function CommentSidePanel({
           const replyDraft = replyDraftById[comment.id] ?? '';
           const localReplies = localRepliesById[comment.id] ?? [];
           const persistedReplies = replyCommentsById.get(comment.id) ?? [];
-          const latestReply = [
-            ...persistedReplies.map((reply) => ({
-              createdAt: commentCreatedAt(reply),
-              authorMemberId: reply.authorMemberId,
-              authorDisplayName: reply.authorDisplayName,
-              authorAvatarUrl: reply.authorAvatarUrl,
-            })),
-            ...localReplies,
-          ].reduce<{
-            createdAt: number;
-            authorMemberId?: string;
-            authorDisplayName?: string;
-            authorAvatarUrl?: string | null;
-          } | null>((latest, reply) => (
-            !latest || reply.createdAt >= latest.createdAt ? reply : latest
-          ), null);
-          const latestReplyAuthor = latestReply
-            ? resolveCommentAuthor(latestReply.authorMemberId)
-            : null;
-          const latestReplyAuthorDisplayName = latestReply?.authorDisplayName?.trim()
-            || latestReplyAuthor?.displayName?.trim()
-            || '?';
-          const latestReplyAuthorAvatarUrl = latestReply?.authorAvatarUrl?.trim()
-            || latestReplyAuthor?.avatarUrl?.trim()
-            || undefined;
+          const replyCount = persistedReplies.length + localReplies.length;
           const dropClass = dragState?.overId === comment.id &&
             dragState.draggingId !== comment.id &&
             dragState.edge
@@ -5035,36 +5149,33 @@ export function CommentSidePanel({
             dropClass.trim(),
           ].filter(Boolean).join(' ');
           const anchorLabel = commentDisplayLabel(comment, t);
-          const num = displayCommentNumber(comment, index);
+          const num = commentNumbers.get(comment.id);
           return (
             <article
               key={comment.id}
               className={cardClasses}
               data-testid="comment-side-item"
+              data-comment-card=""
              data-comment-id={comment.id}
+             data-comment-hovered={hoveredCommentId === comment.id ? '' : undefined}
              aria-current={active ? 'true' : undefined}
              tabIndex={0}
              role="button"
             aria-label={`${authorDisplayName || t('chat.comments.targetArea')}: ${comment.note}`}
              onDragOver={(event) => handleDragOver(event, comment.id)}
              onDrop={(event) => handleDrop(event, comment.id)}
+             onPointerEnter={(event) => {
+               if (event.pointerType !== 'touch') onCommentHover?.(comment.id, true);
+             }}
+             onPointerLeave={() => onCommentHover?.(comment.id, false)}
               onClick={() => onReply(comment)}
               onKeyDown={(event) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return;
+                if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
                 event.preventDefault();
                 onReply(comment);
               }}
             >
               <header className="comment-card-header">
-                {sendable ? (
-                  <input
-                    type="checkbox"
-                    aria-label={t('chat.comments.select')}
-                    checked={selected}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={() => onToggleSelect(comment.id)}
-                  />
-                ) : null}
                <span className="comment-card-meta-stack">
                  <span
                    className="avatar mini comment-card-avatar"
@@ -5072,19 +5183,7 @@ export function CommentSidePanel({
                    aria-hidden="true"
                  >
                    {commentAuthorInitials(authorDisplayName)}
-                   {(comment.authorAvatarUrl || author?.avatarUrl) ? (
-                     <img
-                       className="comment-user-avatar-image"
-                       src={comment.authorAvatarUrl || author?.avatarUrl || undefined}
-                       alt=""
-                       onError={(event) => {
-                         event.currentTarget.hidden = true;
-                       }}
-                       onLoad={(event) => {
-                         event.currentTarget.hidden = false;
-                       }}
-                     />
-                   ) : null}
+                   <CommentAuthorAvatarImage src={comment.authorAvatarUrl || author?.avatarUrl} />
                  </span>
                 <span className="comment-card-meta-lines">
                   <strong className="comment-card-author">
@@ -5095,12 +5194,12 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                <span className="comment-card-header-actions">
+                <span className="comment-card-header-actions" data-comment-hover-actions="">
                   {onChangeCommentStatus && (!canChangeCommentStatus || canChangeCommentStatus(comment)) ? (
                     isResolved ? (
                       <button
                         type="button"
-                        className="icon-btn"
+                        data-comment-action=""
                         aria-label={t('chat.comments.reopen')}
                         title={t('chat.comments.reopen')}
                         onClick={(event) => {
@@ -5113,7 +5212,7 @@ export function CommentSidePanel({
                     ) : (
                       <button
                         type="button"
-                        className="icon-btn"
+                        data-comment-action=""
                         aria-label={t('chat.comments.markResolved')}
                         title={t('chat.comments.markResolved')}
                         onClick={(event) => {
@@ -5121,14 +5220,14 @@ export function CommentSidePanel({
                           void onChangeCommentStatus(comment.id, 'resolved');
                         }}
                       >
-                        <Icon name="check" size={14} />
+                        <RemixIcon name="checkbox-circle-line" size={14} />
                       </button>
                     )
                   ) : null}
                   {onDeleteComment && (!canDeleteComment || canDeleteComment(comment)) ? (
                     <button
                       type="button"
-                      className="icon-btn danger"
+                      data-comment-action=""
                       aria-label={t('chat.comments.deleteComment')}
                       title={t('chat.comments.deleteComment')}
                       onClick={(event) => {
@@ -5139,10 +5238,20 @@ export function CommentSidePanel({
                       <Icon name="trash" size={14} />
                     </button>
                   ) : null}
+                  {sendable ? (
+                    <input
+                      type="checkbox"
+                      aria-label={t('chat.comments.select')}
+                      title={t('chat.comments.select')}
+                      checked={selected}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={() => onToggleSelect(comment.id)}
+                    />
+                  ) : null}
                 </span>
                 {isResolved ? (
                   <span className="comment-status">
-                    <Icon name="check" size={11} />
+                    <RemixIcon name="checkbox-circle-line" size={11} />
                     {t('chat.comments.resolved')}
                   </span>
                 ) : null}
@@ -5273,104 +5382,33 @@ export function CommentSidePanel({
                   })}
                 </div>
               ) : null}
-              <div className="comment-card-footer-row">
-              <button
-                type="button"
-                className="comment-anchor"
-                  title={`${comment.filePath} \u00b7 ${anchorLabel} \u00b7 ${comment.label || comment.elementId}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onReply(comment);
-                }}
-              >
-                <Icon name="mouse-pointer" size={12} />
-                  <span>{`#${num} \u00b7 ${comment.filePath} \u00b7 ${anchorLabel} \u00b7 ${comment.label || comment.elementId}`}</span>
-              </button>
-                {canReply ? (
-                  <button
-                    type="button"
-                    className="comment-card-user-inline"
-                    aria-label={t('chat.comments.reply')}
-                    title={t('chat.comments.reply')}
-                    onClick={(event) => {
-                      //event.stopPropagation();
-                      // setReplyEditorId((current) =>
-                      //   current === comment.id ? null : comment.id,
-                     // );
-                   }}
-                 >
-                  {latestReply ? (
-                    <span
-                      className="avatar mini"
-                      style={{ background: avatarColorForDisplayName(latestReplyAuthorDisplayName) }}
-                      aria-hidden="true"
-                    >
-                      {commentAuthorInitials(latestReplyAuthorDisplayName)}
-                      {latestReplyAuthorAvatarUrl ? (
-                        <img
-                          className="comment-user-avatar-image"
-                          src={latestReplyAuthorAvatarUrl}
-                          alt=""
-                          onError={(event) => {
-                            event.currentTarget.hidden = true;
-                          }}
-                          onLoad={(event) => {
-                            event.currentTarget.hidden = false;
-                          }}
-                        />
-                      ) : null}
-                    </span>
-                  ) : null}
-                  <Icon name="message-square" size={12} />
-                  <span>{t('chat.comments.nReplies', { n: persistedReplies.length + localReplies.length })}</span>
-                 </button>
-               ) : (
-                 <span className="comment-card-user-inline">
-                  {latestReply ? (
-                    <span
-                      className="avatar mini"
-                      style={{ background: avatarColorForDisplayName(latestReplyAuthorDisplayName) }}
-                      aria-hidden="true"
-                    >
-                      {commentAuthorInitials(latestReplyAuthorDisplayName)}
-                      {latestReplyAuthorAvatarUrl ? (
-                        <img
-                          className="comment-user-avatar-image"
-                          src={latestReplyAuthorAvatarUrl}
-                          alt=""
-                          onError={(event) => {
-                            event.currentTarget.hidden = true;
-                          }}
-                          onLoad={(event) => {
-                            event.currentTarget.hidden = false;
-                          }}
-                        />
-                      ) : null}
-                    </span>
-                  ) : null}
-                  <Icon name="message-square" size={12} />
-                  <span>{t('chat.comments.nReplies', { n: persistedReplies.length + localReplies.length })}</span>
+              <footer className="comment-card-footer-row">
+                <span className="comment-anchor" title={`${comment.filePath} · ${anchorLabel}`}>
+                  <Icon name="mouse-pointer" size={12} />
+                  {num === undefined ? null : <span className="comment-card-pin">{`#${num} ·`}</span>}
+                  <span className="comment-card-file">{comment.filePath}</span>
+                  <span className="comment-card-target">{`· ${anchorLabel}`}</span>
+                </span>
+                {replyCount > 0 ? (
+                  <span className="comment-card-user-inline">
+                    <RemixIcon name="question-answer-line" size={12} />
+                    <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
-                )}
-              </div>
-              <footer className="comment-card-footer">
-                {allowSendToChat ? (
-                  <button
-                    type="button"
-                    disabled={sending || sendDisabled || !canSend(comment)}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (onSendComment) {
-                        void onSendComment(comment);
-                      } else {
-                        onReply(comment);
-                      }
-                    }}
-                  >
-                    <Icon name="message-square" size={12} />
-                    {t('chat.comments.sendToChat')}
-                  </button>
                 ) : null}
+                <button
+                  type="button"
+                  data-comment-action=""
+                  aria-label={t('chat.comments.sendToChat')}
+                  title={sendDisabledReason || t('chat.comments.sendToChat')}
+                  disabled={!allowSendToChat || sending || sendDisabled || !canSend(comment)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (onSendComment) void onSendComment(comment);
+                    else onReply(comment);
+                  }}
+                >
+                  <RemixIcon name="chat-ai-line" size={16} />
+                </button>
               </footer>
             </article>
           );
@@ -5390,6 +5428,7 @@ export function CommentSidePanel({
               title={sendDisabled ? sendDisabledReason : undefined}
               onClick={() => void onSendSelected()}
             >
+              <RemixIcon name="chat-ai-line" size={16} />
               {sending
                 ? t('chat.comments.sending')
                 : queueOnSend
@@ -5467,6 +5506,8 @@ export function computeReorderedSortKey(
 }
 
 function CommentSideDock({
+  id,
+  resizeHandle,
   comments,
   projectId,
   selectedIds,
@@ -5501,8 +5542,12 @@ function CommentSideDock({
   currentFilePath,
   lockCurrentPageOnly = false,
   onVisibleCommentIdsChange,
+  hoveredCommentId,
+  onCommentHover,
   composer,
-}: {
+}: CommentHoverProps & {
+  id?: string;
+  resizeHandle?: ReactNode;
   comments: PreviewComment[];
   replyComments?: PreviewComment[];
   projectId?: string;
@@ -5545,9 +5590,11 @@ function CommentSideDock({
 }) {
   return (
     <div
+      id={id}
       className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
       data-testid="comment-side-dock"
     >
+      {resizeHandle}
       <CommentSidePanel
        comments={comments}
        replyComments={replyComments}
@@ -5555,6 +5602,8 @@ function CommentSideDock({
         currentFilePath={currentFilePath}
         lockCurrentPageOnly={lockCurrentPageOnly}
         onVisibleCommentIdsChange={onVisibleCommentIdsChange}
+        hoveredCommentId={hoveredCommentId}
+        onCommentHover={onCommentHover}
        selectedIds={selectedIds}
         activeCommentId={activeCommentId}
         collapsed={collapsed}
@@ -6308,7 +6357,7 @@ function anchorStateLabel(state: PreviewCommentAnchorState): string {
 function CommentPreviewOverlays({
   comments,
   markerNumbers,
-  provisionalPinNumber,
+  resolveAuthor,
   liveTargets,
   hoveredTarget,
   hoveredPodMemberId,
@@ -6324,16 +6373,14 @@ function CommentPreviewOverlays({
   driftLadder = false,
   currentVersion,
   onLostAnchors,
-  onOpenComment,
-}: {
+  onToggleComment,
+  hoveredCommentId,
+  onCommentHover,
+}: CommentHoverProps & {
   comments: PreviewComment[];
-  /** Creation-order pin numbers preserved when search/filtering narrows the
-   *  marker list, so legacy comments without `pinSeq` keep stable labels. */
+  /** Task pin numbers, including those hidden by the current file or filter. */
   markerNumbers?: ReadonlyMap<string, number>;
-  /** Next pin number for a brand-new comment. Computed by the caller over the
-   *  file's comments across ALL statuses (see `provisionalNextPinNumber`) —
-   *  wider than `comments`, which carries only the open ones the canvas pins. */
-  provisionalPinNumber: number;
+  resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null;
   liveTargets: Map<string, PreviewCommentSnapshot>;
   hoveredTarget: PreviewCommentSnapshot | null;
   hoveredPodMemberId: string | null;
@@ -6354,23 +6401,14 @@ function CommentPreviewOverlays({
   /** Team collaboration: persist the durable `lost` capture (last-good position) so the
    *  ghost pin survives reload. Only fires in drift-ladder mode. */
   onLostAnchors?: (writeBacks: AnchorWriteBack[]) => void;
-  onOpenComment: (comment: PreviewComment, snapshot: PreviewCommentSnapshot) => void;
+  onToggleComment: (comment: PreviewComment, snapshot: PreviewCommentSnapshot) => void;
 }) {
   const overlayOffset = useMemo(() => ({ x: offsetX, y: offsetY }), [offsetX, offsetY]);
   const visibleComments = useMemo(
     () =>
       comments
         .map((comment, globalIndex) => {
-          // recvq5BVsolIxi: the server-assigned pin_seq is the source of
-          // truth (stable across edits, reconciled across devices); a
-          // comment that doesn't carry one yet (a legacy row from before
-          // this field existed, or a test fixture) falls back to its index
-          // in `comments` — which the caller passes in stable CREATION
-          // order (see FileViewer's creationSortedSideComments), so the
-          // fallback matches exactly what `pinSeq` would have assigned.
-          const markerNumber =
-            markerNumbers?.get(comment.id)
-            ?? (typeof comment.pinSeq === 'number' ? comment.pinSeq : globalIndex + 1);
+          const markerNumber = markerNumbers?.get(comment.id) ?? comment.taskPinNumber ?? globalIndex + 1;
           if (driftLadder) {
             // Keep stale/lost comments and carry their state so the marker can
             // badge them, instead of silently dropping a drifted anchor.
@@ -6413,12 +6451,9 @@ function CommentPreviewOverlays({
     for (const writeBack of fresh) persistedLostRef.current.add(writeBack.commentId);
     onLostAnchors(fresh);
   }, [driftLadder, onLostAnchors, visibleComments]);
-  // `onOpenComment` is an inline arrow from the parent (new identity every
-  // render), so read it through a ref to keep the saved-marker memo below from
-  // busting. The closure only calls stable state setters, so a current ref read
-  // is always correct.
-  const onOpenCommentRef = useRef(onOpenComment);
-  onOpenCommentRef.current = onOpenComment;
+  // Read the latest callback without rebuilding all pins on each parent render.
+  const onToggleCommentRef = useRef(onToggleComment);
+  onToggleCommentRef.current = onToggleComment;
   // Memoize the saved-marker subtree. While the user draws a pod lasso,
   // `strokePoints` updates on every pointermove and re-renders this overlay;
   // without this, every saved marker (bounds + JSX) was rebuilt each frame.
@@ -6430,6 +6465,8 @@ function CommentPreviewOverlays({
         const bounds = overlayBoundsFromSnapshot(snapshot, scale, overlayOffset);
         const label = commentTargetDisplayName(comment);
         const drifted = anchorState !== 'anchored';
+        const author = resolveAuthor(comment.authorMemberId);
+        const authorName = comment.authorDisplayName?.trim() || author?.displayName || '';
         return (
           <div
             key={comment.id}
@@ -6442,21 +6479,26 @@ function CommentPreviewOverlays({
             }}
             data-testid={`comment-saved-marker-${comment.elementId}`}
             data-anchor-state={anchorState}
-            onClick={() => onOpenCommentRef.current(comment, snapshot)}
+            onClick={() => onToggleCommentRef.current(comment, snapshot)}
           >
             <div className="comment-saved-outline" />
             <button
               type="button"
               className="comment-saved-pin"
+              aria-expanded={comment.id === activeExistingCommentId}
+              data-comment-hovered={hoveredCommentId === comment.id ? '' : undefined}
               style={{
                 ...savedCommentPinStyle(snapshot, scale),
-                background: avatarColorForDisplayName(comment.authorDisplayName?.trim() || '?'),
-                ...(comment.id === activeExistingCommentId ? { borderColor: '#d96a46' } : null),
+                background: avatarColorForDisplayName(authorName),
               }}
               onClick={(event) => {
                 event.stopPropagation();
-                onOpenCommentRef.current(comment, snapshot);
+                onToggleCommentRef.current(comment, snapshot);
               }}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== 'touch') onCommentHover(comment.id, true);
+              }}
+              onPointerLeave={() => onCommentHover(comment.id, false)}
               title={
                 drifted
                   ? `${markerNumber}. ${label} · ${anchorStateLabel(anchorState)}`
@@ -6464,25 +6506,13 @@ function CommentPreviewOverlays({
               }
               aria-label={`Open comment for ${label}`}
             >
-              {commentAuthorInitials(comment.authorDisplayName?.trim() || '?')}
-              {comment.authorAvatarUrl ? (
-                <img
-                  className="comment-user-avatar-image"
-                  src={comment.authorAvatarUrl}
-                  alt=""
-                  onError={(event) => {
-                    event.currentTarget.hidden = true;
-                  }}
-                  onLoad={(event) => {
-                    event.currentTarget.hidden = false;
-                  }}
-                />
-              ) : null}
+              <span aria-hidden="true">{commentAuthorInitials(authorName)}</span>
+              <CommentAuthorAvatarImage src={comment.authorAvatarUrl?.trim() || author?.avatarUrl} />
             </button>
           </div>
         );
       }),
-     [visibleComments, scale, overlayOffset, activeExistingCommentId],
+     [visibleComments, scale, overlayOffset, activeExistingCommentId, resolveAuthor, hoveredCommentId, onCommentHover],
   );
   const targetOverlay = activeTarget ?? hoveredTarget;
   return (
@@ -6551,15 +6581,14 @@ function retainCommentHoverPoint(
   current: PreviewCommentSnapshot,
   refreshed: PreviewCommentSnapshot,
 ): PreviewCommentSnapshot {
-  if (
-    current.elementId !== refreshed.elementId
-    || refreshed.hoverPoint
-    || !current.hoverPoint
-  ) {
-    return refreshed;
-  }
+  if (current.elementId !== refreshed.elementId) return refreshed;
+  const interactionSteps = refreshed.position.interactionSteps ?? current.position.interactionSteps;
+  const next = interactionSteps && !refreshed.position.interactionSteps
+    ? { ...refreshed, position: { ...refreshed.position, interactionSteps } }
+    : refreshed;
+  if (refreshed.hoverPoint || !current.hoverPoint) return next;
   return {
-    ...refreshed,
+    ...next,
     hoverPoint: {
       x: current.hoverPoint.x + refreshed.position.x - current.position.x,
       y: current.hoverPoint.y + refreshed.position.y - current.position.y,
@@ -8837,6 +8866,16 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const urlPreviewLoadedKeysRef = useRef<Set<string>>(new Set());
   const [urlPreviewFirstLoadPending, setUrlPreviewFirstLoadPending] = useState(false);
   const [boardMode, setBoardMode] = useState(false);
+  const [hiddenCommentIds, setHiddenCommentIds] = useState<ReadonlySet<string> | null>(null);
+  const [commentFocus, setCommentFocus] = useState<{
+    id: string;
+    comment: PreviewComment;
+    fallback: PreviewCommentSnapshot | null;
+  } | null>(null);
+  const commentFocusRef = useRef(commentFocus);
+  const commentFocusPrefix = useId();
+  const commentFocusSerial = useRef(0);
+  commentFocusRef.current = commentFocus;
   const [commentPanelOpen, setCommentPanelOpen] = useState(false);
   const commentPanelToggleRef = useRef<HTMLButtonElement | null>(null);
   const commentPanelReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -9701,6 +9740,13 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     }, HOVER_CARD_DISMISS_DELAY_MS);
   }, []);
   const [hoveredPodMemberId, setHoveredPodMemberId] = useState<string | null>(null);
+  const [hoveredCommentId, setHoveredCommentId] = useState<string | null>(null);
+  const handleCommentHover = useCallback((commentId: string, hovered: boolean) => {
+    setHoveredCommentId((current) => {
+      if (hovered) return commentId;
+      return current === commentId ? null : current;
+    });
+  }, []);
   // If the card unmounts for any other reason while the pointer is still over
   // it (its onMouseLeave never fires), drop the pin so later leaves dismiss
   // normally instead of being swallowed forever.
@@ -9849,10 +9895,23 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [shareGuideToast, setShareGuideToast] = useState<string | null>(null);
   const [selectedSideCommentIds, setSelectedSideCommentIds] = useState<Set<string>>(() => new Set());
   const [commentSidePanelCollapsed, setCommentSidePanelCollapsed] = useState(false);
+  const commentDockId = useId();
+  const [preferredCommentDockWidth, setPreferredCommentDockWidth] = useState(COMMENT_SIDE_DOCK_WIDTH);
+  const [draftCommentDockWidth, setDraftCommentDockWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!workspaceActive || !commentPanelOpen) return;
+    let width = commentDockWidths.get(projectId) ?? COMMENT_SIDE_DOCK_WIDTH;
+    try {
+      const saved = Number(window.sessionStorage.getItem(commentDockWidthStorageKey(projectId)));
+      if (Number.isFinite(saved) && saved >= COMMENT_SIDE_DOCK_MIN_WIDTH) width = Math.round(saved);
+    } catch { /* Session storage may be unavailable. */ }
+    setPreferredCommentDockWidth(width);
+  }, [commentPanelOpen, projectId, workspaceActive]);
   const [commentPanelVisibleCommentIds, setCommentPanelVisibleCommentIds] =
     useState<ReadonlySet<string> | null>(null);
   const handleCommentPanelVisibleIdsChange = useCallback(
     (commentIds: ReadonlySet<string>) => {
+      setHoveredCommentId((current) => current && !commentIds.has(current) ? null : current);
       setCommentPanelVisibleCommentIds((current) => {
         if (current === commentIds) return current;
         if (current && current.size === commentIds.size) {
@@ -9871,65 +9930,20 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     [],
   );
   const [strokePoints, setStrokePoints] = useState<StrokePoint[]>([]);
+  const clearBoardComposer = useCallback(() => {
+    resumedCommentDraftRef.current = null;
+    commentFocusRef.current = null;
+    setCommentFocus(null);
+    setActiveCommentTarget(null);
+    setHoveredCommentTarget(null);
+    setHoveredPodMemberId(null);
+    setActivePreviewCommentId(null);
+    setCommentDraft('');
+    setQueuedBoardNotes([]);
+    setActiveCommentExistingAttachments([]);
+    setStrokePoints([]);
+  }, []);
   const previewStateKey = `${projectId}:${file.name}`;
-  // Reserve the dock track from the first open render so preview sizing
-  // agrees with the flush, divider-separated CSS layout.
-  const localCommentSideDockActive = commentPanelOpen;
-  const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, {
-    boardMode: localCommentSideDockActive,
-    sidePanelCollapsed: commentSidePanelCollapsed,
-    viewport: previewViewport,
-  });
-  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, {
-    boardMode: localCommentSideDockActive,
-    sidePanelCollapsed: commentSidePanelCollapsed,
-    viewport: previewViewport,
-  });
-  useEffect(() => {
-    if (
-      previewViewport !== 'desktop' ||
-      zoomMode !== 'auto' ||
-      previewMeasurementInteractionActive
-    ) {
-      return;
-    }
-    const nextWidth = boardPreviewCanvasSize?.width;
-    const previousWidth = lastAutoFitCanvasWidthRef.current;
-    if (typeof nextWidth === 'number' && Number.isFinite(nextWidth)) {
-      // Growing the canvas (e.g. collapsing the chat rail, per rec:recvq6WoJUvRXl)
-      // can otherwise get stuck at the OLD, narrower-canvas zoom forever: the
-      // in-iframe measurement bridge (srcdoc.ts injectPreviewContentSizeBridge)
-      // reads document.documentElement/body scrollWidth/clientWidth, all of
-      // which are bounded below by the iframe's OWN current rendered viewport
-      // width (html/body fill at least 100% of the viewport by default). That
-      // viewport width is itself `canvasWidth / previewScale` from the
-      // PREVIOUS auto-fit pass, so once the previous scale already implies a
-      // viewport wide enough to contain the real content, the measurement
-      // just reports that residual viewport size right back — self-confirming
-      // the stale scale even after the canvas grows and could fit a larger,
-      // more useful zoom. Dropping the cached content width forces a fresh
-      // measurement this pass at zoom=100% (viewport := canvasWidth exactly),
-      // which cannot be contaminated by a previous scale. Only doing this on
-      // GROW avoids an extra flash-to-100% on every manual drag-resize tick
-      // when the canvas shrinks — that direction already self-corrects,
-      // because the previous scale's implied viewport dips below the
-      // content's real width and the measurement naturally reports the
-      // content's true, uncontaminated extent.
-      if (previousWidth !== null && nextWidth > previousWidth) {
-        setDesktopPreviewContentWidth(null);
-      }
-      lastAutoFitCanvasWidthRef.current = nextWidth;
-    }
-    scheduleDesktopPreviewContentMeasure();
-  }, [
-    boardPreviewCanvasSize?.width,
-    boardPreviewCanvasSize?.height,
-    previewMeasurementInteractionActive,
-    previewViewport,
-    scheduleDesktopPreviewContentMeasure,
-    zoomMode,
-  ]);
-
   function deploymentMapForCurrentFile(items: WebDeploymentInfo[]) {
     const next: Partial<Record<WebDeployProviderId, WebDeploymentInfo>> = {};
     for (const option of DEPLOY_PROVIDER_OPTIONS) {
@@ -10073,7 +10087,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [speakerNotesSaving, setSpeakerNotesSaving] = useState(false);
   const [speakerNotesStatus, setSpeakerNotesStatus] = useState<'saved' | 'error' | null>(null);
   const speakerNotesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
 const shareRef = useRef<HTMLDivElement | null>(null);
   const reviewMenuRef = useRef<HTMLDivElement | null>(null);
   const pixsoMenuRef = useRef<HTMLDivElement | null>(null);
@@ -10414,6 +10427,107 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return sourceLooksLikeDeckPreview(s);
   }, [routingHtmlSource]);
   const effectiveDeck = isDeck || (!passiveLargeHtmlPreview && looksLikeDeck);
+  const showDeckNavigation = effectiveDeck && (slideState === null || slideState.count > 0);
+  const activeDeckSlideIndex =
+    slideState?.active ??
+    htmlPreviewSlideState.get(previewStateKey)?.active ??
+    0;
+  const deckSlideCount =
+    slideState?.count ??
+    htmlPreviewSlideState.get(previewStateKey)?.count ??
+    0;
+  const speakerNotes = useMemo(
+    () => extractSpeakerNotesFromHtml(source, deckSlideCount),
+    [source, deckSlideCount],
+  );
+  const showSpeakerNotesPanel = source !== null && effectiveDeck && mode === 'preview';
+  const activeSpeakerNote = speakerNotes[activeDeckSlideIndex] ?? '';
+  const deckSlideTotal = Math.max(deckSlideCount, speakerNotes.length, showDeckNavigation ? 1 : 0);
+  // Independent of the rail's lazy per-slide documents so a collapsed rail
+  // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
+  const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
+  const localCommentSideDockActive = commentPanelOpen;
+  const commentThumbnailRailWidth = showDeckThumbnailRail && !deckThumbnailsCollapsed
+    ? (previewViewport === 'desktop' ? 194 : 56)
+    : 0;
+  const maxCommentDockWidth = Math.max(
+    COMMENT_SIDE_DOCK_MIN_WIDTH,
+    Math.floor((previewBodySize?.width ?? COMMENT_SIDE_DOCK_WIDTH + COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH)
+      - commentThumbnailRailWidth - COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH),
+  );
+  const commentDockWidth = Math.min(draftCommentDockWidth ?? preferredCommentDockWidth, maxCommentDockWidth);
+  // Keep the CSS grid track and the preview's scale calculations in sync.
+  const commentLayout = {
+    boardMode: localCommentSideDockActive,
+    sidePanelCollapsed: commentSidePanelCollapsed,
+    sidePanelWidth: commentDockWidth,
+    thumbnailRailWidth: commentThumbnailRailWidth,
+  };
+  const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
+  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, commentLayout);
+  const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
+  const canResizeCommentDock = workspaceActive && commentPanelOpen && !commentSidePanelCollapsed
+    && !boardSideDockStacked && !inTabPresent && !manualEditMode && mode === 'preview';
+  useLayoutEffect(() => {
+    if (!canResizeCommentDock) setDraftCommentDockWidth(null);
+  }, [canResizeCommentDock]);
+
+  function finishCommentDockResize(width: number | null) {
+    setDraftCommentDockWidth(null);
+    if (width === null) return;
+    setPreferredCommentDockWidth(width);
+    try {
+      window.sessionStorage.setItem(commentDockWidthStorageKey(projectId), String(width));
+    } catch {
+      commentDockWidths.set(projectId, width);
+    }
+  }
+
+  useEffect(() => {
+    if (
+      previewViewport !== 'desktop' ||
+      zoomMode !== 'auto' ||
+      previewMeasurementInteractionActive
+    ) {
+      return;
+    }
+    const nextWidth = boardPreviewCanvasSize?.width;
+    const previousWidth = lastAutoFitCanvasWidthRef.current;
+    if (typeof nextWidth === 'number' && Number.isFinite(nextWidth)) {
+      // Growing the canvas (e.g. collapsing the chat rail, per rec:recvq6WoJUvRXl)
+      // can otherwise get stuck at the OLD, narrower-canvas zoom forever: the
+      // in-iframe measurement bridge (srcdoc.ts injectPreviewContentSizeBridge)
+      // reads document.documentElement/body scrollWidth/clientWidth, all of
+      // which are bounded below by the iframe's OWN current rendered viewport
+      // width (html/body fill at least 100% of the viewport by default). That
+      // viewport width is itself `canvasWidth / previewScale` from the
+      // PREVIOUS auto-fit pass, so once the previous scale already implies a
+      // viewport wide enough to contain the real content, the measurement
+      // just reports that residual viewport size right back — self-confirming
+      // the stale scale even after the canvas grows and could fit a larger,
+      // more useful zoom. Dropping the cached content width forces a fresh
+      // measurement this pass at zoom=100% (viewport := canvasWidth exactly),
+      // which cannot be contaminated by a previous scale. Only doing this on
+      // GROW avoids an extra flash-to-100% on every manual drag-resize tick
+      // when the canvas shrinks — that direction already self-corrects,
+      // because the previous scale's implied viewport dips below the
+      // content's real width and the measurement naturally reports the
+      // content's true, uncontaminated extent.
+      if (previousWidth !== null && nextWidth > previousWidth) {
+        setDesktopPreviewContentWidth(null);
+      }
+      lastAutoFitCanvasWidthRef.current = nextWidth;
+    }
+    scheduleDesktopPreviewContentMeasure();
+  }, [
+    boardPreviewCanvasSize?.width,
+    boardPreviewCanvasSize?.height,
+    previewMeasurementInteractionActive,
+    previewViewport,
+    scheduleDesktopPreviewContentMeasure,
+    zoomMode,
+  ]);
+
   const previewZoomPercent = resolveDesktopPreviewZoomPercent({
     zoomMode,
     viewport: previewViewport,
@@ -10483,22 +10597,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         y: overlayPreviewTransform.offsetY,
       };
   const commentOverlayBounds = inTabPresent ? presentStageSize : previewBodySize;
-  const showDeckNavigation = effectiveDeck && (slideState === null || slideState.count > 0);
-  const activeDeckSlideIndex =
-    slideState?.active ??
-    htmlPreviewSlideState.get(previewStateKey)?.active ??
-    0;
-  const deckSlideCount =
-    slideState?.count ??
-    htmlPreviewSlideState.get(previewStateKey)?.count ??
-    0;
-  const speakerNotes = useMemo(
-    () => extractSpeakerNotesFromHtml(source, deckSlideCount),
-    [source, deckSlideCount],
-  );
-  const showSpeakerNotesPanel = source !== null && effectiveDeck && mode === 'preview';
-  const activeSpeakerNote = speakerNotes[activeDeckSlideIndex] ?? '';
-  const deckSlideTotal = Math.max(deckSlideCount, speakerNotes.length, showDeckNavigation ? 1 : 0);
   // Fire the deck_viewer surface_view once per opened artifact, the first time
   // its HTML is recognized as a slide deck and the slide chrome mounts. This is
   // the entry/denominator for the deck experience funnel. Keyed by
@@ -10923,9 +11021,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     frame?.contentWindow?.postMessage({ type: 'od:preview-base-scope-probe' }, '*');
     return () => window.removeEventListener('message', onMessage);
   }, [projectId, urlPreviewBaseIdentity, workspaceActive]);
-  const postPreviewBaseUpdate = useCallback((href: string) => {
+  const postPreviewBaseUpdate = useCallback((href: string, target?: HTMLIFrameElement) => {
     const requestId = `preview-base-${Date.now()}`;
     const message = { type: 'od:preview-base-update', requestId, href };
+    if (target) {
+      target.contentWindow?.postMessage(message, '*');
+      return;
+    }
     const frames = viewerRootRef.current?.querySelectorAll('iframe') ?? [];
     for (const frame of frames) frame.contentWindow?.postMessage(message, '*');
     const presenter = presenterWindowRef.current;
@@ -11360,21 +11462,24 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ?? previewRuntimeUrl(projectRawUrl(projectId, baseDirFor(file.name), workspaceContext));
   const srcDocBaseSelectionIdentity = [
     srcDocPreviewBaseIdentity,
-    sourceSnapshotRefreshKey,
+    transportSourceSnapshotRefreshKey,
     reloadKey,
     transportPreviewMeasurementDocumentEpoch,
     effectiveDeck ? 'deck' : 'html',
     previewSource === null ? 'pending' : previewSourceFingerprint(previewSource),
-    srcDocBaseSeedHref,
   ].join('\0');
-  const srcDocBaseSelectionRef = useRef({ identity: '', href: srcDocBaseSeedHref });
-  if (srcDocBaseSelectionRef.current.identity !== srcDocBaseSelectionIdentity) {
+  const srcDocBaseSelectionRef = useRef({ identity: '', seedHref: srcDocBaseSeedHref, href: srcDocBaseSeedHref });
+  const previousSrcDocBase = srcDocBaseSelectionRef.current;
+  const sameSrcDocBaseDocument = previousSrcDocBase.identity === srcDocBaseSelectionIdentity;
+  if (!sameSrcDocBaseDocument || previousSrcDocBase.seedHref !== srcDocBaseSeedHref) {
     const active = activeSrcDocPreviewBaseRef.current;
+    const scopedHref = active?.identity === srcDocPreviewBaseIdentity ? active.scope.href : null;
+    // Update a late base in the running comment document so its scroll and bridge state survive.
+    const keepCommentDocument = sameSrcDocBaseDocument && boardMode && scopedHref !== null;
     srcDocBaseSelectionRef.current = {
       identity: srcDocBaseSelectionIdentity,
-      href: active?.identity === srcDocPreviewBaseIdentity
-        ? active.scope.href
-        : srcDocBaseSeedHref,
+      seedHref: srcDocBaseSeedHref,
+      href: keepCommentDocument ? previousSrcDocBase.href : (scopedHref ?? srcDocBaseSeedHref),
     };
   }
   // A replacement capability updates the already-running document through
@@ -11385,6 +11490,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     auxiliarySrcDocPreviewBase?.identity === srcDocPreviewBaseIdentity
       ? auxiliarySrcDocPreviewBase.href
       : srcDocBaseHref;
+  const liveSrcDocBaseHref = latestSrcDocPreviewBaseHref !== srcDocBaseHref ? latestSrcDocPreviewBaseHref : null;
+  useEffect(() => {
+    if (!workspaceActive || !liveSrcDocBaseHref) return;
+    const frame = srcDocPreviewIframeRef.current;
+    if (frame) postPreviewBaseUpdate(liveSrcDocBaseHref, frame);
+    const presentFrame = presentIframeRef.current;
+    if (inTabPresent && presentFrame) postPreviewBaseUpdate(liveSrcDocBaseHref, presentFrame);
+  }, [inTabPresent, liveSrcDocBaseHref, postPreviewBaseUpdate, workspaceActive]);
   const srcDocTransportIdentity = [
     srcDocPreviewBaseIdentity,
     transportSourceSnapshotRefreshKey,
@@ -11566,6 +11679,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!workspaceActive) return;
     const win = target?.contentWindow;
     if (!win) return;
+    if (target && target === srcDocPreviewIframeRef.current && liveSrcDocBaseHref) {
+      postPreviewBaseUpdate(liveSrcDocBaseHref, target);
+    }
     const verified = verifiedSrcDocTransportRef.current;
     if (
       target === srcDocPreviewIframeRef.current
@@ -11599,8 +11715,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     boardMode,
     boardTool,
     inspectMode,
+    liveSrcDocBaseHref,
     manualEditMode,
     postAndConsumePreviewRuntimeState,
+    postPreviewBaseUpdate,
     postPreviewObservabilityHostState,
     selectedManualEditTarget?.id,
     workspaceActive,
@@ -11617,7 +11735,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const presentationSrcDoc = useMemo(
     () => (deckVisualSource && inTabPresent ? buildSrcdoc(deckVisualSource, {
       deck: effectiveDeck,
-      baseHref: latestSrcDocPreviewBaseHref,
+      baseHref: srcDocBaseHref,
       initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
       hideDeckChrome: effectiveDeck,
       deckClickNavigation: effectiveDeck,
@@ -11631,7 +11749,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       projectId,
       file.name,
       previewStateKey,
-      latestSrcDocPreviewBaseHref,
+      srcDocBaseHref,
     ],
   );
   // Per-slide thumbnail documents are built lazily by DeckThumbnailRail, one
@@ -12841,9 +12959,56 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     selectedManualEditTargetIdRef.current = selectedManualEditTarget?.id ?? null;
   }, [selectedManualEditTarget?.id]);
 
+  const watchedCommentAnchors = useMemo(() => ({
+    type: 'od:comment-watch-anchors',
+    comments: previewComments
+      .filter((comment) => comment.filePath === file.name && !comment.parentId)
+      .map(({ id, elementId, selector, position }) => ({
+        id, elementId, selector, interactionSteps: position.interactionSteps,
+      })),
+  }), [file.name, previewComments]);
+
+  useEffect(() => {
+    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview)) return;
+    const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+    frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
+  }, [boardMode, inTabPresent, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
+
+  useEffect(() => {
+    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview)) return;
+    const { id, comment } = commentFocus;
+    let sentTo: Window | null = null;
+    const sendFocus = () => {
+      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      const target = frame?.contentWindow ?? null;
+      if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
+      sentTo = target;
+      target?.postMessage({
+        type: 'od:comment-focus',
+        requestId: id,
+        elementId: comment.elementId,
+        selector: comment.selector,
+        anchorOffset: { x: comment.position.mx ?? 0, y: comment.position.my ?? 0 },
+        interactionSteps: comment.position.interactionSteps,
+      }, '*');
+    };
+    sendFocus();
+    // The srcDoc transport can still be writing the artboard when the user
+    // opens a card. The bridge deduplicates requests within each document.
+    const timer = window.setInterval(sendFocus, 240);
+    const timeout = window.setTimeout(() => setCommentFocus((current) => current?.id === id ? null : current), 4400);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(timeout);
+      sentTo?.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
+    };
+  }, [boardMode, commentFocus, inTabPresent, useUrlLoadPreview, workspaceActive]);
+
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
       setCommentCreateMode(false);
+      setHoveredCommentId(null);
+      setHiddenCommentIds(null);
       setActiveCommentTarget((current) => (current ? null : current));
       setHoveredCommentTarget((current) => (current ? null : current));
       setActivePreviewCommentId((current) => (current ? null : current));
@@ -12855,6 +13020,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const snapshotFromData = (data: Partial<PreviewCommentSnapshot>): PreviewCommentSnapshot => {
       const mx = finiteBridgeInteger(data.position?.mx);
       const my = finiteBridgeInteger(data.position?.my);
+      const interactionSteps = normalizePreviewCommentInteractionSteps(data.position?.interactionSteps);
       return {
         filePath: file.name,
         elementId: String(data.elementId || ''),
@@ -12868,6 +13034,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           height: clampBridgeCoordinate(data.position?.height),
           ...(mx === undefined ? {} : { mx }),
           ...(my === undefined ? {} : { my }),
+          ...(interactionSteps ? { interactionSteps } : {}),
         },
         hoverPoint: data.hoverPoint
           ? {
@@ -12889,9 +13056,52 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         type?: string;
         targets?: Array<Partial<PreviewCommentSnapshot>>;
         points?: StrokePoint[];
+        requestId?: string;
+        hidden?: boolean;
+        hiddenCommentIds?: string[];
+        freePin?: boolean;
+        blankArea?: boolean;
       }) | null;
       if (!data?.type) return;
+      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      if ((data.type === 'od:comment-targets' || data.type === 'od:comment-focus-result')
+        && ev.source !== frame?.contentWindow) return;
+      if (data.type === 'od:comment-focus-result') {
+        const focus = commentFocusRef.current;
+        if (!focus || focus.id !== data.requestId || activePreviewCommentIdRef.current !== focus.comment.id) return;
+        commentFocusRef.current = null;
+        setCommentFocus(null);
+        const target = snapshotFromData(data);
+        if (!target.elementId || !isValidCommentOverlayPosition(target.position)) {
+          if (!data.hidden) {
+            const fallback = focus.fallback ?? liveSnapshotForComment(focus.comment, new Map());
+            setActiveCommentTarget(fallback);
+            setHoveredCommentTarget(fallback);
+          }
+          return;
+        }
+        const snapshot = {
+          ...target,
+          hoverPoint: savedCommentHoverPoint(focus.comment.position, target.position)
+            ?? { x: target.position.x, y: target.position.y },
+        };
+        setActiveCommentTarget(snapshot);
+        setHoveredCommentTarget(snapshot);
+        setLiveCommentTargets((current) => new Map(current).set(snapshot.elementId, snapshot));
+        return;
+      }
       if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
+        const hidden = Array.isArray(data.hiddenCommentIds) ? new Set(data.hiddenCommentIds) : null;
+        if (hidden) {
+          setHiddenCommentIds((current) => current && current.size === hidden.size
+            && [...hidden].every((id) => current.has(id)) ? current : hidden);
+          if (activePreviewCommentId && hidden.has(activePreviewCommentId) && !commentFocusRef.current) {
+            setActiveCommentTarget(null);
+            setHoveredCommentTarget(null);
+          }
+        } else {
+          frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
+        }
         const next = new Map<string, PreviewCommentSnapshot>();
         data.targets.forEach((item) => {
           const snapshot = snapshotFromData(item);
@@ -12907,7 +13117,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           if (current.selectionKind === 'pod' || current.elementId.startsWith('pin-')) return current;
           const updated = next.get(current.elementId);
           if (!updated && sameCommentDraftTarget(resumedCommentDraftRef.current?.target, current)) return current;
-          if (!updated || !isValidCommentOverlayPosition(updated.position)) return null;
+          if (!updated || !isValidCommentOverlayPosition(updated.position)) {
+            return commentFocusRef.current ? current : null;
+          }
           const retained = retainCommentHoverPoint(current, updated);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
@@ -12977,6 +13189,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         return;
       }
       if (data.type === 'od:comment-target') {
+        if ((data.freePin === true || data.blankArea === true)
+          && commentCreateMode && (activeCommentTarget || commentFocusRef.current) && ev.source === frame?.contentWindow) {
+          clearBoardComposer();
+          return;
+        }
         const snapshot = snapshotFromData(data);
         if (!snapshot.elementId || !isValidCommentOverlayPosition(snapshot.position)) return;
         const shouldOpenComposer = boardMode || commentCreateMode;
@@ -12989,6 +13206,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           return new Map(current).set(snapshot.elementId, snapshot);
         });
         if (shouldOpenComposer) {
+          commentFocusRef.current = null;
+          setCommentFocus(null);
           resumedCommentDraftRef.current = null;
           setActivePreviewCommentId(null);
           setCommentDraft('');
@@ -13036,7 +13255,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, boardMode, boardTool, cancelHoverCardDismiss, commentPortalHost, file.name, isCommentPreviewIframeSource, previewComments, scheduleHoverCardDismiss, workspaceActive]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, scheduleHoverCardDismiss, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -14496,8 +14715,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function replayPresentCommentBridge() {
-    const win = presentIframeRef.current?.contentWindow;
-    if (!win) return;
+    const frame = presentIframeRef.current;
+    const win = frame?.contentWindow;
+    if (!frame || !win) return;
+    if (liveSrcDocBaseHref) postPreviewBaseUpdate(liveSrcDocBaseHref, frame);
     win.postMessage({
       type: 'od:comment-mode',
       enabled: boardMode,
@@ -14521,7 +14742,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       filePath: file.name,
       comments: previewComments,
       resolveAuthor: (memberId) => {
-        const author = resolveActiveCommentAuthor(memberId);
+        const author = resolveCommentAuthor(memberId);
         if (!author) return null;
         return {
           displayName: author.displayName,
@@ -14534,7 +14755,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       onReply: onReplyPreviewComment,
       onRemove: onRemovePreviewComment,
       canDeleteComment,
+      canChangeCommentStatus,
       onChangeStatus: onChangeCommentStatus,
+      canSendComment: canSendCommentToAgent,
+      describeTarget: (comment) => commentDisplayLabel(comment, t),
+      onSendComments: !viewerOnly && onSendBoardCommentAttachments
+        ? async (comments) => {
+            if (commentSendDisabled) return false;
+            fireCommentPopoverClick('send_to_chat');
+            return commentSendSucceeded(await onSendBoardCommentAttachments(commentsToAttachments(comments)));
+          }
+        : undefined,
     });
     newTabCommentSessionRef.current = commentSession;
     openSandboxedPreviewInNewTab(content, exportTitle, {
@@ -14573,6 +14804,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         deleteReply: t('chat.comments.deleteReply'),
         reply: t('chat.comments.reply'),
         nReplies: t('chat.comments.nReplies', { n: '{n}' }),
+        select: t('chat.comments.select'),
+        sendToChat: t('chat.comments.sendToChat'),
+        nSelected: t('chat.comments.nSelected', { n: '{n}' }),
         saved: t('chat.comments.savedToast'),
         sending: t('chat.comments.sending'),
         failed: t('project.previewCommentSaveFailed'),
@@ -15085,18 +15319,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setAgentToolsOpen(false);
   }
 
- function clearBoardComposer() {
-    resumedCommentDraftRef.current = null;
-    setActiveCommentTarget(null);
-    setHoveredCommentTarget(null);
-    setHoveredPodMemberId(null);
-    setActivePreviewCommentId(null);
-    setCommentDraft('');
-    setQueuedBoardNotes([]);
-    setActiveCommentExistingAttachments([]);
-   setStrokePoints([]);
- }
-
   function activatePreviewComment(comment: PreviewComment) {
     resumedCommentDraftRef.current = null;
     const snapshot = liveSnapshotForComment(comment, liveCommentTargets) ?? {
@@ -15115,8 +15337,22 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       ...(typeof comment.slideIndex === 'number' ? { slideIndex: comment.slideIndex } : {}),
       ...(typeof comment.anchoredVersion === 'number' ? { anchoredVersion: comment.anchoredVersion } : {}),
     };
-    setActiveCommentTarget(snapshot);
-    setHoveredCommentTarget(snapshot);
+    if (typeof comment.slideIndex === 'number' && effectiveDeck && comment.slideIndex !== activeDeckSlideIndex) {
+      goToSlide(comment.slideIndex);
+    }
+    setMode('preview');
+    const hasState = Boolean(comment.position.interactionSteps?.length);
+    const shouldFocus = comment.selectionKind !== 'pod' && (!comment.elementId.startsWith('pin-') || hasState);
+    const available = !hiddenCommentIds?.has(comment.id) && (!hasState || hiddenCommentIds !== null);
+    const focus = shouldFocus ? {
+      id: `${commentFocusPrefix}-${++commentFocusSerial.current}`,
+      comment,
+      fallback: available ? snapshot : null,
+    } : null;
+    commentFocusRef.current = focus;
+    setCommentFocus(focus);
+    setActiveCommentTarget(!focus && available ? snapshot : null);
+    setHoveredCommentTarget(!focus && available ? snapshot : null);
     setActivePreviewCommentId(comment.id);
     setCommentDraft(comment.note);
     setQueuedBoardNotes([]);
@@ -16129,25 +16365,11 @@ async function openReviewListModal() {
       imageExportInFlightRef.current = false;
     }
   }
-  // Stable creation-order list (recvq5BVsolIxi): NOT the sidebar's visual
-  // order any more (see `visibleSideComments` below) — kept purely so the
- // canvas pin numbering (CommentPreviewOverlays markerNumber) has a
-  // stable fallback index for a comment that has no server-assigned
-  // `pinSeq` yet (a legacy row, or a test fixture), independent of whatever
-  // order the sidebar happens to display things in.
-  const creationSortedSideComments = useMemo(
-    () => previewComments
-      .filter((comment) => comment.filePath === file.name && comment.status === 'open')
-      .sort((a, b) => commentCreatedAt(a) - commentCreatedAt(b)),
+  const currentFileRootComments = useMemo(
+    () => previewComments.filter((comment) => !comment.parentId && comment.filePath === file.name),
     [file.name, previewComments],
   );
-  const canvasPinNumbersById = useMemo(
-    () => new Map(creationSortedSideComments.map((comment, index) => [
-      comment.id,
-      typeof comment.pinSeq === 'number' ? comment.pinSeq : index + 1,
-    ])),
-    [creationSortedSideComments],
-  );
+  const canvasPinNumbersById = useMemo(() => taskCommentPinNumbers(previewComments), [previewComments]);
   // The side panel owns search and filter semantics. Respect its actual
   // visible set while it is mounted so the canvas never shows a pin whose
   // card has been filtered out, including when the panel is collapsed.
@@ -16156,31 +16378,19 @@ async function openReviewListModal() {
       !commentPanelOpen
       || !commentPanelVisibleCommentIds
     ) {
-      return creationSortedSideComments;
+      return currentFileRootComments.filter((comment) => comment.status === 'open');
     }
-    return creationSortedSideComments.filter((comment) =>
+    return currentFileRootComments.filter((comment) =>
       commentPanelVisibleCommentIds.has(comment.id),
     );
   }, [
     commentPanelOpen,
     commentPanelVisibleCommentIds,
-    creationSortedSideComments,
+    currentFileRootComments,
   ]);
   useEffect(() => {
     if (!commentPanelOpen) setCommentPanelVisibleCommentIds(null);
   }, [commentPanelOpen]);
-  // Provisional number for the next (not-yet-saved) pin. Computed over the
-  // file's comments across ALL statuses — a resolved/attached/failed comment
-  // keeps its pin_seq row in the daemon DB, so its number stays retired even
-  // though the canvas renders no marker for it (see provisionalNextPinNumber).
-  const nextProvisionalPinNumber = useMemo(
-    () => provisionalNextPinNumber(
-      previewComments
-        .filter((comment) => comment.filePath === file.name)
-        .sort((a, b) => commentCreatedAt(a) - commentCreatedAt(b)),
-    ),
-    [file.name, previewComments],
-  );
   // Sidebar display order: descending by `sortKey` (a fresh comment gets the
   // largest sortKey, so it shows first by default — "newest at the front").
   // A legacy/un-migrated row without a sortKey falls back to its createdAt,
@@ -16189,10 +16399,10 @@ async function openReviewListModal() {
   // state, so a drag survives a refresh/tab-switch/device-switch.
   const visibleSideComments = useMemo(
     () =>
-      [...creationSortedSideComments].sort(
-        (a, b) => commentEffectiveSortKey(b) - commentEffectiveSortKey(a),
-      ),
-    [creationSortedSideComments],
+      currentFileRootComments
+        .filter((comment) => comment.status === 'open')
+        .sort((a, b) => commentEffectiveSortKey(b) - commentEffectiveSortKey(a)),
+    [currentFileRootComments],
   );
   // Sidebar shows every comment for the current file (open, resolved,
   // needs_review, etc.). The open-only `visibleSideComments` above stays
@@ -16230,28 +16440,38 @@ async function openReviewListModal() {
  );
   const activeSideCommentId = activePreviewCommentId;
   useEffect(() => {
-    if (!workspaceActive || !commentActivationRequest) return;
+    if (!workspaceActive || projectResourceReadBlocked || !commentActivationRequest) return;
     setPendingPreviewCommentActivation({
       commentId: commentActivationRequest.commentId,
       nonce: commentActivationRequest.nonce,
     });
     onCommentActivationConsumed?.();
-  }, [commentActivationRequest, onCommentActivationConsumed, workspaceActive]);
+  }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
-    if (!pendingPreviewCommentActivation) return;
+    if (!workspaceActive || projectResourceReadBlocked || !pendingPreviewCommentActivation) return;
     const comment = allSideComments.find(
       (candidate) => candidate.id === pendingPreviewCommentActivation.commentId,
     );
     if (!comment) return;
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, pendingPreviewCommentActivation]);
+  }, [allSideComments, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
   const activeCommentTargetVisible = commentTargetIntersectsPreview(
     activeCommentTarget,
     commentOverlayScale,
     commentOverlayOffset,
     commentOverlayBounds,
   );
+  useEffect(() => {
+    if (!workspaceActive || !boardMode || !commentCreateMode || !activeCommentTargetVisible) return;
+    const dismissOnOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Element && !event.target.closest(COMMENT_POPOVER_DISMISS_EXCLUSIONS)) {
+        clearBoardComposer();
+      }
+    };
+    document.addEventListener('click', dismissOnOutsideClick, true);
+    return () => document.removeEventListener('click', dismissOnOutsideClick, true);
+  }, [activeCommentTargetVisible, boardMode, clearBoardComposer, commentCreateMode, workspaceActive]);
   // Canvas anchors render from the same current-file/open set, constrained by
   // the side panel's visible filters. Clear any active target when a sidebar
   // update removes its anchor from that set.
@@ -16489,9 +16709,6 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
-  // Independent of the rail's lazy per-slide documents so a collapsed rail
-  // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
-  const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
   const showDeckFloatingNav = effectiveDeck && deckSlideTotal > 0 && !manualEditMode && !inTabPresent;
   const deckNavTotal = Math.max(deckSlideTotal, activeDeckSlideIndex + 1, 1);
   const versioningAvailable = isProjectHtmlFile(file);
@@ -16655,9 +16872,9 @@ async function openReviewListModal() {
    ),
    [workspaceContext, projectResourceReadBlocked],
  );
- const { resolve: resolveActiveCommentAuthor } = useTeamMembers(commentAuthorSelf);
+ const { resolve: resolveCommentAuthor } = useTeamMembers(commentAuthorSelf);
  const activeCommentAuthor = activeComposerComment
-   ? resolveActiveCommentAuthor(activeComposerComment.authorMemberId)
+   ? resolveCommentAuthor(activeComposerComment.authorMemberId)
    : null;
  // When the roster has not loaded or the author is off-team, fall back to the
  // denormalized display name captured at authoring time so the popover never
@@ -16796,6 +17013,18 @@ async function openReviewListModal() {
     : workspaceActive ? commentComposerNode : null;
  const commentSidePanel = workspaceActive && commentPanelOpen ? (
   <CommentSideDock
+    id={commentDockId}
+    resizeHandle={canResizeCommentDock ? (
+      <CommentDockResizeHandle
+        label={t('chat.comments.resizePanel')}
+        controls={commentDockId}
+        width={commentDockWidth}
+        minWidth={COMMENT_SIDE_DOCK_MIN_WIDTH}
+        maxWidth={maxCommentDockWidth}
+        onPreviewWidth={setDraftCommentDockWidth}
+        onFinishWidth={finishCommentDockResize}
+      />
+    ) : null}
      comments={allProjectTopLevelComments}
      replyComments={allProjectComments}
     projectId={projectId}
@@ -16804,6 +17033,8 @@ async function openReviewListModal() {
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
+      hoveredCommentId={hoveredCommentId}
+      onCommentHover={handleCommentHover}
       collapsed={commentSidePanelCollapsed}
       onCollapsedChange={setCommentSidePanelCollapsed}
       onDismiss={dismissFloatingCommentPanel}
@@ -16818,7 +17049,7 @@ async function openReviewListModal() {
       onSelectAll={() =>
         {
           const sendableIds = allProjectComments
-            .filter((comment) => canSendCommentToAgent(comment))
+            .filter((comment) => !comment.parentId && canSendCommentToAgent(comment))
             .map((comment) => comment.id);
           const allSelected = sendableIds.every((id) => selectedSideCommentIds.has(id));
           setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
@@ -16862,7 +17093,7 @@ async function openReviewListModal() {
       currentUser={commentAuthorSelf}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly}
+      sendDisabled={commentSendDisabled || viewerOnly || !onSendBoardCommentAttachments}
       sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
       allowSendToChat={!viewerOnly}
       renderCreateForm
@@ -16878,9 +17109,15 @@ async function openReviewListModal() {
   ) : null;
   const commentPreviewOverlays = boardMode ? (
     <CommentPreviewOverlays
-      comments={commentCreateMode ? visibleCanvasSideComments : []}
+      comments={commentCreateMode ? visibleCanvasSideComments.filter((comment) =>
+        (comment.status === 'open' || comment.id === activePreviewCommentId)
+        && !hiddenCommentIds?.has(comment.id)
+        && (hiddenCommentIds !== null || !comment.position.interactionSteps?.length),
+      ) : []}
       markerNumbers={canvasPinNumbersById}
-      provisionalPinNumber={nextProvisionalPinNumber}
+      hoveredCommentId={hoveredCommentId}
+      onCommentHover={handleCommentHover}
+      resolveAuthor={resolveCommentAuthor}
       driftLadder={collab.enabled}
       currentVersion={collab.publishedVersion ?? undefined}
       {...(collab.onLostAnchors ? { onLostAnchors: collab.onLostAnchors } : {})}
@@ -16888,7 +17125,7 @@ async function openReviewListModal() {
       hoveredTarget={hoveredCommentTarget}
       hoveredPodMemberId={hoveredPodMemberId}
       activeTarget={activeCommentTarget}
-      activeExistingCommentId={activeComposerComment?.id ?? null}
+      activeExistingCommentId={activeCommentTarget && activeCommentTargetVisible ? activeComposerComment?.id ?? null : null}
       boardTool={boardTool}
       showActivePin={commentCreateMode}
       scale={commentOverlayScale}
@@ -16896,7 +17133,13 @@ async function openReviewListModal() {
       offsetY={commentOverlayOffset.y}
       strokePoints={strokePoints}
       activeSlideIndex={effectiveDeck ? slideState?.active ?? null : null}
-      onOpenComment={(comment, snapshot) => {
+      onToggleComment={(comment, snapshot) => {
+        if (comment.id === activeComposerComment?.id) {
+          clearBoardComposer();
+          return;
+        }
+        commentFocusRef.current = null;
+        setCommentFocus(null);
         resumedCommentDraftRef.current = null;
         setCommentPanelOpen(true);
         setCommentSidePanelCollapsed(false);
@@ -17245,6 +17488,10 @@ async function openReviewListModal() {
             data-testid={manualEditMode ? undefined : 'comment-preview-layout'}
             ref={manualEditMode ? undefined : setCommentComposerHostRef}
             style={{
+              ...(localCommentSideDockActive ? {
+                '--comment-side-dock-width': `${commentDockWidth}px`,
+                '--comment-preview-main-tracks': `${commentThumbnailRailWidth ? `${commentThumbnailRailWidth}px ` : ''}minmax(0, 1fr)`,
+              } : {}),
               ...previewViewportStyle(
                 previewViewport,
                 previewScale,

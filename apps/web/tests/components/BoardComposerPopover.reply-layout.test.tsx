@@ -95,14 +95,17 @@ function renderReplyPopover({
 }
 
 describe('BoardComposerPopover reply layout', () => {
-  it('shows the save action only while editing an existing comment', () => {
+  it('fits the saved thread to its content and restores the editor layout when editing', () => {
     renderReplyPopover();
+
+    expect(screen.getByTestId('comment-popover')).toHaveAttribute('data-comment-thread');
 
     expect(screen.queryByTestId('comment-add-send')).toBeNull();
     expect(screen.queryByTestId('comment-popover-save')).toBeNull();
 
     fireEvent.click(screen.getByTestId('comment-popover-edit'));
 
+    expect(screen.getByTestId('comment-popover')).not.toHaveAttribute('data-comment-thread');
     expect(screen.getByTestId('comment-add-send')).not.toBeNull();
     expect(screen.getByTestId('comment-popover-save')).not.toBeNull();
   });

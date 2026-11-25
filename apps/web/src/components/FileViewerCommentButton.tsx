@@ -33,7 +33,7 @@ export const FileViewerCommentButton = forwardRef<HTMLButtonElement, FileViewerC
           onClick?.(event);
         }}
       >
-        <RemixIcon name="message-3-line" size={16} />
+        <RemixIcon name="question-answer-line" size={16} />
         {count > 0 ? <span className={styles.commentCount} aria-hidden="true">{count}</span> : null}
       </button>
     );

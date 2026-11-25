@@ -2839,6 +2839,7 @@ export const zhCN: Dict = {
   "chat.comments.nReplies": "{n}条回复",
   "chat.comments.unresolved": "{n} 条未解决",
   "chat.comments.searchPlaceholder": "搜索评论",
+  "chat.comments.resizePanel": "调整评论面板宽度",
   "chat.comments.sortAndFilter": "排序与筛选",
   "chat.comments.notificationSettings": "评论通知设置：和我相关",
   "chat.comments.hint": "点击左侧页面区域，添加一条评论",

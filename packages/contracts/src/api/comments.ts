@@ -8,6 +8,26 @@ export type PreviewCommentStatus =
   | 'resolved'
   | 'failed';
 
+export interface PreviewCommentInteractionStep {
+  kind: 'tab' | 'dialog' | 'details' | 'popover';
+  selector: string;
+  trigger?: string;
+}
+
+export function normalizePreviewCommentInteractionSteps(input: unknown): PreviewCommentInteractionStep[] | undefined {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 8) return undefined;
+  const steps: PreviewCommentInteractionStep[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') return undefined;
+    const { kind, selector, trigger } = item as Partial<PreviewCommentInteractionStep>;
+    if (kind !== 'tab' && kind !== 'dialog' && kind !== 'details' && kind !== 'popover') return undefined;
+    if (typeof selector !== 'string' || !selector.trim() || selector.length > 1024) return undefined;
+    if (trigger !== undefined && (typeof trigger !== 'string' || !trigger.trim() || trigger.length > 1024)) return undefined;
+    steps.push({ kind, selector, ...(trigger ? { trigger } : {}) });
+  }
+  return steps;
+}
+
 export interface PreviewCommentPosition {
   x: number;
   y: number;
@@ -21,6 +41,7 @@ export interface PreviewCommentPosition {
    */
   mx?: number;
   my?: number;
+  interactionSteps?: PreviewCommentInteractionStep[];
 }
 
 export interface PreviewAnnotationStyle {
@@ -122,20 +143,10 @@ export interface PreviewComment {
   status: PreviewCommentStatus;
   createdAt: number;
   updatedAt: number;
-  /**
-   * Permanent canvas pin number within (projectId, filePath). Assigned exactly
-   * once, on creation, and never rewritten by an edit — see
-   * `apps/daemon/src/db.ts`'s `upsertPreviewComment`. On a team-shared project
-   * the freshly-inserted value is a LOCAL provisional guess (this daemon's own
-   * `MAX(pinSeq)+1`) that a background reconciliation
-   * (`confirmPreviewCommentPinSeq`) overwrites once with the collab-cloud's
-   * globally-serialized push `seq` — the mechanism that keeps two devices
-   * creating a comment in the same poll window from ever landing on the same
-   * number. Optional so legacy rows created before this field existed (or a
-   * caller that hasn't migrated a fixture) fall back to a client-computed
-   * creation-order index.
-   */
+  /** Legacy pin sequence, reconciled to the cloud relay cursor for team comments. */
   pinSeq?: number;
+  /** Persisted display number shared by the task's files. Replies do not have a number. */
+  taskPinNumber?: number;
   /**
    * Persisted sidebar display-order key (higher sorts first; default sort is
    * descending so a fresh comment — with the largest key — shows at the top).

@@ -1,5 +1,6 @@
 import { buildNativeScrollbarsScript, PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
 import { REMIX_ICON_PATHS } from '../components/remix-icon-paths';
+import { COMMENT_APPEARANCE_CSS, COMMENT_POPOVER_DISMISS_EXCLUSIONS } from './comment-appearance';
 import type { NewTabCommentWrapperOptions } from './new-tab-comments';
 
 function escapeHtmlAttribute(value: string): string {
@@ -76,7 +77,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
     #comments-count { font-variant-numeric:tabular-nums; }
     .panel { position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg); box-shadow:none; }
     .panel:not([hidden]) { display:flex; flex-direction:column; }
-    .panel-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; border-bottom:1px solid var(--content-divider); }
+    .panel[data-moved] { height:min(100%,540px); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow-lg); }
+    .panel-head { cursor:grab; touch-action:none; user-select:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; border-bottom:1px solid var(--content-divider); }
     .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:12px; font-weight:700; }
     .panel-title svg { width:15px; height:15px; flex:0 0 auto; }
     .panel-title span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -109,10 +111,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .panel-status:empty { display:none; }
     .list { flex:1 1 auto; min-height:0; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
     .empty { padding:28px 8px; text-align:center; color:var(--text-muted); font-size:13px; }
-    .comment-card { position:relative; padding:10px 12px 10px 8px; border:1px solid transparent; border-radius:var(--radius); background:transparent; color:var(--text); cursor:pointer; }
-    .comment-card:hover { border-color:var(--border-soft); background:rgb(255 255 255 / 58%); }
-    .comment-card:focus-visible { outline:2px solid #93b4f7; outline-offset:-2px; }
-    .comment-card.active { border-color:color-mix(in srgb,var(--comment-accent) 64%,var(--border)); background:color-mix(in srgb,var(--comment-accent) 10%,var(--bg-panel)); box-shadow:inset 3px 0 0 var(--comment-accent); }
+    .comment-card { position:relative; border:1px solid var(--border-soft); border-radius:var(--radius); color:var(--text); cursor:pointer; }
     .comment-card.resolved .comment-card-copy { color:var(--text-muted); }
     .comment-card-header { display:flex; min-width:0; align-items:center; gap:8px; }
     .comment-card-avatar { position:relative; display:inline-flex; width:24px; height:24px; flex:0 0 auto; align-items:center; justify-content:center; overflow:hidden; border-radius:50%; color:#fff; font-size:11px; font-weight:650; }
@@ -121,38 +120,37 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-card-time { flex:0 0 auto; color:var(--text-muted); font-size:11px; white-space:nowrap; }
     .comment-status { display:inline-flex; flex:0 0 auto; align-items:center; gap:3px; color:var(--text-muted); font-size:10px; font-weight:650; }
     .comment-status svg { width:12px; height:12px; }
-    .comment-card-copy { margin:7px 0 0 32px; color:var(--text); font-size:13px; line-height:1.45; overflow-wrap:anywhere; white-space:pre-wrap; }
-    .comment-card-replies { display:flex; min-height:18px; align-items:center; gap:4px; margin:8px 0 0 32px; color:var(--text-muted); font-size:11px; }
-    .comment-card-replies svg { width:12px; height:12px; flex:0 0 auto; }
-    .comment-card-reply-avatar { position:relative; display:inline-flex; width:18px; height:18px; flex:0 0 auto; align-items:center; justify-content:center; overflow:hidden; border:1px solid var(--bg-panel); border-radius:50%; color:#fff; font-size:9px; font-weight:650; }
+    .comment-card-copy { color:var(--text); font-size:13px; line-height:1.45; }
+    .comment-card-footer { display:flex; min-width:0; min-height:24px; align-items:center; gap:8px; }
+    .comment-card-anchor { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); font-size:11px; }
+    .comment-card-replies { display:inline-flex; flex-shrink:0; align-items:center; gap:4px; color:var(--text-muted); font-size:11px; white-space:nowrap; }
+    .comment-card-replies svg { width:12px; height:12px; }
+    .comment-card-actions { display:flex; flex-shrink:0; align-items:center; gap:2px; }
+    .comment-card-actions input { width:14px; height:14px; margin:0 4px; accent-color:var(--text); }
+    .comment-selection { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-top:1px solid var(--border); }
+    .comment-selection[hidden] { display:none; }
     button:disabled { cursor:not-allowed; opacity:.45; }
-    .pins { position:absolute; z-index:15; inset:0; pointer-events:none; }
+    .pins { position:absolute; inset:0; pointer-events:none; }
     .pins[hidden] { display:none; }
     .comment-saved-pin {
       position:absolute;
-      z-index:2;
-      width:42px;
-      height:42px;
+      z-index:15;
       padding:0;
       border:3px solid #fff;
       border-radius:50%;
       color:#fff;
-      font-size:18px;
-      font-weight:700;
-      line-height:36px;
-      text-align:center;
+      font-size:13px;
+      font-weight:650;
+      line-height:1;
       overflow:hidden;
       box-shadow:0 10px 22px rgb(33 24 18 / 22%);
       pointer-events:auto;
       cursor:pointer;
       transform:translate(-50%,-50%);
-      transition:filter 120ms ease,transform 120ms ease;
     }
-    .comment-saved-pin:hover { filter:brightness(.9); transform:translate(-50%,calc(-50% - 1px)); }
     .comment-saved-pin:active { transform:translate(-50%,-50%); }
-    .comment-saved-pin[data-active="true"] { border-color:var(--comment-accent); }
     .comment-saved-pin[data-status="resolved"] { filter:saturate(.45); opacity:.78; }
-    .comment-saved-pin > span { display:inline-flex; align-items:center; justify-content:center; width:100%; height:100%; }
+    .comment-pin-avatar { position:relative; display:grid; place-items:center; width:100%; height:100%; }
     .comment-user-avatar-image { position:absolute; inset:0; width:100%; height:100%; display:block; object-fit:cover; }
     .comment-user-avatar-image[hidden] { display:none; }
     .hover-box { position:absolute; z-index:14; display:none; border:1px dashed #1677ff; background:transparent; pointer-events:none; }
@@ -188,10 +186,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover-dragging .comment-popover-drag-handle { cursor:grabbing; }
     .comment-popover-title { min-width:0; flex:1 1 auto; overflow:hidden; color:var(--text); font-size:12px; font-weight:650; line-height:1.25; text-overflow:ellipsis; white-space:nowrap; }
     .comment-popover-existing-actions { display:inline-flex; flex:0 0 auto; align-items:center; gap:4px; margin-right:24px; }
-    .comment-popover-header-action,.comment-popover-close-btn { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:var(--radius-xs); background:transparent; color:var(--text-muted); cursor:pointer; }
-    .comment-popover-header-action { width:26px; height:26px; border-radius:6px; line-height:0; }
-    .comment-popover-header-action:hover,.comment-popover-close-btn:hover { background:var(--bg-subtle); color:var(--text); }
-    .comment-popover-header-action.danger:hover { background:var(--danger-bg); color:var(--danger); }
+    .comment-popover-close-btn { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0; border:0; border-radius:var(--radius-xs); background:transparent; color:var(--text-muted); cursor:pointer; }
+    .comment-popover-close-btn:hover { background:var(--bg-subtle); color:var(--text); }
     .comment-popover-close-btn { position:absolute; top:10px; right:6px; z-index:10; }
     .comment-popover-section { min-width:0; }
     .comment-popover-section-params { display:grid; gap:8px; }
@@ -205,16 +201,13 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover-meta-time,.comment-popover-reply-time { flex:0 0 auto; margin-left:2px; font-size:11px; line-height:1.25; white-space:nowrap; }
     .comment-popover-meta-time { color:var(--text-muted); }
     .comment-popover-reply-time { color:var(--text-faint); }
-    .comment-popover-existing-note { min-width:0; padding:12px 8px 12px 32px; color:var(--text); font-size:13px; line-height:1.5; overflow-wrap:anywhere; white-space:pre-wrap; }
+    .comment-popover-existing-note { min-width:0; color:var(--text); font-size:13px; line-height:1.5; overflow-wrap:anywhere; white-space:pre-wrap; }
     .comment-popover-replies { display:grid; gap:0; }
     .comment-popover-reply-item { position:relative; min-width:0; color:var(--text); font-size:12px; line-height:1.45; }
-    .comment-popover-reply-meta { display:flex; min-width:0; align-items:center; gap:6px; margin-bottom:4px; }
-    .comment-popover-reply-note { min-width:0; padding:12px 8px 12px 32px; color:var(--text); overflow-wrap:anywhere; white-space:pre-wrap; }
+    .comment-popover-reply-meta { display:flex; min-width:0; align-items:center; gap:6px; }
+    .comment-popover-reply-note { min-width:0; color:var(--text); overflow-wrap:anywhere; white-space:pre-wrap; }
     .comment-popover-reply-item-actions { position:absolute; top:0; right:0; display:inline-flex; align-items:center; justify-content:flex-end; gap:2px; opacity:0; transition:opacity 120ms ease; }
     .comment-popover-reply-item:hover .comment-popover-reply-item-actions,.comment-popover-reply-item:focus-within .comment-popover-reply-item-actions { opacity:1; }
-    .comment-popover-reply-item-actions .icon-btn { display:inline-flex; width:24px; height:24px; align-items:center; justify-content:center; padding:0; border:0; border-radius:var(--radius-xs); background:transparent; color:var(--text-muted); cursor:pointer; }
-    .comment-popover-reply-item-actions .icon-btn:hover { background:var(--bg-subtle); color:var(--text); }
-    .comment-popover-reply-item-actions .icon-btn.danger:hover { background:var(--danger-bg); color:var(--danger); }
     .comment-popover-reply-bar { position:sticky; bottom:0; z-index:1; flex:0 0 auto; border:1px solid var(--border-soft); border-radius:var(--radius-sm); background:var(--bg-panel); }
     .comment-popover-reply-input-wrap { position:relative; min-width:0; }
     .comment-popover textarea { width:100%; min-height:66px; max-height:300px; resize:vertical; padding:8px; border:1px solid var(--border); border-radius:var(--radius-sm); outline:none; background:var(--bg); }
@@ -236,13 +229,13 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover-actions button.primary:hover:not(:disabled) { background:#202020; }
     .comment-popover button > svg { display:block; flex:0 0 auto; }
     .comment-popover-close-btn > svg { width:14px; height:14px; }
-    .comment-popover-header-action > svg { width:16px; height:16px; }
     .comment-popover-reply-send > svg { width:14px; height:14px; }
     @media (max-width:720px) {
       .comment-popover { width:calc(100% - 20px); max-height:calc(100% - 20px); }
       .comment-popover-reply-item-actions { opacity:1; }
       .panel { position:absolute; top:calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-top) + 40px + var(--od-preview-overlay-gap)); right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; border-top:1px solid var(--content-divider); }
     }
+    ${COMMENT_APPEARANCE_CSS}
     ${PREVIEW_OVERLAY_BUTTON_CSS}
   </style>
   <script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>
@@ -255,7 +248,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       <div class="pins" id="pins" hidden></div>
       <div class="toolbar" data-preview-overlay-toolbar="">
         <button id="comments-toggle" data-preview-overlay-button="" type="button" aria-pressed="false" aria-expanded="false" aria-controls="panel">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="${REMIX_ICON_PATHS['message-3-line']}" /></svg>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="${REMIX_ICON_PATHS['question-answer-line']}" /></svg>
           <span id="comments-count" aria-hidden="true" hidden></span>
         </button>
       </div>
@@ -279,7 +272,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
         </div>
         <div class="panel-head-actions">
           <span class="panel-unresolved" id="panel-unresolved-count"></span>
-          <button class="panel-close" id="panel-close" type="button"></button>
+          <button class="panel-close" id="panel-close" type="button" data-comment-action=""></button>
         </div>
       </header>
       <div class="panel-controls">
@@ -288,13 +281,14 @@ export function buildNewTabCommentsPreviewDocumentV2(
           <input id="comment-search" type="search" autocomplete="off" />
         </label>
         <span class="panel-menu-wrap" id="sort-menu-wrap">
-          <button class="panel-menu-toggle" id="sort-menu-toggle" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+          <button class="panel-menu-toggle" id="sort-menu-toggle" type="button" data-comment-action="" aria-haspopup="menu" aria-expanded="false"></button>
           <div class="panel-menu" id="sort-menu" role="menu" hidden></div>
         </span>
       </div>
       <div class="panel-summary"><span id="visible-comment-count"></span></div>
       <div class="panel-status" id="status" role="status" aria-live="polite"></div>
       <div class="list" id="comment-list"></div>
+      <div class="comment-selection" id="comment-selection" hidden></div>
     </aside>
   </main>
   <script data-od-new-tab-comments>
@@ -319,6 +313,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var sortMenu = document.getElementById("sort-menu");
     var visibleCommentCount = document.getElementById("visible-comment-count");
     var listEl = document.getElementById("comment-list");
+    var selectionBar = document.getElementById("comment-selection");
     var statusEl = document.getElementById("status");
     var toggle = document.getElementById("comments-toggle");
     var countEl = document.getElementById("comments-count");
@@ -340,6 +335,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var sortMenuOpen = false;
     var connected = false;
     var activeCommentId = null;
+    var hoveredCommentId = null;
+    var focusRequest = null;
+    var currentSlideIndex = null;
+    var hiddenCommentIds = new Set();
+    var selectedCommentIds = new Set();
     var currentTarget = null;
     var newDraft = "";
     var drafts = Object.create(null);
@@ -376,6 +376,9 @@ export function buildNewTabCommentsPreviewDocumentV2(
       if (finite(value.mx) && finite(value.my) && Math.abs(value.mx) <= 1000000 && Math.abs(value.my) <= 1000000) {
         position.mx = value.mx;
         position.my = value.my;
+      }
+      if (Array.isArray(value.interactionSteps) && value.interactionSteps.length <= 8) {
+        position.interactionSteps = value.interactionSteps;
       }
       return position;
     }
@@ -447,7 +450,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
         status:safeStatus(value.status),
         createdAt:finite(value.createdAt) ? value.createdAt : 0,
         updatedAt:finite(value.updatedAt) ? value.updatedAt : 0,
-        pinSeq:typeof value.pinSeq === "number" && Number.isFinite(value.pinSeq) ? value.pinSeq : undefined,
+        taskPinNumber:finite(value.taskPinNumber) ? value.taskPinNumber : undefined,
+        targetType:cleanString(value.targetType, 128),
+        canChangeStatus:value.canChangeStatus !== false,
+        canSend:!!value.canSend,
         slideIndex:typeof value.slideIndex === "number" && Number.isInteger(value.slideIndex) && value.slideIndex >= 0 ? value.slideIndex : undefined,
         parentId:cleanString(value.parentId, 512) || undefined,
         rootCommentId:cleanString(value.rootCommentId, 512) || undefined,
@@ -546,7 +552,42 @@ export function buildNewTabCommentsPreviewDocumentV2(
       try { frame.contentWindow.postMessage(Object.assign({ type:type }, payload || {}), "*"); } catch (_) {}
     }
     function sendCommentMode() {
+      watchCommentAnchors();
       sendFrame("od:comment-mode", { enabled:commentMode, mode:"picker" });
+    }
+    function watchCommentAnchors() {
+      sendFrame("od:comment-watch-anchors", { comments:comments.filter(function(comment) {
+        return !comment.parentId;
+      }).map(function(comment) {
+        return { id:comment.id, elementId:comment.elementId, selector:comment.selector,
+          interactionSteps:comment.position.interactionSteps };
+      }) });
+    }
+    function sendCommentFocus(comment) {
+      sendFrame("od:comment-focus", {
+        requestId:focusRequest, elementId:comment.elementId, selector:comment.selector,
+        anchorOffset:{ x:comment.position.mx || 0, y:comment.position.my || 0 },
+        interactionSteps:comment.position.interactionSteps
+      });
+    }
+    function cancelCommentFocus() {
+      if (focusRequest) sendFrame("od:comment-focus-cancel", { requestId:focusRequest });
+      focusRequest = null;
+    }
+    function focusComment(comment) {
+      cancelCommentFocus();
+      activeCommentId = comment.id;
+      currentTarget = null;
+      activateTarget(comment);
+      if (finite(comment.slideIndex) && comment.slideIndex !== currentSlideIndex) {
+        sendFrame("od:slide", { action:"go", index:comment.slideIndex });
+      }
+      if (!comment.elementId.startsWith("pin-") || comment.position.interactionSteps?.length) {
+        focusRequest = requestId();
+        sendCommentFocus(comment);
+      }
+      hideHover();
+      render();
     }
     function activateTarget(target) {
       sendFrame("od:comment-active-target", {
@@ -562,6 +603,9 @@ export function buildNewTabCommentsPreviewDocumentV2(
       panel.hidden = !open;
       pinsEl.hidden = !open;
       if (!open) {
+        if (focusRequest) activeCommentId = null;
+        cancelCommentFocus();
+        setCommentHover(null);
         sortMenuOpen = false;
         hoverBox.style.display = "none";
       }
@@ -570,6 +614,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       render();
     }
     function closePopover() {
+      cancelCommentFocus();
       activeCommentId = null;
       currentTarget = null;
       newDraft = "";
@@ -662,7 +707,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       });
     }
     function changeStatus(comment, status) {
-      if (!capabilities.canChangeStatus) return;
+      if (!capabilities.canChangeStatus || !comment.canChangeStatus) return;
       requestOperation("change-comment-status", { commentId:comment.id, status:status }, function(updated) {
         if (updated) upsertComment(updated);
         else {
@@ -712,10 +757,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
       avatar.style.background = avatarColor(name);
       if (!comment.authorAvatarUrl) return avatar;
       var image = el("img", "comment-user-avatar-image");
-      image.src = comment.authorAvatarUrl;
       image.alt = "";
+      image.hidden = true;
       image.addEventListener("error", function() { image.hidden = true; });
       image.addEventListener("load", function() { image.hidden = false; });
+      image.src = comment.authorAvatarUrl;
       avatar.appendChild(image);
       return avatar;
     }
@@ -744,20 +790,26 @@ export function buildNewTabCommentsPreviewDocumentV2(
       container.appendChild(time);
     }
     function iconSvg(name) {
+      var remix = {
+        resolved:${safeJson(REMIX_ICON_PATHS['checkbox-circle-line'])},
+        message:${safeJson(REMIX_ICON_PATHS['question-answer-line'])},
+        chat:${safeJson(REMIX_ICON_PATHS['chat-ai-line'])}
+      };
+      if (remix[name]) return "<svg viewBox='0 0 24 24' fill='currentColor' aria-hidden='true' focusable='false'><path d='" + remix[name] + "'/></svg>";
       var paths = {
         check:"<path d='M20 6 9 17l-5-5'/>",
         close:"<path d='M18 6 6 18'/><path d='m6 6 12 12'/>",
         reopen:"<path d='M3 12a9 9 0 1 0 3-6.7L3 8'/><path d='M3 3v5h5'/>",
         trash:"<path d='M3 6h18'/><path d='M8 6V4h8v2'/><path d='M19 6l-1 14H6L5 6'/><path d='M10 11v6'/><path d='M14 11v6'/>",
-        message:"<path d='M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z'/>",
         send:"<path d='m22 2-7 20-4-9-9-4z'/><path d='M22 2 11 13'/>",
         search:"<circle cx='11' cy='11' r='8'/><path d='m21 21-4.3-4.3'/>",
         "arrow-down-up":"<path d='m21 16-4 4-4-4'/><path d='M17 20V4'/><path d='m3 8 4-4 4 4'/><path d='M7 4v16'/>"
       };
       return "<svg viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>" + (paths[name] || "") + "</svg>";
     }
-    function createHeaderAction(icon, label, danger, onClick) {
-      var button = el("button", "comment-popover-header-action" + (danger ? " danger" : ""));
+    function createHeaderAction(icon, label, onClick) {
+      var button = el("button");
+      button.setAttribute("data-comment-action", "");
       button.type = "button";
       button.innerHTML = iconSvg(icon);
       button.setAttribute("aria-label", label);
@@ -786,19 +838,30 @@ export function buildNewTabCommentsPreviewDocumentV2(
       popoverActions.textContent = "";
       if (!comment) return;
       if (capabilities.canDelete && comment.canDelete) {
-        popoverActions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment, true, function() {
+        popoverActions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment, function() {
           removeComment(comment);
         }));
       }
-      if (capabilities.canChangeStatus) {
+      if (capabilities.canChangeStatus && comment.canChangeStatus) {
         var resolved = comment.status === "resolved";
         popoverActions.appendChild(createHeaderAction(
-          resolved ? "reopen" : "check",
+          resolved ? "reopen" : "resolved",
           resolved ? CONFIG.labels.reopen : CONFIG.labels.markResolved,
-          false,
           function() { changeStatus(comment, resolved ? "open" : "resolved"); }
         ));
       }
+    }
+    function appendSendToChat(container, comment) {
+      if (!capabilities.canSend || !comment.canSend || !CONFIG.labels.sendToChat) return;
+      var action = el("div", "comment-popover-content-action");
+      var button = createHeaderAction("chat", CONFIG.labels.sendToChat, function() {
+        sendComments([comment.id]);
+      });
+      button.setAttribute("data-comment-action", "label");
+      button.disabled = Object.keys(busy).length > 0;
+      button.appendChild(document.createTextNode(CONFIG.labels.sendToChat));
+      action.appendChild(button);
+      container.appendChild(action);
     }
     function renderExistingComment(comment) {
       var section = el("section", "comment-popover-section comment-popover-section-params");
@@ -808,6 +871,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       appendTime(meta, "comment-popover-meta-time", comment.createdAt || comment.updatedAt);
       section.appendChild(meta);
       section.appendChild(el("div", "comment-popover-existing-note", comment.note));
+      appendSendToChat(section, comment);
       var replies = repliesFor(comment).sort(function(a, b) {
         return (a.createdAt || 0) - (b.createdAt || 0);
       });
@@ -821,7 +885,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
           appendTime(replyMeta, "comment-popover-reply-time", reply.createdAt || reply.updatedAt);
           if (capabilities.canDelete && reply.canDelete) {
             var actions = el("span", "comment-popover-reply-item-actions");
-            var remove = el("button", "icon-btn danger");
+            var remove = el("button");
+            remove.setAttribute("data-comment-action", "");
             remove.type = "button";
             remove.innerHTML = iconSvg("trash");
             remove.setAttribute("aria-label", CONFIG.labels.deleteReply);
@@ -832,6 +897,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
           }
           item.appendChild(replyMeta);
           item.appendChild(el("div", "comment-popover-reply-note", reply.note));
+          appendSendToChat(item, reply);
           list.appendChild(item);
         });
         section.appendChild(list);
@@ -923,9 +989,14 @@ export function buildNewTabCommentsPreviewDocumentV2(
       });
       popoverActions.textContent = "";
       var comment = findComment(activeCommentId);
+      popover.toggleAttribute("data-comment-thread", Boolean(comment));
       if (!comment && activeCommentId) activeCommentId = null;
       var target = comment || currentTarget;
-      if (!commentMode || !target) {
+      if (!commentMode || !target || (comment && hiddenCommentIds.has(comment.id))) {
+        popover.hidden = true;
+        return;
+      }
+      if (comment && focusRequest) {
         popover.hidden = true;
         return;
       }
@@ -943,17 +1014,38 @@ export function buildNewTabCommentsPreviewDocumentV2(
     function scrollCommentIntoView(id) {
       if (!id || panel.hidden) return;
       requestAnimationFrame(function() {
+        if (activeCommentId !== id || panel.hidden) return;
         var cards = listEl.querySelectorAll("[data-comment-id]");
         for (var index = 0; index < cards.length; index += 1) {
           if (cards[index].getAttribute("data-comment-id") === id) {
-            cards[index].scrollIntoView({ block:"nearest" });
+            var reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+            cards[index].scrollIntoView?.({ block:"nearest", inline:"nearest", container:"nearest", behavior:reduceMotion ? "instant" : "smooth" });
             return;
           }
         }
       });
     }
+    function setCommentHover(id) {
+      if (hoveredCommentId === id) return;
+      hoveredCommentId = id;
+      [listEl, pinsEl].forEach(function(container) {
+        container.querySelectorAll("[data-comment-id]").forEach(function(item) {
+          item.toggleAttribute("data-comment-hovered", item.dataset.commentId === id);
+        });
+      });
+    }
+    function bindCommentHover(node, id) {
+      node.toggleAttribute("data-comment-hovered", hoveredCommentId === id);
+      node.addEventListener("pointerenter", function(event) {
+        if (event.pointerType !== "touch") setCommentHover(id);
+      });
+      node.addEventListener("pointerleave", function() {
+        if (hoveredCommentId === id) setCommentHover(null);
+      });
+    }
     function renderList() {
       listEl.textContent = "";
+      renderSelection();
       var visible = visibleComments();
       visibleCommentCount.textContent = String(CONFIG.labels.nComments || "{n}").replace("{n}", String(visible.length));
       if (!visible.length) {
@@ -970,6 +1062,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
         thread.setAttribute("role", "button");
         thread.setAttribute("tabIndex", "0");
         thread.setAttribute("data-comment-id", comment.id);
+        thread.setAttribute("data-comment-card", "");
+        bindCommentHover(thread, comment.id);
         thread.setAttribute("data-active", activeCommentId === comment.id ? "true" : "false");
         if (activeCommentId === comment.id) thread.setAttribute("aria-current", "true");
         thread.setAttribute("aria-label", commentAuthorName(comment) + ": " + (comment.note || ""));
@@ -982,47 +1076,86 @@ export function buildNewTabCommentsPreviewDocumentV2(
         header.appendChild(meta);
         if (comment.status === "resolved") {
           var status = el("span", "comment-status");
-          status.innerHTML = iconSvg("check");
+          status.innerHTML = iconSvg("resolved");
           status.appendChild(document.createTextNode(CONFIG.labels.resolved));
           header.appendChild(status);
         }
+        var actions = el("span", "comment-card-actions");
+        actions.setAttribute("data-comment-hover-actions", "");
+        if (capabilities.canChangeStatus && comment.canChangeStatus) {
+          var resolved = comment.status === "resolved";
+          actions.appendChild(createHeaderAction(resolved ? "reopen" : "resolved",
+            resolved ? CONFIG.labels.reopen : CONFIG.labels.markResolved,
+            function() { changeStatus(comment, resolved ? "open" : "resolved"); }));
+        }
+        if (capabilities.canDelete && comment.canDelete) {
+          actions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment,
+            function() { removeComment(comment); }));
+        }
+        if (capabilities.canSend && comment.canSend && CONFIG.labels.select) {
+          var select = el("input");
+          select.type = "checkbox";
+          select.checked = selectedCommentIds.has(comment.id);
+          select.setAttribute("aria-label", CONFIG.labels.select);
+          select.addEventListener("change", function() {
+            if (select.checked) selectedCommentIds.add(comment.id);
+            else selectedCommentIds.delete(comment.id);
+            renderSelection();
+          });
+          actions.appendChild(select);
+        }
+        header.appendChild(actions);
         thread.appendChild(header);
         if (comment.note) thread.appendChild(el("div", "comment-card-copy", comment.note));
 
-        var replies = repliesFor(comment).sort(function(a, b) {
-          return (a.createdAt || 0) - (b.createdAt || 0);
-        });
-        var repliesRow = el("div", "comment-card-replies");
-        replies.slice(-3).forEach(function(reply) {
-          repliesRow.appendChild(createAvatar(reply, "comment-card-reply-avatar"));
-        });
-        repliesRow.insertAdjacentHTML("beforeend", iconSvg("message"));
-        repliesRow.appendChild(el(
-          "span",
-          "",
-          String(CONFIG.labels.nReplies || "{n}").replace("{n}", String(replies.length))
-        ));
-        thread.appendChild(repliesRow);
-
-        function activateComment() {
-          activeCommentId = comment.id;
-          currentTarget = null;
-          activateTarget(comment);
-          hideHover();
-          render();
+        var footer = el("footer", "comment-card-footer");
+        var metadata = [comment.taskPinNumber ? "#" + comment.taskPinNumber : "", comment.filePath, comment.targetType].filter(Boolean).join(" · ");
+        var anchor = el("span", "comment-card-anchor", metadata);
+        anchor.title = metadata;
+        footer.appendChild(anchor);
+        var replyCount = repliesFor(comment).length;
+        if (replyCount) {
+          var replies = el("span", "comment-card-replies");
+          replies.innerHTML = iconSvg("message");
+          replies.appendChild(el("span", "", String(CONFIG.labels.nReplies || "{n}").replace("{n}", String(replyCount))));
+          footer.appendChild(replies);
         }
+        if (CONFIG.labels.sendToChat) {
+          var send = createHeaderAction("chat", CONFIG.labels.sendToChat, function() {
+            sendComments([comment.id]);
+          });
+          send.disabled = !capabilities.canSend || !comment.canSend || Object.keys(busy).length > 0;
+          footer.appendChild(send);
+        }
+        thread.appendChild(footer);
         thread.addEventListener("click", function(event) {
-          var target = event.target;
-          if (target && target !== thread && typeof target.closest === "function" && target.closest("button,textarea,input,a")) return;
-          activateComment();
+          if (event.target.closest?.("button,textarea,input,a")) return;
+          focusComment(comment);
         });
         thread.addEventListener("keydown", function(event) {
-          if (event.key !== "Enter" && event.key !== " ") return;
+          if (event.target !== thread || (event.key !== "Enter" && event.key !== " ")) return;
           event.preventDefault();
-          activateComment();
+          focusComment(comment);
         });
         listEl.appendChild(thread);
       });
+    }
+    function sendComments(ids) {
+      requestOperation("send-comments", { commentIds:ids }, function() {
+        ids.forEach(function(id) { selectedCommentIds.delete(id); });
+        setStatus("", false);
+      });
+    }
+    function renderSelection() {
+      selectionBar.replaceChildren();
+      var ids = Array.from(selectedCommentIds).filter(function(id) { return findComment(id)?.canSend; });
+      selectionBar.hidden = !ids.length;
+      if (!ids.length) return;
+      var count = String(CONFIG.labels.nSelected || "{n}").replace("{n}", String(ids.length));
+      selectionBar.appendChild(el("span", "", count));
+      var send = createHeaderAction("chat", CONFIG.labels.sendToChat, function() { sendComments(ids); });
+      send.disabled = Object.keys(busy).length > 0;
+      selectionBar.appendChild(send);
     }
     function savedCommentHoverPoint(position, currentPosition) {
       var current = currentPosition || position;
@@ -1052,6 +1185,9 @@ export function buildNewTabCommentsPreviewDocumentV2(
         || { x:position.x, y:position.y };
     }
     function renderPins() {
+      var focusedPinId = pinsEl.contains(document.activeElement)
+        ? document.activeElement.dataset.commentId
+        : null;
       pinsEl.textContent = "";
       if (!commentMode) {
         pinsEl.hidden = true;
@@ -1060,6 +1196,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       pinsEl.hidden = false;
       var visible = visibleComments();
       visible.forEach(function(comment) {
+        if (hiddenCommentIds.has(comment.id)) return;
         var position = markerPosition(comment);
         if (!position) return;
         var marker = savedMarkerPoint(comment);
@@ -1068,23 +1205,21 @@ export function buildNewTabCommentsPreviewDocumentV2(
         pin.style.left = marker.x + "px";
         pin.style.top = marker.y + "px";
         var authorName = commentAuthorName(comment);
-        pin.style.background = avatarColor(authorName);
         pin.setAttribute("data-status", comment.status === "resolved" ? "resolved" : "open");
-        pin.setAttribute("data-active", activeCommentId === comment.id ? "true" : "false");
+        pin.dataset.commentId = comment.id;
+        bindCommentHover(pin, comment.id);
+        pin.setAttribute("aria-expanded", activeCommentId === comment.id && !focusRequest ? "true" : "false");
+        pin.setAttribute("aria-controls", popover.id);
         pin.setAttribute("aria-label", CONFIG.labels.comment + ": " + authorName);
-        pin.title = CONFIG.labels.comment + ": " + authorName;
-        var content = el("span");
-        content.appendChild(document.createTextNode(commentAuthorInitial(authorName)));
-        if (comment.authorAvatarUrl) {
-          var image = el("img", "comment-user-avatar-image");
-          image.src = comment.authorAvatarUrl;
-          image.alt = "";
-          image.addEventListener("error", function() { image.hidden = true; });
-          image.addEventListener("load", function() { image.hidden = false; });
-          content.appendChild(image);
-        }
-        pin.appendChild(content);
+        var numberPrefix = comment.taskPinNumber ? "#" + comment.taskPinNumber + " · " : "";
+        pin.title = numberPrefix + CONFIG.labels.comment + ": " + authorName;
+        pin.appendChild(createAvatar(comment, "comment-pin-avatar"));
         pin.addEventListener("click", function() {
+          if (activeCommentId === comment.id) {
+            closePopover();
+            return;
+          }
+          cancelCommentFocus();
           activeCommentId = comment.id;
           currentTarget = null;
           activateTarget(comment);
@@ -1093,6 +1228,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
           scrollCommentIntoView(comment.id);
         });
         pinsEl.appendChild(pin);
+        if (comment.id === focusedPinId) pin.focus({ preventScroll:true });
       });
     }
     function addSortMenuItem(label, role, selected, onClick, disabled) {
@@ -1176,7 +1312,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       renderPins();
       renderPopover();
     }
-    function anchorPoint(target, savedComment) {
+    function anchorPoint(target) {
       var position = target && target.position
         ? target.position
         : target
@@ -1187,8 +1323,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
           ? target
           : null;
       if (!position) return null;
-      var saved = savedComment ? savedCommentHoverPoint(savedComment.position, position) : null;
-      if (saved) return saved;
       if (target.hoverPoint && finite(target.hoverPoint.x) && finite(target.hoverPoint.y)) {
         return { x:target.hoverPoint.x, y:target.hoverPoint.y };
       }
@@ -1227,8 +1361,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     function positionPopover() {
       if (popover.hidden) return;
       var comment = findComment(activeCommentId);
-      var target = comment ? markerPosition(comment) : currentTarget;
-      var anchor = anchorPoint(target, comment);
+      var anchor = comment ? savedMarkerPoint(comment) : anchorPoint(currentTarget);
       if (!anchor) return;
       var width = Math.max(1, stage.clientWidth || window.innerWidth);
       var height = Math.max(1, stage.clientHeight || window.innerHeight);
@@ -1327,7 +1460,24 @@ export function buildNewTabCommentsPreviewDocumentV2(
       if (event.source !== frame.contentWindow) return;
       var data = event.data;
       if (!data || typeof data.type !== "string") return;
+      if (data.type === "od:slide-state" && finite(data.active)) {
+        currentSlideIndex = data.active;
+        return;
+      }
+      if (data.type === "od:comment-focus-result" && focusRequest && data.requestId === focusRequest) {
+        focusRequest = null;
+        var activeComment = findComment(activeCommentId);
+        if (!activeComment) return;
+        if (data.hidden) hiddenCommentIds.add(activeComment.id);
+        else hiddenCommentIds.delete(activeComment.id);
+        var focused = safeTarget(data);
+        if (focused) liveTargets[focused.elementId] = focused;
+        render();
+        return;
+      }
       if (data.type === "od:comment-targets") {
+        if (Array.isArray(data.hiddenCommentIds)) hiddenCommentIds = new Set(data.hiddenCommentIds);
+        else watchCommentAnchors();
         liveTargets = Object.create(null);
         if (Array.isArray(data.targets)) {
           data.targets.forEach(function(value) {
@@ -1336,15 +1486,21 @@ export function buildNewTabCommentsPreviewDocumentV2(
           });
         }
         renderPins();
-        positionPopover();
+        if (activeCommentId && hiddenCommentIds.has(activeCommentId) !== popover.hidden) renderPopover();
+        else positionPopover();
         return;
       }
       if (data.type === "od:comment-target") {
+        if ((data.freePin === true || data.blankArea === true) && (!popover.hidden || focusRequest)) {
+          closePopover();
+          return;
+        }
         var target = safeTarget(data);
         if (!target || !commentMode || !capabilities.canCreate) return;
         if (!currentTarget || target.elementId !== currentTarget.elementId) newDraft = "";
         currentTarget = target;
         activeCommentId = null;
+        cancelCommentFocus();
         activateTarget(target);
         hideHover();
         setStatus("", false);
@@ -1375,10 +1531,12 @@ export function buildNewTabCommentsPreviewDocumentV2(
             canCreate:!!data.capabilities.canCreate,
             canReply:!!data.capabilities.canReply,
             canDelete:!!data.capabilities.canDelete,
-            canChangeStatus:!!data.capabilities.canChangeStatus
+            canChangeStatus:!!data.capabilities.canChangeStatus,
+            canSend:!!data.capabilities.canSend
           };
         }
         if (activeCommentId && !findComment(activeCommentId)) activeCommentId = null;
+        watchCommentAnchors();
         render();
         return;
       }
@@ -1395,6 +1553,29 @@ export function buildNewTabCommentsPreviewDocumentV2(
         setStatus(CONFIG.labels.failed, true);
       }
     }
+    var panelHead = panel.querySelector(".panel-head");
+    var panelDrag = null;
+    var panelOffset = { x:0, y:0 };
+    function positionPanel(x, y) {
+      var rect = panel.getBoundingClientRect();
+      var left = rect.left - panelOffset.x;
+      var top = rect.top - panelOffset.y;
+      panelOffset.x = Math.max(-left, Math.min(window.innerWidth - rect.width - left, x));
+      panelOffset.y = Math.max(-top, Math.min(window.innerHeight - rect.height - top, y));
+      panel.style.translate = panelOffset.x + "px " + panelOffset.y + "px";
+    }
+    panelHead.addEventListener("pointerdown", function(event) {
+      if (event.button !== 0 || event.target.closest("button")) return;
+      panelHead.setPointerCapture(event.pointerId);
+      panelDrag = { id:event.pointerId, x:event.clientX - panelOffset.x, y:event.clientY - panelOffset.y };
+    });
+    panelHead.addEventListener("pointermove", function(event) {
+      if (!panelDrag || event.pointerId !== panelDrag.id) return;
+      panel.dataset.moved = "true";
+      positionPanel(event.clientX - panelDrag.x, event.clientY - panelDrag.y);
+    });
+    panelHead.addEventListener("lostpointercapture", function() { panelDrag = null; });
+    window.addEventListener("resize", function() { if (!panel.hidden) positionPanel(panelOffset.x, panelOffset.y); });
     var dragState = null;
     function startDrag(event) {
       if (event.button !== undefined && event.button !== 0) return;
@@ -1446,6 +1627,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
       renderSortMenu();
     });
     document.addEventListener("click", function(event) {
+      if (!popover.hidden && event.target instanceof Element
+        && !event.target.closest(${JSON.stringify(COMMENT_POPOVER_DISMISS_EXCLUSIONS)})) closePopover();
+    }, true);
+    document.addEventListener("click", function(event) {
       if (!sortMenuOpen || sortMenuWrap.contains(event.target)) return;
       sortMenuOpen = false;
       renderSortMenu();
@@ -1471,7 +1656,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
     });
     frame.addEventListener("load", function() {
       sendCommentMode();
-      if (commentMode) activateTarget(findComment(activeCommentId) || currentTarget);
+      if (!commentMode) return;
+      var selected = findComment(activeCommentId);
+      activateTarget(selected || currentTarget);
+      if (selected && focusRequest) sendCommentFocus(selected);
     });
     window.addEventListener("message", handleFrameMessage);
     window.addEventListener("resize", positionPopover);
