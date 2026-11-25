@@ -16505,15 +16505,12 @@ async function openReviewListModal() {
   ].filter(Boolean).join(' ');
   // Open the dock on entry and keep it mounted while targets load or change.
   const manualEditPanelActive = manualEditMode;
-  // Manual edit retains its own 8px outer inset, 12px separation, a 320px
-  // (max 42%) inspector, and a 1px border on both sides of the canvas.
-  // Account for all of this when fitting the frozen-width HTML preview,
-  // otherwise its right edge gets clipped by the newly added spacing.
-  const manualEditDockInnerWidth = Math.max(0, (previewBodySize?.width ?? 0) - 16);
+  // Fit the frozen-width preview to the canvas column beside the inspector.
+  const manualEditWorkspaceWidth = previewBodySize?.width ?? 0;
   const manualEditDockWidth = manualEditPanelActive
-    ? Math.min(320, manualEditDockInnerWidth * 0.42)
+    ? Math.min(320, manualEditWorkspaceWidth * 0.42)
     : 0;
-  const manualEditCanvasWidth = Math.max(1, manualEditDockInnerWidth - 12 - manualEditDockWidth - 2);
+  const manualEditCanvasWidth = Math.max(1, manualEditWorkspaceWidth - manualEditDockWidth);
   const manualEditDockFitScale = manualEditPanelActive && previewViewport === 'desktop'
     && manualEditViewportWidth && previewBodySize?.width
     ? Math.min(1, manualEditCanvasWidth / manualEditViewportWidth)

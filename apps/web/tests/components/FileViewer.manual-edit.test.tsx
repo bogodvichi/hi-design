@@ -144,12 +144,14 @@ describe('FileViewer manual edit regressions', () => {
     });
   }
 
-  it('matches the comment dock spacing and card appearance', () => {
+  it('uses a flush canvas and inspector without card borders', () => {
     const css = readFileSync('src/components/ManualEditPanel.module.css', 'utf-8');
-    expect(css).toContain('padding: 8px;\n  gap: 12px;');
-    expect(css).toContain('border: 1px solid var(--border);\n  border-radius: var(--radius-lg);');
-    expect(css).toContain('box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);');
-    expect(css).toContain('border: 1px solid var(--border);\n  border-radius: var(--radius-md);');
+    expect(css).toMatch(/padding: 0;\s+gap: 0;/);
+    for (const selector of ['.canvas:global', '.panel:global']) {
+      const rule = css.split(selector)[1]?.split('}')[0];
+      expect(rule).toMatch(/border: 0;\s+border-radius: 0;/);
+      expect(rule).toContain('box-shadow: none;');
+    }
   });
 
   it('docks the inspector without covering the frozen-width HTML preview', async () => {
@@ -185,12 +187,8 @@ describe('FileViewer manual edit regressions', () => {
     expect(canvas.parentElement).toBe(workspace);
     expect(shell.style.width).toBe('1200px'); // no responsive reflow
     const visualScale = Number(shell.style.transform.slice('scale('.length, -1));
-    // Same layout as comments: 8px outer padding on each side,
-    // a 12px gutter, 320px inspector, and 1px preview border per side.
-    const availableWidth = 1200 - 8 * 2 - 12 - 320 - 2;
+    const availableWidth = 1200 - 320;
     expect(visualScale).toBeCloseTo(availableWidth / 1200);
-    // The painted HTML now fits fully inside the inset preview card.
-    expect(1200 * visualScale).toBeCloseTo(850);
   });
 
   it('previews text immediately and autosaves without closing or remounting the inspector', async () => {

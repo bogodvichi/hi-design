@@ -6,9 +6,8 @@
   justify-content: stretch;
   min-width: 0;
   min-height: 0;
-  /* Match the comment inspector's outer spacing. */
-  padding: 8px;
-  gap: 12px;
+  padding: 0;
+  gap: 0;
   overflow: hidden;
 }
 
@@ -19,8 +18,9 @@
   width: 100%;
   height: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  border: 0;
+  border-radius: 0;
+  background: var(--bg-panel);
   box-shadow: none;
   grid-column: 1;
   grid-row: 1;
@@ -41,17 +41,17 @@
   height: 100%;
   z-index: 30;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
-  background: var(--bg-panel);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--comment-panel-bg);
 }
 
 .panel .surface {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  background: var(--bg-panel);
+  background: var(--comment-panel-bg);
 }
 
 .saveState {
