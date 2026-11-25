@@ -40,7 +40,7 @@ describe('community Skill/MCP copy isolation', () => {
     expect(client.pullResource).not.toHaveBeenCalled();
   });
 
-  it('publishes an independent MCP resource without touching the owner original', async () => {
+  it.each(['public', 'department:platform'] as const)('publishes an independent %s MCP without touching the source', async (publicationScope) => {
     const source = original('mcp');
     const resources = new Map([[source.id, source]]);
     const request = vi.fn(async (method: string, path: string, body?: unknown) => {
@@ -59,12 +59,12 @@ describe('community Skill/MCP copy isolation', () => {
     } as unknown as HdwCloudClient;
 
     const result = await publishCommunityResourceCopy({
-      client, kind: 'mcp', sourceResourceId: source.id, scope,
+      client, kind: 'mcp', sourceResourceId: source.id, scope, publicationScope,
       metadata: (record) => ({ ...(record.metadata ?? {}), description: 'Community version' }),
     });
     expect(result.resourceId).toBe('mcp-copy');
     expect(resources.get('mcp-copy')).toMatchObject({
-      scope: 'public', metadata: { [COMMUNITY_SOURCE_RESOURCE_ID]: 'mcp-original', description: 'Community version' },
+      scope: publicationScope, metadata: { [COMMUNITY_SOURCE_RESOURCE_ID]: 'mcp-original', description: 'Community version' },
     });
     expect(resources.get('mcp-original')).toEqual(source);
     expect(request).toHaveBeenCalledTimes(1);
@@ -75,13 +75,13 @@ describe('community Skill/MCP copy isolation', () => {
     expect(resources.get('mcp-original')).toEqual(source);
   });
 
-  it('clones the Skill snapshot into a fresh public resource and keeps the source untouched', async () => {
+  it.each(['public', 'department:platform'] as const)('clones the %s Skill snapshot without changing its source', async (publicationScope) => {
     const source = original('skill');
     const manifest = { entries: [{ path: 'SKILL.md', digest: 'abc', size: 4 }] };
     const publishResource = vi.fn(async (_workspace: string, _id: string, input: {
       scope?: string; manifest: typeof manifest; metadata?: Record<string, unknown>;
     }) => {
-      expect(input.scope).toBe('public');
+      expect(input.scope).toBe(publicationScope);
       expect(input.manifest).toEqual(manifest);
       expect(input.metadata?.[COMMUNITY_SOURCE_RESOURCE_ID]).toBe(source.id);
       return { version: 1, versionId: 'copy-v1', missingBlobs: [] };
@@ -95,7 +95,7 @@ describe('community Skill/MCP copy isolation', () => {
     } as unknown as HdwCloudClient;
 
     const result = await publishCommunityResourceCopy({
-      client, kind: 'skill', sourceResourceId: source.id, scope,
+      client, kind: 'skill', sourceResourceId: source.id, scope, publicationScope,
       metadata: (record) => ({ ...(record.metadata ?? {}), category: 'design' }),
     });
     expect(result.resourceId).toMatch(/^community-skill-/u);

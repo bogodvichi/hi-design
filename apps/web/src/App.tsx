@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
@@ -141,6 +141,9 @@ import { deriveTabIdentityScope, UNSET_ACCOUNT_BUCKET } from './collab/tab-scope
 import { CommunityView } from './components/CommunityView';
 import { COMMUNITY_UI_VISIBLE } from './features/communityUi';
 import { seedHomeComposerPrompt } from './components/HomeView';
+import { materializeLibraryReferences } from './components/workspace-library-api';
+import { queueLibraryAttachments } from './components/workspace-library-handoff';
+import type { PendingLibraryFiles } from './components/workspace-library-model';
 import {
   createPluginUseHandoff,
   stashHomePromptHandoff,
@@ -252,6 +255,7 @@ type AppCreateProjectInput = Omit<CreateInput, 'metadata'> & {
   amrGatePrecheckWitness?: AmrBalanceGateScope;
   requestId?: string;
   pendingFiles?: File[];
+  pendingLibraryFiles?: PendingLibraryFiles;
   userWorkingDirToken?: string;
   linkedDirs?: string[] | null;
   onboardingEntry?: OnboardingEntry;
@@ -1464,6 +1468,7 @@ function AppInner() {
     entryKeepAliveMountedRef.current = false;
   }
   const settingsReturnTargetRef = useRef<SettingsReturnTarget | null>(null);
+  const settingsTabsRightInsetRef = useRef('');
   const workspaceProjectView = workspaceProjectListViewForRoute(route);
   // Read-only mirror for the boot effect. The boot pass needs to know which
   // project list to seed, but it must NOT restart when that answer changes:
@@ -3278,6 +3283,28 @@ function AppInner() {
               : {}),
           });
         }
+        let libraryAttachmentError: string | null = null;
+        const libraryFiles = input.pendingLibraryFiles;
+        if (!workingDirHandoffFailed && libraryFiles?.items.length) {
+          try {
+            if (!createWorkspaceContext
+              || createWorkspaceContext.workspaceId !== libraryFiles.workspaceId
+              || project.workspaceId !== libraryFiles.workspaceId) {
+              throw new Error('WORKSPACE_MISMATCH');
+            }
+            const referenced = await materializeLibraryReferences(createWorkspaceContext, project.id, libraryFiles.items);
+            firstMessageAttachments = [...firstMessageAttachments, ...referenced.attachments];
+            if (referenced.failed.length) {
+              libraryAttachmentError = `${t('workspaceLibrary.requestFailed')} ${referenced.failed.join('、')}`;
+            }
+          } catch {
+            libraryAttachmentError = t('workspaceLibrary.requestFailed');
+          }
+          if (libraryAttachmentError) {
+            queueLibraryAttachments(project.id, result.conversationId, firstMessageAttachments);
+            setProjectCreateError(libraryAttachmentError);
+          }
+        }
         trackProjectCreateResult(
           analytics.track,
           {
@@ -3300,6 +3327,7 @@ function AppInner() {
         // reload after the run has started does not refire.
         if (
           !workingDirHandoffFailed &&
+          !libraryAttachmentError &&
           input.autoSendFirstMessage &&
           (derivedPendingPrompt !== undefined || firstMessageAttachments.length > 0)
         ) {
@@ -3412,7 +3440,7 @@ function AppInner() {
       recordRecentlyOpenedProject(project);
      return true;
    },
-   [analytics.track, clearLocalProject, rememberLocalProject],
+   [analytics.track, clearLocalProject, rememberLocalProject, t],
  );
 
  const resolveSourceProjectWorkspaceContext = useCallback(async (
@@ -5128,6 +5156,12 @@ if (fetchedProject) {
       return;
     }
     const currentRoute = routeRef.current;
+    if (currentRoute.kind !== 'home' || currentRoute.view !== 'settings') {
+      // Keep the outgoing tab strip's width when Settings unmounts the controls.
+      settingsTabsRightInsetRef.current = document.documentElement.style.getPropertyValue(
+        '--workspace-tabs-right-safe-area',
+      );
+    }
     settingsReturnTargetRef.current =
       currentRoute.kind === 'project' && identityScopeKey !== null
         ? {
@@ -5312,13 +5346,14 @@ if (fetchedProject) {
   // EntryView / ProjectView split so the discovery surface stays
   // independent of any active project.
   let appMain: ReactNode;
+  const settingsPageActive = route.kind === 'home' && route.view === 'settings';
   const pendingFirstRunOnboardingRoute =
     route.kind === 'home' &&
     route.view === 'home' &&
     config.onboardingCompleted !== true &&
     !daemonConfigLoaded;
   const entrySurfaceRouteActive =
-    (route.kind === 'home' && route.view !== 'settings') || route.kind === 'new-task';
+    (route.kind === 'home' && !settingsPageActive) || route.kind === 'new-task';
   const entrySurfaceColdLoading =
     entrySurfaceRouteActive
     && route.kind === 'home'
@@ -5543,7 +5578,7 @@ if (fetchedProject) {
         }}
       />
     );
-  } else if (route.kind === 'home' && route.view === 'settings') {
+  } else if (settingsPageActive) {
     appMain = renderSettingsSurface('page');
   } else if (route.kind === 'project') {
     const pendingCreation =
@@ -5747,7 +5782,11 @@ if (fetchedProject) {
       <div
         className={`workspace-shell workspace-shell--${clientType}`}
         data-client-type={clientType}
+        data-settings-page={settingsPageActive ? '' : undefined}
         data-host-platform={hostPlatform}
+        style={settingsPageActive && settingsTabsRightInsetRef.current
+          ? { '--workspace-tabs-right-safe-area': settingsTabsRightInsetRef.current } as CSSProperties
+          : undefined}
       >
         <WorkspaceTabsBar
           route={route}

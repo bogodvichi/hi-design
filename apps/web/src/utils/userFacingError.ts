@@ -29,6 +29,7 @@ const CODE_KEYS: Record<string, FeedbackKey> = {
   WORKSPACE_PROJECT_PERMISSION_DENIED: 'feedback.accessDenied',
   PROJECT_ACCESS_DENIED: 'feedback.accessDenied',
   NOT_RESOURCE_OWNER: 'feedback.operationDenied',
+  DEPARTMENT_SCOPE_FORBIDDEN: 'feedback.operationDenied',
   PROJECT_DELETE_FORBIDDEN: 'feedback.operationDenied',
   WORKSPACE_RESOURCE_ID_CONFLICT: 'feedback.skillInstallConflict',
   RESOURCE_NAME_CONFLICT: 'feedback.nameConflict',

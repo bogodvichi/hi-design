@@ -1911,22 +1911,6 @@
   border-top: 1px solid var(--border-soft);
   width: 100%;
 }
-.comment-popover-reply-attach {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.comment-popover-reply-attach:hover {
-  background: var(--bg-subtle);
-  color: var(--text);
-}
 .comment-popover-reply-send {
   display: inline-flex;
   align-items: center;
@@ -1945,48 +1929,6 @@
 .comment-popover-reply-send:disabled {
   opacity: 0.4;
   cursor: not-allowed;
-}
-.comment-popover-reply-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-.comment-popover-reply-image {
-  position: relative;
-}
-.comment-popover-reply-image-thumb {
-  display: block;
-  padding: 0;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-xs);
-  background: var(--bg-panel);
-  cursor: pointer;
-  overflow: hidden;
-}
-.comment-popover-reply-image-thumb img {
-  display: block;
-  width: 48px;
-  height: 48px;
-  object-fit: cover;
-}
-.comment-popover-reply-image-remove {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--border-soft);
-  border-radius: 50%;
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.comment-popover-reply-image-remove:hover {
-  color: var(--text);
 }
 .comment-popover-drag-handle {
   flex: 0 0 auto;
@@ -2287,28 +2229,6 @@
   object-fit: cover;
   display: block;
 }
-.comment-popover-image-remove {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 18px;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-panel, #fff);
-  color: var(--text);
-  cursor: pointer;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
-}
-.comment-popover-image-remove:hover {
-  background: var(--red-bg);
-  border-color: var(--red-border);
-  color: var(--red);
-}
 .comment-popover-delete:hover {
   background: var(--red-bg);
   border-color: var(--red-border);
@@ -2361,7 +2281,7 @@
   width: 320px;
   height: 100%;
   max-width: 100%;
-  background: var(--bg-panel, #fff);
+  background: var(--comment-panel-bg);
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -2386,7 +2306,7 @@
   gap: 10px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--content-divider);
-  background: var(--bg-panel, #fff);
+  background: var(--comment-panel-bg);
 }
 .comment-side-title {
   display: inline-flex;
@@ -2466,7 +2386,7 @@
   padding: 12px 0;
   border: 0;
   border-radius: 0;
-  background: var(--bg-panel, #fff);
+  background: var(--comment-panel-bg);
   color: var(--text-muted);
   box-shadow: none;
   cursor: pointer;
@@ -2764,7 +2684,7 @@
   gap: 6px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--content-divider);
-  background: var(--bg-panel, #fff);
+  background: var(--comment-panel-bg);
   flex: 0 0 auto;
 
 }
@@ -2937,19 +2857,23 @@
 }
 .studio-comment-list .comment-card {
   position: relative;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius);
-  padding: 10px 12px;
-  background: var(--bg-panel, #fff);
+  padding: 12px;
+  background: var(--comment-panel-bg);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   cursor: pointer;
   outline: none;
   min-width: 0;
 }
 .studio-comment-list .comment-card:hover {
-  border-color: var(--border-strong, var(--border));
+  border-color: var(--border);
+}
+.studio-comment-list .comment-card:focus-visible {
+  outline: 2px solid var(--text-soft);
+  outline-offset: -2px;
 }
 .studio-comment-list .comment-card.active {
   border-color: var(--comment-accent-border, var(--border));
@@ -3041,7 +2965,7 @@
   white-space: nowrap;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--text-strong);
   line-height: 1.2;
 }
 .comment-card-header > .comment-card-meta-stack > .comment-card-meta-lines > .comment-card-time {
@@ -3053,7 +2977,7 @@
   white-space: nowrap;
   font-size: 11px;
   line-height: 1.25;
-  color: var(--text-faint);
+  color: var(--text-muted);
 }
 .comment-status {
   flex: 0 0 auto;
@@ -3105,6 +3029,10 @@
   color: var(--text);
   word-break: break-word;
   white-space: pre-wrap;
+}
+.studio-comment-list .comment-card-copy {
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 .comment-card-footer-row {
   display: flex;

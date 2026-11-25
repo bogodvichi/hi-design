@@ -5,12 +5,6 @@ import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
 import {
   Button,
-  Dialog,
-  DialogBody,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
   Select,
   ViewModeSwitch,
@@ -274,6 +268,8 @@ import { Toast } from './Toast';
 } from './PreviewDrawOverlay';
 import {
   buildBoardCommentAttachments,
+  isPreviewCommentAuthor,
+  previewCommentAuthorId,
   commentSnapshotEqual,
   commentTargetDisplayName,
   commentVisibleOnDeckSlide,
@@ -1801,8 +1797,8 @@ interface Props {
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
-  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, images?: File[], commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
-  onReplyPreviewComment?: (comment: PreviewComment, replyText: string, images?: File[]) => Promise<PreviewComment | null> | Promise<void> | void;
+  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
+  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
   onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   /**
@@ -1812,7 +1808,7 @@ interface Props {
    * canvas pin number stays whatever it already was.
    */
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
-  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[], images?: File[]) => Promise<CommentSendResult> | CommentSendResult;
+  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string) => void;
@@ -4574,7 +4570,7 @@ export function CommentSidePanel({
   /** Team-collab gate: which comments the viewer may reply to. Defaults to true (single-user). */
   canReplyComment?: (comment: PreviewComment) => boolean;
   /** Optional reply persistence callback. `replyText` is the appended reply text. */
-  onReplyComment?: (comment: PreviewComment, replyText: string, images?: File[]) => void | Promise<void> | Promise<PreviewComment | null>;
+  onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   const { workspaceContext } = useProjectCollabContext();
   const [newCommentDraft, setNewCommentDraft] = useState('');
@@ -5545,7 +5541,7 @@ function CommentSideDock({
   canDeleteComment?: (comment: PreviewComment) => boolean;
   /** Team-collab gate: which comments the viewer may reply to. Defaults to true (single-user). */
  canReplyComment?: (comment: PreviewComment) => boolean;
- onReplyComment?: (comment: PreviewComment, replyText: string, images?: File[]) => void | Promise<void> | Promise<PreviewComment | null>;
+ onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   return (
     <div
@@ -7920,12 +7916,12 @@ function HtmlViewer({
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
-  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, images?: File[], commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
- onReplyPreviewComment?: (comment: PreviewComment, replyText: string, images?: File[]) => Promise<PreviewComment | null> | Promise<void> | void;
+  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
+ onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
  onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
   onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
-  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[], images?: File[]) => Promise<CommentSendResult> | CommentSendResult;
+  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string) => void;
@@ -9665,7 +9661,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     commentId: string | null;
     note: string;
     queuedNotes: string[];
-    images: File[];
     attachments: PreviewCommentAttachment[];
     draft?: BoardComposerDraft;
   } | null>(null);
@@ -9746,27 +9741,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [inspectSavedAt, setInspectSavedAt] = useState<number | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [queuedBoardNotes, setQueuedBoardNotes] = useState<string[]>([]);
-  // Images attached to an element comment ("评论此元素"). Kept as raw Files
-  // (uploaded on send) with object-URL thumbnails for preview/remove, mirroring
-  // the markup overlay's image tray.
-  const [boardImages, setBoardImages] = useState<File[]>([]);
   const [activeCommentExistingAttachments, setActiveCommentExistingAttachments] =
     useState<PreviewCommentAttachment[]>([]);
-  const [boardImagePreviews, setBoardImagePreviews] = useState<{ file: File; url: string }[]>([]);
- const [boardPreviewIndex, setBoardPreviewIndex] = useState<number | null>(null);
- const [replyPreviewImage, setReplyPreviewImage] = useState<{ url: string; name: string } | null>(null);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
-  const [pendingCommentDeletionId, setPendingCommentDeletionId] = useState<string | null>(null);
-  const commentDeletionReturnFocusRef = useRef<HTMLElement | null>(null);
-  const commentDeletionTitleId = useId();
-  const commentDeletionDescriptionId = useId();
-  useEffect(() => {
-    const next = boardImages.map((file) => ({ file, url: URL.createObjectURL(file) }));
-    setBoardImagePreviews(next);
-    return () => {
-      next.forEach((item) => URL.revokeObjectURL(item.url));
-    };
-  }, [boardImages]);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
   const [deploySavedToast, setDeploySavedToast] = useState<{ message: string; details: string } | null>(null);
@@ -10130,8 +10107,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
     setActiveInspectTarget(null);
-   setBoardPreviewIndex(null);
-   setReplyPreviewImage(null);
    setImageExportModalOpen(false);
     setPptxExportModalOpen(false);
     setExportToast(null);
@@ -11137,8 +11112,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setCommentPanelOpen(false);
     setCommentCreateMode(false);
     setActivePreviewCommentId(null);
-    setPendingCommentDeletionId(null);
-    commentDeletionReturnFocusRef.current = null;
     // Re-arm the loading skeleton ONLY for files this pane has never shown:
     // a brand-new file's slow fetch must show the indicator, not a blank
     // iframe (codex P2 finding, issue #4650) — but revisiting a file the
@@ -14445,7 +14418,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('[role="alertdialog"]')) return;
       if (target?.isContentEditable) return;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
@@ -14561,6 +14533,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         : undefined,
       onReply: onReplyPreviewComment,
       onRemove: onRemovePreviewComment,
+      canDeleteComment,
       onChangeStatus: onChangeCommentStatus,
     });
     newTabCommentSessionRef.current = commentSession;
@@ -15120,10 +15093,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setActivePreviewCommentId(null);
     setCommentDraft('');
     setQueuedBoardNotes([]);
-    setBoardImages([]);
     setActiveCommentExistingAttachments([]);
-   setBoardPreviewIndex(null);
-   setReplyPreviewImage(null);
    setStrokePoints([]);
  }
 
@@ -15157,17 +15127,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setCommentSidePanelCollapsed(false);
   }
 
- function addBoardImages(files: File[]) {
-   const imgs = files.filter((file) => file.type.startsWith('image/'));
-   if (imgs.length > 0) setBoardImages((current) => [...current, ...imgs]);
- }
-
- function removeBoardImage(index: number) {
-   setBoardImages((current) => current.filter((_, i) => i !== index));
-   setBoardPreviewIndex(null);
-   setReplyPreviewImage(null);
- }
-
   function closeArtifactToolMenus() {
     setAgentToolsOpen(false);
   }
@@ -15199,14 +15158,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   function closeCommentMode() {
-    setPendingCommentDeletionId(null);
-    commentDeletionReturnFocusRef.current = null;
     if (commentCreateMode && activeCommentTarget) {
       const draft = readCommentComposerDraftRef.current?.();
       const existing = activeComposerComment;
       const hasDraft = (existing ? commentDraft !== existing.note : Boolean(commentDraft))
-        || queuedBoardNotes.length > 0 || boardImages.length > 0
-        || Boolean(draft?.reply || draft?.replyFiles.length || draft?.editingReplyKey);
+        || queuedBoardNotes.length > 0
+        || Boolean(draft?.reply || draft?.editingReplyKey);
       if (hasDraft) {
         pausedCommentRef.current = {
           projectId,
@@ -15214,7 +15171,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           commentId: activePreviewCommentId,
           note: commentDraft,
           queuedNotes: queuedBoardNotes,
-          images: boardImages,
           attachments: activeCommentExistingAttachments,
           draft,
         };
@@ -15251,7 +15207,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setActivePreviewCommentId(paused.commentId);
         setCommentDraft(paused.note);
         setQueuedBoardNotes(paused.queuedNotes);
-        setBoardImages(paused.images);
         setActiveCommentExistingAttachments(paused.attachments);
         if (paused.draft) {
           resumedCommentDraftRef.current = { target: paused.target, commentId: paused.commentId, draft: paused.draft };
@@ -15361,7 +15316,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const sendingUnchangedSavedComment = Boolean(
       existingComment
       && queuedBoardNotes.length === 0
-      && boardImages.length === 0
       && commentDraft.trim() === existingComment.note.trim(),
     );
     if (existingComment && sendingUnchangedSavedComment) {
@@ -15371,8 +15325,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           commentsToAttachments([existingComment]),
         );
         if (!commentSendCompleted(result, existingComment.id)) return;
-        // Sending someone else's feedback must not delete it without confirmation.
-        if (commentAuthoredByMe(existingComment)) {
+        // Only the author can remove the saved comment after sending it.
+        if (canDeleteComment(existingComment)) {
           if (!onRemovePreviewComment) return;
           const removed = await onRemovePreviewComment(existingComment.id);
           if (!removed) return;
@@ -15385,24 +15339,19 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     const nextNotes = [...queuedBoardNotes];
     if (commentDraft.trim()) nextNotes.push(commentDraft.trim());
-    if (nextNotes.length === 0 && boardImages.length === 0) return;
+    if (nextNotes.length === 0) return;
     setSendingBoardBatch(true);
     try {
       const existingAttachments = currentActiveComposerAttachments();
       const attachments = buildBoardCommentAttachments({
         target: withDeckSlideIndex(targetFromSnapshot(activeCommentTarget)),
         notes: nextNotes,
-        includeImageOnly: boardImages.length > 0,
-        imageAttachmentCount: boardImages.length,
       }).map((attachment) => (
         existingAttachments.length > 0
           ? { ...attachment, imageAttachments: existingAttachments }
           : attachment
       ));
-      const result = await onSendBoardCommentAttachments(
-        attachments,
-        boardImages,
-      );
+      const result = await onSendBoardCommentAttachments(attachments);
       const completedIds = new Set(result.commentIds);
       const pending = attachments.filter(
         (attachment) => !completedIds.has(attachment.id),
@@ -15418,12 +15367,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (paused && sameCommentDraftTarget(paused.target, activeCommentTarget)) {
         paused.queuedNotes = remainingNotes;
         paused.note = '';
-        paused.images = [];
       }
       if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) {
         setQueuedBoardNotes(remainingNotes);
         setCommentDraft('');
-        setBoardImages([]);
       }
     } finally {
       setSendingBoardBatch(false);
@@ -15432,8 +15379,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
 
   async function savePersistentComment() {
     if (!activeCommentTarget || !onSavePreviewComment) return;
-    // Allow saving when there is text OR an attached image (image-only notes).
-    if (!commentDraft.trim() && boardImages.length === 0 && currentActiveComposerAttachments().length === 0) return;
+    if (!commentDraft.trim()) return;
     const isFreePin = activeCommentTarget.elementId.startsWith('pin-');
     setSendingBoardBatch(true);
     try {
@@ -15442,7 +15388,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         target,
         commentDraft.trim(),
         false,
-        boardImages,
         activeComposerComment?.id,
       );
       if (saved) {
@@ -16560,15 +16505,12 @@ async function openReviewListModal() {
   ].filter(Boolean).join(' ');
   // Open the dock on entry and keep it mounted while targets load or change.
   const manualEditPanelActive = manualEditMode;
-  // Manual edit retains its own 8px outer inset, 12px separation, a 320px
-  // (max 42%) inspector, and a 1px border on both sides of the canvas.
-  // Account for all of this when fitting the frozen-width HTML preview,
-  // otherwise its right edge gets clipped by the newly added spacing.
-  const manualEditDockInnerWidth = Math.max(0, (previewBodySize?.width ?? 0) - 16);
+  // Fit the frozen-width preview to the canvas column beside the inspector.
+  const manualEditWorkspaceWidth = previewBodySize?.width ?? 0;
   const manualEditDockWidth = manualEditPanelActive
-    ? Math.min(320, manualEditDockInnerWidth * 0.42)
+    ? Math.min(320, manualEditWorkspaceWidth * 0.42)
     : 0;
-  const manualEditCanvasWidth = Math.max(1, manualEditDockInnerWidth - 12 - manualEditDockWidth - 2);
+  const manualEditCanvasWidth = Math.max(1, manualEditWorkspaceWidth - manualEditDockWidth);
   const manualEditDockFitScale = manualEditPanelActive && previewViewport === 'desktop'
     && manualEditViewportWidth && previewBodySize?.width
     ? Math.min(1, manualEditCanvasWidth / manualEditViewportWidth)
@@ -16656,26 +16598,14 @@ async function openReviewListModal() {
     : null;
   const activeComposerAttachments =
     activeComposerComment?.attachments ?? activeCommentExistingAttachments;
-  // Match the author identity used by the comments API, including Shared Space.
-  const myMemberId = (workspaceContext?.isSharedSpace ? workspaceContext.collaboratorMemberId : null)
-    || workspaceContext?.workspaceMemberId
-    || collab.member?.memberId
-    || null;
+  const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
+  const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
   const iAmProjectOwner = collab.isOwner;
-  const commentAuthoredByMe = (comment: PreviewComment | null | undefined): boolean => {
-    // No persisted comment means this is the create flow: the draft belongs
-    // to the current viewer, including a read-only member/admin annotating
-    // someone else's shared project.
-    if (!comment) return true;
-    const authorId = comment?.authorMemberId ?? null;
-    // A legacy shared comment without an author is deliberately owner-only.
-    // Treating it as "mine" for every member made the client advertise a
-    // destructive action the daemon must reject. Personal/unshared comments
-    // retain their historical single-user behavior.
-    if (authorId == null) return !collab.enabled || iAmProjectOwner;
-    return authorId === myMemberId;
-  };
-  const canSendCommentToAgent = (comment: PreviewComment | null | undefined): boolean =>
+  const canDeleteComment = (comment: PreviewComment | null): boolean =>
+    Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
+  const commentAuthoredByMe = (comment: PreviewComment | null): boolean =>
+    !comment || canDeleteComment(comment);
+  const canSendCommentToAgent = (comment: PreviewComment): boolean =>
     commentAuthoredByMe(comment) || iAmProjectOwner;
   const sendSingleCommentToChat = async (comment: PreviewComment) => {
     if (!onSendBoardCommentAttachments || !canSendCommentToAgent(comment)) return;
@@ -16695,11 +16625,12 @@ async function openReviewListModal() {
   };
   const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
   const canSendActiveComment = canEditActiveComment || iAmProjectOwner;
-  const canManageComment = (comment: PreviewComment | null): boolean =>
+  const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
     Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
 
-  async function removeManagedComment(comment: PreviewComment) {
-    if (!onRemovePreviewComment || !canManageComment(comment)) return;
+  async function deleteOwnedComment(commentId: string) {
+    const comment = allProjectComments.find((item) => item.id === commentId);
+    if (!onRemovePreviewComment || !comment || !canDeleteComment(comment)) return;
     if (!await onRemovePreviewComment(comment.id)) return;
     if (activePreviewCommentIdRef.current === comment.id) clearBoardComposer();
     setSelectedSideCommentIds((current) => {
@@ -16710,53 +16641,6 @@ async function openReviewListModal() {
     });
   }
 
-  function requestCommentDeletion(commentId: string) {
-    const comment = allProjectComments.find((item) => item.id === commentId);
-    if (!comment || !canManageComment(comment)) return;
-    if (commentAuthoredByMe(comment)) return removeManagedComment(comment);
-    commentDeletionReturnFocusRef.current = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    setPendingCommentDeletionId(commentId);
-  }
-
-  function closeCommentDeletion() {
-    setPendingCommentDeletionId(null);
-    commentDeletionReturnFocusRef.current?.focus();
-    commentDeletionReturnFocusRef.current = null;
-  }
-
-  const pendingCommentDeletion = pendingCommentDeletionId
-    ? allProjectComments.find((comment) => comment.id === pendingCommentDeletionId)
-    : undefined;
-  const commentDeletionDialog = workspaceActive && pendingCommentDeletion && canManageComment(pendingCommentDeletion) ? (
-    <Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      ariaLabelledBy={commentDeletionTitleId}
-      ariaDescribedBy={commentDeletionDescriptionId}
-      closeOnEscape
-      onClose={closeCommentDeletion}
-    >
-      <DialogHeader>
-        <DialogTitle id={commentDeletionTitleId}>
-          {t(pendingCommentDeletion.parentId ? 'chat.comments.deleteReply' : 'chat.comments.deleteComment')}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription id={commentDeletionDescriptionId}>
-          {t('chat.comments.deleteOtherCommentConfirm')}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <Button type="button" autoFocus onClick={closeCommentDeletion}>{t('common.cancel')}</Button>
-        <Button type="button" variant="primary" className="primary danger" onClick={() => {
-          closeCommentDeletion();
-          void removeManagedComment(pendingCommentDeletion);
-        }}>{t('common.delete')}</Button>
-      </DialogFooter>
-    </Dialog>
-  ) : null;
   // The viewer's own author identity for the comment cards. Derived from the
   // workspace context this component ALREADY reads (see `workspaceContext`
   // above) — no extra request. Deliberately NOT `collab.member`, which is null
@@ -16814,14 +16698,14 @@ async function openReviewListModal() {
       draftReaderRef={readCommentComposerDraftRef}
       existing={activeComposerComment}
       canEditComment={canEditActiveComment}
-      canDeleteComment={canManageComment(activeComposerComment)}
+      canDeleteComment={canDeleteComment(activeComposerComment)}
       canSendToAgent={canSendActiveComment}
-      canChangeCommentStatus={canManageComment(activeComposerComment)}
+      canChangeCommentStatus={canChangeCommentStatus(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
       canReplyComment
       onReplyComment={onReplyPreviewComment}
       canEditReplyComment={commentAuthoredByMe}
-      canDeleteReplyComment={canManageComment}
+      canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
       canSendReplyComment={canSendCommentToAgent}
       onEditReplyComment={
@@ -16842,11 +16726,11 @@ async function openReviewListModal() {
                 ...(typeof reply.slideIndex === 'number' ? { slideIndex: reply.slideIndex } : {}),
                 ...(typeof reply.anchoredVersion === 'number' ? { anchoredVersion: reply.anchoredVersion } : {}),
               };
-              return onSavePreviewComment(target, newText, false, [], reply.id, reply.parentId);
+              return onSavePreviewComment(target, newText, false, reply.id, reply.parentId);
             }
           : undefined
      }
-     onDeleteReplyComment={onRemovePreviewComment ? requestCommentDeletion : undefined}
+     onDeleteReplyComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
      replies={activeComposerComment
        ? allSideComments.filter((comment) => comment.parentId === activeComposerComment.id)
        : []}
@@ -16865,17 +16749,12 @@ async function openReviewListModal() {
       onClose={clearBoardComposer}
       onSaveComment={() => { fireCommentPopoverClick('save_comment'); return savePersistentComment(); }}
       onSendBatch={() => { fireCommentPopoverClick('send_to_chat'); return sendBoardBatch(); }}
-      images={boardImagePreviews}
       existingImages={
         activeComposerAttachments.map((attachment) => ({
           url: projectRawUrl(projectId, attachment.path, workspaceContext),
           name: attachment.name,
         }))
       }
-      onAttachImages={addBoardImages}
-      onRemoveImage={removeBoardImage}
-     onPreviewImage={setBoardPreviewIndex}
-     onPreviewReplyImage={(url, name) => setReplyPreviewImage({ url, name })}
      onRemoveMember={(elementId) => {
         setActiveCommentTarget((current) => {
           const { next, shouldClose } = applyPodMemberRemoval(current, elementId);
@@ -16890,7 +16769,7 @@ async function openReviewListModal() {
         setCommentPanelOpen(true);
         setCommentSidePanelCollapsed(false);
       }}
-      onDeleteComment={onRemovePreviewComment ? requestCommentDeletion : undefined}
+      onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
       sendDisabled={commentSendDisabled || viewerOnly}
@@ -16912,70 +16791,6 @@ async function openReviewListModal() {
   const commentComposer = workspaceActive && commentComposerNode && commentComposerPortalMetrics
     ? createPortal(commentComposerNode, commentComposerPortalMetrics.host)
     : workspaceActive ? commentComposerNode : null;
-  const boardPreviewImage =
-    boardPreviewIndex !== null ? boardImagePreviews[boardPreviewIndex] ?? null : null;
-  const boardImagePreviewModal = workspaceActive && boardPreviewImage
-    ? createPortal(
-        <div data-dialog-backdrop=""
-          className="staged-preview-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label={boardPreviewImage.file.name}
-        >
-          <div data-dialog-surface="workspace" className="staged-preview-card">
-            <div data-dialog-part="header" className="staged-preview-head">
-              <span data-dialog-part="title" title={boardPreviewImage.file.name}>
-                {boardPreviewImage.file.name}
-              </span>
-              <button
-                data-dialog-part="close"
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => setBoardPreviewIndex(null)}
-                aria-label={t('common.close')}
-                title={t('common.close')}
-                data-tooltip={t('common.close')}
-              >
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-            <img src={boardPreviewImage.url} alt={boardPreviewImage.file.name} />
-          </div>
-        </div>,
-        document.body,
-      )
-   : null;
- const replyImagePreviewModal = workspaceActive && replyPreviewImage
-   ? createPortal(
-       <div data-dialog-backdrop=""
-         className="staged-preview-modal"
-         role="dialog"
-         aria-modal="true"
-         aria-label={replyPreviewImage.name}
-       >
-         <div data-dialog-surface="workspace" className="staged-preview-card">
-           <div data-dialog-part="header" className="staged-preview-head">
-             <span data-dialog-part="title" title={replyPreviewImage.name}>
-               {replyPreviewImage.name}
-             </span>
-             <button
-               data-dialog-part="close"
-               type="button"
-               className="icon-only od-tooltip"
-               onClick={() => setReplyPreviewImage(null)}
-               aria-label={t('common.close')}
-               title={t('common.close')}
-               data-tooltip={t('common.close')}
-             >
-               <Icon name="close" size={14} />
-             </button>
-           </div>
-           <img src={replyPreviewImage.url} alt={replyPreviewImage.name} />
-         </div>
-       </div>,
-       document.body,
-     )
-   : null;
  const commentSidePanel = workspaceActive && commentPanelOpen ? (
   <CommentSideDock
      comments={allProjectTopLevelComments}
@@ -17050,10 +16865,10 @@ async function openReviewListModal() {
       renderCreateForm
       t={t}
       composer={null}
-      onDeleteComment={onRemovePreviewComment ? requestCommentDeletion : undefined}
+      onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
       onChangeCommentStatus={onChangeCommentStatus}
-      canChangeCommentStatus={canManageComment}
-      canDeleteComment={canManageComment}
+      canChangeCommentStatus={canChangeCommentStatus}
+      canDeleteComment={canDeleteComment}
       canReplyComment={undefined}
       onReplyComment={onReplyPreviewComment}
     />
@@ -17881,8 +17696,6 @@ async function openReviewListModal() {
                 </div>
               ) : null}
             </div>
-           {boardImagePreviewModal}
-           {replyImagePreviewModal}
            {!manualEditMode && !inTabPresent ? commentSidePanel : null}
             {inspectMode && activeInspectTarget ? (
               <InspectPanel
@@ -18012,11 +17825,9 @@ async function openReviewListModal() {
             </div>
           ) : null}
           {inTabPresent && !manualEditMode ? commentSidePanel : null}
-          {commentDeletionDialog}
         </div>,
         document.body,
       ) : null}
-      {!inTabPresent && commentDeletionDialog ? createPortal(commentDeletionDialog, document.body) : null}
       {/* No `!viewerOnly` here: the modal already fails closed on the one
           write action it hosts — `restoreDisabled` includes `viewerOnly` —
           so re-blocking the whole panel only stopped a read-only viewer from

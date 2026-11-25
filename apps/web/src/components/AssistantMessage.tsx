@@ -1,5 +1,5 @@
 import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { TodoCard, ToolCard } from "./ToolCard";
+import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
 import { ChatDisclosure } from "./ChatDisclosure";
 import { FileOpsSummary } from "./FileOpsSummary";
 import {
@@ -79,7 +79,7 @@ import { Icon, type IconName } from "./Icon";
 import { UserActionCard } from "./UserActionCard";
 import { NextStepActions, type NextStepActionsVariant } from "./NextStepActions";
 import type { DesignToolboxActionId } from "../runtime/design-toolbox";
-import { copyToClipboard } from "../lib/copy-to-clipboard";
+import { MessageCopyButton } from "./MessageCopyButton";
 import { useI18n, useT } from "../i18n";
 import { completionTime } from "../utils/chatTime";
 import { deriveFileOps, type FileOpEntry } from "../runtime/file-ops";
@@ -1610,7 +1610,9 @@ function AssistantFooter({
     >
       {copyMarkdown || onFork || feedbackControls ? (
         <span className={`assistant-footer-controls ${styles.footerControls}`}>
-          {copyMarkdown ? <AssistantMarkdownCopyButton markdown={copyMarkdown} /> : null}
+          {copyMarkdown ? (
+            <MessageCopyButton text={copyMarkdown} labelKey="assistant.copyMarkdown" testId="assistant-copy-markdown" />
+          ) : null}
           {onFork ? (
             <AssistantForkButton
               disabled={forking}
@@ -1639,7 +1641,7 @@ function AssistantForkButton({
   return (
     <button
       type="button"
-      className="assistant-copy-button od-tooltip"
+      className={`assistant-copy-button od-tooltip ${styles.forkButton}`}
       disabled={disabled}
       data-testid="assistant-fork-button"
       data-tooltip={label}
@@ -1649,48 +1651,6 @@ function AssistantForkButton({
       title={label}
     >
       <Icon name={disabled ? "spinner" : "fork"} size={13} />
-    </button>
-  );
-}
-
-function AssistantMarkdownCopyButton({ markdown }: { markdown: string }) {
-  const t = useT();
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-
-  async function handleCopy() {
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    const ok = await copyToClipboard(markdown);
-    if (!ok) return;
-    setCopied(true);
-    copyTimerRef.current = setTimeout(() => {
-      setCopied(false);
-      copyTimerRef.current = undefined;
-    }, 2000);
-  }
-
-  const label = copied ? t("chat.copyDone") : t("assistant.copyMarkdown");
-  return (
-    <button
-      type="button"
-      className="assistant-copy-button od-tooltip"
-      data-testid="assistant-copy-markdown"
-      data-copied={copied ? "true" : "false"}
-      data-tooltip={label}
-      data-tooltip-placement="top"
-      onClick={() => {
-        void handleCopy();
-      }}
-      aria-label={label}
-      title={label}
-    >
-      <Icon name={copied ? "check" : "copy"} size={13} />
     </button>
   );
 }
@@ -3546,35 +3506,55 @@ function StreamingCodeCard({
   titleLabel,
   metaLabel,
   code,
+  activity = false,
 }: {
   icon: IconName;
   titleLabel: string;
   metaLabel?: string;
   code: string;
+  activity?: boolean;
 }) {
   const preRef = useRef<HTMLPreElement | null>(null);
+  const [open, setOpen] = useState(false);
   // Keep the latest streamed line in view as code grows.
   useEffect(() => {
     const el = preRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [code]);
+  }, [code, open]);
+  const heading = (
+    <>
+      <span className="op-status op-status-category op-status-running" aria-hidden>
+        <Icon name={icon} size={14} />
+      </span>
+      <span className={`op-title${activity ? "" : " shimmer-text"}`}>{titleLabel}</span>
+      {activity && metaLabel ? " " : null}
+      {metaLabel ? <span className="op-meta">{metaLabel}</span> : null}
+    </>
+  );
+  const codeBody = code ? (
+    <pre className="live-code-pre" ref={preRef}>
+      <code>
+        {code}
+        <span className="live-code-caret" aria-hidden />
+      </code>
+    </pre>
+  ) : null;
   return (
     <div className="op-card op-file live-code-box">
-      <div className="op-card-head live-code-head">
-        <span className="op-status op-status-category op-status-running" aria-hidden>
-          <Icon name={icon} size={14} />
-        </span>
-        <span className="op-title shimmer-text">{titleLabel}</span>
-        {metaLabel ? <span className="op-meta">{metaLabel}</span> : null}
-      </div>
-      {code ? (
-        <pre className="live-code-pre" ref={preRef}>
-          <code>
-            {code}
-            <span className="live-code-caret" aria-hidden />
-          </code>
-        </pre>
-      ) : null}
+      {activity ? (
+        <>
+          <button type="button" className="op-card-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            {heading}
+            <span className="op-expand-chev" aria-hidden><Icon name={open ? "chevron-down" : "chevron-right"} size={14} /></span>
+          </button>
+          <ChatDisclosure open={open}>{() => codeBody}</ChatDisclosure>
+        </>
+      ) : (
+        <>
+          <div className="op-card-head live-code-head">{heading}</div>
+          {codeBody}
+        </>
+      )}
     </div>
   );
 }
@@ -3589,7 +3569,7 @@ function LiveCodeBox({ name, raw }: { name: string; raw: string }) {
     extractStreamingJsonString(raw, "filePath") ??
     extractStreamingJsonString(raw, "path") ??
     "";
-  const baseName = file ? file.split("/").pop() ?? file : "";
+  const baseName = file.split(/[\\/]/).pop() ?? file;
   const code =
     extractStreamingJsonString(raw, "content") ??
     extractStreamingJsonString(raw, "new_string") ??
@@ -3598,9 +3578,10 @@ function LiveCodeBox({ name, raw }: { name: string; raw: string }) {
   return (
     <StreamingCodeCard
       icon={isEdit ? "pencil" : "file-code"}
-      titleLabel={isEdit ? t("tool.edit") : t("tool.write")}
+      titleLabel={isEdit ? t("tool.editFile") : t("tool.writeFile")}
       metaLabel={baseName || undefined}
       code={code}
+      activity
     />
   );
 }
@@ -3760,17 +3741,21 @@ function TaskActivityCard({
   const hasActivity = visibleEntries.length > 0;
   const running = runStreaming;
   let previewNarration: Extract<TaskActivityEntry, { kind: "text" }> | undefined;
-  let previewOperation: TaskActivityOperation | undefined;
+  let previewActions: TaskActivityAction[] | undefined;
   if (running && !open) {
-    for (let index = visibleEntries.length - 1; index >= 0; index--) {
-      const entry = visibleEntries[index]!;
-      if (entry.kind === "text") {
-        previewNarration = entry;
-        break;
+    for (let index = steps.length - 1; index >= 0; index--) {
+      const step = steps[index]!;
+      if (!previewActions) {
+        for (let rowIndex = step.rows.length - 1; rowIndex >= 0; rowIndex--) {
+          const row = step.rows[rowIndex]!;
+          if (row.kind !== "actions") continue;
+          previewActions = row.actions;
+          break;
+        }
       }
-      if (!previewOperation && (entry.kind === "tool" || entry.kind === "live-tool")) {
-        previewOperation = entry;
-      }
+      if (!step.narration) continue;
+      previewNarration = step.narration;
+      break;
     }
   }
   const showNarrationCursor = running && trailingBlockKind === "text";
@@ -3793,33 +3778,27 @@ function TaskActivityCard({
         : hasError
           ? "error"
           : "completed";
-  const renderOperation = (entry: TaskActivityOperation, index: number) => {
-    const key = taskActivityEntryKey(entry, index);
-    if (entry.kind === "context_compaction") {
-      return <ContextCompactionRow key={key} entry={entry} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
-    }
-    if (entry.kind === "thinking") {
-      return (
-        <ThinkingBlock
-          key={key}
-          text={entry.text}
-          streaming={running && trailingBlockKind === "thinking" && entry === currentEntry}
-          onLinkClick={onThinkingLinkClick}
-        />
-      );
-    }
-    if (entry.kind === "live-tool") {
-      return <LiveCodeBox key={key} name={entry.name} raw={entry.raw} />;
+  const renderActions = (actions: TaskActivityAction[]) => (
+    <TaskActivityActions
+      key={activityActionId(actions[0]!, 0)}
+      actions={actions}
+      runStreaming={runStreaming}
+      runSucceeded={runSucceeded}
+      projectFileNames={projectFileNames}
+      onRequestOpenFile={onRequestOpenFile}
+    />
+  );
+  const renderRow = (row: TaskActivityRow, index: number) => {
+    if (row.kind === "actions") return renderActions(row.actions);
+    if (row.kind === "context_compaction") {
+      return <ContextCompactionRow key={row.id} entry={row} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
     }
     return (
-      <ToolCard
-        key={key}
-        use={entry.item.use}
-        result={entry.item.result}
-        runStreaming={runStreaming}
-        runSucceeded={runSucceeded}
-        projectFileNames={projectFileNames}
-        onRequestOpenFile={onRequestOpenFile}
+      <ThinkingBlock
+        key={`thinking-${index}`}
+        text={row.text}
+        streaming={running && trailingBlockKind === "thinking" && row === currentEntry}
+        onLinkClick={onThinkingLinkClick}
       />
     );
   };
@@ -3853,14 +3832,14 @@ function TaskActivityCard({
         <ChatDisclosure id={panelId} open={open}>
           {() => (
             <div className="action-card-body">
-              {steps.map(({ narration, operations }, index) => narration === null
-                ? <Fragment key={index}>{operations.map(renderOperation)}</Fragment>
+              {steps.map(({ narration, rows }, index) => narration === null
+                ? <Fragment key={index}>{rows.map(renderRow)}</Fragment>
                 : (
                   <div key={index} className={styles.activityStep} role="group" aria-labelledby={`${panelId}-step-${index}`}>
                     <div id={`${panelId}-step-${index}`} className={styles.activityNarration}>
                       {renderNarration(narration.text, showNarrationCursor && narration === currentEntry)}
                     </div>
-                    {operations.map(renderOperation)}
+                    {rows.map(renderRow)}
                   </div>
                 ))}
             </div>
@@ -3873,30 +3852,89 @@ function TaskActivityCard({
   return (
     <>
       {activity}
-      {previewNarration || previewOperation ? (
+      {previewNarration || previewActions ? (
         <div className={styles.activityPreview} data-testid="task-activity-preview">
           {previewNarration ? (
-            <div className={styles.activityPreviewNarration}>
-              <span className={styles.activityPreviewCircle} aria-hidden="true" data-testid="task-activity-preview-icon" />
+            <div className={styles.activityNarration}>
               {renderNarration(previewNarration.text, showNarrationCursor && previewNarration === currentEntry)}
             </div>
           ) : null}
-          {previewOperation ? (
-            <div key={taskActivityEntryKey(previewOperation, 0)} className={styles.activityPreviewOperation}>
-              {renderOperation(previewOperation, 0)}
-            </div>
-          ) : null}
+          {previewActions ? renderActions(previewActions) : null}
         </div>
       ) : null}
     </>
   );
 }
 
-function taskActivityEntryKey(entry: TaskActivityOperation, index: number): string {
-  if (entry.kind === "context_compaction") return `compaction-${entry.id}`;
-  if (entry.kind === "thinking") return `thinking-${index}`;
-  if (entry.kind === "live-tool") return `live-${entry.id}`;
-  return `tool-${entry.item.use.id || index}`;
+function activityActionId(entry: TaskActivityAction, index: number): string {
+  return `action-${(entry.kind === "live-tool" ? entry.id : entry.item.use.id) || index}`;
+}
+
+function TaskActivityActions({
+  actions,
+  runStreaming,
+  runSucceeded,
+  projectFileNames,
+  onRequestOpenFile,
+}: {
+  actions: TaskActivityAction[];
+  runStreaming: boolean;
+  runSucceeded: boolean;
+  projectFileNames?: Set<string>;
+  onRequestOpenFile?: (name: string) => void;
+}) {
+  const t = useT();
+  const { locale } = useI18n();
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const items = actions.map((action) => ({
+    action,
+    summary: action.kind === "live-tool"
+      ? summarizeToolActivity(action.name)
+      : summarizeToolActivity(action.item.use.name, action.item.use.input),
+  }));
+  const categories = [...new Set(items.map(({ summary }) => summary.category))];
+  const labels = [...new Set(items.flatMap(({ summary }) => summary.labels))];
+  const title = new Intl.ListFormat(locale).format(labels.map((label) => t(label)));
+  const count = actions.length > 1 ? t("tool.activityCount", { n: actions.length }) : undefined;
+  const icon = categories.length === 1 ? TOOL_CATEGORY_ICON[categories[0]!] : "blocks";
+  return (
+    <div className={styles.activityActions}>
+      <button
+        type="button"
+        className={styles.activityActionsToggle}
+        aria-expanded={open}
+        aria-controls={panelId}
+        data-testid="task-activity-actions-toggle"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name={icon} size={14} aria-hidden />
+        <span className={styles.activityActionsTitle}>{title}</span>
+        {count ? <span className={styles.activityActionsCount}>{` · ${count}`}</span> : null}
+        <Icon className={styles.activityActionsChevron} name={open ? "chevron-down" : "chevron-right"} size={12} aria-hidden />
+      </button>
+      <ChatDisclosure id={panelId} open={open}>
+        {() => (
+          <div className={styles.activityActionDetails}>
+            {items.map(({ action, summary }, index) => action.kind === "live-tool" ? (
+              <LiveCodeBox key={activityActionId(action, index)} name={action.name} raw={action.raw} />
+            ) : (
+              <ToolCard
+                key={activityActionId(action, index)}
+                use={action.item.use}
+                result={action.item.result}
+                runStreaming={runStreaming}
+                runSucceeded={runSucceeded}
+                projectFileNames={projectFileNames}
+                onRequestOpenFile={onRequestOpenFile}
+                activity={summary}
+              />
+            ))}
+          </div>
+        )}
+      </ChatDisclosure>
+    </div>
+  );
 }
 
 function summarizeGroup(
@@ -4007,13 +4045,14 @@ type Block =
     }
   | { kind: "status"; label: string; detail?: string | undefined };
 
-type TaskActivityOperation =
+type TaskActivityAction = Extract<Block, { kind: "live-tool" }> | { kind: "tool"; item: ToolItem };
+
+type TaskActivityRow =
   | Extract<Block, { kind: "thinking" }>
   | ContextCompactionBlock
-  | Extract<Block, { kind: "live-tool" }>
-  | { kind: "tool"; item: ToolItem };
+  | { kind: "actions"; actions: TaskActivityAction[] };
 
-type TaskActivityEntry = TaskActivityOperation | Extract<Block, { kind: "text" }>;
+type TaskActivityEntry = TaskActivityAction | Exclude<TaskActivityRow, { kind: "actions" }> | Extract<Block, { kind: "text" }>;
 
 type TaskActivity = {
   entries: TaskActivityEntry[];
@@ -4021,18 +4060,22 @@ type TaskActivity = {
 };
 
 function groupTaskActivity(entries: TaskActivityEntry[]) {
-  type Step = { narration: Extract<TaskActivityEntry, { kind: "text" }> | null; operations: TaskActivityOperation[] };
-  let step: Step = { narration: null, operations: [] };
+  type Step = { narration: Extract<TaskActivityEntry, { kind: "text" }> | null; rows: TaskActivityRow[] };
+  let step: Step = { narration: null, rows: [] };
   const steps = [step];
   for (const entry of entries) {
     if (entry.kind === "text") {
-      step = { narration: entry, operations: [] };
+      step = { narration: entry, rows: [] };
       steps.push(step);
     } else if (entry.kind === "context_compaction") {
-      step = { narration: null, operations: [] };
-      steps.push({ narration: null, operations: [entry] }, step);
+      step = { narration: null, rows: [] };
+      steps.push({ narration: null, rows: [entry] }, step);
+    } else if (entry.kind === "thinking") {
+      step.rows.push(entry);
     } else {
-      step.operations.push(entry);
+      const previous = step.rows.at(-1);
+      if (previous?.kind === "actions") previous.actions.push(entry);
+      else step.rows.push({ kind: "actions", actions: [entry] });
     }
   }
   return steps;

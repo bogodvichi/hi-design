@@ -109,6 +109,8 @@ export function CloudMcpList({
   const t = useT();
   const { locale } = useI18n();
   const titleId = useId();
+  const pendingInstall = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingInstall.current?.abort(), []);
   const [templates, setTemplates] = useState<CloudMcpItem[]>([]);
   const catalogReadGeneration = useRef(0);
   const [localTemplateIds, setLocalTemplateIds] = useState<Set<string>>(new Set());
@@ -137,6 +139,7 @@ export function CloudMcpList({
      const ids = new Set<string>(
        ((body.servers ?? []) as Array<{ cloudResourceId?: string; cloudHomeWorkspaceId?: string; enabled?: boolean; workspaceId?: string; ownerMemberId?: string }>)
          .filter((s) => s.cloudResourceId && s.enabled !== false)
+         .filter((s) => mode !== 'team' || s.workspaceId !== workspaceId || !s.ownerMemberId || s.ownerMemberId === workspaceMemberId)
          .map((s) => cloudInstallKey(s.cloudHomeWorkspaceId, s.cloudResourceId!)),
      );
       // Ignore reads begun before a confirmed connection mutation.
@@ -144,7 +147,7 @@ export function CloudMcpList({
     } catch {
       // leave the previous set intact
     }
-  }, [workspaceId, workspaceMemberId]);
+  }, [workspaceId, workspaceMemberId, mode]);
 
   const applyConnectionState = useCallback((key: string, connected: boolean) => {
     ++localReadGeneration.current;
@@ -325,6 +328,8 @@ export function CloudMcpList({
   }, [titleId, workspaceId, workspaceMemberId, applyConnectionState, loadTemplates, loadLocalServers]);
 
   async function handleInstall(tpl: CloudMcpItem) {
+    const controller = new AbortController();
+    pendingInstall.current = controller;
     setInstallingId(tpl.resourceId);
     setError(null);
     try {
@@ -333,7 +338,9 @@ export function CloudMcpList({
       const res = await fetch(installUrl, {
         method: 'POST',
         headers: workspaceHeaders(workspaceId, workspaceMemberId, workspaceType),
+        signal: controller.signal,
       });
+      controller.signal.throwIfAborted();
       if (!res.ok) {
         throw await responseError(res);
       }
@@ -363,6 +370,7 @@ export function CloudMcpList({
       }
       notifyToast({ message: t('feedback.connected'), tone: 'success' });
     } catch (err: any) {
+      if (controller.signal.aborted) return;
       notifyToast({ message: userFacingError(err, t, 'feedback.connectFailed', t('feedback.objectMcp')), tone: 'error' });
     } finally {
       setInstallingId(null);

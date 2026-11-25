@@ -20,6 +20,25 @@
   color: var(--text-muted);
 }
 
+.footerControls button.forkButton,
+.footerControls :global(button.assistant-feedback-button) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+}
+
+.footerControls :global(button > .od-icon) {
+  display: block;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
 .metadata {
   min-width: 0;
   color: var(--text-faint);
@@ -80,7 +99,6 @@
   color: var(--text-faint);
 }
 
-/* A 24px icon inset by 4px is centered on the timeline at 16px. */
 .message.message :global(.task-activity .action-card-body) {
   gap: 4px;
 }
@@ -97,81 +115,119 @@
 }
 
 .activityPreview {
-  --activity-preview-inset: 4px;
-  --activity-preview-icon-width: 24px;
-  --activity-preview-gap: 6px;
   display: flex;
   min-width: 0;
   flex-direction: column;
   gap: 4px;
 }
 
-.activityPreviewNarration {
-  display: grid;
-  grid-template-columns: var(--activity-preview-icon-width) minmax(0, 1fr);
-  column-gap: var(--activity-preview-gap);
-  align-items: start;
-  padding-inline: var(--activity-preview-inset);
-  font-size: var(--prose-font-size, 15px);
-  line-height: var(--prose-line-height, 1.75);
+.activityActions {
+  --activity-icon-size: 14px;
+  --activity-label-gap: 6px;
+  min-width: 0;
 }
 
-.activityPreviewCircle {
-  display: grid;
-  place-items: center;
-  height: 1lh;
-  color: var(--text-muted);
-}
-
-.activityPreviewCircle::before {
-  content: "";
+.message.message .activityActionsToggle,
+.message.message .activityActionDetails :global(.op-card-head) {
   box-sizing: border-box;
-  width: 7px;
-  height: 7px;
-  border: 1px solid currentColor;
-  border-radius: 50%;
-}
-
-.message.message .activityPreviewOperation :global(.op-card-head) {
+  display: flex;
+  align-items: center;
   justify-content: flex-start;
-  gap: var(--activity-preview-gap);
-  padding-inline-start: var(--activity-preview-inset);
+  gap: var(--activity-label-gap);
+  height: auto;
+  min-height: 26px;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
 }
 
-.message.message .activityPreviewOperation :global(.live-code-head) {
-  padding-inline-start: calc(var(--activity-preview-inset) - 1px);
+.message.message .activityActionsToggle:is(:hover, :focus-visible),
+.message.message .activityActionDetails :global(button.op-card-head:is(:hover, :focus-visible)) {
+  background: transparent;
+  color: var(--text-strong);
 }
 
-.activityPreviewOperation :global(.op-status) {
-  flex: 0 0 var(--activity-preview-icon-width);
+.activityActionsToggle > :first-child {
+  width: var(--activity-icon-size);
+  flex: 0 0 var(--activity-icon-size);
+  color: var(--text-faint);
 }
 
-.activityPreviewOperation :global(.live-code-pre) {
-  display: none;
+.activityActionsTitle,
+.activityActionDetails :global(.op-title),
+.activityActionDetails :global(.op-meta) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .activityPreviewOperation {
-    animation: activity-operation-enter 160ms var(--ease-out);
+.message.message .activityActionDetails :global(.op-title),
+.message.message .activityActionDetails :global(.op-meta) {
+  flex: 0 1 auto;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.message.message .activityActionDetails :global(.op-title:has(+ .op-meta)) {
+  flex-shrink: 0;
+  max-inline-size: 60%;
+}
+
+.activityActionsCount {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.message.message .activityActionDetails :global(.op-card) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.message.message .activityActionDetails :global(.op-status) {
+  flex: 0 0 var(--activity-icon-size);
+  width: var(--activity-icon-size);
+  height: var(--activity-icon-size);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.activityActionsChevron,
+.message.message .activityActionDetails :global(.op-expand-chev) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  margin-inline-start: 0;
+  color: currentColor;
+  opacity: 0;
+}
+
+.activityActionsToggle:is(:hover, :focus-visible) .activityActionsChevron,
+.message.message .activityActionDetails :global(.op-card-head:is(:hover, :focus-visible) .op-expand-chev) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .activityActionsChevron,
+  .message.message .activityActionDetails :global(.op-expand-chev) {
+    opacity: 1;
   }
-
-  .activityPreviewCircle::before {
-    animation: activity-preview-circle-breathe 1.8s ease-in-out infinite;
-  }
 }
 
-@keyframes activity-operation-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-}
-
-@keyframes activity-preview-circle-breathe {
-  50% {
-    opacity: 0.58;
-    transform: scale(1.45);
-  }
+.activityActionDetails {
+  margin-inline-start: calc(var(--activity-icon-size) / 2 - 0.5px);
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--border-soft);
 }
 
 .compactionNode {
@@ -187,7 +243,7 @@
   width: 100%;
   height: auto;
   min-height: 32px;
-  padding: 4px 8px 4px calc(var(--task-activity-axis, 16px) - 12px);
+  padding: 4px 8px 4px 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -203,7 +259,7 @@ button.compactionHeading:hover {
 
 .compactionIcon {
   display: grid;
-  flex: 0 0 24px;
+  flex: 0 0 14px;
   place-items: center;
   height: 24px;
   background: var(--project-chat-surface, var(--bg-panel));
@@ -219,47 +275,20 @@ button.compactionHeading:hover {
 }
 
 .compactionSummary {
-  margin: 0 8px 8px calc(var(--task-activity-axis, 16px) + 20px);
+  margin: 0 8px 8px 22px;
   padding: 8px 12px;
   border-left: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
 
 .activityNarration :global(.prose-block) {
-  --activity-narration-indent: 34px;
-  padding: 4px 8px 4px var(--activity-narration-indent);
+  padding-block: 4px;
   color: var(--text-muted);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
 
-.activityNarration :global(.prose-block > :first-child) {
-  position: relative;
-}
-
-.activityNarration :global(.prose-block > :first-child)::before {
-  content: "";
-  position: absolute;
-  top: 0.5lh;
-  left: calc(var(--task-activity-axis) - var(--activity-narration-indent));
-  box-sizing: border-box;
-  width: 7px;
-  height: 7px;
-  border: 1px solid var(--text-muted);
-  border-radius: 50%;
-  background: var(--project-chat-surface, var(--bg-panel));
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.message.message :global(.task-activity .action-card-body > .op-card:not(.live-code-box)),
-.message.message .activityStep > :global(.op-card:not(.live-code-box)) {
-  padding: 0;
-}
-
-.message.message :global(.task-activity .action-card-body > .op-card:not(.live-code-box) .op-card-head),
 .message.message :global(.task-activity .action-card-body > .thinking-block .thinking-toggle),
-.message.message .activityStep > :global(.op-card:not(.live-code-box) .op-card-head),
 .message.message .activityStep > :global(.thinking-block .thinking-toggle) {
   box-sizing: border-box;
   height: auto;
@@ -277,6 +306,16 @@ button.compactionHeading:hover {
 
 .producedFiles {
   padding: 10px 12px;
+}
+
+.producedFiles :global(.produced-file-actions .ghost),
+.producedFiles :global(.produced-file-actions .ghost-link) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 8px;
+  line-height: 1;
 }
 
 .statusPill {

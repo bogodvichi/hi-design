@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within, waitFor } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import { WorkspaceLibraryPanel } from '../../src/components/WorkspaceLibraryPanel';
+import { WorkspaceLibraryAttachmentPicker } from '../../src/components/WorkspaceLibraryAttachmentPicker';
 import { WorkspaceLibraryDialog, downloadLibraryItem } from '../../src/components/WorkspaceLibraryDialogs';
 import { tForLanguageTag } from '../../src/i18n';
 import { I18nProvider } from '../../src/i18n';
@@ -203,6 +204,34 @@ describe('project library frontend', () => {
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Recycle bin' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'New folder' })).toBeNull();
+  });
+
+  it('uses the project library order in the attachment picker after changing the sort', async () => {
+    const permissions = { reference: true, download: true, rename: true, delete: true, move: true };
+    seed([
+      item('alpha', 'Alpha.md', { updatedAt: 1000, permissions }),
+      item('zulu', 'Zulu.md', { updatedAt: 2000, permissions }),
+    ]);
+    render(panel());
+    const libraryOrder = () => screen.getAllByRole('checkbox', { name: /^Select .*\.md$/ })
+      .map(input => input.getAttribute('aria-label')?.slice('Select '.length));
+    async function pickerOrder() {
+      const picker = render(
+        <I18nProvider initial="en">
+          <WorkspaceLibraryAttachmentPicker taskId="task" workspaceContext={context()} onAttach={vi.fn()} onClose={vi.fn()} />
+        </I18nProvider>,
+      );
+      const checkboxes = await dialog().findAllByRole('checkbox');
+      const names = checkboxes.map(input => input.getAttribute('aria-label'));
+      picker.unmount();
+      return names;
+    }
+
+    expect(await pickerOrder()).toEqual(libraryOrder());
+    expect(libraryOrder()).toEqual(['Zulu.md', 'Alpha.md']);
+    fireEvent.click(screen.getByRole('button', { name: 'Name' }));
+    expect(await pickerOrder()).toEqual(libraryOrder());
+    expect(libraryOrder()).toEqual(['Alpha.md', 'Zulu.md']);
   });
 
   it('renders expandable nested rows and retains folder ancestry in search and category results', () => {

@@ -221,7 +221,10 @@ function createWorkspaceAccess(app, dependencies = {}) {
     }
     if (domain === 'resource') {
       if (body.kind === 'workspace_library' || query.kind === 'workspace_library') throw denied(403, 'RESOURCE_ACCESS_DENIED');
-      if (write && typeof body.scope === 'string' && body.scope.startsWith('department:') && body.scope !== `department:${await departmentId()}`) throw denied(403, 'DEPARTMENT_SCOPE_FORBIDDEN');
+      if (write && typeof body.scope === 'string' && body.scope.startsWith('department:')) {
+        const verifiedDepartmentId = await departmentId();
+        if (!verifiedDepartmentId || body.scope !== `department:${verifiedDepartmentId}`) throw denied(403, 'DEPARTMENT_SCOPE_FORBIDDEN');
+      }
       if (p.resourceId) {
         const existing = await k('resources').where({ id: p.resourceId }).first();
         if (existing || action !== 'publish') {

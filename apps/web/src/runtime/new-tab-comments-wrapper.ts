@@ -74,7 +74,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; font-size:12px; line-height:1; cursor:pointer; }
     #comments-toggle svg { display:block; width:20px; height:20px; flex-shrink:0; }
     #comments-count { font-variant-numeric:tabular-nums; }
-    .panel { position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg-panel); box-shadow:none; }
+    .panel { position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg); box-shadow:none; }
     .panel:not([hidden]) { display:flex; flex-direction:column; }
     .panel-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; border-bottom:1px solid var(--content-divider); }
     .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:12px; font-weight:700; }
@@ -454,7 +454,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
         authorMemberId:cleanString(value.authorMemberId, 512) || undefined,
         authorDisplayName:cleanString(value.authorDisplayName, 512) || undefined,
         authorAvatarUrl:cleanString(value.authorAvatarUrl, 65536) || undefined,
-        authorAvatarColor:cleanString(value.authorAvatarColor, 128) || undefined
+        authorAvatarColor:cleanString(value.authorAvatarColor, 128) || undefined,
+        canDelete:value.canDelete === true
       };
     }
     function postHost(type, payload) {
@@ -673,7 +674,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       });
     }
     function removeComment(comment) {
-      if (!capabilities.canDelete) return;
+      if (!capabilities.canDelete || !comment.canDelete) return;
       requestOperation("remove-comment", { commentId:comment.id }, function() {
         removeCommentLocally(comment.id);
         if (activeCommentId === comment.id || activeCommentId === rootId(comment)) activeCommentId = null;
@@ -784,7 +785,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     function renderPopoverActions(comment) {
       popoverActions.textContent = "";
       if (!comment) return;
-      if (capabilities.canDelete) {
+      if (capabilities.canDelete && comment.canDelete) {
         popoverActions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment, true, function() {
           removeComment(comment);
         }));
@@ -818,7 +819,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
           replyMeta.appendChild(createAvatar(reply, "comment-popover-reply-avatar"));
           replyMeta.appendChild(el("strong", "comment-popover-reply-author", commentAuthorName(reply)));
           appendTime(replyMeta, "comment-popover-reply-time", reply.createdAt || reply.updatedAt);
-          if (capabilities.canDelete) {
+          if (capabilities.canDelete && reply.canDelete) {
             var actions = el("span", "comment-popover-reply-item-actions");
             var remove = el("button", "icon-btn danger");
             remove.type = "button";

@@ -224,7 +224,7 @@ describe('preview comment attachment helpers', () => {
     expect(messageContentWithCommentAttachments('', attachments)).toContain('memberCount: 2');
   });
 
-  it('builds an image-only board payload when no text note was entered', () => {
+  it('omits blank notes from board comment payloads', () => {
     const attachments = buildBoardCommentAttachments({
       target: {
         filePath: 'atlas.html',
@@ -236,17 +236,10 @@ describe('preview comment attachment helpers', () => {
         htmlHint: '<h1 data-od-id="hero-title">',
         selectionKind: 'element',
       },
-      notes: [],
-      includeImageOnly: true,
-      imageAttachmentCount: 2,
+      notes: ['  '],
     });
 
-    expect(attachments).toHaveLength(1);
-    expect(attachments[0]).toMatchObject({
-      elementId: 'hero-title',
-      comment: 'Use the 2 attached images as the comment reference.',
-      source: 'board-batch',
-    });
+    expect(attachments).toEqual([]);
   });
 
   it('builds visual annotation payloads without requiring a selector', () => {

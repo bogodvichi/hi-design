@@ -189,6 +189,7 @@ export function createHdwCloudClient(options: HdwCloudClientOptions = {}) {
         ref?: string;
         ownerMemberId?: string;
         scope?: string;
+        updateOnly?: boolean;
       },
     ): Promise<HdwPublishResult> {
       const { payload } = await request<HdwPublishResult>(

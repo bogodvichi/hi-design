@@ -214,6 +214,24 @@ test('[P1] account controls reserve space after late loading and across tool tab
     await expectReservedSpace();
   }
   await page.screenshot({ path: testInfo.outputPath('tool-tabs-account.png') });
+
+  const strip = page.locator('.workspace-tabs-chrome .workspace-tabs-strip');
+  const readTabLayout = () => strip.evaluate((element) => {
+    return {
+      width: element.clientWidth,
+      tabs: Array.from(element.querySelectorAll<HTMLElement>('.workspace-tab'), (tab) => ({
+        left: tab.offsetLeft,
+        width: tab.offsetWidth,
+      })),
+    };
+  });
+  const toolTabLayout = await readTabLayout();
+  await page.getByTestId('entry-nav-account').click();
+  await page.getByRole('menuitem', { name: /^(Settings|设置)$/ }).click();
+  await expect(settingsSurface(page)).toBeVisible();
+  await expect(page.locator('.entry-top-right-cluster')).toHaveCount(0);
+  await expect.poll(readTabLayout).toEqual(toolTabLayout);
+  await page.screenshot({ path: testInfo.outputPath('settings-tabs.png') });
 });
 
 test('[P0] @critical workspace selection remains isolated across two browser tabs', async ({ page, context }) => {

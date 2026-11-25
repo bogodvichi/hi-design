@@ -64,6 +64,7 @@ export interface RegisterStaticResourceRoutesDeps extends RouteDeps<'db' | 'http
   /** Team-resource copy red-line (D3). When present, a frozen team skill cannot
    *  be edit-shadowed into a personal editable copy. Omit to skip (no-op). */
   teamResources?: TeamResourceStateProvider;
+  installedSkillVersion?: (workspaceId: string, skillId: string) => string | null;
 }
 
 export function registerAtomRoutes(app: Express, ctx: RegisterAtomRoutesDeps) {
@@ -416,10 +417,16 @@ export function registerStaticResourceRoutes(app: Express, ctx: RegisterStaticRe
       // Strip full body + on-disk dir from the listing — frontend fetches the
       // body via /api/skills/:id when needed (keeps the listing payload small).
       res.json({
-        skills: skills.map(({ body, dir: _dir, ...rest }) => ({
-          ...rest,
-          hasBody: typeof body === 'string' && body.length > 0,
-        })),
+        skills: skills.map(({ body, dir: _dir, ...rest }) => {
+          const installedCloudVersionId = rest.cloudResourceId && typeof rest.workspaceId === 'string'
+            ? ctx.installedSkillVersion?.(rest.workspaceId, String(rest.parentSkillId ?? rest.id))
+            : null;
+          return {
+            ...rest,
+            hasBody: typeof body === 'string' && body.length > 0,
+            ...(installedCloudVersionId ? { installedCloudVersionId } : {}),
+          };
+        }),
       });
     } catch (err: any) {
       res.status(500).json({ error: String(err) });

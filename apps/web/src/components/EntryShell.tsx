@@ -315,6 +315,7 @@ type EntryCreateProjectInput = Omit<CreateInput, 'metadata'> & {
 amrGatePrecheckWitness?: AmrBalanceGateScope;
 requestId?: string;
 pendingFiles?: File[];
+pendingLibraryFiles?: PluginLoopSubmit['libraryFiles'];
 userWorkingDirToken?: string;
 linkedDirs?: string[] | null;
 onboardingEntry?: OnboardingEntry;
@@ -1633,7 +1634,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    }
    const summarizedName = summarizeProjectNameFromPrompt(payload.prompt);
    const head = payload.prompt.trim().split(/\s+/).slice(0, 8).join(' ');
-   const firstAttachmentName = payload.attachments?.[0]?.name ?? '';
+   const firstAttachmentName = payload.attachments?.[0]?.name ?? payload.libraryFiles?.items[0]?.name ?? '';
    const fallbackName =
      summarizedName || (head.length > 0 ? head : firstAttachmentName || 'Untitled');
    const name =
@@ -1705,6 +1706,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      ...(payload.attachments && payload.attachments.length > 0
        ? { pendingFiles: payload.attachments }
        : {}),
+     ...(payload.libraryFiles ? { pendingLibraryFiles: payload.libraryFiles } : {}),
      // No `userWorkingDirToken`: linkedDirs grant read-only `--add-dir`
      // access and are validated by the daemon at create time, so they do
      // not need the desktop main-process trust token that baseDir imports
@@ -1734,6 +1736,9 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
     } catch { return {}; }
   })(),
 };
+  if (payload.libraryFiles && payload.libraryFiles.workspaceId !== createInput.targetWorkspaceId) {
+    throw new Error(t('workspaceLibrary.requestFailed'));
+  }
   const create = () => Promise.resolve(onCreateProject(createInput));
    try {
      return await create();
@@ -1906,12 +1911,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
 
  return (
     <div className={`entry-shell entry-shell--no-header ${styles.shell}${active ? ` ${styles.activeShell}` : ''}`} {...keepAliveSurfaceProps(active)}>
-     <div
-       className={`entry${railOpen ? ' entry--rail-open' : ''}`}
-       // The team/local shell is a labeled Manus-style rail, so widen the rail
-       // track (the base 56px icon-rail clips the labels + team affordances).
-       style={{ ['--entry-rail-width' as string]: '228px' }}
-     >
+     <div className={`entry${railOpen ? ' entry--rail-open' : ''}`}>
        <EntryNavRail
          view={view}
          onViewChange={changeView}

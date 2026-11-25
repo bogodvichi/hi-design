@@ -12,7 +12,6 @@ export function PublicationScopeField({ department, value, onChange }: {
 }) {
   const t = useT();
   const id = useId();
-  const departmentSelected = value?.startsWith('department:');
   return (
     <FieldGroup label={t('communityScope.label')}>
       <div className={publishStyles.skillCategoryOptions} role="radiogroup" aria-label={t('communityScope.label')} aria-required="true">
@@ -29,7 +28,6 @@ export function PublicationScopeField({ department, value, onChange }: {
         ) : null}
       </div>
       {!department ? <p className={styles.hint} role="status">{t('communityScope.departmentUnavailable')}</p> : null}
-      {departmentSelected ? <p className={styles.hint} role="status">{t('communityScope.departmentPublishUnavailable')}</p> : null}
     </FieldGroup>
   );
 }

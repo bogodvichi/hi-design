@@ -44,15 +44,18 @@ function fixture(seed = [], { ready = true } = {}) {
     const notFilters = {};
     let active = false;
     let refSource = null;
+    let communityOnly = false;
     const matching = () => rows.filter(row =>
       Object.entries(filters).every(([key, value]) => row[key] === value)
       && Object.entries(notFilters).every(([key, value]) => row[key] !== value)
       && (!active || row.deleted_at == null)
+      && (!communityOnly || row.scope === 'public' || /^department:.+/.test(row.scope || ''))
       && (refSource === null || metaOf(row).communitySourceResourceId === refSource));
     return {
       where(fields) { Object.assign(filters, fields); return this; },
       whereNot(key, value) { notFilters[key] = value; return this; },
       whereRaw(sql, values) {
+        if (sql.includes('scope LIKE')) { communityOnly = true; return this; }
         assert.match(sql, /communitySourceResourceId/);
         refSource = values[0];
         return this;
@@ -136,20 +139,20 @@ test('globally unique logical Skill/MCP names across owners and workspaces', asy
   assert.ok(f.locks.every(([sql]) => sql.includes('pg_advisory_xact_lock')));
 });
 
-test('reference snapshots do not occupy source names; duplicate active publications are blocked', async () => {
+for (const publicationScope of ['public', 'department:platform']) test(`reference ${publicationScope} snapshots preserve sources and reject duplicates`, async () => {
   const f = fixture();
   const source = await f.call('create', 'personal', '', {
     kind: 'skill', ownerMemberId: 'alice', metadata: { title: 'Workflow' },
   });
   const sourceId = source.body.data.resource.id;
   const publication = await f.call('create', 'personal', '', {
-    kind: 'skill', ownerMemberId: 'alice', scope: 'public',
+    kind: 'skill', ownerMemberId: 'alice', scope: publicationScope,
     metadata: { title: 'Workflow', communitySourceResourceId: sourceId, publicationSourceType: 'reference' },
   });
   assert.equal(publication.body.code, 0);
   assert.notEqual(publication.body.data.resource.id, sourceId);
   const duplicate = await f.call('create', 'personal', '', {
-    kind: 'skill', ownerMemberId: 'alice', scope: 'public',
+    kind: 'skill', ownerMemberId: 'alice', scope: publicationScope,
     metadata: { title: 'Workflow', communitySourceResourceId: sourceId, publicationSourceType: 'reference' },
   });
   assert.equal(duplicate.status, 409);
@@ -270,3 +273,30 @@ test('cannot repoint an existing community reference to a different source', asy
   assert.equal(changed.body.error, 'RESOURCE_IDENTITY_CONFLICT');
 });
 
+
+test('replacing Skill files preserves publication metadata and cannot restore a removed resource', async () => {
+  const row = {
+    id: 'published-skill', kind: 'skill', workspace_id: 'personal', owner_member_id: 'alice',
+    scope: 'department:platform', metadata: { title: 'Original', publicationSourceType: 'local_import' },
+  };
+  const f = fixture([row]);
+  const upload = {
+    kind: 'skill', ownerMemberId: 'alice', scope: row.scope, updateOnly: true,
+    metadata: { title: 'Different title' }, manifest: { entries: [] },
+  };
+  const updated = await f.call('publish', 'personal', row.id, upload);
+  assert.equal(updated.body.versionId, 'offline-test-version');
+  assert.equal(metaOf(f.resources[0]).title, 'Original');
+  assert.equal(f.resources[0].scope, 'department:platform');
+  assert.ok(Number.isFinite(f.resources[0].updated_at.getTime()));
+
+  const wrongScope = await f.call('publish', 'personal', row.id, { ...upload, scope: 'public' });
+  assert.equal(wrongScope.status, 409);
+  assert.equal(wrongScope.body.error, 'SKILL_UPDATE_TARGET_CHANGED');
+
+  await f.call('remove', 'personal', row.id);
+  const obsolete = await f.call('publish', 'personal', row.id, upload);
+  assert.equal(obsolete.status, 409);
+  assert.equal(obsolete.body.error, 'SKILL_UPDATE_TARGET_CHANGED');
+  assert.equal(f.resources.length, 0);
+});

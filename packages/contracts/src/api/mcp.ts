@@ -14,7 +14,26 @@ import type { CloudResourceWorkspaceContext } from './community.js';
 export type McpTransport = 'stdio' | 'sse' | 'http';
 export type McpAuthMode = 'none' | 'oauth';
 
+export interface McpConnectionResult {
+  status: 'ready' | 'auth-required' | 'failed';
+  checkedAt: string;
+  toolCount?: number;
+  error?: 'MCP_AUTH_REQUIRED' | 'MCP_CONNECTION_TIMEOUT' | 'MCP_NO_TOOLS' | 'MCP_CONNECTION_FAILED';
+}
+
+export interface McpLocalCredentials {
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+
+export interface McpConnectionProbeRequest {
+  /** Values stay on this device and are never uploaded to a community template. */
+  credentials?: McpLocalCredentials;
+}
+
 export interface McpServerConfig {
+  /** Last daemon-verified handshake and complete tool-discovery result. */
+  connection?: McpConnectionResult;
   /** Stable slug (lowercase, alphanumeric + dash/underscore). Doubles as the
    * MCP server name passed to agents. */
   id: string;
@@ -216,6 +235,7 @@ export interface CloudMcpListResponse {
 
 /** Publish an existing cloud MCP through POST /api/workspace/mcp/cloud/:resourceId/publish. */
 export interface PublishCloudMcpRequest {
+  publicationScope?: import('./community.js').CommunityPublicationScope;
   description?: string;
   logoKey?: string;
 }
@@ -242,6 +262,11 @@ export interface UpdateCloudMcpRequest {
 /** Response from `PUT /api/workspace/mcp/cloud/:resourceId`. */
 export interface UpdateCloudMcpResponse {
   template: CloudMcpTemplate;
+}
+
+/** Local credentials are stored on this device, never in the community template. */
+export interface InstallCloudMcpRequest {
+  credentials?: McpLocalCredentials;
 }
 
 /** Response from `POST /api/workspace/mcp/cloud/:resourceId/install`. */

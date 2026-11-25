@@ -825,6 +825,7 @@ describe('EntryShell team project content readiness', () => {
 
 describe('EntryShell defers blank-task creation until the first message', () => {
   beforeEach(() => {
+    localStorage.removeItem('od:home-folder-context');
     vi.spyOn(workspaceContextReads, 'useWorkspaceContext').mockReturnValue({
       context: teamContext(), loading: false,
     });
@@ -875,6 +876,12 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     fireEvent.click(await screen.findByRole('button', { name: button }));
     await screen.findByTestId('blank-task-header');
     await screen.findByTestId('home-hero-input');
+    const plus = screen.getByTestId('home-hero-plus-trigger');
+    fireEvent.click(plus);
+    const library = screen.queryByRole('menuitem', { name: 'Attach project materials' });
+    if ('targetWorkspaceId' in placement) expect(library).toBeInTheDocument();
+    else expect(library).toBeNull();
+    fireEvent.click(plus);
     setHomeHeroPrompt('Build a launch dashboard');
     const send = await screen.findByTestId('home-hero-submit');
     await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
@@ -899,6 +906,34 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     await act(async () => { navigate({ kind: 'new-task', sourcePath: '/team/ws-1' }); });
     await waitFor(() => expect(screen.getByTestId('home-hero-input').textContent).toBe(''));
     expect(props.onCreateProject).not.toHaveBeenCalled();
+  });
+
+  it('stages project library files before the first message of a new project task', async () => {
+    const baseFetch = globalThis.fetch;
+    const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    const libraryUrl = '/api/hdw/api/workspaces/ws-1/library?q=';
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === libraryUrl) return jsonResponse({ items: [material] });
+      return baseFetch(input, init);
+    });
+    globalThis.fetch = fetcher;
+    const props = renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
+    await screen.findByTestId('blank-task-header');
+    fireEvent.click(screen.getByTestId('home-hero-plus-trigger'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: material.name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByTestId('home-hero-outside-contexts').textContent).toContain(material.name);
+    expect(fetcher).toHaveBeenCalledWith(libraryUrl, expect.objectContaining({ cache: 'no-store' }));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+
+    setHomeHeroPrompt('Use the project brief');
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetWorkspaceId: 'ws-1',
+      pendingLibraryFiles: { workspaceId: 'ws-1', items: [material] },
+      autoSendFirstMessage: true,
+    })));
   });
 
   it('stages attachments without creating a task until a message is sent', async () => {

@@ -377,3 +377,10 @@
   opacity: 0.5;
   cursor: default;
 }
+
+.savedMcpFields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}

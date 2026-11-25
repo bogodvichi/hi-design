@@ -57,7 +57,7 @@ interface TabDef {
 }
 
 const TABS: TabDef[] = [
-  { id: 'projects', icon: 'folder', labelKey: 'teamSpace.tabTasks' },
+  { id: 'projects', icon: 'quill-pen-ai', labelKey: 'teamSpace.tabTasks' },
   { id: 'library', icon: 'file', labelKey: 'teamSpace.tabLibrary' },
   { id: 'deliverables', icon: 'layers-filled', labelKey: 'teamSpace.tabDeliverables' },
   { id: 'members', icon: 'users', labelKey: 'teamSpace.tabMembers' },
@@ -557,7 +557,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
             className={styles.outlineBtn}
             onClick={() => setShowProjectSettings(true)}
           >
-            <Icon name="settings" size={16} aria-hidden />
+            <RemixIcon name="settings-line" size={16} />
             <span>{t('teamSpace.projectSettings')}</span>
           </button>
         ) : null}

@@ -1,3 +1,4 @@
+import type { CloudSkillUploadResponse } from '@open-design/contracts';
 import {
   PUBLIC_FILE_MANUAL_REVOKE_REQUIRED,
   workspaceContextHasTeamIdentity,
@@ -491,6 +492,7 @@ export async function uploadSkillToCloud(
   scope?: string,
   category?: SkillCategory,
   logoKey?: string,
+  replacement?: { resourceId: string; headers: HeadersInit },
 ): Promise<{ ok: true; title: string; resourceId?: string; localId?: string } | { error: SkillImportError }> {
   try {
     const form = new FormData();
@@ -505,14 +507,13 @@ export async function uploadSkillToCloud(
         JSON.stringify(files.map((entry) => entry.path)),
       );
     }
-    const query = scope ? `?scope=${encodeURIComponent(scope)}` : '';
+    const query = replacement ? `?resource_id=${encodeURIComponent(replacement.resourceId)}`
+      : scope ? `?scope=${encodeURIComponent(scope)}` : '';
     if (category) form.append('category', category);
     if (logoKey) form.append('logoKey', logoKey);
     const resp = await fetch(`/api/workspace/skills/cloud/upload${query}`, {
       method: 'POST',
-      headers: workspaceContext
-        ? workspaceProjectHeaders(workspaceContext)
-        : {},
+      headers: replacement?.headers ?? (workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}),
       body: form,
     });
     if (!resp.ok) {
@@ -530,7 +531,7 @@ export async function uploadSkillToCloud(
         },
       };
     }
-    const json = (await resp.json()) as { shared?: boolean; title?: string; resourceId?: string; localId?: string };
+    const json = (await resp.json()) as CloudSkillUploadResponse;
     return { ok: true, title: json.title ?? 'skill', resourceId: json.resourceId, localId: json.localId };
   } catch (err) {
     return {

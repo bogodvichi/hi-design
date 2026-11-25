@@ -1,3 +1,4 @@
+import type { WorkspaceCollabContext } from '@open-design/contracts';
 import type {
   ChatCommentAttachment,
   ChatCommentSelectionKind,
@@ -26,6 +27,24 @@ export interface PreviewCommentSnapshot {
   memberCount?: number;
   podMembers?: PreviewCommentMember[];
   slideIndex?: number;
+}
+
+export function previewCommentAuthorId(
+  context: WorkspaceCollabContext | null | undefined,
+  fallbackMemberId?: string | null,
+): string | null {
+  return (context?.isSharedSpace ? context.collaboratorMemberId : null)
+    || context?.workspaceMemberId
+    || fallbackMemberId
+    || null;
+}
+
+export function isPreviewCommentAuthor(
+  comment: PreviewComment,
+  memberId: string | null,
+  shared: boolean,
+): boolean {
+  return comment.authorMemberId ? comment.authorMemberId === memberId : !shared;
 }
 
 export interface CommentOverlayBounds {
@@ -480,8 +499,6 @@ export function provisionalNextPinNumber(comments: readonly PreviewComment[]): n
 export function buildBoardCommentAttachments(input: {
   target: PreviewCommentTarget;
   notes: string[];
-  includeImageOnly?: boolean;
-  imageAttachmentCount?: number;
 }): ChatCommentAttachment[] {
   const podMembers = normalizeMembers(input.target.podMembers);
   const selectionKind = input.target.selectionKind === 'pod' ? 'pod' : 'element';
@@ -496,31 +513,24 @@ export function buildBoardCommentAttachments(input: {
   const notes = input.notes
     .map((note) => note.trim())
     .filter(Boolean);
-  const comments = notes.length > 0
-    ? notes
-    : input.includeImageOnly
-      ? [imageOnlyCommentFallback(input.imageAttachmentCount ?? 0)]
-      : [];
-  return comments
-    .filter(Boolean)
-    .map((note, index) => ({
-      id: `${input.target.elementId}-board-${index + 1}`,
-      order: index + 1,
-      filePath: input.target.filePath,
-      elementId: input.target.elementId,
-      selector: input.target.selector,
-      label: input.target.label,
-      comment: note,
-      currentText: trimContextText(input.target.text),
-      pagePosition: normalizePosition(input.target.position),
-      htmlHint: trimHtmlHint(input.target.htmlHint),
-      style: normalizeStyle(input.target.style),
-      selectionKind,
-      memberCount,
-      podMembers: podMembers.length > 0 ? podMembers : undefined,
-      ...(typeof input.target.slideIndex === 'number' ? { slideIndex: input.target.slideIndex } : {}),
-      source: 'board-batch',
-    }));
+  return notes.map((note, index) => ({
+    id: `${input.target.elementId}-board-${index + 1}`,
+    order: index + 1,
+    filePath: input.target.filePath,
+    elementId: input.target.elementId,
+    selector: input.target.selector,
+    label: input.target.label,
+    comment: note,
+    currentText: trimContextText(input.target.text),
+    pagePosition: normalizePosition(input.target.position),
+    htmlHint: trimHtmlHint(input.target.htmlHint),
+    style: normalizeStyle(input.target.style),
+    selectionKind,
+    memberCount,
+    podMembers: podMembers.length > 0 ? podMembers : undefined,
+    ...(typeof input.target.slideIndex === 'number' ? { slideIndex: input.target.slideIndex } : {}),
+    source: 'board-batch',
+  }));
 }
 
 export function buildVisualAnnotationAttachment(input: VisualAnnotationAttachmentInput): ChatCommentAttachment {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { readFileSync } from 'node:fs';
+import { isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { basename } from 'node:path';
@@ -2423,6 +2424,9 @@ files folder so the FileViewer can preview them immediately.`);
 // ---------------------------------------------------------------------------
 
 async function runMcp(args) {
+  if (args[0] === 'authorize') return runMcpAuthorize(args.slice(1));
+  if (args[0] === 'probe') return runMcpProbe(args.slice(1));
+  if (['unpublish', 'update-publication'].includes(args[0])) return runCloudPublicationAction('mcp', args[0], args.slice(1));
   if (args[0] === 'publish' || args[0] === 'cloud') return runMcpCloud(args);
   if (args[0] === 'install') {
     return runMcpInstall(args.slice(1));
@@ -2462,11 +2466,16 @@ async function runMcp(args) {
 function printMcpHelp() {
   console.log(`Usage: od mcp [--daemon-url <url>]
 
+  od mcp authorize <server-id> [--json]
+  od mcp probe <server-id> [--prompt-file <path|->] [--json]
+  od mcp cloud unpublish <resource-id> --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud update-publication <resource-id> --workspace <id> --workspace-member <id> [--json]
+
   od mcp cloud list [--range all|department] [--mine] --workspace <id> --workspace-member <id> [--json]
-  od mcp cloud connect <cloud-resource-id> [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud connect <cloud-resource-id> [--home-workspace <id>] [--prompt-file <path|->] --workspace <id> --workspace-member <id> [--json]
   od mcp cloud disconnect <cloud-resource-id> [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od mcp cloud delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
-  od mcp publish <cloud-resource-id> --workspace <id> --workspace-member <id> [--description <text>] [--logo <key>] [--json]
+  od mcp publish <cloud-resource-id> [--scope public|department:<id>] --workspace <id> --workspace-member <id> [--description <text>] [--logo <key>] [--json]
 
 Run a stdio MCP (Model Context Protocol) server that proxies project
 tool calls to a running HiDesign daemon. Wire it into a coding agent
@@ -2575,8 +2584,9 @@ function emitInstallResult(useJson, result) {
 }
 
 async function runMcpCloud(args) {
+  if (args[0] === 'cloud' && ['unpublish', 'update-publication'].includes(args[1])) return runCloudPublicationAction('mcp', args[1], args.slice(2));
   if (args[0] === 'cloud' && args[1] === 'delete') return runCloudResourceDelete('mcp', args.slice(2));
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo', 'range', 'home-workspace']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo', 'range', 'home-workspace', 'scope', 'prompt-file']);
   const flags = parseFlags(args.slice(1), { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
   const positionals = positionalArgs(args.slice(1), stringFlags);
   if (flags.help || flags.h) return printMcpHelp();
@@ -2594,27 +2604,74 @@ async function runMcpCloud(args) {
     const params = new URLSearchParams();
     if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
     const action = positionals[0] === 'connect' ? 'install' : 'uninstall';
+    const credentials = action === 'install' ? await readMemoryPromptFile(flags) : null;
     const response = await fetch(`${base}/api/workspace/mcp/cloud/${encodeURIComponent(id)}/${action}?${params}`, {
-      method: action === 'install' ? 'POST' : 'DELETE', headers,
+      method: action === 'install' ? 'POST' : 'DELETE', headers: { ...headers, 'content-type': 'application/json' },
+      ...(credentials ? { body: credentials } : {}),
     });
     if (!response.ok) return structuredHttpFailure(response);
     const body = await response.json();
-    if (flags.json) return process.stdout.write(JSON.stringify(body, null, 2) + '\n');
-    console.log(`[${positionals[0]}] ${body.serverId || id}`);
+    if (flags.json) process.stdout.write(JSON.stringify(body, null, 2) + '\n');
+    else console.log(`[${positionals[0]}] ${body.serverId || id}`);
     return;
   }
   const params = new URLSearchParams({ scope: 'community', range: flags.range ?? 'all' });
   if (flags.mine) params.set('owner_member_id', flags['workspace-member']);
+  const publicationScope = flags.scope ?? 'public';
+  if (publish && !isCommunityPublicationScope(publicationScope)) { console.error('Invalid publication scope'); process.exit(2); }
   const path = publish ? `/api/workspace/mcp/cloud/${encodeURIComponent(positionals[0])}/publish` : `/api/workspace/mcp/cloud?${params}`;
   const resp = await fetch(base + path, { method: publish ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json', ...headers },
-    ...(publish ? { body: JSON.stringify({ ...(flags.description !== undefined ? { description: flags.description } : {}), ...(flags.logo ? { logoKey: flags.logo } : {}) }) } : {}),
+    ...(publish ? { body: JSON.stringify({ publicationScope, ...(flags.description !== undefined ? { description: flags.description } : {}), ...(flags.logo ? { logoKey: flags.logo } : {}) }) } : {}),
   });
   if (!resp.ok) return structuredHttpFailure(resp);
   const data = await resp.json();
   if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
   if (publish) console.log(`Published ${positionals[0]}`);
   else for (const template of data.templates ?? []) console.log(`${template.resourceId}\t${template.label}`);
+}
+
+async function runCloudPublicationAction(kind, action, rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, LIBRARY_STRING_FLAGS)[0];
+  if (!id) { console.error('A cloud resource ID is required'); process.exit(2); }
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const response = await fetch(`${base}/api/workspace/${kind}/cloud/${encodeURIComponent(id)}/${action}`, {
+    method: 'POST', headers: workspaceHeadersFromExplicitFlags(flags, true),
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  console.log(`${action}: ${id}`);
+}
+
+async function runMcpAuthorize(rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, LIBRARY_STRING_FLAGS)[0];
+  if (!id) { console.error('Usage: od mcp authorize <server-id> [--json]'); process.exit(2); }
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const response = await fetch(`${base}/api/mcp/oauth/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ serverId: id }) });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  else console.log(result.authorizeUrl);
+}
+
+async function runMcpProbe(rest) {
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'prompt-file']);
+  const flags = parseFlags(rest, { string: stringFlags, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, stringFlags)[0];
+  if (!id) { console.error('Usage: od mcp probe <server-id> [--prompt-file <path|->] [--json]'); process.exit(2); }
+  const input = await readMemoryPromptFile(flags);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const response = await fetch(`${base}/api/mcp/servers/${encodeURIComponent(id)}/probe`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: input ?? '{}',
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  else console.log(`${id}: ${result.status}`);
+  if (result.status !== 'ready') process.exitCode = 1;
 }
 
 async function runCloudResourceDelete(kind, rest) {
@@ -10049,8 +10106,12 @@ async function runSkills(args) {
   od skill team <list|install|uninstall> [resource-id] --workspace <id> --workspace-member <id> [--json]
   od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub update <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
-  od skill publish <cloud-resource-id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
+  od skill unpublish <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
+  od skill update <cloud-resource-id> <skill.zip|SKILL.md> --workspace <id> --workspace-member <id> [--json]
+  od skill update-publication <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
+  od skill publish <cloud-resource-id> --scope <public|department:id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
   od skill delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od skill list
   od skill show <id>
@@ -10061,6 +10122,8 @@ async function runSkills(args) {
   }
   if (args[0] === 'team') return runTeamSkills(args.slice(1));
   if (args[0] === 'hub') return runSkillHub(args.slice(1));
+  if (['unpublish', 'update-publication'].includes(args[0])) return runCloudPublicationAction('skills', args[0], args.slice(1));
+  if (args[0] === 'update') return runSkillUpdate(args.slice(1));
   if (args[0] === 'publish') return runSkillPublish(args.slice(1));
   if (args[0] === 'delete') return runCloudResourceDelete('skills', args.slice(1));
   if (args[0] === 'install' || args[0] === 'add') return runSkillInstall(args.slice(1));
@@ -10068,8 +10131,43 @@ async function runSkills(args) {
   return runLibraryList('skills', args);
 }
 
+async function runSkillUpdate(rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const [id, file] = positionalArgs(rest, LIBRARY_STRING_FLAGS);
+  if (!id || !file || !/\.(zip|md)$/i.test(file)) {
+    console.error('Usage: od skill update <cloud-resource-id> <skill.zip|SKILL.md> --workspace <id> --workspace-member <id> [--json]');
+    process.exit(2);
+  }
+  const headers = workspaceHeadersFromExplicitFlags(flags, true);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const form = new FormData();
+  const blob = await openAsBlob(file).catch(() => null);
+  if (!blob) {
+    console.error('Could not open the Skill package.');
+    process.exit(2);
+  }
+  if (blob.size > SKILL_UPLOAD_MAX_BYTES) {
+    console.error(`Skill upload exceeds ${SKILL_UPLOAD_MAX_MB} MB.`);
+    process.exit(2);
+  }
+  if (/\.zip$/i.test(file)) {
+    form.append('zip', blob, basename(file));
+  } else {
+    form.append('files', blob, 'SKILL.md');
+    form.append('paths', JSON.stringify(['SKILL.md']));
+  }
+  const params = new URLSearchParams({ resource_id: id });
+  const response = await fetch(`${base}/api/workspace/skills/cloud/upload?${params}`, {
+    method: 'POST', headers, body: form,
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  console.log(`Updated ${result.title || id}`);
+}
+
 async function runSkillPublish(rest) {
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'category', 'logo']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'category', 'logo', 'scope']);
   const flags = parseFlags(rest, { string: stringFlags, boolean: LIBRARY_BOOLEAN_FLAGS });
   const id = positionalArgs(rest, stringFlags)[0];
   if (!id || !isSkillCategory(flags.category)) {
@@ -10078,7 +10176,9 @@ async function runSkillPublish(rest) {
   }
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
-  const resp = await fetch(`${base}/api/workspace/skills/${encodeURIComponent(id)}/share?scope=public`, {
+  const publicationScope = flags.scope ?? 'public';
+  if (!isCommunityPublicationScope(publicationScope)) { console.error('Invalid publication scope'); process.exit(2); }
+  const resp = await fetch(`${base}/api/workspace/skills/${encodeURIComponent(id)}/share?scope=${encodeURIComponent(publicationScope)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ category: flags.category, ...(flags.logo ? { logoKey: flags.logo } : {}) }),
@@ -10124,6 +10224,7 @@ async function runSkillHub(rest) {
     console.log(`Usage:
   od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
+  od skill hub update <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]`);
     process.exit(action ? 0 : 2);
   }
@@ -10158,7 +10259,7 @@ async function runSkillHub(rest) {
     }
     return;
   }
-  if (action !== 'install' && action !== 'uninstall') {
+  if (action !== 'install' && action !== 'update' && action !== 'uninstall') {
     console.error(`unknown subcommand: od skill hub ${action}`);
     process.exit(2);
   }
@@ -10171,9 +10272,10 @@ async function runSkillHub(rest) {
   if (!['hdw', 'maas-skillhub'].includes(source)) { console.error('Install source must be hdw or maas-skillhub.'); process.exit(2); }
   const params = new URLSearchParams({ source });
   if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
+  if (action === 'update') params.set('update', '1');
   const resp = await fetch(
-    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action}?${params}`,
-    { method: action === 'install' ? 'POST' : 'DELETE', headers: workspaceHeaders },
+    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action === 'update' ? 'install' : action}?${params}`,
+    { method: action === 'uninstall' ? 'DELETE' : 'POST', headers: workspaceHeaders },
   );
   if (!resp.ok) return structuredHttpFailure(resp);
   const body = await resp.json();

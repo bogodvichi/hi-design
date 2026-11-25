@@ -1,4 +1,4 @@
-import { Icon, type IconName } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { navigate, useRoute } from '../router';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
@@ -7,13 +7,13 @@ import styles from './PersonalFuncSection.module.css';
 
 interface PersonalItem {
   id: 'personal-all' | 'shared-with-me';
-  icon: IconName;
+  icon: string;
   labelKey: keyof Dict;
 }
 
 const ITEMS: PersonalItem[] = [
-  { id: 'personal-all', icon: 'file', labelKey: 'personalFunc.all' },
-  { id: 'shared-with-me', icon: 'share', labelKey: 'personalFunc.shared' },
+  { id: 'personal-all', icon: 'quill-pen-ai-line', labelKey: 'personalFunc.all' },
+  { id: 'shared-with-me', icon: 'share-line', labelKey: 'personalFunc.shared' },
 ];
 
 export function PersonalFuncSection({
@@ -42,7 +42,12 @@ export function PersonalFuncSection({
             {...(item.id === 'personal-all' ? personalDropProps : undefined)}
           >
             <span className="entry-nav-rail__btn-icon" aria-hidden>
-              <Icon name={item.icon} size={18} />
+              <RemixIcon
+                name={item.icon}
+                size={18}
+                className="od-icon"
+                style={item.id === 'personal-all' ? { transform: 'translateX(1.2px)' } : undefined}
+              />
             </span>
             <span className="entry-nav-rail__btn-label">{t(item.labelKey)}</span>
           </button>

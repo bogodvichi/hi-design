@@ -155,6 +155,7 @@ import {
 } from './CommunityTemplatePreview';
 import { SkillDetailsModal } from './SkillDetailsModal';
 import type { PluginLoopSubmit } from './PluginLoopHome';
+import type { PendingLibraryFiles } from './workspace-library-model';
 import { localizePluginTitle } from './plugins-home/localization';
 import type { PluginUseAction } from './plugins-home/useActions';
 import { examplePresetSeedPrompt } from './plugins-home/presetSeedPrompt';
@@ -839,6 +840,8 @@ export function HomeView({
   const [contextWorkspaceItems, setContextWorkspaceItems] = useState<WorkspaceContextItem[]>(
     () => restoredTransientDraft?.contextWorkspaceItems ?? [],
   );
+  const [pendingLibraryFiles, setPendingLibraryFiles] = useState<PendingLibraryFiles | null>(null);
+  const [libraryWorkspaceId, setLibraryWorkspaceId] = useState(taskDraft ? taskDraftWorkspaceId : null);
   const [stagedFiles, setStagedFiles] = useState<File[]>(
     () => restoredTransientDraft?.stagedFiles ?? [],
   );
@@ -1374,6 +1377,27 @@ export function HomeView({
     taskDraftFolder?.folderId,
     taskDraftFolder?.folderPath,
   ]);
+
+  useEffect(() => {
+    if (!taskDraft || !taskDraftWorkspaceId) return;
+    function syncLibraryWorkspace() {
+      let workspaceId = taskDraftWorkspaceId;
+      try {
+        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+        const destination = raw ? JSON.parse(raw) as { workspaceId?: string; folderId?: string | null } : null;
+        workspaceId = destination?.workspaceId ?? (destination?.folderId ? null : taskDraftWorkspaceId);
+      } catch { /* use the project that opened the task draft */ }
+      setLibraryWorkspaceId(workspaceId);
+      setPendingLibraryFiles(current => current?.workspaceId === workspaceId ? current : null);
+    }
+    syncLibraryWorkspace();
+    window.addEventListener('od:folder-context-changed', syncLibraryWorkspace);
+    window.addEventListener('storage', syncLibraryWorkspace);
+    return () => {
+      window.removeEventListener('od:folder-context-changed', syncLibraryWorkspace);
+      window.removeEventListener('storage', syncLibraryWorkspace);
+    };
+  }, [taskDraft, taskDraftWorkspaceId]);
 
  // Cloud-derived skill ID sets -- fetched the same way `/personal-all`
  // (owner_member_id filter) and `/team/xx` (mode=square, no owner filter)
@@ -3222,7 +3246,7 @@ const handleMcpOpen = useCallback(() => {
       || contextWorkspaceItems.length > 0
       || communityReference
     );
-    if (!trimmed && stagedFiles.length === 0 && !hasContextOnlyPayload) return;
+    if (!trimmed && stagedFiles.length === 0 && !pendingLibraryFiles?.items.length && !hasContextOnlyPayload) return;
     // P0 ui_click area=chat_composer element=send_button. Fires before the
     // async plugin-apply roundtrip so the click count reflects user intent
     // even when the run is rejected (missing inputs, apply failure). The
@@ -3445,6 +3469,7 @@ const handleMcpOpen = useCallback(() => {
             }
           : {}),
         attachments: stagedFiles,
+        ...(pendingLibraryFiles?.items.length ? { libraryFiles: pendingLibraryFiles } : {}),
         ...(workingDir ? { workingDir } : {}),
         ...(workingDirToken ? { workingDirToken } : {}),
         ...(defaultGitBranch ? { defaultGitBranch } : {}),
@@ -3476,6 +3501,7 @@ const handleMcpOpen = useCallback(() => {
       setSelectedSkills([]);
       setActiveSkillCatalogScope(null);
       setStagedFiles([]);
+      setPendingLibraryFiles(null);
       resourceOrder.reset();
       setCommunityReference(null);
       setWorkingDir(null);
@@ -3536,6 +3562,7 @@ const handleMcpOpen = useCallback(() => {
     || selectedConnectorContexts.length > 0
     || contextWorkspaceItems.length > 0
     || stagedFiles.length > 0
+    || pendingLibraryFiles?.items.length
     || communityReference
   );
 
@@ -3696,6 +3723,27 @@ const handleMcpOpen = useCallback(() => {
         stagedFiles={stagedFiles}
         onAddFiles={stageFiles}
         onRemoveFile={removeStagedFile}
+        libraryWorkspaceId={libraryWorkspaceId}
+        stagedLibraryFiles={pendingLibraryFiles?.items}
+        onAddLibraryFiles={(items) => {
+          if (!libraryWorkspaceId) return;
+          items.forEach(item => resourceOrder.get(`library-${item.id}`));
+          setPendingLibraryFiles(current => {
+            const staged = current?.workspaceId === libraryWorkspaceId ? current.items : [];
+            return {
+              workspaceId: libraryWorkspaceId,
+              items: [...new Map([...staged, ...items].map(item => [item.id, item])).values()],
+            };
+          });
+          setError(null);
+          focusPromptAtEnd();
+        }}
+        onRemoveLibraryFile={(id) => {
+          resourceOrder.remove(`library-${id}`);
+          setPendingLibraryFiles(current => current && {
+            ...current, items: current.items.filter(item => item.id !== id),
+          });
+        }}
         onImportFigma={() => setFigmaModalOpen(true)}
         pluginOptions={plugins}
         pluginsLoading={

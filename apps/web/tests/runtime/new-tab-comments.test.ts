@@ -199,6 +199,7 @@ describe('new-tab comment protocol', () => {
       onSave: vi.fn(),
       onReply: vi.fn(),
       onRemove: vi.fn(),
+      canDeleteComment: (comment) => comment.id === ownComment.id,
       onChangeStatus: vi.fn(),
     });
 
@@ -214,6 +215,7 @@ describe('new-tab comment protocol', () => {
       expect.objectContaining({
         id: 'own',
         filePath: FILE_PATH,
+        canDelete: true,
       }),
     ]);
     expect(snapshot.capabilities).toEqual({
@@ -408,6 +410,7 @@ describe('new-tab comment protocol', () => {
       comments: [root],
       onReply,
       onRemove,
+      canDeleteComment: (comment) => comment.id === root.id,
       onChangeStatus,
     });
     channel.emit(channelMessage(session, 'ready'));
@@ -454,6 +457,20 @@ describe('new-tab comment protocol', () => {
 
     // Re-seed a nested subtree through the host snapshot before deletion.
     session.updateSnapshot([root, reply, nestedReply]);
+    channel.posted.length = 0;
+    channel.emit(channelMessage(session, 'remove-comment', {
+      requestId: 'remove-other',
+      commentId: reply.id,
+    }));
+    await flushOperations();
+    expect(onRemove).not.toHaveBeenCalled();
+    expect(channel.posted[0]).toMatchObject({
+      type: 'operation-result',
+      requestId: 'remove-other',
+      ok: false,
+      error: 'not_permitted',
+    });
+
     channel.posted.length = 0;
     channel.emit(channelMessage(session, 'remove-comment', {
       requestId: 'remove-1',

@@ -94,6 +94,7 @@ export type IconName =
   | 'robot'
   | 'search'
   | 'send'
+  | 'quill-pen-ai'
   | 'settings'
   | 'share'
   | 'sliders'
@@ -214,6 +215,7 @@ const REMIX_ICON: Partial<Record<IconName, string>> = {
   robot: 'robot-2-line',
   search: 'search-line',
   send: 'send-plane-2-line',
+  'quill-pen-ai': 'quill-pen-ai-line',
   settings: 'settings-3-line',
   share: 'share-forward-line',
   sliders: 'equalizer-line',

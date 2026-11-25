@@ -120,6 +120,8 @@ export interface HdwHttpResourceAdapterOptions {
   ) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
   /** (projectId, principal) -> hub resourceId. */
   resourceIdFor?: (projectId: string, principal?: ResourceHubPrincipal | null) => string | Promise<string>;
+  /** Require an existing resource when publishing a replacement package. */
+  updateOnly?: boolean;
   /** Hub resource kind. */
   kind?: string;
   /** Whether the caller currently has a team identity. */
@@ -177,6 +179,7 @@ export function createHdwHttpResourceAdapter(
         ref: PUBLISHED_REF,
         ownerMemberId: principal!.memberId,
         ...(resourceScope ? { scope: resourceScope } : {}),
+        ...(options.updateOnly ? { updateOnly: true } : {}),
       });
 
       // Phase 2: upload missing blobs and retry.
@@ -192,6 +195,7 @@ export function createHdwHttpResourceAdapter(
           ref: PUBLISHED_REF,
           ownerMemberId: principal!.memberId,
           ...(resourceScope ? { scope: resourceScope } : {}),
+          ...(options.updateOnly ? { updateOnly: true } : {}),
         });
           attempts++;
         }

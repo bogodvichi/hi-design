@@ -94,14 +94,12 @@ import { inferPluginPreview } from './plugins-home/preview';
 import { pluginSubfacetLabel } from './plugins-home/subfacetLabel';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND } from './ComposerPlusMenu';
+import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
+import type { WorkspaceLibraryItem } from './workspace-library-model';
 import { FigmaHelpModal } from './FigmaHelpModal';
 import { navigate } from '../router';
 import { TemplatePicker } from './home-hero/TemplatePicker';
 import { TypePillRow } from './home-hero/TypePillRow';
-import { LibraryPicker } from './LibraryPicker';
-import { assetTitle } from './LibraryAssetMeta';
-import { libraryAssetRawUrl } from '../providers/registry';
-import type { LibraryAsset } from '@open-design/contracts';
 import { WorkingDirPicker } from './WorkingDirPicker';
 import { GitBranchPicker } from './GitBranchPicker';
 import {
@@ -234,6 +232,10 @@ interface Props {
   selectedDesignSystemId?: string | null;
   onDesignSystemChange?: (id: string | null) => void;
   stagedFiles?: File[];
+  libraryWorkspaceId?: string | null;
+  stagedLibraryFiles?: WorkspaceLibraryItem[];
+  onAddLibraryFiles?: (items: WorkspaceLibraryItem[]) => void;
+  onRemoveLibraryFile?: (id: string) => void;
   onAddFiles?: (files: File[]) => void;
   onRemoveFile?: (index: number) => void;
   /** Opens the "Import from Figma" dialog; omit to hide the menu entry. */
@@ -450,6 +452,10 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     selectedDesignSystemId = null,
     onDesignSystemChange,
     stagedFiles = EMPTY_STAGED_FILES,
+    libraryWorkspaceId,
+    stagedLibraryFiles = [],
+    onAddLibraryFiles,
+    onRemoveLibraryFile,
     onAddFiles = () => undefined,
     onImportFigma,
     onRemoveFile = () => undefined,
@@ -508,7 +514,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [mentionTab, setMentionTab] = useState<HomeMentionTab>('all');
   const [hoveredPlugin, setHoveredPlugin] = useState<InstalledPluginRecord | null>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+  const [libraryPickerWorkspace, setLibraryPickerWorkspace] = useState<string | null>(null);
   const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
   const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -653,7 +659,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     || contextWorkspaceItems.length > 0
   );
   const canSubmit =
-    (prompt.trim().length > 0 || stagedFiles.length > 0 || hasContextOnlyPayload)
+    (prompt.trim().length > 0 || stagedFiles.length > 0 || stagedLibraryFiles.length > 0 || hasContextOnlyPayload)
     && !submitDisabled
     && !submitting;
   const resourceContextItems = composerChipsOutsidePrompt([
@@ -684,6 +690,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   ], prompt);
   const hasOutsideContext = Boolean(
     stagedFiles.length > 0
+    || stagedLibraryFiles.length > 0
     || resourceContextItems.length > 0
     || (showActivePluginChip && activePluginTitle)
     || contextOnlyPlugins.length > 0
@@ -760,6 +767,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const carouselSubmittable =
     carouselActive &&
     stagedFiles.length === 0 &&
+    stagedLibraryFiles.length === 0 &&
     visibleSkills.length === 0 &&
     !activePluginIsExplicit &&
     !pluginsLoading &&
@@ -1357,18 +1365,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     onAddFiles(files);
   }
 
-  // "Import from library": the home composer has no project yet, so we fetch
-  // each picked asset's bytes and stage them as regular files. They ride the
-  // existing upload-on-submit path into the new project's design files.
-  async function importLibraryAssets(assets: LibraryAsset[]) {
-    const files: File[] = [];
-    for (const asset of assets) {
-      const file = await fileFromLibraryAsset(asset);
-      if (file) files.push(file);
-    }
-    handleFiles(files);
-  }
-
   function removeFileChip(index: number, file: File) {
     const nextPrompt = stripHomeMentionToken(prompt, file.name);
     if (nextPrompt !== prompt) onPromptChange(nextPrompt);
@@ -1490,7 +1486,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         <ComposerSurfaceOutside data-testid="home-hero-outside-contexts">
           <ComposerOutsideContextList
             resources={resourceContextItems}
-            attachments={stagedFiles.map((file, index) => {
+            attachments={[...stagedFiles.map((file, index) => {
               const key = homeFileKey(file, index);
               const previewUrl = stagedFilePreviewUrls.get(key) ?? null;
               return {
@@ -1512,7 +1508,14 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 removeLabel: t('chat.removeAria', { name: file.name }),
                 testId: `home-hero-active-file-${index}`,
               };
-            })}
+            }), ...stagedLibraryFiles.map(item => ({
+              key: `library-${item.id}`,
+              name: item.name,
+              kind: 'file' as const,
+              order: getResourceOrder?.(`library-${item.id}`),
+              onRemove: () => onRemoveLibraryFile?.(item.id),
+              removeLabel: t('chat.removeAria', { name: item.name }),
+            }))]}
             plugins={[
               ...(showActivePluginChip && activePluginTitle ? [{
                 key: `active-plugin-${activePluginRecord?.id ?? activePluginTitle}`,
@@ -1903,6 +1906,9 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 fileInputRef.current?.click();
               }}
+              onAttachLibraryFiles={taskDraft && libraryWorkspaceId && onAddLibraryFiles
+                ? () => setLibraryPickerWorkspace(libraryWorkspaceId)
+                : undefined}
               onReferenceProject={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1927,14 +1933,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 void handleLinkLocalCodeContext();
               } : undefined}
-              onSelectFromLibrary={() => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'library',
-                });
-                setLibraryPickerOpen(true);
-              }}
               onImportFigma={onImportFigma ? () => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1956,10 +1954,12 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 setFigmaHelpOpen(true);
               }}
             />
-            {libraryPickerOpen ? (
-              <LibraryPicker
-                onClose={() => setLibraryPickerOpen(false)}
-                onConfirm={(assets) => importLibraryAssets(assets)}
+            {libraryPickerWorkspace && libraryPickerWorkspace === libraryWorkspaceId && onAddLibraryFiles ? (
+              <WorkspaceLibraryAttachmentPicker
+                key={libraryPickerWorkspace}
+                workspaceId={libraryPickerWorkspace}
+                onPick={onAddLibraryFiles}
+                onClose={() => setLibraryPickerWorkspace(null)}
               />
             ) : null}
             {projectReferenceOpen ? (
@@ -2468,45 +2468,6 @@ function promptExampleChipLabel(example: string): string {
 
 function homeFileKey(file: File, index: number): string {
   return `${file.name}-${file.size}-${file.lastModified}-${index}`;
-}
-
-const LIBRARY_MIME_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/svg+xml': 'svg',
-  'image/avif': 'avif',
-  'video/mp4': 'mp4',
-  'video/webm': 'webm',
-  'text/html': 'html',
-  'text/css': 'css',
-  'text/plain': 'txt',
-  'application/json': 'json',
-  'font/woff2': 'woff2',
-  'font/woff': 'woff',
-  'font/ttf': 'ttf',
-  'font/otf': 'otf',
-};
-
-/** Fetch a library asset's bytes and wrap them in a named File for staging. */
-async function fileFromLibraryAsset(asset: LibraryAsset): Promise<File | null> {
-  try {
-    const resp = await fetch(libraryAssetRawUrl(asset.id));
-    if (!resp.ok) return null;
-    const blob = await resp.blob();
-    let name =
-      asset.relPath?.split('/').pop() ||
-      assetTitle(asset).replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) ||
-      `library-${asset.id.slice(0, 8)}`;
-    if (!/\.[a-z0-9]{1,8}$/i.test(name)) {
-      const ext = LIBRARY_MIME_EXT[(blob.type || asset.mime || '').toLowerCase()];
-      if (ext) name = `${name}.${ext}`;
-    }
-    return new File([blob], name, { type: blob.type || asset.mime || 'application/octet-stream' });
-  } catch {
-    return null;
-  }
 }
 
 function isImageFile(file: File): boolean {

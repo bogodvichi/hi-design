@@ -251,6 +251,7 @@ export async function installMaasSkillLocally(
   fallbackLocalId: string,
   downloadInto: (destination: string) => Promise<void>,
   allowInstallIdentity?: (localId: string) => boolean | Promise<boolean>,
+  replace?: { localId: string; verify: () => boolean | Promise<boolean> },
 ): Promise<{ dir: string; localId: string }> {
   if (!/^[a-zA-Z0-9._-]+$/u.test(storageName) || storageName === '.' || storageName === '..') {
     throw new Error('MAAS Skillhub storage identity is invalid');
@@ -291,10 +292,24 @@ export async function installMaasSkillLocally(
       throw new Error(`A skill named "${localId}" is already installed`);
     }
     const destination = path.join(userSkillsRoot, storageName);
-    if (await fs.promises.lstat(destination).then(() => true).catch(() => false)) {
-      throw new Error(`A skill named "${localId}" is already installed`);
+    if (replace) {
+      if (localId !== replace.localId) throw new Error('Downloaded Skill name differs from the installed Skill');
+      if (!await replace.verify()) throw new Error('Skill installation changed while downloading');
+      const previous = path.join(path.dirname(userSkillsRoot), `${path.basename(stageRoot)}-previous`);
+      await fs.promises.rename(destination, previous);
+      try {
+        await fs.promises.rename(stagedSkill, destination);
+      } catch (error) {
+        await fs.promises.rename(previous, destination);
+        throw error;
+      }
+      await fs.promises.rm(previous, { recursive: true, force: true }).catch(() => undefined);
+    } else {
+      if (await fs.promises.lstat(destination).then(() => true).catch(() => false)) {
+        throw new Error(`A skill named "${localId}" is already installed`);
+      }
+      await fs.promises.rename(stagedSkill, destination);
     }
-    await fs.promises.rename(stagedSkill, destination);
     return { dir: destination, localId };
   } finally {
     await fs.promises.rm(stageRoot, { recursive: true, force: true });

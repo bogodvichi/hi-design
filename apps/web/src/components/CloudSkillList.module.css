@@ -307,6 +307,17 @@
   font-size: 11px;
 }
 
+.cardSourceLink {
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.cardSourceLink:hover,
+.cardSourceLink:focus-visible {
+  color: var(--text);
+}
+
 /* Description below header */
 .cardDesc {
   margin: 0;

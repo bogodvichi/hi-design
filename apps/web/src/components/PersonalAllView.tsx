@@ -732,9 +732,9 @@ export function PersonalAllView({
 const t = useT();
 type ScopeTab = 'projects' | 'skill' | 'mcp';
 const TABS: { id: ScopeTab; icon: string; labelKey: string }[] = [
-  { id: 'projects', icon: 'folder', labelKey: 'personalScope.tabProjects' },
+  { id: 'projects', icon: 'quill-pen-ai', labelKey: 'personalScope.tabProjects' },
   { id: 'skill', icon: 'sparkles', labelKey: 'personalScope.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'personalScope.tabMcp' },
+  { id: 'mcp', icon: 'link', labelKey: 'personalScope.tabMcp' },
 ];
 const routeTab = tab === 'skill' || tab === 'mcp' ? tab : 'projects';
 const [activeTab, setActiveTab] = useState<ScopeTab>(routeTab);
