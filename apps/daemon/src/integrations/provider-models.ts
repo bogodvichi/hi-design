@@ -151,14 +151,18 @@ function extractOpenAiModels(data: unknown): ProviderModelOption[] {
 
 function openAiModelOption(item: unknown): ProviderModelOption | null {
   if (!item || typeof item !== 'object') return null;
-  const obj = item as { id?: unknown; metadata?: unknown };
+  const obj = item as { id?: unknown; metadata?: unknown; input_modalities?: unknown; modalities?: { input?: unknown } };
   const id = typeof obj?.id === 'string' ? obj.id : '';
   if (!id || !isOpenAiChatModelId(id)) return null;
   const metadata = extractModelMetadata(obj.metadata);
+  const modalities = obj.input_modalities ?? obj.modalities?.input;
   return {
     id,
     label: id,
     ...(metadata ? { metadata } : {}),
+    ...(Array.isArray(modalities) && modalities.length > 0 && modalities.every((entry) => typeof entry === 'string')
+      ? { supportsImageInput: modalities.includes('image') }
+      : {}),
   };
 }
 

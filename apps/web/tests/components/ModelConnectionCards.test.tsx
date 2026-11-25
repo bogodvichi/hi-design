@@ -232,6 +232,10 @@ it('changes protocol-specific fields when switching provider presets and saves A
   expect(output).toHaveAttribute('aria-invalid', 'true');
   expect(output).toHaveAccessibleDescription('modelConnections.invalidTokenCount');
   fireEvent.change(output, { target: { value: '128K' } });
+  const imageInput = screen.getByRole('combobox', { name: 'modelConnections.imageInput' });
+  expect(imageInput).toHaveTextContent('modelConnections.imageInputAuto');
+  fireEvent.click(imageInput);
+  fireEvent.click(screen.getByRole('option', { name: 'modelConnections.imageInputEnabled' }));
   fireEvent.click(save);
   expect(fixture.save).toHaveBeenCalledWith(
     'new',
@@ -239,7 +243,7 @@ it('changes protocol-specific fields when switching provider presets and saves A
       protocol: 'azure',
       model: 'deployment-one',
       apiVersion: '2024-10-21',
-      models: expect.arrayContaining([expect.objectContaining({ id: 'deployment-one', contextWindow: 1_000_000, maxOutputTokens: 128_000 })]),
+      models: expect.arrayContaining([expect.objectContaining({ id: 'deployment-one', contextWindow: 1_000_000, maxOutputTokens: 128_000, imageInput: true })]),
     }),
   );
 });

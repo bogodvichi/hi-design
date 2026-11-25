@@ -30,7 +30,7 @@ test('[P0] manual edit inspector previews and persists page and selected element
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'Manual edit smoke');
   await seedHtmlArtifact(page, projectId, 'manual-edit.html', manualEditHtml());
-  await page.goto(`/projects/${projectId}/files/manual-edit.html`);
+  await page.reload();
   await openDesignFile(page, 'manual-edit.html');
 
   await expect(artifactPreview(page)).toBeVisible();
@@ -143,7 +143,7 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
     .chart h3, .chart p { margin: 12px 0; }
   </style></head><body><div id="root"></div><script>
     document.getElementById('root').innerHTML = '<div class="dashboard"><div class="card"><div class="chart"><span class="recommendation-label">建议动作</span><h3 class="recommendation-title">建议调整目标拆解</h3><p><strong>经营信号</strong> <span class="recommendation-detail">进入客流未达到当前目标</span></p><p class="recommendation-related">关联图表：客流目标达成分析</p></div><div class="other">Other chart</div></div></div>';
-  </script><!--${'x'.repeat(7 * 1024 * 1024)}--></body></html>`;
+  </script><!--${'x'.repeat(7 * 1024 * 1024)}--></body></html>`.replaceAll('\n', '\r\n');
   await seedHtmlArtifact(page, projectId, 'nested.html', content);
   await page.goto(`/projects/${projectId}/files/nested.html`);
   await openDesignFile(page, 'nested.html');
@@ -178,6 +178,8 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
   const stylePayload = styleResponse.request().postDataJSON();
   expect(stylePayload).not.toHaveProperty('content');
   expect(Buffer.byteLength(styleResponse.request().postData()!)).toBeLessThan(4096);
+  expect(stylePayload.patch.edits).toHaveLength(1);
+  expect(stylePayload.patch.edits[0].deleteCount).toBe(0);
   await expectFileSource(page, projectId, 'nested.html', ['data-od-manual-edit-runtime-overrides', 'background-color:']);
   await expect(frame.locator('.recommendation-title')).toHaveCSS('background-color', 'rgb(255, 204, 0)');
   await expect(page.locator('.manual-edit-error')).toHaveCount(0);
@@ -192,16 +194,24 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
   expect(Buffer.byteLength(textResponse.request().postData()!)).toBeLessThan(8192);
   await expectFileSource(page, projectId, 'nested.html', ['od-manual-edit-runtime-overrides', '已调整目标拆解']);
 
+  // The development issue badge can cover the history buttons at this viewport.
+  await page.addStyleTag({ content: 'nextjs-portal { display: none; }' });
   for (const [action, expected] of [['Undo', '建议调整目标拆解'], ['Redo', '已调整目标拆解']] as const) {
+    const historyButton = page.getByRole('button', { name: action, exact: true });
+    await expect(historyButton).toBeEnabled();
     const written = page.waitForResponse((response) => response.request().method() === 'POST'
       && new URL(response.url()).pathname === `/api/projects/${projectId}/files`);
-    await page.getByRole('button', { name: action, exact: true }).click();
+    await historyButton.click();
     const response = await written;
     expect(response.ok()).toBe(true);
+    expect(response.request().postDataJSON().versionLabel).toMatch(new RegExp(`^${action} `));
     expect(response.request().postDataJSON()).not.toHaveProperty('content');
     expect(Buffer.byteLength(response.request().postData()!)).toBeLessThan(8192);
     await expect(frame.locator('.recommendation-title')).toHaveText(expected);
   }
+  const persisted = await page.request.get(`/api/projects/${projectId}/files/nested.html`);
+  expect(persisted.ok()).toBe(true);
+  expect((await persisted.text()).includes(content.slice(content.indexOf('<body>'), content.indexOf('</body>')))).toBe(true);
   expect(sourceRefreshes.every((status) => status === 304)).toBe(true);
 
   await page.reload();
@@ -1004,11 +1014,10 @@ async function createEmptyProject(page: Page, name: string): Promise<string> {
   return projectId;
 }
 
-// Export is its own header button now — no Share detour, no tab strip. The
-// popover shell is still shared with Share, so the locator is unchanged.
 async function openShareExportMenu(page: Page): Promise<ReturnType<Page['locator']>> {
-  await page.getByRole('button', { name: /^Export$/ }).click();
-  const menu = page.locator('.share-menu-popover[role="menu"]');
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Export', exact: true }).click();
+  const menu = page.getByRole('menu', { name: 'Export', exact: true });
   await expect(menu).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: /^Export as/ }).first()).toBeVisible();
   return menu;

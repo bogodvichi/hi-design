@@ -18,6 +18,7 @@ import { getToolRenderer, toRenderProps } from '../runtime/tool-renderers';
 import type { AgentEvent } from '../types';
 import { Icon, type IconName } from './Icon';
 import { ChatDisclosure } from './ChatDisclosure';
+import styles from './ToolCard.module.css';
 import todoStyles from './TodoCard.module.css';
 
 interface Props {
@@ -305,14 +306,24 @@ function OpenInTabButton({ filePath, ctx }: { filePath: string; ctx: FileToolCtx
   if (ctx.projectFileNames && !ctx.projectFileNames.has(baseName)) return null;
   const open = ctx.onRequestOpenFile;
   return (
-    <button
-      type="button"
-      className="op-open"
+    <Button
+      variant="ghost"
+      className={styles.openFile}
       onClick={() => open(baseName)}
       title={t('tool.openInTab', { name: baseName })}
     >
       {t('tool.open')}
-    </button>
+    </Button>
+  );
+}
+
+function FileDetailRow({ filePath, ctx, metadata }: { filePath: string; ctx: FileToolCtx; metadata?: string }) {
+  return (
+    <div className={styles.fileDetailRow}>
+      <code className={`op-path ${styles.filePath}`} title={filePath}>{filePath}</code>
+      {metadata ? <span className={styles.fileMetadata}>{metadata}</span> : null}
+      <OpenInTabButton filePath={filePath} ctx={ctx} />
+    </div>
   );
 }
 
@@ -448,10 +459,8 @@ function FileWriteCard({
       </button>
       <ChatDisclosure open={open}>
         {() => (
-          <div className="op-card-detail op-card-file-detail">
-            <code className="op-path">{file}</code>
-            {activity && lineCount ? <span>{lineCount}</span> : null}
-            <OpenInTabButton filePath={file} ctx={ctx} />
+          <div className="op-card-detail">
+            <FileDetailRow filePath={file} ctx={ctx} metadata={activity ? lineCount : undefined} />
           </div>
         )}
       </ChatDisclosure>
@@ -492,10 +501,8 @@ function FileEditCard({
       </button>
       <ChatDisclosure open={open}>
         {() => (
-          <div className="op-card-detail op-card-file-detail">
-            <code className="op-path">{file}</code>
-            {activity ? <span>{changeCount}</span> : null}
-            <OpenInTabButton filePath={file} ctx={ctx} />
+          <div className="op-card-detail">
+            <FileDetailRow filePath={file} ctx={ctx} metadata={activity ? changeCount : undefined} />
           </div>
         )}
       </ChatDisclosure>
@@ -529,11 +536,8 @@ function FileReadCard({
       </button>
       <ChatDisclosure open={open}>
         {() => (
-          <div className="op-card-detail op-card-file-detail op-card-read-detail">
-            <div className="op-card-file-path-row">
-              <code className="op-path">{file}</code>
-              <OpenInTabButton filePath={file} ctx={ctx} />
-            </div>
+          <div className="op-card-detail">
+            <FileDetailRow filePath={file} ctx={ctx} />
             {result?.content && (activity || !result.isError) ? (
               <pre className="op-output">{truncate(result.content, 4000)}</pre>
             ) : null}

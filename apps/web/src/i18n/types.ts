@@ -24,6 +24,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'modelConnections.displayName': string;
   'modelConnections.contextWindow': string;
   'modelConnections.maxOutputTokens': string;
+  'modelConnections.imageInput': string;
+  'modelConnections.imageInputAuto': string;
+  'modelConnections.imageInputEnabled': string;
+  'modelConnections.imageInputDisabled': string;
   'modelConnections.tokenCountHint': string;
   'modelConnections.invalidTokenCount': string;
   'modelConnections.moveUp': string;
@@ -3477,6 +3481,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.runError.title.modelWindowLimit': string;
   'chat.runError.title.cliMissing': string;
   'chat.runError.title.promptTooLarge': string;
+  'chat.runError.title.requestTooLarge': string;
+  'chat.runError.title.partialDelivery': string;
+  'chat.runRecovery.requestSizeRecovered': string;
+  'chat.runRecovery.contextSizeRecovered': string;
   'chat.runError.title.modelUnavailable': string;
   'chat.runError.title.upstreamUnavailable': string;
   'chat.runError.title.toolLoop': string;
@@ -3495,6 +3503,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.runError.signInMessage.other': string;
   'chat.runError.cliMissingMessage': string;
   'chat.runError.promptTooLargeMessage': string;
+  'chat.runError.requestTooLargeMessage': string;
   'chat.runError.modelUnavailableMessage': string;
   'chat.runError.rateLimitedMessage': string;
   'chat.runError.modelWindowLimitMessage': string;

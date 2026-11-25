@@ -1,4 +1,4 @@
-import type { ByokChatProviderConfig } from '@open-design/contracts';
+import { LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL, type ByokChatProviderConfig } from '@open-design/contracts';
 import { resolveModelTokenLimits, type ModelTokenLimits } from './model-token-limits.js';
 
 export const BYOK_OPENCODE_AGENT_ID = 'byok-opencode';
@@ -31,6 +31,7 @@ export interface OpenCodeByokProviderConfig {
   providerId: string;
   modelId: string;
   limits: ModelTokenLimits;
+  supportsImageInput: boolean;
   env: Record<string, string>;
   config: Record<string, unknown>;
 }
@@ -83,6 +84,10 @@ export function buildOpenCodeByokProviderConfig(
     needsApiKey,
   );
   const limits = resolveModelTokenLimits(provider.contextWindow, provider.maxTokens);
+  // Lanz exposes this model under an alias without input modalities in its catalogue.
+  const supportsImageInput = provider.supportsImageInput ?? (
+    protocol === 'openai' && baseUrl === LANZ_OPENAI_BASE_URL && rawModel === LANZ_DEFAULT_MODEL
+  );
   const config = {
     provider: {
       [BYOK_OPENCODE_PROVIDER_ID]: {
@@ -92,6 +97,8 @@ export function buildOpenCodeByokProviderConfig(
           [rawModel]: {
             name: rawModel,
             limit: limits,
+            attachment: supportsImageInput,
+            modalities: { input: supportsImageInput ? ['text', 'image'] : ['text'] },
           },
         },
       },
@@ -102,6 +109,7 @@ export function buildOpenCodeByokProviderConfig(
     providerId: BYOK_OPENCODE_PROVIDER_ID,
     modelId,
     limits,
+    supportsImageInput,
     env: needsApiKey ? { [BYOK_OPENCODE_API_KEY_ENV]: apiKey } : {},
     config,
   };

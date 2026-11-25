@@ -22,6 +22,7 @@ import {
 import { readMeta as readBrandMeta } from '../../brands/store.js';
 import { createProjectArtifactFile } from '../../artifacts/create.js';
 import { renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
+import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
 import { ArtifactPublicationBlockedError } from '../../artifacts/publication-guard.js';
 import { ArtifactRegressionError } from '../../artifacts/stub-guard.js';
 import {
@@ -427,6 +428,7 @@ interface ProjectCoverDeps {
  * project without a cover, never without a saved file or a completed run.
  */
 function createProjectCoverHelpers(deps: ProjectCoverDeps) {
+  const queueCover = createProjectCoverQueue();
   const {
     db,
     projectsDir,
@@ -477,8 +479,10 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
     content: Buffer,
     projectMeta: { name?: string; metadata?: Record<string, unknown> | null } | null,
   ) {
-    if (typeof desktopArtifactExporter !== 'function' || !daemonUrlRef) return;
-    try {
+    const exporter = desktopArtifactExporter;
+    if (!exporter || !daemonUrlRef) return;
+    const revision = `${fileName}:\0${createHash('sha256').update(content).digest('hex')}`;
+    return queueCover(projectId, revision, async (isLatest) => {
       const { buildDesktopArtifactExportInput } = await import('../../pdf-export.js');
       const exportInput = await buildDesktopArtifactExportInput({
         daemonUrl: daemonUrlRef.current,
@@ -496,15 +500,13 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
         file: { name: fileName, buffer: content },
         title: projectMeta?.name || fileName,
         ...(exportInput.baseHref ? { baseHref: exportInput.baseHref } : {}),
-        exporter: desktopArtifactExporter,
+        exporter,
       });
+      if (!isLatest()) return null;
       const { promises: fsp } = await import('node:fs');
       const digest = createHash('sha256').update(coverBuffer).digest('hex');
-      const dir = await ensureProject(
-        projectsDir,
-        projectId,
-        projectMeta?.metadata,
-      );
+      const dir = await ensureProject(projectsDir, projectId, projectMeta?.metadata);
+      if (!isLatest()) return null;
       const coverFile = path.join(dir, '.cover.png');
       await fsp.writeFile(coverFile, coverBuffer);
       updateProject(db, projectId, { coverDigest: digest });
@@ -514,8 +516,7 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
         notifyTeamProjectCoverChanged?.(wp.workspaceId, projectId);
       }
       return digest;
-    } catch { /* best-effort: no cover */ }
-    return null;
+    });
   }
 
   function triggerCoverForProjectEntry(

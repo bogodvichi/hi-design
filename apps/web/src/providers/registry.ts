@@ -24,6 +24,7 @@ import type {
   ImportLocalDesignSystemResponse,
   ReplaceProjectWorkingDirResponse,
   ProjectFileTextPreviewResponse,
+  ProjectFileTextPatch,
   ProjectFileResponse,
   ProjectPreviewScopeRenewResponse,
   ProjectPreviewUrlResponse,
@@ -2885,6 +2886,7 @@ export async function writeProjectTextFileDetailed(
     versionPrompt?: string | null;
     parentVersionId?: string;
     baseSource?: string;
+    textPatch?: ProjectFileTextPatch;
   },
   workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<WriteProjectTextFileResult> {
@@ -2897,7 +2899,9 @@ export async function writeProjectTextFileDetailed(
       },
       body: JSON.stringify({
         name,
-        ...(options?.baseSource !== undefined
+        ...(options?.textPatch
+          ? { patch: options.textPatch }
+          : options?.baseSource !== undefined
           ? { patch: await createProjectFileTextPatch(options.baseSource, content) }
           : { content }),
         artifactManifest: options?.artifactManifest,

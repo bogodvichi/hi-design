@@ -45,6 +45,10 @@ const customProtocols = [
   { id: 'ollama', label: 'Ollama' },
 ] as const;
 
+function discoveredModelDefinition({ id, label, supportsImageInput }: ProviderModelOption): ConnectionModelDefinition {
+  return { id, label, ...(typeof supportsImageInput === 'boolean' ? { supportsImageInput } : {}) };
+}
+
 export function ModelConnectionForm({
   initial,
   apiKeyConfigured = false,
@@ -117,7 +121,7 @@ export function ModelConnectionForm({
     ? preferredOnlineModel ? [preferredOnlineModel, ...onlineModels.filter(({ id }) => id !== preferredOnlineModel.id)] : onlineModels
     : fallbackIds.map((id) => ({ id, label: id }));
   const catalog: ConnectionModelDefinition[] = draft.models ?? [
-    ...discoveredModels.map(({ id, label }) => ({ id, label })),
+    ...discoveredModels.map(discoveredModelDefinition),
     ...suggestions.filter((model) => !discoveredModels.some(({ id }) => id === model.id)),
   ];
   // Preserve a custom selected model and its legacy limit when adopting the catalogue.
@@ -193,8 +197,22 @@ export function ModelConnectionForm({
       if (controller.signal.aborted) return;
       if (!data.ok || !Array.isArray(data.models))
         throw new Error(t('modelConnections.modelsFailed'));
-      setDiscoveredModels(data.models);
-      setDraft(current => ({ ...current, models: [...(current.models ?? []), ...data.models.filter((m: ProviderModelOption) => !current.models?.some(saved => saved.id === m.id)).map((m: ProviderModelOption) => ({ id: m.id, label: m.label }))].slice(0, 500) }));
+      const found: ProviderModelOption[] = data.models;
+      const definitions = found.map(discoveredModelDefinition);
+      const discoveredById = new Map(definitions.map((model) => [model.id, model]));
+      setDiscoveredModels(found);
+      setDraft((current) => {
+        const saved = current.models ?? [];
+        const savedIds = new Set(saved.map((model) => model.id));
+        const updated = saved.map((model) => {
+          const supportsImageInput = discoveredById.get(model.id)?.supportsImageInput;
+          return supportsImageInput === undefined ? model : { ...model, supportsImageInput };
+        });
+        return {
+          ...current,
+          models: [...updated, ...definitions.filter((model) => !savedIds.has(model.id))].slice(0, 500),
+        };
+      });
     } catch {
       if (!controller.signal.aborted)
         setError(t('modelConnections.modelsFailed'));

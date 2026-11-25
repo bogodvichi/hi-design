@@ -3762,7 +3762,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
     : '0';
   const existing = db
     .prepare(
-      `SELECT position, run_id AS runId, run_status AS runStatus,
+      `SELECT position, run_id AS runId, run_status AS runStatus, agent_name AS agentName,
               content, events_json AS eventsJson,
               ${eventBatchProjection} AS hasEventBatches
          FROM messages WHERE id = ?`,
@@ -3807,7 +3807,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.role,
       nextContent,
       m.agentId ?? null,
-      m.agentName ?? null,
+      m.agentName ?? (existing.runId && m.runId === existing.runId ? existing.agentName ?? null : null),
       m.runId ?? null,
       m.runStatus ?? null,
       normalizeResultDeliveryStateForStorage(m.resultDeliveryState),

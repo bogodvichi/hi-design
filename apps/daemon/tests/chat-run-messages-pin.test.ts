@@ -11,6 +11,7 @@ function createDb(): Database.Database {
       id TEXT PRIMARY KEY,
       conversation_id TEXT NOT NULL,
       role TEXT NOT NULL,
+      agent_name TEXT,
       content TEXT NOT NULL,
       events_json TEXT,
       run_id TEXT,
@@ -63,7 +64,7 @@ function seedMessage(
 function readMessage(db: Database.Database, id: string) {
   return db
     .prepare(
-      `SELECT id, conversation_id AS conversationId, role, content,
+      `SELECT id, conversation_id AS conversationId, role, content, agent_name AS agentName,
               events_json AS eventsJson, run_id AS runId, run_status AS runStatus,
               last_run_event_id AS lastRunEventId,
               started_at AS startedAt, ended_at AS endedAt
@@ -92,12 +93,14 @@ describe('pinAssistantMessageOnRunCreate generation boundary (#6418)', () => {
       id: 'run-b',
       conversationId: 'conv-a',
       assistantMessageId: 'msg-1',
+      assistantAgentName: 'Lanz · EB-DeepSeek-Flash',
       status: 'queued',
       createdAt: 300,
     });
 
     const m = readMessage(db, 'msg-1');
     expect(m.runId).toBe('run-b');
+    expect(m.agentName).toBe('Lanz · EB-DeepSeek-Flash');
     expect(m.runStatus).toBe('queued');
     expect(m.eventsJson).toBeNull();
     expect(m.content).toBe('');

@@ -69,7 +69,9 @@ export function registerModelConnectionRoutes(
       if (stamp !== accountStamp(readLanzSession())) return false;
       const automatedKeyAvailable = Boolean(account?.ok);
       if ((!current.apiKey && !automatedKeyAvailable) || !result?.ok || !result.models?.length || revision !== fingerprint('lanz')) return automatedKeyAvailable;
-      const models = result.models.slice(0, 500).map(({ id, label }) => ({ id, label }));
+      const models = result.models.slice(0, 500).map(({ id, label, supportsImageInput }) => ({
+        id, label, ...(supportsImageInput === undefined ? {} : { supportsImageInput }),
+      }));
       const defaultModel = models.find((model) => model.id === LANZ_DEFAULT_MODEL) ?? models[0]!;
       if (current.model && !models.some((model) => model.id === current.model)) {
         if (models.length === 500) models.pop();

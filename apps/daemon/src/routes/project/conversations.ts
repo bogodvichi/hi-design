@@ -393,12 +393,28 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
       messages: messages.map((message) => {
         const runId = typeof message['runId'] === 'string' ? message['runId'] : null;
         const turn = runId ? turns.get(runId) : undefined;
-        if (!turn) return message;
+        // Older API-started messages only stored the runtime id. Use the
+        // model recorded for that run instead of the conversation's current selection.
+        let agentName: string | undefined;
+        if (runId && message['agentId'] === 'byok-opencode' && !message['agentName']) {
+          const run = design.runs.get(runId);
+          if (run?.projectId === req.params.id && run.conversationId === req.params.cid &&
+            run.assistantMessageId === message['id'] && run.agentId === 'byok-opencode') {
+            const recordedModel = run.executionDiagnostics?.environment?.requestedModel;
+            const model = typeof run.model === 'string' ? run.model
+              : recordedModel?.state === 'available' ? recordedModel.value : null;
+            if (typeof model === 'string' && model.trim()) agentName = model.replace(/^open-design-byok\//, '').trim();
+          }
+        }
+        if (!turn && !agentName) return message;
         return {
           ...message,
-          strategyTaskExecutionId: turn.taskExecutionId,
-          strategyTaskRunIndex: turn.taskRunIndex,
-          ...(turn.delivered ? { strategyTaskDelivered: true } : {}),
+          ...(agentName ? { agentName } : {}),
+          ...(turn ? {
+            strategyTaskExecutionId: turn.taskExecutionId,
+            strategyTaskRunIndex: turn.taskRunIndex,
+            ...(turn.delivered ? { strategyTaskDelivered: true } : {}),
+          } : {}),
         };
       }),
     });
@@ -443,6 +459,8 @@ export function registerProjectConversationRoutes(app: Express, ctx: RegisterPro
       return {
         ...incoming,
         role: stored.role,
+        agentId: stored.agentId,
+        agentName: stored.agentName,
         runId: stored.runId,
         runStatus: stored.runStatus,
         events: stored.events ?? [],

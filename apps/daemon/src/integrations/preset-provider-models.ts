@@ -51,6 +51,10 @@ export function createPresetProviderModelLookup() {
         Number(Boolean(a.status)) - Number(Boolean(b.status)) ||
         (b.release_date ?? '').localeCompare(a.release_date ?? ''))
       .slice(0, 24)
-      .map(([id, model]) => ({ id, label: model.name?.slice(0, 512) || id }));
+      .map(([id, model]) => ({
+        id,
+        label: model.name?.slice(0, 512) || id,
+        supportsImageInput: model.modalities?.input?.includes('image') ?? false,
+      }));
   };
 }

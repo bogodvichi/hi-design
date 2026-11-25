@@ -29,6 +29,7 @@ import {
   type CommentSendResult,
 } from './comment-send-result';
 import {
+  applyProjectFileTextEdits,
   buildSocialSharePayload,
   normalizePreviewCommentInteractionSteps,
   OPEN_DESIGN_GITHUB_REPO_URL,
@@ -93,6 +94,7 @@ import { MarkdownRenderer, artifactRendererRegistry } from '../artifacts/rendere
 import { renderMarkdownToSafeHtml } from '../artifacts/markdown';
 import {
   artifactExportOriginProps,
+  artifactVersionContentDigest,
   matchingArtifactVersionId,
   type ArtifactExportOriginProps,
 } from '../artifacts/version-origin';
@@ -320,11 +322,13 @@ import { isProjectHtmlFile } from './project-file-html';
 import {
   applyManualEditPatch,
   isManualEditFullHtmlDocument,
+  prepareManualEditSource,
   readManualEditAttributes,
   readManualEditFields,
   readManualEditOuterHtml,
   readManualEditStyles,
 } from '../edit-mode/source-patches';
+import { createProjectFileTextPatch, reverseProjectFileTextEdits } from '../runtime/project-file-text-patch';
 import { MANUAL_EDIT_STYLE_PROPS, type ManualEditBridgeMessage, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
 import { isRenderableSketchJson, SketchPreview } from './SketchPreview';
 import { UnifiedShareDialog } from './UnifiedShareDialog';
@@ -13771,16 +13775,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     await settlePendingManualEditCommit();
   }
 
-  function syncRetainedManualEditDocument(savedSource: string, patch: ManualEditPatch): void {
+  function syncRetainedManualEditDocument(savedSource: string, patch: ManualEditPatch | null): void {
     let liveDocumentMatchesSavedSource = false;
-    if (patch.kind === 'set-text') {
+    if (patch?.kind === 'set-text') {
       const savedText = readManualEditFields(savedSource, patch.id).text;
       const pending = manualEditAutosave.contentFor(patch.id);
       liveDocumentMatchesSavedSource = savedText !== undefined
         && previewTextToIframe(patch.id, pending?.kind === 'set-text' ? pending.value : savedText);
-    } else if (patch.kind === 'set-link' || patch.kind === 'set-image') {
+    } else if (patch?.kind === 'set-link' || patch?.kind === 'set-image') {
       liveDocumentMatchesSavedSource = previewManualEditContent(manualEditAutosave.contentFor(patch.id) ?? patch);
-    } else if (patch.kind === 'set-style') {
+    } else if (patch?.kind === 'set-style') {
       const targetStillExists = patch.id === '__body__'
         || Boolean(readManualEditOuterHtml(savedSource, patch.id));
       const livePreview = manualEditLiveStylesRef.current.get(patch.id);
@@ -13807,7 +13811,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   function reconcileRetainedManualEditHistoryDocument(
     savedSource: string,
     patch: ManualEditPatch,
-  ): ManualEditPatch {
+  ): ManualEditPatch | null {
+    // Reload from the restored source to preserve absent attributes and
+    // runtime-generated link or image values that have no stored override.
+    if (patch.kind === 'set-link' || patch.kind === 'set-image') return null;
     const restoredStyles = manualEditHistoryStyleSnapshot(savedSource, patch);
     if (patch.kind !== 'set-style' || !restoredStyles) return patch;
     const version = nextManualEditPreviewVersion();
@@ -13840,7 +13847,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setManualEditError(null);
     try {
       const baseSource = sourceRef.current;
-      const result = applyManualEditPatch(baseSource, patch);
+      const result = await prepareManualEditSource(baseSource, patch);
+      if (manualEditIdentityRef.current !== identity) return false;
       if (!result.ok) {
         setManualEditError(userFacingError(result, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
         return false;
@@ -13849,8 +13857,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         if (patch.kind === 'set-text') manualEditTextFailedSessionIdsRef.current.delete(patch.id);
         return true;
       }
-      if (patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(baseSource))) return false;
-      const parentVersionId = await resolveManualEditParentVersionId(baseSource);
+      const [textPatch, afterDigest, parentVersionId] = await Promise.all([
+        createProjectFileTextPatch(baseSource, result.source, result.edits),
+        artifactVersionContentDigest(result.source),
+        resolveManualEditParentVersionId(baseSource),
+      ]);
       // A committed content patch can notify the file watcher as soon as the
       // write lands. Capture the opaque iframe's exact scroll position before
       // that write so neither the watcher nor our local source update can
@@ -13861,7 +13872,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       if (manualEditIdentityRef.current !== identity) return false;
       const saved = await writeProjectTextFileDetailed(projectId, file.name, result.source, {
-        ...(patch.kind !== 'set-full-source' ? { baseSource } : {}),
+        textPatch,
         artifactManifest: file.artifactManifest,
         versionSource: 'manual',
         versionLabel: label,
@@ -13871,7 +13882,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (!saved.ok) {
         if (saved.code === 'FILE_EDIT_CONFLICT') {
           setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(baseSource);
+          await refreshManualEditConflict(baseSource);
           return false;
         }
         setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
@@ -13882,8 +13893,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         id: `${Date.now()}-${manualEditHistory.length}`,
         label,
         patch,
-        beforeSource: baseSource,
-        afterSource: result.source,
+        forward: textPatch,
+        inverse: { baseDigest: afterDigest, edits: reverseProjectFileTextEdits(baseSource, textPatch.edits) },
         createdAt: Date.now(),
       };
       setSource(result.source);
@@ -13941,25 +13952,29 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }
 
-  async function confirmManualEditHistorySource(expectedSource: string): Promise<boolean> {
+  async function refreshManualEditConflict(expectedSource: string): Promise<void> {
     const persisted = await fetchProjectFileText(projectId, file.name, {
       cache: 'no-store',
       cacheBustKey: Date.now(),
       workspaceContext,
     });
-    if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-    if (persisted == null || persisted === expectedSource) return true;
+    if (manualEditIdentityRef.current !== currentSourceIdentity || persisted == null || persisted === expectedSource) return;
+    adoptConflictingManualEditSource(persisted);
+  }
+
+  function adoptConflictingManualEditSource(persisted: string): void {
     setSource(persisted);
     sourceRef.current = persisted;
     setInlinedSource(null);
     manualEditPersistedDocumentRef.current = null;
     setManualEditFrozenSource(persisted);
+    manualEditHistoryRef.current = [];
+    manualEditUndoneRef.current = [];
     setManualEditHistory([]);
     setManualEditUndone([]);
     manualEditPendingStyleRef.current = null;
     setManualEditDraft((current) => ({ ...current, fullSource: persisted }));
     setManualEditError(t('feedback.manualEditConflictRefreshed'));
-    return false;
   }
 
   async function undoManualEdit() {
@@ -13967,64 +13982,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!(await flushManualEditStyleSave())) return;
     const write = manualEditWriteQueueRef.current.then(async () => {
       if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-      await performManualEditUndo();
+      await performManualEditHistory('undo');
       return true;
     });
     manualEditWriteQueueRef.current = write.catch(() => false);
     await write;
-  }
-
-  async function performManualEditUndo() {
-    if (manualEditSavingRef.current) return;
-    const [latest, ...rest] = manualEditHistoryRef.current;
-    if (!latest) return;
-    manualEditSavingRef.current = true;
-    setManualEditSaving(true);
-    try {
-      if (latest.patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(latest.afterSource))) return;
-      const parentVersionId = await resolveManualEditParentVersionId(latest.afterSource);
-      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, latest.beforeSource, {
-        ...(latest.patch.kind !== 'set-full-source' ? { baseSource: latest.afterSource } : {}),
-        artifactManifest: file.artifactManifest,
-        versionSource: 'manual',
-        versionLabel: `Undo ${latest.label}`,
-        ...(parentVersionId ? { parentVersionId } : {}),
-      }, workspaceContext);
-      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      if (!saved.ok) {
-        if (saved.code === 'FILE_EDIT_CONFLICT') {
-          setManualEditError(userFacingError(saved, t, 'feedback.saveUndoFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(latest.afterSource);
-          return;
-        }
-        setManualEditError(userFacingError(saved, t, 'feedback.saveUndoFailed', t('feedback.objectFile')));
-        return;
-      }
-      // Same srcDoc rebuild as a committed patch — keep the scroll position
-      // across the reload (#92).
-      await capturePreviewScrollPosition();
-      setSource(latest.beforeSource);
-      sourceRef.current = latest.beforeSource;
-      setInlinedSource(null);
-      syncRetainedManualEditDocument(
-        latest.beforeSource,
-        reconcileRetainedManualEditHistoryDocument(latest.beforeSource, latest.patch),
-      );
-      setManualEditFrozenSource(latest.beforeSource);
-      if (selectedManualEditTarget) {
-        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, latest.beforeSource));
-      }
-      manualEditHistoryRef.current = rest;
-      setManualEditHistory(rest);
-      manualEditUndoneRef.current = [latest, ...manualEditUndoneRef.current];
-      setManualEditUndone(manualEditUndoneRef.current);
-      setManualEditDraft((current) => ({ ...current, fullSource: latest.beforeSource }));
-      await onFileSaved?.();
-    } finally {
-      manualEditSavingRef.current = false;
-      setManualEditSaving(false);
-    }
   }
 
   async function redoManualEdit() {
@@ -14032,60 +13994,74 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!(await flushManualEditStyleSave())) return;
     const write = manualEditWriteQueueRef.current.then(async () => {
       if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-      await performManualEditRedo();
+      await performManualEditHistory('redo');
       return true;
     });
     manualEditWriteQueueRef.current = write.catch(() => false);
     await write;
   }
 
-  async function performManualEditRedo() {
+  async function performManualEditHistory(direction: 'undo' | 'redo') {
     if (manualEditSavingRef.current) return;
-    const [latest, ...rest] = manualEditUndoneRef.current;
-    if (!latest) return;
+    const undo = direction === 'undo';
+    const from = undo ? manualEditHistoryRef : manualEditUndoneRef;
+    const to = undo ? manualEditUndoneRef : manualEditHistoryRef;
+    const [latest, ...rest] = from.current;
+    const baseSource = sourceRef.current;
+    if (!latest || baseSource == null) return;
+    const textPatch = undo ? latest.inverse : latest.forward;
+    const errorKey = undo ? 'feedback.saveUndoFailed' : 'feedback.saveRedoFailed';
     manualEditSavingRef.current = true;
     setManualEditSaving(true);
+    setManualEditError(null);
     try {
-      if (latest.patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(latest.beforeSource))) return;
-      const parentVersionId = await resolveManualEditParentVersionId(latest.beforeSource);
+      const digest = await artifactVersionContentDigest(baseSource);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, latest.afterSource, {
-        ...(latest.patch.kind !== 'set-full-source' ? { baseSource: latest.beforeSource } : {}),
+      if (digest !== textPatch.baseDigest) {
+        adoptConflictingManualEditSource(baseSource);
+        return;
+      }
+      const next = applyProjectFileTextEdits(baseSource, textPatch.edits);
+      const parentVersionId = await resolveManualEditParentVersionId(baseSource);
+      await capturePreviewScrollPosition();
+      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
+      const saved = await writeProjectTextFileDetailed(projectId, file.name, next, {
+        textPatch,
         artifactManifest: file.artifactManifest,
         versionSource: 'manual',
-        versionLabel: `Redo ${latest.label}`,
+        versionLabel: `${undo ? 'Undo' : 'Redo'} ${latest.label}`,
         ...(parentVersionId ? { parentVersionId } : {}),
       }, workspaceContext);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
       if (!saved.ok) {
+        setManualEditError(userFacingError(saved, t, errorKey, t('feedback.objectFile')));
         if (saved.code === 'FILE_EDIT_CONFLICT') {
-          setManualEditError(userFacingError(saved, t, 'feedback.saveRedoFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(latest.beforeSource);
-          return;
+          await refreshManualEditConflict(baseSource);
         }
-        setManualEditError(userFacingError(saved, t, 'feedback.saveRedoFailed', t('feedback.objectFile')));
         return;
       }
-      // Same srcDoc rebuild as a committed patch — keep the scroll position
-      // across the reload (#92).
-      await capturePreviewScrollPosition();
-      setSource(latest.afterSource);
-      sourceRef.current = latest.afterSource;
+      setSource(next);
+      sourceRef.current = next;
       setInlinedSource(null);
       syncRetainedManualEditDocument(
-        latest.afterSource,
-        reconcileRetainedManualEditHistoryDocument(latest.afterSource, latest.patch),
+        next,
+        reconcileRetainedManualEditHistoryDocument(next, latest.patch),
       );
-      setManualEditFrozenSource(latest.afterSource);
+      setManualEditFrozenSource(next);
       if (selectedManualEditTarget) {
-        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, latest.afterSource));
+        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, next));
       }
-      manualEditUndoneRef.current = rest;
-      setManualEditUndone(rest);
-      manualEditHistoryRef.current = [latest, ...manualEditHistoryRef.current];
+      from.current = rest;
+      to.current = [latest, ...to.current];
       setManualEditHistory(manualEditHistoryRef.current);
-      setManualEditDraft((current) => ({ ...current, fullSource: latest.afterSource }));
+      setManualEditUndone(manualEditUndoneRef.current);
+      setManualEditDraft((current) => ({ ...current, fullSource: next }));
+      captureCoverAfterSave(next);
       await onFileSaved?.();
+    } catch (error) {
+      if (manualEditIdentityRef.current === currentSourceIdentity) {
+        setManualEditError(userFacingError(error, t, errorKey, t('feedback.objectFile')));
+      }
     } finally {
       manualEditSavingRef.current = false;
       setManualEditSaving(false);

@@ -1,23 +1,48 @@
 import path from 'node:path';
+import os from 'node:os';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { resolveByokImageAttachments } from '../src/runtimes/chat-prompt-inputs.js';
 import {
   formatDesignFilesWorkspaceHint,
   formatProjectAttachmentHint,
   resolveSafeProjectAttachments,
 } from '../src/server.js';
 
+it('only passes regular image files within the attachment root to BYOK', () => {
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'od-byok-images-'));
+  try {
+    const root = path.join(fixture, 'project');
+    mkdirSync(root);
+    const outside = path.join(fixture, 'other');
+    mkdirSync(outside);
+    writeFileSync(path.join(outside, 'outside.png'), 'outside');
+    symlinkSync(outside, path.join(root, 'linked'), 'junction');
+    writeFileSync(path.join(root, 'first.png'), 'fixture');
+    writeFileSync(path.join(root, 'next.JPG'), 'fixture');
+    writeFileSync(path.join(root, 'notes.txt'), 'fixture');
+    mkdirSync(path.join(root, 'folder.png'));
+    expect(resolveByokImageAttachments(root, [
+      'first.png', 'notes.txt', 'linked/outside.png', '../other/outside.png',
+      'next.JPG', 'first.png', 'folder.png', 'missing.png',
+    ])).toEqual([realpathSync(path.join(root, 'first.png')), realpathSync(path.join(root, 'next.JPG'))]);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 describe('resolveSafeProjectAttachments', () => {
   it('keeps Windows attachments when root and attachment path use different separators and drive casing', () => {
     const existing = new Set([
       'C:\\Users\\Designer\\Hi Design\\m5-logo.png',
-      'c:\\users\\designer\\open design\\assets\\mark.png',
+      'c:\\users\\designer\\hi design\\assets\\mark.png',
     ]);
 
     const safe = resolveSafeProjectAttachments(
       'C:/Users/Designer/Hi Design/',
       [
         'm5-logo.png',
-        'c:/users/designer/open design/assets/mark.png',
+        'c:/users/designer/hi design/assets/mark.png',
         'C:/Users/Designer/Hi Design Adjacent/secret.png',
         '..\\secret.png',
       ],
@@ -29,7 +54,7 @@ describe('resolveSafeProjectAttachments', () => {
 
     expect(safe).toEqual([
       'm5-logo.png',
-      'c:/users/designer/open design/assets/mark.png',
+      'c:/users/designer/hi design/assets/mark.png',
     ]);
   });
 

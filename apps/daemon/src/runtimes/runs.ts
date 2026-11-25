@@ -835,6 +835,7 @@ export function createChatRunService({
           ? meta.strategyRolloutDecision
           : null,
       agentId: typeof meta.agentId === 'string' && meta.agentId ? meta.agentId : null,
+      assistantAgentName: typeof meta.assistantAgentName === 'string' ? meta.assistantAgentName : null,
       agentTransport: typeof meta.agentTransport === 'string' && meta.agentTransport ? meta.agentTransport : null,
       agentTransportRequested:
         typeof meta.agentTransportRequested === 'string' && meta.agentTransportRequested

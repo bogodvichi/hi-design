@@ -1,4 +1,5 @@
 import { StringDecoder } from 'node:string_decoder';
+import { isContextSizeError, isOpenCodeHandoffSummary, isRequestBodySizeError } from '@open-design/contracts';
 import {
   createOpenCodeRootTaskEvidenceCollector,
   type OpenCodeTaskTerminalCandidate,
@@ -9,6 +10,12 @@ type StreamEvent = Record<string, unknown>;
 type StreamEventHandler = (event: StreamEvent) => void;
 type ParserKind = string;
 
+type OpenCodeSizeRecovery = {
+  pending?: { message: string; raw: string; limit: 'request' | 'context' } | undefined;
+  fatal: boolean;
+  step?: { messageId: string; hasAnswer: boolean; stopped: boolean } | undefined;
+};
+
 type ParserState = {
   cursorTextSoFar: string;
   cursorTurnStart: number;
@@ -18,6 +25,7 @@ type ParserState = {
   openCodeActiveMessageId?: string;
   openCodeCompactionIds: Set<string>;
   pendingOpenCodeCompactions: JsonObject[];
+  openCodeSizeRecovery?: OpenCodeSizeRecovery;
   codexToolUses: Set<string>;
   codexErrorEmitted: boolean;
   codexPreviousEventWasAgentMessage: boolean;
@@ -217,6 +225,13 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
   if (!isRecord(obj)) return false;
   const part = isRecord(obj.part) ? obj.part : {};
 
+  if (obj.type === 'od_vision_checkpoint') {
+    if (obj.sessionID === state.openCodeRootSessionId && typeof obj.retiredImages === 'number') {
+      onEvent({ type: 'diagnostic', name: 'opencode_vision_checkpoint', retiredImages: obj.retiredImages });
+    }
+    return true;
+  }
+
   if (obj.type === 'od_context_compaction') {
     if (typeof obj.id !== 'string' || typeof obj.sessionID !== 'string') return true;
     if (state.openCodeRootSessionId && obj.sessionID !== state.openCodeRootSessionId) return true;
@@ -254,6 +269,12 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
       delete state.openCodeActiveMessageId;
       flushOpenCodeCompactions(onEvent, state);
       if (typeof part.messageID === 'string') state.openCodeActiveMessageId = part.messageID;
+      const recovery = state.openCodeSizeRecovery;
+      if (recovery?.pending) {
+        recovery.step = typeof part.messageID === 'string'
+          ? { messageId: part.messageID, hasAnswer: false, stopped: false }
+          : undefined;
+      }
     }
     return true;
   }
@@ -262,6 +283,11 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
     if ((typeof part.messageID === 'string' && state.openCodeCompactionIds.has(part.messageID)) ||
       (part.synthetic === true && isRecord(part.metadata) && part.metadata.compaction_continue === true)) {
       return true;
+    }
+    const step = state.openCodeSizeRecovery?.step;
+    if (step && obj.sessionID === state.openCodeRootSessionId && part.messageID === step.messageId &&
+      part.text.trim() && !isOpenCodeHandoffSummary(part.text)) {
+      step.hasAnswer = true;
     }
     onEvent({ type: 'text_delta', delta: part.text });
     return true;
@@ -293,6 +319,10 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
   }
 
   if (obj.type === 'step_finish') {
+    const step = state.openCodeSizeRecovery?.step;
+    if (step && obj.sessionID === state.openCodeRootSessionId && part.messageID === step.messageId) {
+      step.stopped = part.reason === 'stop';
+    }
     const usage = formatOpenCodeUsage(part.tokens);
     if (usage) {
       onEvent({
@@ -324,7 +354,23 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
       obj.error ?? obj.message,
       'OpenCode error',
     );
-    onEvent({ type: 'error', message, raw: stringifyContent(obj) });
+    const raw = stringifyContent(obj);
+    const recovery = state.openCodeSizeRecovery;
+    if (recovery) {
+      if (state.openCodeRootSessionId && typeof obj.sessionID === 'string' && obj.sessionID !== state.openCodeRootSessionId) return true;
+      const text = `${message}\n${raw}`;
+      const limit = isRequestBodySizeError(text) ? 'request' : isContextSizeError(text) ? 'context' : null;
+      if (limit && !recovery.fatal) {
+        recovery.pending = { message, raw, limit };
+        recovery.step = undefined;
+        onEvent({ type: 'diagnostic', name: 'opencode_size_error', limit });
+        return true;
+      }
+      recovery.fatal = true;
+      recovery.pending = undefined;
+      recovery.step = undefined;
+    }
+    onEvent({ type: 'error', message, raw });
     return true;
   }
 
@@ -1168,6 +1214,7 @@ function handleCodexEvent(obj: unknown, onEvent: StreamEventHandler, state: Pars
 }
 
 export interface JsonEventStreamHandlerOptions {
+  deferOpenCodeSizeErrors?: boolean;
   openCodeChildEvidence?: {
     rootSessionId?: string;
     cliVersion: string;
@@ -1190,6 +1237,9 @@ export function createJsonEventStreamHandler(
     openCodeToolResults: new Set<string>(),
     openCodeCompactionIds: new Set<string>(),
     pendingOpenCodeCompactions: [],
+    ...(kind === 'opencode' && options.deferOpenCodeSizeErrors
+      ? { openCodeSizeRecovery: { fatal: false } }
+      : {}),
     codexToolUses: new Set<string>(),
     codexErrorEmitted: false,
     codexPreviousEventWasAgentMessage: false,
@@ -1252,6 +1302,22 @@ export function createJsonEventStreamHandler(
     return openCodeChildEvidence?.coverage(streamComplete);
   }
 
+  function finishOpenCodeTurn(code: number | null, signal: NodeJS.Signals | null, canceled: boolean): boolean {
+    const recovery = state.openCodeSizeRecovery;
+    const pending = recovery?.pending;
+    if (!recovery || !pending) return false;
+    recovery.pending = undefined;
+    if (canceled) return false;
+    // The CLI can exit 1 after any session.error, even if a later root step
+    // finishes normally. Only a newer terminal stop with an answer supersedes it.
+    if ((code === 0 || code === 1) && signal === null && recovery.step?.stopped && recovery.step.hasAnswer) {
+      onEvent({ type: 'status', label: `${pending.limit}_size_recovered` });
+      return true;
+    }
+    onEvent({ type: 'error', message: pending.message, raw: pending.raw });
+    return false;
+  }
+
   // The terminal candidates are the only carrier of the child id, its parent
   // binding, and the native Task time window. The close handler needs them
   // after the stream is gone in order to request each child's sanitized
@@ -1260,5 +1326,5 @@ export function createJsonEventStreamHandler(
     return openCodeChildEvidence?.candidates() ?? [];
   }
 
-  return { feed, flush, childEvidenceCoverage, childEvidenceCandidates };
+  return { feed, flush, finishOpenCodeTurn, childEvidenceCoverage, childEvidenceCandidates };
 }

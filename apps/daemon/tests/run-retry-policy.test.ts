@@ -162,7 +162,7 @@ describe('decideSafeRunRetry', () => {
       decide({
         failure: {
           failure_category: failure_detail === 'request_too_large'
-            ? 'prompt_too_large'
+            ? 'request_too_large'
             : 'upstream_unavailable',
           failure_detail,
           failure_stage: 'prompt_send',

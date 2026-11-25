@@ -834,6 +834,35 @@ export function formatProjectAttachmentHint(attachments: readonly string[] | nul
   ].join('\n');
 }
 
+const MAX_BYOK_IMAGE_FILE_BYTES = 20 * 1024 * 1024;
+const BYOK_IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp)$/i;
+
+export function resolveByokImageAttachments(
+  root: string | null | undefined,
+  attachments: readonly string[],
+): string[] {
+  if (!root || attachments.length === 0) return [];
+  let realRoot: string;
+  try {
+    realRoot = fs.realpathSync(root);
+  } catch {
+    return [];
+  }
+  const images = new Set<string>();
+  for (const attachment of attachments) {
+    if (!BYOK_IMAGE_EXTENSION.test(attachment)) continue;
+    try {
+      const file = fs.realpathSync(path.resolve(root, attachment));
+      if (!isPathWithin(realRoot, file) || !BYOK_IMAGE_EXTENSION.test(file)) continue;
+      const stat = fs.statSync(file);
+      if (stat.isFile() && stat.size > 0 && stat.size <= MAX_BYOK_IMAGE_FILE_BYTES) images.add(file);
+    } catch {
+      // A missing image can still be described by the existing attachment hint.
+    }
+  }
+  return [...images];
+}
+
 function formatProjectEntrySize(size: number) {
   if (!Number.isFinite(size) || size <= 0) return '';
   if (size < 1024) return `${Math.round(size)} B`;
