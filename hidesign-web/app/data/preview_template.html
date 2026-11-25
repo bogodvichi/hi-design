@@ -176,6 +176,16 @@
         </button>
       </div>
       <div class="comment-popup-list" id="commentList"></div>
+      <form id="reviewControls" hidden style="padding:12px">
+        <a id="reviewLogin" hidden>OA 登录</a>
+        <input id="reviewNickname" aria-label="游客昵称" placeholder="游客昵称" maxlength="60" hidden>
+        <button id="reviewGuest" type="button" hidden>以游客身份评论</button>
+        <button id="reviewAnchor" type="button" hidden>添加批注</button>
+        <textarea id="reviewNote" aria-label="评论内容" maxlength="4000" required hidden></textarea>
+        <button id="reviewSave" type="submit" hidden>发送</button>
+        <button id="reviewCancel" type="button" hidden>取消</button>
+        <div id="reviewStatus" role="status"></div>
+      </form>
     </div>
   </div>  <script>
     var HTML_FILES = /*HTML_FILES_DATA*/[];
@@ -183,6 +193,7 @@
     var TEAM_ID = /*TEAM_ID*/'';
     var COMMENTS_DATA = /*COMMENTS_DATA*/[];
     var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/{};
+    var LIVE_REVIEW = /*LIVE_REVIEW*/false;
     (function() {
       var allComments = [];
       var currentFilePath = '';
@@ -206,6 +217,18 @@
       var commentPopup = document.getElementById('commentPopup');
       var closeCommentPopup = document.getElementById('closeCommentPopup');
      var commentList = document.getElementById('commentList');
+      var reviewControls = document.getElementById('reviewControls');
+      var reviewLogin = document.getElementById('reviewLogin');
+      var reviewNickname = document.getElementById('reviewNickname');
+      var reviewGuest = document.getElementById('reviewGuest');
+      var reviewAnchor = document.getElementById('reviewAnchor');
+      var reviewNote = document.getElementById('reviewNote');
+      var reviewSave = document.getElementById('reviewSave');
+      var reviewCancel = document.getElementById('reviewCancel');
+      var reviewStatus = document.getElementById('reviewStatus');
+      var reviewUrl = location.pathname.replace(/\/$/, '') + '/review';
+      var reviewActor, reviewDraft, reviewPicking, reviewPending, reviewLoginUrl, reviewRevision;
+      var reviewRequest = 0;
 
      // Keep this display-name algorithm identical to
      // apps/web/src/utils/avatarColor.ts.
@@ -479,21 +502,34 @@
           li.className = 'sidebar-item';
           li.setAttribute('data-filepath', file.filePath || '');
           li.setAttribute('title', file.name);
-          li.innerHTML = '<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span class="file-name">' + file.name + '</span>';
+          li.innerHTML = '<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span class="file-name"></span>';
+          li.querySelector('.file-name').textContent = file.name;
           li.addEventListener('click', function() { loadPage(file, li); });
           sidebarList.appendChild(li);
           if (file.home && !homeFile) { homeFile = { file: file, item: li }; }
           if (index === 0) { firstItem = { file: file, item: li }; }
         });
         var defaultSelection = homeFile || firstItem;
+        var page = Number(new URL(location.href).searchParams.get('page'));
+        if (LIVE_REVIEW && Number.isInteger(page) && page > 0 && page <= HTML_FILES.length) {
+          defaultSelection = { file: HTML_FILES[page - 1], item: sidebarList.children[page - 1] };
+        }
         if (defaultSelection) { loadPage(defaultSelection.file, defaultSelection.item); }
       }
 
       function loadPage(file, item) {
+        if (LIVE_REVIEW) {
+          setReviewDraft(null);
+          var url = new URL(location.href);
+          url.searchParams.set('page', String(HTML_FILES.indexOf(file) + 1));
+          history.replaceState(null, '', url);
+          updateReviewLogin();
+        }
         showLoading();
         if (currentIframe) { currentIframe.remove(); currentIframe = null; }
         if (emptyState) { emptyState.style.display = 'none'; }
         var iframe = document.createElement('iframe');
+        if (LIVE_REVIEW) iframe.setAttribute('sandbox', 'allow-same-origin');
         iframe.addEventListener('load', function() {
           hideLoading();
           try {
@@ -502,6 +538,16 @@
             if (iframe.contentWindow) {
               iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);
             }
+            if (LIVE_REVIEW && doc) doc.addEventListener('click', function(event) {
+              if (!reviewPicking) return;
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              var view = doc.defaultView;
+              setReviewDraft({ action: 'create', filePath: file.filePath,
+                position: { x: event.clientX + view.scrollX, y: event.clientY + view.scrollY } });
+              commentPopup.classList.add('visible');
+              reviewNote.focus();
+            }, true);
           } catch (e) {}
           observeCommentIframeResize(iframe);
           currentFilePath = file.filePath || '';
@@ -532,6 +578,94 @@
         allComments = (COMMENTS_DATA || []).filter(function(c) { return !c.deleted; });
         updateSidebarBadges();
         if (currentIframe) { renderPageComments(currentIframe); }
+      }
+
+      function updateReviewLogin() {
+        reviewLogin.hidden = Boolean(reviewActor || !reviewLoginUrl);
+        if (!reviewLogin.hidden) {
+          var url = new URL(reviewLoginUrl);
+          url.searchParams.set('returnUrl', location.href);
+          reviewLogin.href = url.href;
+        }
+      }
+
+      async function refreshReview() {
+        var request = ++reviewRequest;
+        var response = await fetch(reviewUrl, { cache: 'no-store' });
+        if (!response.ok) throw new Error('无法同步评论');
+        var data = await response.json();
+        if (request !== reviewRequest) return;
+        reviewActor = data.actor;
+        reviewLoginUrl = data.loginUrl;
+        updateReviewLogin();
+        reviewGuest.hidden = reviewNickname.hidden = Boolean(reviewActor || !data.guestAvailable);
+        reviewAnchor.hidden = !reviewActor;
+        var revision = JSON.stringify([data.actor, data.comments]);
+        if (revision === reviewRevision) return;
+        reviewRevision = revision;
+        var merged = new Map(COMMENTS_DATA.map(function(comment) { return [comment.id, comment]; }));
+        data.comments.forEach(function(comment) {
+          merged.set(comment.id, Object.assign(comment, { live: true }));
+        });
+        allComments = Array.from(merged.values()).filter(function(comment) { return !comment.deleted; });
+        updateSidebarBadges();
+        if (currentIframe) renderPageComments(currentIframe);
+      }
+
+      function setReviewDraft(draft, note) {
+        reviewPicking = false;
+        reviewDraft = draft;
+        reviewNote.hidden = reviewSave.hidden = reviewCancel.hidden = !draft;
+        reviewNote.value = note || '';
+        reviewStatus.textContent = '';
+      }
+
+      async function sendReview(body) {
+        if (reviewPending) return;
+        reviewPending = true;
+        try {
+          var response = await fetch(reviewUrl, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+          });
+          if (!response.ok) throw new Error('评论操作未完成');
+          setReviewDraft(null);
+          await refreshReview();
+        } catch (error) {
+          reviewStatus.textContent = error.message;
+        } finally {
+          reviewPending = false;
+        }
+      }
+
+      function reviewActions(container, comment) {
+        if (!reviewActor || !comment.live) return;
+        var actions = document.createElement('div');
+        function action(label, name, draft) {
+          var button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.addEventListener('click', function(event) {
+            event.stopPropagation();
+            var body = { action: name, id: comment.id };
+            if (draft) {
+              setReviewDraft(body, name === 'edit' ? comment.note : '');
+              reviewNote.focus();
+            } else if (name !== 'delete' || window.confirm('删除这条评论？')) {
+              sendReview(body);
+            }
+          });
+          actions.appendChild(button);
+        }
+        action('回复', 'reply', true);
+        if (comment.authoredByViewer) action('编辑', 'edit', true);
+        if (comment.authoredByViewer || reviewActor.canModerate) {
+          action('删除', 'delete');
+          if (isTopLevelComment(comment)) {
+            if (comment.status === 'resolved') action('重新打开', 'reopen');
+            else action('解决', 'resolve');
+          }
+        }
+        container.appendChild(actions);
       }
 
       function getCommentsForPage(filePath) {
@@ -791,8 +925,7 @@
 
       function renderCommentList(comments) {
         if (!commentList) return;
-        // Replies stay grouped under their top-level comment and are opened in
-        // the page anchor popup instead of expanding inside the sidebar.
+        // Replies stay grouped under their top-level comment.
         var topLevel = comments.filter(isTopLevelComment);
         if (topLevel.length === 0) {
           commentList.innerHTML = '<div class="comment-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><p>当前页面暂无评论</p></div>';
@@ -847,11 +980,21 @@
           };
           card.addEventListener('click', openInPage);
           card.addEventListener('keydown', function(event) {
+            if (event.target !== card) return;
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
             openInPage();
           });
           commentList.appendChild(card);
+          if (LIVE_REVIEW) {
+            reviewActions(card, comment);
+            replies.forEach(function(reply) {
+              var row = document.createElement('div');
+              appendPopupComment(document, row, reply, true);
+              reviewActions(row, reply);
+              card.appendChild(row);
+            });
+          }
         });
       }
 
@@ -927,6 +1070,35 @@
       renderMenu();
       collapseMenu();
       loadComments();
+      if (LIVE_REVIEW) {
+        reviewControls.hidden = false;
+        reviewGuest.addEventListener('click', function() {
+          if (reviewNickname.value.trim()) sendReview({ action: 'guest', nickname: reviewNickname.value });
+          else reviewNickname.focus();
+        });
+        reviewAnchor.addEventListener('click', function() {
+          setReviewDraft(null);
+          reviewPicking = true;
+          reviewCancel.hidden = false;
+          reviewStatus.textContent = '点击预览中的位置添加批注';
+        });
+        reviewCancel.addEventListener('click', function() { setReviewDraft(null); });
+        reviewControls.addEventListener('submit', function(event) {
+          event.preventDefault();
+          if (reviewDraft && reviewNote.value.trim()) {
+            sendReview(Object.assign({}, reviewDraft, { note: reviewNote.value }));
+          }
+        });
+        async function pollReview() {
+          try {
+            if (!reviewPending && !document.hidden) await refreshReview();
+          } catch (error) {
+            if (!reviewRevision) reviewStatus.textContent = error.message;
+          }
+          setTimeout(pollReview, 5000);
+        }
+        pollReview();
+      }
     })();
   </script>
 </body>

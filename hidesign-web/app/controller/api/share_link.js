@@ -30,6 +30,17 @@ const Controller = require('egg').Controller;
 function ok(data) { return { code: 0, msg: 'ok', data }; }
 function fail(error) { return { code: -1, msg: 'FAIL', error }; }
 
+function readPreviewData(html) {
+  const files = html.match(/var HTML_FILES = \/\*HTML_FILES_DATA\*\/(\[[^\r\n]*\]);\r?\n\s*var PROJECT_ID/);
+  if (!files) return null;
+  const comments = html.match(/var COMMENTS_DATA = \/\*COMMENTS_DATA\*\/(\[[^\r\n]*\]);\r?\n\s*(?:var MEMBER_AVATARS|\(function)/);
+  return { files: JSON.parse(files[1]), comments: comments ? JSON.parse(comments[1]) : [] };
+}
+
+function scriptJson(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+}
+
 class ShareLinkController extends Controller {
   getKnex() {
     if (!this._knex) {
@@ -380,7 +391,17 @@ class ShareLinkController extends Controller {
       }
 
       const data = await blobStore.readBlob(row.html_digest);
-      const sourceHtml = data.toString('utf-8').replace(/(\/blobs\/[0-9a-f]{64})(?![0-9a-f])/g, '$1?share_token=' + encodeURIComponent(token));
+      let sourceHtml = data.toString('utf-8');
+      const preview = readPreviewData(sourceHtml);
+      if (preview) {
+        sourceHtml = await fs.readFile(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), 'utf8');
+        sourceHtml = this._replaceTemplateMarker(sourceHtml, /\/\*LIVE_REVIEW\*\/false/, 'true');
+        sourceHtml = this._replaceTemplateMarker(sourceHtml, /\/\*COMMENTS_DATA\*\/\[\]/,
+          '/*COMMENTS_DATA*/' + scriptJson(preview.comments));
+        sourceHtml = this._replaceTemplateMarker(sourceHtml, /\/\*HTML_FILES_DATA\*\/\[\]/,
+          '/*HTML_FILES_DATA*/' + scriptJson(preview.files));
+      }
+      sourceHtml = sourceHtml.replace(/(\/blobs\/[0-9a-f]{64})(?![0-9a-f])/g, '$1?share_token=' + encodeURIComponent(token));
       const memberIds = this._commentMemberIds(sourceHtml);
       const avatars = await this._memberAvatarMap(k, row.workspace_id, memberIds);
       const html = this._injectMemberAvatars(sourceHtml, avatars);
@@ -571,3 +592,4 @@ class ShareLinkController extends Controller {
 }
 
 module.exports = ShareLinkController;
+module.exports.readPreviewData = readPreviewData;

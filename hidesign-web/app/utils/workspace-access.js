@@ -449,6 +449,58 @@ function createWorkspaceAccess(app, dependencies = {}) {
 
   return (domain, action) => async (ctx, next) => {
     try {
+      if (domain === 'shareReview') {
+        const link = await db()('share_links').where({ token: ctx.params.token }).first();
+        if (!link?.html_digest) throw denied(404, 'SHARE_NOT_FOUND');
+        ctx.set('Cache-Control', 'no-store');
+        if (action === 'write' && (ctx.get('sec-fetch-site') !== 'same-origin' || !ctx.is('application/json'))) {
+          throw denied(403, 'SAME_ORIGIN_REQUIRED');
+        }
+        if (action === 'write') {
+          const task = await db()('team_projects').where({
+            workspace_id: link.workspace_id, project_id: link.project_id, resource_id: link.resource_id,
+          }).first();
+          const current = task && await db()('resources').where({
+            id: task.resource_id, workspace_id: link.workspace_id,
+          }).first();
+          if (!current || current.deleted_at) throw denied(403, 'SHARE_ACCESS_DENIED');
+        }
+        ctx.state.reviewLink = link;
+        if (ctx.headers.cookie) {
+          let username;
+          try {
+            // Browser review accepts only the browser's ambient OA cookie.
+            const cookie = ctx.headers.cookie.split(';').filter(part => !/^\s*hdw_review=/.test(part)).join(';');
+            const browser = { headers: { cookie }, request: {}, query: {}, state: {} };
+            username = await authenticate(browser);
+          } catch (err) {
+            if (err.status !== 401) throw err;
+          }
+          if (username) {
+            const actor = await db()('workspace_members').where({ workspace_id: link.workspace_id, username }).first();
+            if (actor && ['owner', 'admin', 'member', 'guest'].includes(actor.role)) {
+              try {
+                const task = await project(username, link.workspace_id, link.project_id, false);
+                const currentResource = await db()('resources').where({
+                  id: task.resource_id, workspace_id: link.workspace_id,
+                }).first();
+                if (task.resource_id !== link.resource_id || currentResource?.deleted_at) {
+                  throw denied(403, 'SHARE_ACCESS_DENIED');
+                }
+                ctx.state.reviewActor = {
+                  id: actor.workspace_member_id,
+                  displayName: actor.displayname || username,
+                  username,
+                  canModerate: actor.role !== 'guest' && currentResource?.owner_member_id === actor.workspace_member_id,
+                };
+              } catch (err) {
+                if (![403, 404].includes(err.status)) throw err;
+              }
+            }
+          }
+        }
+        return next();
+      }
       if (domain === 'blob' && action === 'download' && ctx.query.share_token) {
         const link = await db()('share_links').where({ token: ctx.query.share_token, workspace_id: ctx.params.workspaceId }).first();
         if (!link || !await db()('resource_version_blobs').where({ version_id: link.version_id, digest: ctx.params.digest }).first()) throw denied(403, 'SHARE_ACCESS_DENIED');
