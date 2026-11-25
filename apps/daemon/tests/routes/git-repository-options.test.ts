@@ -1,26 +1,19 @@
+import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import express from 'express';
 import type { Server } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('../../src/http/hdw.js', () => ({
   fetchSharedSpaceInfo: vi.fn(async () => null),
 }));
 
 import { closeDatabase, openDatabase } from '../../src/db.js';
-import { getSharedSpaceMemberId, getSharedSpaceTeamId } from '../../src/ids.js';
+import { getSharedSpaceTeamId } from '../../src/ids.js';
 import { registerSharedGitRepositoryRoutes } from '../../src/routes/git-repository-options.js';
-
-const temporaryDirs: string[] = [];
-
-function makeDataDir(): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'od-shared-git-'));
-  temporaryDirs.push(dir);
-  return dir;
-}
 
 function makeApp(dataDir: string, db: ReturnType<typeof openDatabase>) {
   const app = express();
@@ -35,79 +28,67 @@ function makeApp(dataDir: string, db: ReturnType<typeof openDatabase>) {
   return app;
 }
 
-async function listen(app: express.Express): Promise<{
-  baseUrl: string;
-  server: Server;
-}> {
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>((resolve) => {
-    server.once('listening', resolve);
+async function startRepositoryFixture({ signedIn }: { signedIn: boolean }): Promise<string> {
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'od-shared-git-'));
+  let server: Server | undefined;
+  onTestFinished(async () => {
+    const listeningServer = server;
+    try {
+      if (listeningServer?.listening) {
+        await new Promise<void>((resolve, reject) => {
+          listeningServer.close((error) => {
+            if (error) reject(error);
+            else resolve();
+          });
+        });
+      }
+    } finally {
+      closeDatabase();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
-  const address = server.address();
-  if (!address || typeof address === 'string') throw new Error('expected a TCP address');
-  return { baseUrl: `http://127.0.0.1:${address.port}`, server };
-}
 
-describe('shared git repository routes', () => {
-  const workspaceId = getSharedSpaceTeamId();
-  const workspaceMemberId = getSharedSpaceMemberId('test-user');
-  let baseUrl: string;
-  let server: Server;
-  let dataDir: string;
-
-  beforeAll(async () => {
-    dataDir = makeDataDir();
+  if (signedIn) {
     writeFileSync(
       path.join(dataDir, 'config.sso.json'),
       JSON.stringify({ username: 'test-user' }),
       'utf8',
     );
-    const db = openDatabase(dataDir, { dataDir });
-    const started = await listen(makeApp(dataDir, db));
-    baseUrl = started.baseUrl;
-    server = started.server;
-  });
+  }
 
-  afterAll(async () => {
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
-    closeDatabase();
-    for (const dir of temporaryDirs.splice(0)) {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+  // openDatabase owns one connection per process, so each test must finish
+  // using its server before another database is opened.
+  const db = openDatabase(dataDir, { dataDir });
+  server = makeApp(dataDir, db).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('expected a TCP address');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+describe('shared git repository routes', () => {
+  const workspaceId = getSharedSpaceTeamId();
 
   it('requires shared-space identity before loading or creating options', async () => {
-    const unauthorizedDataDir = makeDataDir();
-    const unauthorizedDb = openDatabase(unauthorizedDataDir, {
-      dataDir: unauthorizedDataDir,
+    const baseUrl = await startRepositoryFixture({ signedIn: false });
+    const loaded = await fetch(`${baseUrl}/api/git/repository-options`);
+    expect(loaded.status).toBe(401);
+    expect(await loaded.json()).toMatchObject({ ok: false, error: 'SSO_SESSION_REQUIRED' });
+
+    const created = await fetch(`${baseUrl}/api/git/repository-options`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repositoryUrl: 'https://gitlab.example.com/team/server.git',
+        branch: 'feature/one',
+      }),
     });
-    const unauthorized = await listen(makeApp(unauthorizedDataDir, unauthorizedDb));
-
-    try {
-      const loaded = await fetch(`${unauthorized.baseUrl}/api/git/repository-options`);
-      expect(loaded.status).toBe(401);
-      expect(await loaded.json()).toMatchObject({ ok: false, error: 'SSO_SESSION_REQUIRED' });
-
-      const created = await fetch(`${unauthorized.baseUrl}/api/git/repository-options`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          repositoryUrl: 'https://gitlab.example.com/team/server.git',
-          branch: 'feature/one',
-        }),
-      });
-      expect(created.status).toBe(401);
-      expect(await created.json()).toMatchObject({ ok: false, error: 'SSO_SESSION_REQUIRED' });
-    } finally {
-      await new Promise<void>((resolve) => {
-        unauthorized.server.close(() => resolve());
-      });
-    }
+    expect(created.status).toBe(401);
+    expect(await created.json()).toMatchObject({ ok: false, error: 'SSO_SESSION_REQUIRED' });
   });
 
   it('rejects unsupported URLs and invalid branch names', async () => {
+    const baseUrl = await startRepositoryFixture({ signedIn: true });
     const invalidUrl = await fetch(`${baseUrl}/api/git/repository-options`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -129,6 +110,7 @@ describe('shared git repository routes', () => {
   });
 
   it('creates a shared option and deduplicates by normalized repository URL', async () => {
+    const baseUrl = await startRepositoryFixture({ signedIn: true });
     const created = await fetch(`${baseUrl}/api/git/repository-options`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
