@@ -2737,6 +2737,7 @@ export const en: Dict = {
   'chat.comments.nSelected': '{n} selected',
   'chat.comments.pin': 'Pin',
   'chat.comments.addNote': 'Add note',
+  'chat.comments.anchorUnavailable': 'Could not locate this comment in the preview.',
   'chat.comments.savedToast': 'Comment saved',
   'chat.comments.pinSavedToast': 'Pin saved',
   'chat.comments.pinAtCoords': 'at {x}, {y}',

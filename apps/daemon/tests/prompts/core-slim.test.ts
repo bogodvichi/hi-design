@@ -343,6 +343,17 @@ describe('composeSystemPrompt — promptCoreVariant switch', () => {
 });
 
 describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
+  it('includes the comment page contract on HTML prototype runs', () => {
+    const native = composeSystemPrompt({ promptCoreVariant: 'native', htmlPrototypePages: true });
+    const slim = composeSystemPrompt({ promptCoreVariant: 'slim', executionProfile: 'filesystem' });
+    const classic = composeSystemPrompt({ promptCoreVariant: 'classic', executionProfile: 'filesystem' });
+    for (const prompt of [native, slim, classic]) {
+      expect(prompt).toContain('data-od-page-id="detail"');
+      expect(prompt).toContain('od:preview-page-change');
+      expect(prompt).toContain('window.odShowPage(pageId)');
+    }
+  });
+
   it('selects native by default while keeping legacy cores as explicit rollbacks', () => {
     expect(resolvePromptCoreVariant(undefined)).toBe('native');
     expect(resolvePromptCoreVariant('unknown')).toBe('native');

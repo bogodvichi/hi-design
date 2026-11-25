@@ -158,6 +158,9 @@ describe('durable Team comment relay outbox', () => {
   it('retries a failed push after restart and confirms the cloud sequence', async () => {
     const db = seededDb();
     const queuedContext = context('member');
+    const original = comment({ position: {
+      x: 1, y: 2, width: 24, height: 24, pageId: 'detail', pagePoint: { x: 0.5, y: 0.75 },
+    } });
     const firstOutbox = createCommentRelayOutboxStore(db, () => 200);
     const firstService = createCollabCloudService({
       client: clientWithPush(async () => {
@@ -176,7 +179,7 @@ describe('durable Team comment relay outbox', () => {
       now: () => 200,
       retryDelayMs: () => 0,
     });
-    firstService.enqueueComment(comment(), queuedContext);
+    firstService.enqueueComment(original, queuedContext);
     await firstService.flushPendingComments();
     expect(firstOutbox.count()).toBe(1);
     firstService.dispose();
@@ -187,7 +190,10 @@ describe('durable Team comment relay outbox', () => {
     const reopenedOutbox = createCommentRelayOutboxStore(reopened, () => 200);
     const confirmed: Array<{ commentId: string; seq: number }> = [];
     const secondService = createCollabCloudService({
-      client: clientWithPush(async () => ({ seq: 42 })),
+      client: clientWithPush(async (_teamId, _projectId, payload) => {
+        expect(payload.position).toEqual(original.position);
+        return { seq: 42 };
+      }),
       commentOutbox: reopenedOutbox,
       resolveLocalProjectRelayBinding: () => ({
         workspaceId: 'workspace-a',

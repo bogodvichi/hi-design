@@ -12,6 +12,7 @@ import {
   insertProject,
   listMessages,
   listPreviewComments,
+  mergeSyncedPreviewComment,
   openDatabase,
   updatePreviewCommentAnchor,
   updatePreviewCommentStatus,
@@ -41,6 +42,34 @@ afterEach(() => {
 });
 
 describe('preview comment persistence', () => {
+  it('preserves a page anchor on reload, edits and team merge while reading legacy positions', () => {
+    const db = seededDb();
+    const legacyTarget = target({ elementId: 'pin-legacy' });
+    const pagePoint = { x: 0.375, y: 0.65 };
+    const scopedTarget = target({
+      elementId: 'pin-detail',
+      position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
+    });
+    const legacy = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: legacyTarget, note: 'Legacy' });
+    const saved = upsertPreviewComment(db, 'project-1', 'conversation-1', { target: scopedTarget, note: 'Detail' });
+    if (!legacy || !saved) throw new Error('comment upsert failed');
+    upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      id: legacy.id, target: { ...legacyTarget, position: scopedTarget.position }, note: 'Edited legacy',
+    });
+    upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      id: saved.id, target: { ...scopedTarget, position: { x: 10, y: 20, width: 24, height: 24 } }, note: 'Edited detail',
+    });
+    expect(listPreviewComments(db, 'project-1', 'conversation-1').map(({ position }) => position)).toEqual([
+      { x: 10, y: 20, width: 24, height: 24 },
+      scopedTarget.position,
+    ]);
+    expect(mergeSyncedPreviewComment(db, 'project-1', 'conversation-1', {
+      ...saved, id: 'from-teammate', memberId: 'teammate', seq: 9,
+    } as Parameters<typeof mergeSyncedPreviewComment>[3])).toBe(true);
+    expect(listPreviewComments(db, 'project-1', 'conversation-1').find(({ id }) => id === 'from-teammate')?.position)
+      .toEqual(scopedTarget.position);
+  });
+
   it('keeps critique migration wired while adding pod columns on a fresh database', () => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'od-comments-'));
     const db = openDatabase(tempDir);

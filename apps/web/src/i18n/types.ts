@@ -3541,6 +3541,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.nSelected': string;
   'chat.comments.pin': string;
   'chat.comments.addNote': string;
+  'chat.comments.anchorUnavailable': string;
   'chat.comments.savedToast': string;
   'chat.comments.pinSavedToast': string;
   'chat.comments.pinAtCoords': string;

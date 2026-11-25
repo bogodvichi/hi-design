@@ -691,6 +691,27 @@ describe('new-tab comments wrapper', () => {
       expect(document.activeElement).toBe(button);
       button.click();
       expect(document.querySelector<HTMLTextAreaElement>('#new-comment-input')?.value).toBe('Continue this draft');
+
+      const pagePoint = { x: 0.4, y: 0.5 };
+      const detail = makeComment('detail-pin', {
+        elementId: 'pin-detail',
+        position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
+      });
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canCreate: true }, comments: [detail],
+      });
+      const fromFrame = (data: Record<string, unknown>) => window.dispatchEvent(
+        new window.MessageEvent('message', { source: frame.contentWindow, data }),
+      );
+      fromFrame({ type: 'od:comment-targets', pageId: 'home', hiddenCommentIds: [detail.id], targets: [] });
+      expect(document.querySelector('.comment-saved-pin')).toBeNull();
+      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="detail-pin"]')!.click();
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'od:comment-focus', elementId: 'pin-detail', pageId: 'detail', pagePoint,
+      }), '*');
+      fromFrame({ type: 'od:comment-targets', pageId: 'detail', hiddenCommentIds: [], targets: [detail] });
+      expect(document.querySelector('.comment-saved-pin')?.getAttribute('data-comment-id')).toBe('detail-pin');
     } finally {
       window.close();
     }

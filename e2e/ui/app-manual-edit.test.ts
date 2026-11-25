@@ -628,6 +628,106 @@ test('[P1] powered WebGL HTML artifacts open through the isolated preview route'
   await expect(frame.getByTestId('powered-status')).toContainText(/isolated|not-isolated/);
 });
 
+test('[P1] prototype comments stay on their page and reopen after reload', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createEmptyProject(page, 'Prototype page comments');
+  const fileName = 'prototype-pages.html';
+  const legacyFileName = 'legacy-preview.html';
+  await seedHtmlArtifact(page, projectId, legacyFileName,
+    '<main><h1 data-od-id="legacy-title">Legacy page</h1></main>');
+  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
+    <nav><button data-od-page-link data-page="home">Go home</button>
+      <button data-od-page-link data-page="detail">Go to detail</button></nav>
+    <main data-od-page-id="home" data-od-page-active><h1 data-od-id="home-title">Home page</h1></main>
+    <main data-od-page-id="detail" hidden><h1 data-od-id="detail-title">Detail page</h1>
+      <p>Detail content</p><div style="height:160px" aria-hidden="true"></div></main>
+    <script>
+      window.odShowPage = async (id) => {
+        const pages = [...document.querySelectorAll('[data-od-page-id]')];
+        if (!pages.some(page => page.dataset.odPageId === id)) return false;
+        await new Promise(requestAnimationFrame);
+        pages.forEach(page => {
+          const active = page.dataset.odPageId === id;
+          page.hidden = !active;
+          page.toggleAttribute('data-od-page-active', active);
+        });
+        document.dispatchEvent(new Event('od:preview-page-change'));
+        return true;
+      };
+      document.querySelectorAll('[data-od-page-link]').forEach(button => {
+        button.addEventListener('click', () => window.odShowPage(button.dataset.page));
+      });
+    </script></body></html>`);
+  const conversationId = await latestConversationId(page, projectId);
+  const commentPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
+  const legacy = await page.request.post(commentPath, { data: {
+    note: 'Old coordinate comment',
+    target: { filePath: fileName, elementId: 'pin-legacy', selector: '[data-od-pin="pin-legacy"]',
+      label: 'pin', text: '', htmlHint: '', position: { x: 25, y: 65, width: 24, height: 24 } },
+  } });
+  expect(legacy.ok()).toBeTruthy();
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
+  await openDesignFile(page, fileName);
+  const frame = artifactPreviewFrame(page);
+  await expect(frame.locator('script[data-od-selection-bridge]')).toHaveCount(1);
+  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
+  const originalUrl = page.url();
+  await frame.getByRole('button', { name: 'Go to detail' }).click();
+  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  await toggle.click();
+  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
+  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
+
+  async function save(note: string, expectedPage?: string) {
+    await page.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(response =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === commentPath);
+    await page.getByTestId('comment-popover').getByRole('button', { name: /^Comment$/ }).click();
+    const response = await saved;
+    expect(response.ok()).toBeTruthy();
+    const { comment } = await response.json();
+    expect(comment.position.pageId).toBe(expectedPage);
+    return comment;
+  }
+
+  await frame.getByRole('heading', { name: 'Detail page' }).click();
+  await save('Detail element comment', 'detail');
+  await expect(page.getByTestId('comment-saved-marker-detail-title')).toBeVisible();
+  await frame.locator('[data-od-page-id="detail"] div').click();
+  const pin = await save('Detail coordinate comment', 'detail');
+  expect(pin.elementId).toMatch(/^pin-/);
+  expect(pin.position.pagePoint).toEqual({ x: expect.any(Number), y: expect.any(Number) });
+  const detailPin = page.getByTestId(`comment-saved-marker-${pin.elementId}`);
+  await expect(detailPin).toBeVisible();
+  await frame.getByRole('button', { name: 'Go home' }).click();
+  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
+  await expect(detailPin).toHaveCount(0);
+  await frame.getByRole('heading', { name: 'Home page' }).click();
+  await save('Home element comment', 'home');
+  await expect(page.getByTestId('comment-saved-marker-home-title')).toBeVisible();
+  expect(page.url()).toBe(originalUrl);
+
+  await page.reload();
+  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const detailComment = page.getByTestId('comment-side-item').filter({ hasText: 'Detail coordinate comment' });
+  await detailComment.click();
+  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
+  await expect(detailPin).toBeVisible();
+  await expect(page.getByTestId('comment-saved-marker-home-title')).toHaveCount(0);
+  await expect(page.getByTestId('comment-saved-marker-pin-legacy')).toHaveCount(0);
+  await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Old coordinate comment' })).toBeVisible();
+
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${legacyFileName}`);
+  await expect(frame.getByRole('heading', { name: 'Legacy page' })).toBeVisible();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
+  await frame.getByRole('heading', { name: 'Legacy page' }).click();
+  await save('Legacy HTML comment', undefined);
+  await expect(page.getByTestId('comment-saved-marker-legacy-title')).toBeVisible();
+});
+
 test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', async ({ page }) => {
   test.setTimeout(60_000);
 

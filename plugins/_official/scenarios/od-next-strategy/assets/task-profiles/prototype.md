@@ -1,4 +1,4 @@
-# OD Next Prototype Task Profile v2.1.0
+# OD Next Prototype Task Profile v2.2.0
 
 > Rollout: active
 
@@ -46,6 +46,8 @@ the quality floor below in one pass, while writing the source. Report
 completed when the required deliverables exist and match the contract;
 disclose any residual quality risks in the prose summary — they do not change
 the outcome.
+
+For multiple screens switched by JavaScript inside one HTML document, give each screen root a stable `data-od-page-id="detail"` using lowercase letters, digits, and hyphens (1–64 characters, starting with a letter or digit). Reuse the ID when editing the same screen. Set the boolean `data-od-page-active` attribute on exactly one screen root, including on first render. After a navigation has rendered its content, update the active root and dispatch `document.dispatchEvent(new Event('od:preview-page-change'))`. Expose `window.odShowPage(pageId)` using the same navigation function as the original controls. It may return a promise, must confirm success only after rendering, and should return false for unknown IDs. Add `data-od-page-link` to controls that switch screens so they remain usable while commenting. When one dialog is reused for different detail destinations, treat each destination as a distinct screen with its own page ID and restore it through the same navigation hook. Keep simple dialogs, tab panels, filters, and slides on their existing contracts.
 
 ## Build Requirements
 
