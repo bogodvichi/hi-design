@@ -1,19 +1,24 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import ArtifactBrowserPreview from '../../src/components/ArtifactBrowserPreview';
 import { artifactPreviewHref, openArtifactPreview } from '../../src/runtime/artifact-preview-link';
 
-const { fetchProjectPreviewDocument, fetchProjectFiles } = vi.hoisted(() => ({
+const { fetchProjectPreviewDocument, fetchProjectFiles, fetchPreviewComments } = vi.hoisted(() => ({
   fetchProjectPreviewDocument: vi.fn(),
   fetchProjectFiles: vi.fn(),
+  fetchPreviewComments: vi.fn(),
 }));
 vi.mock('../../src/providers/registry', () => ({
   fetchProjectPreviewDocument,
   fetchProjectFiles,
+  fetchPreviewComments,
 }));
-vi.mock('../../src/i18n', () => ({ useT: () => (key: string) => key }));
+vi.mock('../../src/i18n', () => {
+  const t = (key: string) => key;
+  return { useT: () => t };
+});
 const { isOpenDesignHostAvailable, openHostExternalUrl } = vi.hoisted(() => ({
   isOpenDesignHostAvailable: vi.fn(),
   openHostExternalUrl: vi.fn(),
@@ -85,4 +90,33 @@ test('shows an unavailable preview when the visitor cannot obtain a file scope',
 
   await screen.findByText('fileViewer.previewUnavailable');
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test('keeps the browser preview isolated while connecting conversation comments', async () => {
+  const file = 'index.html';
+  window.history.replaceState(null, '', artifactPreviewHref('task-1', file, null, {
+    conversationId: 'conversation-1',
+  }));
+  const href = new URL('/api/projects/task-1/preview/scope123/', location.href).href;
+  fetchProjectPreviewDocument.mockResolvedValue({ href, documentUrl: new URL(file, href).href });
+  fetchPreviewComments.mockResolvedValue([]);
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html><body><h1>Artifact</h1></body></html>')));
+
+  render(<ArtifactBrowserPreview />);
+
+  const frame = await screen.findByTitle(file);
+  await waitFor(() => expect(frame.getAttribute('srcdoc')).toContain('data-od-new-tab-comments'));
+  expect(fetchPreviewComments).toHaveBeenCalledWith('task-1', 'conversation-1', null);
+  expect(frame.getAttribute('srcdoc')).toContain('sandbox="allow-scripts allow-downloads"');
+  const wrapper = new DOMParser().parseFromString(frame.getAttribute('srcdoc')!, 'text/html');
+  const artifact = new DOMParser().parseFromString(wrapper.querySelector('#preview')?.getAttribute('srcdoc') ?? '', 'text/html');
+  expect(artifact.querySelector('h1')?.textContent).toBe('Artifact');
+  expect(wrapper.querySelector('h1')).toBeNull();
+});
+
+test('keeps the comment session token out of the preview request query', () => {
+  const href = artifactPreviewHref('task-1', 'index.html', null, { commentToken: 'session-token' });
+  const url = new URL(href, location.href);
+  expect(url.search).not.toContain('session-token');
+  expect(url.hash).toBe('#comments=session-token');
 });

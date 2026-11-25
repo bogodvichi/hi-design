@@ -62,12 +62,14 @@ function renderReplyPopover({
   onSendComment,
   canSendReplyComment,
   allowSendToChat = true,
+  currentAuthorAvatarUrl,
 }: {
   existing?: PreviewComment;
   replies?: PreviewComment[];
   onSendComment?: (comment: PreviewComment) => void | Promise<void>;
   canSendReplyComment?: (reply: PreviewComment) => boolean;
   allowSendToChat?: boolean;
+  currentAuthorAvatarUrl?: string;
 } = {}) {
   return render(
     <BoardComposerPopover
@@ -89,22 +91,26 @@ function renderReplyPopover({
       onSendComment={onSendComment}
       canSendReplyComment={canSendReplyComment}
       allowSendToChat={allowSendToChat}
+      currentAuthorAvatarUrl={currentAuthorAvatarUrl}
       t={((key: string) => String(key)) as never}
     />,
   );
 }
 
 describe('BoardComposerPopover reply layout', () => {
-  it('shows the save action only while editing an existing comment', () => {
+  it('switches from the saved thread to the editor actions when editing', () => {
     renderReplyPopover();
+
+    expect(screen.getByTestId('comment-popover')).toHaveAttribute('data-comment-thread');
 
     expect(screen.queryByTestId('comment-add-send')).toBeNull();
     expect(screen.queryByTestId('comment-popover-save')).toBeNull();
 
     fireEvent.click(screen.getByTestId('comment-popover-edit'));
 
-    expect(screen.getByTestId('comment-add-send')).not.toBeNull();
-    expect(screen.getByTestId('comment-popover-save')).not.toBeNull();
+    expect(screen.getByTestId('comment-popover')).not.toHaveAttribute('data-comment-thread');
+    expect(screen.getByTestId('comment-add-send')).not.toHaveClass('ghost');
+    expect(screen.getByTestId('comment-popover-save')).toHaveClass('primary');
   });
 
   it('shows send-to-chat on the saved comment and every saved reply', () => {
@@ -118,14 +124,12 @@ describe('BoardComposerPopover reply layout', () => {
       onSendComment,
     });
 
-    expect(screen.getByTestId('comment-popover-send-current')).toHaveTextContent(
-      'chat.comments.sendToChat',
-    );
+    expect(screen.getByTestId('comment-popover-send-current')).toHaveAccessibleName('chat.comments.sendToChat');
 
     const replyActions = screen.getAllByTestId('comment-popover-send-reply');
     expect(replyActions).toHaveLength(2);
-    expect(replyActions[0]).toHaveTextContent('chat.comments.sendToChat');
-    expect(replyActions[1]).toHaveTextContent('chat.comments.sendToChat');
+    expect(replyActions[0]).toHaveAccessibleName('chat.comments.sendToChat');
+    expect(replyActions[1]).toHaveAccessibleName('chat.comments.sendToChat');
 
     fireEvent.click(screen.getByTestId('comment-popover-send-current'));
     fireEvent.click(replyActions[0]!);
@@ -163,26 +167,28 @@ describe('BoardComposerPopover reply layout', () => {
     expect(onSendComment).toHaveBeenCalledWith(firstReply);
   });
 
-  it('stays compact when empty and expands once text is entered', () => {
-    renderReplyPopover();
+  it('uses a one-row reply input with the current user avatar and text-only submit', () => {
+    renderReplyPopover({ currentAuthorAvatarUrl: 'https://example.test/current-user.jpg' });
 
     const bar = screen.getByTestId('comment-popover-reply-bar');
-    expect(bar.className).not.toContain('comment-popover-reply-bar--expanded');
+    const input = screen.getByTestId('comment-popover-reply-input');
+    const send = screen.getByTestId('comment-popover-reply-save');
+    expect(input).toHaveAttribute('rows', '1');
+    expect(bar.querySelector('.comment-popover-meta-avatar img')).toHaveAttribute(
+      'src', 'https://example.test/current-user.jpg',
+    );
 
-    const input = screen.getByTestId('comment-popover-reply-input') as HTMLTextAreaElement;
     fireEvent.paste(input, {
       clipboardData: { files: [new File(['image'], 'reply.png', { type: 'image/png' })] },
     });
     expect(bar.querySelector('input[type="file"]')).toBeNull();
-    expect(screen.getByTestId('comment-popover-reply-save')).toBeDisabled();
-    expect(bar.className).not.toContain('comment-popover-reply-bar--expanded');
+    expect(send).toBeDisabled();
 
     fireEvent.change(input, { target: { value: 'a reply' } });
-
-    expect(bar.className).toContain('comment-popover-reply-bar--expanded');
+    expect(send).toBeEnabled();
 
     fireEvent.change(input, { target: { value: '' } });
-    expect(bar.className).not.toContain('comment-popover-reply-bar--expanded');
+    expect(send).toBeDisabled();
   });
 
   it('renders the current user profile image beside their name', () => {

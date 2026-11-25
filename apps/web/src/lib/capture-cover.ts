@@ -280,6 +280,42 @@ export async function captureAndUploadCover(
   return uploadProjectCover(projectId, blob, workspaceContext);
 }
 
+type WebCoverQueue = {
+  active?: Promise<string | null>;
+  cancelPending?: () => void;
+};
+const webCoverQueues = new Map<string, WebCoverQueue>();
+
+function scheduleWebCover(
+  projectId: string,
+  html: string,
+  workspaceContext?: { headers?: Record<string, string> } | null,
+): Promise<string | null> {
+  const queue = webCoverQueues.get(projectId) ?? {};
+  webCoverQueues.set(projectId, queue);
+  queue.cancelPending?.();
+  return new Promise((resolve) => {
+    const timer = setTimeout(async () => {
+      await queue.active;
+      if (queue.cancelPending !== cancel) return;
+      queue.cancelPending = undefined;
+      const capture = async () => {
+        const blob = await captureProjectCover(html);
+        return blob && !queue.cancelPending ? uploadProjectCover(projectId, blob, workspaceContext) : null;
+      };
+      queue.active = capture().catch(() => null);
+      resolve(await queue.active);
+      queue.active = undefined;
+      if (!queue.cancelPending) webCoverQueues.delete(projectId);
+    }, 350);
+    const cancel = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    queue.cancelPending = cancel;
+  });
+}
+
 /**
  * Update the project cover after an HTML file was edited and saved.
  *
@@ -295,5 +331,7 @@ export function captureCoverForEditedHtml(
   fileName: string,
   workspaceContext?: { headers?: Record<string, string> } | null,
 ): Promise<string | null> {
-  return captureAndUploadCover(projectId, html, workspaceContext, fileName);
+  return isOpenDesignHostAvailable()
+    ? captureAndUploadCover(projectId, html, workspaceContext, fileName)
+    : scheduleWebCover(projectId, html, workspaceContext);
 }

@@ -83,6 +83,7 @@ import { MessageCopyButton } from "./MessageCopyButton";
 import { useI18n, useT } from "../i18n";
 import { completionTime } from "../utils/chatTime";
 import { deriveFileOps, type FileOpEntry } from "../runtime/file-ops";
+import { restoreOpenCodeCompactionEvents } from "../runtime/opencode-compaction";
 import { dedupeToolUsesById } from "../runtime/tool-events";
 import {
   continuableUnfinishedTodos,
@@ -343,6 +344,7 @@ function SkillPluginCandidateCard({
 
 interface Props {
   message: ChatMessage;
+  inputPaths?: readonly string[] | undefined;
   streaming: boolean;
   // Live-only streaming tool-input partials keyed by tool-use id (raw,
   // mid-token JSON accumulated from `input_json_delta`). Used to render an
@@ -476,6 +478,8 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
 ];
 
 function areAssistantMessagePropsEqual(prev: Props, next: Props): boolean {
+  if (prev.inputPaths?.length !== next.inputPaths?.length ||
+      prev.inputPaths?.some((path, index) => path !== next.inputPaths?.[index])) return false;
   for (const key of ASSISTANT_MESSAGE_COMPARED_PROPS) {
     if (!Object.is(prev[key], next[key])) return false;
   }
@@ -500,6 +504,7 @@ export const AssistantMessage = memo(AssistantMessageImpl, areAssistantMessagePr
  */
 function AssistantMessageImpl({
   message,
+  inputPaths,
   streaming,
   liveToolInput,
   projectId = null,
@@ -569,7 +574,9 @@ function AssistantMessageImpl({
       : message.content.trim()
         ? ([{ kind: "text", text: message.content }] satisfies AgentEvent[])
         : [];
-  const displayEvents = useMemo(() => dedupeToolUsesById(events), [events]);
+  const displayEvents = useMemo(() => dedupeToolUsesById(
+    restoreOpenCodeCompactionEvents(events, message.agentId, message.id),
+  ), [events, message.agentId, message.id]);
   // ChatPane renders the canonical TodoWrite card above the composer, so the
   // per-message flow must not render the same task list again.
   const settledUseIds = useMemo(
@@ -604,11 +611,26 @@ function AssistantMessageImpl({
     [blocks, message.sessionMode, streaming],
   );
   const fileOps = useMemo(() => deriveFileOps(displayEvents), [displayEvents]);
-  const produced = message.producedFiles ?? [];
+  const isOutputFile = useMemo(() => {
+    const inputs = new Set((inputPaths ?? []).map(normalizeTouchedPath));
+    return (file: ProjectFile) => {
+      if (!inputs.has(normalizeTouchedPath(file.path || file.name))) return true;
+      return isFileMtimeInsideRun(file, message, 0) || fileOps.some((entry) =>
+        entry.status === 'done' && (entry.ops.includes('write') || entry.ops.includes('edit')) &&
+        producedFileOpMatchScore(entry, file) > 1,
+      );
+    };
+  }, [fileOps, inputPaths, message]);
+  const produced = useMemo(() => (message.producedFiles ?? []).filter(isOutputFile), [message.producedFiles, isOutputFile]);
   const displayedProduced = useMemo(
     () => {
+      // A handoff can refer to input files the agent plans to revisit. Recover
+      // deliverable links from the actual answer once that node is separated.
+      const outputContent = displayEvents.some((event) => event.kind === 'context_compaction')
+        ? contentBlocks.flatMap((block) => block.kind === 'text' ? [block.text] : []).join('\n')
+        : message.content;
       const linkedFiles = recoverLinkedProjectFilesFromContent(
-        message.content,
+        outputContent,
         projectFiles,
         projectId,
         message,
@@ -623,9 +645,9 @@ function AssistantMessageImpl({
               fileOps,
               streaming,
             });
-      return mergeProjectFiles(baseFiles, linkedFiles);
+      return mergeProjectFiles(baseFiles, linkedFiles).filter(isOutputFile);
     },
-    [blocks, fileOps, message, produced, projectFiles, projectId, streaming],
+    [blocks, contentBlocks, displayEvents, fileOps, isOutputFile, message, produced, projectFiles, projectId, streaming],
   );
   const turnFileOps = useMemo(
     () => mergeProducedFilesIntoFileOps(fileOps, displayedProduced),
@@ -1192,16 +1214,22 @@ function inferProducedFilesFromTurn({
   if (!message.startedAt || !message.endedAt) return [];
   if (blocks.some((block) => block.kind === "text" || block.kind === "tool-group")) return [];
   if (fileOps.length > 0) return [];
-  const start = message.startedAt - 1_000;
-  const end = message.endedAt + 60_000;
   return filterImplicitProducedFiles(
     projectFiles.filter((file) => {
       if (file.type === "dir") return false;
       if (!file.name || file.name.startsWith(".")) return false;
       if (file.name.includes("/.")) return false;
-      return file.mtime >= start && file.mtime <= end;
+      return isFileMtimeInsideRun(file, message);
     }),
   ).sort((a, b) => b.mtime - a.mtime);
+}
+
+export function hasDeliveredProjectFiles(message: ChatMessage, projectFiles: ProjectFile[], projectId?: string | null): boolean {
+  const linked = recoverLinkedProjectFilesFromContent(message.content, projectFiles, projectId, message)
+    .filter((file) => isFileMtimeInsideRun(file, message));
+  return [...(message.producedFiles ?? []), ...linked].some(
+    (file) => file.type !== "dir" && file.name && !file.name.split("/").some((segment) => segment.startsWith(".")),
+  );
 }
 
 function mergeProducedFilesIntoFileOps(
@@ -1384,15 +1412,13 @@ function shouldRecoverReferencedFile(
   file: ProjectFile,
   message?: ChatMessage,
 ): boolean {
-  if (isFileMtimeInsideRun(file, message)) return true;
+  if (message?.startedAt && message.endedAt) return isFileMtimeInsideRun(file, message);
   return contentHasOutputHintForFile(content, rawRef, file);
 }
 
-function isFileMtimeInsideRun(file: ProjectFile, message?: ChatMessage): boolean {
+function isFileMtimeInsideRun(file: ProjectFile, message?: ChatMessage, completionGraceMs = 60_000): boolean {
   if (!message?.startedAt || !message.endedAt) return false;
-  const start = message.startedAt - 1_000;
-  const end = message.endedAt + 60_000;
-  return file.mtime >= start && file.mtime <= end;
+  return file.mtime >= message.startedAt && file.mtime <= message.endedAt + completionGraceMs;
 }
 
 function contentHasOutputHintForFile(
@@ -1414,7 +1440,7 @@ function contentHasOutputHintForFile(
 }
 
 function lineHasOutputFileHint(line: string): boolean {
-  return /(?:\b(?:add(?:ed)?|built|chang(?:e|ed)|creat(?:e|ed)|deliverable|edit(?:ed)?|file(?:s)?|generat(?:e|ed)|modif(?:y|ied)|output|produc(?:e|ed)|sav(?:e|ed)|updat(?:e|ed)|writ(?:e|ten|ing)|wrote)\b|产物|创建|生成|交付|输出|保存|文件|新增|更新|修改|完成|已创建|已生成|已写入|写入)/i.test(line);
+  return /(?:\b(?:add(?:ed)?|built|chang(?:e|ed)|creat(?:e|ed)|deliverable|edit(?:ed)?|generat(?:e|ed)|modif(?:y|ied)|output|produc(?:e|ed)|sav(?:e|ed)|updat(?:e|ed)|writ(?:e|ten|ing)|wrote)\b|产物|创建|生成|交付|输出|保存|新增|更新|修改|已写入|写入)/i.test(line);
 }
 
 function lineContainsFileReference(line: string, ref: string): boolean {
@@ -3295,46 +3321,25 @@ function ContextCompactionRow({
   onLinkClick?: MarkdownLinkClickHandler;
 }) {
   const t = useT();
-  const panelId = useId();
-  const [open, setOpen] = useState(false);
   const summary = entry.phase === "completed" ? entry.summary : "";
   const label = entry.phase === "completed"
     ? t("chat.compact.completed")
     : entry.phase === "failed"
       ? t("chat.compact.failed")
       : streaming ? t("chat.compact.busy") : t("chat.compact.interrupted");
-  const heading = (
-    <>
-      <span className={styles.compactionIcon} aria-hidden="true"><Icon name="layers-filled" size={14} /></span>
-      <span>{label}</span>
-      {entry.resumed && <span className={styles.compactionMeta}>{t("chat.compact.resumed")}</span>}
-    </>
-  );
   return (
-    <div className={styles.compactionNode}>
-      {summary.trim() ? (
-        <>
-          <button
-            type="button"
-            className={styles.compactionHeading}
-            onClick={() => setOpen((value) => !value)}
-            aria-expanded={open}
-            aria-controls={panelId}
-          >
-            {heading}
-            <Icon className={styles.compactionChevron} name={open ? "chevron-down" : "chevron-right"} size={11} aria-hidden="true" />
-          </button>
-          <ChatDisclosure id={panelId} open={open}>
-            {() => (
-              <div className={styles.compactionSummary} aria-label={t("chat.compact.summary")} role="group">
-                <div className={styles.compactionMeta}>{t("chat.compact.summary")}</div>
-                <div className="prose-block">{renderMarkdown(summary, { onLinkClick })}</div>
-              </div>
-            )}
-          </ChatDisclosure>
-        </>
-      ) : <div className={styles.compactionHeading} role="status">{heading}</div>}
-    </div>
+    <TaskActivitySummary
+      icon="layers-filled"
+      title={label}
+      meta={entry.resumed ? t("chat.compact.resumed") : undefined}
+      testId="task-activity-compaction-toggle"
+      renderDetails={summary.trim() ? () => (
+        <div className={styles.compactionSummary} aria-label={t("chat.compact.summary")} role="group">
+          <div className={styles.compactionMeta}>{t("chat.compact.summary")}</div>
+          <div className="prose-block">{renderMarkdown(summary, { onLinkClick })}</div>
+        </div>
+      ) : undefined}
+    />
   );
 }
 
@@ -3790,6 +3795,10 @@ function TaskActivityCard({
   );
   const renderRow = (row: TaskActivityRow, index: number) => {
     if (row.kind === "actions") return renderActions(row.actions);
+    if (row.kind === "size_recovery") {
+      return <TaskActivitySummary key={`size-recovery-${index}`} icon="refresh" title={t(row.limit === "request"
+        ? "chat.runRecovery.requestSizeRecovered" : "chat.runRecovery.contextSizeRecovered")} testId="task-activity-size-recovery" />;
+    }
     if (row.kind === "context_compaction") {
       return <ContextCompactionRow key={row.id} entry={row} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
     }
@@ -3870,6 +3879,52 @@ function activityActionId(entry: TaskActivityAction, index: number): string {
   return `action-${(entry.kind === "live-tool" ? entry.id : entry.item.use.id) || index}`;
 }
 
+function TaskActivitySummary({
+  icon,
+  title,
+  meta,
+  testId,
+  renderDetails,
+}: {
+  icon: React.ComponentProps<typeof Icon>["name"];
+  title: string;
+  meta?: string | undefined;
+  testId: string;
+  renderDetails?: (() => ReactNode) | undefined;
+}) {
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const heading = (
+    <>
+      <Icon name={icon} size={14} aria-hidden />
+      <span className={styles.activityActionsTitle}>{title}</span>
+      {meta ? <span className={styles.activityActionsCount}>{` · ${meta}`}</span> : null}
+    </>
+  );
+  return (
+    <div className={styles.activityActions}>
+      {renderDetails ? (
+        <>
+          <button
+            type="button"
+            className={styles.activityActionsToggle}
+            aria-expanded={open}
+            aria-controls={panelId}
+            data-testid={testId}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {heading}
+            <Icon className={styles.activityActionsChevron} name={open ? "chevron-down" : "chevron-right"} size={12} aria-hidden />
+          </button>
+          <ChatDisclosure id={panelId} open={open}>
+            {() => <div className={styles.activityActionDetails}>{renderDetails()}</div>}
+          </ChatDisclosure>
+        </>
+      ) : <div className={styles.activityActionsToggle} role="status" data-testid={testId}>{heading}</div>}
+    </div>
+  );
+}
+
 function TaskActivityActions({
   actions,
   runStreaming,
@@ -3885,8 +3940,6 @@ function TaskActivityActions({
 }) {
   const t = useT();
   const { locale } = useI18n();
-  const panelId = useId();
-  const [open, setOpen] = useState(false);
   const items = actions.map((action) => ({
     action,
     summary: action.kind === "live-tool"
@@ -3899,41 +3952,26 @@ function TaskActivityActions({
   const count = actions.length > 1 ? t("tool.activityCount", { n: actions.length }) : undefined;
   const icon = categories.length === 1 ? TOOL_CATEGORY_ICON[categories[0]!] : "blocks";
   return (
-    <div className={styles.activityActions}>
-      <button
-        type="button"
-        className={styles.activityActionsToggle}
-        aria-expanded={open}
-        aria-controls={panelId}
-        data-testid="task-activity-actions-toggle"
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Icon name={icon} size={14} aria-hidden />
-        <span className={styles.activityActionsTitle}>{title}</span>
-        {count ? <span className={styles.activityActionsCount}>{` · ${count}`}</span> : null}
-        <Icon className={styles.activityActionsChevron} name={open ? "chevron-down" : "chevron-right"} size={12} aria-hidden />
-      </button>
-      <ChatDisclosure id={panelId} open={open}>
-        {() => (
-          <div className={styles.activityActionDetails}>
-            {items.map(({ action, summary }, index) => action.kind === "live-tool" ? (
-              <LiveCodeBox key={activityActionId(action, index)} name={action.name} raw={action.raw} />
-            ) : (
-              <ToolCard
-                key={activityActionId(action, index)}
-                use={action.item.use}
-                result={action.item.result}
-                runStreaming={runStreaming}
-                runSucceeded={runSucceeded}
-                projectFileNames={projectFileNames}
-                onRequestOpenFile={onRequestOpenFile}
-                activity={summary}
-              />
-            ))}
-          </div>
-        )}
-      </ChatDisclosure>
-    </div>
+    <TaskActivitySummary
+      icon={icon}
+      title={title}
+      meta={count}
+      testId="task-activity-actions-toggle"
+      renderDetails={() => items.map(({ action, summary }, index) => action.kind === "live-tool" ? (
+        <LiveCodeBox key={activityActionId(action, index)} name={action.name} raw={action.raw} />
+      ) : (
+        <ToolCard
+          key={activityActionId(action, index)}
+          use={action.item.use}
+          result={action.item.result}
+          runStreaming={runStreaming}
+          runSucceeded={runSucceeded}
+          projectFileNames={projectFileNames}
+          onRequestOpenFile={onRequestOpenFile}
+          activity={summary}
+        />
+      ))}
+    />
   );
 }
 
@@ -4043,12 +4081,14 @@ type Block =
       confidence?: number | undefined;
       draftPath?: string | null | undefined;
     }
-  | { kind: "status"; label: string; detail?: string | undefined };
+  | { kind: "status"; label: string; detail?: string | undefined }
+  | { kind: "size_recovery"; limit: "request" | "context" };
 
 type TaskActivityAction = Extract<Block, { kind: "live-tool" }> | { kind: "tool"; item: ToolItem };
 
 type TaskActivityRow =
   | Extract<Block, { kind: "thinking" }>
+  | Extract<Block, { kind: "size_recovery" }>
   | ContextCompactionBlock
   | { kind: "actions"; actions: TaskActivityAction[] };
 
@@ -4070,7 +4110,7 @@ function groupTaskActivity(entries: TaskActivityEntry[]) {
     } else if (entry.kind === "context_compaction") {
       step = { narration: null, rows: [] };
       steps.push({ narration: null, rows: [entry] }, step);
-    } else if (entry.kind === "thinking") {
+    } else if (entry.kind === "thinking" || entry.kind === "size_recovery") {
       step.rows.push(entry);
     } else {
       const previous = step.rows.at(-1);
@@ -4105,7 +4145,7 @@ function splitTaskActivity(blocks: Block[], streaming: boolean, chatMode: boolea
       entries.push(block);
       continue;
     }
-    if (block.kind === "thinking" || block.kind === "context_compaction") {
+    if (block.kind === "thinking" || block.kind === "context_compaction" || block.kind === "size_recovery") {
       entries.push(block);
       continue;
     }
@@ -4250,6 +4290,10 @@ function buildBlocks(events: AgentEvent[]): Block[] {
       continue;
     }
     if (ev.kind === "status") {
+      if (ev.label === "request_size_recovered" || ev.label === "context_size_recovered") {
+        out.push({ kind: "size_recovery", limit: ev.label === "request_size_recovered" ? "request" : "context" });
+        continue;
+      }
       if (
         ev.label === "streaming" ||
         ev.label === "starting" ||

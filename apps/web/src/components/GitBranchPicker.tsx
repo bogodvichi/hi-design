@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type {
-  GitRemoteBranchesResponse,
   ProjectDefaultGitBranch,
   WorkspaceCollabContext,
 } from '@open-design/contracts';
@@ -18,6 +17,8 @@ interface Props {
   teamId: string | null;
   /** Team projects also expose the git refs configured in Project Config. */
   isTeamProject?: boolean;
+  /** Selected project display name for the project-scope info row. */
+  workspaceName?: string | null;
   /** Current workspace context used when creating a shared repository. */
   workspaceContext?: WorkspaceCollabContext | null;
   /** Select a branch, or pass null to clear the default branch. */
@@ -74,16 +75,6 @@ interface GitBranchRepositoryGroup {
   branchSources: GitBranchRepositorySource[];
 }
 
-interface BranchLoadState {
-  status: 'loading' | 'ready' | 'error';
-  branches: string[];
-}
-
-interface ExistingGitRepository {
-  repositoryUrl: string;
-  branch: string;
-}
-
 function toGitRefId(value: unknown): string | null {
   if (typeof value === 'string' && GIT_REF_UUID_PATTERN.test(value.trim())) return value.trim();
   return null;
@@ -91,13 +82,6 @@ function toGitRefId(value: unknown): string | null {
 
 function repositoryUrlKey(repositoryUrl: string): string {
   return normalizeGitRepositoryUrl(repositoryUrl);
-}
-
-function parseBranches(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((branch): branch is string => (
-    typeof branch === 'string' && branch.trim().length > 0
-  ));
 }
 
 function mergeConfiguredBranch(
@@ -242,6 +226,39 @@ function repositoryName(repositoryUrl: string): string {
   return input;
 }
 
+/** "https://iris.example.com/..." -> "iris"; SSH URLs are normalized first. */
+function repositoryHost(repositoryUrl: string): string | null {
+  const input = repositoryUrl.trim();
+  if (!input) return null;
+  let normalized = input;
+  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
+  const scpHost = scpLikeMatch?.[2];
+  const scpPath = scpLikeMatch?.[3];
+  if (input.startsWith('ssh://')) {
+    normalized = input.replace(/^ssh:\/\//i, 'https://');
+  } else if (scpHost && scpPath?.includes('/')) {
+    normalized = `https://${scpHost}/${scpPath}`;
+  }
+  try {
+    return new URL(normalized).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+function pastelHostTag(host: string): CSSProperties {
+  let hash = 0;
+  for (let index = 0; index < host.length; index += 1) {
+    hash = (hash * 31 + host.charCodeAt(index)) % 360;
+  }
+  const hue = hash;
+  return {
+    backgroundColor: `hsl(${hue} 72% 93%)`,
+    borderColor: `hsl(${hue} 42% 82%)`,
+    color: `hsl(${hue} 38% 31%)`,
+  };
+}
+
 /**
  * Repository branch picker shared by the Home composer and the in-project
  * composer. Shared-space options are always available; a team project merges
@@ -252,6 +269,7 @@ export function GitBranchPicker({
   value,
   teamId,
   isTeamProject = false,
+  workspaceName,
   workspaceContext = null,
   onChange,
   readOnly = false,
@@ -263,13 +281,10 @@ export function GitBranchPicker({
   const [open, setOpen] = useState(false);
   const [repos, setRepos] = useState<GitBranchRepositoryGroup[] | null>(null);
   const [reposLoading, setReposLoading] = useState(false);
-  const [reposError, setReposError] = useState(false);
-  const [branchStates, setBranchStates] = useState<Record<string, BranchLoadState>>({});
   const [copied, setCopied] = useState(false);
   const [repositoryRequest, setRepositoryRequest] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-  const branchStatesRef = useRef<Record<string, BranchLoadState>>({});
 
   useEffect(() => {
     if (!open) return;
@@ -294,17 +309,11 @@ export function GitBranchPicker({
     return () => window.clearTimeout(timer);
   }, [copied]);
 
-  useEffect(() => {
-    branchStatesRef.current = branchStates;
-  }, [branchStates]);
-
   // Resolve configured refs and shared options in parallel. The trigger stays
   // visible while loading or when no options exist so users can create one.
   useEffect(() => {
     const controller = new AbortController();
-    setReposError(false);
     setReposLoading(true);
-    setBranchStates({});
 
     async function loadRepositories() {
       try {
@@ -314,14 +323,17 @@ export function GitBranchPicker({
         if (isTeamProject && teamId) {
           requests.push(fetchGitRefGroups(teamId, controller.signal));
         }
-        const results = await Promise.all(requests);
+        const settledResults = await Promise.allSettled(requests);
+        const results = settledResults.flatMap((result) => (
+          result.status === 'fulfilled' ? result.value : []
+        ));
         if (controller.signal.aborted) return;
-        setRepos(mergeRepositoryGroups(results.flat()));
-        setReposError(false);
+        // A missing source is still "no options" in the selection panel;
+        // configuration surfaces report load errors separately.
+        setRepos(mergeRepositoryGroups(results));
       } catch {
         if (controller.signal.aborted) return;
         setRepos([]);
-        setReposError(true);
       } finally {
         if (!controller.signal.aborted) setReposLoading(false);
       }
@@ -330,51 +342,6 @@ export function GitBranchPicker({
     void loadRepositories();
     return () => controller.abort();
   }, [isTeamProject, repositoryRequest, teamId]);
-
-  useEffect(() => {
-    if (!open || reposError) return;
-    if (!repos) return;
-    const groups = repos.filter((repo) => !branchStatesRef.current[repo.key]);
-    if (groups.length === 0) return;
-    const controller = new AbortController();
-    setBranchStates((current) => {
-      const next = { ...current };
-      for (const repo of groups) next[repo.key] = { status: 'loading', branches: [] };
-      return next;
-    });
-
-    async function loadBranches(url: string): Promise<string[] | null> {
-      try {
-        const res = await fetch(
-          `/api/git/remote-branches?url=${encodeURIComponent(url)}`,
-          { signal: controller.signal },
-        );
-        const body = await res.json().catch(() => null) as Partial<GitRemoteBranchesResponse> | null;
-        if (!res.ok || !body?.ok) throw new Error('remote branches failed');
-        return parseBranches(body.branches);
-      } catch {
-        return null;
-      }
-    }
-
-    void Promise.all(groups.map(async (repo) => {
-      const branches = await loadBranches(repo.repositoryUrl);
-      if (controller.signal.aborted) return;
-      setBranchStates((current) => ({
-        ...current,
-        [repo.key]: branches === null ? { status: 'error', branches: [] } : { status: 'ready', branches },
-      }));
-    }));
-    return () => controller.abort();
-  }, [open, repos, reposError]);
-
-  const existingRepositories = useMemo<ExistingGitRepository[]>(() => {
-    if (!repos) return [];
-    return repos.flatMap((repo) => repo.configuredBranches.map((branch) => ({
-      repositoryUrl: repo.repositoryUrl,
-      branch,
-    })));
-  }, [repos]);
 
   function selectBranch(repo: GitBranchRepositoryGroup, branch: string) {
     const configuredIndex = repo.configuredBranches.indexOf(branch);
@@ -442,18 +409,12 @@ export function GitBranchPicker({
           <div className={styles.repoList}>
             {reposLoading && repos === null ? (
               <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
-            ) : reposError ? (
-              <div className={styles.empty}>{t('homeGitBranch.reposLoadFailed')}</div>
             ) : repos?.length === 0 ? (
               <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>
             ) : (
               repos?.map((repo) => {
-                const state = branchStates[repo.key];
-                const options = Array.from(new Set([
-                  ...repo.configuredBranches,
-                  ...(state?.branches ?? []),
-                ]));
-                const branchPending = !state || state.status === 'loading';
+                const options = repo.configuredBranches;
+                const host = repositoryHost(repo.repositoryUrl);
                 return (
                   <div
                     key={repo.key}
@@ -461,15 +422,21 @@ export function GitBranchPicker({
                     data-testid="git-branch-repo-group"
                   >
                     <div className={styles.repoHeader} title={repo.repositoryUrl}>
-                      {repositoryName(repo.repositoryUrl)}
+                      <span className={styles.repoName}>
+                        {repositoryName(repo.repositoryUrl)}
+                      </span>
+                      {host ? (
+                        <span
+                          className={styles.repoHost}
+                          style={pastelHostTag(host)}
+                        >
+                          {host}
+                        </span>
+                      ) : null}
                     </div>
                     {options.length === 0 ? (
                       <div className={styles.empty}>
-                        {branchPending
-                          ? t('homeGitBranch.branchesLoading')
-                          : state?.status === 'error'
-                            ? t('homeGitBranch.branchesLoadFailed')
-                            : t('homeGitBranch.branchesEmpty')}
+                        {t('homeGitBranch.branchesEmpty')}
                       </div>
                     ) : (
                       options.map((branch) => {
@@ -505,11 +472,11 @@ export function GitBranchPicker({
             type="button"
             role="menuitem"
             className={styles.item}
-            data-testid="git-branch-new-repository"
+            data-testid="git-branch-configure"
             onClick={() => setCreateOpen(true)}
           >
             <Icon name="plus" size={14} className={styles.itemIcon} />
-            <span className={styles.itemLabel}>{t('homeGitBranch.newRepository')}</span>
+            <span className={styles.itemLabel}>{t('homeGitBranch.configure')}</span>
           </button>
           {value ? (
             <button
@@ -533,10 +500,10 @@ export function GitBranchPicker({
         <CreateGitRepositoryDialog
           teamId={teamId}
           isTeamProject={isTeamProject}
+          workspaceName={workspaceName}
           workspaceContext={workspaceContext}
-          existingRepositories={existingRepositories}
           onClose={() => setCreateOpen(false)}
-          onCreated={() => setRepositoryRequest((token) => token + 1)}
+          onChanged={() => setRepositoryRequest((token) => token + 1)}
         />
       ) : null}
     </div>

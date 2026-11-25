@@ -457,6 +457,7 @@ interface RunCreateMeta extends InternalRunCreateInput, JsonRecord {
   requestFingerprint?: string;
   strategyRolloutDecision?: OdNextRolloutDecision;
   agentId?: string;
+  assistantAgentName?: string | null;
   pluginId?: string;
   appliedPluginSnapshotId?: string;
   message?: string;
@@ -1039,6 +1040,7 @@ function runRequestFingerprint(
   delete logicalRequest.analyticsHints;
   delete logicalRequest.userMessageId;
   delete logicalRequest.assistantMessageId;
+  delete logicalRequest.assistantAgentName;
   delete logicalRequest.projectMetadata;
   delete logicalRequest.appliedPluginSnapshotId;
   logicalRequest.appliedPluginSnapshot =
@@ -1741,6 +1743,7 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
     }
     const savedSelection = typeof requestBody.conversationId === 'string' ? getConversation(db, requestBody.conversationId)?.executionSelection : null;
     const rawSelection = requestBody.executionSelection ?? (!requestBody.agentId ? savedSelection : null);
+    let assistantAgentName: string | null = null;
     if (rawSelection) {
       const selection = parseConversationExecutionSelection(rawSelection);
       if (!selection) {
@@ -1761,13 +1764,16 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
           if (connection.requiresApiKey && !apiKey) throw new Error('Configure the selected provider first');
           requestBody.agentId = 'byok-opencode';
           requestBody.model = selection.model;
+          assistantAgentName = `${connection.name} · ${selection.model}`;
+          const modelDefinition = connection.models?.find((model) => model.id === selection.model);
           requestBody.byokProvider = {
             protocol: connection.protocol,
             baseUrl: connection.baseUrl,
             apiKey,
             apiVersion: connection.apiVersion,
-            contextWindow: connection.models?.find(m => m.id === selection.model)?.contextWindow,
-            maxTokens: connection.models?.find(m => m.id === selection.model)?.maxOutputTokens ?? connection.maxTokens,
+            contextWindow: modelDefinition?.contextWindow,
+            maxTokens: modelDefinition?.maxOutputTokens ?? connection.maxTokens,
+            supportsImageInput: modelDefinition?.imageInput ?? modelDefinition?.supportsImageInput,
             requiresApiKey: connection.requiresApiKey,
             model: selection.model,
           };
@@ -2225,6 +2231,7 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
     }
     const meta: RunCreateMeta = {
       ...withoutSensitiveRunInput(requestBody),
+      assistantAgentName,
       mediaExecution: mediaExecution.policy,
       toolBundle: toolBundle.bundle,
       ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),

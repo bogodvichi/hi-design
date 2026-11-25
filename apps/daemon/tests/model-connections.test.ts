@@ -151,7 +151,7 @@ it('persists ordered catalogues, retains overrides for older clients and validat
   const dir = mkdtempSync(path.join(os.tmpdir(), 'od-catalog-')); dirs.push(dir);
   const store = new ModelConnectionStore(dir);
   const input = { name: 'Local', protocol: 'openai' as const, baseUrl: 'http://localhost:8000/v1', model: 'one', requiresApiKey: false };
-  const models = [{ id: 'two', label: 'Second', contextWindow: 1000000, maxOutputTokens: 128000 }, { id: 'one', label: '' }];
+  const models = [{ id: 'two', label: 'Second', contextWindow: 1000000, maxOutputTokens: 128000, supportsImageInput: true, imageInput: false }, { id: 'one', label: '' }];
   store.save('local', { ...input, models });
   expect(new ModelConnectionStore(dir).resolve('local').models).toEqual(models);
   store.save('local', input);

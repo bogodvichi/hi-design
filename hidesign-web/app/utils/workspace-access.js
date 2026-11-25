@@ -87,7 +87,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
     const row = await db()('resources').where({ id: resourceId, workspace_id: workspaceId }).first();
     if (!row) throw denied(404, 'RESOURCE_NOT_FOUND');
     // Library preview/download and manager permissions are enforced by its own surface.
-    if (row.kind === 'workspace_library') throw denied(403, 'RESOURCE_ACCESS_DENIED');
+    if (['workspace_library', 'workspace_overview'].includes(row.kind)) throw denied(403, 'RESOURCE_ACCESS_DENIED');
     if (write && row.deleted_at) throw denied(410, 'RESOURCE_TRANSFERRED');
     const actor = await db()('workspace_members').where({ workspace_id: workspaceId, username }).first();
     if (row.scope?.startsWith('department:') && typeof departmentId === 'function') departmentId = await departmentId();
@@ -166,6 +166,16 @@ function createWorkspaceAccess(app, dependencies = {}) {
     const p = ctx.params;
     const write = !['GET', 'HEAD'].includes(ctx.method);
     if (domain === 'communityResources') return;
+    if (domain === 'workspaceOverview') {
+      if (p.workspaceId === personalWorkspace) throw denied(403, 'WORKSPACE_ACCESS_DENIED');
+      const actor = await member(username, p.workspaceId);
+      const workspace = await k('workspaces').where({ workspace_id: p.workspaceId }).first();
+      if (!workspace || workspace.deleted_at || workspace.lifecycle_state === 'deleted') throw denied(403, 'WORKSPACE_ACCESS_DENIED');
+      const canEdit = ['owner', 'admin'].includes(actor.role) && (workspace.lifecycle_state || 'active') === 'active';
+      if (action !== 'read' && !canEdit) throw denied(403, 'ADMIN_REQUIRED');
+      ctx.state.libraryActor = { ...actor, canEdit };
+      return;
+    }
     if (domain === 'workspaceLibrary') {
       const actor = await member(username, p.workspaceId, action === 'write');
       const workspace = await k('workspaces').where({ workspace_id: p.workspaceId }).first();
@@ -220,7 +230,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
       return;
     }
     if (domain === 'resource') {
-      if (body.kind === 'workspace_library' || query.kind === 'workspace_library') throw denied(403, 'RESOURCE_ACCESS_DENIED');
+      if (['workspace_library', 'workspace_overview'].some(kind => body.kind === kind || query.kind === kind) || /^wo-[a-f0-9]{64}$/.test(p.resourceId || '')) throw denied(403, 'RESOURCE_ACCESS_DENIED');
       if (write && typeof body.scope === 'string' && body.scope.startsWith('department:')) {
         const verifiedDepartmentId = await departmentId();
         if (!verifiedDepartmentId || body.scope !== `department:${verifiedDepartmentId}`) throw denied(403, 'DEPARTMENT_SCOPE_FORBIDDEN');

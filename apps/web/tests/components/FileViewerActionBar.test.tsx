@@ -18,15 +18,15 @@ it.each([0, 24])('shows only a positive comment count (%i) and switches the sele
   const button = screen.getByRole('button', { name: count > 0 ? `评论 (${count})` : '评论' });
   expect(button.textContent).toBe(count > 0 ? String(count) : '');
   expect(button).toHaveAttribute('aria-pressed', 'false');
-  expect(button).toHaveAttribute('data-tooltip', '评论');
+  expect(button).toHaveAttribute('data-tooltip', '打开评论');
   fireEvent.click(button);
   expect(button).toHaveAttribute('aria-pressed', 'true');
   expect(button).toHaveClass('active');
-  expect(button).toHaveAttribute('data-tooltip', '退出评论');
+  expect(button).toHaveAttribute('data-tooltip', '关闭评论');
   fireEvent.click(button);
   expect(button).toHaveAttribute('aria-pressed', 'false');
   expect(button).not.toHaveClass('active');
-  expect(button).toHaveAttribute('data-tooltip', '评论');
+  expect(button).toHaveAttribute('data-tooltip', '打开评论');
 });
 
 it('keeps More selected only while its panel is open', () => {

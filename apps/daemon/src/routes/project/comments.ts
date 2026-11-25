@@ -533,6 +533,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
       const comment = db.transaction(() => {
         const saved = upsertPreviewComment(db, req.params.id, targetConversationId, body, {
           pinPendingCloudConfirm: syncEnabled,
+          projectScopedPins: commentsAreProjectScoped(req.params.id, workspaceContext),
         });
         updateProject(db, req.params.id, {});
         if (saved && syncEnabled) {
@@ -656,7 +657,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         })();
         if (!comment)
           return res.status(404).json({ error: 'comment not found' });
-        res.json({ comment });
+        res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
       }
@@ -699,7 +700,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           req.body || {},
         );
         if (!comment) return res.status(404).json({ error: 'comment not found' });
-        res.json({ comment });
+        res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
       }
@@ -746,7 +747,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           sortKey,
         );
         if (!comment) return res.status(404).json({ error: 'comment not found' });
-        res.json({ comment });
+        res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
       }

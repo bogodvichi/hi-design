@@ -228,6 +228,8 @@ export interface ProjectPreviewUrlResponse {
   opaqueOrigin: true;
   /** Unix epoch milliseconds when the bearer scope stops authorizing assets. */
   expiresAt: number;
+  /** Local entry revision verified against a published read-only snapshot. */
+  publishedEntryRevision?: { mtime: number; size: number };
 }
 
 export interface ProjectPreviewScopeRenewResponse {

@@ -139,6 +139,9 @@ export class ModelConnectionStore {
           const value = model[field];
           if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 10000000)) throw new Error('Invalid model token limit');
         }
+        for (const field of ['supportsImageInput', 'imageInput'] as const) {
+          if (model[field] !== undefined && typeof model[field] !== 'boolean') throw new Error('Invalid model image input capability');
+        }
         if (model.contextWindow && model.maxOutputTokens && model.maxOutputTokens > model.contextWindow) throw new Error('Output limit exceeds context window');
       }
     }
@@ -147,7 +150,9 @@ export class ModelConnectionStore {
       ...mediaDefaults,
       ...(catalog === undefined ? {} : { models: catalog.map(m => ({ id: m.id.trim(), label: m.label.trim(),
         ...(m.contextWindow === undefined ? {} : { contextWindow: m.contextWindow }),
-        ...(m.maxOutputTokens === undefined ? {} : { maxOutputTokens: m.maxOutputTokens }) })) }),
+        ...(m.maxOutputTokens === undefined ? {} : { maxOutputTokens: m.maxOutputTokens }),
+        ...(m.supportsImageInput === undefined ? {} : { supportsImageInput: m.supportsImageInput }),
+        ...(m.imageInput === undefined ? {} : { imageInput: m.imageInput }) })) }),
       ...(input.maxTokens === undefined ? {} : { maxTokens: input.maxTokens }),
       name: input.name.trim(),
       protocol: input.protocol,

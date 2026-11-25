@@ -26,6 +26,22 @@ export interface CreateSharedGitRepositoryResponse {
   repository: SharedGitRepositoryOption;
 }
 
+export interface UpdateSharedGitRepositoryRequest {
+  id: string;
+  repositoryUrl: string;
+  branch: string;
+}
+
+export interface UpdateSharedGitRepositoryResponse {
+  ok: true;
+  repository: SharedGitRepositoryOption;
+}
+
+export interface DeleteSharedGitRepositoryResponse {
+  ok: true;
+  deleted: boolean;
+}
+
 export function normalizeGitRepositoryUrl(value: string): string {
   return value.trim().replace(/\/+$/, '').replace(/\.git$/i, '').toLowerCase();
 }

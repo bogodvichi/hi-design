@@ -14,7 +14,7 @@ export const byokOpenCodeAgentDef = {
   versionArgs: ['--version'],
   ...OPENCODE_PERMISSION_CAPABILITY,
   fallbackModels: [DEFAULT_MODEL_OPTION],
-  buildArgs: (_prompt, _imagePaths, _extra, options = {}, runtimeContext = {}) => {
+  buildArgs: (_prompt, imagePaths, _extra, options = {}, runtimeContext = {}) => {
     const args = ['run', '--format', 'json'];
     if (typeof runtimeContext.cwd === 'string' && runtimeContext.cwd.length > 0) {
       // OpenCode promotes nested directories to the enclosing Git worktree
@@ -27,6 +27,7 @@ export const byokOpenCodeAgentDef = {
     appendOpenCodePermissionBypass(args, 'byok-opencode');
     const model = opencodeByokModelId(options.model);
     if (model) args.push('-m', model);
+    if (imagePaths.length > 0) args.push('--file', ...imagePaths);
     return args;
   },
   promptViaStdin: true,

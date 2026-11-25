@@ -1220,6 +1220,13 @@ describe('FileViewer preview scale', () => {
     expect(narrowCanvas).toEqual({ width: 400, height: 480 });
   });
 
+  it('reserves both the resized comment panel and slide thumbnails when fitting the preview', () => {
+    expect(commentPreviewCanvasSize(
+      { width: 1000, height: 700 },
+      { boardMode: true, sidePanelCollapsed: false, sidePanelWidth: 420, thumbnailRailWidth: 194 },
+    )).toEqual({ width: 386, height: 700 });
+  });
+
   it('subtracts only the collapsed stacked rail height when the side dock is collapsed in the stacked layout', () => {
     const expandedStackedCanvas = commentPreviewCanvasSize(
       { width: 300, height: 700 },
@@ -8764,7 +8771,10 @@ describe('FileViewer tweaks toolbar', () => {
         // Model Electron's aborted second about:srcdoc navigation: the new
         // document sends neither load nor activation, so recovery must not
         // trust the verified witness from the pre-base document.
-        vi.runAllTimers();
+        vi.advanceTimersByTime(1_500);
+      });
+      act(() => {
+        vi.advanceTimersByTime(1_500);
       });
 
       const recoveredFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -8773,6 +8783,36 @@ describe('FileViewer tweaks toolbar', () => {
     } finally {
       previewBaseResponse.resolve(new Response('', { status: 404 }));
       vi.useRealTimers();
+    }
+  });
+
+  it('updates the preview base without reloading an active comment document', async () => {
+    const baseResponse = deferredResponse();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/api/projects/project-1/preview-url')) return baseResponse.promise;
+      return new Response(JSON.stringify({ deployments: [] }), { status: 200 });
+    }));
+    try {
+      renderWithProjectWorkspace(<FileViewer projectId="project-1" projectKind="prototype"
+        file={htmlPreviewFile()} liveHtml='<html><body><main>Review</main></body></html>' />,
+      teamWorkspaceContext());
+      fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+      const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      const originalDoc = frame.srcdoc;
+      const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+      await act(async () => {
+        baseResponse.resolve(new Response(JSON.stringify({
+          url: '/api/projects/project-1/preview/late-scope/preview.html',
+          file: 'preview.html', csp: "default-src 'none'", iframeSandbox: 'allow-scripts', opaqueOrigin: true,
+        }), { status: 200 }));
+      });
+      expect((screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement).srcdoc === originalDoc).toBe(true);
+      expect(post).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'od:preview-base-update', href: expect.stringContaining('/late-scope/'),
+      }), '*');
+      expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
+    } finally {
+      baseResponse.resolve(new Response('', { status: 404 }));
     }
   });
 
@@ -11261,6 +11301,7 @@ describe('FileViewer tweaks toolbar', () => {
       htmlHint: '',
       position: { x: 24, y: 32, width: 18, height: 18 },
       note: 'Older comment',
+      authorDisplayName: 'Alex',
       status: 'open',
       createdAt: 10,
       updatedAt: 10,
@@ -11273,6 +11314,8 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-newer',
       position: { x: 72, y: 32, width: 18, height: 18 },
       note: 'Newer comment',
+      authorDisplayName: 'Mei',
+      authorAvatarUrl: '/avatars/mei.png',
       createdAt: 20,
       updatedAt: 20,
     };
@@ -11290,10 +11333,31 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
-    expect(screen.getByTestId('comment-saved-marker-pin-older').textContent).toBe('1');
-    expect(screen.getByTestId('comment-saved-marker-pin-newer').textContent).toBe('2');
+    const olderPin = within(screen.getByTestId('comment-saved-marker-pin-older')).getByRole('button');
+    const newerPin = within(screen.getByTestId('comment-saved-marker-pin-newer')).getByRole('button');
+    expect(olderPin.title).toMatch(/^1\./);
+    expect(newerPin.title).toMatch(/^2\./);
+    expect(olderPin.textContent).toBe('A');
+    const avatar = newerPin.querySelector('img')!;
+    expect(avatar.getAttribute('src')).toBe('/avatars/mei.png');
+    fireEvent.load(avatar);
+    expect(avatar.hidden).toBe(false);
+    fireEvent.error(avatar);
+    expect(avatar.hidden).toBe(true);
+    expect(newerPin.textContent).toBe('M');
 
-    clickAgentTool('board-mode-toggle');
+    const newerCard = document.querySelector('[data-comment-card][data-comment-id="comment-newer"]')!;
+    fireEvent.pointerOver(newerCard);
+    expect(newerPin.hasAttribute('data-comment-hovered')).toBe(true);
+    expect(olderPin.hasAttribute('data-comment-hovered')).toBe(false);
+    fireEvent.pointerOut(newerCard);
+    expect(newerPin.hasAttribute('data-comment-hovered')).toBe(false);
+    fireEvent.pointerOver(newerPin);
+    expect(newerCard.hasAttribute('data-comment-hovered')).toBe(true);
+    fireEvent.pointerOut(newerPin);
+    expect(newerCard.hasAttribute('data-comment-hovered')).toBe(false);
+
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
     expect(screen.queryByTestId('comment-side-panel')).toBeNull();
     expect(screen.queryByTestId('comment-saved-marker-pin-newer')).toBeNull();
@@ -11316,18 +11380,49 @@ describe('FileViewer tweaks toolbar', () => {
       },
     }));
 
-    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('3');
+    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('');
     expect(screen.getByTestId('comment-saved-marker-pin-newer')).toBeTruthy();
     expect(screen.getByTestId('comment-saved-marker-pin-older')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('comment-saved-marker-pin-newer'));
+    const activePin = within(screen.getByTestId('comment-saved-marker-pin-newer')).getByRole('button');
+    const activeCard = document.querySelector('[data-comment-card][data-comment-id="comment-newer"]')!;
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(activeCard, 'scrollIntoView', { value: scrollIntoView });
+    fireEvent.click(activePin);
     await waitFor(() => {
       const activeItem = document.querySelector('[data-comment-id="comment-newer"]');
       expect(activeItem?.className).toContain('active');
       expect(activeItem?.getAttribute('aria-current')).toBe('true');
+      expect(screen.getByTestId('comment-popover')).toBeTruthy();
     });
-    expect(screen.getByTestId('comment-active-pin').textContent).toBe('2');
+    expect(activePin.getAttribute('aria-expanded')).toBe('true');
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest', container: 'nearest', behavior: 'smooth' });
+    expect(screen.queryByTestId('comment-active-pin')).toBeNull();
     expect(document.querySelector('[data-comment-id="comment-older"]')?.className).not.toContain('active');
+
+    fireEvent.click(activePin);
+    expect(screen.queryByTestId('comment-popover')).toBeNull();
+    expect(activePin.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
+    expect(document.querySelector('[data-comment-id="comment-newer"]')?.hasAttribute('aria-current')).toBe(false);
+
+    fireEvent.click(activePin);
+    fireEvent.click(screen.getByTestId('comment-popover'));
+    expect(activePin.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(screen.getByTestId('comment-preview-canvas'));
+    expect(screen.queryByTestId('comment-popover')).toBeNull();
+    expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
+
+    fireEvent.click(activePin);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:comment-target', freePin: true },
+      }));
+    });
+    expect(screen.queryByTestId('comment-popover')).toBeNull();
+    expect(activePin.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
   });
 
   it('uses the next comment number when adding another comment on the same element', async () => {
@@ -11341,7 +11436,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'Hero',
       text: 'Hero',
       htmlHint: '<main data-od-id="hero">Hero</main>',
-      position: { x: 8, y: 12, width: 120, height: 48 },
+      position: { x: 8, y: 12, width: 120, height: 48, mx: 24, my: 20 },
       note: 'Existing note',
       status: 'open',
       createdAt: 10,
@@ -11377,7 +11472,7 @@ describe('FileViewer tweaks toolbar', () => {
     }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-hero').textContent).toBe('1');
+      expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^1\./);
     });
 
     window.dispatchEvent(new MessageEvent('message', {
@@ -11394,20 +11489,71 @@ describe('FileViewer tweaks toolbar', () => {
       },
     }));
 
-    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('2');
+    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('');
 
     fireEvent.click(screen.getByTestId('comment-saved-marker-hero'));
     await waitFor(() => {
       expect(document.querySelector('[data-comment-id="comment-saved"]')?.className).toContain('active');
     });
-    expect(screen.getByTestId('comment-active-pin').textContent).toBe('1');
+    expect(screen.queryByTestId('comment-active-pin')).toBeNull();
+
+    const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.click(screen.getByTestId('comment-side-item'));
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'od:comment-focus',
+      elementId: 'hero',
+      anchorOffset: { x: 24, y: 20 },
+    }), '*');
+    expect(screen.queryByTestId('comment-popover')).toBeNull();
+    const focus = postMessage.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: {
+          ...savedComment,
+          type: 'od:comment-focus-result',
+          requestId: focus.requestId,
+        },
+      }));
+    });
+    expect(screen.getByTestId('comment-popover')).toBeTruthy();
+  });
+
+  it('keeps a newer comment open when an old focus result reports a hidden target', async () => {
+    const comment: PreviewComment = {
+      id: 'destination-comment', projectId: 'project-1', conversationId: 'conversation-1',
+      filePath: 'preview.html', elementId: 'hero', selector: '[data-od-id="hero"]',
+      label: 'Review', text: '', htmlHint: '',
+      position: { x: 48, y: 64, width: 24, height: 24 },
+      note: 'Review this section', status: 'open', createdAt: 10, updatedAt: 10,
+    };
+    const nextComment = {
+      ...comment, id: 'next-comment', elementId: 'pin-next', selector: '[data-od-pin="pin-next"]', note: 'Keep this open',
+    };
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
+      liveHtml='<html><body><main data-od-id="hero">Destination</main></body></html>'
+      previewComments={[comment, nextComment]} />);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    fireEvent.click(screen.getByRole('button', { name: /Review this section/ }));
+    const focus = post.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
+    expect(focus).toBeTruthy();
+    fireEvent.click(within(screen.getByTestId('comment-saved-marker-pin-next')).getByRole('button'));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:comment-focus-result', requestId: focus.requestId, hidden: true },
+      }));
+    });
+    expect(screen.getByTestId('comment-popover').textContent).toContain('Keep this open');
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+    expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
   });
 
   it('does not reuse a surviving pin number for a new comment after a deletion', async () => {
-    // One comment left whose server-assigned pinSeq is 2 (pin 1 was deleted).
-    // Pin numbers are permanent — the daemon assigns MAX(pin_seq)+1, never
-    // count+1 — so the provisional pin for a brand-new comment must read 3,
-    // not collide with the surviving marker 2.
+    // The surviving comment keeps its task number after an earlier deletion.
+    // Draft pins receive a number when the comment is saved.
     const survivingComment: PreviewComment = {
       id: 'comment-surviving',
       projectId: 'project-1',
@@ -11423,7 +11569,7 @@ describe('FileViewer tweaks toolbar', () => {
       status: 'open',
       createdAt: 10,
       updatedAt: 10,
-      pinSeq: 2,
+      taskPinNumber: 2,
     };
 
     render(
@@ -11455,7 +11601,7 @@ describe('FileViewer tweaks toolbar', () => {
     }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-hero').textContent).toBe('2');
+      expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^2\./);
     });
 
     window.dispatchEvent(new MessageEvent('message', {
@@ -11472,16 +11618,13 @@ describe('FileViewer tweaks toolbar', () => {
       },
     }));
 
-    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('3');
+    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('');
     // The surviving marker keeps its permanent number.
-    expect(screen.getByTestId('comment-saved-marker-hero').textContent).toBe('2');
+    expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^2\./);
   });
 
   it('does not reuse a retired pin number held by a non-open comment', async () => {
-    // A resolved comment keeps its pin_seq row in the daemon DB, so the
-    // daemon's MAX(pin_seq)+1 counts it even though the canvas renders no
-    // marker for it. The provisional pin for a brand-new comment must skip
-    // that retired number (here: resolved pinSeq 2 -> new pin reads 3, not 1).
+    // A resolved comment keeps its persisted task number even while filtered out.
     const resolvedComment: PreviewComment = {
       id: 'comment-resolved',
       projectId: 'project-1',
@@ -11497,7 +11640,7 @@ describe('FileViewer tweaks toolbar', () => {
       status: 'resolved',
       createdAt: 10,
       updatedAt: 10,
-      pinSeq: 2,
+      taskPinNumber: 2,
     };
 
     render(
@@ -11527,7 +11670,7 @@ describe('FileViewer tweaks toolbar', () => {
       },
     }));
 
-    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('3');
+    expect((await screen.findByTestId('comment-active-pin')).textContent).toBe('');
     // Resolved comments render no saved marker — their number is simply retired.
     expect(screen.queryByTestId('comment-saved-marker-hero')).toBeNull();
   });
@@ -11612,7 +11755,7 @@ describe('FileViewer tweaks toolbar', () => {
     }));
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-slide-four-title').textContent).toBe('2');
+      expect(screen.getByTestId('comment-saved-marker-slide-four-title').querySelector('button')?.title).toMatch(/^2\./);
     });
     expect(screen.queryByTestId('comment-saved-marker-slide-one-title')).toBeNull();
   });
@@ -11633,7 +11776,7 @@ describe('FileViewer tweaks toolbar', () => {
       status: 'open',
       createdAt: 10,
       updatedAt: 10,
-      pinSeq: 1,
+      taskPinNumber: 1,
     };
     const newerComment: PreviewComment = {
       ...olderComment,
@@ -11647,7 +11790,7 @@ describe('FileViewer tweaks toolbar', () => {
       note: 'Beta feedback',
       createdAt: 20,
       updatedAt: 20,
-      pinSeq: 2,
+      taskPinNumber: 2,
     };
 
     render(
@@ -12020,7 +12163,7 @@ describe('FileViewer tweaks toolbar', () => {
   });
 
   it('keeps saved marker numbers stable after saving another comment', async () => {
-    // pinSeq is what actually pins the marker number now (recvq5BVsolIxi) —
+    // The task pin number is persisted independently of sidebar order.
     // set explicitly here exactly as the daemon would assign it at creation
     // (1, 2, then 3), independent of each fixture's deliberately-out-of-order
     // createdAt below (which exists only to prove the number does NOT
@@ -12040,7 +12183,7 @@ describe('FileViewer tweaks toolbar', () => {
       status: 'open',
       createdAt: 10,
       updatedAt: 10,
-      pinSeq: 1,
+      taskPinNumber: 1,
     };
     const newerComment: PreviewComment = {
       ...olderComment,
@@ -12052,7 +12195,7 @@ describe('FileViewer tweaks toolbar', () => {
       note: 'Newer comment',
       createdAt: 20,
       updatedAt: 20,
-      pinSeq: 2,
+      taskPinNumber: 2,
     };
 
     function Harness() {
@@ -12084,7 +12227,7 @@ describe('FileViewer tweaks toolbar', () => {
               status: 'open',
               createdAt: 5,
               updatedAt: 30,
-              pinSeq: 3,
+              taskPinNumber: 3,
             };
             setComments((current) => [saved, ...current]);
             return saved;
@@ -12097,8 +12240,8 @@ describe('FileViewer tweaks toolbar', () => {
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
-    expect(screen.getByTestId('comment-saved-marker-pin-older').textContent).toBe('1');
-    expect(screen.getByTestId('comment-saved-marker-pin-newer').textContent).toBe('2');
+    expect(screen.getByTestId('comment-saved-marker-pin-older').querySelector('button')?.title).toMatch(/^1\./);
+    expect(screen.getByTestId('comment-saved-marker-pin-newer').querySelector('button')?.title).toMatch(/^2\./);
 
     const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     window.dispatchEvent(new MessageEvent('message', {
@@ -12120,9 +12263,9 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('comment-popover-save'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('comment-saved-marker-pin-older').textContent).toBe('1');
-      expect(screen.getByTestId('comment-saved-marker-pin-newer').textContent).toBe('2');
-      expect(screen.getByTestId('comment-saved-marker-hero').textContent).toBe('3');
+      expect(screen.getByTestId('comment-saved-marker-pin-older').querySelector('button')?.title).toMatch(/^1\./);
+      expect(screen.getByTestId('comment-saved-marker-pin-newer').querySelector('button')?.title).toMatch(/^2\./);
+      expect(screen.getByTestId('comment-saved-marker-hero').querySelector('button')?.title).toMatch(/^3\./);
     });
   });
 
@@ -12142,7 +12285,7 @@ describe('FileViewer tweaks toolbar', () => {
       status: 'open',
       createdAt: 10,
       updatedAt: 10,
-      pinSeq: 1,
+      taskPinNumber: 1,
     };
     const legacyComment: PreviewComment = {
       ...pointedComment,
@@ -12152,7 +12295,7 @@ describe('FileViewer tweaks toolbar', () => {
       label: 'pin-legacy',
       position: { x: 8, y: 12, width: 120, height: 48 },
       note: 'Legacy comment',
-      pinSeq: 2,
+      taskPinNumber: 2,
     };
 
     render(

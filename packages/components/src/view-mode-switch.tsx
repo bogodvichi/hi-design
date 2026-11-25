@@ -18,11 +18,12 @@ export interface ViewModeSwitchProps<Value extends string> {
   onChange: (value: Value) => void;
   className?: string;
   collapseLabels?: boolean;
+  iconOnly?: boolean;
 }
 
 /** Controlled view selection with one keyboard stop and disabled-aware navigation. */
 export function ViewModeSwitch<Value extends string>({
-  label, value, options, onChange, className, collapseLabels = true,
+  label, value, options, onChange, className, collapseLabels = true, iconOnly = false,
 }: ViewModeSwitchProps<Value>) {
   const buttons = useRef(new Map<Value, HTMLButtonElement>());
   const enabled = options.filter(option => !option.disabled);
@@ -42,7 +43,7 @@ export function ViewModeSwitch<Value extends string>({
 
   return (
     <div className={joinClassNames(styles.switch, className)} role="tablist" aria-label={label}
-      data-view-mode-switch="true" data-collapse-labels={collapseLabels}>
+      data-view-mode-switch="true" data-collapse-labels={collapseLabels} data-icon-only={iconOnly || undefined}>
       {options.map(option => (
         <button key={option.value} type="button" role="tab" className={styles.option}
           aria-label={option.label} aria-selected={value === option.value}
@@ -51,7 +52,7 @@ export function ViewModeSwitch<Value extends string>({
           ref={node => { if (node) buttons.current.set(option.value, node); else buttons.current.delete(option.value); }}
           onClick={() => onChange(option.value)} onKeyDown={event => navigate(event, option.value)}>
           <span className={styles.icon} aria-hidden="true">{option.icon}</span>
-          <span className={styles.label}>{option.label}</span>
+          {!iconOnly && <span className={styles.label}>{option.label}</span>}
         </button>
       ))}
     </div>

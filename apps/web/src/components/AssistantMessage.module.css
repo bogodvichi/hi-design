@@ -230,54 +230,12 @@
   border-inline-start: 1px solid var(--border-soft);
 }
 
-.compactionNode {
-  min-width: 0;
-}
-
-.compactionHeading {
-  display: flex;
-  box-sizing: border-box;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  width: 100%;
-  height: auto;
-  min-height: 32px;
-  padding: 4px 8px 4px 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-}
-
-button.compactionHeading:hover {
-  background: var(--bg-fill-tertiary);
-}
-
-.compactionIcon {
-  display: grid;
-  flex: 0 0 14px;
-  place-items: center;
-  height: 24px;
-  background: var(--project-chat-surface, var(--bg-panel));
-}
-
-.compactionChevron {
-  flex-shrink: 0;
-}
-
 .compactionMeta {
   color: var(--text-faint);
   font-size: 12px;
 }
 
 .compactionSummary {
-  margin: 0 8px 8px 22px;
-  padding: 8px 12px;
-  border-left: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
 

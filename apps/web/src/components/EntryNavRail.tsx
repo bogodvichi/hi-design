@@ -39,7 +39,6 @@ import { forceReloadHostWindow, getOpenDesignHost, openHostDeveloperTools } from
 import { WORKSPACE_ACCOUNT_CLUSTER_EVENT } from './workspaceTabsDock';
 import {
   workspaceSeatCapacityState,
-  type GetCurrentUserAvatarResponse,
   type WorkspaceActiveResponse,
   type WorkspaceBillingSummary,
   type WorkspaceCollabContext,
@@ -81,6 +80,7 @@ import {
   workspaceContextFromDirectoryItem,
   workspaceBillingSummaryForContext,
   workspaceIdentityCacheKey,
+  activateDefaultWorkspace,
 } from '../collab/useWorkspaceContext';
 import { canUpgradeFromPlanTier, resolvePlanLabelTier } from '../collab/team-plan';
 import { shouldShowCreditsBalance } from './entry-rail-account-state';
@@ -90,6 +90,7 @@ import { resolveDeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4
 import { useDeepSeekV4FlashCampaignVisibility } from '../campaigns/use-deepseek-v4-flash-campaign';
 import { COMMUNITY_UI_VISIBLE } from '../features/communityUi';
 import { navigate, type EntryHomeView } from '../router';
+import { notifyWorkspaceDeleted } from '../lib/project-events';
 import { TeamTreeSection } from './TeamTreeSection';
 import { PersonalFuncSection } from './PersonalFuncSection';
 import { isMacPlatform } from '../utils/platform';
@@ -597,7 +598,7 @@ export function EntryTopRightCluster({
   const workspaceDimensions = workspaceAnalyticsDimensions(context);
   const clusterRef = useRef<HTMLDivElement | null>(null);
   const tabsSafeAreaOwnerRef = useRef<symbol | null>(null);
-  const { username: oaUsername, userInfo: oaUserInfo } = useAuth();
+  const { username: oaUsername, userInfo: oaUserInfo, accountAvatarUrl: oaAvatarUrl } = useAuth();
   const hasAccount = Boolean(oaUsername || context);
   const clusterVisible = Boolean(leadingSlot || hasAccount);
 
@@ -655,34 +656,9 @@ export function EntryTopRightCluster({
    typeof storedUserInfo?.avatarUrl === 'string' && storedUserInfo.avatarUrl.trim()
      ? storedUserInfo.avatarUrl.trim()
      : null;
- const [accountAvatarUrl, setAccountAvatarUrl] = useState<string | null>(storedAvatarUrl);
- const [accountAvatarFailed, setAccountAvatarFailed] = useState(false);
- useEffect(() => {
-   let cancelled = false;
-   setAccountAvatarUrl(storedAvatarUrl);
-   setAccountAvatarFailed(false);
-   void fetch('/api/auth/avatar', { cache: 'no-store' })
-     .then(async (response) => {
-       if (!response.ok) return null;
-       return (await response.json()) as GetCurrentUserAvatarResponse;
-     })
-     .then((payload) => {
-       if (cancelled || !payload || !Object.prototype.hasOwnProperty.call(payload, 'avatarUrl')) return;
-       setAccountAvatarUrl(
-         typeof payload.avatarUrl === 'string' && payload.avatarUrl.trim()
-           ? payload.avatarUrl.trim()
-           : null,
-       );
-       setAccountAvatarFailed(false);
-     })
-     .catch(() => {
-       // UPlus is optional identity enrichment; keep the color fallback.
-     });
-   return () => {
-     cancelled = true;
-   };
- }, [displayName, storedAvatarUrl, oaUsername]);
- const showAccountAvatarImage = Boolean(accountAvatarUrl && !accountAvatarFailed);
+ const accountAvatarUrl = oaAvatarUrl || storedAvatarUrl;
+ const [failedAccountAvatar, setFailedAccountAvatar] = useState<string | null>(null);
+ const showAccountAvatarImage = Boolean(accountAvatarUrl && failedAccountAvatar !== accountAvatarUrl);
 
   // Billing chip: prefer the real summary metadata; fall back to the context
   // plan-tier hint when metadata has not loaded. Money is a separate,
@@ -986,7 +962,7 @@ export function EntryTopRightCluster({
                     <img
                       src={accountAvatarUrl!}
                       alt=""
-                      onError={() => setAccountAvatarFailed(true)}
+                      onError={() => setFailedAccountAvatar(accountAvatarUrl)}
                     />
                   ) : accountInitial}
                 </span>
@@ -2152,6 +2128,31 @@ export function EntryNavRail({
           setWorkspaceItems((prev) =>
             prev.filter((item) => item.workspaceId !== teamId),
           );
+          cachedWorkspaceDirectory = cachedWorkspaceDirectory?.filter(
+            (item) => item.workspaceId !== teamId,
+          ) ?? null;
+          notifyWorkspaceDeleted(teamId);
+          let clearedHomeTarget = false;
+          try {
+            const raw = localStorage.getItem('od:home-folder-context');
+            const parsed = raw
+              ? JSON.parse(raw) as { workspaceId?: string }
+              : null;
+            if (parsed?.workspaceId === teamId) {
+              localStorage.removeItem('od:home-folder-context');
+              clearedHomeTarget = true;
+            }
+          } catch { /* ignore */ }
+          if (clearedHomeTarget) {
+            window.dispatchEvent(new Event('od:folder-context-changed'));
+          }
+          invalidateWorkspaceDirectory();
+          void loadWorkspaceDirectory({ force: true }).then(() => (
+            activateDefaultWorkspace()
+          )).catch(() => {
+            // The deleted-selection cleanup still applies even if the ambient
+            // workspace cannot be reset here.
+          });
           if (activeTeamId === teamId) {
             navigate({ kind: 'home', view: 'home' }, { replace: true });
           }

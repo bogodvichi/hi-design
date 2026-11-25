@@ -16,6 +16,7 @@ import {
   fetchProjectFolderIndex,
   type ProjectFolderNode,
 } from './project-picker-data';
+import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
 import styles from './WorkingDirPicker.module.css';
 
 interface Props {
@@ -217,6 +218,81 @@ export function WorkingDirPicker({
       window.removeEventListener('od:folder-context-changed', syncSelectedSpace);
     };
   }, [enableProjectSelection, defaultSelectedProject?.workspaceId, defaultSelectedProject?.workspaceName]);
+
+  useEffect(() => {
+    function onWorkspaceDeleted(event: Event) {
+      const deletedId = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
+      if (
+        !deletedId
+        || (selectedSpace?.workspaceId !== deletedId
+          && defaultSelectionRef.current?.workspaceId !== deletedId)
+      ) return;
+      defaultSelectionActiveRef.current = false;
+      defaultSelectionRef.current = null;
+      setSelectedSpace(null);
+      void activateDefaultWorkspace().catch(() => {
+        // The stale selection is already cleared; ambient fallback happens next
+        // time the directory revalidates.
+      });
+    }
+    window.addEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+    return () => window.removeEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+  }, [selectedSpace?.workspaceId, defaultSelectedProject?.workspaceId]);
+
+  // A persisted/default selection can outlive a project deleted in another
+  // surface. Wait for a positive directory answer before clearing it: a load
+  // failure is "unknown", not proof that the project is gone.
+  useEffect(() => {
+    if (!enableProjectSelection) return;
+    let cancelled = false;
+    void readWorkspaceDirectoryForCurrentGeneration()
+      .then((directory: WorkspaceDirectoryResponse) => {
+        if (cancelled) return;
+        const activeWorkspaceIds = new Set(
+          (directory.items ?? [])
+            .filter((item) => (
+              item.workspaceMemberId.trim().length > 0
+              && !item.isSharedSpace
+              && item.memberStatus === 'active'
+              && item.lifecycleState !== 'deleted'
+            ))
+            .map((item) => item.workspaceId),
+        );
+        const selectedWorkspaceId = selectedSpace?.workspaceId?.trim();
+        const defaultWorkspaceId = defaultSelectionRef.current?.workspaceId?.trim();
+        const selectedIsMissing = Boolean(
+          selectedWorkspaceId && !activeWorkspaceIds.has(selectedWorkspaceId),
+        );
+        const defaultIsMissing = Boolean(
+          defaultWorkspaceId && !activeWorkspaceIds.has(defaultWorkspaceId),
+        );
+        if (!selectedIsMissing && !defaultIsMissing) return;
+
+        if (defaultIsMissing) {
+          defaultSelectionActiveRef.current = false;
+          defaultSelectionRef.current = null;
+        }
+        if (selectedIsMissing) {
+          setSelectedSpace(null);
+          try {
+            localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+          } catch { /* ignore */ }
+          window.dispatchEvent(new Event('od:folder-context-changed'));
+          onClearProjectSelection?.();
+        }
+      })
+      .catch(() => {
+        // Keep the current selection while the directory is unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    enableProjectSelection,
+    onClearProjectSelection,
+    selectedSpace?.workspaceId,
+    defaultSelectedProject?.workspaceId,
+  ]);
 
   useEffect(() => {
     function invalidateFolderTrees() {
@@ -498,7 +574,7 @@ export function WorkingDirPicker({
                       const rootSelected = isSelected && !selectedSpace?.folderId;
                       const personal = isPersonalWorkspace(item);
                       const children = folderState?.status === 'ready'
-                        ? descendantsOf(folderState.folders, null)
+                        ? descendantsOf(folderState.folders, '')
                         : [];
 
                       function renderFolder(folder: ProjectFolderNode, depth: number) {
@@ -548,7 +624,7 @@ export function WorkingDirPicker({
                               title={item.workspaceName}
                               onClick={() => (personal ? selectPersonalRoot() : selectSpace(item))}
                             >
-                              <Icon name={personal ? 'user' : 'layers-filled'} size={14} className={styles.itemIcon} />
+                              <Icon name={personal ? 'users' : 'layers-filled'} size={14} className={styles.itemIcon} />
                               <span>{item.workspaceName}</span>
                               {rootSelected ? (
                                 <Icon name="check" size={13} className={styles.itemActiveIcon} />

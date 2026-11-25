@@ -2714,18 +2714,31 @@ export function ProjectView({
     projectCollab.writerAuthority,
     readOnlyFocusProjectId,
   );
-  // The share entry already knows this is a received project before the first
-  // collab poll. Start in preview layout while that poll is pending; a settled
-  // writer verdict still wins over a stale history hint.
-  const openingSharedLayoutRef = useRef({ projectId: project.id, pending: initialSharedWithMe });
-  if (openingSharedLayoutRef.current.projectId !== project.id) {
-    openingSharedLayoutRef.current = { projectId: project.id, pending: initialSharedWithMe };
+  // A shared task can be identified before the first collaboration response
+  // whether opened from the project list or from a received share. Keep Chat
+  // hidden during that first check, without restarting the layout on refresh.
+  const initialWriterCheckRef = useRef({ projectId: project.id, settled: false });
+  if (initialWriterCheckRef.current.projectId !== project.id) {
+    initialWriterCheckRef.current = { projectId: project.id, settled: false };
   }
   if (projectCollab.writerAuthority !== 'pending') {
-    openingSharedLayoutRef.current.pending = false;
+    initialWriterCheckRef.current.settled = true;
   }
-  const workspaceFocused = stableReadOnlyFocus || workspaceFocusRequested
-    || openingSharedLayoutRef.current.pending;
+  const taskVisibility = resolvedProjectScope && 'visibility' in resolvedProjectScope
+    ? resolvedProjectScope.visibility
+    : project.workspaceVisibility;
+  const teamTask = taskVisibility === 'team' || (
+    taskVisibility === undefined
+    && projectRunWorkspaceContext?.workspaceType === 'team'
+    && projectCollab.viewerOnly
+  );
+  const openingSharedPreview = !initialWriterCheckRef.current.settled && (
+    initialSharedWithMe
+    || projectCollab.isSharedNonOwner
+    || (teamTask && !projectCollab.isEffectiveOwner)
+  );
+  const readOnlyPreview = stableReadOnlyFocus || openingSharedPreview;
+  const workspaceFocused = readOnlyPreview || workspaceFocusRequested;
   const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
     () => initialDesignFilesCollapsed ? project.id : null,
   );
@@ -2755,6 +2768,7 @@ export function ProjectView({
   // chat pane stays mounted/visible until the `.split` width transition
   // actually finishes — see the sync effect near the ResizeObserver below.
   const [chatSlotHidden, setChatSlotHidden] = useState(workspaceFocused);
+  const hideChatSlot = readOnlyPreview || chatSlotHidden;
   const [chatTransitionSettled, setChatTransitionSettled] = useState(true);
   const previousChatFocusRef = useRef(workspaceFocused);
   const [commentInspectorActive, setCommentInspectorActive] = useState(false);
@@ -2948,6 +2962,10 @@ export function ProjectView({
   const [activeFileContextActivation, setActiveFileContextActivation] = useState<{ path: string; revision: number } | null>(null);
   const handleFileContextActivate = useCallback((path: string) => setActiveFileContextActivation(previous => ({ path, revision: (previous?.revision ?? 0) + 1 })), []);
   const tabsLoadedRef = useRef(false);
+  const tabsEditedDuringHydrationRef = useRef<{
+    state: OpenTabsState;
+    closedIds: Set<string>;
+  } | null>(null);
   const tabsHydratedFromSavedStateRef = useRef(false);
   const [tabsHydrationVersion, setTabsHydrationVersion] = useState(0);
   const hasAppliedInitialPrimaryOpenRef = useRef(false);
@@ -3752,6 +3770,7 @@ export function ProjectView({
     let cancelled = false;
     const requestWorkspaceContext = projectRunWorkspaceContextRef.current;
     tabsLoadedRef.current = false;
+    tabsEditedDuringHydrationRef.current = null;
     tabsHydratedFromSavedStateRef.current = false;
     hasAppliedInitialPrimaryOpenRef.current = false;
     setOpenTabsState({ tabs: [], active: null });
@@ -3760,6 +3779,7 @@ export function ProjectView({
         reconcileNewerCacheToDaemon: projectTabsCanPersistToDaemonRef.current,
       });
       if (cancelled) return;
+      const pendingEdits = tabsEditedDuringHydrationRef.current;
       const routeActive = routeFileNameRef.current;
       let nextState = routeActive
         ? {
@@ -3770,6 +3790,30 @@ export function ProjectView({
             active: routeActive,
           }
         : state;
+      if (pendingEdits) {
+        // Files can be opened before the tabs read finishes. Restore the other
+        // saved tabs around the live selection so the active viewer stays mounted.
+        const { state: edited, closedIds } = pendingEdits;
+        const editedTabs = new Set(edited.tabs);
+        let editedIndex = 0;
+        const restoredTabs = [...new Set(state.tabs)]
+          .filter(tab => !closedIds.has(tab))
+          .map(tab => editedTabs.has(tab) ? edited.tabs[editedIndex++]! : tab);
+        const browserTabs = new Map(
+          (state.browserTabs ?? [])
+            .filter(tab => !closedIds.has(tab.id))
+            .map(tab => [tab.id, tab]),
+        );
+        for (const tab of edited.browserTabs ?? []) browserTabs.set(tab.id, tab);
+        nextState = {
+          ...state,
+          active: edited.active,
+          tabs: [...restoredTabs, ...edited.tabs.slice(editedIndex)],
+          ...(state.browserTabs || browserTabs.size > 0
+            ? { browserTabs: [...browserTabs.values()] }
+            : {}),
+        };
+      }
       const routeChangesSavedState = Boolean(
         routeActive
         && (
@@ -3777,7 +3821,7 @@ export function ProjectView({
           || !state.tabs.includes(routeActive)
         ),
       );
-      if (routeActive && routeChangesSavedState) {
+      if (pendingEdits || routeChangesSavedState) {
         nextState = cacheTabsLocally(
           project.id,
           nextState,
@@ -3791,7 +3835,8 @@ export function ProjectView({
           );
         }
       }
-      tabsHydratedFromSavedStateRef.current = state.hasSavedState === true;
+      tabsHydratedFromSavedStateRef.current = pendingEdits !== null || state.hasSavedState === true;
+      tabsEditedDuringHydrationRef.current = null;
       setOpenTabsState(nextState);
       tabsLoadedRef.current = true;
       setTabsHydrationVersion((version) => version + 1);
@@ -3832,7 +3877,19 @@ export function ProjectView({
   const persistTabsState = useCallback(
     (next: OpenTabsState) => {
       setOpenTabsState(next);
-      if (!tabsLoadedRef.current) return;
+      if (!tabsLoadedRef.current) {
+        const previous = tabsEditedDuringHydrationRef.current;
+        const closedIds = previous?.closedIds ?? new Set<string>();
+        if (previous) {
+          const nextIds = new Set([...next.tabs, ...(next.browserTabs ?? []).map(tab => tab.id)]);
+          const previousIds = [...previous.state.tabs, ...(previous.state.browserTabs ?? []).map(tab => tab.id)];
+          for (const id of previousIds) {
+            if (!nextIds.has(id)) closedIds.add(id);
+          }
+        }
+        tabsEditedDuringHydrationRef.current = { state: next, closedIds };
+        return;
+      }
       // Immediate, cheap, synchronous — keeps the cache canonical for reload.
       const stamped = cacheTabsLocally(
         project.id,
@@ -7520,7 +7577,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               effectiveSelectedAgentChoice?.model,
             )
           : configuredApiModelLabel(config);
-      const preTurnFileNames = projectFiles.map((f) => f.name);
+      const preTurnFileNames = [...new Set([
+        ...projectFiles.map((file) => file.name),
+        ...runAttachments.map((attachment) => attachment.path),
+      ])];
       const assistantId = meta?.assistantMessageId ?? randomUUID();
       const assistantMsg: ChatMessage = {
         id: assistantId,
@@ -11603,9 +11663,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
           className={[
             'split-chat-slot',
             splitStyles.chatSlot,
-            chatSlotHidden ? 'split-chat-slot-hidden' : '',
+            hideChatSlot ? 'split-chat-slot-hidden' : '',
           ].filter(Boolean).join(' ')}
-          aria-hidden={chatSlotHidden || undefined}
+          aria-hidden={hideChatSlot || undefined}
         >
           {activeConversationId || conversationLoadError || emptyConversationReadOnlySettled ? (
             <ChatPane

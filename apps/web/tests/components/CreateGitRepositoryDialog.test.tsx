@@ -17,16 +17,24 @@ const workspaceContext = {
   workspaceKind: 'normal',
 } as WorkspaceCollabContext;
 
+const personalRepository = {
+  id: 'gitrepo-1',
+  workspaceId: 'shared-space-user',
+  repositoryUrl: 'https://gitlab.example.com/user/server.git',
+  branch: 'main',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-01T00:00:00.000Z',
+};
+
 function renderDialog(props: Partial<Parameters<typeof CreateGitRepositoryDialog>[0]> = {}) {
   return render(
     <I18nProvider initial="zh-CN">
       <CreateGitRepositoryDialog
-        teamId="team-1"
+        teamId={null}
         isTeamProject={false}
         workspaceContext={workspaceContext}
-        existingRepositories={[]}
         onClose={vi.fn()}
-        onCreated={vi.fn()}
+        onChanged={vi.fn()}
         {...props}
       />
     </I18nProvider>,
@@ -40,71 +48,96 @@ afterEach(() => {
 });
 
 describe('CreateGitRepositoryDialog', () => {
-  it('treats a configured shared or team repository branch as a duplicate', async () => {
+  it('excludes the project scope when the current workspace is the shared space', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git') {
-        return Response.json({ ok: true, branches: ['main', 'feature/one'] });
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [personalRepository] });
       }
-      if (url.includes('/git-refs/check?')) {
-        return Response.json({ code: 0, data: { available: true } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog({
+      teamId: 'team-1',
+      isTeamProject: true,
+      workspaceName: 'Shared Space',
+      workspaceContext: {
+        ...workspaceContext,
+        isSharedSpace: true,
+      } as WorkspaceCollabContext,
+    });
+
+    await screen.findByDisplayValue('main');
+    expect(screen.queryByRole('tab', { name: '项目' })).toBeNull();
+    expect(screen.queryByText('所属项目')).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/git-refs')))
+      .toBe(false);
+  });
+
+  it('treats a configured personal repository branch as a duplicate', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [personalRepository] });
+      }
+      if (
+        url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fuser%2Fserver.git'
+      ) {
+        return Response.json({ ok: true, branches: ['main', 'feature/one'] });
       }
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
     const onClose = vi.fn();
-    const onCreated = vi.fn();
+    const onChanged = vi.fn();
 
-    renderDialog({
-      isTeamProject: true,
-      existingRepositories: [{
-        repositoryUrl: 'https://gitlab.example.com/team/server.git',
-        branch: 'feature/one',
-      }],
-      onClose,
-      onCreated,
-    });
+    renderDialog({ onClose, onChanged });
 
-    fireEvent.change(screen.getByLabelText('仓库地址'), {
-      target: { value: 'https://gitlab.example.com/team/server.git' },
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
+    fireEvent.change(screen.getByLabelText('仓库地址', { selector: '#git-repository-url-new' }), {
+      target: { value: 'https://gitlab.example.com/user/server.git' },
     });
-    fireEvent.change(screen.getByLabelText('分支'), {
-      target: { value: 'feature/one' },
+    const branchSelect = await waitFor(() => {
+      const element = screen.getByLabelText('分支', { selector: '#git-repository-branch-new' }) as HTMLSelectElement;
+      expect(element.disabled).toBe(false);
+      return element;
     });
+    fireEvent.change(branchSelect, { target: { value: 'main' } });
 
     expect(await screen.findByText('该仓库和分支已存在')).toBeTruthy();
-    expect((screen.getByRole('button', { name: '创建' }) as HTMLButtonElement).disabled)
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled)
       .toBe(true);
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST'))
       .toHaveLength(0);
-    expect(onCreated).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('allows creating a repository branch that was only suggested remotely', async () => {
+  it('creates a personal repository without closing the picker dialog', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (!init?.method && url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
       if (
         !init?.method
-        && url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fteam%2Fserver.git'
+        && url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fuser%2Fserver.git'
       ) {
         return Response.json({ ok: true, branches: ['feature/remote'] });
       }
       if (init?.method === 'POST' && url === '/api/git/repository-options') {
         expect(JSON.parse(String(init?.body))).toEqual({
-          repositoryUrl: 'https://gitlab.example.com/team/server.git',
+          repositoryUrl: 'https://gitlab.example.com/user/server.git',
           branch: 'feature/remote',
         });
         return Response.json({
           ok: true,
           repository: {
-            id: 'gitrepo-1',
-            workspaceId: 'shared-space-team',
-            repositoryUrl: 'https://gitlab.example.com/team/server.git',
+            ...personalRepository,
+            id: 'gitrepo-2',
             branch: 'feature/remote',
-            createdAt: '2026-01-01T00:00:00.000Z',
-            updatedAt: '2026-01-01T00:00:00.000Z',
           },
         });
       }
@@ -112,30 +145,71 @@ describe('CreateGitRepositoryDialog', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const onClose = vi.fn();
-    const onCreated = vi.fn();
+    const onChanged = vi.fn();
 
-    renderDialog({ onClose, onCreated });
+    renderDialog({ onClose, onChanged });
 
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
     fireEvent.change(screen.getByLabelText('仓库地址'), {
-      target: { value: 'https://gitlab.example.com/team/server.git' },
+      target: { value: 'https://gitlab.example.com/user/server.git' },
     });
-    await waitFor(() => {
-      const option = document.querySelector<HTMLButtonElement>(
-        '#create-git-repository-branch-options option',
-      );
-      expect(option?.value).toBe('feature/remote');
+    const branchSelect = await waitFor(() => {
+      const element = screen.getByLabelText('分支') as HTMLSelectElement;
+      expect(element.disabled).toBe(false);
+      return element;
     });
-    fireEvent.change(screen.getByLabelText('分支'), {
-      target: { value: 'feature/remote' },
-    });
+    fireEvent.change(branchSelect, { target: { value: 'feature/remote' } });
 
-    const saveButton = screen.getByRole('button', { name: '创建' }) as HTMLButtonElement;
+    const saveButton = screen.getByRole('button', { name: '保存' }) as HTMLButtonElement;
     expect(saveButton.disabled).toBe(false);
     await act(async () => {
       fireEvent.click(saveButton);
     });
 
-    expect(onCreated).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('clears a stale branch after refreshing remote branches', async () => {
+    let branchRequestCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (!init?.method && url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (
+        !init?.method
+        && url === '/api/git/remote-branches?url=https%3A%2F%2Fgitlab.example.com%2Fuser%2Fserver.git'
+      ) {
+        branchRequestCount += 1;
+        return Response.json({
+          ok: true,
+          branches: branchRequestCount === 1 ? ['main'] : ['feature/next'],
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog();
+    fireEvent.click(await screen.findByRole('button', { name: '添加仓库' }));
+    fireEvent.change(screen.getByLabelText('仓库地址'), {
+      target: { value: 'https://gitlab.example.com/user/server.git' },
+    });
+
+    const branchSelect = await waitFor(() => {
+      const element = screen.getByLabelText('分支') as HTMLSelectElement;
+      expect(element.disabled).toBe(false);
+      return element;
+    });
+    fireEvent.change(branchSelect, { target: { value: 'main' } });
+    expect((screen.getByLabelText('分支') as HTMLSelectElement).value).toBe('main');
+
+    fireEvent.click(screen.getByRole('button', { name: '重新获取分支' }));
+    await waitFor(() => {
+      expect((screen.getByLabelText('分支') as HTMLSelectElement).value).toBe('');
+    });
+    expect((screen.getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled)
+      .toBe(true);
   });
 });

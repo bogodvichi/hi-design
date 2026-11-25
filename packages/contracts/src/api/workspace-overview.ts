@@ -1,0 +1,64 @@
+import type { CollabMemberRole } from './collab.js';
+import type { ProjectFileKind } from './files.js';
+
+/** Published alongside task files so references survive an explicit rename and edit in one version. */
+export interface WorkspaceOverviewFileMove {
+  id: string;
+  from: string;
+  to: string | null;
+}
+
+export type WorkspaceOverviewFileKind = ProjectFileKind | 'stylesheet';
+
+interface OverviewNode {
+  id: string;
+  parentId: string | null;
+  name: string;
+}
+
+export type WorkspaceOverviewItem = OverviewNode & (
+  | { kind: 'folder'; sourceId?: never; linkedAt?: never }
+  | { kind: 'reference'; sourceId: string; linkedAt: number }
+);
+
+export type WorkspaceOverviewSourceNode = OverviewNode & { kind: 'folder' | 'conversation'; taskId?: string };
+
+export interface WorkspaceOverviewSource {
+  id: string;
+  taskId: string;
+  conversation?: string;
+  name: string;
+  path: string;
+  fileKind: WorkspaceOverviewFileKind;
+  updatedAt: number;
+  updated: boolean;
+  /** Current published task version, including changes to supporting files. */
+  publishedVersion?: number;
+  preview: 'html' | 'media' | 'text' | 'unsupported';
+}
+
+export interface WorkspaceOverviewResponse {
+  revision: number;
+  role: CollabMemberRole;
+  canEdit: boolean;
+  items: WorkspaceOverviewItem[];
+  folderSequence: number;
+  sources: WorkspaceOverviewSource[];
+}
+
+export interface WorkspaceOverviewSaveRequest {
+  revision: number;
+  requestId: string;
+  items: WorkspaceOverviewItem[];
+  folderSequence: number;
+}
+
+export const workspaceOverviewApiPath = (workspaceId: string) =>
+  `/api/hdw/api/workspaces/${encodeURIComponent(workspaceId)}/overview`;
+
+export function validOverviewPath(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 2048
+    && !/[\\\x00-\x1f\x7f]/u.test(value)
+    && value.split('/').every(part => part.length > 0 && !part.startsWith('.') && part !== 'node_modules')
+    && !value.endsWith('.artifact.json');
+}

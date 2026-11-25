@@ -14,6 +14,7 @@ import type { TeamProject, WorkspaceCollabContext, WorkspaceDirectoryItem } from
 import { navigate } from '../router';
 import { createPortal } from 'react-dom';
 import { getStoredUsername } from '../auth/auth';
+import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { getTeamMemberId } from '../utils/deterministicId';
 import { Icon, type IconName } from './Icon';
 import { RemixIcon } from './RemixIcon';
@@ -25,6 +26,7 @@ import { avatarColorForDisplayName } from '../utils/avatarColor';
 import { FolderCardMenu } from './FolderCardMenu';
 import { ShareFolderDialog } from './ShareFolderDialog';
 import { ProjectConfigDialog } from './ProjectConfigDialog';
+import { openIrdmsProject } from './irdmsLaunch';
 import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
@@ -143,6 +145,7 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [projectConfigRefreshKey, setProjectConfigRefreshKey] = useState(0);
   const [projectMutationMode, setProjectMutationMode] = useState<'change' | 'link' | null>(null);
+  const [irdmsOpening, setIrdmsOpening] = useState(false);
   const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
   const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
   const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
@@ -299,6 +302,36 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
     return () => { cancelled = true; };
   }, [teamId]);
 
+  // The directory projection carries the IRDMS classification, but the bound
+  // project number lives on the team detail payload. Fetch it only for IRDMS
+  // workspaces so the subtitle can expose the copy affordance.
+  useEffect(() => {
+    if (!teamId || teamWorkspaceContext?.workspaceKind !== 'irdms') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/hdw/api/team/${encodeURIComponent(teamId)}`, { cache: 'no-store' });
+        const body = await res.json().catch(() => null) as {
+          code?: unknown;
+          data?: { irdms_project_id?: unknown };
+        } | null;
+        if (cancelled || !res.ok || body?.code !== 0) return;
+        const irdmsProjectId = typeof body.data?.irdms_project_id === 'string'
+          ? body.data.irdms_project_id.trim()
+          : '';
+        if (!irdmsProjectId || cancelled) return;
+        setTeamWorkspaceContext((current) => (
+          current && current.workspaceId === teamId
+            ? { ...current, irdmsProjectId }
+            : current
+        ));
+      } catch {
+        // The number is an enhancement; keep the subtitle usable if it cannot load.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [teamId, teamWorkspaceContext?.workspaceKind]);
+
   async function refreshWorkspaceAfterProjectMutation(next: {
     workspaceName?: string;
     workspaceKind: 'irdms' | 'normal';
@@ -379,6 +412,30 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
     setProjectConfigRefreshKey((current) => current + 1);
   }
 
+  async function openProjectNumber() {
+    if (!projectNumber || irdmsOpening) return;
+    setIrdmsOpening(true);
+    try {
+      const opened = await openIrdmsProject(projectNumber);
+      if (!opened) {
+        notifyToast({ message: t('projectConfig.openProjectFailed'), tone: 'error' });
+      }
+    } catch {
+      notifyToast({ message: t('projectConfig.openProjectFailed'), tone: 'error' });
+    } finally {
+      setIrdmsOpening(false);
+    }
+  }
+
+  async function copyProjectNumber() {
+    if (!projectNumber) return;
+    const copied = await copyToClipboard(projectNumber);
+    notifyToast({
+      message: t(copied ? 'teamSpace.projectNumberCopied' : 'teamSpace.projectNumberCopyFailed'),
+      tone: copied ? 'success' : 'default',
+    });
+  }
+
   function titleFallback() {
     return t('teamSpace.defaultTitle');
   }
@@ -413,6 +470,9 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   }
  const workspaceSubtitleKey =
    teamWorkspaceContext?.workspaceKind === 'irdms' ? 'newTeam.tabIrdms' : 'newTeam.tabOther';
+ const projectNumber = teamWorkspaceContext?.workspaceKind === 'irdms'
+   ? teamWorkspaceContext.irdmsProjectId?.trim() ?? ''
+   : '';
 
  if (loading) {
     return (
@@ -427,10 +487,32 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
      <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
-         <h1 id="team-space-title" className={styles.title}>{title}</h1>
+          <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
          <span className={styles.subtitle}>
            <span className={styles.dot} aria-hidden />
            {t(workspaceSubtitleKey)}
+           {projectNumber ? (
+             <span className={styles.projectNumberGroup}>
+               <button
+                 type="button"
+                 className={styles.projectNumberLink}
+                 onClick={() => void openProjectNumber()}
+                 disabled={irdmsOpening}
+                 aria-label={`${t('teamSpace.projectNumber')} ${projectNumber}`}
+               >
+                 {projectNumber}
+               </button>
+               <button
+                 type="button"
+                 className={styles.projectNumberCopyButton}
+                 onClick={() => void copyProjectNumber()}
+                 aria-label={t('teamSpace.copyProjectNumber')}
+                 title={t('teamSpace.copyProjectNumber')}
+               >
+                 <Icon name="copy" size={13} aria-hidden />
+               </button>
+             </span>
+           ) : null}
          </span>
        </div>
      <div className={styles.headerActions}>
@@ -2073,7 +2155,7 @@ export function FolderView({ teamId, folderId, onCreateTask, designSystems = [],
       ]} />
       <header className={`${styles.header} ${styles.secondaryHeader}`}>
         <div className={styles.titleBlock}>
-          <h1 id="folder-view-title" className={styles.title}>{title}</h1>
+          <h1 id="folder-view-title" className={styles.title} title={title}>{title}</h1>
       </div>
     <div className={styles.headerActions}>
        {teamId ? <button type="button" className={styles.outlineBtn} onClick={() => navigate({ kind: 'home', view: 'team-space', teamId, tab: 'deliverables' })}>

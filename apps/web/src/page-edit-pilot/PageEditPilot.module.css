@@ -1,0 +1,230 @@
+:global(.viewer-body):has(> .pilot) { overflow: clip; }
+
+.pilot {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: clip;
+  background: var(--bg-panel);
+  color: var(--text);
+  font-size: 13px;
+  container-type: inline-size;
+}
+
+.toolbarTitle, .toolbarActions, .actions, .fieldHeading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, 1fr);
+  align-items: center;
+  min-height: 46px;
+  padding: 4px 10px;
+  gap: 6px 10px;
+  border-bottom: 1px solid var(--content-divider);
+}
+
+.toolbarTitle { min-width: 0; }
+.toolbarTitle strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.toolbarActions {
+  justify-self: end;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.canvasControls, .canvasDimensions, .canvasZoom, .customZoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.canvasControls {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.canvasDimensions { flex-wrap: wrap; }
+.canvasDimensions select, .canvasDimensions input { min-height: 30px; padding-block: 3px; }
+.canvasDimensions select { width: auto; max-width: 144px; }
+.canvasDimensions .canvasDimension { width: 68px; font-variant-numeric: tabular-nums; }
+.canvasZoom { flex: none; gap: 0; }
+.canvasZoom button { min-height: 32px; height: 32px; }
+.canvasZoom .zoomValue { min-width: 64px; padding-inline: 5px; gap: 2px; font-variant-numeric: tabular-nums; }
+.customZoom input { min-width: 0; }
+
+.toolbarActions button, .actions button { height: 32px; min-height: 32px; }
+.actions { flex-wrap: wrap; }
+.controlHint, .hint, .computed { color: var(--text-muted); font-size: 12px; }
+.controlHint { white-space: nowrap; }
+.controlHint kbd {
+  display: inline-block;
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font: inherit;
+}
+
+.body {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--layers-width) minmax(0, 1fr) var(--inspector-width);
+}
+
+.dock {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+
+.layers, .inspector {
+  min-width: 0;
+  overflow: auto;
+  overflow-x: hidden;
+  background: var(--bg-panel);
+  padding: 10px;
+}
+
+.layers { border-inline-end: 1px solid var(--content-divider); }
+.toolbarActions .layersToggle { display: none; }
+.dock > :global(.split-resize-handle)::before { inset-inline: -3px; }
+.dock > :global(.split-resize-handle):focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.layers > input { width: 100%; margin-bottom: 8px; }
+.inspector { border-inline-start: 1px solid var(--content-divider); }
+.layers h3, .inspector h3 {
+  font-size: 13px;
+  color: var(--text-strong);
+  margin: 0 0 10px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.canvas { display: flex; min-width: 0; min-height: 0; background: var(--bg-subtle); overflow: auto; }
+.viewportClip { flex: none; overflow: hidden; }
+.canvas:not([data-canvas-view="fill"]) > .viewportClip { margin: auto; }
+.viewport { position: relative; isolation: isolate; width: 100%; height: 100%; transform-origin: top left; }
+.viewport > iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: var(--bg-panel); }
+.canvas:not([data-interacting="true"]) iframe[data-testid="page-pilot-selection-frame"] { z-index: 1; }
+.canvas:not([data-interacting="true"]) iframe[data-testid="page-pilot-runtime-frame"] { pointer-events: none; }
+.canvas[data-interacting="true"] iframe[data-testid="page-pilot-selection-frame"],
+.canvas[data-selection-ready="false"] iframe[data-testid="page-pilot-selection-frame"] { visibility: hidden; pointer-events: none; }
+
+.sections, .field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.sections { gap: 12px; }
+.field { margin-block: 0 4px; }
+.fieldHeading { justify-content: space-between; min-height: 24px; min-width: 0; overflow-wrap: anywhere; }
+.fieldHeading .reset { flex-shrink: 0; height: 24px; min-height: 24px; font-size: 12px; }
+.valueRow { display: grid; grid-template-columns: minmax(67px, max-content) minmax(0, 1fr); align-items: center; gap: 6px; }
+.valueRow select { width: 84px; min-width: 0; padding-inline-start: 7px; }
+:lang(zh) .valueRow select { width: 70px; }
+.valueRow[data-mode="fit"] select { width: 124px; }
+.valueRow[data-mode="fill"] select { width: 109px; }
+.field .copyInput {
+  --copy-input-insets: calc(2 * (var(--spacing-8, 8px) + var(--stroke-thin, 1px)));
+  box-sizing: border-box;
+  field-sizing: content;
+  line-height: 20px;
+  min-block-size: calc(1lh + var(--copy-input-insets));
+  max-block-size: calc(5lh + var(--copy-input-insets));
+  overflow-y: auto;
+  resize: none;
+}
+.inputControl, .colorControl { min-width: 0; }
+.inputControl input, .colorControl input:not([type="color"]) { width: 100%; min-width: 0; }
+.colorControl { position: relative; display: flex; align-items: center; }
+.colorControl input:not([type="color"]) { padding-inline-start: 33px; }
+.colorSwatch {
+  position: absolute;
+  z-index: 1;
+  inset-inline-start: 8px;
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.colorSwatch:focus-within { outline: 2px solid var(--text-soft); outline-offset: 1px; }
+.colorSwatch input[type="color"] { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.computed { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.token { min-width: 0; padding-block: 4px; }
+.token .hint { display: block; overflow-wrap: anywhere; }
+.hint { margin: 0; }
+.error, .status { color: var(--danger); font-size: 12px; }
+.status { padding: 7px 10px; border-bottom: 1px solid var(--content-divider); }
+
+.variableTrigger.variableTrigger, .variableOption.variableOption { min-width: 0; justify-content: space-between; }
+.variableTrigger > span, .variableOption > span, .variableOption > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.variablePopup {
+  position: fixed;
+  z-index: 1200;
+  width: max-content;
+  min-width: min(212px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: min(300px, 60vh);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-md);
+}
+.variableOptions { overflow: auto; min-height: 0; }
+.variableOption.variableOption { display: flex; width: 100%; gap: 12px; }
+.variableOption small { color: var(--text-muted); }
+
+.pilot[data-compact-layers="true"] .body { grid-template-columns: minmax(0, 1fr) var(--inspector-width); }
+.pilot[data-compact-layers="true"] .layersDock { display: none; }
+.pilot[data-compact-layers="true"] .toolbarActions .layersToggle { display: inline-flex; }
+.pilot[data-compact-layers="true"] .body[data-layers-open="true"] .layersDock {
+  display: grid;
+  position: absolute;
+  z-index: 46;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: min(var(--layers-width), 100%);
+  box-shadow: var(--shadow-md);
+}
+
+.pilot .body[data-stacked-inspector="true"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 45%) minmax(0, 1fr);
+}
+.body[data-stacked-inspector="true"] .inspectorDock {
+  justify-self: end;
+  width: min(100%, var(--inspector-width));
+}
+.body[data-stacked-inspector="true"] .inspector {
+  border-inline-start: 0;
+  border-top: 1px solid var(--content-divider);
+}
+
+@container (max-width: 1000px) {
+  .controlHint span { display: none; }
+}
+
+@container (max-width: 880px) {
+  .toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, max-content); }
+}
+
+@container (max-width: 670px) {
+  .toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, max-content); }
+  .toolbarActions { grid-column: 2; grid-row: 1; }
+  .canvasControls { grid-column: 1 / -1; justify-self: center; }
+}
+
+@container (max-width: 420px) {
+  .controlHint { display: none; }
+}

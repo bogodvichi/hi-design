@@ -1,3 +1,5 @@
+import type { ProjectFileTextPatch } from '@open-design/contracts';
+
 export type ManualEditKind = 'text' | 'link' | 'image' | 'container' | 'token';
 
 export interface ManualEditRect {
@@ -122,8 +124,8 @@ export interface ManualEditHistoryEntry {
   id: string;
   label: string;
   patch: ManualEditPatch;
-  beforeSource: string;
-  afterSource: string;
+  forward: ProjectFileTextPatch;
+  inverse: ProjectFileTextPatch;
   createdAt: number;
 }
 

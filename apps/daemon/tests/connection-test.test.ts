@@ -275,12 +275,14 @@ describe('POST /api/provider/models', () => {
           {
             id: 'gpt-4o-mini',
             object: 'model',
+            input_modalities: ['text'],
             metadata: { cost: 'low', capability: 'standard' },
             enabled: false,
           },
           {
             id: 'gpt-4o',
             object: 'model',
+            modalities: { input: ['text', 'image'] },
             metadata: { cost: 'medium', capability: 'advanced' },
             default: true,
           },
@@ -316,11 +318,13 @@ describe('POST /api/provider/models', () => {
         {
           id: 'gpt-4o-mini',
           label: 'gpt-4o-mini',
+          supportsImageInput: false,
           metadata: { cost: 'low', capability: 'standard' },
         },
         {
           id: 'gpt-4o',
           label: 'gpt-4o',
+          supportsImageInput: true,
           metadata: { cost: 'medium', capability: 'advanced' },
         },
       ],

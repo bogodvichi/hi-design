@@ -243,6 +243,23 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     expect(clickMessages[0].clickedDescendant).toBeUndefined();
   });
 
+  it('marks empty generated layout as blank without changing what can be annotated', () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<div id="blank" data-od-id="path-0"></div><p id="copy" data-od-id="path-1">Copy</p>',
+      'comment',
+      ['#blank', '#copy'],
+    );
+
+    win.document.getElementById('blank')!.click();
+    win.document.getElementById('copy')!.click();
+
+    const targets = postedMessages(parentPostMessage, 'od:comment-target');
+    expect(targets).toHaveLength(2);
+    expect(targets[0]).toMatchObject({ elementId: 'path-0', blankArea: true });
+    expect(targets[1]).toMatchObject({ elementId: 'path-1' });
+    expect(targets[1]).not.toHaveProperty('blankArea');
+  });
+
   it('refreshes the active comment target when its text node mutates after picking it', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<main data-od-id="hero">Draft copy</main>',

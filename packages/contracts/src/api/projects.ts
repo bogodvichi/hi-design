@@ -1,3 +1,4 @@
+import type { WorkspaceOverviewFileMove } from './workspace-overview.js';
 import type { ChatMessage, ChatRunStatus, ChatSessionMode } from './chat.js';
 import type { OrchestratorWorkspace } from './workspaces.js';
 import type {
@@ -223,6 +224,7 @@ export interface ProjectDefaultGitBranch {
 export type ProjectGitWorktreeState = 'pending' | 'switching' | 'active';
 
 export interface ProjectMetadata {
+  overviewFileMoves?: WorkspaceOverviewFileMove[];
   /** Source-tracked copies of project-library materials already brought into this session. */
   libraryReferences?: import('./workspace-library.js').WorkspaceLibraryReference[];
   kind: ProjectKind;

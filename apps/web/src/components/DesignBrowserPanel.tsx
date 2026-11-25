@@ -51,6 +51,7 @@ import type {
   ChatCommentAttachment,
   PreviewAnnotationStyle,
   PreviewComment,
+  PreviewCommentStatus,
   PreviewCommentTarget,
 } from '../types';
 import {
@@ -85,6 +86,7 @@ import { BoardComposerPopover } from './BoardComposerPopover';
 import { PreviewDrawOverlay } from './PreviewDrawOverlay';
 import { RemixIcon } from './RemixIcon';
 import { useProjectCollabContext } from '../collab/collab-context';
+import { currentUserDirectoryEntry } from '../collab/useTeamMembers';
 
 export {
   removeDesignBrowserProjectCache,
@@ -286,6 +288,7 @@ interface DesignBrowserPanelProps {
   onPageInfoChange?: (info: BrowserPageInfo) => void;
   previewComments?: PreviewComment[];
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string) => Promise<PreviewComment | null>;
+  onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onAddImageToChat?: (attachment: ChatAttachment) => void;
@@ -930,6 +933,7 @@ export function DesignBrowserPanel({
   previewComments = EMPTY_PREVIEW_COMMENTS,
   onSavePreviewComment,
   onRemovePreviewComment,
+  onChangeCommentStatus,
   onSendBoardCommentAttachments,
   onAddImageToChat,
   onRequestBrowserUsePrompt,
@@ -2257,7 +2261,9 @@ export function DesignBrowserPanel({
     if (!note) return;
     setSendingComment(true);
     try {
-      const saved = await onSavePreviewComment(browserTargetFromSnapshot(activeCommentTarget), note, false);
+      const saved = await onSavePreviewComment(
+        browserTargetFromSnapshot(activeCommentTarget), note, false, activeSavedComment?.id,
+      );
       if (saved) {
         setActivePreviewCommentId(saved.id);
         setCommentDraft(saved.note);
@@ -2337,6 +2343,8 @@ export function DesignBrowserPanel({
     previewCommentAuthorId(workspaceContext, collab.member?.memberId),
     collab.enabled || workspaceContext?.isSharedSpace === true,
   );
+  const canManageBrowserComment = canDeleteBrowserComment || collab.isOwner;
+  const currentCommentAuthor = currentUserDirectoryEntry(workspaceContext);
   const commentComposer = activeTool === 'comment' && activeCommentTarget ? (
     <BoardComposerPopover
       target={activeCommentTarget}
@@ -2352,13 +2360,28 @@ export function DesignBrowserPanel({
       onRemoveMember={() => {}}
       onDeleteComment={onRemovePreviewComment}
       canDeleteComment={canDeleteBrowserComment}
+      canEditComment={!activeSavedComment || Boolean(onSavePreviewComment && canDeleteBrowserComment)}
+      canChangeCommentStatus={canManageBrowserComment}
+      onChangeCommentStatus={onChangeCommentStatus}
+      currentAuthorDisplayName={currentCommentAuthor?.displayName}
+      currentAuthorAvatarUrl={currentCommentAuthor?.avatarUrl}
+      currentAuthorMemberId={currentCommentAuthor?.memberId}
+      canSendToAgent={!activeSavedComment || canManageBrowserComment}
+      onSendComment={onSendBoardCommentAttachments ? async (comment) => {
+        setSendingComment(true);
+        try {
+          await onSendBoardCommentAttachments(commentsToAttachments([comment]));
+        } finally {
+          setSendingComment(false);
+        }
+      } : undefined}
       existingImages={(activeSavedComment?.attachments ?? []).map((attachment) => ({
         url: projectRawUrl(projectId, attachment.path, workspaceContext),
         name: attachment.name,
       }))}
       sending={sendingComment}
       queueOnSend={sendDisabled && Boolean(onSendBoardCommentAttachments)}
-      sendDisabled={!onSendBoardCommentAttachments}
+      sendDisabled={!onSendBoardCommentAttachments || (Boolean(activeSavedComment) && sendDisabled)}
       t={t}
       scale={1}
       bounds={browserPopoverBounds}

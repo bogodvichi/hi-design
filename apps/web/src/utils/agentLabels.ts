@@ -72,7 +72,7 @@ export function agentIconId(
   fallbackName?: string | null,
 ): string {
   if (
-    isApiProtocolAgentId(agentId)
+    (isApiProtocolAgentId(agentId) || agentId === 'byok-opencode')
     && /^lanz(?:-openai)?(?:\s*·|$)/i.test(fallbackName?.trim() ?? '')
   ) return 'lanz';
   for (const raw of [agentId, fallbackName]) {

@@ -2590,12 +2590,13 @@ a.avatar-item:visited {
 }
 .split-resize-handle:hover,
 .split-resize-handle:focus-visible,
-.split.is-resizing-chat .split-resize-handle {
+.split.is-resizing-chat > .split-resize-handle {
   background: transparent;
 }
 .split-resize-handle:hover::after,
 .split-resize-handle:focus-visible::after,
-.split.is-resizing-chat .split-resize-handle::after {
+.split.is-resizing-chat > .split-resize-handle::after,
+.split-resize-handle[data-resizing]::after {
   background: color-mix(in srgb, var(--accent) 70%, var(--border));
   box-shadow: none;
   opacity: 1;

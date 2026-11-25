@@ -112,6 +112,11 @@ import {
 } from './composer/ComposerContextChips';
 import { createComposerResourceOrder } from './composer/resource-order';
 import { ANNOTATION_EVENT, type AnnotationEventDetail } from "./PreviewDrawOverlay";
+import {
+  PROJECT_DELETED_EVENT,
+  WORKSPACE_DELETED_EVENT,
+  type ProjectDeletedEventDetail,
+} from "../lib/project-events";
 import { listenForConnectorsChanged } from './connectors-events';
 import { fetchConnectorCatalogSnapshot } from './connectors-state';
 import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
@@ -563,7 +568,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
   ) {
     const { locale, t } = useI18n();
     const analytics = useAnalytics();
-    const { workspaceContext, workspaceContextLoading, writerAuthority } = useProjectCollabContext();
+    const { workspaceContext, workspaceContextLoading, projectResourceAuthority,writerAuthority } = useProjectCollabContext();
     const { accountGeneration = currentWorkspaceAccountGeneration() } = useWorkspaceContext();
     const viewedFilePath = activeWorkspaceContext?.kind === 'file'
       ? activeWorkspaceContext.path ?? null
@@ -582,6 +587,29 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       }
     }, [projectId, activeFileContextActivation]);
     const activeFileContext = viewedFilePath && !dismissedFilePaths.includes(viewedFilePath) ? viewedFilePath : null;
+    const [projectDeleted, setProjectDeleted] = useState(false);
+    useEffect(() => {
+      setProjectDeleted(false);
+    }, [projectId]);
+    useEffect(() => {
+      function onProjectDeleted(event: Event) {
+        if ((event as CustomEvent<ProjectDeletedEventDetail>).detail?.projectId !== projectId) return;
+        setProjectDeleted(true);
+      }
+      window.addEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
+      return () => window.removeEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
+    }, [projectId]);
+    useEffect(() => {
+      function onWorkspaceDeleted(event: Event) {
+        const deletedId = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
+        if (!deletedId || deletedId !== workspaceContext?.workspaceId) return;
+        setProjectDeleted(true);
+      }
+      window.addEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+      return () => window.removeEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+    }, [workspaceContext?.workspaceId]);
+    const selectedProjectUnavailable = projectDeleted
+      || (projectResourceAuthority === 'pending' && !workspaceContextLoading);
     const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
     const [draft, setDraft] = useState(() => initialDraft ?? loadComposerDraft(draftStorageKey) ?? "");
@@ -955,7 +983,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // (via `linkedDirs` → `--add-dir`). Shown in the WorkingDirPicker below
     // the input, mirroring Home. Context-only folders are still linked for
     // agent read access, but they should not become the displayed primary dir.
-    const workingDir = linkedDirs.find((dir) => !workspaceContextLinkedDirSet.has(dir)) ?? null;
+    const workingDir = selectedProjectUnavailable
+      ? null
+      : linkedDirs.find((dir) => !workspaceContextLinkedDirSet.has(dir)) ?? null;
     // Live-check whether the selected working directory still exists, so a
     // folder deleted from disk turns the picker red without a page reload.
     // Re-checked when the dir changes, when the window/tab regains focus
@@ -2521,7 +2551,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // awareness for the agent (→ `--add-dir`), not a Design Files import, and
     // `baseDir` is never touched.
     async function setWorkingDirFolder(dir: string) {
-      if (!projectId) return;
+      if (!projectId || selectedProjectUnavailable) return;
       const base = projectMetadata ?? { kind: 'prototype' as const };
       const metadata: ProjectMetadata = {
         ...base,
@@ -2557,7 +2587,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       if (selected) await setWorkingDirFolder(selected);
     }
     async function clearWorkingDir() {
-      if (!projectId) return;
+      if (!projectId || selectedProjectUnavailable) return;
       const base = projectMetadata ?? { kind: 'prototype' as const };
       const metadata: ProjectMetadata = {
         ...base,
@@ -2573,7 +2603,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // session starts from the same branch. PATCH replaces metadata wholesale,
     // so the snapshot spread keeps unrelated keys intact.
     async function setDefaultGitBranch(value: ProjectDefaultGitBranch | null) {
-      if (!projectId) return;
+      if (!projectId || selectedProjectUnavailable) return;
       const base = projectMetadata ?? { kind: 'prototype' as const };
       const metadata: ProjectMetadata = { ...base, defaultGitBranch: value };
       const result = await patchProject(projectId, { metadata }, workspaceContext);
@@ -3546,9 +3576,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             />
             <GitBranchPicker
               className="composer-git-branch-picker"
-              value={projectMetadata?.defaultGitBranch ?? null}
+              value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
               teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
               isTeamProject={workspaceContext?.workspaceType === 'team'}
+              workspaceName={workspaceContext?.workspaceName}
               workspaceContext={workspaceContext}
               placement="up"
               readOnly={streaming}
