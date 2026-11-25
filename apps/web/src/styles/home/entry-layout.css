@@ -8855,15 +8855,11 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
 }
 .project-search-item-thumb--workspace {
   background: color-mix(in srgb, var(--amber) 10%, var(--bg-panel));
-  color: var(--amber);
 }
 .project-search-item-glyph {
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 600;
-}
-.project-search-item-thumb--workspace .project-search-item-glyph {
-  color: inherit;
 }
 .project-search-item-main {
   display: flex;

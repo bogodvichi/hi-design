@@ -542,7 +542,13 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
-            {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} /> : null}
+            {teamId ? (
+              <WorkspaceOverviewPanel
+                workspaceId={teamId}
+                workspaceName={title}
+                workspaceKind={teamWorkspaceContext?.workspaceKind}
+              />
+            ) : null}
             {deliverablesFullscreen ? (
               <>
                 {showDeliverablesEscHint ? (

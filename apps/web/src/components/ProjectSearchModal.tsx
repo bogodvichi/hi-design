@@ -22,6 +22,7 @@ import { Icon } from './Icon';
 import { useT } from '../i18n';
 import { relativeTimeLong } from '../utils/chatTime';
 import { projectCover } from './RecentProjectsStrip';
+import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import type {
   WorkspaceCollabContext,
   WorkspaceDirectoryItem,
@@ -428,7 +429,6 @@ export function ProjectSearchModal({
                 const active = index === activeIndex;
                 if (result.kind === 'workspace') {
                   const workspace = result.workspace;
-                  const initial = workspace.workspaceName.trim().charAt(0).toUpperCase() || 'W';
                   return (
                     <button
                       key={`workspace:${workspace.workspaceId}`}
@@ -445,7 +445,7 @@ export function ProjectSearchModal({
                         className="project-search-item-thumb project-search-item-thumb--workspace"
                         aria-hidden
                       >
-                        <span className="project-search-item-glyph">{initial}</span>
+                        <WorkspaceProjectIcon workspaceId={workspace.workspaceId} workspaceKind={workspace.workspaceKind} />
                       </span>
                       <span className="project-search-item-main">
                         <span className="project-search-item-name">

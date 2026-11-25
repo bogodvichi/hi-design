@@ -332,6 +332,12 @@ describe('ProjectSearchModal keyboard navigation', () => {
     if (!workspaceResult || !irdmsResult || !taskResult) {
       throw new Error('Expected project and task search results');
     }
+    const normalIcon = workspaceResult.querySelector('.project-search-item-thumb svg');
+    const irdmsIcon = irdmsResult.querySelector('.project-search-item-thumb svg');
+    expect(normalIcon?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(normalIcon?.querySelector('path')?.getAttribute('d')).toMatch(/^M17 7C/);
+    expect(irdmsIcon?.getAttribute('viewBox')).toBe('0 0 72 72');
+    expect(irdmsIcon?.querySelector('circle')).not.toBeNull();
     expect(
       within(workspaceResult).getByText('Project').className,
     ).toContain('project-search-tag--project');
