@@ -5,6 +5,7 @@ import { clickDeckNextSlide, openAllProjectFiles } from '@/playwright/workspace'
 import type { Locator, Page } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
 import { T } from '@/timeouts';
+import { randomUUID } from 'node:crypto';
 
 const STORAGE_KEY = 'open-design:config';
 const ACTIVE_ARTIFACT_PREVIEW_SELECTOR = '[data-testid="artifact-preview-frame"]:visible, [data-testid="artifact-preview-frame-url-load"]:visible, [data-testid="artifact-preview-frame-srcdoc"]:visible, [data-testid="live-artifact-preview-frame"]:visible';
@@ -1335,6 +1336,97 @@ test('[P0] @critical edited HTML file restores selected tab and preview after re
   await expect(restoredTitle).toBeVisible();
   await expect(restoredTitle).toHaveCSS('font-size', '52px');
   await expect(restoredTitle).toHaveCSS('color', 'rgb(37, 99, 235)');
+});
+
+test('[P1] application edit and code switches retain the live instance and isolate task storage', async ({ page }, testInfo) => {
+  const html = '<!doctype html><html><body><h1>Runtime application</h1><button id="increment">Increment</button><output id="count">starting</output>'
+    + '<script>window.runtimeWorkerReady=false;const worker=new Worker("/worker.js");worker.onmessage=()=>{window.runtimeWorkerReady=true;worker.terminate();};</script>'
+    + '<script type="module" src="/assets/main.js"></script></body></html>';
+  const main = 'window.runtimeInstance=crypto.randomUUID();let n=Number(localStorage.getItem("runtime-count")||0);const render=()=>document.querySelector("#count").textContent=String(n);render();document.querySelector("#increment").onclick=()=>{n++;localStorage.setItem("runtime-count",String(n));render();};';
+  const urls: string[] = [];
+  const taskIds: string[] = [];
+  for (const built of [false, true]) {
+    const id = randomUUID();
+    taskIds.push(id);
+    const created = await page.request.post('/api/projects', { data: { id, name: 'Application runtime', skillId: null, designSystemId: null, metadata: { kind: 'prototype' } } });
+    expect(created.ok(), await created.text()).toBe(true);
+    const files = built ? {
+      'app/package.json': '{"devDependencies":{"vite":"*"}}',
+      'app/index.html': '<script type="module" src="/src/main.ts"></script>',
+      'app/dist/index.html': html,
+      'app/dist/worker.js': 'postMessage("ready")',
+      'app/dist/assets/main.js': main,
+    } : {
+      'index.html': html.replace('<body>', '<body><script>history.replaceState(null,"","/");</script>').replace('</body>', '<button id="route" onclick="history.pushState(null,\'\',\'/rooms\')">Route</button></body>'),
+      'worker.js': 'postMessage("ready")', 'assets/main.js': main,
+    };
+    for (const [name, content] of Object.entries(files)) {
+      const saved = await page.request.post(`/api/projects/${id}/files`, { data: { name, content } });
+      expect(saved.ok(), await saved.text()).toBe(true);
+    }
+    const opened = await page.request.post(`/api/projects/${id}/conversations`, { data: { title: 'Application runtime' } });
+    expect(opened.ok(), await opened.text()).toBe(true);
+    const { conversation } = await opened.json();
+    urls.push(`/projects/${id}/conversations/${conversation.id}/files/${built ? 'app/index.html' : 'index.html'}`);
+  }
+  const frame = artifactPreviewFrame(page).frameLocator('iframe:not([data-od-application-bridge])');
+  const runtime = () => frame.locator('body').evaluate(() => {
+    const state = window as unknown as { runtimeInstance: string; runtimeWorkerReady: boolean };
+    return { instance: state.runtimeInstance, workerReady: state.runtimeWorkerReady };
+  });
+  await page.goto(urls[0]!);
+  await expect(frame.locator('#count')).toHaveText('0');
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  await frame.locator('#increment').click();
+  await expect(frame.locator('#count')).toHaveText('1');
+  await page.reload();
+  await expect(frame.locator('#count')).toHaveText('1');
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  const initial = await runtime();
+  expect(initial.instance).toBeTruthy();
+  expect(await frame.locator('body').evaluate(() => location.protocol)).toBe('http:');
+  await frame.locator('#route').click();
+  expect(await frame.locator('body').evaluate(() => location.pathname)).toBe('/rooms');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
+  expect(await runtime()).toEqual(initial);
+  const heading = frame.getByRole('heading', { name: 'Runtime application', exact: true });
+  const headingRect = await heading.evaluate((el) => el.getBoundingClientRect().toJSON());
+  const outerRect = (await artifactPreview(page).boundingBox())!;
+  const outerSize = await artifactPreview(page).evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }));
+  const point = {
+    x: outerRect.x + (headingRect.x + Math.min(20, headingRect.width / 2)) * outerRect.width / outerSize.width,
+    y: outerRect.y + (headingRect.y + headingRect.height / 2) * outerRect.height / outerSize.height,
+  };
+  await testInfo.attach('native-edit-pointer', { body: JSON.stringify({ headingRect, outerRect, point, reportedHeadingBox: await heading.boundingBox() }), contentType: 'application/json' });
+  // Drive the visible host pointer without the driver's nested-frame automatic
+  // scroll, which can move this isolated document underneath the sticky toolbar.
+  expect(await artifactPreview(page).evaluate((el, p) => document.elementFromPoint(p.x, p.y) === el, point)).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
+  const written = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/projects/${taskIds[0]}/files`);
+  await page.getByRole('textbox', { name: 'Text', exact: true }).fill('Saved runtime title');
+  expect((await written).ok()).toBe(true);
+  await expectFileSource(page, taskIds[0]!, 'index.html', ['Saved runtime title']);
+  expect(await runtime()).toEqual(initial);
+  await page.screenshot({ path: testInfo.outputPath('application-editing.png') });
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(0);
+  await expect(frame.getByRole('heading', { name: 'Saved runtime title', exact: true })).toBeVisible();
+  expect(await runtime()).toEqual(initial);
+  await page.getByRole('tab', { name: 'Code', exact: true }).click();
+  await page.getByRole('tab', { name: 'Preview', exact: true }).click();
+  expect(await runtime()).toEqual(initial);
+  await page.getByRole('button', { name: /reload preview/i }).click();
+  await expect(frame.locator('#count')).toHaveText('1');
+  await expect.poll(async () => (await runtime()).instance).not.toBe(initial.instance);
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  await expect(frame.getByRole('heading', { name: 'Saved runtime title', exact: true })).toBeVisible();
+  await page.goto(urls[1]!);
+  await expect(frame.locator('#count')).toHaveText('0');
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  expect((await runtime()).instance).not.toBe(initial.instance);
 });
 
 async function routeMockAgents(page: Page) {

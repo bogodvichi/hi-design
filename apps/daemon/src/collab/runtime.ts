@@ -15,6 +15,7 @@ import {
   CollabPublishScheduler,
   type CollabPublishSchedulerOptions,
   type PublishedResourceVersion,
+  type PrepareProjectPublicationFiles,
   type ResourcePublishAdapter,
 } from './publish-scheduler.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
@@ -145,6 +146,7 @@ export interface CreateCollabRuntimeOptions {
   adapter?: ResourcePublishAdapter;
   /** Managed-project directory resolver, so the real hub adapter can pack/land. */
   resolveProjectDir?: (projectId: string) => string | Promise<string>;
+  prepareProjectFiles?: PrepareProjectPublicationFiles;
   /** Pull destination for a project that may not have a local database row yet. */
   resolvePullDir?: (projectId: string) => string | Promise<string>;
   /** Resource-index metadata for team project discovery/cards. */
@@ -214,6 +216,7 @@ function selectResourcePublishAdapter(
   resolvePullDir: ((projectId: string) => string | Promise<string>) | undefined,
   describeProject: ((projectId: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>) | undefined,
   hdwClient?: HdwCloudClient | null,
+  prepareProjectFiles?: PrepareProjectPublicationFiles,
 ): ResourcePublishAdapter | null {
   if (!resolveProjectDir) return null;
   if (shouldUseHdwHttpResourceTransport()) {
@@ -221,6 +224,7 @@ function selectResourcePublishAdapter(
     if (client) {
       return createHdwHttpResourceAdapter({
         resolveProjectDir,
+        ...(prepareProjectFiles ? { prepareProjectFiles } : {}),
         ...(resolvePullDir ? { resolvePullDir } : {}),
         ...(describeProject ? { describeProject } : {}),
         hasTeamIdentity: (principal) => principal != null,
@@ -231,6 +235,7 @@ function selectResourcePublishAdapter(
   if (shouldUseVelaCliResourceTransport()) {
     return createVelaCliResourceAdapter({
       resolveProjectDir,
+      ...(prepareProjectFiles ? { prepareProjectFiles } : {}),
       ...(resolvePullDir ? { resolvePullDir } : {}),
       ...(describeProject ? { describeProject } : {}),
       // Every data-plane caller must provide a principal that was captured from
@@ -302,6 +307,7 @@ export function createCollabRuntime(options: CreateCollabRuntimeOptions = {}): C
      options.resolvePullDir,
      options.describeProject,
      options.hdwClient,
+     options.prepareProjectFiles,
    ) ??
    createStubResourcePublishAdapter();
 

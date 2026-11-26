@@ -14,6 +14,14 @@
 import { COLLAB_VELA_FANOUT_CONCURRENCY, ConcurrencyGate } from './concurrency-gate.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 
+/** A platform-prepared, temporary file closure; no source workspace is rewritten. */
+export interface ProjectPublicationFiles {
+  dir: string;
+  check: () => Promise<void>;
+  dispose: () => Promise<void>;
+}
+export type PrepareProjectPublicationFiles = (projectId: string) => Promise<ProjectPublicationFiles | null>;
+
 export interface ResourcePublishInput {
   projectId: string;
   principal?: ResourceHubPrincipal;

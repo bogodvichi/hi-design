@@ -26,6 +26,12 @@ const WATCHER_ONLY_IGNORE_NAMES = new Set([
   '.ds_store',
   '.file-versions',
   '.live-artifacts',
+  '.od-preview',
+  '.od-skills',
+  '.od-resources',
+  '.od-process',
+  '.open-design',
+  '.cover.png',
 ]);
 export type ProjectWatchKind = 'add' | 'change' | 'unlink';
 export interface ProjectWatchEvent { type: 'file-changed'; path: string; kind: ProjectWatchKind }

@@ -4466,6 +4466,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'sketch.tooltipClean': string;
   'fileViewer.empty': string;
   'fileViewer.loading': string;
+  'fileViewer.previewBuildRequired': string;
+  'fileViewer.previewStale': string;
   'fileViewer.exportPptx': string;
   'fileViewer.openInNewTab': string;
   'fileViewer.copyPath': string;
@@ -5112,6 +5114,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'assistant.emptyResponseMessage': string;
   'assistant.unfinishedLabel': string;
   'assistant.fileWriteIncompleteLabel': string;
+  'assistant.permissionIncompleteLabel': string;
   'assistant.unfinishedSummary': string;
   'assistant.unfinishedMore': string;
   'assistant.continueRemaining': string;

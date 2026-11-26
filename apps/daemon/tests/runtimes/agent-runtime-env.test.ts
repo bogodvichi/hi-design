@@ -1,5 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 
 import { describe, expect, it, vi } from 'vitest';
 import { SIDECAR_ENV } from '@open-design/sidecar-proto';
@@ -14,8 +15,42 @@ import {
 import { applyAgentLaunchEnv } from '../../src/runtimes/launch.js';
 import { spawnEnvForAgent } from '../../src/runtimes/env.js';
 import { withPlatform } from './helpers/test-helpers.js';
+import { listFiles, buildProjectArchive } from '../../src/projects.js';
+import JSZip from 'jszip';
 
 describe('agent runtime tool environment', () => {
+  it('keeps run verification outputs out of business files and delivery without hiding business JSON', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'od-process-context-'));
+    const projectDir = path.join(root, 'task');
+    await mkdir(projectDir);
+    try {
+      const env = createOpenDesignToolEnv({
+        daemonUrl: 'http://127.0.0.1:7456', projectDir, projectId: 'task', runId: 'run-1',
+      });
+      // This is the actual writer pattern: without a platform-owned destination,
+      // verification tools fall back to the business working directory.
+      const processDir = env.OD_PROCESS_DIR ?? projectDir;
+      await mkdir(processDir, { recursive: true });
+      await writeFile(path.join(projectDir, 'index.html'), '<script src="app.js"></script>');
+      await writeFile(path.join(projectDir, 'app.js'), 'console.log("business")');
+      await writeFile(path.join(projectDir, 'generation-manifest.json'), '{"userData":true}');
+      await writeFile(path.join(processDir, 'verify.cjs'), '// verification only');
+      await writeFile(path.join(processDir, 'results.json'), '{"passed":true}');
+      const names = (await listFiles(root, 'task')).map(file => file.name).sort();
+      expect(names).toEqual(['app.js', 'generation-manifest.json', 'index.html']);
+      const zip = await JSZip.loadAsync((await buildProjectArchive(root, 'task', '')).buffer);
+      expect(Object.keys(zip.files).filter(name => /verify\.cjs|results\.json/.test(name))).toEqual([]);
+      expect(await zip.file('generation-manifest.json')?.async('string')).toBe('{"userData":true}');
+      await expect(buildProjectArchive(root, 'task', '.od-process/run-1')).rejects.toThrow('not application delivery files');
+      expect(env.OD_PROCESS_RELATIVE_DIR).toBe('.od-process/run-1');
+      const next = createOpenDesignToolEnv({
+        daemonUrl: 'http://127.0.0.1:7456', projectDir, projectId: 'task', runId: 'run-2',
+      });
+      expect(next.OD_PROCESS_DIR).not.toBe(env.OD_PROCESS_DIR);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
   it('prefers explicit OD_NODE_BIN over the process executable', () => {
     expect(resolveOpenDesignNodeBin({
       env: { OD_NODE_BIN: 'C:\\Hi Design\\resources\\open-design\\bin\\node.exe' },

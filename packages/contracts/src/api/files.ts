@@ -230,6 +230,13 @@ export interface ProjectPreviewUrlResponse {
   expiresAt: number;
   /** Local entry revision verified against a published read-only snapshot. */
   publishedEntryRevision?: { mtime: number; size: number };
+  /** Optional task-isolated application transport; requested with runtime=application. */
+  application?: {
+    url: string;
+    baseHref: string;
+    documentUrl: string;
+    transport?: 'document-url';
+  };
 }
 
 export interface ProjectPreviewScopeRenewResponse {
@@ -254,6 +261,8 @@ export interface ProjectPreviewScopeRenewResponse {
 export interface ProjectPreviewIsolationResponse {
   supported: boolean;
   baseOrigin: string | null;
+  /** Platform-provisioned isolated wildcard domain; never a browser-local fallback for remote clients. */
+  applicationOrigin?: string;
   /** URL path segment for the powered file route (`.../:id/<pathPrefix>/<file>`). */
   pathPrefix: string;
 }

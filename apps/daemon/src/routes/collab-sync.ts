@@ -57,6 +57,7 @@ import {
 } from '../collab/public-file-publication-store.js';
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
+import { validateTaskRuntimeArchiveDeclaration } from '../artifacts/task-dependency-archive.js';
 import { redactSecrets } from '../redact.js';
 import { getDefaultTeamId, getTeamMemberId } from '../ids.js';
 
@@ -67,6 +68,7 @@ export interface PulledProjectManifest {
   designSystemId?: string | null;
   createdAt?: number;
   updatedAt?: number;
+  runtime?: unknown;
 }
 
 export interface RegisterPulledProjectInput {
@@ -1031,6 +1033,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     existing: { name?: string | null } | null;
     fallbackName: string;
     manifest: PulledProjectManifest | null;
+    runtime: ReturnType<typeof validateTaskRuntimeArchiveDeclaration> | null;
     now: number;
     projectId: string;
   }
@@ -1056,10 +1059,15 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     } catch {
       manifest = null;
     }
+    const previousMetadata = existing?.metadata as ProjectMetadata | undefined;
+    if (projectDirOverride && previousMetadata?.applicationPreviewVersion === 1 && manifest?.runtime === undefined) {
+      throw new Error('The incoming application version omitted its runtime declaration');
+    }
     return {
       existing: existing ?? null,
       fallbackName: await resolvePulledProjectName(projectDir, manifest),
       manifest,
+      runtime: manifest?.runtime === undefined ? null : validateTaskRuntimeArchiveDeclaration(manifest.runtime),
       now: Date.now(),
       projectId,
     };
@@ -1079,14 +1087,20 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     receipt?: AuthorizedTeamProjectPullReceipt,
   ): boolean {
     if (!prepared || !projectStore) return false;
-    const { existing, fallbackName, manifest, now, projectId } = prepared;
+    const { existing, fallbackName, manifest, runtime, now, projectId } = prepared;
+    const metadata = runtime ? {
+      ...teamProject?.metadata,
+      kind: teamProject?.metadata?.kind ?? 'prototype',
+      runtimeDependencies: runtime.dependencies,
+      ...(runtime.applicationPreviewVersion === 1 ? { applicationPreviewVersion: 1 as const } : {}),
+    } : teamProject?.metadata;
    const input = {
      id: projectId,
      ...(teamProject?.resourceId ? { resourceHubResourceId: teamProject.resourceId } : {}),
      name: cleanPulledProjectName(teamProject?.name) ?? fallbackName,
      skillId: teamProject?.skillId ?? manifest?.skillId ?? null,
      designSystemId: teamProject?.designSystemId ?? manifest?.designSystemId ?? null,
-     ...(teamProject?.metadata ? { metadata: teamProject.metadata } : {}),
+     ...(metadata ? { metadata } : {}),
      createdAt: typeof teamProject?.createdAt === 'number'
        ? teamProject.createdAt
        : typeof manifest?.createdAt === 'number'

@@ -1,8 +1,10 @@
 import type { Express, Response } from 'express';
 import {
   PROJECT_EXPORT_MANIFEST_SCHEMA,
+  TASK_RUNTIME_ARCHIVE_PATH,
   isExportFormat,
   type StandaloneHtmlExportRequest,
+  type ProjectMetadata,
 } from '@open-design/contracts';
 import nodePath from 'node:path';
 import os from 'node:os';
@@ -15,7 +17,12 @@ import type {
   AuthorizeProjectRequest,
   AuthorizeProjectToolRequest,
 } from './collab/project-request-authority.js';
+import { enforceLocalProjectDataPlaneRequest } from './collab/project-request-authority.js';
 import { workspaceResourceContextFromRequest } from './collab/workspace-resource-mutation.js';
+import { prepareApplicationBuild } from './artifacts/application-build.js';
+import { resolveBuiltPreviewDocument } from './artifacts/built-preview.js';
+import { resolveProjectDir } from './projects.js';
+import { prepareApplicationExport, type ApplicationExport } from './artifacts/application-export.js';
 import { PROJECT_EXPORT_TOOL_ENDPOINT } from './tool-tokens.js';
 import {
   InlineAssetsLimitError,
@@ -57,6 +64,8 @@ import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
 import { findSkillById } from './skills.js';
 import { renderProjectCover, selectProjectCoverEntry } from './artifacts/project-cover.js';
 import { kindFor, mimeFor } from './projects.js';
+import { sendDependencyAccessFailure } from './routes/project/dependencies.js';
+import { restoreTaskRuntimeArchive } from './artifacts/task-dependency-archive.js';
 
 export interface RegisterImportRoutesDeps extends RouteDeps<'db' | 'http' | 'uploads' | 'node' | 'ids' | 'paths' | 'imports' | 'auth' | 'projectStore' | 'conversations' | 'projectFiles' | 'validation'> {
   fetchProjectCreationWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
@@ -377,6 +386,7 @@ export function registerImportRoutes(app: Express, ctx: RegisterImportRoutesDeps
 
         let totalBytes = 0;
         const writtenFiles: string[] = [];
+        let runtimeManifest: unknown;
         for (const { entry, segments } of normalizedNames) {
           const relativeSegments = commonRoot ? segments.slice(1) : segments;
           if (relativeSegments.length === 0) continue;
@@ -389,6 +399,16 @@ export function registerImportRoutes(app: Express, ctx: RegisterImportRoutesDeps
           const body = await entry.async('nodebuffer');
           totalBytes += body.length;
           if (totalBytes > 100 * 1024 * 1024) throw new Error('zip expands beyond 100 MB');
+          if (relativePath === TASK_RUNTIME_ARCHIVE_PATH) {
+            let candidate: unknown;
+            try { candidate = JSON.parse(body.toString('utf8')); } catch { /* Preserve unrelated legacy files. */ }
+            if (candidate && typeof candidate === 'object' && 'schema' in candidate
+              && typeof candidate.schema === 'string' && candidate.schema.startsWith('open-design.task-runtime.')) {
+              if (runtimeManifest !== undefined || body.length > 2 * 1024 * 1024) throw new Error('Invalid runtime archive manifest');
+              runtimeManifest = candidate;
+              continue;
+            }
+          }
           await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
           await fs.promises.writeFile(outputPath, body);
           writtenFiles.push(relativePath);
@@ -397,8 +417,11 @@ export function registerImportRoutes(app: Express, ctx: RegisterImportRoutesDeps
 
         fs.promises.unlink(req.file.path).catch(() => {});
         const entryFile = await detectEntryFile(projectRoot);
+        const runtime = runtimeManifest === undefined ? undefined : await restoreTaskRuntimeArchive(projectRoot, runtimeManifest);
+        const authority = runtime ? await ctx.projectFiles.checkTaskDependencyAccess({ runtimeDependencies: runtime.dependencies }) : undefined;
         const cid = randomId();
         const project = db.transaction(() => {
+          authority?.assertIdentity();
           const createdProject = insertProject(db, {
             id,
             name: projectName,
@@ -410,6 +433,8 @@ export function registerImportRoutes(app: Express, ctx: RegisterImportRoutesDeps
               importedFrom: 'zip',
               entryFile: entryFile ?? undefined,
               sourceFileName: originalName,
+              ...(runtime ? { runtimeDependencies: runtime.dependencies,
+                ...(runtime.applicationPreviewVersion === 1 ? { applicationPreviewVersion: 1 } : {}) } : {}),
             },
             createdAt: now,
             updatedAt: now,
@@ -442,6 +467,7 @@ export function registerImportRoutes(app: Express, ctx: RegisterImportRoutesDeps
         if (importedProjectDir) {
           await fs.promises.rm(importedProjectDir, { recursive: true, force: true }).catch(() => {});
         }
+        if (sendDependencyAccessFailure(err, res, sendApiError)) return;
         res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
       }
     },
@@ -1014,6 +1040,8 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
       }
 
+      const dependencyAuthority = await ctx.projectFiles.checkTaskDependencyAccess?.(project.metadata);
+
       let ownerMeta;
       try {
         ownerMeta = await resolveProjectFilePath(
@@ -1096,6 +1124,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         html: exportSource.html,
         readAsset: assetReader,
       });
+      await dependencyAuthority?.recheck();
 
       const titleBase = typeof body?.title === 'string' && body.title.trim()
         ? body.title.trim()
@@ -1131,6 +1160,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         const code = status === 422 ? 'VALIDATION_FAILED' : 'BAD_REQUEST';
         return sendApiError(res, status, code, standaloneError.message, { details });
       }
+      if (sendDependencyAccessFailure(error, res, sendApiError)) return;
       return sendApiError(res, 400, 'BAD_REQUEST', String(error?.message || error));
     }
   }
@@ -1149,6 +1179,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
     const { authority, body } = request;
     let renderOutputDir: string | null = null;
     let renderPreviewScope: string | null = null;
+    let applicationExport: ApplicationExport | null = null;
     try {
       const { fileName, title, index, imageFormat, width, height } = body || {};
       if (typeof fileName !== 'string' || fileName.length === 0) {
@@ -1156,6 +1187,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
       }
       const project = getProject(db, projectId);
       const metadata = project?.metadata ?? null;
+      const dependencyAuthority = await ctx.projectFiles.checkTaskDependencyAccess?.(metadata);
       const versionId = normalizeExportVersionId(body?.versionId);
       const sourceHtml = await readExportVersionSource(projectId, fileName, versionId, metadata);
       if (format === 'image' && imageFormat != null && imageFormat !== 'png' && imageFormat !== 'jpeg') {
@@ -1167,8 +1199,14 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
       if (height != null && (typeof height !== 'number' || !Number.isFinite(height) || height <= 0)) {
         return sendApiError(res, 400, 'BAD_REQUEST', 'height must be a positive number');
       }
-      if (typeof desktopSlideRenderer !== 'function') {
-        if (format === 'image' && typeof desktopArtifactExporter === 'function') {
+      if (format !== 'pptx' && body?.deck !== true && !versionId
+        && metadata?.applicationPreviewVersion === 1 && !metadata.baseDir
+        && /\.html?$/i.test(fileName) && typeof desktopArtifactExporter === 'function') {
+        applicationExport = await prepareApplicationExport({ daemonUrl: daemonUrlRef.current,
+          taskId: projectId, file: fileName, workspace: authority.previewWorkspace, scopes: ctx.projectPreviewScopes });
+      }
+      if (typeof desktopSlideRenderer !== 'function' || applicationExport) {
+        if ((format === 'image' || format === 'pdf' && applicationExport) && typeof desktopArtifactExporter === 'function') {
           renderPreviewScope = ctx.projectPreviewScopes.mint(
             projectId,
             authority.previewWorkspace,
@@ -1189,6 +1227,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
             ...(typeof width === 'number' ? { width } : {}),
             ...(typeof height === 'number' ? { height } : {}),
           });
+          if (applicationExport) Object.assign(input, { sourceUrl: applicationExport.sourceUrl, html: applicationExport.html, deck: false });
           let result;
           try {
             result = await desktopArtifactExporter(input);
@@ -1215,9 +1254,10 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
           }
           try {
             const buffer = await fs.promises.readFile(result.path);
+            await dependencyAuthority?.recheck();
             const contentType =
-              result.mime || (imageFormat === 'jpeg' ? 'image/jpeg' : 'image/png');
-            const ext = contentType.includes('jpeg') || contentType.includes('jpg') ? 'jpg' : 'png';
+              result.mime || (format === 'pdf' ? 'application/pdf' : imageFormat === 'jpeg' ? 'image/jpeg' : 'image/png');
+            const ext = contentType === 'application/pdf' ? 'pdf' : contentType.includes('jpeg') || contentType.includes('jpg') ? 'jpg' : 'png';
             const titleBase =
               typeof title === 'string' && title.trim().length > 0
                 ? title.trim()
@@ -1482,6 +1522,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         totalMs: Date.now() - tStart,
       });
       const filename = `${defaultFilename}.${ext}`;
+      await dependencyAuthority?.recheck();
       const asciiFallback =
         filename.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '_') || `deck.${ext}`;
       res.setHeader('Content-Type', contentType);
@@ -1491,6 +1532,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
       );
       res.send(buffer);
     } catch (err: any) {
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
       const status = err && err.code === 'ENOENT' ? 404 : 400;
       sendApiError(
         res,
@@ -1499,6 +1541,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         String(err?.message || err),
       );
     } finally {
+      applicationExport?.dispose();
       if (renderPreviewScope) {
         ctx.projectPreviewScopes.revoke(renderPreviewScope);
         renderPreviewScope = null;
@@ -1534,7 +1577,11 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
         req.params.id,
         root,
         project?.metadata,
-        format === 'html-review' ? { format, entryFile } : undefined,
+        { ...(format === 'html-review' ? { format, entryFile } : {}),
+          allowApplicationBuild: await enforceLocalProjectDataPlaneRequest({ req,
+            projectId: req.params.id, options: { mode: 'write', capability: 'writeFiles' }, db,
+            getWorkspaceProject: ctx.projectStore.getWorkspaceProject, getWorkspaceProjectByProjectId }),
+        },
       );
       const fallbackName = project?.name || req.params.id;
       const fileSlug = sanitizeArchiveFilename(baseName || fallbackName) || 'project';
@@ -1551,6 +1598,7 @@ export function registerProjectExportRoutes(app: Express, ctx: RegisterProjectEx
       );
       pipeArchiveDownload(res, stream);
     } catch (err: any) {
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
       const code = err && err.code;
       const status = code === 'ENOENT' || code === 'ENOTDIR' ? 404 : 400;
       sendApiError(
@@ -2321,6 +2369,14 @@ async function resolveHtmlExportSource({
   readProjectFile: (projectsRoot: string, projectId: string, relPath: string, metadata?: unknown) => Promise<{ buffer: Buffer }>;
   resolveProjectFilePath: (projectsRoot: string, projectId: string, relPath: string, metadata?: unknown) => Promise<{ size: number; mime: string }>;
 }): Promise<{ html: string; relPath: string }> {
+  const managed = metadata as ProjectMetadata | null;
+  if (managed?.applicationPreviewVersion === 1 && !managed.baseDir) {
+    const built = await resolveBuiltPreviewDocument(relPath, html, async name =>
+      (await readProjectFile(projectsRoot, projectId, name, metadata)).buffer.toString('utf8'),
+    (appRoot, entry) => prepareApplicationBuild({ taskRoot: resolveProjectDir(projectsRoot, projectId, metadata),
+      appRoot, entry, dependencies: managed.runtimeDependencies ?? [], allowCompile: false }));
+    if (built?.html) return { html: rewriteViteDistRootAssetUrls(built.html), relPath: built.entry };
+  }
   if (!isViteDevHtmlEntry(html)) return { html, relPath };
 
   const ownerDir = nodePath.posix.dirname(relPath);

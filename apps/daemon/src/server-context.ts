@@ -103,6 +103,7 @@ export interface PublishedProjectPreview {
   role: WorkspaceCollabContext['role'];
   entry: string;
   version: number;
+  dependencies: string;
 }
 
 export interface ProjectPreviewWorkspace {

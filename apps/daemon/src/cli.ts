@@ -8655,7 +8655,21 @@ async function runFiles(args) {
   if (args.length === 0 || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
   od files list   <projectId>                  List files in a project.
+  od files dependencies <taskId>              List pinned runtime resources and staged candidates.
+  od files context <taskId> --prompt-file <path|-> [--json]
+                                               Acquire, browse or read external Skill knowledge without local paths.
+      Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
+      Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
+      Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
+  od files acquire-dependency <taskId> --prompt-file <path|-> [--json]
+                                               Prepare fixed runtime files and return their immutable reference root.
+      JSON: {source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",revision:"<40-character commit>"},files:["path/to/runtime.js"]}
+      Static JSON: {source:{provider:"static-web",baseUrl:"https://<approved-static-host>/<directory>"},files:["runtime.js","fonts/icons.woff"]}
+  od files bind-dependency <taskId> <root>     Bind an existing staged Skill or runtime resource without copying it.
+                                               Runtime roots require --prompt-file <path|-> with JSON {files:[...]}.
+  od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
+  od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8694,6 +8708,89 @@ Common options:
   const workspaceHeaders =
     workspaceHeadersFromExplicitFlags(flags) ?? {};
   switch (sub) {
+    case 'context': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files context <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request = safeReadJsonFile(flags['prompt-file']);
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/context`, {
+        method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'context-unavailable');
+      const result = await response.json();
+      // The subcommand dispatcher exits explicitly. Drain long UTF-8 output
+      // before it exits, including when this command is piped into a parser.
+      const output = !flags.json && result.operation === 'read' ? result.content + '\n' : JSON.stringify(result, null, 2) + '\n';
+      await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
+      return;
+    }
+    case 'preview': {
+      const [taskId, file] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || !file) {
+        console.error('Usage: od files preview <taskId> <relpath> [--json]');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/preview-url?${new URLSearchParams({ file, runtime: 'application' })}`, { headers: workspaceHeaders });
+      if (!response.ok) return structuredHttpFailure(response, 'preview-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      console.log(new URL(result.application?.url ?? result.url, base).href);
+      return;
+    }
+    case 'acquire-dependency': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files acquire-dependency <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request = safeReadJsonFile(flags['prompt-file']);
+      if (!request || !request.source || !Array.isArray(request.files) || !request.files.length || request.files.some(file => typeof file !== 'string')) {
+        console.error('Expected --prompt-file JSON {source:{provider,...},files:["relative/runtime/file",...]}');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/dependencies/acquire`, {
+        method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'dependency-unavailable');
+      const result = await response.json();
+      if (flags.json) {
+        await new Promise<void>((resolve, reject) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? reject(error) : resolve()));
+        return;
+      }
+      console.log(result.dependency.root);
+      return;
+    }
+    case 'dependencies':
+    case 'bind-dependency':
+    case 'unbind-dependency': {
+      const [taskId, value] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || (sub !== 'dependencies' && !value)) {
+        console.error(`Usage: od files ${sub} <taskId>${sub === 'dependencies' ? '' : ' <root-or-id>'} [--json]`);
+        process.exit(2);
+      }
+      const method = sub === 'dependencies' ? 'GET' : sub === 'bind-dependency' ? 'POST' : 'DELETE';
+      let selection;
+      if (method === 'POST' && typeof flags['prompt-file'] === 'string') {
+        selection = safeReadJsonFile(flags['prompt-file']);
+        if (!selection || !Array.isArray(selection.files) || selection.files.some((file) => typeof file !== 'string')) {
+          console.error('Expected --prompt-file JSON {files:["relative/runtime/file", ...]}');
+          process.exit(2);
+        }
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/dependencies`, {
+        method,
+        headers: { ...workspaceHeaders, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(method === 'POST' ? { root: value, ...(selection ? { files: selection.files } : {}) } : { id: value }) }),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'dependency-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      for (const binding of result.dependencies ?? []) console.log(`${binding.id}\t${binding.digest}\t${binding.files.length} files`);
+      if (sub === 'dependencies') for (const root of result.stagedRoots ?? []) console.log(`staged\t${root}`);
+      return;
+    }
     case 'list': {
       const id = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
       if (!id) {

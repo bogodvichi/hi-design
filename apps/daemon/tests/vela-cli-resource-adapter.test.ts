@@ -27,6 +27,8 @@ const EXPECTED_PUSH_EXCLUDED_ENTRIES = [
   '.file-versions',
   '.live-artifacts',
   '.od-skills',
+  '.od-resources',
+  '.od-process',
   '.od-frames',
   '.git',
   'node_modules',

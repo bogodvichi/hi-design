@@ -8,7 +8,7 @@ import {
 } from '../integrations/vela-command.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
-import type { ResourcePublishAdapter } from './publish-scheduler.js';
+import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
 import {
   emitVelaResourcePullProfile,
   sharedProjectPullProfileEnabled,
@@ -58,6 +58,8 @@ const MEMBER_MIRROR_EXCLUDED_ENTRIES = [
   '.file-versions',
   '.live-artifacts',
   '.od-skills',
+  '.od-resources',
+  '.od-process',
   '.od-frames',
   '.git',
   'node_modules',
@@ -148,6 +150,7 @@ export interface VelaResourcePullBatchRequest {
 export interface VelaCliResourceAdapterOptions {
   /** The project's source directory to publish (managed-project root). */
   resolveProjectDir: (projectId: string) => string | Promise<string>;
+  prepareProjectFiles?: PrepareProjectPublicationFiles;
   /** Optional resource-index metadata for team project discovery/cards. */
   describeProject?: (projectId: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
   /** Where a member materializes pulled content. Defaults to the project dir. */
@@ -209,9 +212,11 @@ export function createVelaCliResourceAdapter(
   return {
     publish({ projectId, principal }) {
       return gated(principal, async () => {
-        const dir = await options.resolveProjectDir(projectId);
+        const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+        try {
+        const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
         const args = ['push', kind, resourceIdFor(projectId, principal), dir, '--ref', PUBLISHED_REF, '--json'];
-        for (const name of MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES) {
+        for (const name of prepared ? MEMBER_MIRROR_EXCLUDED_ENTRIES : MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES) {
           args.push('--exclude', name);
         }
         for (const prefix of MEMBER_MIRROR_EXCLUDED_PREFIXES) {
@@ -224,8 +229,11 @@ export function createVelaCliResourceAdapter(
         if (resourceMetadata && Object.keys(resourceMetadata).length > 0) {
           args.push('--metadata-json', JSON.stringify(resourceMetadata));
         }
+        await prepared?.check();
         const out = await run(args, principal?.teamId);
+        await prepared?.check();
         return parseVersion(out);
+        } finally { await prepared?.dispose(); }
       }, null);
     },
 
@@ -361,7 +369,7 @@ export function parseVelaResourceSnapshot(stdout: string): VelaResourceSnapshotR
   }
 }
 
-export const runVelaResourceCommand: RunVelaResource = (args, workspaceId) => {
+export const runVelaResourceCommand = (args: string[], workspaceId?: string, signal?: AbortSignal): Promise<string> => {
   const workspaceOptions = velaWorkspaceCommandOptions(workspaceId);
   const profilePull =
     args[0] === 'pull' && sharedProjectPullProfileEnabled(process.env);
@@ -375,6 +383,7 @@ export const runVelaResourceCommand: RunVelaResource = (args, workspaceId) => {
         ...(profilePull ? { VELA_RESOURCE_PULL_PROFILE: '1' } : {}),
       },
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(signal ? { signal } : {}),
       ...(profilePull
         ? {
             onStderr: (stderr: string) =>

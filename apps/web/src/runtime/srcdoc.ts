@@ -488,6 +488,69 @@ export function buildSrcdoc(
     : withTransport;
 }
 
+/** Bridge code stays in srcDoc while its explicit target retains a real URL. */
+export function buildApplicationBridgeSrcdoc(html: string, options: SrcdocOptions): string {
+  const parsed = new DOMParser().parseFromString(
+    annotateManualEditSourcePaths(annotateMissingOdIds(html)), 'text/html',
+  );
+  const targets = Array.from(parsed.body.querySelectorAll(`[${MANUAL_EDIT_SOURCE_PATH_ATTR}]`))
+    .filter((el) => el.children.length === 0 || el.id)
+    .map((el) => ({
+      path: el.getAttribute(MANUAL_EDIT_SOURCE_PATH_ATTR)!,
+      id: el.getAttribute('data-od-id'),
+      tag: el.tagName,
+      elementId: el.id,
+      children: el.children.length,
+      text: el.children.length === 0 ? el.textContent : null,
+    }));
+  let bridges = '<!doctype html><html><head></head><body></body></html>';
+  if (options.previewScrollbars) {
+    bridges = injectAfterHeadOpen(bridges, `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`);
+  }
+  bridges = injectSelectionBridge(bridges);
+  bridges = injectManualEditBridge(bridges);
+  bridges = injectTweaksBridge(bridges);
+  bridges = injectSnapshotBridge(bridges);
+  bridges = injectExportCaptureBridge(bridges);
+  bridges = injectPreviewContentSizeBridge(bridges, options.previewMeasurementEpoch ?? '');
+  bridges = injectPreviewFocusGuard(bridges);
+  bridges = injectAfterHeadOpen(bridges, buildPreviewObservabilityBridge());
+  const bundle = new DOMParser().parseFromString(bridges, 'text/html');
+  const encode = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
+  const styles = Array.from(bundle.querySelectorAll('style')).map((el) => el.outerHTML);
+  const scripts = Array.from(bundle.querySelectorAll('script')).map((el) => el.textContent).join('\n;\n');
+  return `<!doctype html><html><head><meta charset="utf-8"></head><body><script>(function(){
+    var window=parent.document.querySelector('[data-od-application]').contentWindow;
+    var document=window.document,location=window.location,CSS=window.CSS,HTMLElement=window.HTMLElement;
+    var MutationObserver=window.MutationObserver,ResizeObserver=window.ResizeObserver,Image=window.Image;
+    var requestAnimationFrame=window.requestAnimationFrame.bind(window),cancelAnimationFrame=window.cancelAnimationFrame.bind(window);
+    var setTimeout=window.setTimeout.bind(window),clearTimeout=window.clearTimeout.bind(window);
+    ${encode(targets)}.forEach(function(mark){
+      var node=document.body;
+      mark.path.slice(5).split('-').forEach(function(index){node=node&&node.children[Number(index)];});
+      // Runtime-rendered structure must never inherit an unrelated source path.
+      if(!node||node.tagName!==mark.tag||node.children.length!==mark.children)return;
+      if(mark.elementId&&node.id!==mark.elementId)return;
+      if(mark.text!==null&&node.textContent!==mark.text)return;
+      node.setAttribute('data-od-source-path',mark.path);
+      if(mark.id&&!node.hasAttribute('data-od-id'))node.setAttribute('data-od-id',mark.id);
+    });
+    ${encode(styles)}.forEach(function(html){document.head.insertAdjacentHTML('beforeend',html);});
+    ${scripts}
+    var generation=${encode(options.transportActivationGeneration ?? '')};
+    function ready(probeId){
+      var message={type:'od:srcdoc-transport-activated',generation:generation,bodyComplete:true,documentReadyState:document.readyState,bodyPresent:!!document.body,bodyChildCount:document.body?document.body.children.length:0,documentElementChildCount:document.documentElement.children.length};
+      if(probeId)message.probeId=probeId;
+      window.parent.postMessage(message,'*');
+    }
+    window.addEventListener('message',function(event){
+      if(event.source!==window.parent)return;
+      if(event.data&&event.data.type==='od:srcdoc-transport-ready-probe'&&event.data.generation===generation)ready(event.data.probeId);
+    });
+    ready();
+  })();</script></body></html>`;
+}
+
 /**
  * Build the lazy transport shell.
  *

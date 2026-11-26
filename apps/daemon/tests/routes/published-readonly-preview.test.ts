@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { ProjectPreviewUrlResponse } from '@open-design/contracts';
 import express from 'express';
 import { expect, it, vi } from 'vitest';
+import { bindTaskDependency } from '../../src/artifacts/task-dependencies.js';
 import * as projectFiles from '../../src/projects.js';
 import { registerProjectFileRoutes } from '../../src/routes/project/index.js';
 
@@ -17,7 +18,12 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
   const dependency = 'export const vue = "published";';
   await writeFile(path.join(dir, 'index.html'), html);
   await writeFile(path.join(dir, 'vue.js'), dependency);
-  const metadata = {};
+  const runtimeRoot = '.od-resources/fixed-hui';
+  const hui = 'export const hui = "pinned";';
+  await mkdir(path.join(dir, runtimeRoot), { recursive: true });
+  await writeFile(path.join(dir, runtimeRoot, 'hui.js'), hui);
+  await writeFile(path.join(dir, runtimeRoot, 'private.js'), 'not in the runtime binding');
+  const metadata = { runtimeDependencies: [await bindTaskDependency(dir, runtimeRoot, ['hui.js'])] };
   for (const id of taskIds.slice(1)) {
     await cp(dir, path.join(root, id), { recursive: true });
   }
@@ -73,7 +79,7 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
   if (!address || typeof address === 'string') throw new Error('Missing fixture address');
   const base = `http://127.0.0.1:${address.port}`;
   return {
-    base, dir, html, dependency, readFile, pullResource, verifyAuthority, published, context,
+    base, dir, html, dependency, runtimeRoot, hui, readFile, pullResource, verifyAuthority, published, context,
     switchActor: () => { actor = 'account-2'; },
     prepareUrl: (taskId: string) => `${base}/api/projects/${taskId}/preview-url?file=index.html&publishedVersion=3`,
     async close() {
@@ -86,7 +92,7 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
 
 it('shares the authorized published HTML and dependencies while rejecting local edits and a changed actor', async () => {
   const fixture = await startPublishedPreviewFixture(['task']);
-  const { base, dir, html, dependency, readFile } = fixture;
+  const { base, dir, html, dependency, runtimeRoot, hui, readFile } = fixture;
   const prepare = fixture.prepareUrl('task');
   try {
     const first = await fetch(prepare);
@@ -98,7 +104,11 @@ it('shares the authorized published HTML and dependencies while rejecting local 
     expect(second.url).toBe(preview.url);
     expect(await (await fetch(base + preview.url)).text()).toContain(html);
     expect(await (await fetch(base + preview.url.replace('index.html', 'vue.js'))).text()).toBe(dependency);
-    expect(readFile).toHaveBeenCalledTimes(2);
+    const huiUrl = base + preview.url.replace('index.html', `${runtimeRoot}/hui.js`);
+    expect(await (await fetch(huiUrl)).text()).toBe(hui);
+    expect(await (await fetch(huiUrl)).text()).toBe(hui);
+    expect((await fetch(huiUrl.replace('hui.js', 'private.js'))).status).toBe(404);
+    expect(readFile).toHaveBeenCalledTimes(3);
 
     await writeFile(path.join(dir, 'draft.js'), 'private draft');
     expect((await fetch(prepare)).status).toBe(409);
@@ -112,7 +122,7 @@ it('shares the authorized published HTML and dependencies while rejecting local 
 
 it('restores an evicted snapshot for a delayed document and concurrent asset requests on the original scope', async () => {
   const fixture = await startPublishedPreviewFixture(['task-a', 'task-b', 'task-c']);
-  const { base, dependency, html, pullResource, readFile, verifyAuthority } = fixture;
+  const { base, dependency, html, pullResource, readFile, runtimeRoot, hui, verifyAuthority } = fixture;
   try {
     const first = await fetch(fixture.prepareUrl('task-a'));
     expect(first.status).toBe(200);
@@ -125,15 +135,17 @@ it('restores an evicted snapshot for a delayed document and concurrent asset req
     readFile.mockClear();
     pullResource.mockClear();
     verifyAuthority.mockClear();
-    const [document, script] = await Promise.all([
+    const [document, script, runtime] = await Promise.all([
       fetch(base + preview.url),
       fetch(base + preview.url.replace('index.html', 'vue.js')),
+      fetch(base + preview.url.replace('index.html', `${runtimeRoot}/hui.js`)),
     ]);
     expect(document.status).toBe(200);
     expect(await document.text()).toContain(html);
     expect(await script.text()).toBe(dependency);
+    expect(await runtime.text()).toBe(hui);
     expect(pullResource).toHaveBeenCalledTimes(1);
-    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(readFile).toHaveBeenCalledTimes(3);
     expect(verifyAuthority).toHaveBeenCalledTimes(1);
     const restoreRequest = verifyAuthority.mock.calls[0]![0];
     expect(restoreRequest.get('x-od-workspace-id')).toBe('workspace');

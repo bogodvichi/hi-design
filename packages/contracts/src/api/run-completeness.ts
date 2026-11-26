@@ -125,6 +125,22 @@ export function latestFileWriteFailed(events: unknown): boolean {
   return latest?.failed === true;
 }
 
+/** A tool denial followed only by narration is not completed work. A later
+ * successful tool result demonstrates that the agent resumed execution. */
+export function observeToolPermissionDenied(previous: boolean, event: unknown): boolean {
+  if (!event || typeof event !== 'object') return previous;
+  const { kind, type, isError, content } = event as Record<string, unknown>;
+  if ((kind ?? type) !== 'tool_result') return previous;
+  if (isError !== true) return false;
+  return previous || (typeof content === 'string' &&
+    /\b(?:rejected permission to use this specific tool call|permission denied|access denied|EACCES)\b/i.test(content));
+}
+
+export function latestToolPermissionDenied(events: unknown): boolean {
+  if (!Array.isArray(events)) return false;
+  return events.reduce(observeToolPermissionDenied, false);
+}
+
 /**
  * Derive "ended with unfinished declared work" from a run's PERSISTED agent
  * events (the `events_json` the daemon writes per event, and the same array the
@@ -140,7 +156,7 @@ export function eventsEndedWithUnfinishedWork(
   { fileChangesDelivered = false }: { fileChangesDelivered?: boolean } = {},
 ): boolean {
   if (!Array.isArray(events)) return false;
-  if (!fileChangesDelivered && latestFileWriteFailed(events)) return true;
+  if (!fileChangesDelivered && (latestFileWriteFailed(events) || latestToolPermissionDenied(events))) return true;
   // A max_tokens truncation is recorded on the persisted `usage` event's
   // stopReason. It flags the run incomplete regardless of the TodoWrite state,
   // so a generation cut off mid-stream never reads "Completed" — even after the

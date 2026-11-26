@@ -216,6 +216,7 @@ import {
   buildLazySrcdocTransport,
   buildRedirectLoopBlockedDoc,
   buildSrcdoc,
+  buildApplicationBridgeSrcdoc,
   canActivateSrcDocTransport,
   htmlHasAuthoredBase,
   PREVIEW_REDIRECT_LOOP_MESSAGE,
@@ -238,6 +239,7 @@ import {
   hasUrlModeBridge,
   htmlNeedsFocusGuard,
   htmlNeedsPoweredPreview,
+  htmlNeedsApplicationPreview,
   htmlNeedsRedirectGuard,
   htmlNeedsSandboxShim,
   parseForceInline,
@@ -254,6 +256,7 @@ import {
   rewriteInlinedScriptAssetRefs,
 } from './file-viewer-preview-assets';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
+import { useApplicationPreview } from '../runtime/use-application-preview';
 import { parseRoute } from '../router';
 import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { saveTemplate } from '../state/projects';
@@ -8379,6 +8382,7 @@ function HtmlViewer({
   const [routingSourceIdentity, setRoutingSourceIdentity] = useState<string | null>(
     initialSource !== null ? currentSourceIdentity : null,
   );
+  const [routingSourceFailureIdentity, setRoutingSourceFailureIdentity] = useState<string | null>(null);
   const [scopedSrcDocPreviewBase, setScopedSrcDocPreviewBase] = useState<{
     identity: string;
     scope: ProjectPreviewBaseScope;
@@ -10162,6 +10166,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // Workspace witness resolves, which reruns this effect with scoped URL and
     // headers. Only an explicit daemon `unbound` result receives the local key.
     if (projectResourceReadBlocked) return;
+    setRoutingSourceFailureIdentity(null);
     const sourceFileKey = currentSourceIdentity;
     if (liveHtml !== undefined) {
       sourceFileKeyRef.current = sourceFileKey;
@@ -10284,6 +10289,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     void sourceLoad.promise.then(({ text, poweredPreviewRequired, sourceLoadMode }) => {
       if (cancelled || currentSourceIdentityRef.current !== sourceFileKey) return;
+      setRoutingSourceFailureIdentity(text == null ? sourceFileKey : null);
       setServerPoweredPreviewRequired(poweredPreviewRequired);
       // Chokidar emits agent rewrites as unlink+add+change bursts; a
       // transient null mid-burst would blank source → srcDoc empty →
@@ -10670,9 +10676,42 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // finishes.
   const scopedRelativeAssetRefs =
     workspaceContext?.workspaceType === 'team' && relativeProjectAssetRefs;
-  const livePreviewSource = scopedRelativeAssetRefs && inlinedSource === null
+  const applicationCandidate = useMemo(() => !effectiveDeck && liveHtml === undefined
+    && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES
+    && routingSourceIdentity === currentSourceIdentity
+    && htmlNeedsApplicationPreview(routingHtmlSource, serverPoweredPreviewRequired), [
+      currentSourceIdentity, effectiveDeck, file.size, liveHtml, routingHtmlSource,
+      routingSourceIdentity, serverPoweredPreviewRequired,
+    ]);
+  // Do not execute an unknown application once in the legacy sandbox before
+  // its isolated transport is ready. This waits only for the existing source
+  // request; large passive documents keep their established path.
+  const applicationUnclassified = liveHtml === undefined && !isDeck
+    && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES && !projectResourceReadBlocked
+    && routingSourceIdentity !== currentSourceIdentity;
+  const applicationClassifying = applicationUnclassified && routingSourceFailureIdentity !== currentSourceIdentity;
+  const applicationClassificationFailed = applicationUnclassified && routingSourceFailureIdentity === currentSourceIdentity;
+  const [applicationAssetVersion, setApplicationAssetVersion] = useState<string | null>(null);
+  const applicationResolution = useApplicationPreview({
+    taskId: projectId,
+    file: file.name,
+    revision: `${file.mtime}:${reloadKey}:${filesRefreshKey}`,
+    assetVersion: applicationAssetVersion,
+    authority: sourceAuthorizationScopeKey,
+    workspaceContext,
+    enabled: applicationCandidate && !projectResourceReadBlocked,
+    classifying: applicationClassifying,
+    active: workspaceActive,
+  });
+  const applicationPreview = applicationResolution?.status === 'ready' ? applicationResolution.preview : null;
+  const applicationRefreshing = applicationResolution?.status === 'ready' && applicationResolution.refreshing === true;
+  const applicationStale = applicationResolution?.status === 'ready' && applicationResolution.stale === true;
+  const applicationPending = (applicationClassifying && applicationPreview === null)
+    || (applicationCandidate && applicationResolution === null);
+  const applicationFailed = applicationClassificationFailed || applicationResolution?.status === 'failed';
+  const livePreviewSource = applicationPreview?.source ?? (scopedRelativeAssetRefs && inlinedSource === null
     ? null
-    : (inlinedSource ?? deckVisualSource);
+    : (inlinedSource ?? deckVisualSource));
   const assetInliningSource = effectiveDeck ? deckVisualSource : source;
   // Annotation modes that should hold the preview still while open. Manual
   // Edit is handled by its own freeze just below; these are the non-edit
@@ -10793,6 +10832,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       .then((files) => {
         if (!controller.signal.aborted) {
           setProjectFilePathSet(new Set(files.map((entry) => entry.name)));
+          if (applicationCandidate) setApplicationAssetVersion(files.map(entry => `${entry.name}\0${entry.size}\0${entry.mtime}`).sort().join('\n'));
         }
       })
       .catch(() => {
@@ -10802,7 +10842,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return () => {
       controller.abort();
     };
-  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext]);
+  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate]);
   const projectRootAssetRefs = useMemo(
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
@@ -10902,6 +10942,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const [urlSelectionBridgeReady, setUrlSelectionBridgeReady] = useState(false);
   const urlLoadDecision: UrlLoadDecision = {
     mode,
+    applicationRuntime: applicationPreview !== null || applicationPending || applicationFailed,
     // Register the workspace toolbar bridges before the preview first paints.
     taskToolbarBridges: onManualEditExitHandlerChange !== undefined
       && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered,
@@ -10965,6 +11006,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       || effectiveScopedSrcDocPreviewBase
       || !workspaceActive
       || projectResourceReadBlocked
+      || applicationPreview || applicationPending || applicationFailed
     ) return;
     let cancelled = false;
     const identity = srcDocPreviewBaseIdentity;
@@ -10979,6 +11021,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       cancelled = true;
     };
   }, [
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     authoredSrcDocBase,
     effectiveScopedSrcDocPreviewBase,
     file.name,
@@ -11048,6 +11093,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }, []);
   useEffect(() => {
+    if (applicationPreview || applicationPending || applicationFailed) return;
     let renewableScope: ProjectPreviewBaseScope | null = null;
     if (useUrlLoadPreview) {
       renewableScope = effectiveUrlLoadedPreviewBase;
@@ -11114,6 +11160,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (timeout !== null) window.clearTimeout(timeout);
     };
   }, [
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     authoredSrcDocBase,
     effectiveScopedSrcDocPreviewBase,
     effectiveUrlLoadedPreviewBase,
@@ -11326,7 +11375,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     url: null,
   });
   useEffect(() => {
-    if (!(needsPowered && useUrlLoadPreview)) {
+    if (!(needsPowered && useUrlLoadPreview) || applicationPending) {
       setPowered({ resolved: false, url: null });
       return;
     }
@@ -11344,6 +11393,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
   }, [
     needsPowered,
+    applicationPending,
     useUrlLoadPreview,
     projectId,
     file.name,
@@ -11352,7 +11402,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     reloadKey,
   ]);
   const usePoweredPreview = needsPowered && useUrlLoadPreview && powered.url != null;
-  const poweredResolving = needsPowered && useUrlLoadPreview && !powered.resolved;
+  const poweredResolving = applicationPending || (needsPowered && useUrlLoadPreview && !powered.resolved);
   const [poweredPreviewSrcOverride, setPoweredPreviewSrcOverride] = useState<{
     projectId: string;
     fileName: string;
@@ -11423,6 +11473,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     setInlinedSource(null);
     if (useUrlLoadPreview) return;
+    if (applicationPreview || applicationPending || applicationFailed) return;
     if (!assetInliningSource) return;
     // Personal-project srcDoc previews already have a stable raw-file base,
     // so Chromium can resolve ordinary relative assets itself. Re-fetching
@@ -11455,6 +11506,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
   }, [
     assetInliningSource,
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     projectId,
     file.name,
     reloadKey,
@@ -11466,7 +11520,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     workspaceContext,
   ]);
 
-  const srcDocBaseSeedHref = effectiveScopedSrcDocPreviewBase?.href
+  const srcDocBaseSeedHref = applicationPreview?.baseHref ?? effectiveScopedSrcDocPreviewBase?.href
     ?? previewRuntimeUrl(projectRawUrl(projectId, baseDirFor(file.name), workspaceContext));
   const srcDocBaseSelectionIdentity = [
     srcDocPreviewBaseIdentity,
@@ -11481,7 +11535,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const sameSrcDocBaseDocument = previousSrcDocBase.identity === srcDocBaseSelectionIdentity;
   if (!sameSrcDocBaseDocument || previousSrcDocBase.seedHref !== srcDocBaseSeedHref) {
     const active = activeSrcDocPreviewBaseRef.current;
-    const scopedHref = active?.identity === srcDocPreviewBaseIdentity ? active.scope.href : null;
+    const scopedHref = !applicationPreview && active?.identity === srcDocPreviewBaseIdentity ? active.scope.href : null;
     // Update a late base in the running comment document so its scroll and bridge state survive.
     const keepCommentDocument = sameSrcDocBaseDocument && boardMode && scopedHref !== null;
     srcDocBaseSelectionRef.current = {
@@ -11508,6 +11562,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [inTabPresent, liveSrcDocBaseHref, postPreviewBaseUpdate, workspaceActive]);
   const srcDocTransportIdentity = [
     srcDocPreviewBaseIdentity,
+    applicationPreview?.assetRevision ?? '',
     transportSourceSnapshotRefreshKey,
     reloadKey,
     transportPreviewMeasurementDocumentEpoch,
@@ -11525,6 +11580,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       // the parked iframe without changing a single srcdoc byte.
       if (
         cached
+        && !applicationPending && !applicationFailed
         && (sourceFingerprint === null || cached.sourceFingerprint === sourceFingerprint)
       ) {
         cacheSrcDocTransport(srcDocTransportIdentity, cached);
@@ -11534,7 +11590,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const entry: SrcDocTransportCacheEntry = {
         sourceFingerprint: sourceFingerprint ?? '',
         generation,
-        srcDoc: previewSource ? buildSrcdoc(previewSource, {
+        srcDoc: previewSource && !applicationPending && !applicationFailed ? (applicationPreview?.transport === 'document-url' ? buildApplicationBridgeSrcdoc : buildSrcdoc)(previewSource, {
           deck: effectiveDeck,
           previewScrollbars: true,
           baseHref: srcDocBaseHref,
@@ -11562,11 +11618,14 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           transportActivationGeneration: generation,
         }) : '',
       };
-      if (sourceFingerprint !== null) cacheSrcDocTransport(srcDocTransportIdentity, entry);
+      if (sourceFingerprint !== null && !applicationPending && !applicationFailed) cacheSrcDocTransport(srcDocTransportIdentity, entry);
       return entry;
     },
     [
       previewSource,
+      applicationPreview?.transport,
+      applicationPending,
+      applicationFailed,
       effectiveDeck,
       srcDocTransportIdentity,
       previewStateKey,
@@ -11584,7 +11643,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const candidateRepresentsPersistedManualEditDocument =
     persistedManualEditCandidate?.reloadKey === reloadKey
     && persistedManualEditCandidate.sourceFingerprint === candidateSrcDocTransport.sourceFingerprint;
-  if (!candidateRepresentsPersistedManualEditDocument) {
+  if (!candidateRepresentsPersistedManualEditDocument && !applicationRefreshing) {
     committedSrcDocTransportRef.current = candidateSrcDocTransport;
   }
   const srcDocTransport = committedSrcDocTransportRef.current;
@@ -11817,7 +11876,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     () => commentNavigationNeedsFreshDocument ? null : persistentPreviewBootstrapUrl(lazySrcDocTransport),
     [commentNavigationNeedsFreshDocument, lazySrcDocTransport],
   );
-  const usesPersistentSrcDocTransport = persistentSrcDocTransportUrl !== null;
+  const usesPersistentSrcDocTransport = applicationPreview !== null || persistentSrcDocTransportUrl !== null;
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
   const [srcDocShellReady, setSrcDocShellReady] = useState(false);
   const [srcDocRecoveryGeneration, setSrcDocRecoveryGeneration] = useState<string | null>(null);
@@ -12289,7 +12348,16 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // documents move through the activation bridge, so a content generation,
   // project activation, or file-tab switch cannot supersede an in-flight
   // parent-frame navigation.
-  const srcDocTransportUrl = persistentSrcDocTransportUrl;
+  const srcDocTransportUrl = applicationPreview?.url ?? persistentSrcDocTransportUrl;
+  useLayoutEffect(() => {
+    // A new application lease navigates the outer shell. Do not send its
+    // document to the previous shell or inherit that shell's ready latch.
+    if (!applicationPreview) return;
+    setSrcDocShellReady(false);
+    activatedSrcDocTransportHtmlRef.current = null;
+    srcDocFrameDedupeResetForRef.current = null;
+    invalidateSrcDocTransportActivation();
+  }, [applicationPreview?.url, invalidateSrcDocTransportActivation]);
   // Materialize the srcDoc iframe the first time it actually becomes the active
   // (visible) transport — i.e. the first Mark/Edit/Comment/Inspect entry. We do
   // NOT pre-render it while hidden/idle: that ran a second live copy during
@@ -15758,6 +15826,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   function triggerZipExport(context?: HtmlVersionExportContext) {
     fireShareExport('zip', () => exportProjectAsZip({
       projectId,
+      requiresCompleteProject: applicationCandidate || Boolean(applicationPreview),
       filePath: file.name,
       fallbackHtml: context?.content ?? (() => loadFullSource()),
       fallbackTitle: context?.title ?? exportTitle,
@@ -17458,6 +17527,7 @@ async function openReviewListModal() {
                     onClick={() => {
                       closeToolbarMenu();
                       fireShareExport('zip', () => exportProjectAsZip({
+                        requiresCompleteProject: applicationCandidate || Boolean(applicationPreview),
                         projectId,
                         filePath: file.name,
                         fallbackHtml: () => loadFullSource(),
@@ -17753,7 +17823,9 @@ async function openReviewListModal() {
                         aria-hidden={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? undefined : true}
                         tabIndex={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? 0 : -1}
                         title={file.name}
-                        sandbox="allow-scripts allow-downloads"
+                        sandbox={applicationPreview ? POWERED_PREVIEW_SANDBOX : 'allow-scripts allow-downloads'}
+                        allow={applicationPreview ? POWERED_PREVIEW_ALLOW : undefined}
+                        data-od-powered={applicationPreview ? 'true' : undefined}
                         src={srcDocTransportUrl ?? 'about:blank'}
                         srcDoc={srcDocTransportUrl ? undefined : srcDocTransportContent}
                         onLoad={() => {
@@ -17858,7 +17930,12 @@ async function openReviewListModal() {
                           <CenteredLoader label={t('fileViewer.loading')} />
                         </div>
                       ) : null}
-                      {!useUrlLoadPreview && previewSource === null ? (
+                      {applicationFailed ? (
+                        <div className="artifact-preview-first-load" role="alert">
+                          {t(applicationResolution?.status === 'failed' && applicationResolution.buildRequired ? 'fileViewer.previewBuildRequired' : 'fileViewer.previewUnavailable')}
+                        </div>
+                      ) : null}
+                      {!applicationFailed && !useUrlLoadPreview && (previewSource === null || applicationPending) ? (
                         // srcDoc-path twin of the cover above: while the
                         // preview content is still PENDING — the scoped-asset
                         // rewrite waiting on the project file list (deck on a
@@ -17883,6 +17960,11 @@ async function openReviewListModal() {
                       ) : null}
                     </div>
                   </PreviewDrawOverlay>
+                  {applicationStale ? (
+                    <div className="preview-asset-warning" role="status" data-testid="application-preview-stale">
+                      {t('fileViewer.previewStale')}
+                    </div>
+                  ) : null}
                   {previewAssetWarning ? (
                     <div className="preview-asset-warning" role="alert" data-testid="preview-asset-warning">
                       <strong>{t('fileViewer.previewAssetBlockedTitle')}</strong>

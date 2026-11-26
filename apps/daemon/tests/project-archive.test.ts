@@ -1,14 +1,16 @@
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildProjectArchive,
   createBatchArchiveStream,
   createProjectArchiveStream,
+  copyPreparedApplicationBuilds,
+  prepareProjectPublicationFiles,
 } from '../src/projects.js';
 
 async function collectStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
@@ -19,6 +21,17 @@ async function collectStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
     stream.once('end', () => resolve(Buffer.concat(chunks)));
   });
 }
+
+vi.mock('../src/artifacts/application-build.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/artifacts/application-build.js')>();
+  const { cp } = await import('node:fs/promises');
+  const { TaskDependencyError } = await import('../src/artifacts/task-dependencies.js');
+  return { ...actual, prepareApplicationBuild: (input: Parameters<typeof actual.prepareApplicationBuild>[0]) =>
+    actual.prepareApplicationBuild({ ...input, build: async ({ cwd, outDir }) => {
+      try { await cp(path.join(cwd, 'dist'), outDir, { recursive: true }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new TaskDependencyError('PREVIEW_BUILD_REQUIRED', 'Fixture compiler has no output'); throw error; }
+    } }) };
+});
 
 describe('buildProjectArchive', () => {
   let projectsRoot = '';
@@ -39,6 +52,32 @@ describe('buildProjectArchive', () => {
 
   afterEach(() => {
     if (projectsRoot) rmSync(projectsRoot, { recursive: true, force: true });
+  });
+
+  it('includes prepared Vite application builds while retaining legacy source-only archives', async () => {
+    const dir = path.join(projectsRoot, projectId);
+    for (const app of ['vue-app', 'react-app']) {
+      await mkdir(path.join(dir, app, 'dist', 'assets'), { recursive: true });
+      await writeFile(path.join(dir, app, 'index.html'), '<script type="module" src="/src/main.js"></script>');
+      await writeFile(path.join(dir, app, 'package.json'), '{"devDependencies":{"vite":"6.1.0"}}');
+      await writeFile(path.join(dir, app, 'dist', 'index.html'), '<script type="module" src="./assets/app.js"></script>');
+      await writeFile(path.join(dir, app, 'dist', 'assets', 'app.js'), `window.app=${JSON.stringify(app)}`);
+      await mkdir(path.join(dir, app, 'dist', 'assets', 'build'), { recursive: true });
+      await writeFile(path.join(dir, app, 'dist', 'assets', 'build', 'theme.css'), 'body{}');
+    }
+    const legacy = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '')).buffer);
+    expect(legacy.file('vue-app/dist/index.html')).toBeNull();
+    const zip = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '', { applicationPreviewVersion: 1 })).buffer);
+    for (const app of ['vue-app', 'react-app']) {
+      expect(await zip.file(`${app}/dist/assets/app.js`)?.async('string')).toBe(`window.app=${JSON.stringify(app)}`);
+      expect(zip.file(`${app}/dist/index.html`)).not.toBeNull();
+      expect(zip.file(`${app}/dist/assets/build/theme.css`)).not.toBeNull();
+    }
+    const target = path.join(projectsRoot, 'copy');
+    await mkdir(target);
+    await copyPreparedApplicationBuilds(dir, target, [{ name: 'vue-app/index.html' }, { name: 'react-app/index.html' }], { applicationPreviewVersion: 1 });
+    const copied = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, 'copy', 'vue-app/dist')).buffer);
+    expect(await copied.file('assets/app.js')?.async('string')).toBe('window.app="vue-app"');
   });
 
 
@@ -158,6 +197,22 @@ describe('buildProjectArchive', () => {
     // dotfiles and .artifact.json sidecars are filtered, matching listFiles
     expect(fileEntries.find((n) => n.includes('.hidden'))).toBeUndefined();
     expect(fileEntries.find((n) => n.endsWith('.artifact.json'))).toBeUndefined();
+  });
+
+  it('blocks runnable export and sharing when a recognized application has no build, while retaining source files', async () => {
+    const dir = path.join(projectsRoot, projectId, 'unbuilt');
+    await mkdir(dir);
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { vite: '1' } }));
+    const source = '<script type="module" src="/src/main.js"></script>';
+    await writeFile(path.join(dir, 'index.html'), source);
+    const metadata = { applicationPreviewVersion: 1 };
+    await expect(createProjectArchiveStream(projectsRoot, projectId, '', metadata)).rejects.toMatchObject({ code: 'PREVIEW_BUILD_REQUIRED' });
+    await expect(prepareProjectPublicationFiles(projectsRoot, projectId, metadata, path.join(projectsRoot, 'publications'))).rejects.toMatchObject({ code: 'PREVIEW_BUILD_REQUIRED' });
+    expect(await readFile(path.join(dir, 'index.html'), 'utf8')).toBe(source);
+    const selected = await createBatchArchiveStream(projectsRoot, projectId, ['unbuilt/index.html', 'unbuilt/package.json'], metadata);
+    const sourceZip = await JSZip.loadAsync(await collectStream(selected.stream));
+    expect(await sourceZip.file('unbuilt/index.html')?.async('string')).toBe(source);
+    expect(sourceZip.file('unbuilt/package.json')).not.toBeNull();
   });
 
   it('rejects path traversal in root', async () => {

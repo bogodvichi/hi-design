@@ -38,6 +38,18 @@ const FAST_WATCH_OPTIONS: ProjectWatcherOptions = { awaitWriteFinish: false };
 const REAL_WATCHER_TEST_TIMEOUT_MS = 20_000;
 const REAL_WATCHER_WAIT_TIMEOUT_MS = 8_000;
 
+it('ignores platform build snapshots without hiding application source changes', () => {
+  const root = path.join(tmpdir(), 'watch-build-fixture');
+  const ignored = makeIgnored(root);
+  expect(ignored(path.join(root, 'app', '.od-preview', 'pending-output', 'index.html'))).toBe(true);
+  expect(ignored(path.join(root, 'app', '.od-preview', 'version', 'assets', 'app.js'))).toBe(true);
+  expect(ignored(path.join(root, 'app', 'src', 'App.vue'))).toBe(false);
+  expect(ignored(path.join(root, 'app', '.env.production'))).toBe(false);
+  for (const internal of ['.cover.png', '.od-skills/source/SKILL.md', '.od-resources/locked/runtime.js', '.od-process/run-1/evidence/results.json', '.open-design/project.json']) {
+    expect(ignored(path.join(root, internal))).toBe(true);
+  }
+});
+
 afterEach(async () => {
   await _resetForTests();
   factoryCloses = 0;

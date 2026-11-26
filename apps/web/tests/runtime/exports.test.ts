@@ -1085,6 +1085,13 @@ describe('binary project/design-system downloads', () => {
     expect(capturedBlob?.type).toBe('application/zip');
   });
 
+  it.each(['PREVIEW_BUILD_REQUIRED', 'DEPENDENCY_CHANGED', 'DEPENDENCY_ACCESS_DENIED', 'DEPENDENCY_AUTHORITY_UNAVAILABLE'])('does not disguise a blocked %s project as a one-file runnable ZIP', async code => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code, message: 'Runtime delivery is incomplete' } }, { status: 409 })));
+    const fallback = vi.fn(async () => '<script type="module" src="/src/main.js"></script>');
+    await expect(exportProjectAsZip({ projectId: 'project-1', filePath: 'app/index.html', fallbackHtml: fallback, fallbackTitle: 'Application' })).rejects.toThrow('Runtime delivery is incomplete');
+    expect(fallback).not.toHaveBeenCalled(); expect(capturedBlob).toBeUndefined();
+  });
+
   it('keeps accepting a string fallback for the single-file ZIP', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn(async () => new Response('archive failed', { status: 500 })));

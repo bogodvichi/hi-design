@@ -617,6 +617,8 @@ function withSkillRootPreamble(body: string, dir: string): string {
     absoluteGuidance,
     "> Either form resolves to the same file; the relative form keeps you",
     "> inside the project working directory, which is preferred.",
+    "> Reuse resource files through this root instead of copying entire Skills or reference projects into business output folders.",
+    "> Keep new business logic and overrides in task files. A pinned resource must remain unchanged.",
     ...(referencedFiles.length > 0
       ? [
           ">",

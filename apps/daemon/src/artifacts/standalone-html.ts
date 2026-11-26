@@ -73,7 +73,7 @@ type ReplacementSink = { push(replacement: Replacement): void };
 type LoadedAsset = { buffer: Buffer; mime: string; size: number; dataUrl?: string };
 type LocalReference = { projectPath: string; fragment: string };
 type ReferenceResolution =
-  | { kind: 'embedded' }
+  | { kind: 'embedded'; value?: string }
   | { kind: 'external'; value: string }
   | { kind: 'local'; value: LocalReference };
 
@@ -98,6 +98,17 @@ const EMBEDDABLE_LINK_RELATIONS = new Set([
   'modulepreload',
   'preload',
 ]);
+
+type ImportBindings = Map<string, string | null>;
+interface DocumentModuleGraph {
+  code: Map<string, string>;
+  state: Map<string, 'processing' | 'complete'>;
+  imports: ImportBindings;
+  scopes: Map<string, ImportBindings>;
+}
+function documentModuleGraph(): DocumentModuleGraph {
+  return { code: new Map(), state: new Map(), imports: new Map(), scopes: new Map() };
+}
 
 export async function bundleStandaloneHtml(options: StandaloneHtmlOptions): Promise<StandaloneHtmlResult> {
   const limits = { ...DEFAULT_LIMITS, ...options.limits };
@@ -134,8 +145,6 @@ class StandaloneBundler {
   readonly externalDependencies = new Set<string>();
   private readonly assetCache = new Map<string, Promise<LoadedAsset>>();
   private readonly countedPaths = new Set<string>();
-  private readonly moduleCode = new Map<string, string>();
-  private readonly moduleState = new Map<string, 'processing' | 'complete'>();
   private readonly workerUrlCache = new Map<string, Promise<string>>();
   private readonly documentUrlCache = new Map<string, Promise<string>>();
   private rawBytes: number;
@@ -157,7 +166,7 @@ class StandaloneBundler {
     const $ = load(html, { sourceCodeLocationInfo: true });
     const replacements = new ReplacementCollector(html, this.limits.outputBytes, chain);
     const documentOwnerPath = this.effectiveDocumentOwnerPath($, ownerPath, chain);
-    const modulePaths = new Set<string>();
+    const moduleGraph = this.readImportMaps($, documentOwnerPath, chain, replacements);
     const wholeNodeReplacements = new Set<any>();
 
     for (const node of $('base[href]').toArray() as any[]) {
@@ -170,6 +179,7 @@ class StandaloneBundler {
       const attrs = attributesFor(node);
       const src = attrs.get('src');
       const type = (attrs.get('type') ?? '').trim().toLowerCase();
+      if (type === 'importmap') continue;
       const scriptKind = classifyScriptType(type);
       if (src) {
         const resolution = this.resolveReference(documentOwnerPath, src, chain, { allowBare: false });
@@ -183,14 +193,14 @@ class StandaloneBundler {
         const source = loaded.buffer.toString('utf8');
         let body: string;
         if (scriptKind === 'module') {
-          await this.ensureModule(local.projectPath, [...chain, local.projectPath], modulePaths);
+          await this.ensureModule(local.projectPath, [...chain, local.projectPath], moduleGraph);
           body = `import ${JSON.stringify(moduleSpecifier(local.projectPath))};`;
         } else if (scriptKind === 'classic') {
           body = await this.rewriteJavaScript(
             source,
             local.projectPath,
             [...chain, local.projectPath],
-            modulePaths,
+            moduleGraph,
             'classic',
           );
         } else {
@@ -219,10 +229,10 @@ class StandaloneBundler {
       const body = html.slice(bodyStart, bodyEnd);
       if (!body.trim()) continue;
       if (scriptKind === 'module') {
-        const rewritten = await this.rewriteJavaScript(body, documentOwnerPath, chain, modulePaths, 'module');
+        const rewritten = await this.rewriteJavaScript(body, documentOwnerPath, chain, moduleGraph, 'module');
         replacements.push({ start: bodyStart, end: bodyEnd, value: escapeScriptBody(rewritten) });
       } else if (scriptKind === 'classic') {
-        const rewritten = await this.rewriteJavaScript(body, documentOwnerPath, chain, modulePaths, 'classic');
+        const rewritten = await this.rewriteJavaScript(body, documentOwnerPath, chain, moduleGraph, 'classic');
         if (rewritten !== body) replacements.push({ start: bodyStart, end: bodyEnd, value: escapeScriptBody(rewritten) });
       }
     }
@@ -360,8 +370,70 @@ class StandaloneBundler {
     }
 
     let output = applyReplacements(html, replacements.values);
-    if (modulePaths.size > 0) output = this.injectImportMap(output, modulePaths, chain);
+    if (moduleGraph.code.size > 0) output = this.injectImportMap(output, moduleGraph.code, chain);
     return output;
+  }
+
+  private readImportMaps($: any, ownerPath: string, chain: string[], replacements: ReplacementCollector): DocumentModuleGraph {
+    const graph = documentModuleGraph();
+    const normalize = (value: string) => {
+      const resolved = this.resolveReference(ownerPath, value, chain, { allowBare: false });
+      return resolved.kind === 'local' ? '/' + resolved.value.projectPath.replace(/\/+$/, '') + (value.endsWith('/') ? '/' : '') : value;
+    };
+    const append = (target: ImportBindings, value: unknown) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Import bindings must be an object');
+      for (const [key, address] of Object.entries(value)) {
+        if (address !== null && typeof address !== 'string') throw new Error('Invalid import address');
+        if (typeof address === 'string' && !/^(?:\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(address)) throw new Error('Import addresses must be URLs');
+        const specifier = /^(?:\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(key) ? normalize(key) : key;
+        if (!target.has(specifier)) target.set(specifier, address === null ? null : normalize(address));
+      }
+    };
+    for (const node of $('script').toArray() as any[]) {
+      if (String(node.attribs?.type ?? '').trim().toLowerCase() !== 'importmap') continue;
+      const location = node.sourceCodeLocation;
+      if (!location?.startTag || !location?.endTag) continue;
+      try {
+        const map = JSON.parse($(node).text());
+        if (!map || typeof map !== 'object' || Array.isArray(map) || node.attribs?.src) throw new Error('Invalid inline import map');
+        if (map.imports !== undefined) append(graph.imports, map.imports);
+        if (map.scopes !== undefined) {
+          if (!map.scopes || typeof map.scopes !== 'object' || Array.isArray(map.scopes)) throw new Error('Invalid import scopes');
+          for (const [prefix, bindings] of Object.entries(map.scopes)) {
+            const scope = normalize(prefix);
+            if (!graph.scopes.has(scope)) graph.scopes.set(scope, new Map());
+            append(graph.scopes.get(scope)!, bindings);
+          }
+        }
+      } catch (error) {
+        throw new StandaloneHtmlExportError(`Could not parse import map in ${ownerPath}: ${String(error)}`, 'invalid-source', ownerPath, chain);
+      }
+      replacements.push({ start: location.startOffset, end: location.endOffset, value: '' });
+    }
+    return graph;
+  }
+
+  private resolveModuleReference(ownerPath: string, reference: string, chain: string[], graph: DocumentModuleGraph): ReferenceResolution {
+    const original = this.resolveReference(ownerPath, reference, chain, { allowBare: true });
+    const specifier = original.kind === 'local' ? '/' + original.value.projectPath : reference;
+    const scopes = [...graph.scopes].filter(([prefix]) => ('/' + ownerPath).startsWith(prefix))
+      .sort(([a], [b]) => b.length - a.length).map(([, bindings]) => bindings);
+    for (const bindings of [...scopes, graph.imports]) {
+      const key = [...bindings.keys()].filter(key => key === specifier || key.endsWith('/') && specifier.startsWith(key))
+        .sort((a, b) => b.length - a.length)[0];
+      if (key === undefined) continue;
+      const address = bindings.get(key)!;
+      if (address === null || key.endsWith('/') && !address.endsWith('/')) {
+        throw new StandaloneHtmlExportError(`Import map blocks module: ${reference}`, 'invalid-source', reference, chain);
+      }
+      const mapped = address + specifier.slice(key.length);
+      if (key.endsWith('/') && new URL(mapped, 'https://runtime.invalid').href.startsWith(new URL(address, 'https://runtime.invalid').href) === false) {
+        throw new StandaloneHtmlExportError(`Import escapes its mapped prefix: ${reference}`, 'invalid-source', reference, chain);
+      }
+      const resolved = this.resolveReference(ownerPath, mapped, chain, { allowBare: false });
+      return resolved.kind === 'embedded' ? { ...resolved, value: mapped } : resolved;
+    }
+    return original;
   }
 
   private effectiveDocumentOwnerPath($: any, ownerPath: string, chain: string[]): string {
@@ -541,7 +613,7 @@ class StandaloneBundler {
     source: string,
     ownerPath: string,
     chain: string[],
-    modulePaths: Set<string>,
+    moduleGraph: DocumentModuleGraph,
     mode: 'classic' | 'module' | 'worker',
     workerStack = new Set<string>(),
   ): Promise<string> {
@@ -580,16 +652,19 @@ class StandaloneBundler {
 
       const sourceNode = importSourceNode(node);
       if (sourceNode && typeof sourceNode.value === 'string') {
-        const resolution = this.resolveReference(ownerPath, sourceNode.value, chain, { allowBare: true });
+        const resolution = this.resolveModuleReference(ownerPath, sourceNode.value, chain, moduleGraph);
         if (resolution.kind === 'external') {
           this.externalDependencies.add(resolution.value);
+          if (resolution.value !== sourceNode.value) setNodeReplacement(sourceNode, JSON.stringify(resolution.value), replacements);
+        } else if (resolution.kind === 'embedded' && resolution.value !== undefined) {
+          setNodeReplacement(sourceNode, JSON.stringify(resolution.value), replacements);
         } else if (resolution.kind === 'local') {
           const local = resolution.value;
           if (mode === 'worker') {
             const workerUrl = await this.bundleWorkerModule(local.projectPath, [...chain, local.projectPath], workerStack);
             setNodeReplacement(sourceNode, JSON.stringify(workerUrl), replacements);
           } else {
-            await this.ensureModule(local.projectPath, [...chain, local.projectPath], modulePaths);
+            await this.ensureModule(local.projectPath, [...chain, local.projectPath], moduleGraph);
             setNodeReplacement(sourceNode, JSON.stringify(moduleSpecifier(local.projectPath)), replacements);
           }
         }
@@ -673,21 +748,20 @@ class StandaloneBundler {
     return applyReplacements(source, [...replacements.values()], this.limits.outputBytes, chain);
   }
 
-  private async ensureModule(projectPath: string, chain: string[], modulePaths: Set<string>): Promise<void> {
-    modulePaths.add(projectPath);
-    const state = this.moduleState.get(projectPath);
+  private async ensureModule(projectPath: string, chain: string[], moduleGraph: DocumentModuleGraph): Promise<void> {
+    const state = moduleGraph.state.get(projectPath);
     if (state === 'complete' || state === 'processing') return;
-    this.moduleState.set(projectPath, 'processing');
+    moduleGraph.state.set(projectPath, 'processing');
     const loaded = await this.load(projectPath, chain);
     const code = await this.rewriteJavaScript(
       loaded.buffer.toString('utf8'),
       projectPath,
       chain,
-      modulePaths,
+      moduleGraph,
       'module',
     );
-    this.moduleCode.set(projectPath, code);
-    this.moduleState.set(projectPath, 'complete');
+    moduleGraph.code.set(projectPath, code);
+    moduleGraph.state.set(projectPath, 'complete');
   }
 
   private async bundleWorkerModule(projectPath: string, chain: string[], stack: Set<string>): Promise<string> {
@@ -708,7 +782,7 @@ class StandaloneBundler {
         loaded.buffer.toString('utf8'),
         projectPath,
         chain,
-        new Set(),
+        documentModuleGraph(),
         'worker',
         nextStack,
       );
@@ -718,10 +792,10 @@ class StandaloneBundler {
     return pending;
   }
 
-  private injectImportMap(html: string, paths: Set<string>, chain: string[]): string {
+  private injectImportMap(html: string, codeByPath: Map<string, string>, chain: string[]): string {
     const imports: Record<string, string> = {};
-    for (const projectPath of [...paths].sort()) {
-      const code = this.moduleCode.get(projectPath);
+    for (const projectPath of [...codeByPath.keys()].sort()) {
+      const code = codeByPath.get(projectPath);
       if (code === undefined) continue;
       imports[moduleSpecifier(projectPath)] = this.checkedDataUrl(
         TEXT_JAVASCRIPT_MIME,

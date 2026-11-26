@@ -932,7 +932,9 @@ function normalizeDesktopExportArtifactInput(input: unknown): DesktopExportArtif
   const sourceUrl = value.sourceUrl == null ? undefined : normalizeNonEmptyString(value.sourceUrl, "desktop artifact export sourceUrl");
   if (sourceUrl) {
     const url = new URL(sourceUrl);
-    if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.username || url.password) {
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      || /^od-preview-[a-f0-9]{32}\.localhost$/.test(url.hostname);
+    if (url.protocol !== 'http:' || !loopback || url.username || url.password) {
       throw new Error('desktop artifact export sourceUrl must be a loopback HTTP URL');
     }
   }

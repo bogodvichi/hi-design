@@ -110,3 +110,18 @@ describe('eventsEndedWithUnfinishedWork', () => {
     ])).toBe(false);
   });
 });
+
+describe('permission-blocked tool work', () => {
+  const denied = { kind: 'tool_result', toolUseId: 'read-manifest', isError: true, content: 'The user rejected permission to use this specific tool call.' };
+  it('keeps a permission-blocked read followed by narration unfinished', () => {
+    expect(eventsEndedWithUnfinishedWork([denied, { kind: 'text', text: 'Now let me read the manifest and other key references in parallel.' }])).toBe(true);
+  });
+  it('allows recovery after a successful tool result or verified delivery', () => {
+    expect(eventsEndedWithUnfinishedWork([denied, { kind: 'tool_result', toolUseId: 'retry-read', isError: false, content: 'manifest' }])).toBe(false);
+    expect(eventsEndedWithUnfinishedWork([denied], { fileChangesDelivered: true })).toBe(false);
+  });
+  it('does not treat ordinary text or a non-permission read error as incomplete', () => {
+    expect(eventsEndedWithUnfinishedWork([{ kind: 'text', text: 'No file is needed.' }])).toBe(false);
+    expect(eventsEndedWithUnfinishedWork([{ ...denied, content: 'File not found' }])).toBe(false);
+  });
+});
