@@ -40,17 +40,17 @@ test('[P1] assistant project file links open workspace tabs instead of new brows
   })).toBeVisible();
 });
 
-test('[P1] conversation HTML previews use native scrollbars in URL and inline edit modes', async ({ page }) => {
+test('[P1] conversation HTML previews keep native scrollbars when entering Edit', async ({ page }) => {
   test.setTimeout(T.xlong);
-  const html = '<!doctype html><html><head><style>body{margin:0}main{min-height:2200px;padding:24px;box-sizing:border-box}section{height:150px;overflow:auto;border-radius:24px}article{height:700px}</style></head><body><main><h1>Project file link target</h1><section><article>Nested scrolling</article></section></main></body></html>';
+  const html = '<!doctype html><html><head><style>html,section{scrollbar-width:auto;scrollbar-color:auto}::-webkit-scrollbar{width:12px}body{margin:0}main{min-height:2200px;padding:24px;box-sizing:border-box}section{height:150px;overflow:auto;border-radius:24px}article{height:700px}</style></head><body><main><h1>Project file link target</h1><section><article>Nested scrolling</article></section></main></body></html>';
   const { projectId, conversationId } = await seedProjectWithAssistantFileLink(page, html);
   await page.goto(`/projects/${projectId}/conversations/${conversationId}`, { waitUntil: 'domcontentloaded' });
   await waitForWorkspaceReady(page);
   const fileTab = page.getByRole('tab', { name: /index\.html/i });
   await fileTab.click();
-  const urlPreview = page.locator('iframe[data-od-render-mode="url-load"]:visible');
-  await expect(urlPreview).toBeVisible();
-  expect(await urlPreview.getAttribute('sandbox')).not.toContain('allow-same-origin');
+  const preview = page.getByTestId('artifact-preview-frame');
+  await expect(preview).toBeVisible();
+  expect(await preview.getAttribute('sandbox')).not.toContain('allow-same-origin');
   await page.evaluate(() => {
     const state = window as Window & { scrollbarEditEvents?: string[] };
     state.scrollbarEditEvents = [];
@@ -61,19 +61,17 @@ test('[P1] conversation HTML previews use native scrollbars in URL and inline ed
     });
   });
 
-  for (const mode of ['url-load', 'srcdoc']) {
-    if (mode === 'srcdoc') {
+  for (const editing of [false, true]) {
+    if (editing) {
       await page.getByTestId('manual-edit-mode-toggle').click();
       await expect(page.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
     }
-    const preview = page.locator(`iframe[data-od-render-mode="${mode}"]:visible`);
-    await expect(preview).toBeVisible();
     const frame = preview.contentFrame();
     const root = frame.locator('html');
     await expect(root).toHaveAttribute('data-od-native-scrollbars', '');
     await expect(frame.locator('.od-scrollbar-layer')).toHaveCount(0);
     await page.evaluate(() => { (window as Window & { scrollbarEditEvents?: string[] }).scrollbarEditEvents = []; });
-    await dragNativeScrollbar(page, root);
+    await dragNativeScrollbar(page, root, 'vertical', preview);
     await expect.poll(() => root.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
     await root.evaluate(element => { element.scrollTop = 0; });
     const nested = frame.locator('section');

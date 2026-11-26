@@ -96,7 +96,7 @@ async function enterPresentation(mode: 'tab' | 'fullscreen' = 'tab') {
   if (!(trigger instanceof HTMLButtonElement)) throw new Error('present trigger not rendered');
   fireEvent.click(trigger);
   const menuItem = await screen.findByRole('menuitem', {
-    hidden: true, name: /Present in current tab|当前标签页演示/i,
+    hidden: true, name: /Fullscreen preview|全屏预览/i,
   });
   fireEvent.click(menuItem);
   await waitFor(() => expect(document.querySelector('.present-overlay')).not.toBeNull());

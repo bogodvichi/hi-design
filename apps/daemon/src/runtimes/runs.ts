@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   observeFileWriteAttempt,
+  observeToolPermissionDenied,
   strategyTaskProvesDelivery,
   todoSnapshotHasUnfinishedWork,
   type FileWriteAttempt,
@@ -939,6 +940,7 @@ export function createChatRunService({
       lastTodoSnapshot: null,
       truncatedMidTurn: false,
       latestFileWrite: null as FileWriteAttempt | null,
+      latestToolPermissionDenied: false,
       endedWithUnfinishedWork: false,
       artifactCount: undefined as number | undefined,
       artifactPaths: undefined as string[] | undefined,
@@ -1139,6 +1141,7 @@ export function createChatRunService({
     run.deliverableEntryFile = undefined;
     run.deliverableArtifactKind = undefined;
     run.latestFileWrite = null;
+    run.latestToolPermissionDenied = false;
     run.endedWithUnfinishedWork = false;
     run.child = null;
     run.acpSession = null;
@@ -1215,6 +1218,7 @@ export function createChatRunService({
     const record = { id, event, data, timestamp: Date.now() };
     if (event === 'agent') {
       run.latestFileWrite = observeFileWriteAttempt(run.latestFileWrite, data);
+      run.latestToolPermissionDenied = observeToolPermissionDenied(run.latestToolPermissionDenied, data);
     }
     // Fold committed side effects BEFORE the ring buffer can drop this record,
     // so the finalization-time verdict survives truncation of run.events.
@@ -1345,6 +1349,7 @@ export function createChatRunService({
         && (
           todoSnapshotHasUnfinishedWork(run.lastTodoSnapshot)
           || (run.latestFileWrite?.failed === true && (run.artifactCount ?? 0) === 0)
+          || (run.latestToolPermissionDenied && (run.artifactCount ?? 0) === 0)
         ));
     // Release run-scoped resources the starter registered (e.g. the minted
     // tool-token grant + agent event-sink entries). This runs on EVERY

@@ -326,6 +326,9 @@ async function main(): Promise<void> {
     async discoverWebUrl() {
       return packagedEntryUrl();
     },
+    async discoverBrowserWebUrl() {
+      return sidecars.currentWebUrl();
+    },
     // Round-7 (lefarcen P2 @ runtime.ts:336): packaged main-process
     // fetch targets the daemon sidecar's real http URL — never the
     // od://app/ renderer URL, which Node/undici cannot resolve through

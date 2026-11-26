@@ -24,6 +24,61 @@ function assetReader(files: Record<string, { body: string | Buffer; mime: string
 }
 
 describe('bundleStandaloneHtml', () => {
+  it('resolves document import maps into offline module bytes, including transitive bare imports', async () => {
+    const result = await bundleStandaloneHtml({
+      entryPath: 'pages/index.html',
+      html: `<script type="importmap">{"imports":{"view":"../vendor/view.js","ui/":"../vendor/ui/"}}</script><script type="module">import {render} from 'ui/main.js'; render();</script>`,
+      readAsset: assetReader({
+        'vendor/ui/main.js': { body: `import {value} from 'view'; export function render(){document.body.textContent=value}`, mime: 'text/javascript' },
+        'vendor/view.js': { body: `export const value='Offline ready'`, mime: 'text/javascript' },
+      }),
+    });
+    expect(result.externalDependencies).toEqual([]);
+    expect(result.html.match(/type="importmap"/g)).toHaveLength(1);
+    expect(result.html).toContain('od-project:/vendor/view.js');
+    expect(result.html).not.toContain('"view":"../vendor/view.js"');
+  });
+
+  it('uses the importing module scope and preserves mapped external and data module URLs', async () => {
+    const result = await bundleStandaloneHtml({ entryPath: 'index.html',
+      html: `<script type="importmap">${JSON.stringify({ imports: { view: './default.js', remote: 'https://example.test/runtime.js', inline: 'data:text/javascript,export default 1' }, scopes: { './pages/': { view: './scoped.js' } } })}</script><script type="module" src="pages/main.js"></script>`,
+      readAsset: assetReader({
+        'pages/main.js': { body: `import 'view'; import 'remote'; import 'inline';`, mime: 'text/javascript' },
+        'scoped.js': { body: 'window.scoped = true', mime: 'text/javascript' },
+      }),
+    });
+    expect(result.externalDependencies).toEqual(['https://example.test/runtime.js']);
+    const map = JSON.parse(result.html.match(/<script type="importmap">(.*?)<\/script>/s)![1]!);
+    const main = Buffer.from(map.imports['od-project:/pages/main.js'].split(',')[1], 'base64').toString();
+    expect(main).toContain('od-project:/scoped.js');
+    expect(main).toContain('https://example.test/runtime.js');
+    expect(main).toContain('data:text/javascript,export default 1');
+  });
+
+  it.each([null, './vendor/'])('fails closed for blocked or escaping import-map targets: %j', async target => {
+    await expect(bundleStandaloneHtml({ entryPath: 'index.html',
+      html: `<script type="importmap">${JSON.stringify({ imports: { 'view/': target } })}</script><script type="module">import 'view/../outside.js'</script>`,
+      readAsset: assetReader({}),
+    })).rejects.toMatchObject({ kind: 'invalid-source' });
+  });
+
+  it('keeps nested documents with different import maps independent', async () => {
+    const page = (view: string) => `<script type="importmap">{"imports":{"view":"./${view}.js"}}</script><script type="module" src="main.js"></script>`;
+    const result = await bundleStandaloneHtml({ entryPath: 'index.html', html: page('parent') + '<iframe src="child.html"></iframe>',
+      readAsset: assetReader({
+        'child.html': { body: page('child'), mime: 'text/html' },
+        'main.js': { body: `import 'view';`, mime: 'text/javascript' },
+        'parent.js': { body: 'window.parentView=true', mime: 'text/javascript' },
+        'child.js': { body: 'window.childView=true', mime: 'text/javascript' },
+      }),
+    });
+    const nested = Buffer.from(result.html.match(/src="data:text\/html;base64,([^"]+)"/)![1]!, 'base64').toString();
+    expect(nested).toContain('od-project:/child.js');
+    expect(nested).not.toContain('od-project:/parent.js');
+    expect(result.html).toContain('od-project:/parent.js');
+    expect(result.externalDependencies).toEqual([]);
+  });
+
   it('embeds nested HTML, CSS, images, fonts, modules, and workers into one file', async () => {
     const result = await bundleStandaloneHtml({
       entryPath: 'pages/index.html',

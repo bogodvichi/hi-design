@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildWorkspacePermissions, type WorkspaceCollabContext } from '@open-design/contracts';
 
 import { ProjectView } from '../../src/components/ProjectView';
 import { navigate } from '../../src/router';
@@ -22,6 +23,7 @@ import {
   loadTabs,
 } from '../../src/state/projects';
 import { fetchPreviewComments, fetchProjectFiles } from '../../src/providers/registry';
+import { useProjectFileEvents } from '../../src/providers/project-events';
 
 vi.mock('../../src/i18n', () => ({
   useI18n: () => ({
@@ -103,8 +105,9 @@ vi.mock('../../src/components/InlineModelSwitcher', () => ({
 
 vi.mock('../../src/components/FileWorkspace', () => ({
   DESIGN_SYSTEM_TAB: '__design_system__',
-  FileWorkspace: ({ tabsState, onTabsStateChange, designSystemProject, openRequest }: {
+  FileWorkspace: ({ tabsState, onTabsStateChange, designSystemProject, openRequest, filesRefreshKey }: {
     tabsState: { tabs: string[]; active: string | null };
+    filesRefreshKey: number;
     onTabsStateChange: (state: { tabs: string[]; active: string | null }) => void;
     designSystemProject?: DesignSystemSummary | null;
     openRequest?: { name: string; nonce: number } | null;
@@ -118,7 +121,7 @@ vi.mock('../../src/components/FileWorkspace', () => ({
       onTabsStateChange({ tabs, active: openRequest.name });
     }, [onTabsStateChange, openRequest?.name, openRequest?.nonce, tabsState.tabs]);
     return (
-      <div data-testid="file-workspace">
+      <div data-testid="file-workspace" data-files-refresh-key={filesRefreshKey}>
         <output data-testid="workspace-active-tab">{tabsState.active ?? ''}</output>
         <output data-testid="workspace-design-system-id">{designSystemProject?.id ?? ''}</output>
         <button
@@ -144,7 +147,9 @@ vi.mock('../../src/components/Loading', () => ({
 }));
 
 vi.mock('../../src/components/ChatPane', () => ({
-  ChatPane: () => <div data-testid="chat-pane" />,
+  ChatPane: ({ activeConversationId, sendDisabled }: { activeConversationId?: string; sendDisabled?: boolean }) => (
+    <div data-testid="chat-pane" data-conversation-id={activeConversationId} data-send-disabled={sendDisabled} />
+  ),
 }));
 
 const mockedListConversations = vi.mocked(listConversations);
@@ -188,12 +193,14 @@ function renderProjectView(props?: {
   designSystems?: DesignSystemSummary[];
   routeFileName?: string | null;
   routeConversationId?: string | null;
+  workspaceContext?: WorkspaceCollabContext;
 }) {
   return render(
     <ProjectView
       project={props?.project ?? project}
       routeFileName={props?.routeFileName ?? null}
       routeConversationId={props?.routeConversationId ?? null}
+      workspaceContextOverride={props?.workspaceContext}
       config={config}
       agents={[] as AgentInfo[]}
       skills={[] as SkillSummary[]}
@@ -232,17 +239,33 @@ describe('ProjectView tab URL hydration', () => {
   it('preserves a library file deep link while the new conversation tabs are hydrating', async () => {
     let resolveTabs!: (state: { tabs: string[]; active: string | null }) => void;
     mockedLoadTabs.mockReturnValueOnce(new Promise(resolve => { resolveTabs = resolve; }));
+    mockedFetchProjectFiles.mockResolvedValue([
+      { name: 'Brief.md', size: 100, mtime: 1, kind: 'text', mime: 'text/markdown' },
+    ]);
     renderProjectView({ routeFileName: 'Brief.md', routeConversationId: conversation.id });
-    await waitFor(() => expect(mockedLoadTabs).toHaveBeenCalled());
+    expect(screen.queryByTestId('file-workspace')).toBeNull();
     expect(mockedNavigate.mock.calls.some(([route]) => route.kind === 'project' && route.fileName !== 'Brief.md')).toBe(false);
-    resolveTabs({ tabs: [], active: null });
-    await waitFor(() => expect(screen.getByTestId('workspace-active-tab').textContent).toBe('Brief.md'));
+    await act(async () => resolveTabs({ tabs: ['index.html'], active: 'index.html' }));
+    expect(screen.getByTestId('workspace-active-tab').textContent).toBe('Brief.md');
   });
 
   it('keeps a preview opened while the saved tabs are still loading', async () => {
+    const workspaceContext = {
+      workspaceId: 'team-hydrating', workspaceType: 'team', workspaceMemberId: 'member-hydrating',
+      role: 'owner', lifecycleState: 'active', memberStatus: 'active',
+      permissions: buildWorkspacePermissions({ role: 'owner', lifecycleState: 'active' }),
+    } as WorkspaceCollabContext;
+    const options = { project: { ...project, id: 'hydrating-team-task', workspaceId: workspaceContext.workspaceId }, workspaceContext };
+    mockedFetchProjectFiles.mockResolvedValue([
+      { name: 'index.html', size: 100, mtime: 1, kind: 'html', mime: 'text/html' },
+      { name: 'preview.html', size: 100, mtime: 1, kind: 'html', mime: 'text/html' },
+    ]);
+    const first = renderProjectView(options);
+    await screen.findByTestId('file-workspace');
+    first.unmount();
     let resolveTabs!: (state: { tabs: string[]; active: string | null }) => void;
     mockedLoadTabs.mockReturnValueOnce(new Promise(resolve => { resolveTabs = resolve; }));
-    renderProjectView();
+    renderProjectView(options);
     await waitFor(() => expect(mockedLoadTabs).toHaveBeenCalled());
 
     fireEvent.click(screen.getByRole('button', { name: 'Open preview' }));
@@ -252,15 +275,18 @@ describe('ProjectView tab URL hydration', () => {
 
     expect(screen.getByTestId('workspace-active-tab').textContent).toBe('preview.html');
     expect(mockedCacheTabsLocally).toHaveBeenCalledWith(
-      project.id,
+      options.project.id,
       expect.objectContaining({ tabs: ['saved.html', 'preview.html'], active: 'preview.html' }),
-      null,
+      workspaceContext,
     );
   });
 
   it('syncs a persisted active tab to the URL before the file list has hydrated', async () => {
+    let resolveFiles!: (files: Awaited<ReturnType<typeof fetchProjectFiles>>) => void;
+    mockedFetchProjectFiles.mockReturnValueOnce(new Promise(resolve => { resolveFiles = resolve; }));
     renderProjectView();
 
+    expect(screen.queryByTestId('file-workspace')).toBeNull();
     await waitFor(() => {
       expect(mockedNavigate).toHaveBeenCalledWith(
         // The active conversation id is threaded into the URL alongside
@@ -276,6 +302,48 @@ describe('ProjectView tab URL hydration', () => {
         { replace: true },
       );
     });
+    expect(screen.queryByTestId('file-workspace')).toBeNull();
+    await act(async () => resolveFiles([
+      { name: 'index.html', size: 100, mtime: 1, kind: 'html', mime: 'text/html' },
+    ]));
+    expect(screen.getByTestId('workspace-active-tab').textContent).toBe('index.html');
+  });
+
+  it('restores the file and conversation on the first render while fresh reads are pending', async () => {
+    const workspaceContext = {
+      workspaceId: 'team-restore', workspaceType: 'team', workspaceMemberId: 'member-restore',
+      role: 'owner', lifecycleState: 'active', memberStatus: 'active',
+      permissions: buildWorkspacePermissions({ role: 'owner', lifecycleState: 'active' }),
+    } as WorkspaceCollabContext;
+    const options = { project: { ...project, id: 'recent-team-task', workspaceId: workspaceContext.workspaceId }, workspaceContext };
+    const files = [{ name: 'index.html', size: 100, mtime: 1, kind: 'html' as const, mime: 'text/html' }];
+    mockedFetchProjectFiles.mockResolvedValue(files);
+    mockedListConversations.mockResolvedValue([{ ...conversation, projectId: options.project.id }]);
+    const first = renderProjectView(options);
+    await screen.findByTestId('file-workspace');
+    await screen.findByTestId('chat-pane');
+    first.unmount();
+
+    mockedLoadTabs.mockImplementationOnce(() => new Promise(() => {}));
+    mockedFetchProjectFiles.mockImplementationOnce(() => new Promise(() => {}));
+    mockedListConversations.mockImplementationOnce(() => new Promise(() => {}));
+    mockedListMessages.mockImplementationOnce(() => new Promise(() => {}));
+    renderProjectView({ ...options, routeConversationId: conversation.id });
+    expect(screen.getByTestId('workspace-active-tab').textContent).toBe('index.html');
+    expect(screen.getByTestId('chat-pane').dataset.conversationId).toBe(conversation.id);
+    expect(screen.getByTestId('chat-pane').dataset.sendDisabled).toBe('true');
+
+    const events = vi.mocked(useProjectFileEvents).mock.calls.at(-1)?.[3];
+    const workspace = screen.getByTestId('file-workspace');
+    const restoredRefreshKey = workspace.dataset.filesRefreshKey;
+    mockedFetchProjectFiles.mockClear();
+    await act(async () => events?.onReady?.());
+    expect(mockedFetchProjectFiles).toHaveBeenCalledWith(options.project.id, expect.objectContaining({ fresh: true }));
+    expect(workspace.dataset.filesRefreshKey).toBe(restoredRefreshKey);
+
+    mockedFetchProjectFiles.mockResolvedValue([{ ...files[0]!, mtime: 2 }]);
+    await act(async () => events?.onReady?.());
+    expect(Number(workspace.dataset.filesRefreshKey)).toBe(Number(restoredRefreshKey) + 1);
   });
 
   it('passes brand-extracted backing systems to the in-project Design System tab', async () => {

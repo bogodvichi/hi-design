@@ -4,7 +4,9 @@ import { applyStandardMocks, routeAgents, routeSuccessfulRuns } from '@/playwrig
 import { clickDeckNextSlide, openAllProjectFiles } from '@/playwright/workspace';
 import type { Locator, Page } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
+import { readFile } from 'node:fs/promises';
 import { T } from '@/timeouts';
+import { randomUUID } from 'node:crypto';
 
 const STORAGE_KEY = 'open-design:config';
 const ACTIVE_ARTIFACT_PREVIEW_SELECTOR = '[data-testid="artifact-preview-frame"]:visible, [data-testid="artifact-preview-frame-url-load"]:visible, [data-testid="artifact-preview-frame-srcdoc"]:visible, [data-testid="live-artifact-preview-frame"]:visible';
@@ -20,19 +22,21 @@ function artifactPreviewFrame(page: Page) {
 }
 
 test('[P1] page edit pilot selects disabled controls, previews interaction and saves scoped edits', async ({ page }, testInfo) => {
-  let assetGate: Promise<void> | undefined;
+  let assetLoads = 0;
   await page.route('**/pilot/refresh-gate.svg', async route => {
-    await assetGate;
+    assetLoads++;
     await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' });
   });
   const projectId = await createEmptyProject(page, 'Page edit pilot');
   const fileName = 'pilot/index.html';
+  const componentVariables = Array.from({ length: 250 }, (_, i) => `.component-${i} { --component-${i}: #fff; }`).join('\n');
+  const sharedVariables = Array.from({ length: 45 }, (_, i) => `--global-${i}: ${i}px;`).join(' ');
   await seedProjectFile(page, projectId, 'pilot/page.css',
-    ':root { --layout-surface: #ffffff; } .actions { display:flex; gap:12px; background:var(--layout-surface) } button { min-height:36px }');
+    `:root { --layout-surface: #ffffff; } :root { ${sharedVariables} } .actions { display:flex; gap:12px; background:var(--layout-surface) } button { min-height:36px } ${componentVariables}`);
   await seedHtmlArtifact(page, projectId, fileName, `<!doctype html>
 <html><head><link rel="stylesheet" href="page.css"><style>
-:root { --brand-primary: #3456de; --brand-text: var(--brand-primary); }
-[data-theme="dark"] { --brand-primary: #abcdef; }
+:root { color-scheme: lightBlue; --brand-primary: #3456de; --brand-text: var(--brand-primary); }
+html.dark { --brand-primary: #abcdef; }
 .actions { color: var(--brand-text) }
 h1 { font-size: clamp(30px, 4.6vw, 52px); }
 </style></head><body><main>
@@ -40,9 +44,22 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   <div class="actions"><button type="button" id="disabled" disabled><span>Disabled action</span></button>
     <button type="button" id="enabled" onclick="document.querySelector('details').open = true">Show details</button></div>
   <details><summary>Details</summary><p>Editable detail</p></details>
+  <section aria-label="Layer branch"><div><div><div><p>Deep layer</p></div></div></div></section>
+  <p style="color:var(--brand-text)">Token example</p>
+  <button type="button" onclick="document.querySelector('dialog').showModal()">Open overlay</button>
+  <dialog><p>Overlay copy</p><button type="button" onclick="this.closest('dialog').close()">Close overlay</button></dialog>
+  <canvas id="trend-chart" width="80" height="24" aria-label="Attendance trend"></canvas>
   <p id="late-content" hidden>Loading example</p>
   <img src="refresh-gate.svg" alt="" hidden>
   <script>
+    const chart = document.querySelector('#trend-chart');
+    const paint = color => {
+      const ctx = chart.getContext('2d');
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, chart.width, chart.height);
+    };
+    paint('#3456de');
+    window.addEventListener('pilot-example-repaint', () => paint('#e7492a'));
     let pulse;
     window.addEventListener('pilot-example-data-ready', () => {
       const content = document.querySelector('#late-content');
@@ -63,9 +80,18 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await entry.click();
   const editor = page.getByTestId('page-edit-pilot');
   await expect(editor).toBeVisible();
-  const selection = editor.frameLocator('[data-testid="page-pilot-selection-frame"]');
+  await expect(editor.locator('iframe')).toHaveCount(1);
   const runtime = editor.frameLocator('[data-testid="page-pilot-runtime-frame"]');
-  await expect(selection.locator('.actions')).toHaveCSS('display', 'flex');
+  await expect(runtime.locator('.actions')).toHaveCSS('display', 'flex');
+  const chartPixel = () => runtime.locator('#trend-chart').evaluate(node => {
+    const canvas = node as HTMLCanvasElement;
+    return Array.from(canvas.getContext('2d')!.getImageData(0, 0, 1, 1).data);
+  });
+  await expect.poll(chartPixel).toEqual([52, 86, 222, 255]);
+  await runtime.locator('html').evaluate(node => node.setAttribute('data-paint-check', 'existing-document'));
+  await runtime.locator('body').evaluate(() => window.dispatchEvent(new Event('pilot-example-repaint')));
+  await expect.poll(chartPixel).toEqual([231, 73, 42, 255]);
+  await expect(runtime.locator('html')).toHaveAttribute('data-paint-check', 'existing-document');
   const inspector = editor.getByRole('complementary', { name: 'Parameters' });
   await expect(inspector).toHaveAttribute('aria-busy', 'false');
   const header = editor.locator('header');
@@ -81,10 +107,10 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
     await zoom.click();
     await page.getByRole('menu', { name: 'Zoom', exact: true }).getByRole('menuitem', { name: label, exact: true }).click();
   }
-  const frame = selection.locator('body');
+  const frame = runtime.locator('body');
   const viewportWidth = () => frame.evaluate(() => innerWidth);
   const viewportHeight = () => frame.evaluate(() => innerHeight);
-  const iframe = editor.getByTestId('page-pilot-selection-frame');
+  const iframe = editor.getByTestId('page-pilot-runtime-frame');
   const canvasHorizontalOverflow = () => iframe.evaluate(element => {
     const canvas = element.closest('[data-canvas-view]')!;
     return canvas.scrollWidth - canvas.clientWidth;
@@ -159,9 +185,9 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await expectNoOuterHorizontalOverflow();
   await page.setViewportSize(wideViewport);
 
-  const lateContent = selection.locator('#late-content');
+  const lateContent = runtime.locator('#late-content');
   await expect(lateContent).toBeHidden();
-  await expect(selection.locator('html')).toHaveAttribute('data-pilot-example-ready', 'true');
+  await expect(runtime.locator('html')).toHaveAttribute('data-pilot-example-ready', 'true');
   await runtime.locator('body').evaluate(() => window.dispatchEvent(new Event('pilot-example-data-ready')));
   try {
     await expect(lateContent).toHaveText('Loaded automatically');
@@ -172,6 +198,11 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await expect(inspector).toHaveAttribute('aria-busy', 'false');
 
   const layersPanel = editor.getByRole('complementary', { name: 'Layers', exact: true });
+  const layerSearch = layersPanel.getByRole('searchbox', { name: 'Search elements' });
+  await expect(layersPanel.getByRole('treeitem', { name: 'Deep layer' })).toHaveCount(0);
+  await layerSearch.fill('Deep layer');
+  await expect(layersPanel.getByRole('treeitem', { name: 'Deep layer' })).toBeVisible();
+  await layerSearch.clear();
   const resizeLayers = editor.getByRole('separator', { name: 'Resize layers panel' });
   const resizeInspector = editor.getByRole('separator', { name: 'Resize properties panel' });
   async function drag(handle: Locator, offset: number) {
@@ -204,7 +235,7 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await expect(layersPanel).toHaveCSS('width', '200px');
   await expect(inspector).toHaveCSS('width', '280px');
 
-  await selection.getByRole('heading', { name: 'Prototype preview' }).click();
+  await runtime.getByRole('heading', { name: 'Prototype preview' }).click();
   await expect(inspector.getByRole('textbox', { name: 'Font size', exact: true })).toHaveValue('clamp(30px, 4.6vw, 52px)');
   await expect(inspector.getByText(/^Computed value .+px$/)).toBeVisible();
   const copy = inspector.getByRole('textbox', { name: 'Text', exact: true });
@@ -223,7 +254,9 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await copy.fill('Prototype preview');
   await expect.poll(visibleLines).toBe(1);
 
-  const disabled = selection.locator('#disabled span');
+  await runtime.locator('#enabled').click();
+  await expect(runtime.getByText('Editable detail')).toBeHidden();
+  const disabled = runtime.locator('#disabled span');
   await expect(disabled).toBeVisible();
   const rect = (await disabled.boundingBox())!;
   await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
@@ -234,23 +267,38 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await expect(runtime.locator('#disabled')).toBeDisabled();
   await runtime.locator('#enabled').click();
   await page.keyboard.up('Control');
-  await expect(selection.getByText('Editable detail')).toBeVisible();
+  await expect(runtime.getByText('Editable detail')).toBeVisible();
+
+  const overlayCopy = runtime.getByText('Overlay copy', { exact: true });
+  await expect(overlayCopy).toBeHidden();
+  await page.keyboard.down('Control');
+  await runtime.getByRole('button', { name: 'Open overlay' }).click();
+  await page.keyboard.up('Control');
+  await overlayCopy.click();
+  await expect(inspector.getByRole('textbox', { name: 'Text', exact: true })).toHaveValue('Overlay copy');
+  await expect(layersPanel.getByRole('treeitem', { name: 'Overlay copy' })).toBeVisible();
+  await page.keyboard.down('Control');
+  await runtime.getByRole('button', { name: 'Close overlay' }).click();
+  await page.keyboard.up('Control');
+  await expect(layersPanel.getByRole('treeitem', { name: 'Overlay copy' })).toHaveCount(0);
+  await runtime.getByText('Token example', { exact: true }).click();
+  await inspector.getByRole('button', { name: 'Go to variable --brand-text' }).click();
+  await expect(editor.getByRole('searchbox', { name: 'Search variables' })).toHaveValue('--brand-text');
+  await inspector.getByRole('button', { name: 'Go to variable --brand-primary' }).click();
+  await expect(editor.getByRole('searchbox', { name: 'Search variables' })).toHaveValue('--brand-primary');
+  await disabled.scrollIntoViewIfNeeded();
+  const disabledBounds = (await disabled.boundingBox())!;
+  await page.mouse.click(disabledBounds.x + disabledBounds.width / 2, disabledBounds.y + disabledBounds.height / 2);
+  await expect(inspector.getByRole('heading')).toHaveText('Disabled action');
 
   const moveEarlier = inspector.getByRole('button', { name: 'Move earlier' });
   const moveLater = inspector.getByRole('button', { name: 'Move later' });
-  const firstAction = selection.locator('.actions > button').first();
-  let releaseAsset!: () => void;
-  assetGate = new Promise(resolve => { releaseAsset = resolve; });
-  try {
-    await moveLater.click();
-    await expect(firstAction).toHaveAttribute('id', 'enabled');
-    // Keep the new DOM parsed but loading, and trigger a host render in that gap.
-    await editor.getByRole('searchbox', { name: 'Search elements' }).fill('Disabled');
-    await expect(inspector.getByRole('heading')).toHaveText('Disabled action');
-  } finally {
-    releaseAsset();
-    assetGate = undefined;
-  }
+  const firstAction = runtime.locator('.actions > button').first();
+  const loadsBeforeEdit = assetLoads;
+  await moveLater.click();
+  await expect(firstAction).toHaveAttribute('id', 'enabled');
+  await editor.getByRole('searchbox', { name: 'Search elements' }).fill('Disabled');
+  await expect(inspector.getByRole('heading')).toHaveText('Disabled action');
   await expect(moveEarlier).toBeEnabled();
   await moveEarlier.click();
   await expect(firstAction).toHaveAttribute('id', 'disabled');
@@ -261,32 +309,114 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await expect(inspector.getByRole('heading')).toHaveText('Disabled action');
   await editor.getByRole('button', { name: 'Variables', exact: true }).click();
   const variableSearch = editor.getByRole('searchbox', { name: 'Search variables' });
+  const variableTheme = editor.getByRole('combobox', { name: 'Theme', exact: true });
+  await expect(variableTheme).toHaveValue('blue-light');
+  await expect(variableTheme.locator('option')).toHaveText(['Blue Light', 'Blue Dark', 'Shared variables']);
+  await expect(editor.getByRole('textbox', { name: '--brand-primary', exact: true })).toHaveValue('#3456de');
+  await variableTheme.selectOption('base');
+  await expect(editor.getByRole('button', { name: /Show more variables/ })).toBeVisible();
+  await variableSearch.fill('component-42');
+  await expect(editor.getByRole('textbox', { name: '--component-42', exact: true })).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: /Show more variables/ })).toHaveCount(0);
   await variableSearch.fill('layout-surface');
   const surface = editor.getByRole('textbox', { name: '--layout-surface', exact: true });
   await surface.fill('#f1f2f3');
   await surface.press('Enter');
-  await expect(selection.locator('.actions')).toHaveCSS('background-color', 'rgb(241, 242, 243)');
+  await expect(runtime.locator('.actions')).toHaveCSS('background-color', 'rgb(241, 242, 243)');
   await variableSearch.clear();
-  await editor.getByRole('combobox', { name: 'Variable scope' }).selectOption('[data-theme="dark"]');
+  await variableTheme.selectOption('blue-dark');
   const theme = editor.getByRole('textbox', { name: '--brand-primary', exact: true });
+  await expect(theme).toHaveValue('#abcdef');
   await theme.fill('#123456');
   await theme.press('Enter');
+  await expect(runtime.locator('html')).toHaveAttribute('data-paint-check', 'existing-document');
+  await expect(runtime.getByText('Editable detail')).toBeVisible();
+  expect(assetLoads).toBe(loadsBeforeEdit);
+  await expectFileSource(page, projectId, fileName, ['html.dark { --brand-primary: #abcdef; }']);
+  await expectFileSource(page, projectId, 'pilot/page.css', [':root { --layout-surface: #ffffff; }']);
   const save = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === `/api/projects/${projectId}/files`
     && response.request().postDataJSON()?.name === fileName);
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   expect((await save).ok()).toBe(true);
   await expectFileSource(page, projectId, fileName, [
-    ':root { --brand-primary: #3456de; --brand-text: var(--brand-primary); }',
-    '[data-theme="dark"] { --brand-primary: #123456;', 'href="page.css"', 'id="disabled" disabled',
+    ':root { color-scheme: lightBlue; --brand-primary: #3456de; --brand-text: var(--brand-primary); }',
+    'html.dark { --brand-primary: #123456;', 'href="page.css"', 'id="disabled" disabled',
   ]);
-  await expectFileSourceExcludes(page, projectId, fileName, ['data-od-page-pilot']);
+  await expectFileSourceExcludes(page, projectId, fileName, ['data-od-page-pilot', 'data-od-page-pilot-bitmap']);
   await expectFileSource(page, projectId, 'pilot/page.css', [':root { --layout-surface: #f1f2f3; }']);
   await entry.click();
   await expect(artifactPreviewFrame(page).locator('.actions > button').first()).toHaveAttribute('id', 'enabled');
   await page.getByTestId('manual-edit-mode-toggle').click();
   await expect(page.locator('.manual-edit-right')).toBeVisible();
 });
+
+test('[P1] page edit pilot preserves Vue state and writes template drafts on save', async ({ page }, testInfo) => {
+  const projectId = await createEmptyProject(page, 'Vue page edit pilot');
+  const entryFile = 'vue-visit/index.html';
+  const componentFile = 'vue-visit/src/VisitDetails.vue';
+  const fixtureRoot = new URL('../../experiments/page-edit-lab/examples/vue-visit/', import.meta.url);
+  const fixtureFiles = ['index.html', 'src/main.ts', 'src/App.vue', 'src/VisitDetails.vue', 'src/styles/base.css'];
+  for (const name of fixtureFiles) {
+    const content = await readFile(new URL(name, fixtureRoot), 'utf8');
+    if (name === 'index.html') await seedHtmlArtifact(page, projectId, entryFile, content);
+    else await seedProjectFile(page, projectId, 'vue-visit/' + name, content);
+  }
+  await page.goto(`/projects/${projectId}/files/${entryFile}`);
+  const opening = performance.now();
+  await page.getByTestId('page-pilot-mode-toggle').click();
+  const editor = page.getByTestId('page-edit-pilot');
+  const iframe = editor.getByTestId('page-pilot-runtime-frame');
+  const runtime = iframe.contentFrame();
+  const heading = runtime.getByRole('heading', { name: '预约入园' });
+  await expect(heading).toBeVisible();
+  const inspector = editor.getByRole('complementary', { name: 'Parameters' });
+  await expect(inspector.getByRole('textbox', { name: 'Text', exact: true })).toHaveValue('预约入园');
+  const openingMs = performance.now() - opening;
+  const initialPage = await heading.evaluate(() => performance.timeOrigin);
+  const openButton = runtime.getByRole('button', { name: '查看预约' });
+  await openButton.click();
+  await expect(runtime.getByRole('heading', { name: '预约详情' })).toHaveCount(0);
+  await page.keyboard.down('Control');
+  await expect(editor.locator('[data-canvas-view]')).toHaveAttribute('data-interacting', 'true');
+  await openButton.click();
+  await runtime.getByRole('combobox').selectOption('周二');
+  await page.keyboard.up('Control');
+  await expect(editor.locator('[data-canvas-view]')).toHaveAttribute('data-interacting', 'false');
+  await runtime.getByRole('combobox').press('ArrowDown');
+  await expect(runtime.getByRole('combobox')).toHaveValue('周二');
+  const detail = runtime.getByRole('heading', { level: 2 });
+  await expect(detail).toHaveText('预约详情');
+  await detail.click();
+  const copy = inspector.getByRole('textbox', { name: 'Text', exact: true });
+  await expect(copy).toHaveValue('预约详情');
+  const editMs: number[] = [];
+  for (let i = 1; i <= 5; i++) {
+    const start = performance.now();
+    const value = `预约详情 ${i}`;
+    await copy.fill(value);
+    await copy.evaluate(element => element.blur());
+    await expect(detail).toHaveText(value);
+    editMs.push(performance.now() - start);
+  }
+  await expect(runtime.getByText('已选择：周二')).toBeVisible();
+  expect(await detail.evaluate(() => performance.timeOrigin)).toBe(initialPage);
+  await expect(editor.locator('iframe')).toHaveCount(1);
+  await expectFileSource(page, projectId, componentFile, ['<h2>预约详情</h2>']);
+  const save = page.waitForResponse(response => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/projects/${projectId}/files`
+    && response.request().postDataJSON()?.name === componentFile);
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
+  expect((await save).ok()).toBe(true);
+  await expect(editor.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+  await expectFileSource(page, projectId, componentFile, ['<h2>预约详情 5</h2>']);
+  await expectFileSourceExcludes(page, projectId, componentFile, ['data-od-page-pilot']);
+  expect(await detail.evaluate(() => performance.timeOrigin)).toBe(initialPage);
+  await testInfo.attach('vue-live-edit-timing', {
+    body: JSON.stringify({ openingMs, editMs, runtimeRestarts: 0 }, null, 2), contentType: 'application/json',
+  });
+});
+
 
 test.beforeEach(async ({ page }) => {
   await applyStandardMocks(page);
@@ -491,7 +621,7 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
   await expect(restored.locator('.other')).toHaveCSS('background-color', 'rgb(238, 242, 255)');
 });
 
-test('[P0] manual edit mode preserves the current page in a multi-page mobile app', async ({ page }) => {
+test('[P0] editing and commenting preserve the live page in a multi-page mobile app', async ({ page }) => {
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'Multi-page mobile edit');
   await seedHtmlArtifact(page, projectId, 'mobile-app.html', multiPageMobileHtml());
@@ -501,28 +631,29 @@ test('[P0] manual edit mode preserves the current page in a multi-page mobile ap
   const preview = artifactPreviewFrame(page);
   await expect(preview.getByTestId('mobile-page-home')).toBeVisible();
 
-  await page.getByRole('tab', { name: 'Code', exact: true }).click();
-  await expect(page.getByRole('tab', { name: 'Code', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('tab', { name: 'Preview', exact: true }).click();
-  await expect(page.getByRole('tab', { name: 'Preview', exact: true })).toHaveAttribute('aria-selected', 'true');
-  const prewarmedSrcDoc = page.frameLocator('iframe[data-testid="artifact-preview-frame-srcdoc"]');
-  await expect(prewarmedSrcDoc.getByTestId('mobile-page-home')).toBeAttached();
-  await waitForUrlPreviewRefreshToSettle(page);
-
   await preview.getByRole('button', { name: 'Profile' }).click();
   await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
   await expect(preview.getByTestId('mobile-page-home')).toBeHidden();
 
-  await page.getByTestId('manual-edit-mode-toggle').click();
+  const documentRoot = preview.locator('html');
+  await documentRoot.evaluate((element) => { element.setAttribute('data-test-preview-instance', 'original'); });
+  for (const [toggleId, modeAttribute] of [
+    ['chrome-comment-panel-toggle', 'data-od-comment-mode'],
+    ['manual-edit-mode-toggle', 'data-od-edit-mode'],
+  ] as const) {
+    const toggle = page.getByTestId(toggleId);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(preview.locator(`html[${modeAttribute}]`)).toHaveCount(1);
+    await expect(documentRoot).toHaveAttribute('data-test-preview-instance', 'original');
+    await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
+    await expect(preview.getByTestId('mobile-page-home')).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(preview.locator(`html[${modeAttribute}]`)).toHaveCount(0);
+    await expect(documentRoot).toHaveAttribute('data-test-preview-instance', 'original');
+  }
 
-  await expect(page.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
-  await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
-  await expect(preview.getByTestId('mobile-page-home')).toBeHidden();
-
-  await page.getByTestId('manual-edit-mode-toggle').click();
-  await expect(page.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'false');
-  await expect(preview.locator('html[data-od-edit-mode]')).toHaveCount(0);
-  await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
   await preview.getByRole('button', { name: 'Home' }).click();
   await expect(preview.getByTestId('mobile-page-home')).toBeVisible();
   await expect(preview.getByTestId('mobile-page-profile')).toBeHidden();
@@ -565,12 +696,6 @@ test('[P0] manual edit mode preserves a runtime-rendered mobile app page', async
 
   const preview = artifactPreviewFrame(page);
   await expect(preview.getByTestId('mobile-page-today')).toBeVisible();
-  await page.getByRole('tab', { name: 'Code', exact: true }).click();
-  await page.getByRole('tab', { name: 'Preview', exact: true }).click();
-  await expect(page.frameLocator('iframe[data-testid="artifact-preview-frame-srcdoc"]')
-    .getByTestId('mobile-page-today')).toBeAttached();
-  await waitForUrlPreviewRefreshToSettle(page);
-
   await preview.getByRole('button', { name: 'Profile' }).click();
   await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
   await expect(preview.getByRole('heading', { name: 'Profile page' })).toBeVisible();
@@ -652,26 +777,6 @@ test('[P0] srcDoc page navigation keeps manual edit hover guides across files an
   await preview.locator('[data-od-id="profile-screen"]').hover();
   await expect(preview.locator('[data-od-edit-guides-layer] > *')).not.toHaveCount(0);
 });
-
-async function waitForUrlPreviewRefreshToSettle(page: Page) {
-  const frame = page.locator(
-    'iframe[data-od-render-mode="url-load"][data-od-active="true"]',
-  );
-  let observedSrc: string | null = null;
-  let unchangedSince = Date.now();
-  await expect.poll(async () => {
-    const currentSrc = await frame.getAttribute('data-od-loaded-src');
-    if (!currentSrc || currentSrc === 'about:blank') return 0;
-    if (currentSrc !== observedSrc) {
-      observedSrc = currentSrc;
-      unchangedSince = Date.now();
-    }
-    return Date.now() - unchangedSince;
-  }, {
-    message: 'URL preview should stop reloading before the runtime-state interaction',
-    timeout: 5_000,
-  }).toBeGreaterThanOrEqual(400);
-}
 
 async function selectPreviewElementThroughBridge(
   page: Page,
@@ -905,6 +1010,106 @@ test('[P1] powered WebGL HTML artifacts open through the isolated preview route'
   await expect(frame.getByRole('heading', { name: 'Powered WebGL Smoke' })).toBeVisible();
   await expect(frame.locator('#scene')).toBeVisible();
   await expect(frame.getByTestId('powered-status')).toContainText(/isolated|not-isolated/);
+});
+
+test('[P1] prototype comments stay on their page and reopen after reload', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createEmptyProject(page, 'Prototype page comments');
+  const fileName = 'prototype-pages.html';
+  const legacyFileName = 'legacy-preview.html';
+  await seedHtmlArtifact(page, projectId, legacyFileName,
+    '<main><h1 data-od-id="legacy-title">Legacy page</h1></main>');
+  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
+    <nav><button data-od-page-link data-page="home">Go home</button>
+      <button data-od-page-link data-page="detail">Go to detail</button></nav>
+    <main data-od-page-id="home" data-od-page-active><h1 data-od-id="home-title">Home page</h1></main>
+    <main data-od-page-id="detail" hidden><h1 data-od-id="detail-title">Detail page</h1>
+      <p>Detail content</p><div style="height:160px" aria-hidden="true"></div></main>
+    <script>
+      window.odShowPage = async (id) => {
+        const pages = [...document.querySelectorAll('[data-od-page-id]')];
+        if (!pages.some(page => page.dataset.odPageId === id)) return false;
+        await new Promise(requestAnimationFrame);
+        pages.forEach(page => {
+          const active = page.dataset.odPageId === id;
+          page.hidden = !active;
+          page.toggleAttribute('data-od-page-active', active);
+        });
+        document.dispatchEvent(new Event('od:preview-page-change'));
+        return true;
+      };
+      document.querySelectorAll('[data-od-page-link]').forEach(button => {
+        button.addEventListener('click', () => window.odShowPage(button.dataset.page));
+      });
+    </script></body></html>`);
+  const conversationId = await latestConversationId(page, projectId);
+  const commentPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
+  const legacy = await page.request.post(commentPath, { data: {
+    note: 'Old coordinate comment',
+    target: { filePath: fileName, elementId: 'pin-legacy', selector: '[data-od-pin="pin-legacy"]',
+      label: 'pin', text: '', htmlHint: '', position: { x: 25, y: 65, width: 24, height: 24 } },
+  } });
+  expect(legacy.ok()).toBeTruthy();
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
+  await openDesignFile(page, fileName);
+  const frame = artifactPreviewFrame(page);
+  await expect(frame.locator('script[data-od-selection-bridge]')).toHaveCount(1);
+  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
+  const originalUrl = page.url();
+  await frame.getByRole('button', { name: 'Go to detail' }).click();
+  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  await toggle.click();
+  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
+  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
+
+  async function save(note: string, expectedPage?: string) {
+    await page.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(response =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === commentPath);
+    await page.getByTestId('comment-popover').getByRole('button', { name: /^Comment$/ }).click();
+    const response = await saved;
+    expect(response.ok()).toBeTruthy();
+    const { comment } = await response.json();
+    expect(comment.position.pageId).toBe(expectedPage);
+    return comment;
+  }
+
+  await frame.getByRole('heading', { name: 'Detail page' }).click();
+  await save('Detail element comment', 'detail');
+  await expect(page.getByTestId('comment-saved-marker-detail-title')).toBeVisible();
+  await frame.locator('[data-od-page-id="detail"] div').click();
+  const pin = await save('Detail coordinate comment', 'detail');
+  expect(pin.elementId).toMatch(/^pin-/);
+  expect(pin.position.pagePoint).toEqual({ x: expect.any(Number), y: expect.any(Number) });
+  const detailPin = page.getByTestId(`comment-saved-marker-${pin.elementId}`);
+  await expect(detailPin).toBeVisible();
+  await frame.getByRole('button', { name: 'Go home' }).click();
+  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
+  await expect(detailPin).toHaveCount(0);
+  await frame.getByRole('heading', { name: 'Home page' }).click();
+  await save('Home element comment', 'home');
+  await expect(page.getByTestId('comment-saved-marker-home-title')).toBeVisible();
+  expect(page.url()).toBe(originalUrl);
+
+  await page.reload();
+  await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  const detailComment = page.getByTestId('comment-side-item').filter({ hasText: 'Detail coordinate comment' });
+  await detailComment.click();
+  await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
+  await expect(detailPin).toBeVisible();
+  await expect(page.getByTestId('comment-saved-marker-home-title')).toHaveCount(0);
+  await expect(page.getByTestId('comment-saved-marker-pin-legacy')).toHaveCount(0);
+  await expect(page.getByTestId('comment-side-item').filter({ hasText: 'Old coordinate comment' })).toBeVisible();
+
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${legacyFileName}`);
+  await expect(frame.getByRole('heading', { name: 'Legacy page' })).toBeVisible();
+  if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+  await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
+  await frame.getByRole('heading', { name: 'Legacy page' }).click();
+  await save('Legacy HTML comment', undefined);
+  await expect(page.getByTestId('comment-saved-marker-legacy-title')).toBeVisible();
 });
 
 test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', async ({ page }) => {
@@ -1260,6 +1465,97 @@ test('[P0] @critical edited HTML file restores selected tab and preview after re
   await expect(restoredTitle).toBeVisible();
   await expect(restoredTitle).toHaveCSS('font-size', '52px');
   await expect(restoredTitle).toHaveCSS('color', 'rgb(37, 99, 235)');
+});
+
+test('[P1] application edit and code switches retain the live instance and isolate task storage', async ({ page }, testInfo) => {
+  const html = '<!doctype html><html><body><h1>Runtime application</h1><button id="increment">Increment</button><output id="count">starting</output>'
+    + '<script>window.runtimeWorkerReady=false;const worker=new Worker("/worker.js");worker.onmessage=()=>{window.runtimeWorkerReady=true;worker.terminate();};</script>'
+    + '<script type="module" src="/assets/main.js"></script></body></html>';
+  const main = 'window.runtimeInstance=crypto.randomUUID();let n=Number(localStorage.getItem("runtime-count")||0);const render=()=>document.querySelector("#count").textContent=String(n);render();document.querySelector("#increment").onclick=()=>{n++;localStorage.setItem("runtime-count",String(n));render();};';
+  const urls: string[] = [];
+  const taskIds: string[] = [];
+  for (const built of [false, true]) {
+    const id = randomUUID();
+    taskIds.push(id);
+    const created = await page.request.post('/api/projects', { data: { id, name: 'Application runtime', skillId: null, designSystemId: null, metadata: { kind: 'prototype' } } });
+    expect(created.ok(), await created.text()).toBe(true);
+    const files = built ? {
+      'app/package.json': '{"devDependencies":{"vite":"*"}}',
+      'app/index.html': '<script type="module" src="/src/main.ts"></script>',
+      'app/dist/index.html': html,
+      'app/dist/worker.js': 'postMessage("ready")',
+      'app/dist/assets/main.js': main,
+    } : {
+      'index.html': html.replace('<body>', '<body><script>history.replaceState(null,"","/");</script>').replace('</body>', '<button id="route" onclick="history.pushState(null,\'\',\'/rooms\')">Route</button></body>'),
+      'worker.js': 'postMessage("ready")', 'assets/main.js': main,
+    };
+    for (const [name, content] of Object.entries(files)) {
+      const saved = await page.request.post(`/api/projects/${id}/files`, { data: { name, content } });
+      expect(saved.ok(), await saved.text()).toBe(true);
+    }
+    const opened = await page.request.post(`/api/projects/${id}/conversations`, { data: { title: 'Application runtime' } });
+    expect(opened.ok(), await opened.text()).toBe(true);
+    const { conversation } = await opened.json();
+    urls.push(`/projects/${id}/conversations/${conversation.id}/files/${built ? 'app/index.html' : 'index.html'}`);
+  }
+  const frame = artifactPreviewFrame(page).frameLocator('iframe:not([data-od-application-bridge])');
+  const runtime = () => frame.locator('body').evaluate(() => {
+    const state = window as unknown as { runtimeInstance: string; runtimeWorkerReady: boolean };
+    return { instance: state.runtimeInstance, workerReady: state.runtimeWorkerReady };
+  });
+  await page.goto(urls[0]!);
+  await expect(frame.locator('#count')).toHaveText('0');
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  await frame.locator('#increment').click();
+  await expect(frame.locator('#count')).toHaveText('1');
+  await page.reload();
+  await expect(frame.locator('#count')).toHaveText('1');
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  const initial = await runtime();
+  expect(initial.instance).toBeTruthy();
+  expect(await frame.locator('body').evaluate(() => location.protocol)).toBe('http:');
+  await frame.locator('#route').click();
+  expect(await frame.locator('body').evaluate(() => location.pathname)).toBe('/rooms');
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(1);
+  expect(await runtime()).toEqual(initial);
+  const heading = frame.getByRole('heading', { name: 'Runtime application', exact: true });
+  const headingRect = await heading.evaluate((el) => el.getBoundingClientRect().toJSON());
+  const outerRect = (await artifactPreview(page).boundingBox())!;
+  const outerSize = await artifactPreview(page).evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }));
+  const point = {
+    x: outerRect.x + (headingRect.x + Math.min(20, headingRect.width / 2)) * outerRect.width / outerSize.width,
+    y: outerRect.y + (headingRect.y + headingRect.height / 2) * outerRect.height / outerSize.height,
+  };
+  await testInfo.attach('native-edit-pointer', { body: JSON.stringify({ headingRect, outerRect, point, reportedHeadingBox: await heading.boundingBox() }), contentType: 'application/json' });
+  // Drive the visible host pointer without the driver's nested-frame automatic
+  // scroll, which can move this isolated document underneath the sticky toolbar.
+  expect(await artifactPreview(page).evaluate((el, p) => document.elementFromPoint(p.x, p.y) === el, point)).toBe(true);
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
+  const written = page.waitForResponse((response) => response.request().method() === 'POST'
+    && new URL(response.url()).pathname === `/api/projects/${taskIds[0]}/files`);
+  await page.getByRole('textbox', { name: 'Text', exact: true }).fill('Saved runtime title');
+  expect((await written).ok()).toBe(true);
+  await expectFileSource(page, taskIds[0]!, 'index.html', ['Saved runtime title']);
+  expect(await runtime()).toEqual(initial);
+  await page.screenshot({ path: testInfo.outputPath('application-editing.png') });
+  await page.getByTestId('manual-edit-mode-toggle').click();
+  await expect(frame.locator('html[data-od-edit-mode]')).toHaveCount(0);
+  await expect(frame.getByRole('heading', { name: 'Saved runtime title', exact: true })).toBeVisible();
+  expect(await runtime()).toEqual(initial);
+  await page.getByRole('tab', { name: 'Code', exact: true }).click();
+  await page.getByRole('tab', { name: 'Preview', exact: true }).click();
+  expect(await runtime()).toEqual(initial);
+  await page.getByRole('button', { name: /reload preview/i }).click();
+  await expect(frame.locator('#count')).toHaveText('1');
+  await expect.poll(async () => (await runtime()).instance).not.toBe(initial.instance);
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  await expect(frame.getByRole('heading', { name: 'Saved runtime title', exact: true })).toBeVisible();
+  await page.goto(urls[1]!);
+  await expect(frame.locator('#count')).toHaveText('0');
+  await expect.poll(async () => (await runtime()).workerReady).toBe(true);
+  expect((await runtime()).instance).not.toBe(initial.instance);
 });
 
 async function routeMockAgents(page: Page) {
@@ -1679,16 +1975,16 @@ function multiPageMobileHtml(): string {
     </style>
   </head>
   <body>
+    <nav aria-label="Mobile navigation">
+      <button type="button" data-target-page="home">Home</button>
+      <button type="button" data-target-page="profile">Profile</button>
+    </nav>
     <main data-testid="mobile-page-home" data-od-id="mobile-page-home" data-page="home">
       <h1>Home page</h1>
     </main>
     <main data-testid="mobile-page-profile" data-od-id="mobile-page-profile" data-page="profile" hidden>
       <h1>Profile page</h1>
     </main>
-    <nav aria-label="Mobile navigation">
-      <button type="button" data-target-page="home">Home</button>
-      <button type="button" data-target-page="profile">Profile</button>
-    </nav>
     <script>
       document.querySelectorAll('[data-target-page]').forEach((button) => {
         button.addEventListener('click', () => {

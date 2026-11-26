@@ -16,7 +16,7 @@ vi.mock('../../src/components/PersonPicker', () => ({
     </button>
   ),
 }));
-vi.mock('../../src/auth/auth', () => ({ getStoredUserInfo: () => null }));
+vi.mock('../../src/auth/auth', () => ({ getStoredUserInfo: () => null, getStoredUsername: () => 'tester' }));
 vi.mock('../../src/runtime/axure-export', () => ({ exportProjectAsAxureZip: vi.fn() }));
 vi.mock('../../src/runtime/uedro-html-review-export', () => ({ exportProjectAsHtmlReviewZip: vi.fn() }));
 vi.mock('../../src/state/projects', () => ({ getProject: vi.fn(async () => null) }));
@@ -48,6 +48,40 @@ afterEach(() => {
 });
 
 describe('HTML review creation', () => {
+  it('shows the missing overview dependency and reuses the same submission after reopening', async () => {
+    const key = 'overview-review:["tester","review-workspace"]';
+    localStorage.removeItem(key);
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
+      ok: false, json: async () => ({ ok: false, msg: '缺少评审文件：task/assets/fonts/main.woff2' }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    function submit() {
+      const modal = render(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" />);
+      expect((screen.getByRole('combobox', { name: '评审子类型: html评审' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByRole('button', { name: '上传' })).toBeNull();
+      fireEvent.change(screen.getByPlaceholderText('请输入评审名称'), { target: { value: '总览方案评审' } });
+      fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
+      fireEvent.click(screen.getByRole('button', { name: '作者' }));
+      fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+      fireEvent.click(screen.getByRole('button', { name: '确定' }));
+      return modal;
+    }
+    try {
+      const first = submit();
+      expect((await screen.findByRole('alert')).textContent).toContain('task/assets/fonts/main.woff2');
+      first.unmount();
+      submit();
+      await screen.findByRole('alert');
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        '/api/hik/uedro/workspaces/review-workspace/overview-review',
+        '/api/hik/uedro/workspaces/review-workspace/overview-review',
+      ]);
+      const requestIds = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).requestId);
+      expect(requestIds).toEqual([localStorage.getItem(key), localStorage.getItem(key)]);
+      expect(requestIds[0]).toBeTruthy();
+    } finally { localStorage.removeItem(key); }
+  });
+
   it('作者与评审组长相同时在组长字段下提示且不提交', async () => {
     pickerNames.map['评审组长'] = '张三';
     pickerNames.map['作者'] = '张三';

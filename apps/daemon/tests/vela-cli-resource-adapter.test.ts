@@ -27,6 +27,8 @@ const EXPECTED_PUSH_EXCLUDED_ENTRIES = [
   '.file-versions',
   '.live-artifacts',
   '.od-skills',
+  '.od-resources',
+  '.od-process',
   '.od-frames',
   '.git',
   'node_modules',
@@ -46,31 +48,21 @@ const EXPECTED_PUSH_EXCLUDED_ENTRIES = [
   '.pypirc',
   'terraform.tfstate',
   'terraform.tfstate.backup',
-  // Generated/installed trees (IGNORED_PROJECT_DIR_NAMES, minus the
+  // Exact hidden/generated/cache trees (IGNORED_PROJECT_DIR_NAMES, minus the
   // duplicates above). Trailing slash = directory-only: the owner hides these
   // as directories, so a bare name would also swallow a regular file of the
-  // same name (a project file literally called `target` or `out`).
-  'vendor/',
+  // same name.
   '.od/',
-  'debug/',
-  'dist/',
-  'build/',
   '.build/',
-  'deriveddata/',
-  'target/',
   '.next/',
   '.nuxt/',
   '.turbo/',
   '.cache/',
   '.output/',
-  'out/',
-  'coverage/',
   '.gradle/',
   '.swiftpm/',
   '.tmp/',
   '.venv/',
-  'venv/',
-  '__pycache__/',
   '.mypy_cache/',
   '.pytest_cache/',
   '.tox/',
@@ -133,20 +125,18 @@ describe('createVelaCliResourceAdapter', () => {
       ...EXPECTED_PUSH_EXCLUDE_ARGS,
       '--exclude-prefix',
       '.env',
-      '--exclude-prefix',
-      'deriveddata-/',
     ]);
   });
 
-  it('excludes the generated trees the owner UI already hides, alongside every secret-bearing entry', async () => {
+  it('excludes hidden trees the owner UI already hides, alongside every secret-bearing entry', async () => {
     const { run, calls } = recordingRun({ push: JSON.stringify({ version: 1 }) });
     const adapter = createVelaCliResourceAdapter({ ...OPTS, run });
     await adapter.publish({ projectId: 'p1', reason: 'edit' });
 
     const excluded = excludedNamesIn(calls[0]!);
-    // Build/venv/cache output the project list and watcher never show the
-    // owner must not fan out to member mirrors either.
-    for (const name of ['dist/', 'build/', '.next/', '.venv/', 'coverage/', '.tmp/', '__pycache__/', 'node_modules']) {
+    // Hidden/cache output the project list and watcher never show the owner
+    // must not fan out to member mirrors either.
+    for (const name of ['.next/', '.venv/', '.tmp/', 'node_modules']) {
       expect(excluded).toContain(name);
     }
     // The pre-existing secret exclusions must survive the merge untouched.
@@ -158,32 +148,25 @@ describe('createVelaCliResourceAdapter', () => {
     expect(calls[0]![prefixAt + 1]).toBe('.env');
   });
 
-  it('carries the owner-side deriveddata- prefix rule, directory-scoped', async () => {
+  it('keeps only the secret-bearing entry prefix rule', async () => {
     const { run, calls } = recordingRun({ push: JSON.stringify({ version: 1 }) });
     const adapter = createVelaCliResourceAdapter({ ...OPTS, run });
     await adapter.publish({ projectId: 'p1', reason: 'edit' });
 
     const prefixes = calls[0]!.flatMap((arg, i) =>
       arg === '--exclude-prefix' ? [calls[0]![i + 1]!] : []);
-    // The owner hides any `deriveddata-*` DIRECTORY; a regular file starting
-    // with that prefix is ordinary content and must still reach members.
-    expect(prefixes).toContain('deriveddata-/');
-    expect(prefixes).not.toContain('deriveddata-');
+    expect(prefixes).not.toContain('deriveddata-/');
     // `.env` stays bare: a secret is unwelcome as a file or a directory.
     expect(prefixes).toContain('.env');
   });
 
-  it('scopes generated-tree exclusions to directories so same-named files still sync', async () => {
+  it('scopes hidden-tree exclusions to directories so same-named files still sync', async () => {
     const { run, calls } = recordingRun({ push: JSON.stringify({ version: 1 }) });
     const adapter = createVelaCliResourceAdapter({ ...OPTS, run });
     await adapter.publish({ projectId: 'p1', reason: 'edit' });
 
     const excluded = excludedNamesIn(calls[0]!);
-    // `--exclude target` matches by entry name regardless of type, so the bare
-    // form would also drop a regular project file named `target` — content the
-    // owner still sees, silently missing from every member mirror. The owner
-    // side hides these as directories only, and the slash form says so.
-    for (const bare of ['target', 'out', 'dist', 'build', 'debug', 'coverage', 'vendor']) {
+    for (const bare of ['.next', '.venv', '.cache', '.tmp']) {
       expect(excluded).not.toContain(bare);
       expect(excluded).toContain(`${bare}/`);
     }
@@ -214,8 +197,6 @@ describe('createVelaCliResourceAdapter', () => {
       ...EXPECTED_PUSH_EXCLUDE_ARGS,
       '--exclude-prefix',
       '.env',
-      '--exclude-prefix',
-      'deriveddata-/',
       '--metadata-json',
       JSON.stringify({ name: 'Launch Deck', metadata: { kind: 'deck' } }),
     ]);

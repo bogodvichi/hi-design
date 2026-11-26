@@ -1,0 +1,30 @@
+import { isOpenDesignHostAvailable, openHostExternalUrl } from '@open-design/host';
+
+export const artifactPreviewPath = '/artifact-preview';
+
+export function artifactPreviewHref(
+  taskId: string,
+  file: string,
+  slideIndex: number | null,
+  comments?: { conversationId?: string | null; workspaceId?: string; commentToken?: string },
+): string {
+  const params = new URLSearchParams({ task: taskId, file });
+  if (slideIndex !== null) params.set('slide', String(slideIndex + 1));
+  if (comments?.conversationId) params.set('conversation', comments.conversationId);
+  if (comments?.workspaceId) params.set('workspace', comments.workspaceId);
+  const fragment = comments?.commentToken ? `#${new URLSearchParams({ comments: comments.commentToken })}` : '';
+  return `${artifactPreviewPath}?${params}${fragment}`;
+}
+
+export async function openArtifactPreview(href: string): Promise<boolean> {
+  const url = new URL(href, window.location.href).href;
+  if (isOpenDesignHostAvailable()) {
+    return (await openHostExternalUrl(url)).ok;
+  }
+  // Open synchronously within the click, then detach the opener before navigation.
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) return false;
+  tab.opener = null;
+  tab.location.replace(url);
+  return true;
+}

@@ -38,6 +38,18 @@ const FAST_WATCH_OPTIONS: ProjectWatcherOptions = { awaitWriteFinish: false };
 const REAL_WATCHER_TEST_TIMEOUT_MS = 20_000;
 const REAL_WATCHER_WAIT_TIMEOUT_MS = 8_000;
 
+it('ignores platform build snapshots without hiding application source changes', () => {
+  const root = path.join(tmpdir(), 'watch-build-fixture');
+  const ignored = makeIgnored(root);
+  expect(ignored(path.join(root, 'app', '.od-preview', 'pending-output', 'index.html'))).toBe(true);
+  expect(ignored(path.join(root, 'app', '.od-preview', 'version', 'assets', 'app.js'))).toBe(true);
+  expect(ignored(path.join(root, 'app', 'src', 'App.vue'))).toBe(false);
+  expect(ignored(path.join(root, 'app', '.env.production'))).toBe(false);
+  for (const internal of ['.cover.png', '.od-skills/source/SKILL.md', '.od-resources/locked/runtime.js', '.od-process/run-1/evidence/results.json', '.open-design/project.json']) {
+    expect(ignored(path.join(root, internal))).toBe(true);
+  }
+});
+
 afterEach(async () => {
   await _resetForTests();
   factoryCloses = 0;
@@ -187,14 +199,14 @@ describe('project-watchers (real chokidar)', () => {
     REAL_WATCHER_TEST_TIMEOUT_MS,
   );
 
-  it('ignores generated build trees case-insensitively before chokidar descends', async () => {
+  it('ignores hidden dirs and node_modules, but watches conventional build trees', async () => {
     const { root, projectId } = await makeProjectsRoot();
     const projectRoot = path.join(root, projectId);
     const ignored = makeIgnored(projectRoot);
 
-    expect(ignored(path.join(projectRoot, 'Build', 'DerivedData-KeeTests', 'index-store'))).toBe(true);
-    expect(ignored(path.join(projectRoot, 'Rust', 'KeePassCore', 'target', 'release', 'lib.a'))).toBe(true);
-    expect(ignored(path.join(projectRoot, 'vendor', 'package', 'generated.js'))).toBe(true);
+    expect(ignored(path.join(projectRoot, 'Build', 'DerivedData-KeeTests', 'index-store'))).toBe(false);
+    expect(ignored(path.join(projectRoot, 'Rust', 'KeePassCore', 'target', 'release', 'lib.a'))).toBe(false);
+    expect(ignored(path.join(projectRoot, 'vendor', 'package', 'generated.js'))).toBe(false);
     expect(ignored(path.join(projectRoot, '.build', 'debug', 'Module.o'))).toBe(true);
     expect(ignored(path.join(projectRoot, 'src', 'App.swift'))).toBe(false);
 
@@ -300,15 +312,20 @@ describe('project-watchers (real chokidar)', () => {
     }
   }, REAL_WATCHER_TEST_TIMEOUT_MS);
 
-  it('ignores files inside Python venv and cache dirs', async () => {
+  it('distinguishes hidden cache dirs from visible Python venv/cache dirs', async () => {
     const { root, projectId } = await makeProjectsRoot();
     const events: ProjectWatchEvent[] = [];
     const sub = subscribe(root, projectId, recordEvent(events), FAST_WATCH_OPTIONS);
     await sub.ready;
 
-    const ignoredDirs = ['.venv', 'venv', '__pycache__', '.mypy_cache', '.pytest_cache', '.tox', '.ruff_cache'];
+    const ignoredDirs = ['.venv', '.mypy_cache', '.pytest_cache', '.tox', '.ruff_cache'];
+    const visibleDirs = ['venv', '__pycache__'];
     try {
       for (const dir of ignoredDirs) {
+        await mkdir(path.join(root, projectId, dir), { recursive: true });
+        await writeFile(path.join(root, projectId, dir, 'file.py'), '');
+      }
+      for (const dir of visibleDirs) {
         await mkdir(path.join(root, projectId, dir), { recursive: true });
         await writeFile(path.join(root, projectId, dir, 'file.py'), '');
       }
@@ -323,6 +340,13 @@ describe('project-watchers (real chokidar)', () => {
         ignoredDirs.some((dir) => e.path.startsWith(`${dir}/`)),
       );
       expect(ignored).toEqual([]);
+      const visible = events.filter((e) =>
+        visibleDirs.some((dir) => e.path.startsWith(`${dir}/`)),
+      );
+      expect(visible.map((e) => e.path).sort()).toEqual([
+        '__pycache__/file.py',
+        'venv/file.py',
+      ]);
     } finally {
       await sub.unsubscribe();
       await rm(root, { recursive: true, force: true });

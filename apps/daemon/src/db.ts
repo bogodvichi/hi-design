@@ -16,7 +16,7 @@ import type {
   PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -4261,7 +4261,7 @@ export function upsertPreviewComment(
   const label = cleanRequiredString(target.label, 'label');
   const text = typeof target.text === 'string' ? compactWhitespace(target.text).slice(0, 160) : '';
   const htmlHint = typeof target.htmlHint === 'string' ? compactWhitespace(target.htmlHint).slice(0, 180) : '';
-  const position = normalizePosition(target.position);
+  const { pageId, pagePoint, ...position } = normalizePosition(target.position);
   const selectionKind = target.selectionKind === 'pod' ? 'pod' : 'element';
   const podMembers = selectionKind === 'pod' ? normalizePodMembers(target.podMembers) : [];
   const style = normalizeAnnotationStyle(target.style);
@@ -4307,7 +4307,7 @@ export function upsertPreviewComment(
   const existing = requestedId
     ? db
         .prepare(
-          `SELECT id, created_at AS createdAt, attachments_json AS attachmentsJson,
+          `SELECT id, created_at AS createdAt, attachments_json AS attachmentsJson, position_json AS positionJson,
                   parent_id AS parentId, root_comment_id AS rootCommentId
              FROM preview_comments
             WHERE id = ? AND project_id = ? AND conversation_id = ?`,
@@ -4415,7 +4415,12 @@ export function upsertPreviewComment(
     selector,
     label,
     text,
-    JSON.stringify(position),
+    JSON.stringify({
+      ...position,
+      ...(existing
+        ? normalizePreviewCommentPageAnchor(parseJsonOrUndef(existing.positionJson))
+        : normalizePreviewCommentPageAnchor({ pageId, pagePoint })),
+    }),
     htmlHint,
     selectionKind,
     selectionKind === 'pod' ? memberCount : null,
@@ -5163,6 +5168,7 @@ function normalizePosition(input: unknown) {
     y: finiteNumber(value.y),
     width: finiteNumber(value.width),
     height: finiteNumber(value.height),
+    ...normalizePreviewCommentPageAnchor(input),
   };
   const mx = optionalFiniteNumber(value.mx);
   const my = optionalFiniteNumber(value.my);

@@ -427,6 +427,28 @@ export function workspaceContextFromDirectoryItem(
  * Resolve one persisted project Workspace from the account directory. This
  * never reads or mutates the shell's current/default Workspace.
  */
+function boundProjectWorkspaceContext(
+  directory: WorkspaceDirectoryResponse,
+  workspaceId: string,
+): WorkspaceCollabContext | null {
+  const item = (directory.items ?? []).find(
+    (candidate) =>
+      candidate.workspaceId === workspaceId
+      && candidate.workspaceMemberId.trim().length > 0
+      && candidate.memberStatus === 'active'
+      && candidate.lifecycleState !== 'deleted',
+  );
+  return item ? workspaceContextFromDirectoryItem(item) : null;
+}
+
+/** A current-account directory witness for restoring an already-open task. */
+export function readCachedBoundProjectWorkspaceContext(workspaceId: string): WorkspaceCollabContext | null {
+  if (workspaceDirectoryInvalidationPending || workspaceContextIdentityChangePending) return null;
+  const cached = workspaceDirectoryStableCache.get(workspaceDirectoryCacheKey());
+  if (!cached || cached.failedAt !== undefined) return null;
+  return boundProjectWorkspaceContext(cached.response, workspaceId);
+}
+
 export async function resolveBoundProjectWorkspaceContext(
   workspaceId: string,
   options: { fresh?: boolean } = {},
@@ -434,14 +456,7 @@ export async function resolveBoundProjectWorkspaceContext(
   const requestedWorkspaceId = workspaceId.trim();
   if (!requestedWorkspaceId) return null;
   const directory = await readWorkspaceDirectoryForCurrentGeneration(options);
-  const item = (directory.items ?? []).find(
-    (candidate) =>
-      candidate.workspaceId === requestedWorkspaceId
-      && candidate.workspaceMemberId.trim().length > 0
-      && candidate.memberStatus === 'active'
-      && candidate.lifecycleState !== 'deleted',
-  );
-  return item ? workspaceContextFromDirectoryItem(item) : null;
+  return boundProjectWorkspaceContext(directory, requestedWorkspaceId);
 }
 
 export interface CurrentWorkspaceContextReadWitness {

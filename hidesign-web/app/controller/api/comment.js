@@ -2,9 +2,26 @@
 
 const { createKnex } = require('../../utils/knex.js');
 const Controller = require('egg').Controller;
+const crypto = require('node:crypto');
+const blobStore = require('../../utils/blob-store.js');
+const { readPreviewData } = require('./share_link');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
 const VALID_STATUSES = new Set(['open', 'resolved', 'archived']);
+const reviewScopes = new Map();
+
+async function reviewScope(digest) {
+  if (reviewScopes.has(digest)) return reviewScopes.get(digest);
+  const preview = readPreviewData((await blobStore.readBlob(digest)).toString('utf8'));
+  if (!preview) return null;
+  const scope = {
+    filePaths: new Set(preview.files.map(file => file.filePath)),
+    snapshotIds: new Set(preview.comments.map(comment => comment.id)),
+  };
+  if (reviewScopes.size >= 32) reviewScopes.delete(reviewScopes.keys().next().value);
+  reviewScopes.set(digest, scope);
+  return scope;
+}
 
 function parseJsonb(value) {
   if (value == null) return undefined;
@@ -16,6 +33,111 @@ function parseJsonb(value) {
 }
 
 class CommentController extends Controller {
+  reviewGuest(link, nickname) {
+    const secret = process.env.HDW_SHARE_REVIEW_SECRET;
+    if (!secret || Buffer.byteLength(secret) < 32) return null;
+    const sign = payload => crypto.createHmac('sha256', secret).update(payload).digest('hex');
+    if (nickname) {
+      const guest = { link: link.id, id: 'share-guest-' + crypto.randomUUID(), displayName: nickname,
+        expires: Date.now() + 30 * 86400000 };
+      const payload = Buffer.from(JSON.stringify(guest)).toString('base64url');
+      const secure = this.ctx.get('origin').startsWith('https://') || this.ctx.secure ? '; Secure' : '';
+      // The browser's default cookie path is the individual share URL.
+      this.ctx.append('Set-Cookie', `hdw_review=${payload}.${sign(payload)}; Max-Age=2592000; HttpOnly; SameSite=Strict${secure}`);
+      return guest;
+    }
+    const value = this.ctx.cookies.get('hdw_review', { signed: false });
+    const match = /^([\w-]{1,1024})\.([a-f0-9]{64})$/.exec(value || '');
+    if (!match || !crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(sign(match[1])))) return null;
+    const guest = JSON.parse(Buffer.from(match[1], 'base64url').toString());
+    return guest.link === link.id && guest.expires > Date.now() ? guest : null;
+  }
+
+  async review() {
+    const { ctx } = this;
+    const link = ctx.state.reviewLink;
+    const overview = ctx.state.overviewReview;
+    ctx.params.teamId = link.workspace_id;
+    ctx.params.projectId = overview?.projectId ?? link.project_id;
+    const actor = ctx.state.reviewActor || this.reviewGuest(link);
+    const scope = { team_id: ctx.params.teamId, project_id: ctx.params.projectId };
+    const published = overview ? { filePaths: new Set([overview.filePath]), snapshotIds: new Set() } : await reviewScope(link.html_digest);
+    if (!published) ctx.throw(404, 'SHARE_CONTENT_NOT_FOUND');
+    const { filePaths, snapshotIds } = published;
+
+    if (ctx.method === 'GET') {
+      // The share token grants access only to the files present in its preview.
+      await this.pullComments();
+      ctx.remove('etag');
+      if (!ctx.body?.comments) return;
+      const comments = ctx.body.comments.filter(comment => filePaths.has(comment.filePath)
+        || (comment.deleted && snapshotIds.has(comment.id)));
+      ctx.body = {
+        comments: comments.map(comment => ({
+          id: comment.id, memberId: comment.memberId, displayName: comment.displayName,
+          avatarUrl: comment.avatarUrl, note: comment.note, text: comment.text,
+          filePath: comment.filePath, position: comment.position, selector: comment.selector,
+          status: comment.status, parentId: comment.parentId, rootCommentId: comment.rootCommentId,
+          createdAt: comment.createdAt, updatedAt: comment.updatedAt, deleted: comment.deleted,
+          authoredByViewer: Boolean(actor && (comment.memberId === actor.id
+            || (actor.username && comment.username === actor.username))),
+        })),
+        actor: actor ? { id: actor.id, displayName: actor.displayName, canModerate: Boolean(actor.canModerate) } : null,
+        guestAvailable: Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
+        loginUrl: /^https:\/\//i.test(process.env.HDW_SHARE_OA_LOGIN_URL || '') ? process.env.HDW_SHARE_OA_LOGIN_URL : null,
+      };
+      return;
+    }
+
+    const { action, nickname, id, filePath, note, position } = ctx.request.body || {};
+    if (action === 'guest') {
+      const name = typeof nickname === 'string' ? nickname.trim() : '';
+      if (!name || name.length > 60) ctx.throw(400, 'INVALID_NICKNAME');
+      if (!actor && !this.reviewGuest(link, name)) ctx.throw(503, 'GUEST_REVIEW_UNAVAILABLE');
+      ctx.body = { ok: true };
+      return;
+    }
+    if (!actor) ctx.throw(401, 'REVIEW_IDENTITY_REQUIRED');
+    const scopedComments = () => this.getKnex()('project_comments').where(scope);
+    const target = action !== 'create' && typeof id === 'string'
+      && await scopedComments().where({ id, deleted: false }).first();
+    if (action !== 'create' && (!target || !filePaths.has(target.file_path))) ctx.throw(404, 'COMMENT_NOT_FOUND');
+    const text = typeof note === 'string' ? note.trim() : '';
+    if (['create', 'reply', 'edit'].includes(action) && (!text || text.length > 4000)) ctx.throw(400, 'INVALID_NOTE');
+
+    if (action === 'create' || action === 'reply') {
+      const parent = action === 'reply' ? target : null;
+      const targetPath = parent ? parent.file_path : filePath;
+      if (!filePaths.has(targetPath)) ctx.throw(400, 'INVALID_FILE');
+      const anchor = parent ? parseJsonb(parent.position) : position;
+      if (!parent && (!anchor || ![anchor.x, anchor.y].every(
+        value => Number.isFinite(value) && value >= 0 && value <= 10000000,
+      ))) ctx.throw(400, 'INVALID_POSITION');
+      ctx.request.body = { comment: {
+        id: crypto.randomUUID(), filePath: targetPath, note: text,
+        position: parent ? anchor : { x: anchor.x, y: anchor.y, width: 0, height: 0 },
+        selector: parent?.selector, elementId: parent?.element_id,
+        memberId: actor.id, displayName: actor.displayName, username: actor.username,
+        parentId: parent?.id, rootCommentId: parent && (parent.root_comment_id || parent.parent_id || parent.id),
+      } };
+      await this.pushComment();
+      return;
+    }
+
+    if (!['edit', 'delete', 'resolve', 'reopen'].includes(action)) ctx.throw(400, 'INVALID_ACTION');
+    const author = target.member_id === actor.id || (actor.username && target.username === actor.username);
+    if (!author && (!actor.canModerate || action === 'edit')) ctx.throw(403, 'NOT_COMMENT_AUTHOR');
+    if (target.parent_id && ['resolve', 'reopen'].includes(action)) ctx.throw(400, 'INVALID_ACTION');
+    const changes = action === 'edit' ? { note: text } : action === 'delete' ? { deleted: true }
+      : { status: action === 'resolve' ? 'resolved' : 'open' };
+    const k = this.getKnex();
+    const rows = await scopedComments().where({ id, member_id: target.member_id, deleted: false })
+      .update({ ...changes, updated_at: k.raw('GREATEST(updated_at + 1, ?)', [Date.now()]),
+        seq: k.raw('DEFAULT') }).returning('seq');
+    if (!rows.length) ctx.throw(404, 'COMMENT_NOT_FOUND');
+    ctx.body = { seq: Number(rows[0].seq) };
+  }
+
   getKnex() {
     if (!this._knex) {
       this._knex = createKnex(this.app.config.db);
@@ -326,7 +448,7 @@ class CommentController extends Controller {
   async pullComments() {
     const { ctx } = this;
     const { teamId, projectId } = ctx.params;
-    const sinceSeq = parseInt(ctx.query.sinceSeq || '0', 10) || 0;
+    const sinceSeq = ctx.state?.reviewLink ? 0 : parseInt(ctx.query.sinceSeq || '0', 10) || 0;
 
     try {
       const k = this.getKnex();
@@ -341,7 +463,7 @@ class CommentController extends Controller {
 
       // 304 short-circuit
       const ifNoneMatch = ctx.get('if-none-match');
-      if (ifNoneMatch && ifNoneMatch === etag) {
+      if (!ctx.state?.reviewLink && ifNoneMatch && ifNoneMatch === etag) {
         ctx.status = 304;
         ctx.set('etag', etag);
         return;

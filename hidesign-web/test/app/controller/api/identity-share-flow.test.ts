@@ -39,6 +39,7 @@ test('owner and recipient complete project, Skill and MCP sharing and revocation
   };
   const accessModule = load('app/utils/workspace-access.js', {
     '../controller/api/himind_sso': { validateOASession() { throw new Error('Real OA forbidden'); } },
+    '../../../packages/contracts/src/api/workspace-overview.ts': require(fileURLToPath(new URL('../packages/contracts/src/api/workspace-overview.ts', root))),
   });
   const access = accessModule.createWorkspaceAccess({ config: {} }, { knex, async validateSession(cookie: string, username: string) {
     assert.ok([owner, recipient, stranger].includes(username));

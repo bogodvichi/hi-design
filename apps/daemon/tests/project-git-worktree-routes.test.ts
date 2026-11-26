@@ -1,11 +1,14 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { openDatabase } from '../src/db.js';
+import { prepareProjectGitWorktree } from '../src/git-workspace.js';
+import { getProject, updateProject } from '../src/db.js';
 import { startServer } from '../src/server.js';
 
 const execFileAsync = promisify(execFile);
@@ -157,5 +160,157 @@ describe('project routes materialize selected git branches', () => {
     expect(json.project.metadata?.defaultGitBranch?.branch).toBe('feature/patched');
     expect(json.project.metadata?.defaultGitBranch?.worktreeState).toBe('pending');
     expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(false);
+  });
+
+  it('rejects changing a locked default git branch', async () => {
+    const id = `git-worktree-locked-${randomUUID()}`;
+    createdProjects.push(id);
+    const createResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id,
+        name: 'Git worktree locked',
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/created',
+            gitRefId,
+          },
+        },
+      }),
+    });
+    expect(createResponse.status).toBe(200);
+
+    const prepared = await prepareProjectGitWorktree({
+      metadata: {
+        kind: 'prototype',
+        defaultGitBranch: {
+          repositoryUrl,
+          branch: 'feature/created',
+          gitRefId,
+          worktreeState: 'active',
+        },
+      } as never,
+      projectId: id,
+      projectsRoot,
+      dataDir,
+    });
+    expect(prepared).toMatchObject({
+      selectedBranch: 'feature/created',
+      worktreeCreated: true,
+    });
+    const activeMetadata = {
+      kind: 'prototype',
+      defaultGitBranch: {
+        repositoryUrl,
+        branch: 'feature/created',
+        gitRefId,
+        worktreeState: 'active',
+      },
+    };
+    const db = openDatabase(process.cwd(), { dataDir });
+    updateProject(db, id, { metadata: activeMetadata });
+    expect(getProject(db, id)?.metadata?.defaultGitBranch?.worktreeState).toBe('active');
+
+    const patchResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl,
+            branch: 'feature/patched',
+            gitRefId,
+          },
+        },
+      }),
+    });
+    expect(patchResponse.status).toBe(400);
+    expect((await patchResponse.json()) as { error?: { message?: string } }).toMatchObject({
+      error: { message: 'defaultGitBranch is locked after worktree creation' },
+    });
+    expect(getProject(db, id)?.metadata?.defaultGitBranch?.branch).toBe('feature/created');
+
+    const clearResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ metadata: null }),
+    });
+    expect(clearResponse.status).toBe(400);
+    expect((await clearResponse.json()) as { error?: { message?: string } }).toMatchObject({
+      error: { message: 'metadata cannot be cleared while defaultGitBranch is locked' },
+    });
+    expect(getProject(db, id)?.metadata?.defaultGitBranch?.branch).toBe('feature/created');
+  });
+
+  it('copies a managed git task as a plain task without git state', async () => {
+    const id = `git-worktree-copy-${randomUUID()}`;
+    createdProjects.push(id);
+    const createResponse = await fetch(`${baseUrl}/api/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, name: 'Git worktree copy source' }),
+    });
+    expect(createResponse.status).toBe(200);
+
+    const activeMetadata = {
+      kind: 'prototype',
+      defaultGitBranch: {
+        repositoryUrl,
+        branch: 'feature/created',
+        gitRefId,
+        worktreeState: 'active',
+      },
+    };
+    const db = openDatabase(process.cwd(), { dataDir });
+    updateProject(db, id, { metadata: activeMetadata });
+    const prepared = await prepareProjectGitWorktree({
+      metadata: activeMetadata as never,
+      projectId: id,
+      projectsRoot,
+      dataDir,
+    });
+    if (!prepared) throw new Error('expected managed worktree preparation to succeed');
+    writeFileSync(resolve(prepared.targetDir, 'index.html'), '<p>managed output</p>', 'utf8');
+
+    const duplicateResponse = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(id)}/duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Plain duplicate' }),
+    });
+    expect(duplicateResponse.status).toBe(200);
+    const duplicate = await duplicateResponse.json() as {
+      project: {
+        id: string;
+        metadata?: {
+          defaultGitBranch?: unknown;
+          sourceProjectId?: string;
+        };
+      };
+      copiedFiles: string[];
+    };
+    const targetId = duplicate.project.id;
+    createdProjects.push(targetId);
+    expect(duplicate.project.id).toBe(targetId);
+    expect(duplicate.project.metadata?.defaultGitBranch).toBeUndefined();
+    expect(duplicate.project.metadata?.sourceProjectId).toBe(id);
+    expect(duplicate.copiedFiles).toContain('index.html');
+
+    expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, id, '.hidesign', id, 'index.html'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, targetId, '.hidesign'))).toBe(false);
+    expect(readFileSync(resolve(projectsRoot, targetId, 'index.html'), 'utf8'))
+      .toBe('<p>managed output</p>');
+
+    const remoteBranches = await execFileAsync(
+      'git',
+      ['branch', '--format', '%(refname:short)'],
+      { cwd: repositoryUrl, windowsHide: true },
+    );
+    expect(remoteBranches.stdout).not.toContain(`feature/hd_${targetId}`);
   });
 });

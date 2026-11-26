@@ -2,9 +2,17 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import {
+  WORKSPACE_OVERVIEW_SHARE_API_PATH,
+  WORKSPACE_OVERVIEW_SHARE_TARGET,
   workspaceOverviewApiPath,
+  workspaceOverviewReviewApiPath,
+  type HdwRuntimeConfigResponse,
   type WorkspaceOverviewResponse,
+  type WorkspaceOverviewReviewRequest,
+  type WorkspaceOverviewReviewResult,
   type WorkspaceOverviewSaveRequest,
+  type WorkspaceOverviewShareLink,
+  type WorkspaceOverviewShareTarget,
 } from '@open-design/contracts';
 
 export async function runWorkspaceOverviewCli(
@@ -13,12 +21,14 @@ export async function runWorkspaceOverviewCli(
 ) {
   const { positionals, values } = parseArgs({ args, allowPositionals: true, options: {
     workspace: { type: 'string' }, 'prompt-file': { type: 'string' }, json: { type: 'boolean' },
+    'daemon-url': { type: 'string' },
     help: { type: 'boolean' },
   } });
   const [command, value] = positionals;
   if (!command || values.help) {
-    console.log('od project-overview <list|sources [taskId]|save|preview <referenceId>> --workspace <id> [--json]\n'
+    console.log('od project-overview <list|sources [taskId]|save|preview <referenceId>|review|share <create|get|revoke>> --workspace <id> [--json]\n'
       + '  save --prompt-file <path|->    Save {revision,items,folderSequence} from list\n'
+      + '  review --prompt-file <path|->  Submit an HTML review using a stable requestId across retries\n'
       + '  preview <referenceId>         Resolve the access-checked content URL');
     return;
   }
@@ -27,10 +37,10 @@ export async function runWorkspaceOverviewCli(
   const url = `${base}${workspaceOverviewApiPath(values.workspace)}`;
   async function request<T>(target: string, init?: RequestInit): Promise<T> {
     const response = await fetch(target, init);
-    const payload = await response.json() as { error?: string | { code?: string } };
-    if (!response.ok) {
+    const payload = await response.json() as { code?: number; ok?: boolean; msg?: string; error?: string | { code?: string; message?: string } };
+    if (!response.ok || payload.ok === false || (typeof payload.code === 'number' && payload.code !== 0)) {
       const code = typeof payload.error === 'string' ? payload.error : payload.error?.code;
-      throw new Error(code ?? `HTTP ${response.status}`);
+      throw new Error(payload.msg ?? (typeof payload.error === 'object' ? payload.error.message : undefined) ?? code ?? `HTTP ${response.status}`);
     }
     return payload as T;
   }
@@ -49,6 +59,33 @@ export async function runWorkspaceOverviewCli(
     const source = overview.sources.find(source => source.id === item?.sourceId);
     if (!source) throw new Error('Source file unavailable');
     result = { ...source, url: `${url}/references/${encodeURIComponent(value)}/content/${source.path.split('/').map(encodeURIComponent).join('/')}` };
+  } else if (command === 'review' && values['prompt-file']) {
+    const body = JSON.parse(readFileSync(values['prompt-file'] === '-' ? 0 : values['prompt-file'], 'utf8')) as WorkspaceOverviewReviewRequest;
+    if (!body.requestId) throw new Error('review requires a stable requestId in --prompt-file');
+    const response = await request<{ data: WorkspaceOverviewReviewResult }>(`${base}${workspaceOverviewReviewApiPath(values.workspace)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    result = response.data;
+  } else if (command === 'share' && (value === 'create' || value === 'get' || value === 'revoke')) {
+    const target: WorkspaceOverviewShareTarget = {
+      target_type: WORKSPACE_OVERVIEW_SHARE_TARGET,
+      workspace_id: values.workspace,
+    };
+    if (value !== 'revoke') {
+      const config = await request<HdwRuntimeConfigResponse>(`${base}/api/hdw/runtime-config`);
+      target.public_base = config.sharePublicBase;
+    }
+    const shareUrl = `${base}${WORKSPACE_OVERVIEW_SHARE_API_PATH}`;
+    if (value === 'create') {
+      const response = await request<{ data: WorkspaceOverviewShareLink }>(`${shareUrl}/generate`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(target),
+      });
+      result = response.data;
+    } else {
+      const response = await request<{ data: WorkspaceOverviewShareLink | { deleted: true } | null }>(
+        `${shareUrl}?${new URLSearchParams({ ...target })}`, { method: value === 'revoke' ? 'DELETE' : 'GET' });
+      result = response.data;
+    }
   } else {
     throw new Error('Unknown command or missing argument. See od project-overview --help');
   }

@@ -3286,13 +3286,17 @@ describe('collab sync pull handle (daemon-internal proactive pull)', () => {
     ).toBe(false);
   });
 
-  it('uses the authorized staged transport only for a branded proactive invocation', async () => {
+  it.each([false, true])('uses the authorized staged transport only for a branded proactive invocation (invalid runtime=%s)', async (invalidRuntime) => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-authorized-route-'));
     tempDirs.push(root);
     const liveDir = path.join(root, 'project');
     const stageDir = path.join(root, '.project.od-pull-stage-test');
     await mkdir(stageDir);
     await writeFile(path.join(stageDir, 'index.html'), '<title>Staged project</title>');
+    await writeProjectManifest(stageDir, {
+      schemaVersion: 1, id: 'authorized-fast', name: 'Staged project', createdAt: 1, updatedAt: 2,
+      runtime: { schema: invalidRuntime ? 'unsupported' : 'open-design.task-runtime.v1', applicationPreviewVersion: 1, dependencies: [] },
+    });
     const receipt = authorizedReceipt('authorized-fast', 5);
     const stage = vi.fn(async () => ({
       stageDir,
@@ -3342,6 +3346,14 @@ describe('collab sync pull handle (daemon-internal proactive pull)', () => {
       profileReceivedAtMs,
     );
 
+    if (invalidRuntime) {
+      expect(outcome).toEqual({ status: 'register_failed' });
+      expect(promote).not.toHaveBeenCalled();
+      expect(store.projects.has('authorized-fast')).toBe(false);
+      expect(adapterPull).not.toHaveBeenCalled();
+      return;
+    }
+
     expect(outcome).toEqual({ status: 'pulled', version: 5 });
     expect(stage).toHaveBeenCalledWith(expect.objectContaining({
       projectId: 'authorized-fast',
@@ -3352,6 +3364,9 @@ describe('collab sync pull handle (daemon-internal proactive pull)', () => {
     expect(promote).toHaveBeenCalledTimes(1);
     expect(adapterPull).not.toHaveBeenCalled();
     expect(store.projects.get('authorized-fast')?.name).toBe('Staged project');
+    expect(store.projects.get('authorized-fast')?.metadata).toMatchObject({
+      applicationPreviewVersion: 1, runtimeDependencies: [],
+    });
     expect(onPullTiming.mock.calls.map(([event]) => event.phase)).toEqual([
       'route-started',
       'authorized-stage-started',

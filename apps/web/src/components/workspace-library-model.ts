@@ -36,10 +36,6 @@ const sessions = new Map<string, WorkspaceLibraryItem[]>();
 export function readLibrarySession(scope: string): WorkspaceLibraryItem[] {
   return sessions.get(scope) ?? [];
 }
-export function initializeLibrarySession(scope: string, createItems: () => WorkspaceLibraryItem[]): WorkspaceLibraryItem[] {
-  if (!sessions.has(scope)) sessions.set(scope, createItems());
-  return sessions.get(scope)!;
-}
 export function writeLibrarySession(scope: string, items: WorkspaceLibraryItem[]): void {
   sessions.set(scope, items);
 }
@@ -159,20 +155,6 @@ export function importLibraryFiles(items: WorkspaceLibraryItem[], files: File[],
     const issue = libraryNameIssue(next, target, file.name);
     if (issue && issue !== 'duplicate') return issue;
     next.push({ id: randomUUID(), name: file.name, parentId: target, kind: libraryKind(file.name), ownerId, updatedBy, updatedAt: now, size: file.size, file });
-  }
-  return next;
-}
-
-export function restoreLibraryItems(items: WorkspaceLibraryItem[], ids: string[]): WorkspaceLibraryItem[] | LibraryIssue {
-  const restoring = new Set(ids);
-  // Restore ancestors too, so recovered files never disappear inside deleted folders.
-  for (const id of restoring) {
-    const parentId = items.find(item => item.id === id)?.parentId;
-    if (parentId) restoring.add(parentId);
-  }
-  const next = items.map(item => restoring.has(item.id) ? { ...item, deletedAt: undefined } : item);
-  for (const item of next.filter(item => restoring.has(item.id))) {
-    if (libraryNameIssue(next, item.parentId, item.name, item.id)) return 'duplicate';
   }
   return next;
 }

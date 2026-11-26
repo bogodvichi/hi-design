@@ -1,4 +1,4 @@
-import { normalizePreviewCommentInteractionSteps, type WorkspaceCollabContext } from '@open-design/contracts';
+import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, type WorkspaceCollabContext } from '@open-design/contracts';
 import type {
   ChatCommentAttachment,
   ChatCommentSelectionKind,
@@ -208,6 +208,9 @@ export function commentSnapshotOverlayEqual(
     && positionA.y === positionB.y
     && positionA.width === positionB.width
     && positionA.height === positionB.height
+    && positionA.pageId === positionB.pageId
+    && positionA.pagePoint?.x === positionB.pagePoint?.x
+    && positionA.pagePoint?.y === positionB.pagePoint?.y
     && (a.slideIndex ?? -1) === (b.slideIndex ?? -1)
   );
 }
@@ -266,10 +269,11 @@ export function liveSnapshotForComment(
   // The team-collab drift ladder lives in resolveCommentAnchor (opted into by the
   // collab UI) so this path is unchanged for existing single-user callers.
   const snapshot = snapshots.get(comment.elementId);
-  if (snapshot && snapshot.filePath === comment.filePath && isValidCommentOverlayPosition(snapshot.position)) {
+  if (snapshot && snapshot.filePath === comment.filePath && (!comment.position.pageId || snapshot.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(snapshot.position)) {
     return withSavedCommentHoverPoint(snapshot, comment);
   }
-  if (comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
+  if (comment.position.pageId) return null;
+  if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
     return ghostSnapshotFromComment(comment);
   }
   return null;
@@ -301,15 +305,16 @@ export function resolveCommentAnchor(
   currentVersion?: number,
 ): CommentAnchorResolution {
   const exact = snapshots.get(comment.elementId);
-  if (exact && exact.filePath === comment.filePath && isValidCommentOverlayPosition(exact.position)) {
+  if (exact && exact.filePath === comment.filePath && (!comment.position.pageId || exact.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(exact.position)) {
     return {
       state: anchoredOrReanchored(comment, currentVersion),
       snapshot: withSavedCommentHoverPoint(exact, comment),
     };
   }
-  if (comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
+  if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
     return { state: anchoredOrReanchored(comment, currentVersion), snapshot: ghostSnapshotFromComment(comment) };
   }
+  if (comment.position.pageId) return { state: 'lost', snapshot: null };
   const fuzzy = fuzzyFindSnapshot(comment, snapshots);
   if (fuzzy) {
     return { state: 'stale', snapshot: withSavedCommentHoverPoint(fuzzy, comment) };
@@ -736,6 +741,7 @@ function normalizePosition(input: PreviewComment['position']): PreviewComment['p
     y: finite(input?.y),
     width: finite(input?.width),
     height: finite(input?.height),
+    ...normalizePreviewCommentPageAnchor(input),
   };
   const mx = optionalFinite(input?.mx);
   const my = optionalFinite(input?.my);

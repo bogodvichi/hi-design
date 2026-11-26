@@ -175,6 +175,8 @@
   gap: 8px;
 }
 
+.overviewView .typeTabsActions [aria-disabled="true"] { opacity: 0.5; }
+
 .overviewActionDivider {
   flex-shrink: 0;
   width: 1px;

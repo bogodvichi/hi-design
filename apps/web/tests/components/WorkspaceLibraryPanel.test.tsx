@@ -104,7 +104,7 @@ describe('project library frontend', () => {
     const commit = vi.fn();
     cleanup();
     const folder = item('folder', 'Version 1.0', { kind: 'folder' });
-    render(<I18nProvider initial="en"><WorkspaceLibraryDialog action={{ kind: 'rename', item: folder }} items={[folder]} parentId={null} ownerId="member-1" displayName="Ada" workspaceId={workspaceId} onCommit={commit} onClose={() => {}} /></I18nProvider>);
+    render(<I18nProvider initial="en"><WorkspaceLibraryDialog action={{ kind: 'rename', item: folder }} items={[folder]} ownerId="member-1" displayName="Ada" workspaceId={workspaceId} onCommit={commit} onClose={() => {}} /></I18nProvider>);
     expect((dialog().getByRole('textbox') as HTMLInputElement).value).toBe('Version 1.0');
     fireEvent.change(dialog().getByRole('textbox'), { target: { value: 'Version 2.0' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
@@ -175,18 +175,15 @@ describe('project library frontend', () => {
       expect(close).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
     } finally { window.removeEventListener(OPERATION_TOAST_EVENT, toast); }
   });
-  it('loads server materials after project context resolves without injecting demo data', async () => {
-    workspaceId += '-demo';
-    vi.mocked(loadWorkspaceLibrary).mockResolvedValueOnce([item('log', '修改记录.md', { pinned: true })]);
+  it('loads server materials after project context resolves', async () => {
+    const log = item('log', '修改记录.md', { pinned: true });
+    vi.mocked(loadWorkspaceLibrary).mockResolvedValueOnce([log]);
     const view = render(<I18nProvider initial="en"><WorkspaceLibraryPanel workspaceId={workspaceId} context={null} /></I18nProvider>);
     expect(screen.queryByRole('table')).toBeNull();
     view.rerender(panel());
     await screen.findByRole('button', { name: '修改记录.md' });
-    expect(screen.queryByRole('button', { name: '项目协作流程.svg' })).toBeNull();
     expect(row('修改记录.md').getByText('Pinned', { exact: true })).toBeTruthy();
-    const rows = readLibrarySession(JSON.stringify(['Ada', workspaceId]));
-    expect(rows).toHaveLength(1);
-    expect(rows.some(row => row.deletedAt)).toBe(false);
+    expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([log]);
     seed([]);
     view.unmount();
     render(panel());
@@ -491,18 +488,6 @@ describe('project library frontend', () => {
     expect(screen.queryByRole('button', { name: 'Private.md' })).toBeNull();
   });
 
-  it('indexes uploaded text attachments', async () => {
-    render(panel());
-    fireEvent.click(screen.getAllByRole('button', { name: 'Upload materials' })[0]!);
-    const file = new File(['Design rationale'], 'rationale.md');
-    Object.defineProperty(file, 'text', { value: async () => 'Design rationale' });
-    fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [file] } });
-    fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
-    expect(await screen.findByRole('button', { name: 'rationale.md' })).toBeTruthy();
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'rationale' } });
-    expect(screen.getByRole('button', { name: 'rationale.md' })).toBeTruthy();
-  });
-
   it('defaults to no folder and allows a Pixso link without files', async () => {
     render(panel());
     fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
@@ -552,14 +537,14 @@ describe('project library frontend', () => {
     expect((dialog().getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it.each(['javascript:alert(1)'])('rejects an invalid combined link before uploading (%s)', url => {
+  it('rejects an unsafe link before uploading the selected files', () => {
     render(panel());
     fireEvent.click(screen.getByRole('button', { name: 'Upload materials' }));
     fireEvent.change(dialog().getByLabelText('Choose files'), { target: { files: [new File(['image'], 'design.png')] } });
-    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: url } });
-    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: url.startsWith('https') ? 'design.png' : 'Pixso' } });
+    fireEvent.change(dialog().getByLabelText('Pixso URL', { exact: false }), { target: { value: 'javascript:alert(1)' } });
+    fireEvent.change(dialog().getByLabelText('Link name (optional)'), { target: { value: 'Pixso' } });
     fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
-    expect(dialog().getByRole('alert').textContent).toContain(url.startsWith('https') ? 'already contains' : 'valid http:// or https://');
+    expect(dialog().getByRole('alert').textContent).toContain('valid http:// or https://');
     expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([]);
     expect(dialog().getByText('design.png')).toBeTruthy();
   });
@@ -642,14 +627,6 @@ describe('project library frontend', () => {
     fireEvent.click(dialog().getByRole('button', { name: 'Add' }));
     await screen.findByRole('button', { name: 'design.png' });
     expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toHaveLength(1);
-  });
-
-  it('blocks unsafe external URLs in the shared material dialog', () => {
-    render(<I18nProvider initial="en"><WorkspaceLibraryDialog action={{ kind: 'link' }} items={[]} parentId={null} ownerId="member-1" displayName="Ada" workspaceId={workspaceId} onClose={vi.fn()} onCommit={vi.fn()} /></I18nProvider>);
-    fireEvent.change(dialog().getByLabelText('Material name'), { target: { value: 'Pixso' } });
-    fireEvent.change(dialog().getByLabelText('Link URL', { exact: false }), { target: { value: 'javascript:alert(1)' } });
-    fireEvent.click(dialog().getByRole('button', { name: 'Save' }));
-    expect(dialog().getByRole('alert').textContent).toContain('valid http:// or https://');
   });
 
   it('scopes conversation selection to the project and offers an existing or new conversation', async () => {

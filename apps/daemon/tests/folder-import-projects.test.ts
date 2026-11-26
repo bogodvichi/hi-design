@@ -217,17 +217,17 @@ describe('listFiles with metadata.baseDir', () => {
     expect(files).toEqual([]);
   });
 
-  it('skips conventional build / install dirs (node_modules, .git, dist)', async () => {
+  it('skips hidden dirs and node_modules, but keeps conventional build / install dirs', async () => {
     const files = await listFiles('/unused/projects', 'unused-id', {
       metadata: { kind: 'prototype', baseDir },
     });
     const paths = files.map((f) => f.path);
     expect(paths.some((p) => p.startsWith('node_modules/'))).toBe(false);
     expect(paths.some((p) => p.startsWith('.git/'))).toBe(false);
-    expect(paths.some((p) => p.startsWith('dist/'))).toBe(false);
-    expect(paths.some((p) => p.startsWith('Build/'))).toBe(false);
-    expect(paths.some((p) => p.startsWith('vendor/'))).toBe(false);
-    expect(paths.some((p) => p.includes('/target/'))).toBe(false);
+    expect(paths.some((p) => p.startsWith('dist/'))).toBe(true);
+    expect(paths.some((p) => p.startsWith('Build/'))).toBe(true);
+    expect(paths.some((p) => p.startsWith('vendor/'))).toBe(true);
+    expect(paths.some((p) => p.includes('/target/'))).toBe(true);
   });
 
   it('skips dependency dirs for non-baseDir projects too', async () => {

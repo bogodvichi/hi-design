@@ -170,6 +170,7 @@ export type DesktopMainOptions = {
   beforeShutdown?: () => Promise<void>;
   onExternalShow?: () => void | Promise<void>;
   discoverWebUrl?: () => Promise<string | null>;
+  discoverBrowserWebUrl?: () => Promise<string | null>;
   /**
    * Round-7 (lefarcen P2 @ runtime.ts:336): packaged builds report the
    * renderer URL (`od://app/`) over `discoverWebUrl`, but Node-side
@@ -991,6 +992,7 @@ export async function runDesktopMain(
   desktop = await createDesktopRuntime({
     desktopAuthSecret,
     discoverUrl: options.discoverWebUrl ?? createWebDiscovery(runtime),
+    discoverBrowserWebUrl: options.discoverBrowserWebUrl,
     discoverDaemonUrl: options.discoverDaemonUrl,
     osLocale,
     preloadPath: options.preloadPath,

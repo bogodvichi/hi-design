@@ -140,6 +140,207 @@ function setupBridgeDom(
 }
 
 describe('selection bridge — empty annotation surface (#890)', () => {
+  it('opens the original card for an old dialog image comment with a unique saved alt', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<article><img alt="Lakeside walk"><button type="button">查看详情</button></article>'
+      + '<article><img alt="Art gallery"><button type="button">查看详情</button></article>'
+      + '<dialog aria-labelledby="detail-title"><h2 id="detail-title"></h2><img data-od-id="detail-image" alt=""></dialog>',
+      'comment', ['dialog', 'dialog img'],
+    );
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      Object.defineProperty(dialog, 'getClientRects', {
+        value: () => dialog.open ? [dialog.getBoundingClientRect()] : [],
+      });
+      const [walk, art] = win.document.querySelectorAll('article button');
+      const target = dialog.querySelector('img')!;
+      const openWalk = vi.fn(() => {
+        dialog.querySelector('h2')!.textContent = 'Walk';
+        target.alt = 'Lakeside walk';
+        dialog.open = true;
+      });
+      const openArt = vi.fn();
+      walk!.addEventListener('click', openWalk);
+      art!.addEventListener('click', openArt);
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent,
+        data: {
+          type: 'od:comment-focus', requestId: 'saved-walk', elementId: 'detail-image',
+          selector: '[data-od-id="detail-image"]', htmlHint: '<img alt="Lakeside walk">',
+        },
+      }));
+      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
+      expect(openWalk).toHaveBeenCalledOnce();
+      expect(openArt).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ requestId: 'saved-walk', elementId: 'detail-image', hidden: false });
+      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
+    } finally {
+      win.close();
+    }
+  });
+
+  it('keeps an unpopulated detail dialog closed when opening an old comment', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<dialog aria-labelledby="detail-title"><h2 id="detail-title"></h2>'
+      + '<img data-od-id="detail-image" alt=""><div></div></dialog>',
+      'comment',
+      ['dialog', 'img'],
+    );
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      const showModal = vi.fn(() => { dialog.open = true; });
+      Object.defineProperty(dialog, 'showModal', { value: showModal });
+      Object.defineProperty(dialog, 'getClientRects', {
+        value: () => dialog.open ? [dialog.getBoundingClientRect()] : [],
+      });
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent,
+        data: {
+          type: 'od:comment-focus',
+          requestId: 'old-detail',
+          elementId: 'detail-image',
+          selector: '[data-od-id="detail-image"]',
+        },
+      }));
+      const [result] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
+      expect(showModal).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ requestId: 'old-detail', hidden: true, anchorUnavailable: true });
+      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets');
+    } finally {
+      win.close();
+    }
+  });
+
+  it('keeps background and reused-dialog detail comments on their own content', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<main><h1 data-od-id="home">Cards</h1></main>'
+      + '<dialog id="detail" open aria-modal="true" aria-labelledby="detail-title">'
+      + '<h2 id="detail-title">Walk</h2><img data-od-id="detail-image">'
+      + '<form method="dialog"><button>Close</button></form></dialog>',
+      'comment',
+      ['dialog', 'img', 'main h1'],
+    );
+    try {
+      const dialog = win.document.querySelector('dialog')!;
+      Object.defineProperty(dialog, 'getClientRects', { value: () => [dialog.getBoundingClientRect()] });
+      const title = win.document.querySelector('#detail-title')!;
+      win.document.querySelector('img')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      const [picked] = postedMessages(parentPostMessage, 'od:comment-target');
+      const steps = (picked?.position as { interactionSteps?: unknown[] } | undefined)?.interactionSteps;
+      expect(steps).toEqual([expect.objectContaining({ kind: 'dialog', contentKey: expect.any(String) })]);
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent,
+        data: { type: 'od:comment-watch-anchors', comments: [
+          { id: 'home-comment', elementId: 'home', selector: '[data-od-id="home"]' },
+          { id: 'walk-comment', elementId: picked!.elementId, selector: picked!.selector, interactionSteps: steps },
+          { id: 'old-detail-comment', elementId: picked!.elementId, selector: picked!.selector },
+        ] },
+      }));
+      function hiddenIds() {
+        win.document.dispatchEvent(new win.Event('od:preview-page-change'));
+        return postedMessages(parentPostMessage, 'od:comment-targets').at(-1)?.hiddenCommentIds;
+      }
+      expect(hiddenIds()).toEqual(['home-comment']);
+      title.textContent = 'Art';
+      expect(hiddenIds()).toEqual(['home-comment', 'walk-comment', 'old-detail-comment']);
+      Object.defineProperty(dialog, 'close', { value: () => dialog.removeAttribute('open') });
+      dialog.querySelector('button')!.click();
+      expect(dialog.open).toBe(false);
+      expect(hiddenIds()).toEqual(['walk-comment', 'old-detail-comment']);
+      await waitForPostedMessages(win, parentPostMessage, 'od:comment-targets',
+        postedMessages(parentPostMessage, 'od:comment-targets').length + 1);
+    } finally {
+      win.close();
+    }
+  });
+
+  it('captures and projects a free pin relative to its own page content', () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<div data-od-page-id="detail" data-od-page-active><div id="empty"></div></div>',
+      'comment',
+      ['[data-od-page-id]'],
+    );
+    try {
+      const page = win.document.querySelector<HTMLElement>('[data-od-page-id]')!;
+      Object.defineProperties(page, {
+        scrollWidth: { value: 120 },
+        scrollHeight: { value: 96 },
+      });
+      page.scrollTop = 12;
+      win.document.querySelector('#empty')!.dispatchEvent(new win.MouseEvent('click', {
+        bubbles: true, clientX: 70, clientY: 32,
+      }));
+      const [pin] = postedMessages(parentPostMessage, 'od:comment-target');
+      expect(pin).toMatchObject({
+        freePin: true,
+        position: { pageId: 'detail', pagePoint: { x: 0.5, y: 0.25 } },
+      });
+      win.dispatchEvent(new win.MessageEvent('message', {
+        source: win.parent,
+        data: {
+          type: 'od:comment-watch-anchors',
+          comments: [{ id: 'detail-pin', elementId: pin!.elementId, selector: pin!.selector,
+            pageId: 'detail', pagePoint: { x: 0.5, y: 0.25 } }],
+        },
+      }));
+      page.scrollTop = 24;
+      win.document.dispatchEvent(new win.Event('od:preview-page-change'));
+      expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
+        hiddenCommentIds: [],
+        targets: expect.arrayContaining([expect.objectContaining({ hoverPoint: { x: 70, y: 20 } })]),
+      });
+    } finally {
+      win.close();
+    }
+  });
+
+  it('waits for prototype navigation and hides unscoped legacy pins on a known page', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<main data-od-page-id="home" data-od-page-active><h1 data-od-id="hero">Home</h1></main>'
+      + '<main data-od-page-id="detail"><h1 data-od-id="hero">Detail</h1></main>',
+      'comment',
+      ['[data-od-page-id="home"] h1', '[data-od-page-id="detail"] h1'],
+    );
+    try {
+      const [home, detail] = win.document.querySelectorAll('main');
+      let completeNavigation!: (value: boolean) => void;
+      const navigate = vi.fn((pageId: string) => new Promise<boolean>((resolve) => {
+        completeNavigation = (value) => {
+          if (pageId === 'detail' && value) {
+            home!.removeAttribute('data-od-page-active');
+            detail!.setAttribute('data-od-page-active', '');
+            win.document.dispatchEvent(new win.Event('od:preview-page-change'));
+          }
+          resolve(value);
+        };
+      }));
+      Object.defineProperty(win, 'odShowPage', { value: navigate });
+      const fromHost = (data: Record<string, unknown>) => win.dispatchEvent(
+        new win.MessageEvent('message', { data, source: win.parent }),
+      );
+      const detailAnchor = { id: 'detail-comment', elementId: 'hero', selector: '[data-od-id="hero"]', pageId: 'detail' };
+      const homeAnchor = { ...detailAnchor, id: 'home-comment', pageId: 'home' };
+      const legacy = { id: 'legacy-comment', elementId: 'pin-legacy', selector: '[data-od-pin="pin-legacy"]' };
+      fromHost({ type: 'od:comment-watch-anchors', comments: [homeAnchor, detailAnchor, legacy] });
+      win.document.dispatchEvent(new win.Event('od:preview-page-change'));
+      expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
+        pageId: 'home', hiddenCommentIds: ['detail-comment', 'legacy-comment'],
+      });
+      fromHost({ type: 'od:comment-focus', requestId: 'focus-detail', ...detailAnchor });
+      await Promise.resolve();
+      expect(navigate).toHaveBeenCalledWith('detail');
+      expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
+      completeNavigation(true);
+      const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
+      expect(focused).toMatchObject({ requestId: 'focus-detail', text: 'Detail', position: { pageId: 'detail' } });
+      expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
+        pageId: 'detail', hiddenCommentIds: ['home-comment', 'legacy-comment'],
+      });
+    } finally {
+      win.close();
+    }
+  });
+
   it('posts od:comment-targets with an empty list when the artifact has no annotated elements', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       // PRD-style mockup: real DOM, zero `data-od-id` / `data-screen-label`.

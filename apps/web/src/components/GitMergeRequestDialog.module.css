@@ -1,0 +1,114 @@
+.dialog {
+  width: min(640px, calc(100vw - 48px));
+}
+
+.checkingRegion {
+  position: relative;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.branches {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.branch {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.branchLabel {
+  color: var(--text-faint, var(--text-muted));
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.branchValue {
+  overflow: hidden;
+  color: var(--text-strong, var(--text));
+  font-size: 13px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.branchArrow {
+  flex: 0 0 auto;
+  color: var(--text-faint, var(--text-muted));
+}
+
+.repository {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  color: var(--text-faint, var(--text-muted));
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fieldHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fieldHeader label {
+  color: var(--text-strong, var(--text));
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 148px;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.notice {
+  margin: 0;
+  color: var(--text-faint, var(--text-muted));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.fieldError {
+  margin: 0;
+  color: var(--red, #d94c4c);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.checkingOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: color-mix(in srgb, #ffffff 78%, transparent);
+  backdrop-filter: var(--scrim-backdrop, blur(4px));
+  -webkit-backdrop-filter: var(--scrim-backdrop, blur(4px));
+  color: #202020;
+  font-size: 13px;
+  cursor: progress;
+}
+
+.checkingSpinner {
+  flex: 0 0 auto;
+}

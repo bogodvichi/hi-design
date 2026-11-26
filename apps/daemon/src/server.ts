@@ -3,6 +3,13 @@ import { isCommunityPublicationScope, LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL }
 import { refreshMcpAccessToken as refreshAndPersistToken } from './services/mcp-oauth-tokens.js';
 import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
+import { createTaskDependencyAccess } from './collab/task-dependency-authority.js';
+import { createEnterpriseGitResources } from './integrations/enterprise-git-resources.js';
+import { createStaticWebResources, STATIC_WEB_RESOURCE_ORIGINS } from './integrations/static-web-resources.js';
+import { acquireTaskDependency } from './artifacts/acquire-task-dependency.js';
+import { useTaskContext, taskContextPrompt } from './artifacts/task-context.js';
+import { prepareTaskProcessDirectory, taskProcessPrompt, taskProcessRelativeRoot, taskProcessRuntimeFact } from './runtimes/task-process-context.js';
+import { shouldUseVelaCliResourceTransport } from './collab/vela-cli-resource-adapter.js';
 import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
 import { configureHdwSession, hdwSessionIdentity } from './http/hdw-session.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
@@ -99,7 +106,6 @@ import {
   activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
-  resolveDefaultGitCacheDir,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -217,6 +223,7 @@ import {
   readVelaLoginStatus,
   resolveAmrProfile,
   readVelaControlApiContext,
+  readVelaCredentialRevision,
 } from './integrations/vela.js';
 import { projectResourceIdFor } from './integrations/vela-team-projects.js';
 import {
@@ -378,6 +385,13 @@ import {
   shutdownCodexAppServers,
 } from './runtimes/codex-app-server.js';
 import {
+  PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
+  PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
+  findProjectOutputContainmentViolation,
+  findProjectOutputDestructiveCommandViolation,
+  resolveProjectOutputContainmentRoot,
+} from './runtimes/project-output-containment.js';
+import {
   CODEX_PROJECT_CONTEXT_VERSION,
   codexNeedsDangerFullAccessSandbox,
   codexOpenDesignShellEnvironmentArgs,
@@ -509,7 +523,11 @@ import { importClaudeDesignZip, defaultBaseUrlForFinalizeProtocol, EmptyTranscri
 import { buildDocumentPreview } from './document-preview.js';
 import { lintArtifact, renderFindingsForAgent } from './lint-artifact.js';
 import { loadCraftSections, resolveCraftRequirements } from './craft.js';
-import { skillCwdAliasSegment, stageActiveSkill } from './cwd-aliases.js';
+import { skillCwdAliasSegment } from './cwd-aliases.js';
+import { beginTaskDependencyAccess, bindStagedTaskDependency, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, stageTaskSkillDependency, TaskDependencyError, withTaskDependencyLock } from './artifacts/task-dependencies.js';
+import { withTaskDependencyRecovery } from './artifacts/recover-task-dependency.js';
+import { taskRuntimeArchiveManifest } from './artifacts/task-dependency-archive.js';
+import { writeProjectManifest } from './project-locations.js';
 import { buildDesktopArtifactExportInput, buildDesktopPdfExportInput } from './pdf-export.js';
 import { generateMedia } from './media/index.js';
 import { resolveHyperFramesCliPath } from './media/hyperframes-runtime.js';
@@ -575,6 +593,7 @@ import { createDiagnosticsExportHandler } from './diagnostics-export.js';
 import { DIAGNOSTICS_EXPORT_PATH } from '@open-design/diagnostics';
 import {
   createProjectArchiveStream,
+  prepareProjectPublicationFiles,
   createBatchArchiveStream,
   createProjectFolder,
   decodeMultipartFilename,
@@ -601,6 +620,7 @@ import {
   sanitizeName,
   sanitizePath,
   searchProjectFiles,
+  stageProjectGitWorktreeOutput,
   stageProjectDirsForDelete,
   resolveProjectFilePath,
   writeProjectFile,
@@ -745,6 +765,8 @@ import { registerAiResearchMcpRoutes, registerHiMindMcpRoutes } from './routes/h
 import { registerDeployRoutes, registerDeploymentCheckRoutes } from './routes/deploy.js';
 import { registerMediaRoutes } from './routes/media.js';
 import { registerProjectRoutes, registerProjectArtifactRoutes, registerProjectFileRoutes, registerProjectUploadRoutes, createEnforceWorkspaceProjectMutation } from './routes/project/index.js';
+import { createApplicationPreviews } from './artifacts/application-preview.js';
+import { shutdownApplicationBuilds } from './artifacts/application-build.js';
 import { registerVelaRoutes } from './routes/vela.js';
 import { registerVela2HideSignRoutes } from './routes/vela-hidesign.js';
 import { registerCollabContextHideSignRoutes } from './routes/collab-context-hidesign.js';
@@ -978,6 +1000,8 @@ import {
   CHAT_TOOL_ENDPOINTS,
   CHAT_TOOL_OPERATIONS,
   PROJECT_EXPORT_TOOL_ENDPOINT,
+  PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT,
+  PROJECT_CONTEXT_TOOL_ENDPOINT,
   resolveChatToolTokenTtlMs,
   toolTokenRegistry,
 } from './tool-tokens.js';
@@ -1015,6 +1039,7 @@ import {
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerWorkspaceLibraryReferenceRoutes } from './routes/project/library-references.js';
 import { registerLibraryRevisionDraftRoutes } from './routes/project/library-revision-draft.js';
+import { registerProjectGitRoutes } from './routes/project/git.js';
 import {
   libraryExtensionAllowedOrigins,
   seedLibraryExtensionOrigins,
@@ -1740,11 +1765,13 @@ export function createOpenDesignToolEnv({
   hyperFramesBin = resolveHyperFramesCliPath(),
   projectDir,
   projectId,
+  runId,
 }: {
   daemonUrl: string;
   hyperFramesBin?: string;
   projectDir?: string | null;
   projectId?: string | null;
+  runId?: string | null;
 }): NodeJS.ProcessEnv {
   return {
     OD_BIN,
@@ -1752,6 +1779,8 @@ export function createOpenDesignToolEnv({
     OD_HYPERFRAMES_BIN: hyperFramesBin,
     OD_NODE_BIN,
     OD_DAEMON_URL: daemonUrl,
+    OD_PROCESS_DIR: projectDir && projectId && runId ? path.join(projectDir, taskProcessRelativeRoot(runId)) : '',
+    OD_PROCESS_RELATIVE_DIR: projectDir && projectId && runId ? taskProcessRelativeRoot(runId) : '',
     ...(typeof projectId === 'string' && projectId && projectDir
       ? {
           OD_PROJECT_ID: projectId,
@@ -2300,6 +2329,8 @@ const PROJECT_PREVIEW_SCOPE_TTL_MS = 60 * 60 * 1000;
 const PROJECT_PREVIEW_ASSET_PATH_RE = /^\/projects\/([^/]+)\/preview\/([^/]+)\/.+$/u;
 const PROJECT_RUN_SCOPED_EXPORT_PATH_RE =
   /^\/projects\/[^/]+\/export(?:\/(?:pptx|pdf-image|image))?$/u;
+const PROJECT_RUN_SCOPED_DEPENDENCY_PATH_RE = /^\/projects\/[^/]+\/dependencies\/acquire$/u;
+const PROJECT_RUN_SCOPED_CONTEXT_PATH_RE = /^\/projects\/[^/]+\/context$/u;
 
 function createProjectPreviewScopeRegistry() {
   const scopes = new Map();
@@ -2844,6 +2875,12 @@ export async function startServer({
   app.use(/^\/api\/projects\/[^/]+\/files\/?$/u, express.json({ limit: '32mb' }));
   app.use(express.json({ limit: '4mb' }));
   const projectPreviewScopes = createProjectPreviewScopeRegistry();
+  const applicationPreviews = createApplicationPreviews({
+    scopes: projectPreviewScopes,
+    daemonOrigin: () => daemonUrl,
+    ...(process.env.OD_APPLICATION_PREVIEW_ORIGIN ? { applicationOrigin: process.env.OD_APPLICATION_PREVIEW_ORIGIN } : {}),
+  });
+  app.use(applicationPreviews.middleware);
 
   // Plan §3.K1 — API-token middleware.
   //
@@ -2851,7 +2888,7 @@ export async function startServer({
   // Loopback origins skip the check (the desktop UI / local CLI never carry
   // credentials); every other request must present a matching bearer token
   // (CLI / proxy) or matching HTTP Basic credentials (browser UI). A currently
-  // valid run-scoped token may pass only an exact screenshot-export endpoint;
+  // valid run-scoped token may pass only its exact export/acquisition endpoint;
   // its route rechecks the operation and project. Health / readiness / version
   // remain open. Server-minted project preview asset scopes are also accepted
   // for GETs so sandboxed
@@ -2884,13 +2921,16 @@ export async function startServer({
       // UI which has no proxy in the path.
       if (isLoopbackPeerAddress(req.socket?.remoteAddress)) return next();
       if (apiTokenAuthorizationMatches(req.get('authorization'), apiToken)) return next();
+      const toolOperation = PROJECT_RUN_SCOPED_EXPORT_PATH_RE.test(req.path)
+        ? { endpoint: PROJECT_EXPORT_TOOL_ENDPOINT, operation: 'project:export' }
+        : PROJECT_RUN_SCOPED_DEPENDENCY_PATH_RE.test(req.path)
+          ? { endpoint: PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT, operation: 'project:acquire-dependency' }
+          : PROJECT_RUN_SCOPED_CONTEXT_PATH_RE.test(req.path)
+            ? { endpoint: PROJECT_CONTEXT_TOOL_ENDPOINT, operation: 'project:context' } : null;
       if (
         req.method === 'POST'
-        && PROJECT_RUN_SCOPED_EXPORT_PATH_RE.test(req.path)
-        && toolTokenRegistry.validate(bearerTokenFromRequest(req), {
-          endpoint: PROJECT_EXPORT_TOOL_ENDPOINT,
-          operation: 'project:export',
-        }).ok
+        && toolOperation
+        && toolTokenRegistry.validate(bearerTokenFromRequest(req), toolOperation).ok
       ) {
         return next();
       }
@@ -3365,7 +3405,11 @@ export async function startServer({
       designSystemId: project.designSystemId ?? null,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
-      ...(project.metadata ? { metadata: project.metadata } : {}),
+      ...(project.metadata ? { metadata: {
+        ...project.metadata,
+        ...(project.metadata.runtimeDependencies ? { runtimeDependencies:
+          taskRuntimeArchiveManifest(project.metadata).dependencies } : {}),
+      } } : {}),
     };
   };
   const activeWorkspace = createActiveWorkspaceSelectionStore(RUNTIME_DATA_DIR);
@@ -3871,6 +3915,7 @@ export async function startServer({
     _projectId: string,
     _workspaceId?: string,
   ): void => {};
+  let prepareRuntimePublication: ((projectId: string) => Promise<import('./collab/publish-scheduler.js').ProjectPublicationFiles | null>) | undefined;
   const collab = createCollabRuntime({
     workspaceContext: workspaceContextProvider,
     canPublishProjectContent: (projectId) =>
@@ -3881,6 +3926,18 @@ export async function startServer({
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
     resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    prepareProjectFiles: async projectId => {
+      const project = getProject(db, projectId);
+      const metadata = project?.metadata;
+      if (metadata?.baseDir || (metadata?.applicationPreviewVersion !== 1 && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'))) return null;
+      if (!prepareRuntimePublication) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Task publication preparation is not ready');
+      try {
+        return await prepareRuntimePublication(projectId);
+      } catch (error) {
+        if (metadata?.applicationPreviewVersion === 1 || !(error instanceof TaskDependencyError)) throw error;
+        return null;
+      }
+    },
    describeProject: describeCollabProject,
    // The uedro (羽点) review binding lives on the local `workspace_projects`
    // row. Team catalog upserts carry it, so publishing a personal project into
@@ -8450,6 +8507,7 @@ const teamResourceListByKind = {
       supported: Boolean(baseOrigin),
       baseOrigin,
       pathPrefix: 'powered',
+      ...(process.env.OD_APPLICATION_PREVIEW_ORIGIN ? { applicationOrigin: new URL(process.env.OD_APPLICATION_PREVIEW_ORIGIN).origin } : {}),
     };
     res.json(body);
  });
@@ -8656,6 +8714,42 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
       },
     };
   };
+  const enterpriseGitResources = createEnterpriseGitResources(RUNTIME_DATA_DIR);
+  const staticWebResources = createStaticWebResources(RUNTIME_DATA_DIR);
+  const velaRuntimeAuthorityId = () => {
+    const session = readVelaControlApiContext(process.env, configuredAmrEnv());
+    if (!session) return null;
+    const endpoint = new URL(session.apiUrl);
+    return createHash('sha256').update(JSON.stringify([session.profile, endpoint.origin, endpoint.pathname])).digest('hex');
+  };
+  const taskDependencyAccess = createTaskDependencyAccess({
+    authorityId: velaRuntimeAuthorityId,
+    identity: () => {
+      const platformAccount = hdwSessionIdentity(readSsoConfigFile(RUNTIME_DATA_DIR));
+      const resourceAccount = readVelaCredentialRevision(process.env, configuredAmrEnv());
+      return platformAccount === 'hdw:signed-out' && !resourceAccount.loggedIn
+        ? null : JSON.stringify([platformAccount, resourceAccount.profile, resourceAccount.authSource, resourceAccount.userId, resourceAccount.credentialFingerprint, velaRuntimeAuthorityId()]);
+    },
+    readDirectory: fetchFreshMutationWorkspaceDirectory,
+    readResources: (workspaceId) => {
+      if (!shouldUseVelaCliResourceTransport(process.env)) throw new Error('Vela resource authority is unavailable');
+      return readSharedTeamResourceListing(workspaceId, null);
+    },
+    authorizeEnterpriseGit: enterpriseGitResources.authorize,
+    authorizeStaticWeb: staticWebResources.authorize,
+  });
+  const recoverDirectoryDependency = async (cwd: string, binding: import('@open-design/contracts').TaskDependencyBinding) => {
+    const id = path.basename(cwd);
+    const task = getProject(db, id);
+    if (!task || task.metadata?.baseDir || resolveProjectDir(PROJECTS_DIR, id, task.metadata) !== cwd) {
+      throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'The managed task is no longer available');
+    }
+    await withTaskDependencyRecovery({
+      cwd, name: `${binding.root}/${binding.files[0]?.path}`, dependencies: [binding],
+      currentBindings: () => getProject(db, id)?.metadata?.runtimeDependencies ?? null,
+      access: taskDependencyAccess, git: enterpriseGitResources, web: staticWebResources,
+    }, () => bindTaskDependency(cwd, binding.root, binding.files.map(file => file.path)));
+  };
   const projectFileDeps = {
     ensureProject,
     listFiles,
@@ -8663,9 +8757,90 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     createProjectFolder,
     deleteProjectFolder,
     searchProjectFiles,
-    readProjectFile,
+    readProjectFile: (root, id, name, metadata, signal?: AbortSignal) => withTaskDependencyRecovery({
+      cwd: resolveProjectDir(root, id, metadata), name,
+      dependencies: metadata?.baseDir ? [] : metadata?.runtimeDependencies,
+      currentBindings: () => getProject(db, id)?.metadata?.runtimeDependencies ?? null,
+      access: taskDependencyAccess, git: enterpriseGitResources, web: staticWebResources,
+      signal,
+    }, () => readProjectFile(root, id, name, metadata, taskDependencyAccess)),
     resolveProjectDir,
-    resolveProjectFilePath,
+    resolveProjectFilePath: (root, id, name, metadata, signal?: AbortSignal) => withTaskDependencyRecovery({
+      cwd: resolveProjectDir(root, id, metadata), name,
+      dependencies: metadata?.baseDir ? [] : metadata?.runtimeDependencies,
+      currentBindings: () => getProject(db, id)?.metadata?.runtimeDependencies ?? null,
+      access: taskDependencyAccess, git: enterpriseGitResources, web: staticWebResources,
+      signal,
+    }, () => resolveProjectFilePath(root, id, name, metadata, taskDependencyAccess)),
+    copyTaskDependencies: (source, target, dependencies) => copyTaskDependencies(source, target, dependencies,
+      taskDependencyAccess, binding => recoverDirectoryDependency(source, binding)),
+    beginTaskDependencyAccess: (metadata?: ProjectMetadata | null) => beginTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
+    checkTaskDependencyAccess: (metadata) => checkTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
+    revokePreviewScope: (scope: string) => projectPreviewScopes.revoke(scope),
+    acquireTaskDependency: async (task, request, signal, authorizeTask) => {
+      let source = request.source;
+      let files = request.files;
+      if (source.provider === 'static-web' && !source.revision) {
+        const previous = getProject(db, task.id)?.metadata?.runtimeDependencies?.find(item => item.source?.provider === 'static-web'
+          && item.source.baseUrl === source.baseUrl
+          && request.files.every(file => item.files.some(entry => entry.path === file)));
+        source = previous?.source ?? await staticWebResources.resolve(source, request.files, signal);
+      }
+      if (source.provider === 'static-web') files = source.manifest.map(file => file.path);
+      if (source.provider === 'vela' && !source.authorityId) {
+        const authorityId = velaRuntimeAuthorityId();
+        if (!authorityId) throw new TaskDependencyError('DEPENDENCY_AUTHORITY_UNAVAILABLE', 'Vela resource authorization is unavailable');
+        source = { ...source, authorityId };
+      }
+      return acquireTaskDependency({
+        cwd: resolveProjectDir(PROJECTS_DIR, task.id, task.metadata),
+        source,
+        files,
+        access: taskDependencyAccess,
+        git: enterpriseGitResources,
+        web: staticWebResources,
+        signal,
+        readBindings: () => getProject(db, task.id)?.metadata?.runtimeDependencies ?? [],
+        retain: async (binding, assertIdentity) => {
+          if (!await authorizeTask()) throw new Error('Task write access is no longer granted');
+          db.transaction(() => {
+            assertIdentity();
+            const current = getProject(db, task.id);
+            if (!current) throw new Error('Task no longer exists');
+            const dependencies = current.metadata?.runtimeDependencies ?? [];
+            const existing = dependencies.find(item => item.root === binding.root);
+            if (!existing) {
+              updateProject(db, task.id, { metadata: { ...current.metadata, runtimeDependencies: [...dependencies, binding] } });
+            } else if (binding.requestedFiles && !existing.requestedFiles) {
+              if (existing.digest !== binding.digest || JSON.stringify(existing.files) !== JSON.stringify(binding.files)
+                || JSON.stringify(existing.source) !== JSON.stringify(binding.source)) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'The runtime binding changed during selection recovery');
+              updateProject(db, task.id, { metadata: { ...current.metadata,
+                runtimeDependencies: dependencies.map(item => item.root === binding.root ? { ...item, requestedFiles: binding.requestedFiles } : item) } });
+            }
+          })();
+        },
+      });
+    },
+    useTaskContext: (task, request, signal, authorizeTask) => useTaskContext({
+      dataDir: RUNTIME_DATA_DIR, request, signal, authorizeTask,
+      access: taskDependencyAccess, git: enterpriseGitResources,
+      readBindings: () => {
+        const current = getProject(db, task.id);
+        return current ? current.metadata?.contextSources ?? [] : null;
+      },
+      retain: async (binding, assertIdentity) => {
+        if (!await authorizeTask()) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Task access is no longer granted');
+        db.transaction(() => {
+          assertIdentity();
+          const current = getProject(db, task.id);
+          if (!current) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Task no longer exists');
+          const bindings = current.metadata?.contextSources ?? [];
+          if (!bindings.some(item => item.id === binding.id)) {
+            updateProject(db, task.id, { metadata: { ...current.metadata, contextSources: [...bindings, binding] } });
+          }
+        })();
+      },
+    }),
     parseByteRange,
     renameProjectFile,
     deleteProjectFile,
@@ -8706,7 +8881,10 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   const projectEventDeps = { subscribeFileEvents, activeProjectEventSinks };
   const importDeps = { importClaudeDesignZip, projectDir, detectEntryFile };
   const projectExportDeps = {
-    createProjectArchiveStream,
+    createProjectArchiveStream: (root, id, dir, metadata, options) => createProjectArchiveStream(root, id, dir, metadata, {
+      ...options, dependencyAccess: taskDependencyAccess,
+      recoverDependency: binding => recoverDirectoryDependency(resolveProjectDir(root, id, metadata), binding),
+    }),
     createBatchArchiveStream,
     buildDesktopPdfExportInput,
     buildDesktopArtifactExportInput,
@@ -8715,6 +8893,28 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     desktopArtifactExporter,
     daemonUrlRef,
     sanitizeArchiveFilename,
+  };
+  prepareRuntimePublication = async projectId => {
+    const project = getProject(db, projectId);
+    if (!project) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'The task no longer exists');
+    const prepared = await prepareProjectPublicationFiles(PROJECTS_DIR, projectId, project.metadata,
+      path.join(ARTIFACTS_DIR, 'task-publications'), {
+        dependencyAccess: taskDependencyAccess,
+        recoverDependency: binding => recoverDirectoryDependency(resolveProjectDir(PROJECTS_DIR, projectId, project.metadata), binding),
+      });
+    if (!prepared) return null;
+    try {
+      await writeProjectManifest(prepared.dir, {
+        schemaVersion: 1, id: project.id, name: project.name,
+        createdAt: project.createdAt, updatedAt: project.updatedAt,
+        skillId: project.skillId ?? null, designSystemId: project.designSystemId ?? null,
+        runtime: taskRuntimeArchiveManifest(project.metadata),
+      });
+      return prepared;
+    } catch (error) {
+      await prepared.dispose();
+      throw error;
+    }
   };
   const artifactDeps = {
     sanitizeSlug,
@@ -8890,6 +9090,10 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   registerLibraryRevisionDraftRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
     conversations: conversationDeps, validation: validationDeps, authorizeProjectRequest,
+  });
+  registerProjectGitRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
+    validation: validationDeps, authorizeProjectRequest,
   });
   app.post('/api/projects/:id/figma/import', (req, res) => {
     figmaUpload.single('file')(req, res, async (err) => {
@@ -9349,7 +9553,11 @@ const projectRouteResult = registerProjectRoutes(app, {
     projectPreviewScopes,
   });
   registerProjectFileRoutes(app, {
-    dependencyActorIdentity: () => workspaceAccountIdentity(),
+    applicationPreviews,
+    dependencyToolAuth: authDeps,
+    dependencyActorIdentity: taskDependencyAccess.identity,
+    authorizeProjectToolRequest,
+    isApiTokenAuthorization,
     db,
     http: httpDeps,
     paths: pathDeps,
@@ -10342,6 +10550,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         streamFormat,
         locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
+        htmlPrototypePages: sessionMode !== 'ask'
+          && (metadata?.kind === 'prototype' || effectiveCanonicalSkillId === 'od-default'),
       };
       return {
         prompt: composeSystemPrompt(systemPromptInputs),
@@ -11240,7 +11450,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               `[project-git-worktree] activation failed for ${projectId}`,
               error,
             );
-            throw new Error('Git worktree activation failed.');
+        throw new Error(
+          `Git workspace activation failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
           }
         }
         
@@ -11400,18 +11614,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
          linkedDirs.map((d) => `- \`${d}\``).join('\n')
        }`
      : '';
-   const defaultGitCacheDir = resolveDefaultGitCacheDir(
-      projectRecord?.metadata,
-      RUNTIME_DATA_DIR,
-   );
-   const defaultGitWorktreeRoot = projectRecord
-     && usesProjectGitWorktree(projectRecord.metadata)
-     ? resolveProjectWorktreeRoot(
-         PROJECTS_DIR,
-         projectRecord.id,
-         projectRecord.metadata,
-       )
-     : null;
+   const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
+      ? resolveProjectWorktreeRoot(
+        PROJECTS_DIR,
+        projectRecord.id,
+        projectRecord.metadata,
+      )
+      : null;
    const linkedDirectoryReferences = linkedDirsHint;
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
@@ -11431,10 +11640,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }
     const inactivityTimeoutMs = resolveChatRunInactivityTimeoutMs(def.inactivityTimeoutMs);
     const toolTokenTtlMs = resolveChatToolTokenTtlMs(inactivityTimeoutMs);
+    const toolActorIdentity = taskDependencyAccess.identity();
     const toolTokenGrant = cwd && typeof projectId === 'string' && projectId
       ? toolTokenRegistry.mint({
           runId,
           projectId,
+          ...(toolActorIdentity ? { actorIdentity: toolActorIdentity } : {}),
           allowedEndpoints: CHAT_TOOL_ENDPOINTS,
           allowedOperations: CHAT_TOOL_OPERATIONS,
           ttlMs: toolTokenTtlMs,
@@ -11737,7 +11948,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         frozenSkillPackage: undefined,
       });
     const {
-      prompt: daemonSystemPrompt,
       activeSkillDirs,
       critiqueShouldRun,
       designSystemSelection,
@@ -11745,6 +11955,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       stableSectionInputs,
       odNextStableContextPrompt,
     } = promptContext;
+    let daemonSystemPrompt = promptContext.prompt;
+    const pinTaskResource = async (
+      create: (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => Promise<import('@open-design/contracts').TaskDependencyBinding>,
+    ) => withTaskDependencyLock(cwd!, async () => {
+      const task = typeof projectId === 'string' ? getProject(db, projectId) : null;
+      if (!task) throw new Error('Task is unavailable while binding its resources');
+      const binding = await create(task.metadata?.runtimeDependencies ?? []);
+      const latest = getProject(db, task.id)!;
+      const dependencies = latest.metadata?.runtimeDependencies ?? [];
+      if (!dependencies.some((item) => item.id === binding.id && item.digest === binding.digest)) {
+        updateProject(db, task.id, { metadata: { ...latest.metadata, runtimeDependencies: [...dependencies, binding] } });
+      }
+      return binding;
+    });
 
     run.designSystemId = designSystemSelection?.id ?? null;
     run.designSystemRequestedId = designSystemSelection?.requestedId ?? null;
@@ -11779,9 +12003,25 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // `readDesignSystem`), so an agent never has to open them via the
     // filesystem.
     if (cwd && strategyTaskAtStart?.frozenSkillPackage) {
-      await materializeFrozenSkillPackage({
-        frozen: strategyTaskAtStart.frozenSkillPackage,
-        cwd,
+      await withTaskDependencyLock(cwd, async () => {
+        const task = getProject(db, projectId)!;
+        const dependencies = [...(task.metadata?.runtimeDependencies ?? [])];
+        const roots = await materializeFrozenSkillPackage({
+          frozen: strategyTaskAtStart.frozenSkillPackage,
+          cwd,
+          reuseRoot: async (root) => {
+            const prior = dependencies.find((binding) => binding.root === root);
+            if (!prior) return false;
+            const actual = await bindStagedTaskDependency(cwd, root);
+            if (actual.digest !== prior.digest) throw new Error('Pinned Skill bytes were modified');
+            return true;
+          },
+        });
+        for (const root of roots) {
+          if (!dependencies.some((binding) => binding.root === root)) dependencies.push(await bindStagedTaskDependency(cwd, root));
+        }
+        const latest = getProject(db, task.id)!;
+        updateProject(db, task.id, { metadata: { ...latest.metadata, runtimeDependencies: dependencies } });
       });
     }
     // OD Next task-profile resources (the handheld shells for prototype
@@ -11812,18 +12052,28 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }
     if (cwd && !strategyTaskAtStart?.frozenSkillPackage && activeSkillDirs.length > 0) {
       for (const skillDir of activeSkillDirs) {
-        const result = await stageActiveSkill(
-          cwd,
-          skillCwdAliasSegment(skillDir),
-          skillDir,
-          (msg) => console.warn(msg),
-        );
-        if (!result.staged) {
-          console.warn(
-            `[od] skill-stage skipped: ${result.reason ?? 'unknown reason'}; falling back to absolute paths`,
-          );
-        }
+        const folderName = skillCwdAliasSegment(skillDir);
+        const stage = (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => stageTaskSkillDependency({ cwd, folderName, sourceDir: skillDir, dependencies });
+        const binding = typeof projectId === 'string' && projectId
+          ? await pinTaskResource(stage) : await stage([]);
+        daemonSystemPrompt = daemonSystemPrompt.replaceAll(`.od-skills/${folderName}/`, `${binding.root}/`);
       }
+    }
+    if (cwd && (activeSkillDirs.length > 0 || strategyTaskAtStart?.frozenSkillPackage)) {
+      daemonSystemPrompt += `\n\n${taskContextPrompt()}\n`;
+      daemonSystemPrompt += '\n\n## Platform runtime resources\n'
+        + 'Read reference documents as generation context. For unchanged external runtime libraries, widgets or fonts, use '
+        + '`"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file <path|-> --json` '
+        + 'with JSON {source,files}; `files` is the explicit runtime set, relative to the source snapshot. '
+        + 'For public static CDN libraries/fonts/images, use source {provider:"static-web",baseUrl:"https://<approved-static-host>/<directory>"} with relative files; the platform pins the actual content, reuses its cache, and returns the same hidden dependency.root. '
+        + 'Use `files --help` for supported fixed-version source descriptors. Import and load files directly below the returned `dependency.root`; '
+        + 'keep editable business code and overrides in ordinary task files. Do not curl/download unchanged libraries into business runtime/ or assets/ folders; acquire and reference them through this platform resource interface. Do not clone or copy reference projects into business folders. '
+        + 'If authorization or the pinned version is unavailable, retain business source and report the dependency failure; do not substitute latest versions or local Git credentials.\n';
+    }
+    const taskProcessEnabled = Boolean(cwd && typeof projectId === 'string' && projectId && !projectRecord?.metadata?.baseDir && !strategyTaskAtStart);
+    if (taskProcessEnabled) {
+      await prepareTaskProcessDirectory(cwd, run.id);
+      daemonSystemPrompt += `\n\n${taskProcessPrompt()}\n`;
     }
     // Resolve the agent's effective working directory once and use it
     // everywhere the agent could read it (buildArgs runtimeContext, spawn
@@ -11833,6 +12083,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // no-project runs (packaged daemons / service launches do not start
     // their working directory from the workspace root).
     const effectiveCwd = cwd ?? PROJECT_ROOT;
+    const projectOutputContainmentRoot = cwd && projectRecord
+      ? await resolveProjectOutputContainmentRoot({
+          projectsRoot: PROJECTS_DIR,
+          projectId: projectRecord.id,
+          metadata: projectRecord.metadata,
+          cwd,
+        })
+      : null;
     const agentContextVersion = chatBody.executionSelection ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null]) : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
@@ -12003,6 +12261,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       try {
         previousOnFinalize?.();
       } finally {
+        if (projectOutputContainmentRoot && projectRecord) {
+          void stageProjectGitWorktreeOutput(
+            PROJECTS_DIR,
+            projectRecord.id,
+            projectRecord.metadata,
+          );
+        }
         resolveRunArtifactOutcomeBeforeFinish();
       }
     };
@@ -12012,8 +12277,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         skillsDir: SKILLS_DIR,
         linkedDirs,
       }),
-      ...(defaultGitCacheDir ? [defaultGitCacheDir] : []),
-      ...(defaultGitWorktreeRoot ? [defaultGitWorktreeRoot] : []),
+      ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -12377,6 +12641,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           odNextTaskInputSnapshot?.requestInputText ?? '',
         ].filter(Boolean).join('\n\n---\n\n')
       : '';
+    const requestWithProcessContext = taskProcessEnabled
+      ? `${userRequestPrompt}\n\n${taskProcessRuntimeFact(cwd, run.id)}`
+      : userRequestPrompt;
     const composedResult = strategyTaskAtStart
       ? {
           composedPrompt: persistedStrategyFinalText!,
@@ -12396,7 +12663,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
      cwdReference: cwdHint,
       linkedDirectoryReferences,
       echoGuard: agentEchoGuard,
-      requestOrStageText: userRequestPrompt,
+      requestOrStageText: requestWithProcessContext,
       projectAttachmentReferences: visionCheckpoint
         ? [attachmentHint, formatOpenCodeVisionBatchingHint(visionCheckpoint, openCodeVisionResultDraftName(run.id))].filter(Boolean).join('\n\n')
         : attachmentHint,
@@ -12456,7 +12723,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             { kind: 'browserUsePromptGuard', content: browserUsePromptGuard },
            { kind: 'clientSystemPrompt', content: clientInstructionPrompt },
            { kind: 'echoGuard', content: echoGuard },
-           { kind: 'userRequest', content: userRequestPrompt },
+           { kind: 'userRequest', content: requestWithProcessContext },
             { kind: 'skillPrompt', content: promptTelemetryParts?.skillPrompt },
             {
               kind: 'designSystemPrompt',
@@ -14307,6 +14574,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       daemonUrl,
       projectDir: cwd,
       projectId: typeof projectId === 'string' ? projectId : null,
+      runId: taskProcessEnabled ? run.id : null,
     });
     await registerArtifactBaselineBeforeAgentStart();
     if (run.cancelRequested || design.runs.isTerminal(run.status)) {
@@ -14454,7 +14722,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if ((def.id === 'opencode' || def.id === 'byok-opencode') &&
         !run.cancelRequested && !design.runs.isTerminal(run.status)) {
         try {
-          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest);
+          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest, taskProcessEnabled
+            ? { taskDirectory: effectiveCwd, currentUserRequest: message,
+              processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id)}`,
+              ...(activeSkillDirs.length > 0 ? { staticOrigins: STATIC_WEB_RESOURCE_ORIGINS } : {}) } : undefined);
           const finalize = run.onFinalize;
           run.onFinalize = () => {
             try {
@@ -14463,11 +14734,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               try { dispose(); } catch { /* Optional observer cleanup. */ }
             }
           };
-        } catch {
+        } catch (error) {
+          if (taskProcessEnabled) throw error;
           // A launch without the optional observer still streams normal text.
         }
       }
-      if (windowsOpenCodeProject && !run.cancelRequested && !design.runs.isTerminal(run.status)) {
+      if ((windowsOpenCodeProject || (taskProcessEnabled && (def.id === 'opencode' || def.id === 'byok-opencode')))
+        && !run.cancelRequested && !design.runs.isTerminal(run.status)) {
         const removeProjectTemp = configureOpenCodeProjectTemp(effectiveCwd, env);
         const finalize = run.onFinalize;
         run.onFinalize = () => {
@@ -15110,6 +15383,64 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       scheduleForcedChildShutdown();
     }
 
+    let outputContainmentAbortFired = false;
+    function abortForProjectOutputContainment(violation: {
+      requestedPath: string;
+      resolvedPath: string;
+    }) {
+      if (outputContainmentAbortFired) return;
+      outputContainmentAbortFired = true;
+      send(
+        'error',
+        createSseErrorPayload(
+          PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
+          `Run terminated: deliverable path \`${violation.requestedPath}\` is outside ` +
+            'the managed project output directory. Write project outputs only under ' +
+            '`.hidesign/<projectId>/` in a managed Git workspace.',
+          { retryable: true },
+        ),
+      );
+      if (acpSession?.abort) {
+        try {
+          acpSession.abort();
+        } catch {
+          // ignore — best-effort
+        }
+      }
+      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
+      scheduleForcedChildShutdown();
+    }
+
+    let destructiveProjectCommandAbortFired = false;
+    function abortForDestructiveProjectCommand(violation: {
+      requestedCommand: string;
+      matchedOperation: string;
+    }) {
+      if (destructiveProjectCommandAbortFired) return;
+      destructiveProjectCommandAbortFired = true;
+      send(
+        'error',
+        createSseErrorPayload(
+          PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
+          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ` +
+            'Use git add, git commit, and git push only; do not clean, discard, or reset task output.',
+          {
+            details: { command: violation.requestedCommand },
+            retryable: true,
+          },
+        ),
+      );
+      if (acpSession?.abort) {
+        try {
+          acpSession.abort();
+        } catch {
+          // ignore — best-effort
+        }
+      }
+      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
+      scheduleForcedChildShutdown();
+    }
+
     // Feed a normalized agent event into the loop guard and act on a verdict.
     // Safe to call for every event; non-tool events are ignored. Emit the
     // `tool_loop` warning to the UI/CLI, and on a halt verdict tear the run
@@ -15141,6 +15472,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // follows the result that triggered it in the stream. (PR #3375 review:
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
+      const destructiveCommandViolation = projectOutputContainmentRoot
+        ? findProjectOutputDestructiveCommandViolation(ev)
+        : null;
+      if (destructiveCommandViolation) {
+        abortForDestructiveProjectCommand(destructiveCommandViolation);
+        return;
+      }
+      const containmentViolation = projectOutputContainmentRoot
+        ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
+        : null;
+      if (containmentViolation) {
+        abortForProjectOutputContainment(containmentViolation);
+        return;
+      }
       // Fold work-completeness signals (TodoWrite snapshot / truncation) off the
       // stream BEFORE the send, so run.lastTodoSnapshot / run.truncatedMidTurn are
       // set by the time finish() derives run.endedWithUnfinishedWork (#1247/#1060).
@@ -15148,6 +15493,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       noteFirstOutputEvent(ev);
       send('agent', ev);
       observeToolEventForLoop(ev);
+      if (ev?.type === 'tool_result' && projectOutputContainmentRoot && projectRecord) {
+        // The project file API stages its own writes; this covers tools that
+        // create deliverables directly in the managed output directory.
+        void stageProjectGitWorktreeOutput(
+          PROJECTS_DIR,
+          projectRecord.id,
+          projectRecord.metadata,
+        );
+      }
     }
 
     const sendAgentEvent = (ev) => {
@@ -16993,19 +17347,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       startedAt: now,
     });
 
+    let templatePrompt = renderOrbitTemplateSystemPrompt(template);
     if (template?.dir) {
       const cwd = await ensureProject(PROJECTS_DIR, projectId);
-      const result = await stageActiveSkill(
-        cwd,
-        skillCwdAliasSegment(template.dir),
-        template.dir,
-        (msg) => console.warn(msg),
-      );
-      if (!result.staged) {
-        console.warn(
-          `[od] orbit template skill-stage skipped: ${result.reason ?? 'unknown reason'}; falling back to prompt-embedded instructions`,
-        );
-      }
+      await withTaskDependencyLock(cwd, async () => {
+        const task = getProject(db, projectId)!;
+        const binding = await stageTaskSkillDependency({ cwd, folderName: skillCwdAliasSegment(template.dir), sourceDir: template.dir, dependencies: task.metadata?.runtimeDependencies ?? [] });
+        templatePrompt = templatePrompt.replaceAll(`.od-skills/${skillCwdAliasSegment(template.dir)}/`, `${binding.root}/`);
+        const current = getProject(db, projectId)!;
+        const dependencies = current.metadata?.runtimeDependencies ?? [];
+        if (!dependencies.some((item) => item.id === binding.id)) updateProject(db, projectId, { metadata: { ...current.metadata, runtimeDependencies: [...dependencies, binding] } });
+      });
     }
 
     const modelPrefs = appConfig.agentModels?.[agentId] ?? {};
@@ -17022,7 +17374,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       serviceTier: modelPrefs.serviceTier ?? null,
       message: prompt,
       systemPrompt: [
-        renderOrbitTemplateSystemPrompt(template),
+        templatePrompt,
         systemPrompt,
         'You are Orbit, an autonomous activity-summary agent inside HiDesign.',
         'You must discover connectors and connector tools yourself through the OD CLI; the daemon has not chosen tools for you.',
@@ -17677,6 +18029,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (daemonShutdownStarted) return;
       daemonShutdownStarted = true;
       daemonShuttingDown = true;
+      await shutdownApplicationBuilds(PROJECTS_DIR);
       clearTerminalTelemetryFallbackTimers();
       await design.runs.shutdownActive({ graceMs: resolveChatRunShutdownGraceMs() });
       shutdownCodexAppServers();

@@ -1125,7 +1125,9 @@ export function ChatPane({
     queuedItems.length,
     streaming,
   ]);
-  const gitBranchLocked = conversationStarted || activeConversationHasActivity;
+  const gitBranchLocked = conversationStarted
+    || activeConversationHasActivity
+    || projectMetadata?.defaultGitBranch?.worktreeState === 'active';
   const [inlineAmrLoginStatus, setInlineAmrLoginStatus] =
     useState<VelaLoginStatus | null>(null);
   const amrAuthRetrySignedOutWitnessRef =

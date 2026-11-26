@@ -7,12 +7,18 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ProjectMetadata } from '@open-design/contracts';
 
-import { prepareProjectGitWorktree, resolveDefaultGitCacheDir } from '../src/git-workspace.js';
+import {
+  createProjectGitCommit,
+  prepareProjectGitWorktree,
+  PROJECT_GIT_TASK_BRANCH_PREFIX,
+  pushProjectGitTaskBranch,
+} from '../src/git-workspace.js';
 import {
   deleteProjectFile,
   deleteProjectFolder,
   renameProjectFile,
   resolveProjectDir,
+  stageProjectGitWorktreeOutput,
   writeProjectFile,
 } from '../src/projects.js';
 
@@ -112,7 +118,6 @@ describe('project file persistence and git worktrees', () => {
       dataDir,
     });
     const worktreeRoot = prepared!.worktreeRoot;
-    const cacheDir = resolveDefaultGitCacheDir(metadata, dataDir)!;
     const initialHead = await git(['rev-parse', 'HEAD'], worktreeRoot);
 
     await writeProjectFile(
@@ -123,18 +128,12 @@ describe('project file persistence and git worktrees', () => {
       {},
       metadata,
     );
-    expect(await currentBranch(worktreeRoot)).toBe(`hidesign/${projectId}`);
+    expect(await currentBranch(worktreeRoot)).toBe(`${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`);
     expect(await gitStatus(worktreeRoot)).toBe(`A  .hidesign/${projectId}/index.html`);
     expect(await stagedPaths(worktreeRoot)).toEqual([
       `.hidesign/${projectId}/index.html`,
     ]);
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
-
-    const cachedTaskBranch = await git(
-      ['rev-parse', `refs/heads/hidesign/${projectId}`],
-      cacheDir,
-    );
-    expect(cachedTaskBranch).toBe(initialHead);
 
     await writeProjectFile(
       projectsRoot,
@@ -167,6 +166,42 @@ describe('project file persistence and git worktrees', () => {
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
   }, 120_000);
 
+  it('stages deliverables created outside the project file API', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/shell-stage');
+
+    const projectId = 'git-shell-stage-task';
+    const metadata = branchMetadata('feature/shell-stage', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const worktreeRoot = prepared!.worktreeRoot;
+    const initialHead = await git(['rev-parse', 'HEAD'], worktreeRoot);
+
+    await mkdir(path.join(prepared!.targetDir, 'assets'), { recursive: true });
+    await writeFile(
+      path.join(prepared!.targetDir, 'assets', 'shell-created.svg'),
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"></svg>',
+      'utf8',
+    );
+
+    await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
+
+    expect(await currentBranch(worktreeRoot)).toBe(`${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`);
+    expect(await gitStatus(worktreeRoot))
+      .toBe(`A  .hidesign/${projectId}/assets/shell-created.svg`);
+    expect(await stagedPaths(worktreeRoot)).toEqual([
+      `.hidesign/${projectId}/assets/shell-created.svg`,
+    ]);
+    expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
+  }, 120_000);
+
   it('does not git-initialize projects without selected branches', async () => {
     const projectsRoot = await makeDataRoot();
     await writeProjectFile(projectsRoot, 'plain-task', 'index.html', '<p>plain</p>');
@@ -174,6 +209,71 @@ describe('project file persistence and git worktrees', () => {
       code: 'ENOENT',
     });
   });
+
+  it('pushes only the committed task branch without changing the workspace', async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/push');
+
+    const projectId = 'git-push-task';
+    const metadata = branchMetadata('feature/push', remoteDir);
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    await writeProjectFile(
+      projectsRoot,
+      projectId,
+      'index.html',
+      '<!doctype html><p>push me</p>',
+      {},
+      metadata,
+    );
+    const committed = await createProjectGitCommit({
+      projectId,
+      metadata: {
+        ...metadata,
+        defaultGitBranch: {
+          ...metadata.defaultGitBranch!,
+          worktreeState: 'active',
+        },
+      },
+      projectsRoot,
+      message: 'add task output',
+    });
+    const statusBeforePush = await gitStatus(prepared!.worktreeRoot);
+
+    const pushed = await pushProjectGitTaskBranch({
+      projectId,
+      metadata: {
+        ...metadata,
+        defaultGitBranch: {
+          ...metadata.defaultGitBranch!,
+          worktreeState: 'active',
+        },
+      },
+      projectsRoot,
+    });
+
+    expect(pushed).toMatchObject({
+      projectId,
+      branch: `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`,
+      selectedBranch: 'feature/push',
+      commit: committed.commit,
+      pushed: true,
+    });
+    expect(await gitStatus(prepared!.worktreeRoot)).toBe(statusBeforePush);
+    expect(await git([
+      '--git-dir',
+      remoteDir,
+      'rev-parse',
+      `refs/heads/${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`,
+    ], root)).toBe(committed.commit);
+  }, 120_000);
 
   it('leaves imported user folder commits to the user', async () => {
     const root = await makeDataRoot();

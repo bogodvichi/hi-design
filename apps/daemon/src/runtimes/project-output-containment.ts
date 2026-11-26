@@ -1,0 +1,296 @@
+import { realpathSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
+
+import { resolveProjectDir, resolveProjectWorktreeRoot, usesProjectGitWorktree } from '../projects.js';
+import { extractToolFilePath, WRITE_OR_EDIT_TOOL_NAMES } from './run-artifacts.js';
+
+export const PROJECT_OUTPUT_CONTAINMENT_VIOLATION = 'PROJECT_OUTPUT_CONTAINMENT_VIOLATION';
+export const PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED = 'PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED';
+
+export interface ProjectOutputContainmentViolation {
+  requestedPath: string;
+  resolvedPath: string;
+}
+
+export interface ProjectOutputDestructiveCommandViolation {
+  requestedCommand: string;
+  matchedOperation: string;
+}
+
+export interface ResolveProjectOutputContainmentRootInput {
+  projectsRoot: string;
+  projectId: string;
+  metadata: unknown;
+  cwd: string;
+}
+
+function isSamePath(left: string, right: string): boolean {
+  return process.platform === 'win32'
+    ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
+    : path.resolve(left) === path.resolve(right);
+}
+
+function isInsideDir(parent: string, child: string): boolean {
+  const relative = path.relative(parent, child);
+  return relative !== ''
+    && !relative.startsWith('..')
+    && !path.isAbsolute(relative);
+}
+
+function canonicalPathForWrite(value: string): string {
+  const normalized = path.resolve(value);
+  try {
+    return realpathSync(normalized);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return normalized;
+
+    // The target is usually new. Canonicalize the nearest existing ancestor,
+    // including through a chain of not-yet-created directories, so a symlinked
+    // ancestor cannot launder a write outside the output root.
+    const missing = [path.basename(normalized)];
+    let cursor = path.dirname(normalized);
+    while (cursor !== path.dirname(cursor)) {
+      try {
+        return path.join(realpathSync(cursor), ...missing);
+      } catch (ancestorError) {
+        if ((ancestorError as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return normalized;
+        }
+        missing.unshift(path.basename(cursor));
+        cursor = path.dirname(cursor);
+      }
+    }
+    try {
+      return path.join(realpathSync(cursor), ...missing);
+    } catch {
+        return normalized;
+    }
+  }
+}
+
+function canonicalDirPath(value: string): string {
+  try {
+    return realpathSync(value);
+  } catch {
+    return path.resolve(value);
+  }
+}
+
+function extractToolCommand(input: unknown): string | null {
+  if (typeof input === 'string') return input;
+  if (!input || typeof input !== 'object') return null;
+
+  const primary = (input as Record<string, unknown>).command
+    ?? (input as Record<string, unknown>).cmd
+    ?? (input as Record<string, unknown>).script
+    ?? (input as Record<string, unknown>).code;
+  if (typeof primary === 'string' && primary.trim()) return primary;
+  if (Array.isArray(primary)) {
+    const command = primary.filter((part): part is string => typeof part === 'string').join(' ');
+    return command.trim() ? command : null;
+  }
+  return null;
+}
+
+function normalizedShellCommand(command: string): string {
+  return command
+    .replace(/\\+\r?\n/g, ' ')
+    .replace(/["']?(?:git|git\.exe)["']?/gi, 'git')
+    .replace(/\r?\n/g, ' ')
+    .replace(/(?:&&|\|\||;|\||\(|\))/g, ' ');
+}
+
+const GIT_FLAG_CHAIN = String.raw`\bgit(?:\.exe)?(?:\s+(?:-{1,2}[^\s;&|()]+))*`;
+const DESTRUCTIVE_GIT_OPERATIONS: ReadonlyArray<{
+  operation: string;
+  pattern: RegExp;
+}> = [
+  {
+    operation: 'git force push',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+push(?:\\s+[^;&|()]+)*?\\s+(?:--force(?:-with-lease)?|-f)(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git force-delete branch',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+branch(?:\\s+[^;&|()]+)*?\\s+-D(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git rebase',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+rebase(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git clean',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+clean(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git reset --hard',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+reset(?:\\s+[^;&|()]+)*?\\s+--hard(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git checkout',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+checkout(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git restore',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+restore(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git rm',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+rm(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git stash',
+    pattern: new RegExp(
+      `${GIT_FLAG_CHAIN}\\s+stash(?:\\s+(?:push|save|pop|apply|drop|clear))?\\s*(?:$|[^;&|()])`,
+      'i',
+    ),
+  },
+  {
+    operation: 'git worktree remove',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+worktree\\s+remove(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git filter-branch',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+filter-branch(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git filter-repo',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+filter-repo(?:\\s|$)`, 'i'),
+  },
+  {
+    operation: 'git reflog expire',
+    pattern: new RegExp(`${GIT_FLAG_CHAIN}\\s+reflog(?:\\s+[^;&|()]+)*?\\s+expire(?:\\s|$)`, 'i'),
+  },
+];
+
+const DESTRUCTIVE_SHELL_DELETION_PATTERN = new RegExp(
+  String.raw`(?:^|\s)(?:rm|del|erase|unlink|Remove-Item|ri|rmdir|rd)(?:\.exe)?(?:\s|$)`,
+  'i',
+);
+
+const DESTRUCTIVE_RUNTIME_DELETION_PATTERNS: ReadonlyArray<{
+  operation: string;
+  pattern: RegExp;
+}> = [
+  {
+    operation: 'find deletion',
+    pattern: /\bfind(?:\.exe)?(?:\s+[^;&|()]+)*?\s+(?:-delete|-exec\s+rm\b|-execdir\s+rm\b)/i,
+  },
+  {
+    operation: 'xargs deletion',
+    pattern: /\bxargs(?:\.exe)?(?:\s+[^;&|()]+)*?\s+rm\b/i,
+  },
+  {
+    operation: 'Node.js deletion API',
+    pattern: /\b(?:fs|node:fs)['"]?(?:\s*\.\s*)?(?:promises\s*\.\s*)?(?:rm|rmSync|unlink|unlinkSync|rimraf)\b/i,
+  },
+  {
+    operation: 'rimraf API',
+    pattern: /\brimraf(?:\.sync)?\s*\(/i,
+  },
+  {
+    operation: 'Python deletion API',
+    pattern: /\bos\s*\.\s*(?:remove|unlink|rmdir)\b|shutil\s*\.\s*rmtree\b|Path\s*\([^)]*\)\s*\.\s*unlink\b/i,
+  },
+];
+
+const DESTRUCTIVE_MOVE_PATTERN = new RegExp(
+  String.raw`(?:^|\s)(?:mv|move|Move-Item|mi|Rename-Item|ren|rename)(?:\.exe)?(?:\s|$)`,
+  'i',
+);
+
+const OUTPUT_TRUNCATION_PATTERN = /(?:^|\s)\d?>(?!>)/;
+
+/**
+ * Managed workspaces contain only the task's deliverables plus daemon-owned Git
+ * metadata. A destructive cleanup cannot be interpreted as "preparing an MR":
+ * it deletes the product. Fail closed before the shell command starts.
+ */
+export function findProjectOutputDestructiveCommandViolation(
+  event: unknown,
+): ProjectOutputDestructiveCommandViolation | null {
+  const data = event as { type?: unknown; input?: unknown } | null | undefined;
+  if (data?.type !== 'tool_use') return null;
+
+  const requestedCommand = extractToolCommand(data.input);
+  if (!requestedCommand) return null;
+  const command = normalizedShellCommand(requestedCommand);
+
+  for (const { operation, pattern } of DESTRUCTIVE_GIT_OPERATIONS) {
+    if (pattern.test(command)) {
+      return { requestedCommand, matchedOperation: operation };
+    }
+  }
+
+  if (
+    DESTRUCTIVE_SHELL_DELETION_PATTERN.test(command)
+  ) {
+    return { requestedCommand, matchedOperation: 'shell deletion inside the managed output directory' };
+  }
+
+  for (const { operation, pattern } of DESTRUCTIVE_RUNTIME_DELETION_PATTERNS) {
+    if (pattern.test(command)) {
+      return { requestedCommand, matchedOperation: operation };
+    }
+  }
+
+  if (DESTRUCTIVE_MOVE_PATTERN.test(command)) {
+    return { requestedCommand, matchedOperation: 'shell move or rename inside the managed output directory' };
+  }
+
+  if (OUTPUT_TRUNCATION_PATTERN.test(command)) {
+    return { requestedCommand, matchedOperation: 'shell output truncation inside the managed output directory' };
+  }
+
+  return null;
+}
+
+/**
+ * Managed Git workspaces keep `.git` at the outer root and user deliverables in
+ * `.hidesign/<projectId>`. A plain project has neither marker and keeps using
+ * its normal project directory.
+ */
+export async function resolveProjectOutputContainmentRoot({
+  projectsRoot,
+  projectId,
+  metadata,
+  cwd,
+}: ResolveProjectOutputContainmentRootInput): Promise<string | null> {
+  if (!usesProjectGitWorktree(metadata as never)) return null;
+
+  const outputRoot = resolveProjectDir(projectsRoot, projectId, metadata as never);
+  if (!isSamePath(cwd, outputRoot)) return null;
+
+  const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata as never);
+  const [adminPath, resolvedOutputRoot] = await Promise.all([
+    stat(path.join(worktreeRoot, '.git')).catch(() => null),
+    stat(outputRoot).catch(() => null),
+  ]);
+  if (!resolvedOutputRoot?.isDirectory()) return null;
+  return adminPath?.isFile() || adminPath?.isDirectory()
+    ? outputRoot
+    : null;
+}
+
+export function findProjectOutputContainmentViolation(
+  event: unknown,
+  outputRoot: string | null,
+  effectiveCwd: string,
+): ProjectOutputContainmentViolation | null {
+  if (!outputRoot) return null;
+  const data = event as { type?: unknown; name?: unknown; input?: unknown } | null | undefined;
+  if (data?.type !== 'tool_use' || typeof data.name !== 'string') return null;
+  if (!WRITE_OR_EDIT_TOOL_NAMES.has(data.name)) return null;
+
+  const requestedPath = extractToolFilePath(data.input);
+  if (!requestedPath) return null;
+
+  const requested = path.isAbsolute(requestedPath)
+    ? path.resolve(requestedPath)
+    : path.resolve(effectiveCwd, requestedPath);
+  const resolvedPath = canonicalPathForWrite(requested);
+  if (!isInsideDir(canonicalDirPath(outputRoot), resolvedPath)) {
+    return { requestedPath, resolvedPath };
+  }
+  return null;
+}

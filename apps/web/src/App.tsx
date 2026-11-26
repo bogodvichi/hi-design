@@ -80,6 +80,7 @@ import {
   IframeKeepAliveProvider,
   useIframeKeepAlivePool,
 } from './components/IframeKeepAlivePool';
+import { PUBLISHED_READONLY_PREVIEW_KEY } from './components/published-readonly-preview';
 import type { SettingsSection, SettingsHighlight } from './components/SettingsDialog';
 import { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from './state/apiProtocolConfig';
 import { PrivacyConsentModal } from './components/PrivacyConsentModal';
@@ -124,6 +125,7 @@ import {
   currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
   notifyWorkspaceContextRefresh,
+  readCachedBoundProjectWorkspaceContext,
   readWorkspaceDirectoryForCurrentGeneration,
   resolveBoundProjectWorkspaceContext,
   resolveCurrentWorkspaceContextReadWitness,
@@ -132,10 +134,13 @@ import {
   workspaceIdentityCacheKey,
   workspaceResourceReadContext,
 } from './collab/useWorkspaceContext';
+import { invalidateHtmlSourceSnapshotProject } from './components/html-source-snapshot-cache';
+import { useProjectRouteWorkspaceContext } from './collab/useProjectRouteWorkspaceContext';
 import {
-  projectResourceReadsCanStart,
-  useProjectRouteWorkspaceContext,
-} from './collab/useProjectRouteWorkspaceContext';
+  fetchProjectWorkspaceScope,
+  projectWorkspaceContext,
+  ProjectWorkspaceScopeFetchError,
+} from './collab/useProjectWorkspaceScope';
 import { resolvePlanTier } from './collab/team-plan';
 import { deriveTabIdentityScope, UNSET_ACCOUNT_BUCKET } from './collab/tab-scope';
 import { CommunityView } from './components/CommunityView';
@@ -790,6 +795,20 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface RouteProjectSnapshot {
+  project: Project;
+  accountGeneration: number;
+  capturedAfterListGeneration: number;
+  workspaceScope?: ProjectWorkspaceScope;
+  resolvedDir?: string | null;
+  folderId?: string | null;
+  workspaceContext?: WorkspaceCollabContext;
+  awaitingFirstMaterialization?: boolean;
+  restoredTabContext?: WorkspaceCollabContext;
+}
+
+const MAX_RECENT_PROJECT_TAB_SNAPSHOTS = 5;
+
 export type DeepLinkedProjectResolution =
   | { kind: 'found'; project: Project }
   // The hub confirmed team membership at least once during the retry window:
@@ -1113,6 +1132,7 @@ function AppInner() {
   const [deepLinkResolutionFailure, setDeepLinkResolutionFailure] = useState<{
     projectId: string;
     failure: 'missing' | 'materialization-failed' | 'access-revoked';
+    restoredTab?: boolean;
   } | null>(null);
   const [deepLinkRetryRevision, setDeepLinkRetryRevision] = useState(0);
   const [settingsWelcome, setSettingsWelcome] = useState(false);
@@ -1184,7 +1204,8 @@ function AppInner() {
           || previous.customInstructions !== project.customInstructions
         )
       ) {
-        iframeKeepAlivePool.evictProject(project.id, { includeActive: true });
+        iframeKeepAlivePool.evictMatching(entry => entry.projectId === project.id
+          && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
       }
     }
   }, [iframeKeepAlivePool, projects]);
@@ -4540,7 +4561,8 @@ if (fetchedProject) {
     navigate(returnRoute, {
       onCommit: () => {
         if (!currentProjectId) return;
-        iframeKeepAlivePool.evictProject(currentProjectId, { includeActive: true });
+        iframeKeepAlivePool.evictMatching(entry => entry.projectId === currentProjectId
+          && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
       },
     });
   }, [iframeKeepAlivePool, route]);
@@ -4692,6 +4714,7 @@ if (fetchedProject) {
       void fetchDesignTemplates().then((list) => setDesignTemplates(list));
       iframeKeepAlivePool.evictMatching(
         (entry) => {
+          if (entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY)) return false;
           const proj = projectsRef.current.find((p) => p.id === entry.projectId);
           if (!proj) return false;
           if (affectedSkillId) return proj.skillId === affectedSkillId;
@@ -4735,16 +4758,55 @@ if (fetchedProject) {
   // project is not ambient: retain its persisted row independently so that
   // clearing/replacing the Home catalog cannot tear down ProjectView, lose the
   // exact A authority, or reinterpret the same route under B.
-  const routeProjectSnapshotRef = useRef<{
-    project: Project;
-    accountGeneration: number;
-    capturedAfterListGeneration: number;
-    workspaceScope?: ProjectWorkspaceScope;
-    resolvedDir?: string | null;
-    folderId?: string | null;
-    workspaceContext?: WorkspaceCollabContext;
-    awaitingFirstMaterialization?: boolean;
-  } | null>(null);
+  const routeProjectSnapshotRef = useRef<RouteProjectSnapshot | null>(null);
+  const recentProjectTabSnapshotsRef = useRef(new Map<string, RouteProjectSnapshot>());
+  const departingProjectTabRef = useRef<RouteProjectSnapshot | null>(null);
+  const shouldRetainTaskPreview = useCallback((projectId: string) => {
+    const departing = departingProjectTabRef.current;
+    if (departing?.project.id !== projectId) return false;
+    departingProjectTabRef.current = null;
+    return departing.accountGeneration === currentWorkspaceAccountGeneration();
+  }, []);
+  const restoreProjectTab = useCallback((projectId: string) => {
+    const previousRoute = routeRef.current;
+    const departing = previousRoute.kind === 'project' && previousRoute.projectId !== projectId
+      ? recentProjectTabSnapshotsRef.current.get(previousRoute.projectId)
+      : undefined;
+    departingProjectTabRef.current = departing?.workspaceContext
+      && workspaceIdentityCacheKey(departing.workspaceContext)
+        === workspaceIdentityCacheKey(projectRouteWorkspaceContextRef.current)
+      ? departing : null;
+
+    const saved = recentProjectTabSnapshotsRef.current.get(projectId);
+    if (
+      !saved?.workspaceContext
+      || saved.accountGeneration !== currentWorkspaceAccountGeneration()
+      || workspaceContextStateRef.current.identityChangePending
+      || locallyDeletedProjectIdsRef.current.has(projectId)
+    ) return;
+    const { workspaceId } = saved.workspaceContext;
+    const listedProject = projectsRef.current.find((project) => project.id === projectId);
+    if (listedProject && listedProject.workspaceId !== workspaceId) return;
+    const ambient = workspaceContextRef.current;
+    const context = ambient?.workspaceId === workspaceId
+      ? ambient
+      : readCachedBoundProjectWorkspaceContext(workspaceId);
+    if (
+      !context
+      || context.workspaceMemberId !== saved.workspaceContext.workspaceMemberId
+      || context.memberStatus !== 'active'
+      || context.lifecycleState === 'deleted'
+      || context.role === 'guest'
+    ) return;
+    // Keep the row and file position visible while independently rechecking the
+    // workspace binding. Historical scopes must not short-circuit that check.
+    routeProjectSnapshotRef.current = {
+      ...saved,
+      workspaceScope: undefined,
+      workspaceContext: undefined,
+      restoredTabContext: context,
+    };
+  }, []);
   const [, setRouteProjectSnapshotRevision] = useState(0);
   const activeAccountGeneration = currentWorkspaceAccountGeneration();
   let loadedActiveProject: Project | null = null;
@@ -4781,6 +4843,9 @@ if (fetchedProject) {
           : exactOpeningContext
             ? { workspaceContext: exactOpeningContext }
             : {}),
+        ...(preservesBootstrapWitness && previous.restoredTabContext
+          ? { restoredTabContext: previous.restoredTabContext }
+          : {}),
         ...((preservesBootstrapWitness && previous.awaitingFirstMaterialization)
           || listedProject.metadata?.sharedProjectPlaceholderAt != null
           ? { awaitingFirstMaterialization: true }
@@ -4800,6 +4865,7 @@ if (fetchedProject) {
           === routeProjectSnapshotRef.current.project.workspaceId
       )
     ) {
+      recentProjectTabSnapshotsRef.current.delete(route.projectId);
       routeProjectSnapshotRef.current = null;
     }
     loadedActiveProject =
@@ -4828,25 +4894,104 @@ if (fetchedProject) {
   // start from two headerless 400 waves plus a scoped retry into one scoped
   // wave. Unbound local projects still mount as soon as their real row lands.
   const activeProject = loadedActiveProject;
+  const restoredTabContext = routeProjectSnapshotRef.current?.restoredTabContext;
   const activeProjectWorkspaceContext = activeProject
     ? projectRouteWorkspaceContext.context
+      ?? (projectRouteWorkspaceContext.loading || projectRouteWorkspaceContext.failure === 'unavailable'
+        ? restoredTabContext ?? null
+        : null)
     : null;
   // A list-created snapshot can precede its exact route identity. Retain that
   // verified identity so later mutations can update the snapshot even after
   // the ambient workspace list has switched away from this open project.
   const routeSnapshot = routeProjectSnapshotRef.current;
   if (
-    activeProjectWorkspaceContext
+    projectRouteWorkspaceContext.context
     && routeSnapshot
     && routeSnapshot.project.id === activeProject?.id
     && routeSnapshot.accountGeneration === activeAccountGeneration
-    && routeSnapshot.project.workspaceId === activeProjectWorkspaceContext.workspaceId
+    && routeSnapshot.project.workspaceId === projectRouteWorkspaceContext.context.workspaceId
   ) {
     routeProjectSnapshotRef.current = {
       ...routeSnapshot,
-      workspaceContext: activeProjectWorkspaceContext,
+      workspaceContext: projectRouteWorkspaceContext.context,
     };
   }
+  const routeProjectId = route.kind === 'project' ? route.projectId : null;
+  const activeRouteProjectId = activeProject?.id;
+  const activeProjectRouteFailure = deepLinkResolutionFailure?.projectId === routeProjectId
+    ? deepLinkResolutionFailure?.failure
+    : undefined;
+  const activeProjectAccessRevoked = activeProjectRouteFailure === 'access-revoked';
+  useEffect(() => {
+    setDeepLinkResolutionFailure((current) =>
+      current?.restoredTab && current.projectId !== routeProjectId ? null : current,
+    );
+  }, [routeProjectId]);
+  useEffect(() => {
+    if (!activeRouteProjectId || !restoredTabContext) return;
+    const controller = new AbortController();
+    const discardRestoredTask = () => {
+      if (
+        controller.signal.aborted
+        || currentWorkspaceAccountGeneration() !== activeAccountGeneration
+        || routeProjectSnapshotRef.current?.project.id !== activeRouteProjectId
+        || routeProjectSnapshotRef.current.restoredTabContext !== restoredTabContext
+      ) return;
+      recentProjectTabSnapshotsRef.current.delete(activeRouteProjectId);
+      routeProjectSnapshotRef.current = null;
+      invalidateHtmlSourceSnapshotProject(activeRouteProjectId);
+      iframeKeepAlivePool.evictProject(activeRouteProjectId, { includeActive: true });
+      setDeepLinkResolutionFailure({
+        projectId: activeRouteProjectId, failure: 'access-revoked', restoredTab: true,
+      });
+    };
+    // ProjectView joins this scoped read. It also refreshes files and tabs
+    // independently of the route, with its own cancellation on navigation.
+    void fetchProjectWorkspaceScope(activeRouteProjectId, controller.signal, {
+      workspaceAuthority: restoredTabContext,
+      workspaceIdentityKey: workspaceIdentityCacheKey(restoredTabContext),
+    }).then((scope) => {
+      if (scope.workspaceId !== restoredTabContext.workspaceId) {
+        discardRestoredTask();
+      } else if (scope.kind !== 'unavailable'
+        && projectWorkspaceContext(scope)?.workspaceMemberId !== restoredTabContext.workspaceMemberId
+      ) {
+        discardRestoredTask();
+      }
+    }, (error: unknown) => {
+      if (
+        error instanceof ProjectWorkspaceScopeFetchError
+        && (error.failure === 'forbidden' || error.status === 401 || error.status === 404)
+      ) discardRestoredTask();
+    });
+    return () => controller.abort();
+  }, [activeRouteProjectId, activeAccountGeneration, restoredTabContext, iframeKeepAlivePool]);
+
+  useEffect(() => {
+    if (
+      !activeRouteProjectId
+      || !projectRouteWorkspaceContext.context
+      || projectRouteWorkspaceContext.context.role === 'guest'
+      || projectRouteWorkspaceContext.failure
+      || activeProjectRouteFailure
+      || recentlyOpenedSharedWithMeWorkspaceId(activeRouteProjectId) !== null
+    ) return;
+    const snapshot = routeProjectSnapshotRef.current;
+    if (!snapshot?.workspaceContext || snapshot.awaitingFirstMaterialization) return;
+    const snapshots = recentProjectTabSnapshotsRef.current;
+    snapshots.delete(activeRouteProjectId);
+    snapshots.set(activeRouteProjectId, snapshot);
+    if (snapshots.size > MAX_RECENT_PROJECT_TAB_SNAPSHOTS) {
+      snapshots.delete(snapshots.keys().next().value!);
+    }
+  }, [
+    activeProject,
+    activeRouteProjectId,
+    activeProjectRouteFailure,
+    projectRouteWorkspaceContext.context,
+    projectRouteWorkspaceContext.failure,
+  ]);
   projectRouteWorkspaceContextRef.current = activeProjectWorkspaceContext;
   // Card clicks already record the full project. This catches deep links and
   // later re-entries into the same project route, where only the open time
@@ -4957,7 +5102,7 @@ if (fetchedProject) {
   // fall through to the not-found/navigate-home path for this project — only
   // a hub-confirmed absence does.
   useEffect(() => {
-    if (route.kind !== 'project') return;
+    if (route.kind !== 'project' || activeProjectAccessRevoked) return;
     if (loadedActiveProject) return;
     if (projects.some((p) => p.id === route.projectId)) return;
     let cancelled = false;
@@ -5134,6 +5279,7 @@ if (fetchedProject) {
     projectsLoading,
     daemonLive,
     deepLinkRetryRevision,
+    activeProjectAccessRevoked,
     beginProjectListRequest,
     listCurrentWorkspaceProjects,
     reconcileFetchedProjects,
@@ -5589,10 +5735,7 @@ if (fetchedProject) {
       projectsLoading,
       hasActiveProject: activeProject !== null,
       daemonLive,
-      resolutionFailure:
-        deepLinkResolutionFailure?.projectId === route.projectId
-          ? deepLinkResolutionFailure.failure
-          : undefined,
+      resolutionFailure: activeProjectRouteFailure,
     });
     if (pendingCreation && activeProject) {
       // Same `div.app` element as the ProjectView branch below, deliberately.
@@ -5616,10 +5759,8 @@ if (fetchedProject) {
       || routeSurfaceState === 'resolving-deep-link'
       || (
         activeProject
-        && !projectResourceReadsCanStart(
-          activeProject.workspaceId,
-          projectRouteWorkspaceContext,
-        )
+        && activeProject.workspaceId?.trim()
+        && !activeProjectWorkspaceContext
         && projectRouteWorkspaceContext.loading
       )
     ) {
@@ -5685,6 +5826,7 @@ if (fetchedProject) {
             activeProject.workspaceId,
          )}
           project={activeProject}
+          shouldRetainTaskPreview={shouldRetainTaskPreview}
           initialDesignFilesCollapsed={newTaskChatEntryRef.current === activeProject.id}
           initialSharedWithMe={
             recentlyOpenedSharedWithMeWorkspaceId(activeProject.id) !== null
@@ -5816,6 +5958,7 @@ if (fetchedProject) {
           }
           onboardingCompleted={config.onboardingCompleted === true}
           identityScopeKey={workspaceTabsIdentityScopeKey}
+          onActivateProjectTab={restoreProjectTab}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right
             corner over the tabs chrome) while a project or tool tab is open. EntryShell

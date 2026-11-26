@@ -7,28 +7,73 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { URL } = require('node:url');
+const { WORKSPACE_OVERVIEW_SHARE_TARGET, workspaceOverviewPreparedHtmlPath } = require('../../../../packages/contracts/src/api/workspace-overview.ts');
+const { viewWorkspaceOverviewShare, serveWorkspaceOverviewShareFile } = require('../../utils/workspace-overview.ts');
 
 const Controller = require('egg').Controller;
 
+const SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+
 // Share link endpoints: generate, view, get, revoke.
 //
-// A share link is a public-facing preview page that embeds a project's
-// HTML files in the preview_template.html shell. The generated HTML is
-// stored as a blob (content-addressed) so it deduplicates naturally.
+// A share link is a public-facing preview shell around a project's materialized
+// artifact tree. The generated shell HTML is stored as a blob so it remains
+// addressable by the stable share token.
 //
 // Flow:
 //   1. Look up team_projects row for projectId+workspaceId.
 //   2. Resolve the published version (last_synced_version_id or
 //      resource_refs published ref).
 //   3. Read the manifest blob -> get entries [{path, digest, size}].
-//   4. For each HTML entry: read blob content, rewrite relative asset
-//      refs to blob download URLs.
-//   5. Inject the rewritten HTML files into preview_template.html.
+//   4. Rebuild the complete artifact tree under the public static directory,
+//      preserving manifest paths so nested JS/JSON/image/CSS references work.
+//   5. Inject each HTML entry's static URL into preview_template.html.
 //   6. Store the generated HTML as a blob, upsert share_links row.
 //   7. Return the share URL.
 
 function ok(data) { return { code: 0, msg: 'ok', data }; }
 function fail(error) { return { code: -1, msg: 'FAIL', error }; }
+
+function readPreviewData(html) {
+  const files = html.match(/var HTML_FILES = \/\*HTML_FILES_DATA\*\/(\[[^\r\n]*\]);\r?\n\s*var PROJECT_ID/);
+  if (!files) return null;
+  const comments = html.match(/var COMMENTS_DATA = \/\*COMMENTS_DATA\*\/(\[[^\r\n]*\]);\r?\n\s*(?:var MEMBER_AVATARS|\(function)/);
+  return { files: JSON.parse(files[1]), comments: comments ? JSON.parse(comments[1]) : [] };
+}
+
+function scriptJson(value) {
+  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+}
+
+function pathExists(target) {
+  return fs.access(target).then(() => true, () => false);
+}
+
+function hasControlCharacter(value) {
+  for (let index = 0; index < value.length; index += 1) {
+    const charCode = value.charCodeAt(index);
+    if (charCode < 32 || charCode === 127) return true;
+  }
+  return false;
+}
+
+function validManifestPath(value) {
+  if (typeof value !== 'string' || !value || value.length > 512) return false;
+  if (value.startsWith('/') || value.endsWith('/')) return false;
+  const segments = value.split('/');
+  return segments.every(segment => (
+    segment
+    && segment !== '.'
+    && segment !== '..'
+    && !/[:\\]/.test(segment)
+    && !hasControlCharacter(segment)
+  ));
+}
+
+function isDirectoryActivationError(err) {
+  return err && [ 'EPERM', 'EACCES', 'EBUSY' ].includes(err.code);
+}
 
 class ShareLinkController extends Controller {
   getKnex() {
@@ -72,6 +117,188 @@ class ShareLinkController extends Controller {
     return this._publicBase(publicBase) + '/hdw/share';
   }
 
+  _staticProjectRoot(projectId) {
+    if (!SHARE_ID_PATTERN.test(projectId)) {
+      throw new Error('Invalid project_id for static preview');
+    }
+    const projectsRoot = path.join(
+      this.app.baseDir, 'app', 'public', 'webresources', 'projects'
+    );
+    const projectRoot = path.join(projectsRoot, projectId);
+    if (path.relative(projectsRoot, projectRoot).startsWith('..')) {
+      throw new Error('Invalid static project path');
+    }
+    return projectRoot;
+  }
+
+  _staticTargetPath(projectRoot, manifestPath) {
+    if (!validManifestPath(manifestPath)) {
+      throw new Error(`Invalid artifact path: ${manifestPath}`);
+    }
+    const target = path.join(projectRoot, ...manifestPath.split('/'));
+    const relative = path.relative(projectRoot, target);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new Error(`Invalid artifact path: ${manifestPath}`);
+    }
+    return target;
+  }
+
+  async _rebuildStaticProject(projectId, entries, entryMap) {
+    const projectRoot = this._staticProjectRoot(projectId);
+    const projectsRoot = path.dirname(projectRoot);
+    const buildId = [
+      Date.now().toString(36),
+      crypto.randomBytes(6).toString('hex'),
+    ].join('-');
+    const buildRoot = path.join(projectsRoot, `.rebuild-${projectId}-${buildId}`);
+    const backupRoot = path.join(projectsRoot, `.backup-${projectId}-${buildId}`);
+    let projectRenamed = false;
+    let buildInstalled = false;
+    let backupCreated = false;
+
+    try {
+      await fs.mkdir(buildRoot, { recursive: true });
+      for (const entry of entries) {
+        if (!validManifestPath(entry.path) || !SHA256_PATTERN.test(entry.digest)) {
+          throw new Error(`Invalid artifact entry: ${entry.path}`);
+        }
+        const target = this._staticTargetPath(buildRoot, entry.path);
+        const content = await blobStore.readBlob(entry.digest);
+        const output = this._artifactForStatic(entry, content, entryMap);
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.writeFile(target, output);
+      }
+
+      backupCreated = await pathExists(projectRoot);
+      if (!backupCreated) {
+        try {
+          await fs.rename(buildRoot, projectRoot);
+          projectRenamed = true;
+          return projectRoot;
+        } catch (err) {
+          if (!isDirectoryActivationError(err)) throw err;
+          await this._installStaticProject(buildRoot, projectRoot, entries);
+          buildInstalled = true;
+          return projectRoot;
+        }
+      }
+
+      let oldProjectRenamed = false;
+      try {
+        try {
+          await fs.rename(projectRoot, backupRoot);
+          oldProjectRenamed = true;
+        } catch (err) {
+          if (!isDirectoryActivationError(err)) throw err;
+
+          // Windows may hold the current directory while Egg serves it. Keep
+          // the current tree and replace its contents instead of swapping roots.
+          await this._installStaticProject(buildRoot, projectRoot, entries);
+          buildInstalled = true;
+          return projectRoot;
+        }
+
+        try {
+          await fs.rename(buildRoot, projectRoot);
+          projectRenamed = true;
+        } catch (err) {
+          if (!isDirectoryActivationError(err)) throw err;
+          await fs.rename(backupRoot, projectRoot);
+          backupCreated = false;
+          await this._installStaticProject(buildRoot, projectRoot, entries);
+          buildInstalled = true;
+        }
+      } catch (err) {
+        if (oldProjectRenamed && !(await pathExists(projectRoot))) {
+          await fs.rename(backupRoot, projectRoot);
+          backupCreated = false;
+          oldProjectRenamed = false;
+        }
+        throw err;
+      }
+
+      if (backupCreated) {
+        await fs.rm(backupRoot, { recursive: true, force: true });
+      }
+      return projectRoot;
+    } catch (err) {
+      // Keep the previous public tree if the new tree cannot be activated.
+      if (backupCreated && !(await pathExists(projectRoot))) {
+        await fs.rename(backupRoot, projectRoot);
+        backupCreated = false;
+      }
+      throw err;
+    } finally {
+      if (!projectRenamed && !buildInstalled) {
+        await fs.rm(buildRoot, { recursive: true, force: true });
+      }
+    }
+  }
+
+  async _installStaticProject(sourceRoot, projectRoot, entries) {
+    const desiredFiles = new Set(entries.map(entry => entry.path));
+    const desiredDirs = new Set([ '' ]);
+    for (const entry of entries) {
+      let dir = path.posix.dirname(entry.path);
+      while (dir && dir !== '.') {
+        desiredDirs.add(dir);
+        dir = path.posix.dirname(dir);
+      }
+    }
+
+    await fs.cp(sourceRoot, projectRoot, { recursive: true, force: true });
+    await this._pruneStaticProject(
+      projectRoot, desiredFiles, desiredDirs, ''
+    );
+    await fs.rm(sourceRoot, { recursive: true, force: true }).catch(() => {});
+  }
+
+  async _pruneStaticProject(
+    currentRoot, desiredFiles, desiredDirs, relativePrefix
+  ) {
+    const children = await fs.readdir(currentRoot, { withFileTypes: true });
+    for (const child of children) {
+      const relativePath = relativePrefix
+        ? relativePrefix + '/' + child.name
+        : child.name;
+      const target = path.join(currentRoot, child.name);
+
+      if (child.isDirectory()) {
+        if (!desiredDirs.has(relativePath)) {
+          await fs.rm(target, { recursive: true, force: true });
+        } else {
+          await this._pruneStaticProject(
+            target, desiredFiles, desiredDirs, relativePath
+          );
+        }
+      } else if (!desiredFiles.has(relativePath)) {
+        await fs.rm(target, { force: true });
+      }
+    }
+  }
+
+  _staticProjectUrl(projectId, manifestPath) {
+    const encodedPath = manifestPath
+      .split('/')
+      .map(segment => encodeURIComponent(segment))
+      .join('/');
+    return '../../public/webresources/projects/'
+      + encodeURIComponent(projectId)
+      + '/'
+      + encodedPath;
+  }
+
+  _artifactForStatic(entry, content, entryMap) {
+    const text = content.toString('utf8');
+    if (/\.html?$/i.test(entry.path)) {
+      return Buffer.from(this._rewriteHtmlForStatic(text, entry.path, entryMap), 'utf8');
+    }
+    if (/\.css$/i.test(entry.path)) {
+      return Buffer.from(this._rewriteCssForStatic(text, entry.path, entryMap), 'utf8');
+    }
+    return content;
+  }
+
   _avatarUrl(digest) {
     return '../api/community/avatar/' + digest;
   }
@@ -82,9 +309,19 @@ class ShareLinkController extends Controller {
     return template.replace(marker, () => value);
   }
 
+  async _livePreview({ files, comments = [], overview }) {
+    let html = await fs.readFile(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), 'utf8');
+    html = this._replaceTemplateMarker(html, /\/\*LIVE_REVIEW\*\/false/, 'true');
+    html = this._replaceTemplateMarker(html, /\/\*COMMENTS_DATA\*\/\[\]/, '/*COMMENTS_DATA*/' + scriptJson(comments));
+    html = this._replaceTemplateMarker(html, /\/\*HTML_FILES_DATA\*\/\[\]/, '/*HTML_FILES_DATA*/' + scriptJson(files));
+    return overview
+      ? this._replaceTemplateMarker(html, /\/\*OVERVIEW_DATA\*\/null/, '/*OVERVIEW_DATA*/' + scriptJson(overview))
+      : html;
+  }
+
   _commentMemberIds(html) {
     const match = html.match(
-      /var COMMENTS_DATA = \/\*COMMENTS_DATA\*\/(\[[\s\S]*?\]);\s*(?:var MEMBER_AVATARS|\(function)/,
+      /var COMMENTS_DATA = \/\*COMMENTS_DATA\*\/(\[[\s\S]*?\]);\s*(?:var MEMBER_AVATARS|\(function)/
     );
     if (!match) return [];
     try {
@@ -108,7 +345,7 @@ class ShareLinkController extends Controller {
     const rows = await k('workspace_members as wm')
       .join(
         'community_publisher_profiles as cpp',
-        k.raw('LOWER(??) = ??', [ 'wm.username', 'cpp.username' ]),
+        k.raw('LOWER(??) = ??', [ 'wm.username', 'cpp.username' ])
       )
       .where({ 'wm.workspace_id': workspaceId })
       .whereIn('wm.workspace_member_id', memberIds)
@@ -153,6 +390,25 @@ class ShareLinkController extends Controller {
     const displayName = body.display_name || null;
     const publicBase = this._publicBase(body.public_base);
 
+    if (body.target_type === WORKSPACE_OVERVIEW_SHARE_TARGET) {
+      ctx.set('Cache-Control', 'no-store');
+      try {
+        const k = this.getKnex();
+        // The partial unique index gives each overview one URL, including concurrent generation.
+        const [link] = await k('share_links')
+          .insert({ id: crypto.randomUUID(), token: generateShortId(20), workspace_id: workspaceId, project_id: null })
+          .onConflict(k.raw('(workspace_id) WHERE project_id IS NULL'))
+          .merge({ workspace_id: workspaceId })
+          .returning('token');
+        ctx.body = ok({ token: link.token, url: this._shareBaseUrl(publicBase) + '/' + link.token });
+      } catch (err) {
+        ctx.logger.error('[hdw] overview share-link generate error:', err);
+        ctx.status = 503;
+        ctx.body = fail('SHARE_UNAVAILABLE');
+      }
+      return;
+    }
+
     if (!projectId || !workspaceId) {
       ctx.body = fail('project_id and workspace_id are required');
       return;
@@ -173,7 +429,7 @@ class ShareLinkController extends Controller {
         .select(
           'tp.id', 'tp.resource_id', 'tp.display_name',
           'tp.last_synced_version_id', 'tp.workspace_id',
-          'r.metadata as resource_metadata',
+          'r.metadata as resource_metadata'
         )
         .first();
 
@@ -251,8 +507,12 @@ class ShareLinkController extends Controller {
         entryMap.set(entry.path, entry);
       }
 
-      // 4. Process HTML entries.
-      const htmlEntries = entries.filter(e => /\.html?$/i.test(e.path));
+      // 4. Rebuild the complete artifact tree for public static serving.
+      await this._rebuildStaticProject(projectId, entries, entryMap);
+
+      // Use persisted page URLs and keep the overview-only copies out of task links.
+      const htmlEntries = entries.filter(e => /\.html?$/i.test(e.path)
+        && !e.path.startsWith(workspaceOverviewPreparedHtmlPath('')));
       if (htmlEntries.length === 0) {
         ctx.body = fail('No HTML files found in the project manifest');
         return;
@@ -260,12 +520,14 @@ class ShareLinkController extends Controller {
 
       const htmlFiles = [];
       for (const entry of htmlEntries) {
-        const htmlBuffer = await blobStore.readBlob(entry.digest);
-        let html = htmlBuffer.toString('utf-8');
-        html = this._rewriteAssetRefs(html, entry.path, entryMap, workspaceId);
         const name = path.basename(entry.path);
         const home = /^(index|home|main|default)\.html?$/i.test(name);
-        htmlFiles.push({ name, filePath: entry.path, content: html, home });
+        htmlFiles.push({
+          name,
+          filePath: entry.path,
+          url: this._staticProjectUrl(projectId, entry.path),
+          home,
+        });
       }
 
       // 5. Load preview_template.html and inject HTML_FILES data.
@@ -368,8 +630,14 @@ class ShareLinkController extends Controller {
       const k = this.getKnex();
       const row = await k('share_links').where({ token }).first();
       if (!row) {
+        ctx.set('Cache-Control', 'no-store');
         ctx.status = 404;
         ctx.body = { error: 'not_found', message: 'Share link not found' };
+        return;
+      }
+
+      if (row.project_id === null) {
+        await viewWorkspaceOverviewShare(ctx, k, row, data => this._livePreview(data));
         return;
       }
 
@@ -380,7 +648,10 @@ class ShareLinkController extends Controller {
       }
 
       const data = await blobStore.readBlob(row.html_digest);
-      const sourceHtml = data.toString('utf-8').replace(/(\/blobs\/[0-9a-f]{64})(?![0-9a-f])/g, '$1?share_token=' + encodeURIComponent(token));
+      let sourceHtml = data.toString('utf-8');
+      const preview = readPreviewData(sourceHtml);
+      if (preview) sourceHtml = await this._livePreview(preview);
+      sourceHtml = sourceHtml.replace(/(\/blobs\/[0-9a-f]{64})(?![0-9a-f])/g, '$1?share_token=' + encodeURIComponent(token));
       const memberIds = this._commentMemberIds(sourceHtml);
       const avatars = await this._memberAvatarMap(k, row.workspace_id, memberIds);
       const html = this._injectMemberAvatars(sourceHtml, avatars);
@@ -399,22 +670,30 @@ class ShareLinkController extends Controller {
     }
   }
 
+  async overviewFile() {
+    const { ctx } = this;
+    const k = this.getKnex();
+    await serveWorkspaceOverviewShareFile(ctx, k);
+  }
+
   // ---- Get existing link: GET /hdw/api/share-link ----
   async get() {
     const { ctx } = this;
     const projectId = ctx.query.project_id;
     const publicBase = this._publicBase(ctx.query.public_base);
+    const isOverview = ctx.query.target_type === WORKSPACE_OVERVIEW_SHARE_TARGET;
 
-    if (!projectId) {
+    if (!isOverview && !projectId) {
       ctx.body = fail('project_id is required');
       return;
     }
 
     try {
       const k = this.getKnex();
-      const row = await k('share_links')
-        .where({ project_id: projectId })
-        .first();
+      if (isOverview) ctx.set('Cache-Control', 'no-store');
+      const row = await k('share_links').where(isOverview
+        ? { workspace_id: ctx.query.workspace_id, project_id: null }
+        : { project_id: projectId }).first();
 
       if (!row) {
         ctx.body = ok(null);
@@ -439,17 +718,19 @@ class ShareLinkController extends Controller {
   async revoke() {
     const { ctx } = this;
     const projectId = ctx.query.project_id;
+    const isOverview = ctx.query.target_type === WORKSPACE_OVERVIEW_SHARE_TARGET;
 
-    if (!projectId) {
+    if (!isOverview && !projectId) {
       ctx.body = fail('project_id is required');
       return;
     }
 
     try {
       const k = this.getKnex();
-      const deleted = await k('share_links')
-        .where({ project_id: projectId })
-        .del();
+      if (isOverview) ctx.set('Cache-Control', 'no-store');
+      const deleted = await k('share_links').where(isOverview
+        ? { workspace_id: ctx.query.workspace_id, project_id: null }
+        : { project_id: projectId }).del();
 
       if (deleted === 0) {
         ctx.body = fail('Share link not found');
@@ -463,38 +744,74 @@ class ShareLinkController extends Controller {
     }
   }
 
-  // ---- Helper: rewrite relative asset refs to blob URLs ----
-  _rewriteAssetRefs(html, htmlPath, entryMap, workspaceId) {
-    const dir = path.posix.dirname(htmlPath);
+  // ---- Helper: rewrite server-owned blob and root paths for static files ----
+  _staticReferenceResolver(entryPath, entryMap) {
+    const dir = path.posix.dirname(entryPath);
 
-    // Resolve a relative or root-relative path to a manifest entry path.
-    const resolveEntryPath = (ref) => {
+    // Relative paths already resolve correctly after materialization. Only
+    // root-relative or editing-environment blob URLs need to be made relative
+    // to the current artifact's preserved location.
+    const resolveEntryPath = ref => {
       if (ref.startsWith('/')) {
         return ref.slice(1);
       }
       return path.posix.join(dir, ref);
     };
 
-    // Build a blob URL for an entry path.
-    const blobUrlForPath = (ref) => {
-      const entryPath = resolveEntryPath(ref);
-      const entry = entryMap.get(entryPath);
+    const digestToPath = new Map();
+    for (const entry of entryMap.values()) {
+      if (!digestToPath.has(entry.digest)) {
+        digestToPath.set(entry.digest, entry.path);
+      }
+    }
+
+    const staticUrlForPath = ref => {
+      const targetPath = resolveEntryPath(ref);
+      const entry = entryMap.get(targetPath);
       if (entry) {
-        return this._blobUrl(workspaceId, entry.digest);
+        return this._encodeRelativePath(
+          path.posix.relative(dir, targetPath) || targetPath
+        );
       }
       return null;
     };
 
-    // Rewrite absolute blob URLs (e.g. from the editing environment) to
-    // relative paths so they resolve against the share page's origin.
-    const absoluteBlobPattern = /\/hdw\/api\/workspaces\/[^/]+\/blobs\/([0-9a-f]{64})/i;
-    const rewriteAbsoluteBlobUrl = (val) => {
-      const m = absoluteBlobPattern.exec(val);
-      if (m) {
-        return this._blobUrl(workspaceId, m[1]);
+    const suffixOf = val => {
+      const hashIndex = val.indexOf('#');
+      const queryIndex = val.indexOf('?');
+      const splitIndex = hashIndex === -1 ? queryIndex
+        : queryIndex === -1 ? hashIndex : Math.min(hashIndex, queryIndex);
+      return splitIndex === -1 ? '' : val.slice(splitIndex);
+    };
+
+    const relativeForValue = val => {
+      const suffix = suffixOf(val);
+      const pathname = suffix ? val.slice(0, -suffix.length) : val;
+      if (pathname.startsWith('/')) {
+        const result = staticUrlForPath(pathname);
+        return result ? result + suffix : null;
       }
       return null;
     };
+
+    const relativeForBlob = val => {
+      const pattern = /^\/hdw\/api\/workspaces\/[^/]+\/blobs\/([0-9a-f]{64})/i;
+      const match = pattern.exec(val);
+      if (!match) return null;
+      const artifactPath = digestToPath.get(match[1].toLowerCase());
+      if (!artifactPath) return null;
+      const suffix = val.slice(match[0].length);
+      return this._encodeRelativePath(path.posix.relative(dir, artifactPath)
+        || artifactPath) + suffix;
+    };
+
+    return { relativeForBlob, relativeForValue };
+  }
+
+  _rewriteHtmlForStatic(html, htmlPath, entryMap) {
+    const { relativeForBlob, relativeForValue } = this._staticReferenceResolver(
+      htmlPath, entryMap
+    );
 
     // Rewrite src="..." and href="..." attributes.
     // Skip absolute URLs, data URIs, protocol-relative URLs, and hash-only refs.
@@ -508,7 +825,7 @@ class ShareLinkController extends Controller {
         val = val.slice(1, -1);
       }
       // Try rewriting absolute blob URLs first.
-      const absBlobUrl = rewriteAbsoluteBlobUrl(val);
+      const absBlobUrl = relativeForBlob(val);
       if (absBlobUrl) {
         return attr + '=' + quote + absBlobUrl + quote;
       }
@@ -516,19 +833,25 @@ class ShareLinkController extends Controller {
       if (/^(?:https?:)?\/\//i.test(val) || /^data:/i.test(val) || /^#/.test(val) || val === '') {
         return match;
       }
-      const newUrl = blobUrlForPath(val);
+      const newUrl = relativeForValue(val);
       if (newUrl) {
         return attr + '=' + quote + newUrl + quote;
       }
       return match;
     });
 
-    // Rewrite url(...) in CSS (inline style blocks and style attributes).
+    return this._rewriteCssForStatic(html, htmlPath, entryMap);
+  }
+
+  _rewriteCssForStatic(css, cssPath, entryMap) {
+    const { relativeForBlob, relativeForValue } = this._staticReferenceResolver(
+      cssPath, entryMap
+    );
+
     const urlPattern = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]+))\s*\)/gi;
-    html = html.replace(urlPattern, (match, dq, sq, bare) => {
-      let val = dq || sq || bare || '';
-      val = val.trim();
-      const absBlobUrl = rewriteAbsoluteBlobUrl(val);
+    css = css.replace(urlPattern, (match, dq, sq, bare) => {
+      const val = (dq || sq || bare || '').trim();
+      const absBlobUrl = relativeForBlob(val);
       if (absBlobUrl) {
         if (dq !== undefined) return 'url("' + absBlobUrl + '")';
         if (sq !== undefined) return "url('" + absBlobUrl + "')";
@@ -537,7 +860,7 @@ class ShareLinkController extends Controller {
       if (/^(?:https?:)?\/\//i.test(val) || /^data:/i.test(val) || /^#/.test(val) || val === '') {
         return match;
       }
-      const newUrl = blobUrlForPath(val);
+      const newUrl = relativeForValue(val);
       if (newUrl) {
         if (dq !== undefined) return 'url("' + newUrl + '")';
         if (sq !== undefined) return "url('" + newUrl + "')";
@@ -546,11 +869,10 @@ class ShareLinkController extends Controller {
       return match;
     });
 
-    // Rewrite @import "..." or @import url(...) in CSS.
     const importPattern = /@import\s+(?:"([^"]*)"|'([^']*)')\s*;/gi;
-    html = html.replace(importPattern, (match, dq, sq) => {
-      let val = dq || sq || '';
-      const absBlobUrl = rewriteAbsoluteBlobUrl(val);
+    css = css.replace(importPattern, (match, dq, sq) => {
+      const val = dq || sq || '';
+      const absBlobUrl = relativeForBlob(val);
       if (absBlobUrl) {
         const quote = dq !== undefined ? '"' : "'";
         return '@import ' + quote + absBlobUrl + quote + ';';
@@ -558,7 +880,7 @@ class ShareLinkController extends Controller {
       if (/^(?:https?:)?\/\//i.test(val) || /^data:/i.test(val) || val === '') {
         return match;
       }
-      const newUrl = blobUrlForPath(val);
+      const newUrl = relativeForValue(val);
       if (newUrl) {
         const quote = dq !== undefined ? '"' : "'";
         return '@import ' + quote + newUrl + quote + ';';
@@ -566,8 +888,13 @@ class ShareLinkController extends Controller {
       return match;
     });
 
-    return html;
+    return css;
+  }
+
+  _encodeRelativePath(value) {
+    return value.split('/').map(segment => encodeURIComponent(segment)).join('/');
   }
 }
 
 module.exports = ShareLinkController;
+module.exports.readPreviewData = readPreviewData;

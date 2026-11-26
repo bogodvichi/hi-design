@@ -8,7 +8,7 @@ import {
 } from '../integrations/vela-command.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
-import type { ResourcePublishAdapter } from './publish-scheduler.js';
+import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
 import {
   emitVelaResourcePullProfile,
   sharedProjectPullProfileEnabled,
@@ -58,6 +58,8 @@ const MEMBER_MIRROR_EXCLUDED_ENTRIES = [
   '.file-versions',
   '.live-artifacts',
   '.od-skills',
+  '.od-resources',
+  '.od-process',
   '.od-frames',
   '.git',
   'node_modules',
@@ -85,14 +87,11 @@ const MEMBER_MIRROR_EXCLUDED_ENTRIES = [
  * `.env.local` file and a stray `.envrc` directory are equally unwelcome in a
  * member mirror.
  *
- * `deriveddata-` mirrors the owner-side rule (`isIgnoredProjectDirName` treats
- * any `deriveddata-*` name as hidden) and is directory-scoped for the same
- * reason the generated-tree names are: a regular file starting with that
- * prefix is ordinary project content. See
+ * See
  * {@link MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES} for the trailing-slash contract
  * and why it degrades safely on a Vela that predates it.
  */
-const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env', 'deriveddata-/'] as const;
+const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env'] as const;
 
 /**
  * Every entry name a `vela resource push` snapshot skips.
@@ -104,16 +103,14 @@ const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env', 'deriveddata-/'] as const;
  *   (credentials, tool state, HiDesign private bookkeeping). These must
  *   never leave the author's machine whether they are a file, a directory, or
  *   a symlink, so they are sent bare and match any entry of that name.
- * - {@link IGNORED_PROJECT_DIR_NAMES} — generated/installed/cache trees the
- *   owner's own file list already hides. The owner hides them as DIRECTORIES
- *   only (`collectFiles` consults `shouldSkipDir` inside its `isDirectory()`
- *   branch), so a bare name here would over-match: a project holding a regular
- *   file called `target` or `out` would have it silently dropped from every
- *   member mirror while the owner still sees it. These are therefore sent with
- *   a trailing slash, the directory-only form.
+ * - {@link IGNORED_PROJECT_DIR_NAMES} — exact hidden/generated/cache trees
+ *   the owner's own file list already hides. The owner hides these as
+ *   DIRECTORIES only (`collectFiles` consults `shouldSkipDir` inside its
+ *   `isDirectory()` branch), so a bare non-secret name would over-match. These
+ *   are therefore sent with a trailing slash, the directory-only form.
  *
  * The trailing slash is also the compatibility seam. A Vela build that does
- * not yet understand it compares `"dist/"` against entry names that never
+ * not yet understand it compares `".cache/"` against entry names that never
  * contain a slash, so the rule matches nothing and the tree is published in
  * full — the pre-optimization payload, never a missing file. Once the CLI
  * understands the form, the same push starts skipping those directories with
@@ -148,6 +145,7 @@ export interface VelaResourcePullBatchRequest {
 export interface VelaCliResourceAdapterOptions {
   /** The project's source directory to publish (managed-project root). */
   resolveProjectDir: (projectId: string) => string | Promise<string>;
+  prepareProjectFiles?: PrepareProjectPublicationFiles;
   /** Optional resource-index metadata for team project discovery/cards. */
   describeProject?: (projectId: string) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
   /** Where a member materializes pulled content. Defaults to the project dir. */
@@ -209,9 +207,11 @@ export function createVelaCliResourceAdapter(
   return {
     publish({ projectId, principal }) {
       return gated(principal, async () => {
-        const dir = await options.resolveProjectDir(projectId);
+        const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+        try {
+        const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
         const args = ['push', kind, resourceIdFor(projectId, principal), dir, '--ref', PUBLISHED_REF, '--json'];
-        for (const name of MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES) {
+        for (const name of prepared ? MEMBER_MIRROR_EXCLUDED_ENTRIES : MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES) {
           args.push('--exclude', name);
         }
         for (const prefix of MEMBER_MIRROR_EXCLUDED_PREFIXES) {
@@ -224,8 +224,11 @@ export function createVelaCliResourceAdapter(
         if (resourceMetadata && Object.keys(resourceMetadata).length > 0) {
           args.push('--metadata-json', JSON.stringify(resourceMetadata));
         }
+        await prepared?.check();
         const out = await run(args, principal?.teamId);
+        await prepared?.check();
         return parseVersion(out);
+        } finally { await prepared?.dispose(); }
       }, null);
     },
 
@@ -361,7 +364,7 @@ export function parseVelaResourceSnapshot(stdout: string): VelaResourceSnapshotR
   }
 }
 
-export const runVelaResourceCommand: RunVelaResource = (args, workspaceId) => {
+export const runVelaResourceCommand = (args: string[], workspaceId?: string, signal?: AbortSignal): Promise<string> => {
   const workspaceOptions = velaWorkspaceCommandOptions(workspaceId);
   const profilePull =
     args[0] === 'pull' && sharedProjectPullProfileEnabled(process.env);
@@ -375,6 +378,7 @@ export const runVelaResourceCommand: RunVelaResource = (args, workspaceId) => {
         ...(profilePull ? { VELA_RESOURCE_PULL_PROFILE: '1' } : {}),
       },
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      ...(signal ? { signal } : {}),
       ...(profilePull
         ? {
             onStderr: (stderr: string) =>

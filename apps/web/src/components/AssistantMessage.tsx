@@ -48,6 +48,7 @@ import {
 import {
   hasOdCard,
   latestFileWriteFailed,
+  latestToolPermissionDenied,
   splitOnOdCards,
   stripTrailingOpenOdCard,
   type OdCard,
@@ -756,7 +757,7 @@ function AssistantMessageImpl({
       (message.runStatus === "succeeded" || (!message.runStatus && !!message.endedAt)) &&
       !message.strategyTaskDelivered &&
       message.resultDeliveryState !== "delivered" &&
-      latestFileWriteFailed(events),
+      (latestFileWriteFailed(events) || latestToolPermissionDenied(events)),
     [streaming, message.runStatus, message.endedAt, message.strategyTaskDelivered, message.resultDeliveryState, events],
   );
   const isBrandBrowserAssistMessage =
@@ -881,7 +882,7 @@ function AssistantMessageImpl({
       : message.runStatus === "failed" || (!message.runStatus && events.some((e) => e.kind === "status" && e.label === "error"))
         ? t("critiqueTheater.failedHeading")
         : fileWriteIncomplete
-          ? t("assistant.fileWriteIncompleteLabel")
+          ? t(latestToolPermissionDenied(events) ? "assistant.permissionIncompleteLabel" : "assistant.fileWriteIncompleteLabel")
           : hasResultDeliveryFailure
             ? t("critiqueTheater.failedHeading")
             : hasEmptyResponse

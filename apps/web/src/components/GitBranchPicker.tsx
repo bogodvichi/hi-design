@@ -4,7 +4,6 @@ import type {
   WorkspaceCollabContext,
 } from '@open-design/contracts';
 import { normalizeGitRepositoryUrl } from '@open-design/contracts';
-import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { useT } from '../i18n';
 import { CreateGitRepositoryDialog } from './CreateGitRepositoryDialog';
 import { Icon } from './Icon';
@@ -23,10 +22,26 @@ interface Props {
   workspaceContext?: WorkspaceCollabContext | null;
   /** Select a branch, or pass null to clear the default branch. */
   onChange: (value: ProjectDefaultGitBranch | null) => void;
-  /** Lock the selected branch and turn the trigger into a copy control. */
+  /** Lock the selected branch; active managed workspaces expose task actions. */
   readOnly?: boolean;
-  /** Optional host-side feedback after a read-only copy attempt. */
-  onCopyFeedback?: (copied: boolean) => void;
+  /** Show managed task actions when the Git workspace is active. */
+  showGitActions?: boolean;
+  /** Whether the selected-upstream fetch operation is running. */
+  pullBusy?: boolean;
+  /** Whether the commit-only operation is running. */
+  commitBusy?: boolean;
+  /** Whether the push-only operation is running. */
+  pushBusy?: boolean;
+  /** Whether the MR submit operation is running. */
+  mergeRequestBusy?: boolean;
+  /** Fetch the immutable selected upstream ref without touching outputs. */
+  onPull?: () => void;
+  /** Open the commit-only dialog. */
+  onOpenCommit?: () => void;
+  /** Push the already-committed task branch without creating an MR. */
+  onPush?: () => void;
+  /** Open the merge-request dialog. */
+  onOpenMergeRequest?: () => void;
   /**
    * Panel direction. `'down'` (default) suits the Home composer; `'up'`
    * suits the in-project composer whose trigger sits at the bottom of the
@@ -73,6 +88,26 @@ interface GitBranchRepositoryGroup {
   configuredBranches: string[];
   /** Which configured source won each branch, in `configuredBranches` order. */
   branchSources: GitBranchRepositorySource[];
+}
+
+function GitActionHint({
+  hint,
+  testId,
+}: {
+  hint: string;
+  testId: string;
+}) {
+  return (
+    <span
+      className={`${styles.itemHelp} od-tooltip`}
+      data-tooltip={hint}
+      data-tooltip-placement="left"
+      data-testid={testId}
+      aria-hidden
+    >
+      <Icon name="alert-triangle" size={12} />
+    </span>
+  );
 }
 
 function toGitRefId(value: unknown): string | null {
@@ -273,7 +308,15 @@ export function GitBranchPicker({
   workspaceContext = null,
   onChange,
   readOnly = false,
-  onCopyFeedback,
+  showGitActions = false,
+  pullBusy = false,
+  commitBusy = false,
+  pushBusy = false,
+  mergeRequestBusy = false,
+  onPull,
+  onOpenCommit,
+  onPush,
+  onOpenMergeRequest,
   placement = 'down',
   className,
 }: Props) {
@@ -281,7 +324,6 @@ export function GitBranchPicker({
   const [open, setOpen] = useState(false);
   const [repos, setRepos] = useState<GitBranchRepositoryGroup[] | null>(null);
   const [reposLoading, setReposLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [repositoryRequest, setRepositoryRequest] = useState(0);
   const [createOpen, setCreateOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -302,12 +344,6 @@ export function GitBranchPicker({
       document.removeEventListener('keydown', onKey);
     };
   }, [createOpen, open]);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1200);
-    return () => window.clearTimeout(timer);
-  }, [copied]);
 
   // Resolve configured refs and shared options in parallel. The trigger stays
   // visible while loading or when no options exist so users can create one.
@@ -356,16 +392,10 @@ export function GitBranchPicker({
     setOpen(false);
   }
 
-  async function copySelectedBranch() {
-    if (!value) return;
-    const branchName = value.branch;
-    const copiedSuccessfully = await copyToClipboard(branchName);
-    if (copiedSuccessfully) setCopied(true);
-    onCopyFeedback?.(copiedSuccessfully);
-  }
-
   const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
+  const panelOpen = open && !createOpen && (!readOnly || showGitActions);
+  const gitActionsBusy = pullBusy || commitBusy || pushBusy || mergeRequestBusy;
 
   return (
     <div
@@ -377,13 +407,11 @@ export function GitBranchPicker({
         type="button"
         className={`git-branch-picker-trigger ${styles.trigger}`}
         data-testid="git-branch-trigger"
-        aria-expanded={readOnly ? undefined : open}
-        aria-label={readOnly ? t('homeGitBranch.copy') : t('homeGitBranch.trigger')}
-        title={readOnly
-          ? (copied ? t('homeGitBranch.copied') : t('homeGitBranch.copy'))
-          : (value?.repositoryUrl ?? t('homeGitBranch.trigger'))}
+        aria-expanded={panelOpen}
+        aria-label={t('homeGitBranch.trigger')}
+        title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}
         onClick={() => {
-          if (readOnly) void copySelectedBranch();
+          if (readOnly && !showGitActions) return;
           else setOpen((v) => !v);
         }}
       >
@@ -391,14 +419,24 @@ export function GitBranchPicker({
         <span className={`git-branch-picker-label ${styles.triggerLabel}`}>
           {triggerLabel}
         </span>
+        {pullBusy || pushBusy ? (
+          <Icon
+            className={styles.triggerLoading}
+            name="spinner"
+            size={14}
+            data-testid={pullBusy ? 'git-branch-pull-loading' : 'git-branch-push-loading'}
+            data-loading={pullBusy ? 'pull' : 'push'}
+            aria-hidden
+          />
+        ) : null}
         <Icon
-          name={readOnly ? (copied ? 'check' : 'copy') : 'chevron-down'}
+          name="chevron-down"
           size={14}
           className={styles.triggerChevron}
         />
       </button>
 
-      {open && !createOpen ? (
+      {panelOpen ? (
         <div
           className={`${styles.panel}${placement === 'up' ? ` ${styles.panelUp}` : ''}`}
           role="menu"
@@ -406,92 +444,178 @@ export function GitBranchPicker({
           data-testid="git-branch-panel"
           data-placement={placement}
         >
-          <div className={styles.repoList}>
-            {reposLoading && repos === null ? (
-              <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
-            ) : repos?.length === 0 ? (
-              <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>
-            ) : (
-              repos?.map((repo) => {
-                const options = repo.configuredBranches;
-                const host = repositoryHost(repo.repositoryUrl);
-                return (
-                  <div
-                    key={repo.key}
-                    className={styles.repoGroup}
-                    data-testid="git-branch-repo-group"
-                  >
-                    <div className={styles.repoHeader} title={repo.repositoryUrl}>
-                      <span className={styles.repoName}>
-                        {repositoryName(repo.repositoryUrl)}
-                      </span>
-                      {host ? (
-                        <span
-                          className={styles.repoHost}
-                          style={pastelHostTag(host)}
-                        >
-                          {host}
+          {!readOnly ? (
+            <div className={styles.repoList}>
+              {reposLoading && repos === null ? (
+                <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
+              ) : repos?.length === 0 ? (
+                <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>
+              ) : (
+                repos?.map((repo) => {
+                  const options = repo.configuredBranches;
+                  const host = repositoryHost(repo.repositoryUrl);
+                  return (
+                    <div
+                      key={repo.key}
+                      className={styles.repoGroup}
+                      data-testid="git-branch-repo-group"
+                    >
+                      <div className={styles.repoHeader} title={repo.repositoryUrl}>
+                        <span className={styles.repoName}>
+                          {repositoryName(repo.repositoryUrl)}
                         </span>
-                      ) : null}
-                    </div>
-                    {options.length === 0 ? (
-                      <div className={styles.empty}>
-                        {t('homeGitBranch.branchesEmpty')}
-                      </div>
-                    ) : (
-                      options.map((branch) => {
-                        const isSelected = selectedRepositoryKey === repo.key
-                          && value?.branch === branch;
-                        return (
-                          <button
-                            key={branch}
-                            type="button"
-                            role="menuitem"
-                            className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
-                            aria-current={isSelected ? 'true' : undefined}
-                            data-testid="git-branch-item"
-                            title={branch}
-                            onClick={() => selectBranch(repo, branch)}
+                        {host ? (
+                          <span
+                            className={styles.repoHost}
+                            style={pastelHostTag(host)}
                           >
-                            <Icon name="fork" size={14} className={styles.itemIcon} />
-                            <span className={styles.itemLabel}>{branch}</span>
-                            {isSelected ? (
-                              <Icon name="check" size={13} className={styles.itemActiveIcon} />
-                            ) : null}
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-          <div className={styles.divider} aria-hidden />
-          <button
-            type="button"
-            role="menuitem"
-            className={styles.item}
-            data-testid="git-branch-configure"
-            onClick={() => setCreateOpen(true)}
-          >
-            <Icon name="plus" size={14} className={styles.itemIcon} />
-            <span className={styles.itemLabel}>{t('homeGitBranch.configure')}</span>
-          </button>
-          {value ? (
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.item}
-              data-testid="git-branch-clear"
-              onClick={() => {
-                onChange(null);
-                setOpen(false);
-              }}
-            >
-              <Icon name="close" size={14} className={styles.itemIcon} />
-              <span className={styles.itemLabel}>{t('homeGitBranch.clear')}</span>
-            </button>
+                            {host}
+                          </span>
+                        ) : null}
+                      </div>
+                      {options.length === 0 ? (
+                        <div className={styles.empty}>
+                          {t('homeGitBranch.branchesEmpty')}
+                        </div>
+                      ) : (
+                        options.map((branch) => {
+                          const isSelected = selectedRepositoryKey === repo.key
+                            && value?.branch === branch;
+                          return (
+                            <button
+                              key={branch}
+                              type="button"
+                              role="menuitem"
+                              className={`${styles.item}${isSelected ? ` ${styles.itemActive}` : ''}`}
+                              aria-current={isSelected ? 'true' : undefined}
+                              data-testid="git-branch-item"
+                              title={branch}
+                              onClick={() => selectBranch(repo, branch)}
+                            >
+                              <Icon name="fork" size={14} className={styles.itemIcon} />
+                              <span className={styles.itemLabel}>{branch}</span>
+                              {isSelected ? (
+                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                              ) : null}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          ) : null}
+
+          {showGitActions ? (
+            <div className={styles.actionGroup}>
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.item}
+                data-testid="git-branch-pull"
+                disabled={gitActionsBusy}
+                onClick={() => {
+                  setOpen(false);
+                  onPull?.();
+                }}
+              >
+                <Icon name="refresh" size={14} className={styles.itemIcon} />
+                <span className={styles.itemLabel}>{t('homeGitBranch.pull')}</span>
+                <GitActionHint
+                  hint={t('homeGitBranch.pullHint')}
+                  testId="git-branch-pull-hint"
+                />
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.item}
+                data-testid="git-branch-commit"
+                disabled={gitActionsBusy}
+                onClick={() => {
+                  setOpen(false);
+                  onOpenCommit?.();
+                }}
+              >
+                <Icon name="check" size={14} className={styles.itemIcon} />
+                <span className={styles.itemLabel}>{t('homeGitBranch.commit')}</span>
+                <GitActionHint
+                  hint={t('homeGitBranch.commitHint')}
+                  testId="git-branch-commit-hint"
+                />
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.item}
+                data-testid="git-branch-push"
+                disabled={gitActionsBusy}
+                onClick={() => {
+                  setOpen(false);
+                  onPush?.();
+                }}
+              >
+                <Icon name="upload" size={14} className={styles.itemIcon} />
+                <span className={styles.itemLabel}>{t('homeGitBranch.push')}</span>
+                <GitActionHint
+                  hint={t('homeGitBranch.pushHint')}
+                  testId="git-branch-push-hint"
+                />
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.item}
+                data-testid="git-branch-merge-request"
+                disabled={gitActionsBusy}
+                onClick={() => {
+                  setOpen(false);
+                  onOpenMergeRequest?.();
+                }}
+              >
+                <Icon name="upload" size={14} className={styles.itemIcon} />
+                <span className={styles.itemLabel}>{t('homeGitBranch.mergeRequest')}</span>
+                <GitActionHint
+                  hint={t('homeGitBranch.mergeRequestHint')}
+                  testId="git-branch-merge-request-hint"
+                />
+              </button>
+            </div>
+          ) : null}
+
+          {showGitActions && !readOnly ? <div className={styles.divider} aria-hidden /> : null}
+
+          {!readOnly ? (
+            <>
+              <div className={styles.divider} aria-hidden />
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.item}
+                data-testid="git-branch-configure"
+                onClick={() => setCreateOpen(true)}
+              >
+                <Icon name="plus" size={14} className={styles.itemIcon} />
+                <span className={styles.itemLabel}>{t('homeGitBranch.configure')}</span>
+              </button>
+              {value ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.item}
+                  data-testid="git-branch-clear"
+                  onClick={() => {
+                    onChange(null);
+                    setOpen(false);
+                  }}
+                >
+                  <Icon name="close" size={14} className={styles.itemIcon} />
+                  <span className={styles.itemLabel}>{t('homeGitBranch.clear')}</span>
+                </button>
+              ) : null}
+            </>
           ) : null}
         </div>
       ) : null}

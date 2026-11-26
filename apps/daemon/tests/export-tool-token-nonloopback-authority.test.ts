@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { closeDatabase, insertProject, openDatabase } from '../src/db.js';
 import { startServer, type StartServerResult } from '../src/server.js';
-import { PROJECT_EXPORT_TOOL_ENDPOINT, toolTokenRegistry } from '../src/tool-tokens.js';
+import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT, PROJECT_EXPORT_TOOL_ENDPOINT, toolTokenRegistry } from '../src/tool-tokens.js';
 
 const execFileP = promisify(execFile);
 const daemonRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -213,6 +213,20 @@ describe('od export non-loopback run-scoped authority', () => {
     // Then: it cannot bypass broad daemon auth or reach route work.
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('API_TOKEN_REQUIRED');
+  });
+
+  it.each([
+    [PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT, 'project:acquire-dependency', 'dependencies/acquire'],
+    [PROJECT_CONTEXT_TOOL_ENDPOINT, 'project:context', 'context'],
+  ])('admits only the exact resource operation %s over non-loopback HTTP and still requires its actor fence', async (endpoint, operation, suffix) => {
+    for (const permitted of [false, true]) {
+      const grant = toolTokenRegistry.mint({ projectId, runId: `run_${randomUUID()}`, allowedEndpoints: [endpoint], allowedOperations: [permitted ? operation : 'project:export'] });
+      try {
+        const response = await fetch(`${daemon.url}/api/projects/${projectId}/${suffix}`, { method: 'POST', headers: { authorization: `Bearer ${grant.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ source: {}, files: [] }) });
+        expect(response.status).toBe(permitted ? 403 : 401);
+        await expect(response.json()).resolves.toMatchObject({ error: { code: permitted ? 'DEPENDENCY_ACCESS_DENIED' : 'API_TOKEN_REQUIRED' } });
+      } finally { toolTokenRegistry.revokeToken(grant.token, 'manual'); }
+    }
   });
 
   it('enforces the exact token project after outer preauthorization', async () => {
