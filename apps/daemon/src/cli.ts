@@ -253,7 +253,7 @@ const PROJECT_STRING_FLAGS = new Set([
   'daemon-url', 'name', 'skill', 'plugin', 'metadata-json',
   'pending-prompt', 'project', 'conversation', 'message', 'prompt',
   'prompt-file', 'task-execution', 'path', 'dir', 'as', 'url',
-  'client-request-id',
+  'client-request-id', 'description',
   'agent', 'model', 'service-tier', 'snapshot-id', 'inputs', 'grant-caps', 'editor',
   'title', 'label', 'against', 'seed-from', 'fork-after', 'mode',
   'source',
@@ -7410,6 +7410,18 @@ async function runProject(args) {
                     [--prompt "<text>" | --prompt-file <path|->] [--json]
   od project duplicate <id> [--name "<title>"] [--json]
                     Duplicate a project and copy its Design Files.
+  od project git pull <id> [--json]
+                    Fetch the task's selected upstream branch.
+  od project git commit <id> --message "<text>" [--json]
+                    Stage and commit task outputs without pushing.
+  od project git push <id> [--json]
+                    Push the committed task branch without creating a merge request.
+  od project git mr <id> --description "<text>" [--json]
+                    Ensure the task branch is pushed and create a merge request.
+  od project git mr-check <id> [--json]
+                    Check whether committed task outputs can be merged.
+  od project git commit-message <id> [--json]
+                    Draft a commit message from managed output changes.
   od project import <baseDir> [--name "<title>"]
   od project import-folder <path> [--name "<title>"] [--skill <id>] [--json]
   od project list                         List projects.
@@ -7460,6 +7472,68 @@ Common options:
   const explicitWorkspaceHeaders = workspaceHeadersFromExplicitFlags(flags);
   const workspaceHeaders = explicitWorkspaceHeaders ?? {};
   switch (sub) {
+    case 'git': {
+      const action = rest[0];
+      const projectId = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
+      const gitPath = projectId
+        ? `/api/projects/${encodeURIComponent(projectId)}/git/${action}`
+        : null;
+      if (
+        !projectId
+        || (
+          action !== 'pull'
+          && action !== 'commit'
+          && action !== 'push'
+          && action !== 'mr'
+          && action !== 'mr-check'
+          && action !== 'commit-message'
+        )
+        || !gitPath
+      ) {
+        console.error(
+          'Usage: od project git <pull|commit|push|mr|mr-check|commit-message> <id>'
+          + (action === 'commit' ? ' --message "<text>"' : '')
+          + (action === 'mr' ? ' --description "<text>"' : '') + ' [--json]',
+        );
+        process.exit(2);
+      }
+      if (action === 'commit' && !(typeof flags.message === 'string' && flags.message.trim())) {
+        console.error('Usage: od project git commit <id> --message "<text>" [--json]');
+        process.exit(2);
+      }
+      if (action === 'mr' && !(typeof flags.description === 'string' && flags.description.trim())) {
+        console.error('Usage: od project git mr <id> --description "<text>" [--json]');
+        process.exit(2);
+      }
+      const data = await postJsonToDaemon(
+        base,
+        gitPath,
+        action === 'commit'
+          ? { message: String(flags.message).trim() }
+          : action === 'mr'
+            ? { description: String(flags.description).trim() }
+            : {},
+        workspaceHeaders,
+      );
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      if (action === 'pull') {
+        console.log(`[project] fetched ${data.selectedBranch} at ${data.upstreamCommit} for ${projectId}`);
+      } else if (action === 'commit') {
+        console.log(`[project] committed ${data.changedFiles} files at ${data.commit}`);
+      } else if (action === 'push') {
+        console.log(`[project] pushed ${data.branch} at ${data.commit}`);
+      } else if (action === 'mr-check') {
+        console.log(`[project] MR readiness: ${data.state}`);
+      } else if (action === 'commit-message') {
+        console.log(data.content);
+      } else {
+        console.log(
+          `[project] MR ${data.mergeRequestCreated ? 'created' : 'pushed'} `
+          + `${data.branch} -> ${data.selectedBranch}${data.mergeRequestUrl ? `: ${data.mergeRequestUrl}` : ''}`,
+        );
+      }
+      return;
+    }
     case 'set-skill': {
       const [projectId, skillId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
       if (!projectId || !skillId || Boolean(flags['skill-workspace']) !== Boolean(flags['skill-member'])) {

@@ -2,7 +2,7 @@
 
 import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
-import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ProjectGitCommitResponse, ProjectGitMergeRequestReadinessResponse, ProjectGitMergeRequestResponse, ProjectGitPushResponse, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
   Fragment,
   forwardRef,
@@ -62,6 +62,8 @@ import {
 } from './ProjectReferenceModal';
 import { WorkingDirPicker } from './WorkingDirPicker';
 import { GitBranchPicker } from './GitBranchPicker';
+import { GitCommitDialog } from './GitCommitDialog';
+import { GitMergeRequestDialog } from './GitMergeRequestDialog';
 import {
   DESIGN_TOOLBOX_ACTIONS,
   designToolboxActionBadge,
@@ -86,6 +88,16 @@ import {
 } from '../utils/inlineMentions';
 import { workspaceContextLinkedDir, workspaceContextLinkedDirs } from './workspace-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
+import {
+  checkProjectGitMergeRequest,
+  ProjectGitOperationError,
+  generateProjectGitCommitMessageDraft,
+  projectGitTaskBranch,
+  pullProjectGitBranch,
+  submitProjectGitCommit,
+  submitProjectGitMergeRequest,
+  submitProjectGitPush,
+} from '../state/project-git';
 import { currentWorkspaceAccountGeneration, useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
 import {
@@ -138,6 +150,8 @@ export interface StageAttachmentEventDetail {
 }
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
+
+type ProjectGitCheckingStep = 'fetching' | 'checking';
 
 interface TrackedWorkspaceLinkedDir {
   dir: string;
@@ -610,6 +624,12 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     }, [workspaceContext?.workspaceId]);
     const selectedProjectUnavailable = projectDeleted
       || (projectResourceAuthority === 'pending' && !workspaceContextLoading);
+    const activeGitWorkspace = Boolean(
+      projectId
+      && !selectedProjectUnavailable
+      && workspaceContext
+      && projectMetadata?.defaultGitBranch?.worktreeState === 'active',
+    );
     const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
     const [draft, setDraft] = useState(() => initialDraft ?? loadComposerDraft(draftStorageKey) ?? "");
@@ -669,6 +689,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [figmaModalOpen, setFigmaModalOpen] = useState(false);
     const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
+    const [pullBusy, setPullBusy] = useState(false);
+    const [commitBusy, setCommitBusy] = useState(false);
+    const [pushBusy, setPushBusy] = useState(false);
+    const [commitOpen, setCommitOpen] = useState(false);
+    const [commitChecking, setCommitChecking] = useState<ProjectGitCheckingStep | null>(null);
+    const [commitReadiness, setCommitReadiness] = useState<ProjectGitMergeRequestReadinessResponse | null>(null);
+    const [mergeRequestBusy, setMergeRequestBusy] = useState(false);
+    const [mergeRequestOpen, setMergeRequestOpen] = useState(false);
+    const [mergeRequestChecking, setMergeRequestChecking] = useState<ProjectGitCheckingStep | null>(null);
+    const [mergeRequestReadiness, setMergeRequestReadiness] = useState<ProjectGitMergeRequestReadinessResponse | null>(null);
     const [stagedVisualComments, setStagedVisualComments] = useState<ChatCommentAttachment[]>(
       () => restoredTransientDraft?.commentAttachments ?? [],
     );
@@ -2614,6 +2644,137 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onProjectMetadataChange?.(result);
     }
 
+    async function handlePullSelectedGitBranch() {
+      if (!projectId || !activeGitWorkspace || pullBusy) return;
+      const selectedBranch = projectMetadata?.defaultGitBranch?.branch;
+      setPullBusy(true);
+      try {
+        await pullProjectGitBranch(projectId, workspaceContext);
+        onShowToast?.(t('homeGitBranch.pullSuccess', { branch: selectedBranch ?? '' }));
+      } catch (error) {
+        onShowToast?.(error instanceof ProjectGitOperationError
+          ? t('homeGitBranch.pullFailed')
+          : userFacingError(error, t, 'homeGitBranch.pullFailed'));
+      } finally {
+        setPullBusy(false);
+      }
+    }
+
+    async function handleOpenProjectGitCommit() {
+      if (!projectId || !activeGitWorkspace || commitBusy) return;
+      setCommitOpen(true);
+      setCommitReadiness(null);
+      setCommitBusy(true);
+      setCommitChecking('fetching');
+      try {
+        await pullProjectGitBranch(projectId, workspaceContext);
+        setCommitChecking('checking');
+        const readiness = await checkProjectGitMergeRequest(
+          projectId,
+          workspaceContext,
+          { fetchRemote: false },
+        );
+        setCommitReadiness(readiness);
+        if (readiness.state !== 'needs-commit') {
+          setCommitOpen(false);
+          onShowToast?.(t('homeGitBranch.noCommitChanges'));
+        }
+      } catch (error) {
+        setCommitOpen(false);
+        onShowToast?.(userFacingError(error, t, 'homeGitBranch.commitFailed'));
+      } finally {
+        setCommitChecking(null);
+        setCommitBusy(false);
+      }
+    }
+
+    async function handlePushProjectGitBranch() {
+      if (!projectId || !activeGitWorkspace || pushBusy) return;
+      setPushBusy(true);
+      try {
+        const result = await submitProjectGitPush(projectId, workspaceContext);
+        handleProjectGitPushSubmitted(result);
+      } catch (error) {
+        onShowToast?.(userFacingError(error, t, 'homeGitBranch.pushFailed'));
+      } finally {
+        setPushBusy(false);
+      }
+    }
+
+    async function handleOpenProjectGitMergeRequest() {
+      if (!projectId || !activeGitWorkspace || mergeRequestBusy) return;
+      setMergeRequestOpen(true);
+      setMergeRequestReadiness(null);
+      setMergeRequestBusy(true);
+      setMergeRequestChecking('fetching');
+      try {
+        await pullProjectGitBranch(projectId, workspaceContext);
+        setMergeRequestChecking('checking');
+        const readiness = await checkProjectGitMergeRequest(
+          projectId,
+          workspaceContext,
+          { fetchRemote: false },
+        );
+        setMergeRequestReadiness(readiness);
+      } catch (error) {
+        setMergeRequestOpen(false);
+        onShowToast?.(userFacingError(error, t, 'homeGitBranch.mergeRequestFailed'));
+      } finally {
+        setMergeRequestChecking(null);
+        setMergeRequestBusy(false);
+      }
+    }
+
+    async function handleSubmitProjectGitCommit(message: string) {
+      if (!projectId || !activeGitWorkspace) throw new Error('git workspace is not active');
+      setCommitBusy(true);
+      try {
+        return await submitProjectGitCommit(
+          projectId,
+          { message },
+          workspaceContext,
+        );
+      } finally {
+        setCommitBusy(false);
+      }
+    }
+
+    async function handleSubmitProjectGitMergeRequest(description: string) {
+      if (!projectId || !activeGitWorkspace) throw new Error('git workspace is not active');
+      setMergeRequestBusy(true);
+      try {
+        return await submitProjectGitMergeRequest(
+          projectId,
+          { description },
+          workspaceContext,
+        );
+      } finally {
+        setMergeRequestBusy(false);
+      }
+    }
+
+    async function handleGenerateProjectGitCommitMessageDraft() {
+      if (!projectId || !activeGitWorkspace) throw new Error('git workspace is not active');
+      const draft = await generateProjectGitCommitMessageDraft(projectId, workspaceContext);
+      return draft.content;
+    }
+
+    function handleProjectGitCommitSubmitted(result: ProjectGitCommitResponse) {
+      onShowToast?.(t('homeGitBranch.commitSuccess', { count: result.changedFiles }));
+    }
+
+    function handleProjectGitMergeRequestSubmitted(result: ProjectGitMergeRequestResponse) {
+      onShowToast?.(result.pushed
+        ? (result.mergeRequestCreated
+          ? t('homeGitBranch.mergeRequestSuccess')
+          : t('homeGitBranch.mergeRequestPushed'))
+        : t('homeGitBranch.noMergeRequestChanges'));
+    }
+
+    function handleProjectGitPushSubmitted(result: ProjectGitPushResponse) {
+      onShowToast?.(t('homeGitBranch.pushSuccess', { branch: result.branch }));
+    }
+
     // Lexical drives every text change through this callback. `present` is the
     // entity list the editor's text currently references (MentionNodes plus
     // plain `@token`s matched against composerMentionEntities, deduped by
@@ -3582,10 +3743,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               workspaceName={workspaceContext?.workspaceName}
               workspaceContext={workspaceContext}
               placement="up"
-              readOnly={streaming}
-              onCopyFeedback={(copied) => {
-                onShowToast?.(copied ? t('homeGitBranch.copied') : t('homeGitBranch.copyFailed'));
-              }}
+              readOnly={streaming || conversationStarted}
+              showGitActions={activeGitWorkspace}
+              pullBusy={pullBusy || streaming}
+              commitBusy={commitBusy || streaming}
+              pushBusy={pushBusy || streaming}
+              mergeRequestBusy={mergeRequestBusy || streaming}
+              onPull={() => void handlePullSelectedGitBranch()}
+              onOpenCommit={() => void handleOpenProjectGitCommit()}
+              onPush={() => void handlePushProjectGitBranch()}
+              onOpenMergeRequest={() => void handleOpenProjectGitMergeRequest()}
               onChange={(value) => void setDefaultGitBranch(value)}
             />
           </div>
@@ -3610,6 +3777,36 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             skillId={detailsSkill.id}
             summary={detailsSkill.summary}
             onClose={() => setDetailsSkill(null)}
+          />
+        ) : null}
+        {activeGitWorkspace && projectId && projectMetadata?.defaultGitBranch && commitOpen ? (
+          <GitCommitDialog
+            projectId={projectId}
+            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
+            readiness={commitReadiness}
+            checking={commitChecking ?? undefined}
+            onClose={() => setCommitOpen(false)}
+            onSubmit={handleSubmitProjectGitCommit}
+            onGenerateDraft={handleGenerateProjectGitCommitMessageDraft}
+            onSubmitted={handleProjectGitCommitSubmitted}
+            onNothingToCommit={() => {
+              setCommitOpen(false);
+              onShowToast?.(t('homeGitBranch.noCommitChanges'));
+            }}
+          />
+        ) : null}
+        {activeGitWorkspace && projectId && projectMetadata?.defaultGitBranch && mergeRequestOpen ? (
+          <GitMergeRequestDialog
+            projectId={projectId}
+            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
+            sourceBranch={projectGitTaskBranch(projectId)}
+            targetBranch={projectMetadata.defaultGitBranch.branch}
+            readiness={mergeRequestReadiness}
+            checking={mergeRequestChecking ?? undefined}
+            onClose={() => setMergeRequestOpen(false)}
+            onSubmit={handleSubmitProjectGitMergeRequest}
+            onGenerateDraft={handleGenerateProjectGitCommitMessageDraft}
+            onSubmitted={handleProjectGitMergeRequestSubmitted}
           />
         ) : null}
         {projectId && workspaceContext && libraryPickerScope && openLibraryPickerScope === libraryPickerScope ? (

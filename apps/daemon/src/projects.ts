@@ -30,7 +30,10 @@ import {
   isPublicationGuardedArtifactKind,
 } from './artifacts/publication-guard.js';
 import { normalizeArtifactRuntimeImports } from './artifacts/runtime-compat.js';
-import { isIgnoredProjectDirName } from './project-ignored-dirs.js';
+import {
+  isIgnoredProjectDirName,
+  projectGitOutputPathspec,
+} from './project-ignored-dirs.js';
 import {
   isSandboxImportedProjectRootAllowed,
   isSandboxModeEnabled,
@@ -116,9 +119,9 @@ export function usesProjectGitWorktree(metadata?) {
     && metadata?.defaultGitBranch?.worktreeState !== 'pending';
 }
 
-// A Git-backed task has two roots: the outer root holds `.git` (a worktree
-// link into the daemon's bare cache), while project output lives below
-// `.hidesign/<projectId>` so it does not mix with unrelated repository files.
+// A Git-backed task has two roots: the outer root owns `.git` for its sparse
+// partial clone, while project output lives below `.hidesign/<projectId>` so
+// it does not mix with unrelated repository files.
 export function resolveProjectWorktreeRoot(projectsRoot, projectId, metadata?) {
   if (!isSafeId(projectId)) throw new Error('invalid project id');
   if (hasExternalProjectRoot(metadata)) {
@@ -182,8 +185,8 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
 export async function ensureProject(projectsRoot, projectId, metadata?) {
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   if (usesProjectGitWorktree(metadata)) {
-    // Only create the outer worktree root. `prepareProjectGitWorktree` owns
-    // attaching `.git` before the nested content directory is materialized.
+  // Only create the outer task root. `prepareProjectGitWorktree` owns
+  // attaching `.git` before the nested content directory is materialized.
     await mkdir(resolveProjectWorktreeRoot(projectsRoot, projectId, metadata), {
       recursive: true,
     });
@@ -315,6 +318,7 @@ export async function deleteProjectFolder(projectsRoot, projectId, name, metadat
     projectsRoot,
     projectId,
     metadata,
+    { includeDeletions: true },
   );
 }
 
@@ -1150,7 +1154,12 @@ export async function deleteProjectFile(projectsRoot, projectId, name, metadata?
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
   await unlink(file);
-  await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
+  await stageProjectGitWorktreeOutput(
+    projectsRoot,
+    projectId,
+    metadata,
+    { includeDeletions: true },
+  );
 }
 
 export async function renameProjectFile(projectsRoot, projectId, fromName, toName, metadata?) {
@@ -1220,6 +1229,7 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     projectsRoot,
     projectId,
     metadata,
+    { includeDeletions: true },
   );
 
   const st = await stat(targetPath);
@@ -1252,9 +1262,14 @@ async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
 
 async function hasProjectGitWorktreeChanges(
   worktreeRoot: string,
-  outputDir: string,
+  relativeOutputDir: string,
 ): Promise<boolean> {
-  const { stdout } = await execFileAsync('git', ['status', '--porcelain', '--', outputDir], {
+  const { stdout } = await execFileAsync('git', [
+    'status',
+    '--porcelain',
+    '--',
+    ...projectGitOutputPathspec(relativeOutputDir),
+  ], {
     cwd: worktreeRoot,
     timeout: PROJECT_GIT_STAGE_TIMEOUT_MS,
     windowsHide: true,
@@ -1262,10 +1277,11 @@ async function hasProjectGitWorktreeChanges(
   return stdout.trim().length > 0;
 }
 
-async function stageProjectGitWorktreeOutput(
+export async function stageProjectGitWorktreeOutput(
   projectsRoot: string,
   projectId: string,
   metadata: unknown,
+  options: { includeDeletions?: boolean } = {},
 ): Promise<void> {
   if (!usesProjectGitWorktree(metadata)) return;
 
@@ -1289,7 +1305,12 @@ async function stageProjectGitWorktreeOutput(
     await execFileAsync(
       'git',
       [
-        'add', '--all', '--', relativeOutputDir,
+        // Agents often clean up before producing the next revision. Do not turn
+        // that accidental output deletion into an intentional staged deletion;
+        // explicit daemon delete/rename APIs opt in.
+        'add', options.includeDeletions ? '--all' : '--no-all',
+        '--',
+        ...projectGitOutputPathspec(relativeOutputDir),
       ],
       {
         cwd: worktreeRoot,

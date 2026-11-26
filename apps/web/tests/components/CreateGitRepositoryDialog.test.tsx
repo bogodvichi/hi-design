@@ -69,6 +69,34 @@ describe('CreateGitRepositoryDialog', () => {
     });
 
     await screen.findByDisplayValue('main');
+    expect(screen.getByText('管理个人可用的 Git 仓库分支。')).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: '项目' })).toBeNull();
+    expect(screen.queryByText('所属项目')).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/git-refs')))
+      .toBe(false);
+  });
+
+  it('excludes the project scope for the default shared workspace', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [personalRepository] });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderDialog({
+      teamId: 'team-1',
+      isTeamProject: true,
+      workspaceName: 'Shared Space',
+      workspaceContext: {
+        ...workspaceContext,
+        isDefaultTeam: true,
+      } as WorkspaceCollabContext,
+    });
+
+    await screen.findByDisplayValue('main');
     expect(screen.queryByRole('tab', { name: '项目' })).toBeNull();
     expect(screen.queryByText('所属项目')).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/git-refs')))

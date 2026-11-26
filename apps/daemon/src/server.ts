@@ -97,7 +97,6 @@ import {
   activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
-  resolveDefaultGitCacheDir,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -375,6 +374,13 @@ import {
   shutdownCodexAppServers,
 } from './runtimes/codex-app-server.js';
 import {
+  PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
+  PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
+  findProjectOutputContainmentViolation,
+  findProjectOutputDestructiveCommandViolation,
+  resolveProjectOutputContainmentRoot,
+} from './runtimes/project-output-containment.js';
+import {
   CODEX_PROJECT_CONTEXT_VERSION,
   codexNeedsDangerFullAccessSandbox,
   codexOpenDesignShellEnvironmentArgs,
@@ -598,6 +604,7 @@ import {
   sanitizeName,
   sanitizePath,
   searchProjectFiles,
+  stageProjectGitWorktreeOutput,
   stageProjectDirsForDelete,
   resolveProjectFilePath,
   writeProjectFile,
@@ -1012,6 +1019,7 @@ import {
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerWorkspaceLibraryReferenceRoutes } from './routes/project/library-references.js';
 import { registerLibraryRevisionDraftRoutes } from './routes/project/library-revision-draft.js';
+import { registerProjectGitRoutes } from './routes/project/git.js';
 import {
   libraryExtensionAllowedOrigins,
   seedLibraryExtensionOrigins,
@@ -8888,6 +8896,10 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
     conversations: conversationDeps, validation: validationDeps, authorizeProjectRequest,
   });
+  registerProjectGitRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
+    validation: validationDeps, authorizeProjectRequest,
+  });
   app.post('/api/projects/:id/figma/import', (req, res) => {
     figmaUpload.single('file')(req, res, async (err) => {
       if (err) return sendMulterError(res, err);
@@ -11236,7 +11248,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               `[project-git-worktree] activation failed for ${projectId}`,
               error,
             );
-            throw new Error('Git worktree activation failed.');
+        throw new Error(
+          `Git workspace activation failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
           }
         }
         
@@ -11396,18 +11412,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
          linkedDirs.map((d) => `- \`${d}\``).join('\n')
        }`
      : '';
-   const defaultGitCacheDir = resolveDefaultGitCacheDir(
-      projectRecord?.metadata,
-      RUNTIME_DATA_DIR,
-   );
-   const defaultGitWorktreeRoot = projectRecord
-     && usesProjectGitWorktree(projectRecord.metadata)
-     ? resolveProjectWorktreeRoot(
-         PROJECTS_DIR,
-         projectRecord.id,
-         projectRecord.metadata,
-       )
-     : null;
+   const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
+      ? resolveProjectWorktreeRoot(
+        PROJECTS_DIR,
+        projectRecord.id,
+        projectRecord.metadata,
+      )
+      : null;
    const linkedDirectoryReferences = linkedDirsHint;
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
@@ -11829,6 +11840,14 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // no-project runs (packaged daemons / service launches do not start
     // their working directory from the workspace root).
     const effectiveCwd = cwd ?? PROJECT_ROOT;
+    const projectOutputContainmentRoot = cwd && projectRecord
+      ? await resolveProjectOutputContainmentRoot({
+          projectsRoot: PROJECTS_DIR,
+          projectId: projectRecord.id,
+          metadata: projectRecord.metadata,
+          cwd,
+        })
+      : null;
     const agentContextVersion = chatBody.executionSelection ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null]) : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
@@ -11994,6 +12013,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       try {
         previousOnFinalize?.();
       } finally {
+        if (projectOutputContainmentRoot && projectRecord) {
+          void stageProjectGitWorktreeOutput(
+            PROJECTS_DIR,
+            projectRecord.id,
+            projectRecord.metadata,
+          );
+        }
         resolveRunArtifactOutcomeBeforeFinish();
       }
     };
@@ -12003,8 +12029,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         skillsDir: SKILLS_DIR,
         linkedDirs,
       }),
-      ...(defaultGitCacheDir ? [defaultGitCacheDir] : []),
-      ...(defaultGitWorktreeRoot ? [defaultGitWorktreeRoot] : []),
+      ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -15003,6 +15028,64 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       scheduleForcedChildShutdown();
     }
 
+    let outputContainmentAbortFired = false;
+    function abortForProjectOutputContainment(violation: {
+      requestedPath: string;
+      resolvedPath: string;
+    }) {
+      if (outputContainmentAbortFired) return;
+      outputContainmentAbortFired = true;
+      send(
+        'error',
+        createSseErrorPayload(
+          PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
+          `Run terminated: deliverable path \`${violation.requestedPath}\` is outside ` +
+            'the managed project output directory. Write project outputs only under ' +
+            '`.hidesign/<projectId>/` in a managed Git workspace.',
+          { retryable: true },
+        ),
+      );
+      if (acpSession?.abort) {
+        try {
+          acpSession.abort();
+        } catch {
+          // ignore — best-effort
+        }
+      }
+      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
+      scheduleForcedChildShutdown();
+    }
+
+    let destructiveProjectCommandAbortFired = false;
+    function abortForDestructiveProjectCommand(violation: {
+      requestedCommand: string;
+      matchedOperation: string;
+    }) {
+      if (destructiveProjectCommandAbortFired) return;
+      destructiveProjectCommandAbortFired = true;
+      send(
+        'error',
+        createSseErrorPayload(
+          PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
+          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ` +
+            'Use git add, git commit, and git push only; do not clean, discard, or reset task output.',
+          {
+            details: { command: violation.requestedCommand },
+            retryable: true,
+          },
+        ),
+      );
+      if (acpSession?.abort) {
+        try {
+          acpSession.abort();
+        } catch {
+          // ignore — best-effort
+        }
+      }
+      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
+      scheduleForcedChildShutdown();
+    }
+
     // Feed a normalized agent event into the loop guard and act on a verdict.
     // Safe to call for every event; non-tool events are ignored. Emit the
     // `tool_loop` warning to the UI/CLI, and on a halt verdict tear the run
@@ -15034,6 +15117,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // follows the result that triggered it in the stream. (PR #3375 review:
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
+      const destructiveCommandViolation = projectOutputContainmentRoot
+        ? findProjectOutputDestructiveCommandViolation(ev)
+        : null;
+      if (destructiveCommandViolation) {
+        abortForDestructiveProjectCommand(destructiveCommandViolation);
+        return;
+      }
+      const containmentViolation = projectOutputContainmentRoot
+        ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
+        : null;
+      if (containmentViolation) {
+        abortForProjectOutputContainment(containmentViolation);
+        return;
+      }
       // Fold work-completeness signals (TodoWrite snapshot / truncation) off the
       // stream BEFORE the send, so run.lastTodoSnapshot / run.truncatedMidTurn are
       // set by the time finish() derives run.endedWithUnfinishedWork (#1247/#1060).
@@ -15041,6 +15138,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       noteFirstOutputEvent(ev);
       send('agent', ev);
       observeToolEventForLoop(ev);
+      if (ev?.type === 'tool_result' && projectOutputContainmentRoot && projectRecord) {
+        // The project file API stages its own writes; this covers tools that
+        // create deliverables directly in the managed output directory.
+        void stageProjectGitWorktreeOutput(
+          PROJECTS_DIR,
+          projectRecord.id,
+          projectRecord.metadata,
+        );
+      }
     }
 
     const sendAgentEvent = (ev) => {

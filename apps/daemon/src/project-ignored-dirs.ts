@@ -38,3 +38,15 @@ export function isIgnoredProjectDirName(name: unknown): boolean {
     normalized.startsWith('deriveddata-')
   );
 }
+
+/**
+ * Pathspec shared by every managed Git staging operation. File-version
+ * snapshots are local recovery data and must never enter an index, commit,
+ * push, or merge request.
+ */
+export function projectGitOutputPathspec(relativeOutputDir: string): string[] {
+  return [
+    `:(top,literal)${relativeOutputDir}`,
+    `:(top,exclude,literal)${relativeOutputDir}/.file-versions`,
+  ];
+}

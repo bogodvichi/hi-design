@@ -237,7 +237,9 @@ export function CreateGitRepositoryDialog({
   const canManageRepositories = activeScope === 'personal'
     || workspaceContext?.role === 'owner'
     || workspaceContext?.role === 'admin';
-  const supportsProjectScope = isTeamProject && workspaceContext?.isSharedSpace !== true;
+  const supportsProjectScope = isTeamProject
+    && workspaceContext?.isSharedSpace !== true
+    && workspaceContext?.isDefaultTeam !== true;
   const canRetryBranchFetch = Boolean(
     draftOpen
     && parsedDraft
@@ -651,7 +653,9 @@ export function CreateGitRepositoryDialog({
             {t('homeGitBranch.configure')}
           </DialogTitle>
           <DialogDescription id="create-git-repository-description">
-            {t('homeGitBranch.configureHint')}
+            {supportsProjectScope
+              ? t('homeGitBranch.configureHint')
+              : t('homeGitBranch.configureHintPersonal')}
           </DialogDescription>
         </div>
         <Button

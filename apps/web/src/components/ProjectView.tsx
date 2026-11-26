@@ -3690,6 +3690,13 @@ export function ProjectView({
 
     dispatchWorkspaceProjectCompleted({ projectId: project.id, status });
 
+    // A Git selection is activated during the run, but the project detail
+    // snapshot was fetched before activation. Refresh it once the run settles
+    // so the composer can expose the managed Pull/MR actions.
+    if (currentProject.metadata?.defaultGitBranch?.worktreeState !== 'active') {
+      void projectDetail.refresh().catch(() => {});
+    }
+
     const cfg = config.notifications ?? DEFAULT_NOTIFICATIONS;
     if (cfg.soundEnabled) {
       playSound(status === 'succeeded' ? cfg.successSoundId : cfg.failureSoundId);
@@ -3719,7 +3726,13 @@ export function ProjectView({
         });
       }
     }
-  }, [config.notifications, project.id, t]);
+  }, [
+    config.notifications,
+    currentProject.metadata?.defaultGitBranch?.worktreeState,
+    project.id,
+    projectDetail.refresh,
+    t,
+  ]);
 
   // Fire completion feedback from assistant run-status transitions rather than
   // from the local SSE listener state. A run can finish while its conversation

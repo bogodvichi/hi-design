@@ -222,6 +222,74 @@ export interface ProjectDefaultGitBranch {
 
 export type ProjectGitWorktreeState = 'pending' | 'switching' | 'active';
 
+export interface ProjectGitPullResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  upstreamCommit: string;
+  fetchedAt: string;
+}
+
+export interface ProjectGitCommitRequest {
+  message: string;
+}
+
+export interface ProjectGitCommitResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  commit: string;
+  changedFiles: number;
+}
+
+export type ProjectGitPushRequest = Record<string, never>;
+
+export interface ProjectGitPushResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  commit: string;
+  pushed: boolean;
+}
+
+export interface ProjectGitMergeRequestRequest {
+  /** Description for the merge request. Committing belongs to `/git/commit`. */
+  description: string;
+}
+
+export interface ProjectGitMergeRequestReadinessRequest {
+  /** Set to false when the selected upstream ref has just been fetched. */
+  fetchRemote?: boolean;
+}
+
+export interface ProjectGitMergeRequestResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  commit: string | null;
+  changedFiles: number;
+  pushed: boolean;
+  mergeRequestCreated: boolean;
+  mergeRequestUrl: string | null;
+}
+
+export type ProjectGitMergeRequestReadinessState = 'ready' | 'already-merged' | 'needs-commit';
+
+export interface ProjectGitMergeRequestReadinessResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  targetCommit: string;
+  state: ProjectGitMergeRequestReadinessState;
+  hasUncommittedChanges: boolean;
+  committedMessage: string | null;
+  aheadCommitCount: number;
+}
+
+export interface ProjectGitCommitMessageDraftResponse {
+  content: string;
+}
+
 export interface ProjectMetadata {
   /** Source-tracked copies of project-library materials already brought into this session. */
   libraryReferences?: import('./workspace-library.js').WorkspaceLibraryReference[];

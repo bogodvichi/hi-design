@@ -1975,6 +1975,32 @@ function normalizeProjectMetadataGitWorktreeState(
   };
 }
 
+function lockProjectMetadataDefaultGitBranch(
+  metadata: Record<string, unknown>,
+  existingMetadata: ProjectMetadata | null | undefined,
+): boolean {
+  const existingBranch = existingMetadata?.defaultGitBranch;
+  const existingWorktreeState = existingBranch?.worktreeState
+    ?? (existingBranch ? 'active' : undefined);
+  if (existingWorktreeState !== 'active') return true;
+
+  if (!('defaultGitBranch' in metadata)) {
+    // updateProject replaces metadata wholesale. Preserve the locked branch so
+    // unrelated metadata patches cannot silently detach the managed worktree.
+    metadata.defaultGitBranch = existingBranch;
+    return true;
+  }
+  if (metadata.defaultGitBranch == null) return false;
+  if (
+    typeof metadata.defaultGitBranch === 'object'
+    && isSameProjectGitBranchSelection(metadata.defaultGitBranch, existingBranch)
+  ) {
+    metadata.defaultGitBranch = existingBranch;
+    return true;
+  }
+  return false;
+}
+
 function markNewProjectGitWorktreePending(
   metadata: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -1996,15 +2022,10 @@ function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, un
   delete sourceMetadata.projectLocationId;
   delete sourceMetadata.fromTrustedPicker;
   delete sourceMetadata.orchestratorWorkspace;
-  if (
-    sourceMetadata.defaultGitBranch
-    && typeof sourceMetadata.defaultGitBranch === 'object'
-  ) {
-    sourceMetadata.defaultGitBranch = {
-      ...sourceMetadata.defaultGitBranch as Record<string, unknown>,
-      worktreeState: 'pending',
-    };
-  }
+  // A managed Git task owns its partial clone and task branch. A copy is a
+  // plain task: it receives files only and must not attach `.git`, reuse the
+  // source branch, or nest outputs under `.hidesign/<newProjectId>`.
+  delete sourceMetadata.defaultGitBranch;
   return {
     ...sourceMetadata,
     sourceProjectId: sourceProject.id,
@@ -6300,6 +6321,17 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // patching other metadata without ever losing their import root.
       if (patch.metadata === null) {
         const existing = getProject(db, req.params.id);
+        const lockedBranch = existing?.metadata?.defaultGitBranch;
+        const lockedBranchState = lockedBranch?.worktreeState
+          ?? (lockedBranch ? 'active' : undefined);
+        if (lockedBranchState === 'active') {
+          return sendApiError(
+            res,
+            400,
+            'BAD_REQUEST',
+            'metadata cannot be cleared while defaultGitBranch is locked',
+          );
+        }
         if (existing?.metadata?.strategyBinding) {
           return sendApiError(
             res,
@@ -6592,6 +6624,17 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           patch.metadata,
           patchProject?.metadata,
         );
+        if (!lockProjectMetadataDefaultGitBranch(
+          patch.metadata,
+          patchProject?.metadata,
+        )) {
+          return sendApiError(
+            res,
+            400,
+            'BAD_REQUEST',
+            'defaultGitBranch is locked after worktree creation',
+          );
+        }
       }
       const project = updateProject(db, req.params.id, patch);
       if (!project)
