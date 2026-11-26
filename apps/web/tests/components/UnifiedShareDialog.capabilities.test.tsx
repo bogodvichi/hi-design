@@ -276,8 +276,8 @@ describe('UnifiedShareDialog capabilities', () => {
 
   it('never exposes generation to a guest, even if the link has not been created', async () => {
     renderDialog({ canPublishToCommunity: false, canShareFile: false, canGenerateLink: false });
+    expect(await screen.findByText('暂无分享链接，请联系项目成员生成')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '生成链接' })).toBeNull();
-    expect(await screen.findByText('暂无分享链接，请联系团队成员生成')).toBeInTheDocument();
   });
 
   it('generates a shared-with-me link without owner workspace identity headers', async () => {

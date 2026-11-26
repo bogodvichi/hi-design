@@ -7,6 +7,8 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { URL } = require('node:url');
+const { WORKSPACE_OVERVIEW_SHARE_TARGET, workspaceOverviewPreparedHtmlPath } = require('../../../../packages/contracts/src/api/workspace-overview.ts');
+const { viewWorkspaceOverviewShare, serveWorkspaceOverviewShareFile } = require('../../utils/workspace-overview.ts');
 
 const Controller = require('egg').Controller;
 
@@ -307,6 +309,16 @@ class ShareLinkController extends Controller {
     return template.replace(marker, () => value);
   }
 
+  async _livePreview({ files, comments = [], overview }) {
+    let html = await fs.readFile(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), 'utf8');
+    html = this._replaceTemplateMarker(html, /\/\*LIVE_REVIEW\*\/false/, 'true');
+    html = this._replaceTemplateMarker(html, /\/\*COMMENTS_DATA\*\/\[\]/, '/*COMMENTS_DATA*/' + scriptJson(comments));
+    html = this._replaceTemplateMarker(html, /\/\*HTML_FILES_DATA\*\/\[\]/, '/*HTML_FILES_DATA*/' + scriptJson(files));
+    return overview
+      ? this._replaceTemplateMarker(html, /\/\*OVERVIEW_DATA\*\/null/, '/*OVERVIEW_DATA*/' + scriptJson(overview))
+      : html;
+  }
+
   _commentMemberIds(html) {
     const match = html.match(
       /var COMMENTS_DATA = \/\*COMMENTS_DATA\*\/(\[[\s\S]*?\]);\s*(?:var MEMBER_AVATARS|\(function)/
@@ -377,6 +389,25 @@ class ShareLinkController extends Controller {
     const workspaceId = body.workspace_id;
     const displayName = body.display_name || null;
     const publicBase = this._publicBase(body.public_base);
+
+    if (body.target_type === WORKSPACE_OVERVIEW_SHARE_TARGET) {
+      ctx.set('Cache-Control', 'no-store');
+      try {
+        const k = this.getKnex();
+        // The partial unique index gives each overview one URL, including concurrent generation.
+        const [link] = await k('share_links')
+          .insert({ id: crypto.randomUUID(), token: generateShortId(20), workspace_id: workspaceId, project_id: null })
+          .onConflict(k.raw('(workspace_id) WHERE project_id IS NULL'))
+          .merge({ workspace_id: workspaceId })
+          .returning('token');
+        ctx.body = ok({ token: link.token, url: this._shareBaseUrl(publicBase) + '/' + link.token });
+      } catch (err) {
+        ctx.logger.error('[hdw] overview share-link generate error:', err);
+        ctx.status = 503;
+        ctx.body = fail('SHARE_UNAVAILABLE');
+      }
+      return;
+    }
 
     if (!projectId || !workspaceId) {
       ctx.body = fail('project_id and workspace_id are required');
@@ -479,9 +510,9 @@ class ShareLinkController extends Controller {
       // 4. Rebuild the complete artifact tree for public static serving.
       await this._rebuildStaticProject(projectId, entries, entryMap);
 
-      // Process HTML entries and point the preview shell at their persisted
-      // locations instead of duplicating the full pages into shell blobs.
-      const htmlEntries = entries.filter(e => /\.html?$/i.test(e.path));
+      // Use persisted page URLs and keep the overview-only copies out of task links.
+      const htmlEntries = entries.filter(e => /\.html?$/i.test(e.path)
+        && !e.path.startsWith(workspaceOverviewPreparedHtmlPath('')));
       if (htmlEntries.length === 0) {
         ctx.body = fail('No HTML files found in the project manifest');
         return;
@@ -599,8 +630,14 @@ class ShareLinkController extends Controller {
       const k = this.getKnex();
       const row = await k('share_links').where({ token }).first();
       if (!row) {
+        ctx.set('Cache-Control', 'no-store');
         ctx.status = 404;
         ctx.body = { error: 'not_found', message: 'Share link not found' };
+        return;
+      }
+
+      if (row.project_id === null) {
+        await viewWorkspaceOverviewShare(ctx, k, row, data => this._livePreview(data));
         return;
       }
 
@@ -613,14 +650,7 @@ class ShareLinkController extends Controller {
       const data = await blobStore.readBlob(row.html_digest);
       let sourceHtml = data.toString('utf-8');
       const preview = readPreviewData(sourceHtml);
-      if (preview) {
-        sourceHtml = await fs.readFile(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), 'utf8');
-        sourceHtml = this._replaceTemplateMarker(sourceHtml, /\/\*LIVE_REVIEW\*\/false/, 'true');
-        sourceHtml = this._replaceTemplateMarker(sourceHtml, /\/\*COMMENTS_DATA\*\/\[\]/,
-          '/*COMMENTS_DATA*/' + scriptJson(preview.comments));
-        sourceHtml = this._replaceTemplateMarker(sourceHtml, /\/\*HTML_FILES_DATA\*\/\[\]/,
-          '/*HTML_FILES_DATA*/' + scriptJson(preview.files));
-      }
+      if (preview) sourceHtml = await this._livePreview(preview);
       sourceHtml = sourceHtml.replace(/(\/blobs\/[0-9a-f]{64})(?![0-9a-f])/g, '$1?share_token=' + encodeURIComponent(token));
       const memberIds = this._commentMemberIds(sourceHtml);
       const avatars = await this._memberAvatarMap(k, row.workspace_id, memberIds);
@@ -640,22 +670,30 @@ class ShareLinkController extends Controller {
     }
   }
 
+  async overviewFile() {
+    const { ctx } = this;
+    const k = this.getKnex();
+    await serveWorkspaceOverviewShareFile(ctx, k);
+  }
+
   // ---- Get existing link: GET /hdw/api/share-link ----
   async get() {
     const { ctx } = this;
     const projectId = ctx.query.project_id;
     const publicBase = this._publicBase(ctx.query.public_base);
+    const isOverview = ctx.query.target_type === WORKSPACE_OVERVIEW_SHARE_TARGET;
 
-    if (!projectId) {
+    if (!isOverview && !projectId) {
       ctx.body = fail('project_id is required');
       return;
     }
 
     try {
       const k = this.getKnex();
-      const row = await k('share_links')
-        .where({ project_id: projectId })
-        .first();
+      if (isOverview) ctx.set('Cache-Control', 'no-store');
+      const row = await k('share_links').where(isOverview
+        ? { workspace_id: ctx.query.workspace_id, project_id: null }
+        : { project_id: projectId }).first();
 
       if (!row) {
         ctx.body = ok(null);
@@ -680,17 +718,19 @@ class ShareLinkController extends Controller {
   async revoke() {
     const { ctx } = this;
     const projectId = ctx.query.project_id;
+    const isOverview = ctx.query.target_type === WORKSPACE_OVERVIEW_SHARE_TARGET;
 
-    if (!projectId) {
+    if (!isOverview && !projectId) {
       ctx.body = fail('project_id is required');
       return;
     }
 
     try {
       const k = this.getKnex();
-      const deleted = await k('share_links')
-        .where({ project_id: projectId })
-        .del();
+      if (isOverview) ctx.set('Cache-Control', 'no-store');
+      const deleted = await k('share_links').where(isOverview
+        ? { workspace_id: ctx.query.workspace_id, project_id: null }
+        : { project_id: projectId }).del();
 
       if (deleted === 0) {
         ctx.body = fail('Share link not found');

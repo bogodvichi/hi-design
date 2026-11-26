@@ -1,4 +1,5 @@
 -- hidesign 全量重建脚本
+-- 源: hidesign @ 10.15.68.104:5432
 -- 目标数据库结构以 2026-11-20 的实际 public schema 快照为准。
 -- 仅用于空库或明确允许重建的隔离环境；不包含业务初始化数据。
 
@@ -308,11 +309,11 @@ CREATE TABLE public.resources (
 CREATE TABLE public.share_links (
     id text NOT NULL,
     token text NOT NULL,
-    project_id text NOT NULL,
+    project_id text,
     workspace_id text NOT NULL,
-    resource_id text NOT NULL,
-    version_id text NOT NULL,
-    html_digest text NOT NULL,
+    resource_id text,
+    version_id text,
+    html_digest text,
     display_name text,
     created_at timestamp with time zone NOT NULL DEFAULT now(),
     updated_at timestamp with time zone NOT NULL DEFAULT now(),
@@ -644,6 +645,8 @@ CREATE INDEX idx_resources_workspace
     WHERE deleted_at IS NULL;
 CREATE INDEX idx_share_links_project
     ON public.share_links USING btree (workspace_id, project_id);
+CREATE UNIQUE INDEX idx_share_links_workspace_overview
+    ON public.share_links (workspace_id) WHERE project_id IS NULL;
 CREATE INDEX idx_share_links_token
     ON public.share_links USING btree (token);
 CREATE INDEX idx_team_projects_folder_stable

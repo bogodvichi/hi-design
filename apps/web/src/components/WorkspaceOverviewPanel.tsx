@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
-import { validOverviewPath, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
+import { validOverviewPath, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
 import { previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { useT } from '../i18n';
@@ -46,6 +46,7 @@ interface OverviewPanelProps {
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
   onOpenSource?: (taskId: string, name: string, file?: string) => void;
+  onRole?: (role: CollabMemberRole) => void;
 }
 
 export function WorkspaceOverviewPanel(props: OverviewPanelProps) {
@@ -53,7 +54,7 @@ export function WorkspaceOverviewPanel(props: OverviewPanelProps) {
   return <ConnectedOverview key={scope} {...props} />;
 }
 
-function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, onOpenSource }: OverviewPanelProps) {
+function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, onOpenSource, onRole }: OverviewPanelProps) {
   const t = useT();
   const [state, setState] = useState<WorkspaceOverviewResponse | null>(null);
   const [error, setError] = useState(false);
@@ -87,6 +88,9 @@ function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspac
       window.removeEventListener('focus', refresh);
     };
   }, [workspaceId, reload]);
+
+  const role = state?.role;
+  useEffect(() => { if (role) onRole?.(role); }, [role, onRole]);
 
   const persist = useCallback(async (next: OverviewSession) => {
     if (!state || saving.current) throw new Error('UNAVAILABLE');

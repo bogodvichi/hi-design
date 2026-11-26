@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
 import { isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
+import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -433,8 +433,8 @@ const SUBCOMMAND_MAP = {
   doctor: runDoctor,
   config: runConfig,
   models: runModelConnections,
-  'project-overview': args => runWorkspaceOverviewCli(args, libraryDaemonUrl),
   library: runLibrary,
+  'project-overview': args => runWorkspaceOverviewCli(args, libraryDaemonUrl),
   'project-library': args => runWorkspaceLibraryCli(args, libraryDaemonUrl),
  figma: runFigma,
  'shared-space': runSharedSpace,
@@ -1089,7 +1089,7 @@ function printRootHelp() {
   od [--port <n>] [--host <addr>] [--no-open]
       Start the local daemon and open the web UI.
 
-  od project-overview <list|sources|save|preview> --workspace <id> [--json]
+  od project-overview <list|sources|save|preview|share <create|get|revoke>> --workspace <id> [--json]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 

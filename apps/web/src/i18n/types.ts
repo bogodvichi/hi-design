@@ -5712,6 +5712,13 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.runtimePreviewUnavailable': string;
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;
+  'workspaceOverview.shareTitle': string;
+  'workspaceOverview.shareHint': string;
+  'workspaceOverview.shareLoadFailed': string;
+  'workspaceOverview.revokeShare': string;
+  'workspaceOverview.revokeShareHint': string;
+  'workspaceOverview.shareRevoked': string;
+  'workspaceOverview.shareRevokeFailed': string;
   'workspaceOverview.newFolder': string;
   'workspaceOverview.defaultFolderName': string;
   'workspaceOverview.rootDropHint': string;

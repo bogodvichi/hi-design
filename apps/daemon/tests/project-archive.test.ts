@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { workspaceOverviewPreparedHtmlPath } from '@open-design/contracts';
+import { bindTaskDependency } from '../src/artifacts/task-dependencies.js';
 
 import {
   buildProjectArchive,
@@ -213,6 +215,43 @@ describe('buildProjectArchive', () => {
     const sourceZip = await JSZip.loadAsync(await collectStream(selected.stream));
     expect(await sourceZip.file('unbuilt/index.html')?.async('string')).toBe(source);
     expect(sourceZip.file('unbuilt/package.json')).not.toBeNull();
+  });
+
+  it.each(['HTML', 'JavaScript', 'CSS'])('publishes a standalone overview preview for a runtime dependency reached through %s', async (entryType) => {
+    const dir = path.join(projectsRoot, projectId);
+    const runtime = '.od-resources/fixture';
+    await mkdir(path.join(dir, runtime), { recursive: true });
+    await writeFile(path.join(dir, runtime, 'app.js'), 'export const label = "fixture runtime";');
+    await writeFile(path.join(dir, runtime, 'theme.css'), 'body { color: rebeccapurple; }');
+    await writeFile(path.join(dir, 'entry.js'), 'import { label } from "./helper.js"; document.body.textContent = label;');
+    await writeFile(path.join(dir, 'helper.js'), `export { label } from "./${runtime}/app.js";`);
+    await writeFile(path.join(dir, 'entry.css'), '@import "./helper.css";');
+    await writeFile(path.join(dir, 'helper.css'), `@import "./${runtime}/theme.css";`);
+    const source = entryType === 'HTML' ? `<script type="module" src="./${runtime}/app.js"></script>`
+      : entryType === 'JavaScript' ? '<script type="module" src="./entry.js"></script>'
+        : '<link rel="stylesheet" href="./entry.css">';
+    await writeFile(path.join(dir, 'index.html'), source);
+    const unrelated = `<!-- ${runtime}/app.js --> <p>Unrelated page</p>`;
+    await writeFile(path.join(dir, 'unrelated.html'), unrelated);
+    const binding = await bindTaskDependency(dir, runtime, ['app.js', 'theme.css']);
+    const metadata = { runtimeDependencies: [{ ...binding, source: {
+      provider: 'static-web', baseUrl: 'https://fixture.invalid/', revision: binding.digest, manifest: binding.files,
+    } }] };
+    const publication = await prepareProjectPublicationFiles(projectsRoot, projectId, metadata, path.join(projectsRoot, 'publications'), {
+      dependencyAccess: { identity: () => 'fixture', authorize: async () => true },
+    });
+    if (!publication) throw new Error('Expected a prepared preview publication');
+    try {
+      expect(await readFile(path.join(publication.dir, 'index.html'), 'utf8')).toBe(source);
+      const prepared = await readFile(path.join(publication.dir, workspaceOverviewPreparedHtmlPath('index.html')), 'utf8');
+      expect(prepared).toContain(entryType === 'CSS' ? 'rebeccapurple' : 'data:text/javascript');
+      expect(prepared).not.toContain(`src="./${runtime}/app.js"`);
+      await expect(readFile(path.join(publication.dir, runtime, 'app.js'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(path.join(publication.dir, 'unrelated.html'), 'utf8')).toBe(unrelated);
+      await expect(readFile(path.join(publication.dir, workspaceOverviewPreparedHtmlPath('unrelated.html')))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await publication.dispose();
+    }
   });
 
   it('rejects path traversal in root', async () => {

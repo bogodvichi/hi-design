@@ -56,11 +56,12 @@ class CommentController extends Controller {
   async review() {
     const { ctx } = this;
     const link = ctx.state.reviewLink;
+    const overview = ctx.state.overviewReview;
     ctx.params.teamId = link.workspace_id;
-    ctx.params.projectId = link.project_id;
+    ctx.params.projectId = overview?.projectId ?? link.project_id;
     const actor = ctx.state.reviewActor || this.reviewGuest(link);
-    const scope = { team_id: link.workspace_id, project_id: link.project_id };
-    const published = await reviewScope(link.html_digest);
+    const scope = { team_id: ctx.params.teamId, project_id: ctx.params.projectId };
+    const published = overview ? { filePaths: new Set([overview.filePath]), snapshotIds: new Set() } : await reviewScope(link.html_digest);
     if (!published) ctx.throw(404, 'SHARE_CONTENT_NOT_FOUND');
     const { filePaths, snapshotIds } = published;
 

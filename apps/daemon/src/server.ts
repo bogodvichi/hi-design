@@ -3919,9 +3919,15 @@ export async function startServer({
     resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
     prepareProjectFiles: async projectId => {
       const project = getProject(db, projectId);
-      if (project?.metadata?.applicationPreviewVersion !== 1 || project.metadata.baseDir) return null;
+      const metadata = project?.metadata;
+      if (metadata?.baseDir || (metadata?.applicationPreviewVersion !== 1 && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'))) return null;
       if (!prepareRuntimePublication) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Task publication preparation is not ready');
-      return prepareRuntimePublication(projectId);
+      try {
+        return await prepareRuntimePublication(projectId);
+      } catch (error) {
+        if (metadata?.applicationPreviewVersion === 1 || !(error instanceof TaskDependencyError)) throw error;
+        return null;
+      }
     },
    describeProject: describeCollabProject,
    // The uedro (羽点) review binding lives on the local `workspace_projects`

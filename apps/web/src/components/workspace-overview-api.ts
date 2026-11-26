@@ -1,10 +1,15 @@
 import {
+  WORKSPACE_OVERVIEW_SHARE_API_PATH,
+  WORKSPACE_OVERVIEW_SHARE_TARGET,
   workspaceOverviewApiPath,
   type WorkspaceOverviewResponse,
   type WorkspaceOverviewSaveRequest,
+  type WorkspaceOverviewShareLink,
+  type WorkspaceOverviewShareTarget,
   type WorkspaceOverviewSource,
   type WorkspaceOverviewSourceNode,
 } from '@open-design/contracts';
+import { fetchHdwSharePublicBase } from '../lib/hdw-share';
 import type { OverviewSource } from './workspace-overview-model';
 
 async function overviewRequest<T>(url: string, init?: RequestInit): Promise<T> {
@@ -37,6 +42,36 @@ export const loadOverviewSourceNodes = (workspaceId: string, signal: AbortSignal
 
 export const loadOverviewFiles = (workspaceId: string, taskId: string, signal: AbortSignal) =>
   overviewRequest<{ sources: WorkspaceOverviewSource[] }>(`${workspaceOverviewApiPath(workspaceId)}/sources/${encodeURIComponent(taskId)}`, { signal });
+
+const shareTarget = (workspaceId: string): WorkspaceOverviewShareTarget => ({
+  target_type: WORKSPACE_OVERVIEW_SHARE_TARGET,
+  workspace_id: workspaceId,
+});
+
+async function shareRequest<T>(url: string, init: RequestInit): Promise<T> {
+  const payload = await overviewRequest<{ code: number; data: T; error?: string }>(url, init);
+  if (payload.code !== 0) throw new Error(payload.error ?? 'UNAVAILABLE');
+  return payload.data;
+}
+
+export async function loadOverviewShare(workspaceId: string, signal: AbortSignal) {
+  const params = new URLSearchParams({ ...shareTarget(workspaceId), public_base: await fetchHdwSharePublicBase(signal) });
+  return shareRequest<WorkspaceOverviewShareLink | null>(`${WORKSPACE_OVERVIEW_SHARE_API_PATH}?${params}`, { signal });
+}
+
+export async function generateOverviewShare(workspaceId: string) {
+  const target = { ...shareTarget(workspaceId), public_base: await fetchHdwSharePublicBase() };
+  return shareRequest<WorkspaceOverviewShareLink>(`${WORKSPACE_OVERVIEW_SHARE_API_PATH}/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(target),
+  });
+}
+
+export async function revokeOverviewShare(workspaceId: string) {
+  const params = new URLSearchParams({ ...shareTarget(workspaceId) });
+  await shareRequest<{ deleted: true }>(`${WORKSPACE_OVERVIEW_SHARE_API_PATH}?${params}`, { method: 'DELETE' });
+}
 
 export function overviewSourceToView(source: WorkspaceOverviewSource): OverviewSource {
   return { ...source, kind: 'hidesign', conversationId: source.taskId, conversation: source.conversation ?? source.taskId };

@@ -15,7 +15,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
-import { TASK_RUNTIME_ARCHIVE_PATH } from '@open-design/contracts';
+import { TASK_RUNTIME_ARCHIVE_PATH, workspaceOverviewPreparedHtmlPath } from '@open-design/contracts';
 import {
   inferLegacyManifest,
   parsePersistedManifest,
@@ -33,6 +33,7 @@ import {
 } from './artifacts/publication-guard.js';
 import { normalizeArtifactRuntimeImports } from './artifacts/runtime-compat.js';
 import { resolveBuiltPreviewDocument, resolveBuiltPreviewHtml } from './artifacts/built-preview.js';
+import { bundleStandaloneHtml, StandaloneHtmlExportError } from './artifacts/standalone-html.js';
 import { APPLICATION_BUILD_RECEIPT, captureApplicationBuildSources, prepareApplicationBuild, verifyApplicationBuildBytes } from './artifacts/application-build.js';
 import { taskRuntimeArchiveManifest } from './artifacts/task-dependency-archive.js';
 import { assertDependencyReadable, assertDependencyWritable, checkTaskDependencyAccess, collectDependencyArchiveEntries, dependencyForPath, TaskDependencyError, verifyDependencyBytes } from './artifacts/task-dependencies.js';
@@ -810,21 +811,65 @@ export async function copyPreparedApplicationBuilds(sourceDir, targetDir, source
 /** Share source and its selected builds. Receivers acquire runtime resources
  * using their own authority, rather than receiving an author's resource grant. */
 export async function prepareProjectPublicationFiles(projectsRoot, projectId, metadata, scratchRoot, options?) {
-  if (metadata?.applicationPreviewVersion !== 1 || metadata?.baseDir) return null;
+  const dependencies = (metadata?.runtimeDependencies ?? []).filter(binding => binding.kind === 'runtime');
+  const preparesApplications = metadata?.applicationPreviewVersion === 1;
+  const preparesHtml = dependencies.length > 0 && dependencies.every(binding => binding.source);
+  if ((!preparesApplications && !preparesHtml) || metadata?.baseDir) return null;
   const source = resolveProjectDir(projectsRoot, projectId, metadata);
   const entries = [];
   await collectArchiveEntries(source, '', entries);
-  const dependencies = (metadata?.runtimeDependencies ?? []).filter(binding => binding.kind === 'runtime');
   if (dependencies.some(binding => !binding.source)) {
     throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Shared runtime resources require a recoverable fixed source');
   }
-  const { authority } = await collectDependencyArchiveEntries(source, entries, dependencies,
+  const { entries: runtimeEntries, authority } = await collectDependencyArchiveEntries(source, entries, dependencies,
     options?.dependencyAccess, options?.recoverDependency);
   const builds = await collectPreparedApplicationBuildEntries(source, entries.map(entry => entry.relPath), metadata, entries);
+  const previews = [];
+  if (preparesHtml) {
+    const assets = new Map([...entries, ...runtimeEntries].map(entry => [entry.relPath, entry]));
+    const runtimePaths = new Set(runtimeEntries.map(entry => entry.relPath));
+    const capture = async entry => {
+      const content = entry.content ?? await readFile(await resolveSafeReal(source, entry.relPath));
+      verifyDependencyBytes(entry.relPath, Buffer.from(content), dependencies);
+      entry.content = content;
+      return content;
+    };
+    for (const entry of entries) {
+      if (!/\.html?$/i.test(entry.relPath)) continue;
+      const html = (await capture(entry)).toString('utf8');
+      let usesRuntime = false;
+      try {
+        const preview = await bundleStandaloneHtml({
+          entryPath: entry.relPath,
+          html,
+          readAsset: async name => {
+            const asset = assets.get(name);
+            if (!asset) return null;
+            return {
+              mime: mimeFor(name),
+              size: asset.size,
+              read: async () => {
+                const content = Buffer.from(await capture(asset));
+                if (runtimePaths.has(name)) usesRuntime = true;
+                return content;
+              },
+            };
+          },
+        });
+        if (usesRuntime) {
+          previews.push({ relPath: workspaceOverviewPreparedHtmlPath(entry.relPath), content: preview.html });
+        }
+      } catch (error) {
+        if (!(error instanceof StandaloneHtmlExportError)) throw error;
+        // The ordinary source still publishes when a standalone preview cannot be prepared.
+      }
+    }
+  }
+  if (!preparesApplications && previews.length === 0) return null;
   await mkdir(scratchRoot, { recursive: true });
   const dir = await mkdtemp(path.join(scratchRoot, 'publication-'));
   try {
-    for (const entry of [...entries, ...builds]) {
+    for (const entry of [...entries, ...builds, ...previews]) {
       const target = path.join(dir, entry.relPath);
       await mkdir(path.dirname(target), { recursive: true });
       const content = entry.content ?? await readFile(entry.fullPath);
