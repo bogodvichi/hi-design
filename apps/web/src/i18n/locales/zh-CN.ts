@@ -6088,8 +6088,6 @@ export const zhCN: Dict = {
   "workspaceOverview.ungroupFolder": "取消文件夹",
   "workspaceOverview.removeFolder": "删除",
   "workspaceOverview.removeReference": "删除引用",
-  "workspaceOverview.folderTitle": "在目录中组织成果物",
-  "workspaceOverview.folderHint": "选择左侧文件查看预览，或为当前目录关联成果物",
   "workspaceOverview.emptyTitle": "暂无成果物",
   "workspaceOverview.emptyHint": "从会话中选取成果物，关联到这里",
   "workspaceOverview.action.reference": "新建成果物引用",

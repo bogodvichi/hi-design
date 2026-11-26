@@ -133,6 +133,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
   const session = optimistic ?? data;
   const { items, sources } = session;
   const [selectedId, setSelectedId] = useState(items.find(item => item.kind === 'reference')?.id ?? '');
+  const [lastPreviewId, setLastPreviewId] = useState('');
   const [expanded, setExpanded] = useState(new Set(items.filter(item => item.kind === 'folder').map(item => item.id)));
   const [query, setQuery] = useState('');
   const [action, setAction] = useState<Action | null>(null);
@@ -148,15 +149,24 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
   const menuRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
   const selected = items.find(item => item.id === selectedId);
-  const source = sources.find(candidate => candidate.id === selected?.sourceId);
-  const sourcePending = loadCatalog && optimistic !== null && selected?.kind === 'reference'
-    && !data.items.some(item => item.id === selected.id && item.sourceId === selected.sourceId);
+  const folderSelected = selected?.kind === 'folder';
+  const previewItem = folderSelected ? items.find(item => item.id === lastPreviewId) : selected;
+  const source = sources.find(candidate => candidate.id === previewItem?.sourceId);
+  const sourcePending = loadCatalog && optimistic !== null && previewItem?.kind === 'reference'
+    && !data.items.some(item => item.id === previewItem.id && item.sourceId === previewItem.sourceId);
+  const canPreview = source && source.preview !== 'unsupported' && !sourcePending;
+  const showPreview = !folderSelected || canPreview;
+  const displayedReferenceId = selected?.kind === 'reference' && canPreview ? selected.id : undefined;
+  useEffect(() => {
+    if (displayedReferenceId) setLastPreviewId(displayedReferenceId);
+  }, [displayedReferenceId]);
+
   const previewFor = (item?: OverviewItem, file?: OverviewSource) => {
     if (item?.kind !== 'reference' || !file?.preview || !file.path) return null;
     return { itemId: item.id, source: file, path: file.path,
       key: JSON.stringify([item.id, file.id, file.path, file.updatedAt, file.publishedVersion, canEdit, canOpenSource, previewGeneration]) };
   };
-  const activePreview = sourcePending ? null : previewFor(selected, source);
+  const activePreview = showPreview && !sourcePending ? previewFor(previewItem, source) : null;
   const retainedItem = retainedPreview && items.find(item => item.id === retainedPreview.itemId);
   const cachedPreview = retainedItem && previewFor(retainedItem, sources.find(file => file.id === retainedItem.sourceId));
   const warmPreview = cachedPreview?.key === retainedPreview?.key ? cachedPreview : null;
@@ -392,13 +402,13 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
         <div className={styles.directoryFooter} data-root-drop-target={dropTarget && !dropTarget.placement && dropTarget.parentId === null || undefined}>{draggingId ? t('workspaceOverview.rootDropHint') : t('workspaceOverview.count', { n: items.filter(item => item.kind === 'reference').length })}</div>
       </aside>
       <section className={styles.preview} aria-label={t('workspaceOverview.preview')}>
-        {selected && <header className={styles.previewHeader}>
-          <div className={styles.previewHeading}><h2>{selected.name}</h2>{status(selected, true)}</div>
+        {showPreview && previewItem && <header className={styles.previewHeader}>
+          <div className={styles.previewHeading}><h2>{previewItem.name}</h2>{status(previewItem, true)}</div>
           {source && <div className={styles.metadata}>
             <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.owningTask')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource()}>{source.conversation}</Button></span>
             <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.originalFileName')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource(source.path)}>{source.name}</Button></span>
           </div>}
-          <Button variant="ghost" size="icon" className={`${styles.headerMore} od-tooltip`} aria-label={t('workspaceOverview.more', { name: selected.name })} title={t('nextStep.more')} data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom" aria-haspopup="menu" onClick={event => openMenu(selected, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
+          <Button variant="ghost" size="icon" className={`${styles.headerMore} od-tooltip`} aria-label={t('workspaceOverview.more', { name: previewItem.name })} title={t('nextStep.more')} data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom" aria-haspopup="menu" onClick={event => openMenu(previewItem, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
         </header>}
         <div className={styles.stage}>
           {previews.map(preview => preview && <div key={preview.key} className={styles.livePreview} hidden={preview.key !== activePreview?.key}>
@@ -406,11 +416,11 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
               context={workspaceContext} active={active && preview.key === activePreview?.key} generation={previewGeneration}
               onRuntimeLoaded={expiresAt => setRetainedPreview({ itemId: preview.itemId, key: preview.key, expiresAt })} />
           </div>)}
-          {!activePreview && (sourcePending ? <OverviewPreviewLoading />
+          {showPreview && !activePreview && (sourcePending ? <OverviewPreviewLoading />
             : source?.html ? <OverviewHtmlPreview key={source.id} html={source.html} name={source.name} />
             : source ? <div className={styles.document}><div className={styles.documentType}><Icon name={SOURCE_ICONS[source.kind]} size={22} />{sourceName(source.kind)}</div><h3>{source.name}</h3><pre>{source.text}</pre></div>
-              : <div className={styles.empty}><div className={styles.emptyIcon}><Icon name={selected?.kind === 'folder' ? 'folder' : 'file'} size={28} /></div><h3>{t(loadCatalog && selected?.kind === 'reference' ? 'workspaceOverview.sourceUnavailable' : selected?.kind === 'folder' ? 'workspaceOverview.folderTitle' : 'workspaceOverview.emptyTitle')}</h3><p>{t(loadCatalog && selected?.kind === 'reference' ? 'workspaceOverview.sourceUnavailableHint' : selected?.kind === 'folder' ? 'workspaceOverview.folderHint' : 'workspaceOverview.emptyHint')}</p>
-                <Button aria-disabled={!canEdit} onClick={() => selected?.kind === 'reference' ? begin({ kind: 'associate', item: selected }) : begin({ kind: 'reference', parentId: selected?.id ?? null })}><Icon name="link" size={16} />{t('workspaceOverview.associate')}</Button>
+              : <div className={styles.empty}><div className={styles.emptyIcon}><Icon name="file" size={28} /></div><h3>{t(loadCatalog && previewItem?.kind === 'reference' ? 'workspaceOverview.sourceUnavailable' : 'workspaceOverview.emptyTitle')}</h3><p>{t(loadCatalog && previewItem?.kind === 'reference' ? 'workspaceOverview.sourceUnavailableHint' : 'workspaceOverview.emptyHint')}</p>
+                <Button aria-disabled={!canEdit} onClick={() => previewItem?.kind === 'reference' ? begin({ kind: 'associate', item: previewItem }) : begin({ kind: 'reference', parentId: null })}><Icon name="link" size={16} />{t('workspaceOverview.associate')}</Button>
               </div>)}
         </div>
       </section>

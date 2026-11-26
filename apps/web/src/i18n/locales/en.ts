@@ -5654,8 +5654,6 @@ export const en: Dict = {
   "workspaceOverview.ungroupFolder": "Ungroup folder",
   "workspaceOverview.removeFolder": "Delete",
   "workspaceOverview.removeReference": "Remove reference",
-  "workspaceOverview.folderTitle": "Organize your deliverables",
-  "workspaceOverview.folderHint": "Select a file to preview, or link a deliverable in this folder.",
   "workspaceOverview.emptyTitle": "No deliverable yet",
   "workspaceOverview.emptyHint": "Choose a deliverable from a conversation and link it here.",
   "workspaceOverview.action.reference": "New reference",

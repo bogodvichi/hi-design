@@ -66,6 +66,43 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('project overview frontend', () => {
+  it('keeps the last deliverable preview while a folder is selected', () => {
+    const demo = createOverviewDemo(name => en[name]);
+    sessions.set(JSON.stringify([identity.account, workspaceId]), {
+      ...demo,
+      items: [...demo.items, { id: 'unsupported-ref', name: 'Unpreviewable file', kind: 'reference', parentId: null, sourceId: 'unsupported', linkedAt: 0 }],
+      sources: [...demo.sources, { ...demo.sources[0]!, id: 'unsupported', preview: 'unsupported' }],
+    });
+    render(view());
+    const preview = within(screen.getByRole('region', { name: 'Deliverable preview' }));
+    select('Mobile interaction design');
+    const frame = preview.getByTitle('project-details.html');
+    fireEvent.load(frame);
+
+    select('Desktop');
+    expect(screen.getByRole('treeitem', { name: 'Desktop' }).getAttribute('aria-selected')).toBe('true');
+    expect(preview.getByRole('heading', { name: 'Mobile interaction design' })).toBeTruthy();
+    expect(preview.getByTitle('project-details.html')).toBe(frame);
+    expect(preview.queryByText('Organize your deliverables')).toBeNull();
+
+    select('Design guidelines');
+    select('Unpreviewable file');
+    select('Desktop');
+    expect(preview.getByRole('heading', { name: 'Design guidelines' })).toBeTruthy();
+    expect(preview.getByRole('heading', { name: 'design-guidelines.md' })).toBeTruthy();
+  });
+
+  it('leaves the preview blank when selecting a folder before any deliverable is available', () => {
+    const demo = createOverviewDemo(name => en[name]);
+    sessions.set(JSON.stringify([identity.account, workspaceId]), { ...demo, items: demo.items.filter(item => item.kind === 'folder') });
+    render(view());
+
+    select('Desktop');
+    const preview = within(screen.getByRole('region', { name: 'Deliverable preview' }));
+    expect(preview.queryByRole('heading')).toBeNull();
+    expect(preview.queryByRole('button')).toBeNull();
+  });
+
   it('shows loading and reuses native scrollbar styles in isolated previews after switching files', () => {
     const { container } = render(<>{view()}<NativeScrollbars /></>);
     const globalStyles = document.head.querySelector('[data-od-native-scrollbars-style]')!.textContent;
