@@ -94,6 +94,7 @@ import {
   previewIframeKeepAliveKey,
   useIframeKeepAlivePool,
 } from '../../src/components/IframeKeepAlivePool';
+import { WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
 import type { InspectOverrideMap } from '../../src/components/FileViewer';
 import type { LiveArtifact, LiveArtifactWorkspaceEntry, PreviewComment, ProjectFile } from '../../src/types';
 import { I18nProvider } from '../../src/i18n';
@@ -1572,7 +1573,7 @@ describe('FileViewer SVG artifacts', () => {
     expect(sourceMarkup).not.toContain('<img');
   });
 
-  it('keeps a URL-loaded preview iframe alive while the viewer unmounts and remounts', () => {
+  it.each([true, false])('keeps a URL-loaded preview iframe alive while the viewer unmounts and remounts (state-preserving move=%s)', preserve => {
     const file = baseFile({
       name: 'page.html',
       path: 'page.html',
@@ -1587,9 +1588,13 @@ describe('FileViewer SVG artifacts', () => {
         exports: ['html'],
       },
     });
+    const coveredAtMount: boolean[] = [];
 
     function Shell() {
       const [visible, setVisible] = useState(true);
+      useLayoutEffect(() => {
+        if (visible) coveredAtMount.push(screen.queryByTestId('artifact-preview-first-load') !== null);
+      }, [visible]);
       return (
         <IframeKeepAliveProvider>
           <button type="button" onClick={() => setVisible((next) => !next)}>
@@ -1609,24 +1614,170 @@ describe('FileViewer SVG artifacts', () => {
       );
     }
 
-    const { container } = render(<Shell />);
+    const originalMove = Object.getOwnPropertyDescriptor(Element.prototype, 'moveBefore');
+    const moveBefore = vi.fn(function (this: Element, node: Node, child: Node | null) {
+      expect(this.isConnected && node.isConnected).toBe(true);
+      this.insertBefore(node, child);
+    });
+    Object.defineProperty(Element.prototype, 'moveBefore', { configurable: true, value: preserve ? moveBefore : undefined });
+    try {
+      const { container } = render(<Shell />);
+      const firstFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      const firstSrc = firstFrame.getAttribute('src');
+      expect(firstSrc).toContain('/api/projects/project-1/raw/page.html?v=1710000000&r=0&');
+      expect(coveredAtMount).toEqual([true]);
+      fireEvent.load(firstFrame);
 
-    const firstFrame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
-    expect(firstFrame.getAttribute('src')).toContain('/api/projects/project-1/raw/page.html?v=1710000000&r=0&odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewEpoch=');
-    const firstSrc = firstFrame.getAttribute('src');
+      fireEvent.click(screen.getByRole('button', { name: 'Leave project' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Leave project' }));
+      expect(screen.queryByTestId('artifact-preview-frame')).toBeNull();
+      expect(screen.getByTestId('home-view')).toBeTruthy();
+      expect(container.querySelector('.iframe-keep-alive-pool iframe')).toBe(firstFrame);
 
-    expect(screen.queryByTestId('artifact-preview-frame')).toBeNull();
-    expect(screen.getByTestId('home-view')).toBeTruthy();
-    const parkedFrame = container.querySelector<HTMLIFrameElement>('.iframe-keep-alive-pool iframe');
-    expect(parkedFrame).toBe(firstFrame);
-    expect(parkedFrame?.getAttribute('src')).toBe(firstFrame.getAttribute('src'));
+      fireEvent.click(screen.getByRole('button', { name: 'Return project' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Return project' }));
+      expect(moveBefore).toHaveBeenCalledTimes(preserve ? 2 : 0);
+      expect(screen.getByTestId('artifact-preview-frame')).toBe(firstFrame);
+      expect(firstFrame.getAttribute('src')).toBe(firstSrc);
+      if (!preserve) {
+        expect(screen.getByTestId('artifact-preview-first-load')).toBeTruthy();
+        fireEvent.load(firstFrame);
+      }
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+    } finally {
+      if (originalMove) Object.defineProperty(Element.prototype, 'moveBefore', originalMove);
+      else Reflect.deleteProperty(Element.prototype, 'moveBefore');
+    }
+  });
 
-    expect(screen.getByTestId('artifact-preview-frame')).toBe(firstFrame);
-    expect(firstFrame.getAttribute('src')).toBe(firstSrc);
+  it('reuses the loaded overview iframe when opening a task and toggling its editing and comment panels', async () => {
+    const context = teamWorkspaceContext();
+    const file = baseFile({ name: 'published.html', path: 'published.html', mime: 'text/html', kind: 'html' });
+    const html = '<main><h1>Published preview heading</h1></main>';
+    const scopedUrl = '/api/projects/shared-task/preview/published-scope/published.html';
+    const overviewUrl = '/api/hdw/api/workspaces/ws-1/overview';
+    const overview = { revision: 1, folderSequence: 0, role: 'member', canEdit: false,
+      items: [{ id: 'ref', name: 'Page', kind: 'reference', parentId: null, sourceId: 'source', linkedAt: 1 }],
+      sources: [{ id: 'source', taskId: 'shared-task', name: file.name, path: file.name, fileKind: 'html', preview: 'html', publishedVersion: 2, updatedAt: 1 }] };
+    let overviewRequests = 0;
+    let finishValidation!: (response: Response) => void;
+    const validation = new Promise<Response>(resolve => { finishValidation = resolve; });
+    let finishSourceRead!: (response: Response) => void;
+    const sourceRead = new Promise<Response>(resolve => { finishSourceRead = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === overviewUrl) return ++overviewRequests === 2 ? validation : Response.json(overview);
+      if (url.includes('publishedVersion=2')) return Response.json({ url: scopedUrl, file: file.name, expiresAt: Date.now() + 60_000,
+        csp: "sandbox allow-scripts; default-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'none'; base-uri 'none'",
+        iframeSandbox: 'allow-scripts', publishedEntryRevision: { mtime: file.mtime, size: file.size } });
+      if (url === `${scopedUrl}?document=source`) {
+        return new Response(html, { headers: { 'content-type': 'text/plain' } });
+      }
+      if (url.includes(`/raw/${file.name}`)) return sourceRead.then(response => response.clone());
+      return Response.json({ files: [], deployments: [] });
+    }));
+    const originalMove = Object.getOwnPropertyDescriptor(Element.prototype, 'moveBefore');
+    Object.defineProperty(Element.prototype, 'moveBefore', { configurable: true, value: function (this: Element, node: Node, before: Node | null) { this.insertBefore(node, before); } });
+    sessionStorage.setItem('open-design:auth-session', JSON.stringify({ version: 1, username: 'published-preview-member' }));
+    let openTask!: () => void;
+    const renderSurface = (task: boolean) => <IframeKeepAliveProvider>
+      <WorkspaceOverviewPanel active={!task} workspaceId={context.workspaceId} workspaceContext={context} onOpenSource={() => openTask()} />
+      {task && <FileViewer projectId="shared-task" projectKind="prototype" file={file}
+        previewRunActive={false} onManualEditExitHandlerChange={() => {}} />}
+    </IframeKeepAliveProvider>;
+    try {
+      const view = renderWithProjectWorkspace(renderSurface(false), context);
+      const frame = await screen.findByTitle(file.name);
+      const srcDoc = frame.getAttribute('srcdoc');
+      expect(srcDoc).toContain('data-od-edit-bridge');
+      expect(srcDoc).toContain('data-od-comment-bridge');
+      expect(srcDoc).toContain(scopedUrl);
+      expect(srcDoc).toContain("connect-src 'none'");
+      fireEvent.load(frame);
+
+      openTask = () => view.rerender(<CollabProvider value={projectWorkspaceCollabValue(context)}>{renderSurface(true)}</CollabProvider>);
+      fireEvent.click(screen.getByRole('button', { name: file.name }));
+      expect(view.container.querySelector('.viewer-body > .viewer-loading')).toBeNull();
+      expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      await act(async () => finishSourceRead(new Response(html, { headers: { 'content-type': 'text/html' } })));
+      await act(async () => finishValidation(Response.json(overview)));
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      fireEvent.click(screen.getByRole('tab', { name: 'Code' }));
+      expect(frame.closest('.iframe-keep-alive-pool')).not.toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: 'Preview' }));
+      await waitFor(() => expect(screen.getByTestId('artifact-preview-frame')).toBe(frame));
+      const post = vi.spyOn((frame as HTMLIFrameElement).contentWindow!, 'postMessage');
+      const panels = [
+        ['chrome-comment-panel-toggle', 'od:comment-mode'],
+        ['manual-edit-mode-toggle', 'od-edit-mode'],
+      ] as const;
+      for (const [id, type] of panels) {
+        const toggle = screen.getByTestId(id);
+        for (const pressed of ['true', 'false']) {
+          fireEvent.click(toggle);
+          await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe(pressed));
+          expect(post).toHaveBeenCalledWith(expect.objectContaining({ type, enabled: pressed === 'true' }), '*');
+          expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+          expect(frame.getAttribute('srcdoc')).toBe(srcDoc);
+          expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+          expect(screen.getByTestId('artifact-preview-frame-srcdoc').getAttribute('srcdoc')).not.toContain('Published preview heading');
+        }
+      }
+    } finally {
+      cleanup();
+      sessionStorage.removeItem('open-design:auth-session');
+      if (originalMove) Object.defineProperty(Element.prototype, 'moveBefore', originalMove);
+      else Reflect.deleteProperty(Element.prototype, 'moveBefore');
+    }
+  });
+
+  it('keeps the task preview document when opening and closing Edit and Comment', async () => {
+    const context = teamWorkspaceContext();
+    const file = baseFile({ name: 'task-toolbar.html', path: 'task-toolbar.html', mime: 'text/html', kind: 'html' });
+    const overview = { revision: 1, folderSequence: 0, role: context.role, canEdit: false, items: [], sources: [{
+      id: 'source', taskId: 'toolbar-task', name: file.name, path: file.name,
+      fileKind: 'html', preview: 'html', publishedVersion: 2, updatedAt: 1,
+    }] };
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/overview')) return Response.json(overview);
+      if (url.includes('publishedVersion=2')) return Response.json({
+        url: `/api/projects/toolbar-task/preview/published-scope/${file.name}`,
+        file: file.name,
+        iframeSandbox: 'allow-scripts',
+        expiresAt: Date.now() + 60_000,
+      });
+      if (url.includes(`/raw/${file.name}`)) return new Response('<!doctype html><html><body><main>Task toolbar</main></body></html>');
+      return Response.json({ files: [], deployments: [] });
+    }));
+    sessionStorage.setItem('open-design:auth-session', JSON.stringify({ version: 1, username: 'task-toolbar-member' }));
+    try {
+      renderWithProjectWorkspace(<FileViewer projectId="toolbar-task" projectKind="prototype" file={file}
+        onManualEditExitHandlerChange={() => {}} />, context);
+      const frame = await waitFor(() => {
+        const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+        expect(active.src.includes('/preview/published-scope/') || active.srcdoc.includes('Task toolbar')).toBe(true);
+        return active;
+      });
+      fireEvent.load(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      const { src, srcdoc } = frame;
+
+      for (const id of ['chrome-comment-panel-toggle', 'manual-edit-mode-toggle']) {
+        const toggle = screen.getByTestId(id);
+        for (const pressed of ['true', 'false']) {
+          fireEvent.click(toggle);
+          await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe(pressed));
+          expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+          expect(frame.src).toBe(src);
+          expect(frame.srcdoc).toBe(srcdoc);
+          expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+        }
+      }
+    } finally {
+      sessionStorage.removeItem('open-design:auth-session');
+    }
   });
 
   it('reuses a cached HTML source across ordinary viewer remounts until the file version changes', async () => {

@@ -93,6 +93,7 @@ function formatJoinedDate(dateStr: string): string {
 }
 
 interface Props {
+ active?: boolean;
  teamId?: string;
  tab?: string;
  onInvite?: () => void;
@@ -117,7 +118,7 @@ interface Props {
   ) => Promise<void> | void;
 }
 
-export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
+export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
   const t = useT();
   const routeTab = tab === 'library' || tab === 'deliverables' || tab === 'members' ? tab : 'projects';
   const [activeTab, setActiveTab] = useState<TeamTab>(routeTab);
@@ -624,13 +625,15 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
-            {teamId ? (
-              <WorkspaceOverviewPanel
-                workspaceId={teamId}
-                workspaceName={title}
-                workspaceKind={teamWorkspaceContext?.workspaceKind}
-              />
-            ) : null}
+            {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
+              onOpenSource={(taskId, name, file) => {
+                if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
+                void onOpenProject?.(taskId, file, {
+                  name, workspaceId: teamId, workspaceMemberId: teamWorkspaceContext.workspaceMemberId,
+                  authoritative: true, workspaceContext: teamWorkspaceContext,
+                });
+              }}
+            /> : null}
             {deliverablesFullscreen ? (
               <>
                 {showDeliverablesEscHint ? (

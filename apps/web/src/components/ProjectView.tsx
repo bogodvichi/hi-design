@@ -300,6 +300,7 @@ import {
 } from './Theater';
 import { useIframeKeepAlivePool } from './IframeKeepAlivePool';
 import { invalidateHtmlSourceSnapshotProject } from './html-source-snapshot-cache';
+import { invalidatePublishedReadonlyPreview, PUBLISHED_READONLY_PREVIEW_KEY } from './published-readonly-preview';
 import {
   decideAutoOpenAfterWrite,
   selectAutoOpenProducedArtifact,
@@ -4485,6 +4486,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const refreshPreviewCommentsRef = useRef<(() => Promise<void>) | null>(null);
   const handleProjectEvent = useCallback((evt: ProjectEvent) => {
    if (evt.type === 'file-changed') {
+     invalidatePublishedReadonlyPreview(project.id);
      iframeKeepAlivePool.evictProject(project.id);
      invalidateHtmlSourceSnapshotProject(project.id);
      coalescedFileChangedRefresh();
@@ -4691,7 +4693,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
   useEffect(() => {
     if (previousPromptContextSignatureRef.current === activePromptContextSignature) return;
     previousPromptContextSignatureRef.current = activePromptContextSignature;
-    iframeKeepAlivePool.evictProject(project.id, { includeActive: true });
+    iframeKeepAlivePool.evictMatching(entry => entry.projectId === project.id
+      && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
   }, [activePromptContextSignature, iframeKeepAlivePool, project.id]);
 
   // When the URL points at a specific file, fire an open request so the
@@ -11969,6 +11972,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onRefreshFiles={refreshFileWorkspace}
           isDeck={isDeck}
           streaming={currentConversationActionDisabled}
+          previewRunActive={currentConversationStreaming || currentConversationHasActiveRun}
           commentQueueOnSend={commentQueueOnSend}
           commentSendDisabled={currentConversationQueueDisabled}
           openRequest={openRequest}

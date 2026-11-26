@@ -8870,6 +8870,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           return;
         }
         setProjectPreviewHeaders(res);
+        if (req.query.document === 'source' && /^text\/html(?:;|$)/iu.test(file.mime)) {
+          res.type('text/plain').send(file.buffer);
+          return;
+        }
         res.type(file.mime).send(applyUrlPreviewBridgesToHtml(file.buffer, file.mime, ['scroll', 'selection', 'snapshot', 'observability', 'scrollbars']));
         return;
       }

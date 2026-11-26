@@ -1,17 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeScrollbars } from '@open-design/components';
-import { WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
+import { OverviewContent, WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
+import { en } from '../../src/i18n/locales/en';
+import { createOverviewDemo } from './fixtures/workspace-overview-demo';
 import { I18nProvider } from '../../src/i18n';
 import { TooltipLayer } from '../../src/components/TooltipLayer';
-import { OVERVIEW_DEMO_REVISION, writeOverviewSession } from '../../src/components/workspace-overview-model';
+import type { OverviewSession } from '../../src/components/workspace-overview-model';
 
 const identity = vi.hoisted(() => ({ account: 'overview-user' }));
 vi.mock('../../src/auth/auth', async original => ({ ...await original<typeof import('../../src/auth/auth')>(), getStoredUsername: () => identity.account }));
 let sequence = 0;
 let workspaceId: string;
-function view(id = workspaceId) { return <I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId={id} workspaceName="Product workspace" /></I18nProvider>; }
+const sessions = new Map<string, OverviewSession>();
+function view(id = workspaceId) {
+  const key = JSON.stringify([identity.account, id]);
+  const data = sessions.get(key) ?? createOverviewDemo(name => en[name]);
+  return <I18nProvider initial="en"><OverviewContent key={key} workspaceId={id} workspaceName="Product workspace"
+    data={data} canEdit onCommit={next => { sessions.set(key, next); }} /></I18nProvider>;
+}
 function select(name: string) { fireEvent.click(within(screen.getByRole('treeitem', { name })).getByText(name)); }
 function menu(name: string, action: string) {
   fireEvent.click(within(screen.getByRole('treeitem', { name })).getByRole('button', { name: `More actions for ${name}` }));
@@ -49,6 +57,7 @@ function chooseSourceLocation(name: string) {
 
 
 beforeEach(() => {
+  sessions.clear();
   workspaceId = `overview-${++sequence}`;
   identity.account = 'overview-user';
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Overview must not call a backend'); }));
@@ -56,7 +65,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('project overview frontend', () => {
-  it('reuses global native scrollbar styles inside isolated previews after switching files', () => {
+  it('shows loading and reuses native scrollbar styles in isolated previews after switching files', () => {
     const { container } = render(<>{view()}<NativeScrollbars /></>);
     const globalStyles = document.head.querySelector('[data-od-native-scrollbars-style]')!.textContent;
     for (const name of ['Project workspace', 'Mobile interaction design']) {
@@ -68,6 +77,9 @@ describe('project overview frontend', () => {
       expect(preview.querySelector('h1')).not.toBeNull();
       expect(preview.querySelector('script')).toBeNull();
       expect(frame.getAttribute('sandbox')).toBe('');
+      expect(screen.getByRole('status', { name: 'Loading…' })).toBeTruthy();
+      fireEvent.load(frame);
+      expect(screen.queryByRole('status')).toBeNull();
     }
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -111,7 +123,7 @@ describe('project overview frontend', () => {
   });
 
   it('keeps project folders separate from overview aliases and shows All types only for one task', () => {
-    writeOverviewSession(JSON.stringify([identity.account, `${workspaceId}-other`, OVERVIEW_DEMO_REVISION]), { items: [], sourceNodes: [
+    sessions.set(JSON.stringify([identity.account, `${workspaceId}-other`]), { items: [], sourceNodes: [
       { id: 'outside-task', parentId: null, name: 'Outside task', kind: 'conversation' },
     ], sources: [
       { id: 'outside', name: 'Other project file.html', conversationId: 'outside-task', conversation: 'Outside task', kind: 'hidesign', fileKind: 'html', updatedAt: 1 },
@@ -561,7 +573,7 @@ describe('project overview frontend', () => {
     render(view());
     expect(screen.queryByRole('combobox')).toBeNull();
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search files or folders' }), { target: { value: 'unknown' } });
-    expect(screen.getByText(/No results/)).toBeTruthy();
+    expect(screen.getByText('No matching files or folders.')).toBeTruthy();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Mobile' } });
     expect(screen.getAllByRole('treeitem')).toHaveLength(5);
     expect(screen.getByRole('treeitem', { name: 'Module 1 · Product design' })).toBeTruthy();
@@ -612,4 +624,197 @@ describe('project overview frontend', () => {
     expect(screen.queryByRole('treeitem', { name: 'Only in this project' })).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
   });
+});
+
+
+describe('connected project overview', () => {
+  const url = '/api/hdw/api/workspaces/overview-live/overview';
+  const item = { id: 'ref', kind: 'reference', parentId: null, name: 'Home page', sourceId: 'source', linkedAt: 1 };
+  const source = { id: 'source', taskId: 'task', conversation: 'Homepage task', name: 'index.html',
+    path: 'pages/index.html', updated: true, updatedAt: 10000, fileKind: 'html', preview: 'html' };
+  function connected(onOpenSource = vi.fn()) {
+    return <I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="overview-live" onOpenSource={onOpenSource} /></I18nProvider>;
+  }
+
+  it('loads source content, uses the referenced file base, and persists a rename across remount', async () => {
+    let items = [item];
+    let revision = 1;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (input === url && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        expect(body.revision).toBe(revision);
+        items = body.items;
+        revision++;
+      }
+      if (input === url) return Response.json({ items, revision, role: 'admin', canEdit: true, folderSequence: 0, sources: [source] });
+      if (input === `${url}/references/ref/content/pages/index.html`) return new Response('<base href="https://invalid.test/"><link href="layout.css" rel="stylesheet"><main>Live preview</main>');
+      throw new Error(String(input));
+    });
+    const open = vi.fn();
+    const first = render(connected(open));
+    await screen.findByRole('treeitem', { name: 'Home page' });
+    const frame = await screen.findByTitle('index.html');
+    await waitFor(() => expect(frame.getAttribute('srcdoc')).toContain('/references/ref/content/pages/index.html'));
+    expect(frame.getAttribute('srcdoc')).not.toContain('invalid.test');
+    expect(frame.getAttribute('sandbox')).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'index.html' }));
+    expect(open).toHaveBeenCalledWith('task', 'Homepage task', 'pages/index.html');
+    fireEvent.doubleClick(row('Home page'));
+    const input = screen.getByRole('textbox', { name: 'Rename' });
+    fireEvent.change(input, { target: { value: 'Renamed reference' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(revision).toBe(2));
+    first.unmount();
+    render(connected());
+    await screen.findByRole('treeitem', { name: 'Renamed reference' });
+  });
+
+  it('previews a newly linked HTML file after the reference is saved', async () => {
+    const state = { items: [], revision: 0, role: 'admin', canEdit: true, folderSequence: 0, sources: [] };
+    let finishSave!: (response: Response) => void;
+    const saving = new Promise<Response>(resolve => { finishSave = resolve; });
+    let savedItems: unknown[] = [];
+    let persisted = false;
+    const preview = vi.fn(() => persisted
+      ? new Response('<main>Linked page</main>')
+      : Response.json({ error: 'NOT_FOUND' }, { status: 404 }));
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (input === url && init?.method === 'PUT') {
+        savedItems = JSON.parse(String(init.body)).items;
+        return saving;
+      }
+      if (input === url) return Response.json(state);
+      if (input === `${url}/sources`) return Response.json({ nodes: [{ id: 'task', name: 'Homepage task', kind: 'conversation', parentId: null }] });
+      if (input === `${url}/sources/task`) return Response.json({ sources: [source] });
+      if (String(input).endsWith('/content/pages/index.html')) return preview();
+      throw new Error(String(input));
+    });
+
+    render(connected());
+    fireEvent.click(await screen.findByRole('button', { name: 'New reference' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /index.html/ }));
+    await act(async () => { save(); });
+    expect(within(screen.getByRole('region', { name: 'Deliverable preview' })).getByRole('status', { name: 'Loading…' })).toBeTruthy();
+    await act(async () => {
+      persisted = true;
+      finishSave(Response.json({ ...state, items: savedItems, revision: 1, sources: [source] }));
+    });
+
+    const frame = screen.getByTitle('index.html');
+    expect(frame.getAttribute('srcdoc')).toContain('Linked page');
+    expect(preview).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('previews an HTML module with a scoped task URL when available (%s)', async available => {
+    const scopedUrl = '/api/projects/task/preview/test-scope/pages/index.html';
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (input === url) return Response.json({ items: [item], revision: 1, role: 'admin', canEdit: true, folderSequence: 0, sources: [source] });
+      if (input === `${url}/references/ref/content/pages/index.html`) {
+        return new Response('<div id="app" v-cloak></div><script type="module" src="./app.js"></script>');
+      }
+      if (input === '/api/projects/task/preview-url?file=pages%2Findex.html') {
+        return available ? Response.json({ url: scopedUrl }) : new Response(null, { status: 404 });
+      }
+      throw new Error(String(input));
+    });
+
+    render(connected());
+    if (available) {
+      const frame = await screen.findByTitle('index.html');
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(new URL(frame.getAttribute('src')!, window.location.href).pathname).toBe(scopedUrl);
+      expect(screen.getByRole('status', { name: 'Loading…' })).toBeTruthy();
+      fireEvent.load(frame);
+      expect(screen.queryByRole('status')).toBeNull();
+    } else {
+      expect(await screen.findByText('Could not load the dependencies for this page.')).toBeTruthy();
+      expect(screen.queryByTitle('index.html')).toBeNull();
+      expect(screen.queryByRole('status')).toBeNull();
+    }
+  });
+
+  it('reuses a loaded runtime preview when switching back and reloads it after a task file change', async () => {
+    const events = new EventTarget();
+    vi.stubGlobal('EventSource', class {
+      addEventListener = events.addEventListener.bind(events);
+      close() {}
+    });
+    const details = { ...item, id: 'details', name: 'Details', sourceId: 'details-source' };
+    const detailsSource = { ...source, id: details.sourceId, name: 'details.html', path: 'pages/details.html' };
+    const loadScope = vi.fn(() => Response.json({ url: '/api/projects/task/preview/test-scope/pages/index.html' }));
+    vi.mocked(fetch).mockImplementation(async input => {
+      if (input === url) return Response.json({ items: [item, details], revision: 1, role: 'admin', canEdit: true, folderSequence: 0, sources: [source, detailsSource] });
+      if (input === `${url}/references/ref/content/pages/index.html`) return new Response('<script type="module" src="./app.js"></script>');
+      if (input === `${url}/references/details/content/pages/details.html`) return new Response('<main>Details</main>');
+      if (input === '/api/projects/task/preview-url?file=pages%2Findex.html') return loadScope();
+      throw new Error(String(input));
+    });
+
+    render(connected());
+    const frame = await screen.findByTitle('index.html');
+    fireEvent.load(frame);
+    select('Details');
+    await screen.findByTitle('details.html');
+    expect(frame.isConnected).toBe(true);
+    expect(frame.closest('[hidden]')).not.toBeNull();
+    select('Home page');
+    expect(screen.getByTitle('index.html')).toBe(frame);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(loadScope).toHaveBeenCalledTimes(1);
+
+    act(() => { events.dispatchEvent(new MessageEvent('file-changed', {
+      data: JSON.stringify({ type: 'file-changed', path: 'pages/app.js', kind: 'change' }),
+    })); });
+    expect(await screen.findByTitle('index.html')).not.toBe(frame);
+    expect(loadScope).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['member', 'guest'])('shows disabled management controls for a %s without writing', async role => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ items: [], revision: 0, role, canEdit: false, folderSequence: 0, sources: [] }));
+    render(connected());
+    const folder = await screen.findByRole('button', { name: 'New folder' });
+    expect(screen.getByText('This directory is empty.')).toBeTruthy();
+    expect(screen.queryByText(/No results/)).toBeNull();
+    expect(folder.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(folder);
+    fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('loads files per selected task and saves references from two tasks together', async () => {
+  const url = '/api/hdw/api/workspaces/multi-task/overview';
+  const state = { items: [], sources: [], role: 'admin', canEdit: true, folderSequence: 0, revision: 0 };
+  const saves: unknown[] = [];
+  vi.mocked(fetch).mockImplementation(async (input, init) => {
+    if (input === url && init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body));
+      saves.push(body);
+      return Response.json({ ...state, items: body.items, revision: 1 });
+    }
+    if (input === url) return Response.json(state);
+    if (input === `${url}/sources`) return Response.json({ nodes: ['Desktop', 'Mobile'].map((name, index) => ({
+      id: `task-${index}`, name, kind: 'conversation', parentId: null,
+    })) });
+    for (const [task, name] of [['task-0', 'desktop.css'], ['task-1', 'mobile.css']]) {
+      if (input === `${url}/sources/${task}`) return Response.json({ sources: [{
+        id: `source-${task}`, taskId: task, name, path: name, fileKind: 'stylesheet', updated: false, updatedAt: 1000, preview: 'text',
+      }] });
+    }
+    throw new Error(String(input));
+  });
+  render(<I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="multi-task" /></I18nProvider>);
+  fireEvent.click(await screen.findByRole('button', { name: 'New reference' }));
+  const desktop = await screen.findByRole('checkbox', { name: /desktop.css/ });
+  fireEvent.click(desktop);
+  chooseSourceLocation('Mobile');
+  expect(screen.queryByRole('checkbox', { name: /desktop.css/ })).toBeNull();
+  fireEvent.click(await screen.findByRole('checkbox', { name: /mobile.css/ }));
+  save();
+  await waitFor(() => expect(saves).toHaveLength(1));
+  expect(saves[0]).toMatchObject({ revision: 0, items: [
+    { name: 'desktop.css', sourceId: 'source-task-0' },
+    { name: 'mobile.css', sourceId: 'source-task-1' },
+  ] });
 });

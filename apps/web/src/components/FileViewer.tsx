@@ -318,6 +318,7 @@ import {
   previewIframeKeepAliveKey,
   useIframeKeepAlivePool,
 } from './IframeKeepAlivePool';
+import { invalidatePublishedReadonlyPreview, usePublishedReadonlyPreview } from './published-readonly-preview';
 
 import type {
   ChatCommentAttachment,
@@ -1824,6 +1825,7 @@ interface Props {
   filesRefreshKey?: number;
   isDeck?: boolean;
   streaming?: boolean;
+  previewRunActive?: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
@@ -1904,6 +1906,7 @@ function FileViewerContent({
   filesRefreshKey = 0,
   isDeck,
   streaming,
+  previewRunActive = Boolean(streaming),
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
@@ -1998,6 +2001,7 @@ function FileViewerContent({
         filesRefreshKey={filesRefreshKey}
         isDeck={rendererMatch.renderer.id === 'deck-html'}
         streaming={Boolean(streaming)}
+        previewRunActive={previewRunActive}
         commentQueueOnSend={commentQueueOnSend}
         commentSendDisabled={commentSendDisabled}
         previewComments={previewComments}
@@ -7916,6 +7920,7 @@ function HtmlViewer({
   filesRefreshKey = 0,
   isDeck,
   streaming,
+  previewRunActive,
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
@@ -7956,6 +7961,7 @@ function HtmlViewer({
   filesRefreshKey?: number;
   isDeck: boolean;
   streaming: boolean;
+  previewRunActive: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
@@ -8858,8 +8864,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // sit queued behind heavy same-origin traffic (e.g. drafts-grid cover
   // iframes still streaming in) — leaving a bare white pane with no feedback.
   // Until that first load event lands, keep a loader over the transport stack.
-  const urlPreviewLoadedKeysRef = useRef<Set<string>>(new Set());
-  const [urlPreviewFirstLoadPending, setUrlPreviewFirstLoadPending] = useState(false);
+  const [urlPreviewLoadedKeys, setUrlPreviewLoadedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [boardMode, setBoardMode] = useState(false);
   const [commentAnchorFocusFile, setCommentAnchorFocusFile] = useState<string | null>(null);
   const [activeCommentPageId, setActiveCommentPageId] = useState<string | undefined>();
@@ -10676,17 +10681,48 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // finishes.
   const scopedRelativeAssetRefs =
     workspaceContext?.workspaceType === 'team' && relativeProjectAssetRefs;
-  const applicationCandidate = useMemo(() => !effectiveDeck && liveHtml === undefined
+  const needsPowered = useMemo(() => {
+    if (serverPoweredPreviewRequired) return true;
+    const s = routingHtmlSource;
+    return s != null && htmlNeedsPoweredPreview(s);
+  }, [routingHtmlSource, serverPoweredPreviewRequired]);
+  // The workspace registers the editor lifecycle. Start its ordinary HTML
+  // preview with the dormant tool bridges so opening a panel keeps the live
+  // document. Large HTML stays on the bounded passive-preview path.
+  const taskToolbarBridges = onManualEditExitHandlerChange !== undefined
+    && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered
+    && (source !== null || routingSourceFailureIdentity !== currentSourceIdentity);
+  const verifiedPublished = usePublishedReadonlyPreview({
+    taskId: projectId, file: file.name, context: workspaceContext, findReference: true,
+    entryRevision: file,
+    refresh: `${file.mtime}:${file.size}:${filesRefreshKey}:${reloadKey}`,
+    enabled: !projectResourceReadBlocked && workspaceActive && mode === 'preview' && liveHtml === undefined
+      && !previewRunActive && !effectiveDeck && !forceInline && !needsPowered,
+    requireSrcDoc: taskToolbarBridges || drawOverlayOpen || boardMode || inspectMode || manualEditMode || commentPanelOpen,
+  });
+  const verifiedDocument = verifiedPublished.preview?.document;
+  const editedPublishedKey = verifiedDocument && source !== null && source !== verifiedDocument.source
+    ? verifiedPublished.preview?.cacheKey : undefined;
+  const publishedReadonly = editedPublishedKey ? { preview: null, pending: false } : verifiedPublished;
+  const publishedSrcDoc = publishedReadonly.preview?.document?.srcDoc;
+  useLayoutEffect(() => {
+    if (!editedPublishedKey) return;
+    // A task edit can change the live document before the file watcher runs.
+    invalidatePublishedReadonlyPreview(projectId, editedPublishedKey);
+    iframeKeepAlivePool.evict(editedPublishedKey);
+  }, [editedPublishedKey, iframeKeepAlivePool, projectId]);
+  const usePrivateApplicationPreview = !publishedReadonly.pending && publishedReadonly.preview === null;
+  const applicationCandidate = useMemo(() => usePrivateApplicationPreview && !effectiveDeck && liveHtml === undefined
     && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES
     && routingSourceIdentity === currentSourceIdentity
     && htmlNeedsApplicationPreview(routingHtmlSource, serverPoweredPreviewRequired), [
       currentSourceIdentity, effectiveDeck, file.size, liveHtml, routingHtmlSource,
-      routingSourceIdentity, serverPoweredPreviewRequired,
+      routingSourceIdentity, serverPoweredPreviewRequired, usePrivateApplicationPreview,
     ]);
   // Do not execute an unknown application once in the legacy sandbox before
   // its isolated transport is ready. This waits only for the existing source
   // request; large passive documents keep their established path.
-  const applicationUnclassified = liveHtml === undefined && !isDeck
+  const applicationUnclassified = usePrivateApplicationPreview && liveHtml === undefined && !isDeck
     && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES && !projectResourceReadBlocked
     && routingSourceIdentity !== currentSourceIdentity;
   const applicationClassifying = applicationUnclassified && routingSourceFailureIdentity !== currentSourceIdentity;
@@ -10772,7 +10808,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       : livePreviewSource;
   const manualEditPageStylesEnabled = typeof source === 'string' && isManualEditFullHtmlDocument(source);
   const urlModeBridge = hasUrlModeBridge(routingHtmlSource);
-  const manualEditRequiresSrcDoc = manualEditMode || manualEditSrcDocActive;
+  const manualEditRequiresSrcDoc = !publishedSrcDoc && (manualEditMode || manualEditSrcDocActive);
   // When we URL-load the iframe directly, skip every in-host inlining /
   // srcDoc-rebuilding step. The browser does the asset resolution itself,
   // while the daemon injects passive document guards before authored scripts.
@@ -10914,21 +10950,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     workspaceActive,
     workspaceContext,
   ]);
-  // A real WebGL/Worker/WASM/SharedArrayBuffer artifact needs the "powered
-  // preview" path — a cross-origin-isolated iframe with allow-same-origin —
-  // which the opaque preview sandbox cannot provide (issue #724). Powered mode
-  // supersedes the shim/focus-guard srcDoc fallbacks below: those exist only to
-  // work around the opaque origin (localStorage SecurityError, focus theft),
-  // and powered mode fixes the root cause with a REAL same-origin document, so
-  // routing such an artifact to srcDoc would strip exactly the capabilities it
-  // needs. The interactive-bridge srcDoc modes (deck/inspect/edit/palette/
-  // tweaks/comment) still win — they require host-injected bridges powered mode
-  // can't carry.
-  const needsPowered = useMemo(() => {
-    if (serverPoweredPreviewRequired) return true;
-    const s = routingHtmlSource;
-    return s != null && htmlNeedsPoweredPreview(s);
-  }, [routingHtmlSource, serverPoweredPreviewRequired]);
   const previewBridgeQuery = useMemo(() => {
     const query = [BASE_PREVIEW_BRIDGE_QUERY];
     // Preserve the old URL-load behavior for ordinary passive documents. Only
@@ -10943,9 +10964,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const urlLoadDecision: UrlLoadDecision = {
     mode,
     applicationRuntime: applicationPreview !== null || applicationPending || applicationFailed,
-    // Register the workspace toolbar bridges before the preview first paints.
-    taskToolbarBridges: onManualEditExitHandlerChange !== undefined
-      && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered,
+    taskToolbarBridges,
     isDeck: effectiveDeck,
     commentMode: boardMode,
     commentAnchorFocus: commentAnchorFocusFile === previewFileIdentityRef.current,
@@ -10973,7 +10992,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ...urlLoadDecision,
     mode: 'preview',
   }) && !manualEditRequiresSrcDoc;
-  const useUrlLoadPreview = mode === 'preview' && urlLoadPreviewSupported;
+  // Published srcDoc uses the pooled frame so the overview can transfer its live document.
+  const useUrlLoadPreview = mode === 'preview' && (urlLoadPreviewSupported || publishedReadonly.pending || publishedReadonly.preview !== null);
   const setSrcDocPreviewIframe = useCallback((frame: HTMLIFrameElement | null) => {
     if (srcDocPreviewIframeRef.current !== frame) {
       srcDocNavigationCommittedRef.current = null;
@@ -11220,7 +11240,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     frozenSrcDocSourceSnapshotRefreshKeyRef.current = sourceSnapshotRefreshKey;
   }
   const transportPreviewMeasurementDocumentEpoch =
-    frozenPreviewMeasurementDocumentEpochRef.current;
+    publishedSrcDoc ? publishedReadonly.preview!.cacheKey : frozenPreviewMeasurementDocumentEpochRef.current;
   // Manual Edit persists immediately, then its file write and version record
   // can arrive as several project watcher refreshes. The edit bridge already
   // shows the saved result in the current document; allowing those metadata
@@ -12107,6 +12127,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     `${previewIframeKeepAliveKey(projectId, file.name)}`
     + `:scope:${encodeURIComponent(sourceAuthorizationScopeKey ?? 'pending')}`
     + (usePoweredPreview ? ':powered' : '');
+  const activeUrlPreviewKeepAliveKey = publishedReadonly.preview?.cacheKey ?? urlPreviewKeepAliveKey;
   const previousUrlPreviewKeepAliveKeyRef = useRef(urlPreviewKeepAliveKey);
   useEffect(() => {
     const previousKey = previousUrlPreviewKeepAliveKeyRef.current;
@@ -12330,6 +12351,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const useLazySrcDocTransport =
     usesPersistentSrcDocTransport
     || srcDocRecoveryGeneration === srcDocTransportGeneration
+    || Boolean(publishedSrcDoc)
     || (!manualEditRequiresSrcDoc && !captureModeActive && useUrlLoadPreview && !srcDocMaterialized);
   // Park on a static "loop detected" document once the guard reports a runaway
   // redirect. A self-redirecting artifact is forced onto the srcDoc iframe by
@@ -12418,28 +12440,50 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         `odPreviewEpoch=${encodeURIComponent(transportPreviewMeasurementDocumentEpoch)}`,
       );
   const lastRenderedUrlFrameSrcRef = useRef(computedUrlFrameSrc);
-  const urlFrameSrc = filesRefreshPending
+  const ordinaryUrlFrameSrc = filesRefreshPending
     ? lastRenderedUrlFrameSrcRef.current
     : activePoweredPreviewSrcOverride ?? computedUrlFrameSrc;
-  lastRenderedUrlFrameSrcRef.current = urlFrameSrc;
-  const urlFrameSandbox = usePoweredPreview
+  lastRenderedUrlFrameSrcRef.current = ordinaryUrlFrameSrc;
+  const urlFrameSrc = publishedReadonly.pending || publishedSrcDoc ? 'about:blank' : publishedReadonly.preview?.url ?? ordinaryUrlFrameSrc;
+  const urlFrameSandbox = publishedReadonly.preview ? 'allow-scripts' : usePoweredPreview
     ? POWERED_PREVIEW_SANDBOX
     : 'allow-scripts allow-downloads';
   const urlFrameAllow = usePoweredPreview ? POWERED_PREVIEW_ALLOW : undefined;
-  // Arm the first-load overlay only for URL-load previews this pane has never
-  // painted (per keep-alive key, so tab revisits and pooled re-attaches skip
-  // it). about:blank parks (powered probe, srcDoc-active) never arm.
-  useEffect(() => {
-    if (!useUrlLoadPreview || urlFrameSrc === 'about:blank') {
-      setUrlPreviewFirstLoadPending(false);
-      return;
+  // Cover a new URL preview in the same render that reveals the iframe.
+  // A retained iframe replays its load in the layout phase before paint.
+  const urlPreviewFirstLoadPending = (Boolean(publishedSrcDoc) || urlFrameSrc !== 'about:blank')
+    && !urlPreviewLoadedKeys.has(activeUrlPreviewKeepAliveKey);
+  const markUrlPreviewLoaded = () => {
+    setUrlPreviewLoadedKeys((keys) => keys.has(activeUrlPreviewKeepAliveKey)
+      ? keys
+      : new Set([...keys, activeUrlPreviewKeepAliveKey]));
+  };
+  function handlePooledPreviewLoad() {
+    const frame = urlPreviewIframeRef.current;
+    if (!frame) return;
+    if (useUrlLoadPreview) iframeRef.current = frame;
+    const src = frame.getAttribute('src') ?? '';
+    frame.dataset.odLoadedSrc = src;
+    frame.dataset.odLoadedPreviewEpoch = publishedSrcDoc
+      ? transportPreviewMeasurementDocumentEpoch
+      : new URL(src, window.location.href).searchParams.get('odPreviewEpoch') ?? '';
+    if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
+    if (publishedSrcDoc || src !== 'about:blank') markUrlPreviewLoaded();
+    setUrlSelectionBridgeReady(false);
+    dcViewportRestoreAtRef.current = Date.now();
+    frame.contentWindow?.postMessage({ type: '__dc_set_viewport', ...dcViewportRef.current }, '*');
+    if (!publishedSrcDoc) frame.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
+    syncBridgeModes(frame);
+    if (useUrlLoadPreview) {
+      restorePreviewScrollPosition();
+      scheduleDesktopPreviewContentMeasure(frame);
     }
-    setUrlPreviewFirstLoadPending(!urlPreviewLoadedKeysRef.current.has(urlPreviewKeepAliveKey));
-  }, [useUrlLoadPreview, urlFrameSrc, urlPreviewKeepAliveKey]);
+  }
+
   const activateSrcDocTransport = useCallback((target: HTMLIFrameElement | null = srcDocPreviewIframeRef.current) => {
     const activationInputs = {
       srcDoc: srcDocActivationContent,
-      useUrlLoadPreview: useUrlLoadPreview && !srcDocMaterialized,
+      useUrlLoadPreview: Boolean(publishedSrcDoc) || (useUrlLoadPreview && !srcDocMaterialized),
       useLazySrcDocTransport,
       shellReady: srcDocShellReady,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
@@ -12497,6 +12541,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return true;
   }, [
     boardMode,
+    publishedSrcDoc,
     srcDocActivationContent,
     srcDocMaterialized,
     srcDocShellReady,
@@ -12508,7 +12553,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const activateLoadedSrcDocTransport = useCallback((target: HTMLIFrameElement | null = srcDocPreviewIframeRef.current) => {
     if (!canActivateSrcDocTransport({
       srcDoc: srcDocActivationContent,
-      useUrlLoadPreview: useUrlLoadPreview && !srcDocMaterialized,
+      useUrlLoadPreview: Boolean(publishedSrcDoc) || (useUrlLoadPreview && !srcDocMaterialized),
       useLazySrcDocTransport,
       shellReady: true,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
@@ -12523,6 +12568,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     activatedSrcDocTransportHtmlRef.current = srcDocActivationContent;
     return true;
   }, [
+    publishedSrcDoc,
     srcDocActivationContent,
     srcDocMaterialized,
     srcDocTransportGeneration,
@@ -13053,17 +13099,19 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }), [file.name, previewComments]);
 
   useEffect(() => {
-    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview)) return;
-    const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
+    const frame = inTabPresent ? presentIframeRef.current
+      : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
     frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
-  }, [boardMode, inTabPresent, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
+  }, [boardMode, inTabPresent, publishedSrcDoc, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
-    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview)) return;
+    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
     const { id, comment } = commentFocus;
     let sentTo: Window | null = null;
     const sendFocus = () => {
-      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      const frame = inTabPresent ? presentIframeRef.current
+        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       const target = frame?.contentWindow ?? null;
       if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
       sentTo = target;
@@ -13094,7 +13142,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       window.clearTimeout(timeout);
       sentTo?.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
     };
-  }, [boardMode, commentFocus, inTabPresent, t, useUrlLoadPreview, workspaceActive]);
+  }, [boardMode, commentFocus, inTabPresent, publishedSrcDoc, t, useUrlLoadPreview, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
@@ -15244,6 +15292,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     void capturePreviewScrollPosition();
     imageExportSnapshotDataUrlRef.current = null;
+    if (publishedReadonly.preview?.document) {
+      invalidatePublishedReadonlyPreview(projectId, publishedReadonly.preview.cacheKey);
+      iframeKeepAlivePool.evict(publishedReadonly.preview.cacheKey);
+    }
     setInlinedSource(null);
     setReloadKey((key) => key + 1);
     if (!useUrlLoadPreview) {
@@ -15523,7 +15575,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setManualEditMode(true);
         closeArtifactToolMenus();
       };
-      if (!useUrlLoadPreview) {
+      if (!useUrlLoadPreview || publishedSrcDoc) {
         // A snapshot is only valid for the URL-load -> srcDoc handoff that
         // captured it. Once srcDoc is already the active transport it owns the
         // newest in-frame navigation state; retaining a missed/late snapshot
@@ -16733,7 +16785,9 @@ async function openReviewListModal() {
     if (state === 'failed') return t('fileViewer.deployLinkFailed');
     return t('fileViewer.deployLinkPreparingLabel');
   };
-  const initialPreviewLoading = source === null && !sourceEverLoadedRef.current;
+  // Published playback already has its own verified URL. Waiting for the
+  // private source here hides the retained frame until a file read finishes.
+  const initialPreviewLoading = !publishedReadonly.preview && source === null && !sourceEverLoadedRef.current;
   const sourceModeFailed =
     mode === 'source' &&
     source === null &&
@@ -17724,11 +17778,12 @@ async function openReviewListModal() {
                       {OD_PREVIEW_KEEP_ALIVE ? (
                         <PooledIframe
                           ref={urlPreviewIframeRef}
-                          cacheKey={urlPreviewKeepAliveKey}
+                          cacheKey={activeUrlPreviewKeepAliveKey}
+                          className={undefined}
                           data-testid={workspaceActive
                             ? (useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load')
                             : `artifact-preview-frame-retained-${file.name}`}
-                          data-od-render-mode="url-load"
+                          data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
                           aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
                           tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
@@ -17737,33 +17792,9 @@ async function openReviewListModal() {
                           sandbox={urlFrameSandbox}
                           allow={urlFrameAllow}
                           src={urlFrameSrc}
-                          onLoad={() => {
-                            const frame = urlPreviewIframeRef.current;
-                            if (useUrlLoadPreview) iframeRef.current = frame;
-                            if (frame) frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
-                            if (frame) {
-                              frame.dataset.odLoadedPreviewEpoch =
-                                new URL(frame.getAttribute('src') ?? '', window.location.href)
-                                  .searchParams.get('odPreviewEpoch') ?? '';
-                            }
-                            if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
-                            // First real paint of this artifact URL — drop the
-                            // first-load overlay. about:blank parks don't count.
-                            if ((frame?.getAttribute('src') ?? 'about:blank') !== 'about:blank') {
-                              urlPreviewLoadedKeysRef.current.add(urlPreviewKeepAliveKey);
-                              setUrlPreviewFirstLoadPending(false);
-                            }
-                            setUrlSelectionBridgeReady(false);
-                            dcViewportRestoreAtRef.current = Date.now();
-                            frame?.contentWindow?.postMessage({
-                              type: '__dc_set_viewport',
-                              ...dcViewportRef.current,
-                            }, '*');
-                            frame?.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
-                            syncBridgeModes(frame);
-                            if (useUrlLoadPreview) restorePreviewScrollPosition();
-                            if (useUrlLoadPreview) scheduleDesktopPreviewContentMeasure(frame);
-                          }}
+                          srcDoc={publishedSrcDoc}
+                          referrerPolicy={publishedSrcDoc ? 'no-referrer' : undefined}
+                          onLoad={handlePooledPreviewLoad}
                         />
                       ) : (
                         <iframe
@@ -17771,7 +17802,7 @@ async function openReviewListModal() {
                           data-testid={workspaceActive
                             ? (useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load')
                             : `artifact-preview-frame-retained-${file.name}`}
-                          data-od-render-mode="url-load"
+                          data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
                           aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
                           tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
@@ -17780,33 +17811,9 @@ async function openReviewListModal() {
                           sandbox={urlFrameSandbox}
                           allow={urlFrameAllow}
                           src={urlFrameSrc}
-                          onLoad={() => {
-                            const frame = urlPreviewIframeRef.current;
-                            if (useUrlLoadPreview) iframeRef.current = frame;
-                            if (frame) frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
-                            if (frame) {
-                              frame.dataset.odLoadedPreviewEpoch =
-                                new URL(frame.getAttribute('src') ?? '', window.location.href)
-                                  .searchParams.get('odPreviewEpoch') ?? '';
-                            }
-                            if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
-                            // First real paint of this artifact URL — drop the
-                            // first-load overlay. about:blank parks don't count.
-                            if ((frame?.getAttribute('src') ?? 'about:blank') !== 'about:blank') {
-                              urlPreviewLoadedKeysRef.current.add(urlPreviewKeepAliveKey);
-                              setUrlPreviewFirstLoadPending(false);
-                            }
-                            setUrlSelectionBridgeReady(false);
-                            dcViewportRestoreAtRef.current = Date.now();
-                            frame?.contentWindow?.postMessage({
-                              type: '__dc_set_viewport',
-                              ...dcViewportRef.current,
-                            }, '*');
-                            frame?.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
-                            syncBridgeModes(frame);
-                            if (useUrlLoadPreview) restorePreviewScrollPosition();
-                            if (useUrlLoadPreview) scheduleDesktopPreviewContentMeasure(frame);
-                          }}
+                          srcDoc={publishedSrcDoc}
+                          referrerPolicy={publishedSrcDoc ? 'no-referrer' : undefined}
+                          onLoad={handlePooledPreviewLoad}
                         />
                       )}
                       <iframe
@@ -17915,7 +17922,7 @@ async function openReviewListModal() {
                           }
                         }}
                       />
-                      {useUrlLoadPreview && urlPreviewFirstLoadPending ? (
+                      {useUrlLoadPreview && (urlPreviewFirstLoadPending || publishedReadonly.pending) ? (
                         // First-ever URL-load of this artifact: the iframe's own
                         // navigation may still be queued behind heavy same-origin
                         // traffic (drafts/all-projects cover iframes) — without

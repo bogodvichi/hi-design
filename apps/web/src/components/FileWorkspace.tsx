@@ -244,6 +244,7 @@ interface Props {
   ) => Promise<FileRefreshResult | void> | FileRefreshResult | void;
   isDeck: boolean;
   streaming?: boolean;
+  previewRunActive?: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   openRequest?: { name: string; nonce: number } | null;
@@ -1331,6 +1332,7 @@ export function FileWorkspace({
   onRefreshFiles,
   isDeck,
   streaming,
+  previewRunActive,
   commentQueueOnSend = false,
   commentSendDisabled = false,
   openRequest,
@@ -3476,6 +3478,7 @@ export function FileWorkspace({
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
       streaming={streaming}
+      previewRunActive={previewRunActive}
      commentQueueOnSend={commentQueueOnSend}
      commentSendDisabled={commentSendDisabled}
       previewComments={previewComments}

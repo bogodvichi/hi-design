@@ -103,6 +103,9 @@ it('shares the authorized published HTML and dependencies while rejecting local 
     const second = await fetch(prepare).then(response => response.json()) as ProjectPreviewUrlResponse;
     expect(second.url).toBe(preview.url);
     expect(await (await fetch(base + preview.url)).text()).toContain(html);
+    const documentSource = await fetch(`${base}${preview.url}?document=source`);
+    expect(documentSource.headers.get('content-type')).toMatch(/^text\/plain/);
+    expect(await documentSource.text()).toBe(html);
     expect(await (await fetch(base + preview.url.replace('index.html', 'vue.js'))).text()).toBe(dependency);
     const huiUrl = base + preview.url.replace('index.html', `${runtimeRoot}/hui.js`);
     expect(await (await fetch(huiUrl)).text()).toBe(hui);
@@ -115,6 +118,7 @@ it('shares the authorized published HTML and dependencies while rejecting local 
     expect((await fetch(base + preview.url.replace('index.html', 'draft.js'))).status).toBe(404);
     fixture.switchActor();
     expect((await fetch(base + preview.url)).status).toBe(403);
+    expect((await fetch(`${base}${preview.url}?document=source`)).status).toBe(403);
   } finally {
     await fixture.close();
   }

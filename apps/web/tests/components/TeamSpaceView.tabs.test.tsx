@@ -19,6 +19,10 @@ beforeEach(() => {
   localStorage.clear();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === '/api/hdw/api/workspaces/team-1/overview') {
+      return Response.json({ items: [], sources: [], revision: 0, folderSequence: 0, role: 'owner', canEdit: true });
+    }
+    if (url === '/api/hdw/api/workspaces/team-1/overview/sources') return Response.json({ nodes: [] });
     if (url === '/api/workspace/directory') {
       return Response.json({ items: [{
         workspaceId: 'team-1', workspaceName: 'Design Team', workspaceType: 'team',
@@ -137,7 +141,7 @@ describe('team space tab navigation', () => {
   it('shows overview-wide sharing and review buttons without dialogs or requests', async () => {
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
-    await screen.findByTestId('workspace-overview-panel');
+    await screen.findByRole('button', { name: 'New reference' });
     const controls = screen.getByRole('button', { name: 'Fullscreen' }).parentElement!;
     expect(within(controls).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Start review', 'Share', 'Fullscreen']);
     expect(within(controls).getAllByRole('button').every(button => button.textContent === '')).toBe(true);
@@ -157,7 +161,8 @@ describe('team space tab navigation', () => {
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
 
-    const panel = await screen.findByTestId('workspace-overview-panel');
+    await screen.findByRole('button', { name: 'New reference' });
+    const panel = screen.getByTestId('workspace-overview-panel');
     const surface = panel.parentElement as HTMLDivElement;
     Object.defineProperty(surface, 'requestFullscreen', {
       configurable: true,
@@ -179,7 +184,8 @@ describe('team space tab navigation', () => {
   it('keeps overview dialogs inside fullscreen without a type filter and closes the dialog before exiting', async () => {
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
-    const panel = await screen.findByTestId('workspace-overview-panel');
+    await screen.findByRole('button', { name: 'New reference' });
+    const panel = screen.getByTestId('workspace-overview-panel');
     const surface = panel.parentElement as HTMLDivElement;
     fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
     expect(screen.queryByRole('combobox', { name: 'Filter by source' })).toBeNull();

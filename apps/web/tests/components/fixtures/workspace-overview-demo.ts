@@ -1,5 +1,5 @@
-import type { useT } from '../i18n';
-import type { OverviewSession } from './workspace-overview-model';
+import type { useT } from '../../../src/i18n';
+import type { OverviewSession } from '../../../src/components/workspace-overview-model';
 
 export function createOverviewDemo(t: ReturnType<typeof useT>): OverviewSession {
   const now = Date.now();

@@ -5700,11 +5700,25 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   // Project overview (frontend preview).
   'workspaceOverview.title': string;
   'workspaceOverview.directory': string;
+  'workspaceOverview.loadFailed': string;
+  'workspaceOverview.saveFailed': string;
+  'workspaceOverview.retry': string;
+  'workspaceOverview.conflict': string;
+  'workspaceOverview.sourceChanged': string;
+  'workspaceOverview.sourceUnavailable': string;
+  'workspaceOverview.unavailable': string;
+  'workspaceOverview.sourceUnavailableHint': string;
+  'workspaceOverview.previewUnavailable': string;
+  'workspaceOverview.runtimePreviewUnavailable': string;
+  'workspaceOverview.adminRequired': string;
+  'workspaceOverview.memberRequired': string;
   'workspaceOverview.newFolder': string;
   'workspaceOverview.defaultFolderName': string;
   'workspaceOverview.rootDropHint': string;
   'workspaceOverview.newReference': string;
   'workspaceOverview.search': string;
+  'workspaceOverview.directoryEmpty': string;
+  'workspaceOverview.directoryNoMatches': string;
   'workspaceOverview.allTypes': string;
   'workspaceOverview.noResults': string;
   'workspaceOverview.count': string;

@@ -80,6 +80,7 @@ import {
   IframeKeepAliveProvider,
   useIframeKeepAlivePool,
 } from './components/IframeKeepAlivePool';
+import { PUBLISHED_READONLY_PREVIEW_KEY } from './components/published-readonly-preview';
 import type { SettingsSection, SettingsHighlight } from './components/SettingsDialog';
 import { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from './state/apiProtocolConfig';
 import { PrivacyConsentModal } from './components/PrivacyConsentModal';
@@ -1184,7 +1185,8 @@ function AppInner() {
           || previous.customInstructions !== project.customInstructions
         )
       ) {
-        iframeKeepAlivePool.evictProject(project.id, { includeActive: true });
+        iframeKeepAlivePool.evictMatching(entry => entry.projectId === project.id
+          && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
       }
     }
   }, [iframeKeepAlivePool, projects]);
@@ -4540,7 +4542,8 @@ if (fetchedProject) {
     navigate(returnRoute, {
       onCommit: () => {
         if (!currentProjectId) return;
-        iframeKeepAlivePool.evictProject(currentProjectId, { includeActive: true });
+        iframeKeepAlivePool.evictMatching(entry => entry.projectId === currentProjectId
+          && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
       },
     });
   }, [iframeKeepAlivePool, route]);
@@ -4692,6 +4695,7 @@ if (fetchedProject) {
       void fetchDesignTemplates().then((list) => setDesignTemplates(list));
       iframeKeepAlivePool.evictMatching(
         (entry) => {
+          if (entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY)) return false;
           const proj = projectsRef.current.find((p) => p.id === entry.projectId);
           if (!proj) return false;
           if (affectedSkillId) return proj.skillId === affectedSkillId;
