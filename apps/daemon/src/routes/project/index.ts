@@ -53,7 +53,7 @@ import {
   type ResolveSnapshotOk,
 } from '../../plugins/index.js';
 import { connectorService } from '../../connectors/service.js';
-import type { RouteDeps } from '../../server-context.js';
+import type { ProjectPreviewWorkspace, PublishedProjectPreview, RouteDeps } from '../../server-context.js';
 import { listSkills } from '../../skills.js';
 import { isSafeId } from '../../projects.js';
 import { recoverManagedProjects } from '../../services/managed-project-recovery.js';
@@ -7135,16 +7135,28 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   type ReadonlyPreviewFile = { mime: string; buffer: Buffer };
   type ReadonlyPreviewSnapshot = {
     scope: string;
-    taskId: string;
-    actor: string;
     localRevision: string;
     files: Map<string, ReadonlyPreviewFile>;
     bytes: number;
   };
   const readonlySnapshots = new Map<string, ReadonlyPreviewSnapshot>();
+  const restoringReadonlySnapshots = new Map<string, Promise<ReadonlyPreviewSnapshot | null>>();
   const maxReadonlyPreviewBytes = 32 * 1024 * 1024;
 
-  async function resolveReadonlyPreview(req: Request, taskId: string, entry: string, metadata: ProjectMetadata | null, version: number) {
+  function touchReadonlySnapshot(key: string, snapshot: ReadonlyPreviewSnapshot) {
+    readonlySnapshots.delete(key);
+    readonlySnapshots.set(key, snapshot);
+    if (readonlySnapshots.size > 2) readonlySnapshots.delete(readonlySnapshots.keys().next().value!);
+  }
+
+  async function resolveReadonlyPreview(
+    req: unknown,
+    taskId: string,
+    entry: string,
+    metadata: ProjectMetadata | null,
+    version: number,
+    restore?: { scope: string; binding: PublishedProjectPreview },
+  ): Promise<ReadonlyPreviewSnapshot | null> {
     const actor = ctx.dependencyActorIdentity?.();
     const cloud = ctx.hdwCloudClient;
     if (!actor || !cloud?.getTeamProject || !cloud.pullResource || !ctx.verifyWorkspaceRequestAuthority) return null;
@@ -7155,12 +7167,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     const task = await cloud.getTeamProject(workspaceId, taskId);
     if (!task) return null;
     const published = await cloud.pullResource(workspaceId, task.resourceId);
-    if (!published || published.version !== version) return null;
+    if (!published?.versionId || published.version !== version) return null;
     const entries = published.manifest.entries.filter(file => validOverviewPath(file.path));
     if (entries.length > 1000 || !entries.some(file => file.path === entry)) return null;
     const bytes = entries.reduce((total, file) => total + file.size, 0);
     if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > maxReadonlyPreviewBytes) return null;
-    const key = JSON.stringify([actor, workspaceId, workspaceMemberId, role, taskId, published.versionId]);
+    const key = JSON.stringify([
+      actor, workspaceId, workspaceMemberId, role, taskId, task.resourceId, version, published.versionId,
+    ]);
+    if (restore && restore.binding.snapshotKey !== key) return null;
     const fileDigests = new Map(entries.map(file => [file.path, file]));
     const readLocalRevision = async () => {
       const local = (await listFiles(PROJECTS_DIR, taskId, { metadata }) as ProjectFile[])
@@ -7172,9 +7187,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     if (localRevision === null || ctx.dependencyActorIdentity?.() !== actor) return null;
     const cached = readonlySnapshots.get(key);
     if (cached?.localRevision === localRevision && projectPreviewScopes.validate(taskId, cached.scope)) {
-      readonlySnapshots.delete(key);
-      readonlySnapshots.set(key, cached);
-      return cached.scope;
+      touchReadonlySnapshot(key, cached);
+      return cached;
     }
     const files = new Map<string, ReadonlyPreviewFile>();
     for (const file of entries) {
@@ -7187,22 +7201,42 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     if (await readLocalRevision() !== localRevision || ctx.dependencyActorIdentity?.() !== actor) return null;
     const retained = readonlySnapshots.get(key);
     if (retained?.localRevision === localRevision && projectPreviewScopes.validate(taskId, retained.scope)) {
-      readonlySnapshots.delete(key);
-      readonlySnapshots.set(key, retained);
-      return retained.scope;
+      touchReadonlySnapshot(key, retained);
+      return retained;
     }
-    if (retained) {
-      projectPreviewScopes.revoke(retained.scope);
-      readonlySnapshots.delete(key);
-    }
-    while (readonlySnapshots.size >= 2) {
-      const oldest = readonlySnapshots.entries().next().value!;
-      projectPreviewScopes.revoke(oldest[1].scope);
-      readonlySnapshots.delete(oldest[0]);
-    }
-    const scope = projectPreviewScopes.mint(taskId, { workspaceId, workspaceMemberId });
-    readonlySnapshots.set(key, { scope, taskId, actor, localRevision, files, bytes });
-    return scope;
+    if (restore && !projectPreviewScopes.validate(taskId, restore.scope)) return null;
+    const scope = restore?.scope ?? projectPreviewScopes.mint(taskId, {
+      workspaceId, workspaceMemberId,
+      publishedPreview: { snapshotKey: key, actor, role, entry, version },
+    });
+    const snapshot = { scope, localRevision, files, bytes };
+    touchReadonlySnapshot(key, snapshot);
+    return snapshot;
+  }
+
+  function restoreReadonlySnapshot(
+    taskId: string,
+    scope: string,
+    workspace: ProjectPreviewWorkspace,
+    binding: PublishedProjectPreview,
+    metadata: ProjectMetadata | null,
+  ) {
+    const inFlight = restoringReadonlySnapshots.get(scope);
+    if (inFlight) return inFlight;
+    // Iframe navigations have no workspace headers. Verify the membership
+    // bound at issuance using the same authority check as preview preparation.
+    const headers: Record<string, string> = {
+      'x-od-workspace-id': workspace.workspaceId,
+      'x-od-workspace-member-id': workspace.workspaceMemberId,
+      'x-od-workspace-type': 'team',
+      'x-od-workspace-role': binding.role,
+    };
+    const request = { get: (name: string) => headers[name] };
+    const pending = resolveReadonlyPreview(request, taskId, binding.entry, metadata, binding.version, { scope, binding })
+      .catch(() => null)
+      .finally(() => { restoringReadonlySnapshots.delete(scope); });
+    restoringReadonlySnapshots.set(scope, pending);
+    return pending;
   }
 
   // "Powered preview" headers — the opposite trade-off from setProjectPreviewHeaders.
@@ -8379,8 +8413,9 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       const requestContext = workspaceProjectContextFromRequest(req);
       if (req.query.publishedVersion !== undefined) {
         const version = typeof req.query.publishedVersion === 'string' ? Number(req.query.publishedVersion) : NaN;
-        const scope = Number.isSafeInteger(version) && version > 0 && /^text\/html(?:;|$)/iu.test(meta.mime)
+        const snapshot = Number.isSafeInteger(version) && version > 0 && /^text\/html(?:;|$)/iu.test(meta.mime)
           ? await resolveReadonlyPreview(req, project.id, meta.name, project.metadata, version).catch(() => null) : null;
+        const scope = snapshot?.scope;
         const expiresAt = scope ? projectPreviewScopes.expiresAt(project.id, scope) : undefined;
         if (!scope || expiresAt === undefined) {
           sendApiError(res, 409, 'PUBLISHED_PREVIEW_UNAVAILABLE', 'A matching published snapshot is unavailable');
@@ -8585,12 +8620,28 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       if (req.headers.origin === 'null') {
         res.header('Access-Control-Allow-Origin', '*');
       }
-      const snapshot = [...readonlySnapshots.values()].find(candidate => candidate.scope === scope);
-      if (snapshot) {
-        if (snapshot.actor !== ctx.dependencyActorIdentity?.() || snapshot.taskId !== projectId
-          || getWorkspaceProjectByProjectId(db, projectId)?.workspaceId !== previewWorkspace?.workspaceId) {
+      if (previewWorkspace?.publishedPreview) {
+        const binding = previewWorkspace.publishedPreview;
+        const hasPreviewAuthority = () =>
+          binding.actor === ctx.dependencyActorIdentity?.()
+          && getWorkspaceProjectByProjectId(db, projectId)?.workspaceId === previewWorkspace.workspaceId;
+        if (!hasPreviewAuthority()) {
           sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
           return;
+        }
+        const cached = readonlySnapshots.get(binding.snapshotKey);
+        if (cached) touchReadonlySnapshot(binding.snapshotKey, cached);
+        const snapshot = cached ?? await restoreReadonlySnapshot(projectId, scope, previewWorkspace, binding, project.metadata);
+        if (!snapshot) {
+          sendApiError(res, 409, 'PUBLISHED_PREVIEW_UNAVAILABLE', 'A matching published snapshot is unavailable');
+          return;
+        }
+        if (!cached) {
+          const current = getProject(db, projectId);
+          if (!current || !hasPreviewAuthority()) {
+            sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
+            return;
+          }
         }
         const file = snapshot.files.get(relPath);
         if (!file || !projectPreviewScopes.validate(projectId, scope)) {
