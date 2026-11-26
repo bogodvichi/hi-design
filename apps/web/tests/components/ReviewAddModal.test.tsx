@@ -48,43 +48,56 @@ afterEach(() => {
   pickerNames.map = {};
 });
 
-describe('HTML review creation', () => {
-  it('submits the typed name with the linked IRDMS project even if the binding arrives after opening', async () => {
+describe('review creation', () => {
+  it('submits the selected 羽点 template with the linked IRDMS project when the binding arrives after opening', async () => {
     const workspaceId = 'irdms-review-workspace';
     const workspaceContext = workspaceContextFromDirectoryItem({
       workspaceId, workspaceName: '设计项目', workspaceType: 'team', workspaceMemberId: 'member-1',
       workspaceKind: 'irdms', role: 'owner', memberStatus: 'active', lifecycleState: 'active',
     });
     const reviewPath = '/api/hik/uedro/workspaces/irdms-review-workspace/overview-review';
-    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+    const template = { reviewname_cn: '交互设计评审', reviewname: 'UX', reviewstyle: '2', resultsmatter: '034,267' };
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === '/api/hik/uedro/projectList') {
         return Response.json({ ok: true, data: { list: [
           { projNum: 'IRDMS-001', projName: '关联项目', projManager: '项目经理' },
         ] } });
       }
-      if (url === reviewPath) return Response.json({ ok: false, msg: '测试提交结果' });
+      if (url === '/api/hik/uedro/reviewName') {
+        expect(JSON.parse(String(init?.body))).toEqual({ projectId: 'IRDMS-001' });
+        return Response.json({ ok: true, data: JSON.stringify([template]) });
+      }
+      if (url === reviewPath) {
+        const { reviewName } = JSON.parse(String(init?.body));
+        return reviewName === JSON.stringify(template)
+          ? Response.json({ ok: true, data: { manuscriptId: 'manuscript-1' } })
+          : Response.json({ ok: false, msg: '未知错误，请联系管理员' }, { status: 422 });
+      }
       throw new Error(`Unexpected request: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
 
     try {
-      const modal = render(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId={workspaceId} workspaceContext={workspaceContext} />);
-      const name = screen.getByPlaceholderText('请输入评审名称');
-      fireEvent.change(name, { target: { value: '总览评审第一版' } });
-      modal.rerender(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId={workspaceId}
+      const onClose = vi.fn();
+      const modal = render(<ReviewAddModal open onClose={onClose} overviewWorkspaceId={workspaceId} workspaceContext={workspaceContext} />);
+      modal.rerender(<ReviewAddModal open onClose={onClose} overviewWorkspaceId={workspaceId}
         workspaceContext={{ ...workspaceContext, irdmsProjectId: 'IRDMS-001' }} />);
       expect(await screen.findByDisplayValue('（IRDMS-001）关联项目')).toBeInTheDocument();
-      expect(name).toHaveValue('总览评审第一版');
 
+      chooseSubtype('html评审');
       fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
       fireEvent.click(screen.getByRole('button', { name: '作者' }));
       fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+      await screen.findByRole('option', { name: template.reviewname_cn });
       fireEvent.click(screen.getByRole('button', { name: '确定' }));
-      expect(await screen.findByRole('alert')).toHaveTextContent('测试提交结果');
+      expect(fetchMock.mock.calls.some(([url]) => url === reviewPath)).toBe(false);
+      fireEvent.change(screen.getByRole('combobox', { name: '评审名称' }), { target: { value: JSON.stringify(template) } });
+      fireEvent.click(screen.getByRole('button', { name: '确定' }));
+      await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
       const submitted = fetchMock.mock.calls.find(([url]) => url === reviewPath);
       expect(JSON.parse(String(submitted?.[1]?.body))).toMatchObject({
         reviewModel: 1, projectId: 'IRDMS-001', projName: '关联项目', projManager: '项目经理',
-        reviewName: JSON.stringify({ reviewname_cn: '总览评审第一版', reviewname: '总览评审第一版' }),
+        reviewName: JSON.stringify(template),
       });
     } finally {
       localStorage.removeItem('overview-review:["tester","irdms-review-workspace"]');
@@ -100,7 +113,7 @@ describe('HTML review creation', () => {
     vi.stubGlobal('fetch', fetchMock);
     function submit() {
       const modal = render(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" />);
-      expect((screen.getByRole('combobox', { name: '评审子类型: html评审' }) as HTMLButtonElement).disabled).toBe(true);
+      chooseSubtype('html评审');
       expect(screen.queryByRole('button', { name: '上传' })).toBeNull();
       fireEvent.change(screen.getByPlaceholderText('请输入评审名称'), { target: { value: '总览方案评审' } });
       fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
@@ -123,6 +136,68 @@ describe('HTML review creation', () => {
       expect(requestIds).toEqual([localStorage.getItem(key), localStorage.getItem(key)]);
       expect(requestIds[0]).toBeTruthy();
     } finally { localStorage.removeItem(key); }
+  });
+
+  it('defaults the overview to an automatically generated interaction manuscript', async () => {
+    const reviewPath = '/api/hik/uedro/workspaces/review-workspace/overview-review';
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === reviewPath) return Response.json({ ok: true, data: { manuscriptId: 'interaction-1' } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onClose = vi.fn();
+    render(<ReviewAddModal open onClose={onClose} overviewWorkspaceId="review-workspace" />);
+
+    fireEvent.click(screen.getByRole('combobox', { name: '评审子类型: 交互评审' }));
+    expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual([
+      '交互评审', '视觉评审', '文稿评审', '表格评审', 'Pixso-Handoff', 'html评审',
+    ]);
+    fireEvent.click(screen.getByRole('option', { name: '交互评审' }));
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText('请输入评审名称'), { target: { value: '交互评审' } });
+    fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
+    fireEvent.click(screen.getByRole('button', { name: '作者' }));
+    fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([reviewPath]);
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({ reviewType: '1' });
+  });
+
+  it('requires a choice between matching overview documents and sends only the selected reference', async () => {
+    const overviewPath = '/api/hdw/api/workspaces/review-workspace/overview';
+    const reviewPath = '/api/hik/uedro/workspaces/review-workspace/overview-review';
+    const files = ['方案.pdf', '说明.docx', '报价.xlsx'];
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === overviewPath) return Response.json({
+        revision: 1, role: 'owner', canEdit: true,
+        items: files.map((name, index) => ({ id: `item-${index}`, kind: 'reference', name, sourceId: `source-${index}` })),
+        sources: files.map((path, index) => ({ id: `source-${index}`, path })),
+      });
+      if (url === reviewPath) return Response.json({ ok: true, data: { manuscriptId: 'document-1' } });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onClose = vi.fn();
+    render(<ReviewAddModal open onClose={onClose} overviewWorkspaceId="review-workspace" />);
+    chooseSubtype('文稿评审');
+    const source = await screen.findByRole('combobox', { name: /选择成果物|Select/i });
+    expect(source).toHaveTextContent('方案.pdf');
+    expect(source).toHaveTextContent('说明.docx');
+    expect(source).not.toHaveTextContent('报价.xlsx');
+    fireEvent.change(screen.getByPlaceholderText('请输入评审名称'), { target: { value: '文稿评审' } });
+    fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
+    fireEvent.click(screen.getByRole('button', { name: '作者' }));
+    fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/选择成果物|Select/i);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewPath]);
+    fireEvent.change(source, { target: { value: 'item-1' } });
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([overviewPath, reviewPath]);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toMatchObject({ reviewType: '3', referenceId: 'item-1' });
   });
 
   it('作者与评审组长相同时在组长字段下提示且不提交', async () => {

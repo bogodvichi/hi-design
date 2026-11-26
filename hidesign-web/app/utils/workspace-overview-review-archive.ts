@@ -39,7 +39,7 @@ export async function buildOverviewReviewArchive(input: {
   references: ReviewArchiveReference[];
   readBlob: (digest: string) => Promise<Buffer>;
   readExternal?: typeof readOverviewReviewExternal;
-}) {
+}, addReviewRuntime?: (zip: JSZip) => Promise<void>) {
   const { workspaceId, revision, items, tasks, references, readBlob, readExternal = readOverviewReviewExternal } = input;
   const pages = references.filter(reference => htmlFile.test(reference.path));
   if (!pages.length) throw new ReviewArchiveError('成果总览中没有可评审的 HTML 文件');
@@ -239,6 +239,7 @@ export async function buildOverviewReviewArchive(input: {
     revision, items, pages,
     versions: tasks.filter(task => usedTasks.has(task.taskId)).map(({ taskId, version, manifest }) => ({ taskId, version, manifest })),
   }));
+  await addReviewRuntime?.(zip);
   const result = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   if (result.length >= MAX_BYTES) throw new ReviewArchiveError('评审稿 ZIP 必须小于 500 MB');
   return result;

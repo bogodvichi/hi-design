@@ -7,6 +7,12 @@ export class OverviewReviewError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+export interface OverviewReviewManuscript {
+  bytes: Buffer;
+  filename: string;
+  contentType: string;
+}
+
 export function createOverviewReviewSubmitter(dataDir: string) {
   const active = new Set<string>();
 
@@ -15,9 +21,10 @@ export function createOverviewReviewSubmitter(dataDir: string) {
     workspaceId: string;
     requestId: string;
     uploadFormat: string;
+    legacyHtml?: boolean;
     authorize: () => Promise<void>;
-    packageArchive: () => Promise<Buffer>;
-    upload: (archive: Buffer) => Promise<string>;
+    packageArchive: () => Promise<OverviewReviewManuscript>;
+    upload: (archive: OverviewReviewManuscript) => Promise<string>;
     beforeCreate: () => Promise<void>;
     create: (manuscriptId: string) => Promise<{ reviewId?: string; rejection?: string }>;
     findCreated: (manuscriptId: string) => Promise<string | undefined>;
@@ -26,7 +33,8 @@ export function createOverviewReviewSubmitter(dataDir: string) {
     if (active.has(key)) throw new OverviewReviewError(409, '这次评审正在提交，请稍后重试');
     active.add(key);
     const directory = join(dataDir, 'overview-reviews', key);
-    const archivePath = join(directory, 'review.zip');
+    const archivePath = join(directory, 'archive');
+    const legacyArchivePath = join(directory, 'review.zip');
     const claim = join(directory, 'creating');
     async function load<T>(name: string): Promise<T | undefined> {
       try { return JSON.parse(await readFile(join(directory, name), 'utf8')) as T; }
@@ -34,7 +42,7 @@ export function createOverviewReviewSubmitter(dataDir: string) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
     }
-    async function save(name: string, content: string | Buffer) {
+    async function save(name: string, content: string | Buffer[]) {
       const temporary = join(directory, randomUUID());
       try {
         await writeFile(temporary, content, { flush: true });
@@ -46,6 +54,9 @@ export function createOverviewReviewSubmitter(dataDir: string) {
     function uncertain() {
       return new OverviewReviewError(409, '羽点评审结果待确认。请到羽点核对评审记录，重试会保留本次提交');
     }
+    function formatChanged() {
+      return new OverviewReviewError(409, '本次提交已保存评审稿，请使用首次提交的评审类型和成果物');
+    }
     async function complete(manuscriptId: string, reviewId: string) {
       const result = { manuscriptId, reviewId };
       await save('result.json', JSON.stringify(result));
@@ -53,9 +64,10 @@ export function createOverviewReviewSubmitter(dataDir: string) {
     }
     try {
       await options.authorize();
+      let upload = await load<{ manuscriptId: string; format: string }>('manuscript.json');
+      if (upload && upload.format !== options.uploadFormat) throw formatChanged();
       const result = await load<WorkspaceOverviewReviewResult>('result.json');
       if (result) return result;
-      let upload = await load<{ manuscriptId: string; format: string }>('manuscript.json');
       const reserved = await access(claim).then(() => true, error => {
         if (error.code !== 'ENOENT') throw error;
         return false;
@@ -65,20 +77,31 @@ export function createOverviewReviewSubmitter(dataDir: string) {
         if (upload && reviewId) return await complete(upload.manuscriptId, reviewId);
         throw uncertain();
       }
-      if (upload && upload.format !== options.uploadFormat) {
-        throw new OverviewReviewError(409, '评审稿已上传，请使用首次上传时的评审稿类型和尺寸');
-      }
       if (!upload) {
-        const archive = await readFile(archivePath).catch(async error => {
+        const readArchive = (path: string) => readFile(path).catch(error => {
           if (error.code !== 'ENOENT') throw error;
-          const buffer = await options.packageArchive();
-          await mkdir(directory, { recursive: true, mode: 0o700 });
-          await save('review.zip', buffer);
-          return buffer;
         });
+        const cached = await readArchive(archivePath);
+        let archive: OverviewReviewManuscript;
+        if (cached) {
+          const separator = cached.indexOf(10);
+          const { filename, contentType, format } = JSON.parse(cached.subarray(0, separator).toString());
+          if (format !== options.uploadFormat) throw formatChanged();
+          archive = { filename, contentType, bytes: cached.subarray(separator + 1) };
+        } else {
+          const oldArchive = await readArchive(legacyArchivePath);
+          if (oldArchive && !options.legacyHtml) throw formatChanged();
+          archive = oldArchive
+            ? { bytes: oldArchive, filename: 'overview-review.zip', contentType: 'application/zip' }
+            : await options.packageArchive();
+          await mkdir(directory, { recursive: true, mode: 0o700 });
+          const header = JSON.stringify({ filename: archive.filename, contentType: archive.contentType, format: options.uploadFormat });
+          await save('archive', [Buffer.from(header + '\n'), archive.bytes]);
+        }
         upload = { manuscriptId: await options.upload(archive), format: options.uploadFormat };
         await save('manuscript.json', JSON.stringify(upload));
         await rm(archivePath, { force: true });
+        await rm(legacyArchivePath, { force: true });
       }
       await options.beforeCreate();
       // Reserve the irreversible call before sending it. On a lost response or

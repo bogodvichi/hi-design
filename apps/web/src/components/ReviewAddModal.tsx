@@ -13,11 +13,15 @@ import { randomUUID } from '../utils/uuid';
 import { openExternalUrl } from '../providers/registry';
 import { HTML_REVIEW_TYPE, buildHtmlReviewUrl, buildManuscriptPreviewUrl } from './reviewMeta';
 import { resolveUedroLaunchUrl } from './uedroLaunch';
-import { workspaceOverviewReviewApiPath, type WorkspaceCollabContext, type WorkspaceOverviewReviewRequest } from '@open-design/contracts';
+import {
+  isWorkspaceOverviewReviewType, overviewReviewMatchesFile, overviewReviewUsesSingleFile, workspaceOverviewReviewApiPath,
+  type WorkspaceCollabContext, type WorkspaceOverviewResponse, type WorkspaceOverviewReviewRequest,
+} from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { projectWorkspaceContext } from '../collab/useProjectWorkspaceScope';
 import { PersonPicker, type Person } from './PersonPicker';
 import { DEFAULT_HTML_REVIEW_H5_SIZE, HTML_REVIEW_H5_SIZES, appendHtmlReviewUploadFields, type HtmlReviewCarrierType } from './uedroHtmlUpload';
+import { loadOverview } from './workspace-overview-api';
 
 /**
  * 发起评审 Modal：在羽点（uedro）上发起一条真实评审。
@@ -210,7 +214,7 @@ export function ReviewAddModal({
   const irdmsProjectNumber = isIrdmsOverview ? workspaceContext.irdmsProjectId?.trim() : undefined;
   const defaultReviewModel = isIrdmsOverview ? 1 : 2;
   const [reviewModel, setReviewModel] = useState<1 | 2>(defaultReviewModel);
-  const usesReviewTemplate = reviewModel === 1 && !isIrdmsOverview;
+  const usesReviewTemplate = reviewModel === 1;
   const [linkedProject, setLinkedProject] = useState<Project | null>(null);
   // null 表示用户清空了项目，undefined 表示可使用关联项目。
   const [chosenProject, setChosenProject] = useState<Project | null>();
@@ -219,7 +223,7 @@ export function ReviewAddModal({
   const [reviewTemplates, setReviewTemplates] = useState<any[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
   const [reviewNameText, setReviewNameText] = useState('');
-  const [subtype, setSubtype] = useState(overviewWorkspaceId ? HTML_REVIEW_TYPE : '1');
+  const [subtype, setSubtype] = useState('1');
   const [carrierType, setCarrierType] = useState<HtmlReviewCarrierType>('web');
   const [h5Size, setH5Size] = useState(DEFAULT_HTML_REVIEW_H5_SIZE);
   const [endtime, setEndtime] = useState(''); // datetime-local 值
@@ -235,6 +239,21 @@ export function ReviewAddModal({
   const [uploading, setUploading] = useState(false);
   // 评审稿来源：'project' 根据类型导出项目 ZIP（HTML 或 Axure） / 'upload' 手动上传
   const [manuscriptSource, setManuscriptSource] = useState<'project' | 'upload'>('project');
+  const overviewReviewType = overviewWorkspaceId && isWorkspaceOverviewReviewType(subtype) ? subtype : undefined;
+  const needsOverviewFile = Boolean(overviewReviewType && overviewReviewUsesSingleFile(overviewReviewType));
+  const [overviewFiles, setOverviewFiles] = useState<WorkspaceOverviewResponse | null>(null);
+  const [selectedOverviewFile, setSelectedOverviewFile] = useState('');
+  const [loadingOverviewFiles, setLoadingOverviewFiles] = useState(false);
+  const overviewFileOptions = useMemo(() => {
+    if (!needsOverviewFile || !overviewReviewType || !overviewFiles) return [];
+    const sources = new Map(overviewFiles.sources.map(source => [source.id, source]));
+    return overviewFiles.items.flatMap(item => {
+      const source = item.kind === 'reference' ? sources.get(item.sourceId) : undefined;
+      return source && overviewReviewMatchesFile(overviewReviewType, source.path)
+        ? [{ id: item.id, name: item.name, path: source.path }] : [];
+    });
+  }, [needsOverviewFile, overviewReviewType, overviewFiles]);
+  const overviewReferenceId = overviewFileOptions.length === 1 ? overviewFileOptions[0]?.id : selectedOverviewFile;
   // 当前 open-design 项目名称（用于"来自当前项目"时显示 zip 文件名）
   const [odProjectName, setOdProjectName] = useState('');
   // 从当前项目打包 ZIP 并上传中
@@ -273,7 +292,18 @@ export function ReviewAddModal({
 
   const aliveRef = useRef(true);
   const overviewSubmitting = useRef(false);
-  const overviewRequestId = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !overviewWorkspaceId || !needsOverviewFile) return;
+    const request = new AbortController();
+    setOverviewFiles(null);
+    setLoadingOverviewFiles(true);
+    void loadOverview(overviewWorkspaceId, request.signal)
+      .then(data => { if (!request.signal.aborted) setOverviewFiles(data); })
+      .catch(() => {})
+      .finally(() => { if (!request.signal.aborted) setLoadingOverviewFiles(false); });
+    return () => request.abort();
+  }, [open, overviewWorkspaceId, needsOverviewFile]);
 
   useEffect(() => {
     if (!open || !irdmsProjectNumber) return;
@@ -526,7 +556,8 @@ export function ReviewAddModal({
       setReviewTemplates([]);
       setSelectedTemplate(null);
       setReviewNameText('');
-      setSubtype(overviewWorkspaceId ? HTML_REVIEW_TYPE : '1');
+      setSubtype('1');
+      setSelectedOverviewFile('');
       setCarrierType('web');
       setH5Size(DEFAULT_HTML_REVIEW_H5_SIZE);
       setEndtime('');
@@ -566,13 +597,8 @@ export function ReviewAddModal({
       // 原站提交的是 JSON.stringify(模板对象) —— 对齐原站 select3 的 value。
       return selectedTemplate ? JSON.stringify(selectedTemplate) : '';
     }
-    if (reviewModel === 1) {
-      const name = reviewNameText.trim();
-      // 项目评审沿用羽点的 JSON 名称格式。
-      return name ? JSON.stringify({ reviewname_cn: name, reviewname: name }) : '';
-    }
     return reviewNameText;
-  }, [reviewModel, usesReviewTemplate, selectedTemplate, reviewNameText]);
+  }, [usesReviewTemplate, selectedTemplate, reviewNameText]);
 
   /** 是否处于任一"更新"模式（更新模式下基础字段全部禁用）。 */
   const isUpdate = mode !== 'create';
@@ -599,45 +625,39 @@ export function ReviewAddModal({
     return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:59`;
   }, [endtime]);
 
-  /** 拉项目对应的评审名称模板（项目模式选中项目后触发）。 */
-  async function loadReviewTemplates(projNum: string) {
-    if (!projNum) {
-      setReviewTemplates([]);
-      setSelectedTemplate(null);
-      return;
-    }
-    try {
-      const resp = await fetch('/api/hik/uedro/reviewName', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId: projNum }),
-      });
-      const j = await resp.json().catch(() => null);
-      if (!aliveRef.current) return;
-      if (!resp.ok || !j?.ok) {
-        setReviewTemplates([]);
-        setSelectedTemplate(null);
-        notifyToast({ message: userFacingError(j?.error, t, 'feedback.reviewInfoFailed'), tone: 'error' });
-        return;
-      }
-      // 上游 data 是 JSON 串（"[{...}]" 或 "[null]"），解析成数组。
-      const raw = typeof j.data === 'string' ? j.data : JSON.stringify(j.data ?? []);
-      let arr: any[] = [];
+  const templateProjectNumber = open && !isUpdate && usesReviewTemplate ? project?.projNum : undefined;
+  useEffect(() => {
+    setReviewTemplates([]);
+    setSelectedTemplate(null);
+    if (!templateProjectNumber) return;
+    const request = new AbortController();
+    async function loadReviewTemplates() {
       try {
-        arr = JSON.parse(raw);
-      } catch {
-        arr = [];
+        const resp = await fetch('/api/hik/uedro/reviewName', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: templateProjectNumber }),
+          signal: request.signal,
+        });
+        const j = await resp.json().catch(() => null);
+        if (request.signal.aborted) return;
+        if (!resp.ok || !j?.ok) {
+          notifyToast({ message: userFacingError(j?.error, t, 'feedback.reviewInfoFailed'), tone: 'error' });
+          return;
+        }
+        const templates: unknown = typeof j.data === 'string' ? JSON.parse(j.data) : j.data;
+        const valid = Array.isArray(templates) ? templates.filter(x => x && typeof x === 'object') : [];
+        setReviewTemplates(valid);
+        if (!isIrdmsOverview) setSelectedTemplate(valid[0] ?? null);
+        if (!valid.length) setError('该项目没有可用的评审名称模板');
+      } catch (err: unknown) {
+        if (request.signal.aborted) return;
+        notifyToast({ message: userFacingError(err, t, 'feedback.loadReviewFailed'), tone: 'error' });
       }
-      const valid = arr.filter((x) => x && typeof x === 'object');
-      setReviewTemplates(valid);
-      setSelectedTemplate(valid[0] ?? null);
-      if (!valid.length) setError('该项目没有可用的评审名称模板');
-    } catch (err: any) {
-      if (!aliveRef.current) return;
-      notifyToast({ message: userFacingError(err, t, 'feedback.loadReviewFailed'), tone: 'error' });
-      setReviewTemplates([]);
     }
-  }
+    void loadReviewTemplates();
+    return () => request.abort();
+  }, [templateProjectNumber, isIrdmsOverview, t]);
 
   /** 上传评审稿：multipart/form-data，字段 file + excelJson（固定空串）。 */
   /** 当前项目 ZIP 文件名：按选中类型生成 HTML 资源包或 Axure 交互稿。 */
@@ -823,6 +843,7 @@ export function ReviewAddModal({
 
   /** 提交评审。 */
   async function handleSubmit() {
+    if (overviewSubmitting.current) return;
     setError(null);
 
     // ── 更新评审信息：走 reviewEdit，只改核心评委/团队评委/备注/抄送。──
@@ -993,6 +1014,9 @@ export function ReviewAddModal({
     if (manuscriptSource === 'upload' && !uploadInfo?.manuscriptId) {
       errs.upload = '请上传评审稿';
     }
+    if (needsOverviewFile && overviewFileOptions.length > 1 && !overviewReferenceId) {
+      errs.upload = t('workspaceOverview.selectSource');
+    }
     if (Object.keys(errs).length) {
       setFieldErrors(errs);
       return;
@@ -1016,18 +1040,20 @@ export function ReviewAddModal({
       return;
     }
 
-    if (overviewWorkspaceId) {
-      if (overviewSubmitting.current) return;
+    if (overviewWorkspaceId && overviewReviewType) {
       overviewSubmitting.current = true;
       setSubmitting(true);
       setFieldErrors({});
       try {
-        const key = `overview-review:${JSON.stringify([getStoredUsername(), overviewWorkspaceId])}`;
-        const requestId = overviewRequestId.current ?? localStorage.getItem(key) ?? randomUUID();
-        overviewRequestId.current = requestId;
+        const scope = [getStoredUsername(), overviewWorkspaceId];
+        if (overviewReviewType !== HTML_REVIEW_TYPE) scope.push(overviewReviewType, overviewReferenceId || '');
+        const key = `overview-review:${JSON.stringify(scope)}`;
+        const requestId = localStorage.getItem(key) ?? randomUUID();
         localStorage.setItem(key, requestId);
         const body: WorkspaceOverviewReviewRequest = {
-          requestId, reviewName: reviewNameForSubmit, description: content, preReviewEndTime: endtimeForSubmit,
+          requestId, reviewType: overviewReviewType,
+          ...(overviewReferenceId ? { referenceId: overviewReferenceId } : {}),
+          reviewName: reviewNameForSubmit, description: content, preReviewEndTime: endtimeForSubmit,
           reviewerMain: mainjudge, author, reviewers: judgelist, coreReviewers, copyPersons: addPersonList,
           reviewModel, carrierType, h5Size,
           ...(reviewModel === 1 && project ? {
@@ -1044,7 +1070,7 @@ export function ReviewAddModal({
           return;
         }
         if (localStorage.getItem(key) === requestId) localStorage.removeItem(key);
-        if (aliveRef.current) await finishCreatedReview(result.data.manuscriptId, HTML_REVIEW_TYPE);
+        if (aliveRef.current) await finishCreatedReview(result.data.manuscriptId, overviewReviewType);
       } catch (error) {
         if (aliveRef.current) setFieldErrors({ upload: userFacingError(error, t, 'feedback.saveFailed') });
       } finally {
@@ -1418,9 +1444,6 @@ export function ReviewAddModal({
                          onChange={(p) => {
                            setChosenProject(p);
                            clearFieldError('project');
-                           setSelectedTemplate(null);
-                           setReviewTemplates([]);
-                           if (usesReviewTemplate && p?.projNum) void loadReviewTemplates(p.projNum);
                          }}
                        />
                        <span className={styles.itemError}>{fieldErrors.project || ''}</span>
@@ -1435,6 +1458,7 @@ export function ReviewAddModal({
                      <div className={styles.inlineRow}>
                        {usesReviewTemplate ? (
                          <select
+                           aria-label="评审名称"
                            className={`${styles.select} ${!selectedTemplate ? styles.emptySelect : ''}`}
                            value={selectedTemplate ? JSON.stringify(selectedTemplate) : ''}
                            onChange={(e) => {
@@ -1474,11 +1498,12 @@ export function ReviewAddModal({
                          className={styles.subtypeInline}
                          triggerClassName={styles.subtypeTrigger}
                          value={subtype}
-                         options={overviewWorkspaceId ? REVIEW_SUBTYPES.filter(option => option.value === HTML_REVIEW_TYPE) : REVIEW_SUBTYPES}
-                         disabled={Boolean(overviewWorkspaceId)}
+                         options={REVIEW_SUBTYPES}
+                         disabled={submitting || uploading}
                          ariaLabel="评审子类型"
                          onChange={(value) => {
                            switchSubtype(value);
+                           setSelectedOverviewFile('');
                            clearFieldError('upload');
                          }}
                        />
@@ -1552,7 +1577,27 @@ export function ReviewAddModal({
                      </div>}
                      {manuscriptSource === 'project' ? (
                        <div className={styles.uploadFileRow}>
-                         <span className={styles.uploadFileName}>{overviewWorkspaceId ? t('workspaceOverview.reviewArchive') : projectZipName}</span>
+                         {overviewFileOptions.length > 1 ? (
+                           <select
+                             aria-label={t('workspaceOverview.selectSource')}
+                             className={styles.select}
+                             value={selectedOverviewFile}
+                             disabled={submitting}
+                             onChange={(event) => {
+                               setSelectedOverviewFile(event.target.value);
+                               clearFieldError('upload');
+                             }}
+                           >
+                             <option value="">{t('workspaceOverview.selectSource')}</option>
+                             {overviewFileOptions.map(file => (
+                               <option key={file.id} value={file.id}>{file.name} · {file.path}</option>
+                             ))}
+                           </select>
+                         ) : (
+                           <span className={styles.uploadFileName}>
+                             {overviewWorkspaceId ? overviewFileOptions[0]?.name ?? t('workspaceOverview.reviewArchive') : projectZipName}
+                           </span>
+                         )}
                          {exporting ? <span className={styles.acSpinner} /> : null}
                        </div>
                      ) : (
@@ -1774,7 +1819,7 @@ export function ReviewAddModal({
              type="button"
              className={`${styles.btn} ${styles.btnPrimary}`}
              onClick={() => void handleSubmit()}
-             disabled={submitting || uploading}
+             disabled={submitting || uploading || (needsOverviewFile && loadingOverviewFiles)}
            >
              {exporting ? '生成评审稿中…' : submitting ? '提交中…' : '确定'}
            </button>

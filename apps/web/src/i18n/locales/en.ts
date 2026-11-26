@@ -5617,7 +5617,7 @@ export const en: Dict = {
   "workspaceOverview.sourceUnavailableHint": "The source may have been deleted or moved to another project.",
   "workspaceOverview.previewUnavailable": "Preview unavailable for this file.",
   "workspaceOverview.runtimePreviewUnavailable": "Could not load the dependencies for this page.",
-  "workspaceOverview.reviewArchive": "Overview HTML and dependencies (ZIP)",
+  "workspaceOverview.reviewArchive": "Generate manuscript from the overview",
   "workspaceOverview.adminRequired": "This action requires administrator permissions or higher.",
   "workspaceOverview.memberRequired": "This action requires member permissions or higher.",
   "workspaceOverview.shareTitle": "Share “{name}” deliverables overview",

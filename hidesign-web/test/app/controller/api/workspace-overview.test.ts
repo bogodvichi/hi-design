@@ -107,9 +107,9 @@ test('overview and its public link resolve the latest directory and references, 
     };
     registerWorkspaceOverviewRoutes({ router } as unknown as Application, () => async (_ctx, next) => next(), () => db as unknown as Knex);
     const prefix = '/hdw/api/workspaces/:workspaceId/overview';
-    async function call(method: string, path = '', params = {}, body?: object) {
+    async function call(method: string, path = '', params = {}, body?: object, query = {}) {
       const headers = new Map();
-      const ctx = { params: { workspaceId: 'workspace', ...params }, request: { body }, status: 200, body: null as any,
+      const ctx = { params: { workspaceId: 'workspace', ...params }, query, request: { body }, status: 200, body: null as any,
         state: { libraryActor: { role: 'admin', canEdit: true, workspace_member_id: 'admin', username: 'admin' } },
         set(key: string, value: string) { headers.set(key, value); },
         logger: { warn(_message: string, error: unknown) { throw error; } } };
@@ -195,6 +195,13 @@ test('overview and its public link resolve the latest directory and references, 
     const chunks: Buffer[] = [];
     for await (const chunk of content.body) chunks.push(chunk);
     assert.equal(Buffer.concat(chunks).toString(), 'p { color: red; }');
+
+    const interaction = await call('GET', '/review-archive', {}, undefined, { reviewType: '1' });
+    assert.equal(interaction.headers.get('x-od-review-type'), '1');
+    assert.equal(interaction.headers.get('x-od-review-filename'), 'overview-interaction.zip');
+    assert.ok(Buffer.isBuffer(interaction.body));
+    assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '4' })).status, 422);
+    assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '1', referenceId: 'ref' })).status, 400);
 
     rows['team_projects as t'][0]['t.workspace_id'] = 'different-workspace';
     const unavailable = await call('GET');

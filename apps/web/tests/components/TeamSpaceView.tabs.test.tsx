@@ -68,6 +68,11 @@ beforeEach(() => {
         { projNum: 'IRDMS-001', projName: '关联项目' },
       ] } });
     }
+    if (url === '/api/hik/uedro/reviewName') {
+      return Response.json({ ok: true, data: JSON.stringify([
+        { reviewname_cn: '交互设计评审', reviewname: 'UX', reviewstyle: '2', resultsmatter: '034,267' },
+      ]) });
+    }
     if (url === '/api/hdw/api/team/team-1/member/member-1') return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'owner' } });
     if (url === '/api/workspace/members') {
       return Response.json({ members: [{
@@ -219,7 +224,7 @@ describe('team space tab navigation', () => {
     }
   });
 
-  it('selects the exact IRDMS project and leaves the review name editable and empty', async () => {
+  it('selects the exact IRDMS project and leaves its review template for the user to select', async () => {
     workspaceKind = 'irdms';
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
@@ -235,11 +240,13 @@ describe('team space tab navigation', () => {
     expect(fetch).toHaveBeenCalledWith('/api/hik/uedro/projectList', expect.objectContaining({
       body: JSON.stringify({ projNumOrName: 'IRDMS-001', processType: 1, pageNo: 1, pageSize: 10 }),
     }));
-    expect(fetch).not.toHaveBeenCalledWith('/api/hik/uedro/reviewName', expect.anything());
-    const reviewName = review.getByPlaceholderText('请输入评审名称');
+    expect(await review.findByRole('option', { name: '交互设计评审' })).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith('/api/hik/uedro/reviewName', expect.objectContaining({
+      body: JSON.stringify({ projectId: 'IRDMS-001' }),
+    }));
+    const reviewName = review.getByRole('combobox', { name: '评审名称' });
+    expect(reviewName).toBeEnabled();
     expect(reviewName).toHaveValue('');
-    fireEvent.change(reviewName, { target: { value: '交互设计评审' } });
-    expect(reviewName).toHaveValue('交互设计评审');
   });
 
   it('generates and copies the overview link as a member without showing revocation', async () => {
