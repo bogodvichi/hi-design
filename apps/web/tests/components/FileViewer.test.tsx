@@ -1724,6 +1724,38 @@ describe('FileViewer SVG artifacts', () => {
     await waitFor(() => expect(sourceReads).toHaveLength(3));
   });
 
+  it('keeps the workspace HTML preview iframe when opening and closing Edit and Comment', async () => {
+    const context = teamWorkspaceContext();
+    const file = baseFile({ name: 'task-toolbar.html', path: 'task-toolbar.html', mime: 'text/html', kind: 'html' });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes(`/raw/${file.name}`)) {
+        return new Response('<!doctype html><html><body><main>Task toolbar</main></body></html>');
+      }
+      return Response.json({ files: [], deployments: [] });
+    }));
+    renderWithProjectWorkspace(<FileViewer projectId="toolbar-task" projectKind="prototype" file={file}
+      onManualEditExitHandlerChange={() => {}} />, context);
+    const frame = await waitFor(() => {
+      const active = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
+      expect(active.src.includes(`/raw/${file.name}`) || active.srcdoc.includes('Task toolbar')).toBe(true);
+      return active;
+    });
+    fireEvent.load(frame);
+    const { src, srcdoc } = frame;
+
+    for (const id of ['chrome-comment-panel-toggle', 'manual-edit-mode-toggle']) {
+      const toggle = screen.getByTestId(id);
+      for (const pressed of ['true', 'false']) {
+        fireEvent.click(toggle);
+        await waitFor(() => expect(toggle.getAttribute('aria-pressed')).toBe(pressed));
+        expect(screen.getByTestId('artifact-preview-frame')).toBe(frame);
+        expect(frame.src).toBe(src);
+        expect(frame.srcdoc).toBe(srcdoc);
+        expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      }
+    }
+  });
+
   it('promotes large HTML files to the srcDoc path when the routing preview shows sandbox-unsafe scripts', async () => {
     const file = baseFile({
       name: 'index.html',

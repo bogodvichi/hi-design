@@ -10902,6 +10902,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const [urlSelectionBridgeReady, setUrlSelectionBridgeReady] = useState(false);
   const urlLoadDecision: UrlLoadDecision = {
     mode,
+    // Register the workspace toolbar bridges before the preview first paints.
+    taskToolbarBridges: onManualEditExitHandlerChange !== undefined
+      && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered,
     isDeck: effectiveDeck,
     commentMode: boardMode,
     commentAnchorFocus: commentAnchorFocusFile === previewFileIdentityRef.current,

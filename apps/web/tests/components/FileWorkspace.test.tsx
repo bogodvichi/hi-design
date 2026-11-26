@@ -1511,7 +1511,9 @@ describe('FileWorkspace launcher tab creation', () => {
 
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
     const file = workspaceFile('artifact.html');
-    mockedFetchProjectFileText.mockResolvedValue('<html><body>artifact</body></html>');
+    mockedFetchProjectFileText
+      .mockResolvedValueOnce('<html><body>First revision</body></html>')
+      .mockResolvedValue('<html><body>Second revision</body></html>');
 
     function Harness() {
       const [mtime, setMtime] = useState(file.mtime);
@@ -1543,11 +1545,11 @@ describe('FileWorkspace launcher tab creation', () => {
     }
 
     const { container } = render(<Harness />);
-    await waitFor(() => {
-      expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(1);
+    const firstFrame = await waitFor(() => {
+      const frame = screen.getByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('First revision');
+      return frame;
     });
-    const firstFrame = screen.getByTestId('artifact-preview-frame');
-    const initialSrc = firstFrame.getAttribute('src');
     const retainedViewer = screen.getByTestId('retained-file-viewer');
     expect(retainedViewer.style.display).toBe('flex');
 
@@ -1568,10 +1570,10 @@ describe('FileWorkspace launcher tab creation', () => {
 
       if (round === 0) {
         fireEvent.click(screen.getByTestId('advance-artifact-revision'));
-        await waitFor(() => expect(firstFrame.getAttribute('src')).toContain('v=2000000000'));
+        await waitFor(() => expect(firstFrame.getAttribute('srcdoc')).toContain('Second revision'));
       }
 
-      const prewarmedSrc = firstFrame.getAttribute('src');
+      const prewarmedSrcDoc = firstFrame.getAttribute('srcdoc');
 
       fireEvent.click(screen.getByRole('tab', { name: /artifact\.html/i }));
       expect(screen.getByTestId('artifact-preview-frame')).toBe(firstFrame);
@@ -1580,10 +1582,9 @@ describe('FileWorkspace launcher tab creation', () => {
       expect(retainedViewer.style.opacity).toBe('');
       expect(retainedViewer.style.visibility).toBe('');
       expect(retainedViewer.hasAttribute('inert')).toBe(false);
-      expect(firstFrame.getAttribute('src')).toBe(prewarmedSrc);
+      expect(firstFrame.getAttribute('srcdoc')).toBe(prewarmedSrcDoc);
     }
 
-    expect(firstFrame.getAttribute('src')).not.toBe(initialSrc);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
   });
 

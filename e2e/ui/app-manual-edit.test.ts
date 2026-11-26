@@ -491,7 +491,7 @@ test('[P1] manual edit selects individual runtime text lines and saves a seven M
   await expect(restored.locator('.other')).toHaveCSS('background-color', 'rgb(238, 242, 255)');
 });
 
-test('[P0] manual edit mode preserves the current page in a multi-page mobile app', async ({ page }) => {
+test('[P0] editing and commenting preserve the live page in a multi-page mobile app', async ({ page }) => {
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'Multi-page mobile edit');
   await seedHtmlArtifact(page, projectId, 'mobile-app.html', multiPageMobileHtml());
@@ -501,28 +501,29 @@ test('[P0] manual edit mode preserves the current page in a multi-page mobile ap
   const preview = artifactPreviewFrame(page);
   await expect(preview.getByTestId('mobile-page-home')).toBeVisible();
 
-  await page.getByRole('tab', { name: 'Code', exact: true }).click();
-  await expect(page.getByRole('tab', { name: 'Code', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await page.getByRole('tab', { name: 'Preview', exact: true }).click();
-  await expect(page.getByRole('tab', { name: 'Preview', exact: true })).toHaveAttribute('aria-selected', 'true');
-  const prewarmedSrcDoc = page.frameLocator('iframe[data-testid="artifact-preview-frame-srcdoc"]');
-  await expect(prewarmedSrcDoc.getByTestId('mobile-page-home')).toBeAttached();
-  await waitForUrlPreviewRefreshToSettle(page);
-
   await preview.getByRole('button', { name: 'Profile' }).click();
   await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
   await expect(preview.getByTestId('mobile-page-home')).toBeHidden();
 
-  await page.getByTestId('manual-edit-mode-toggle').click();
+  const documentRoot = preview.locator('html');
+  await documentRoot.evaluate((element) => { element.setAttribute('data-test-preview-instance', 'original'); });
+  for (const [toggleId, modeAttribute] of [
+    ['chrome-comment-panel-toggle', 'data-od-comment-mode'],
+    ['manual-edit-mode-toggle', 'data-od-edit-mode'],
+  ] as const) {
+    const toggle = page.getByTestId(toggleId);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(preview.locator(`html[${modeAttribute}]`)).toHaveCount(1);
+    await expect(documentRoot).toHaveAttribute('data-test-preview-instance', 'original');
+    await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
+    await expect(preview.getByTestId('mobile-page-home')).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(preview.locator(`html[${modeAttribute}]`)).toHaveCount(0);
+    await expect(documentRoot).toHaveAttribute('data-test-preview-instance', 'original');
+  }
 
-  await expect(page.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
-  await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
-  await expect(preview.getByTestId('mobile-page-home')).toBeHidden();
-
-  await page.getByTestId('manual-edit-mode-toggle').click();
-  await expect(page.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'false');
-  await expect(preview.locator('html[data-od-edit-mode]')).toHaveCount(0);
-  await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
   await preview.getByRole('button', { name: 'Home' }).click();
   await expect(preview.getByTestId('mobile-page-home')).toBeVisible();
   await expect(preview.getByTestId('mobile-page-profile')).toBeHidden();
@@ -565,12 +566,6 @@ test('[P0] manual edit mode preserves a runtime-rendered mobile app page', async
 
   const preview = artifactPreviewFrame(page);
   await expect(preview.getByTestId('mobile-page-today')).toBeVisible();
-  await page.getByRole('tab', { name: 'Code', exact: true }).click();
-  await page.getByRole('tab', { name: 'Preview', exact: true }).click();
-  await expect(page.frameLocator('iframe[data-testid="artifact-preview-frame-srcdoc"]')
-    .getByTestId('mobile-page-today')).toBeAttached();
-  await waitForUrlPreviewRefreshToSettle(page);
-
   await preview.getByRole('button', { name: 'Profile' }).click();
   await expect(preview.getByTestId('mobile-page-profile')).toBeVisible();
   await expect(preview.getByRole('heading', { name: 'Profile page' })).toBeVisible();
@@ -652,26 +647,6 @@ test('[P0] srcDoc page navigation keeps manual edit hover guides across files an
   await preview.locator('[data-od-id="profile-screen"]').hover();
   await expect(preview.locator('[data-od-edit-guides-layer] > *')).not.toHaveCount(0);
 });
-
-async function waitForUrlPreviewRefreshToSettle(page: Page) {
-  const frame = page.locator(
-    'iframe[data-od-render-mode="url-load"][data-od-active="true"]',
-  );
-  let observedSrc: string | null = null;
-  let unchangedSince = Date.now();
-  await expect.poll(async () => {
-    const currentSrc = await frame.getAttribute('data-od-loaded-src');
-    if (!currentSrc || currentSrc === 'about:blank') return 0;
-    if (currentSrc !== observedSrc) {
-      observedSrc = currentSrc;
-      unchangedSince = Date.now();
-    }
-    return Date.now() - unchangedSince;
-  }, {
-    message: 'URL preview should stop reloading before the runtime-state interaction',
-    timeout: 5_000,
-  }).toBeGreaterThanOrEqual(400);
-}
 
 async function selectPreviewElementThroughBridge(
   page: Page,
@@ -1779,16 +1754,16 @@ function multiPageMobileHtml(): string {
     </style>
   </head>
   <body>
+    <nav aria-label="Mobile navigation">
+      <button type="button" data-target-page="home">Home</button>
+      <button type="button" data-target-page="profile">Profile</button>
+    </nav>
     <main data-testid="mobile-page-home" data-od-id="mobile-page-home" data-page="home">
       <h1>Home page</h1>
     </main>
     <main data-testid="mobile-page-profile" data-od-id="mobile-page-profile" data-page="profile" hidden>
       <h1>Profile page</h1>
     </main>
-    <nav aria-label="Mobile navigation">
-      <button type="button" data-target-page="home">Home</button>
-      <button type="button" data-target-page="profile">Profile</button>
-    </nav>
     <script>
       document.querySelectorAll('[data-target-page]').forEach((button) => {
         button.addEventListener('click', () => {

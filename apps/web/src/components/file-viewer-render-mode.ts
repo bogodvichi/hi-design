@@ -23,6 +23,8 @@
 export interface UrlLoadDecision {
   /** Whether the viewer is showing the rendered preview vs. the raw source. */
   mode: 'preview' | 'source';
+  /** The task workspace needs editing and comment bridges from first paint. */
+  taskToolbarBridges?: boolean;
   /** Treat as a slide deck — needs the deck postMessage bridge. */
   isDeck: boolean;
   /** Comment mode is active. Needs either srcDoc injection or a URL-load bridge. */
@@ -107,6 +109,7 @@ export function hasTweaksTemplate(source: string | null | undefined): boolean {
  */
 export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
   if (d.mode !== 'preview') return false;
+  if (d.taskToolbarBridges) return false;
   if (d.isDeck || d.commentPages || d.commentDialogs) return false;
   if (d.commentMode && (d.commentAnchorFocus || !(d.urlCommentBridge || d.urlModeBridge))) return false;
   // Inspect needs the selection bridge injected via buildSrcdoc; a raw
