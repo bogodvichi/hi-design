@@ -5797,13 +5797,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.demo.specContent': string;
 
   // Project-level material library (frontend preview).
-  'workspaceLibrary.breadcrumbRoot': string;
   'workspaceLibrary.saveToLibrary': string;
-  'workspaceLibrary.subtitle': string;
   'workspaceLibrary.upload': string;
-  'workspaceLibrary.newFolder': string;
-  'workspaceLibrary.newText': string;
-  'workspaceLibrary.newLink': string;
   'workspaceLibrary.revision': string;
   'workspaceLibrary.revisionSaved': string;
   'workspaceLibrary.revisionLimit': string;
@@ -5832,7 +5827,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.collapseFolder': string;
   'workspaceLibrary.details': string;
   'workspaceLibrary.root': string;
-  'workspaceLibrary.count': string;
   'workspaceLibrary.selected': string;
   'workspaceLibrary.selectAll': string;
   'workspaceLibrary.select': string;
@@ -5853,11 +5847,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.requestFailed': string;
   'workspaceLibrary.newConversation': string;
   'workspaceLibrary.conversationName': string;
-  'workspaceLibrary.chooseConversation': string;
   'workspaceLibrary.emptyTitle': string;
-  'workspaceLibrary.emptyHint': string;
   'workspaceLibrary.noResults': string;
-  'workspaceLibrary.noResultsHint': string;
   'workspaceLibrary.chooseFiles': string;
   'workspaceLibrary.dropHint': string;
   'workspaceLibrary.uploadSummary': string;
@@ -5877,10 +5868,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.close': string;
   'workspaceLibrary.nameLabel': string;
   'workspaceLibrary.folderName': string;
-  'workspaceLibrary.content': string;
-  'workspaceLibrary.url': string;
-  'workspaceLibrary.urlHint': string;
-  'workspaceLibrary.moveHint': string;
   'workspaceLibrary.deleteTitle': string;
   'workspaceLibrary.deleteHint': string;
   'workspaceLibrary.issue.duplicate': string;
@@ -5893,17 +5880,11 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceLibrary.added': string;
   'workspaceLibrary.changed': string;
   'workspaceLibrary.deleted': string;
-  'workspaceLibrary.undo': string;
-  'workspaceLibrary.revisionHint': string;
   'workspaceLibrary.revisionContent': string;
-  'workspaceLibrary.revisionName': string;
   'workspaceLibrary.previewUnsupported': string;
   'workspaceLibrary.linkPreview': string;
-  'workspaceLibrary.taskHint': string;
-  'workspaceLibrary.taskPending': string;
   'workspaceLibrary.taskLabel': string;
   'workspaceLibrary.taskPlaceholder': string;
-  'workspaceLibrary.taskEmpty': string;
   'workspaceLibrary.taskError': string;
   'workspaceLibrary.taskLoading': string;
   'workspaceLibrary.references': string;
