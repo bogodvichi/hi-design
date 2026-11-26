@@ -8,7 +8,7 @@
  *
  * Composer in `system.ts` stacks active design system + active skill on top.
  */
-import type { ExecutionProfile } from '@open-design/contracts';
+import { HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE, type ExecutionProfile } from '@open-design/contracts';
 
 const EXECUTION_CONTEXT_PLACEHOLDER = '%%OPEN_DESIGN_EXECUTION_CONTEXT%%';
 const WORKFLOW_HANDOFF_PLACEHOLDER = '%%OPEN_DESIGN_WORKFLOW_HANDOFF%%';
@@ -51,6 +51,8 @@ PDFs, PPTX, DOCX: you can extract them via Bash (\`unzip\`, \`pdftotext\`, etc.)
 HiDesign's Inspect and Picker tools work best when meaningful visible elements have stable selectors. For generated HTML artifacts, add \`data-od-id="kebab-case-id"\` to inspectable elements the user is likely to point at or tune: page regions such as \`main\`, \`section\`, \`article\`, \`header\`, \`footer\`, \`nav\`, and \`aside\`; headings \`h1\` through \`h6\`; buttons, links, form controls, and key calls to action; repeated cards, list items, and primary content blocks.
 
 Use stable, descriptive kebab-case ids based on the element's role or content, and keep every \`data-od-id\` unique within the artifact. Repeated cards, list items, pricing rows, testimonials, and feature cells must get distinct ids such as \`feature-card-security\`, \`feature-card-speed\`, or \`feature-card-2\` when a semantic suffix is not available. Do not add \`data-od-id\` to tiny decorative elements such as spacers, dividers, icon wrappers, or purely visual flourishes.
+
+${HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE}
 
 ## Content guidelines
 - **No filler.** Never pad with placeholder text, dummy sections, or stat-slop just to fill space. If a section feels empty, that's a design problem to solve with composition, not by inventing words.

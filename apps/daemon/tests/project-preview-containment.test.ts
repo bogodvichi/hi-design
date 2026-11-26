@@ -1,10 +1,25 @@
-import type http from 'node:http';
+import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { ProjectPreviewUrlResponse, TaskDependenciesResponse } from '@open-design/contracts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { ensureWorkspaceProject, openDatabase } from '../src/db.js';
+import { ensureWorkspaceProject, getProject, openDatabase, updateProject } from '../src/db.js';
 import { startServer } from '../src/server.js';
 import { rewriteOutsideExecutableHtmlRanges } from '../src/routes/project/index.js';
+import { bindTaskDependency } from '../src/artifacts/task-dependencies.js';
+
+vi.mock('../src/artifacts/application-build.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/artifacts/application-build.js')>();
+  const { cp } = await import('node:fs/promises');
+  const { TaskDependencyError } = await import('../src/artifacts/task-dependencies.js');
+  return { ...actual, prepareApplicationBuild: (input: Parameters<typeof actual.prepareApplicationBuild>[0]) =>
+    actual.prepareApplicationBuild({ ...input, build: async ({ cwd, outDir }) => {
+      try { await cp(path.join(cwd, 'dist'), outDir, { recursive: true }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new TaskDependencyError('PREVIEW_BUILD_REQUIRED', 'Fixture compiler has no output'); throw error; }
+    } }) };
+});
 
 describe('project preview containment routes', () => {
   let server: http.Server;
@@ -70,6 +85,291 @@ describe('project preview containment routes', () => {
     };
   }
 
+  it('retains authenticated process reads but refuses to serve them as application assets', async () => {
+    const taskId = await createProject();
+    const name = '.od-process/run-1/results.json';
+    await writeProjectFile(taskId, name, '{"diagnostic":"kept"}');
+    await writeProjectFile(taskId, 'index.html', '<h1>Business</h1>');
+    const source = await fetch(`${baseUrl}/api/projects/${taskId}/files/${name}`);
+    expect(source.status).toBe(200);
+    expect(await source.text()).toBe('{"diagnostic":"kept"}');
+    const list = await fetch(`${baseUrl}/api/projects/${taskId}/files`).then(res => res.json()) as { files: { name: string }[] };
+    expect(list.files.map(file => file.name)).toEqual(['index.html']);
+    const preview = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html`).then(res => res.json()) as ProjectPreviewUrlResponse;
+    const taskDir = path.join(process.env.OD_DATA_DIR!, 'projects', taskId);
+    await symlink(path.join(taskDir, '.od-process/run-1'), path.join(taskDir, 'diagnostic-alias'), 'dir');
+    for (const url of [
+      `${baseUrl}/api/projects/${taskId}/raw/${name}`,
+      `${baseUrl}/api/projects/${taskId}/powered/${name}`,
+      new URL(preview.url.replace('index.html', name), baseUrl).href,
+      `${baseUrl}/api/projects/${taskId}/raw/diagnostic-alias/results.json`,
+    ]) {
+      const response = await fetch(url);
+      expect(response.status, url).toBe(403);
+      const failure = await response.json() as { error: { code: string } };
+      expect(failure.error.code).toBe('PROCESS_FILE_NOT_RUNTIME');
+    }
+  });
+
+  it('requires independent resource authority for warm previews and ZIPs while keeping business source readable', async () => {
+    const taskId = await createProject();
+    await writeProjectFile(taskId, 'index.html', '<h1>Business source remains editable</h1>');
+    await writeProjectFile(taskId, 'bundle.js', 'window.compiledPrivateRuntime = 1;');
+    const warm = await fetch(`${baseUrl}/api/projects/${taskId}/raw/bundle.js`);
+    expect(warm.status).toBe(200);
+    const etag = warm.headers.get('etag')!;
+    const prepared = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html`);
+    expect(prepared.status).toBe(200);
+    const preview = await prepared.json() as ProjectPreviewUrlResponse;
+    const cwd = path.join(process.env.OD_DATA_DIR!, 'projects', taskId);
+    const root = '.od-resources/vela-protected-runtime';
+    await mkdir(path.join(cwd, root), { recursive: true });
+    await writeFile(path.join(cwd, root, 'runtime.js'), 'window.privateRuntime = 1;');
+    const binding = { ...await bindTaskDependency(cwd, root, ['runtime.js']), source: { provider: 'vela' as const, authorityId: 'a'.repeat(64), workspaceId: 'workspace-protected', resourceKind: 'plugin' as const, resourceId: 'plugin-private', versionId: 'version-1' } };
+    // A daemon-owned fixture registration; public metadata writes cannot forge provenance.
+    const db = openDatabase(process.cwd(), { dataDir: process.env.OD_DATA_DIR! });
+    const task = getProject(db, taskId)!;
+    updateProject(db, taskId, { metadata: { ...task.metadata, runtimeDependencies: [binding] } });
+    const source = await fetch(`${baseUrl}/api/projects/${taskId}/files/index.html`);
+    expect(source.status).toBe(200);
+    expect(await source.text()).toContain('Business source remains editable');
+    for (const route of [
+      `/api/projects/${taskId}/raw/${root}/runtime.js`,
+      `/api/projects/${taskId}/raw/bundle.js`,
+      preview.url,
+      `/api/projects/${taskId}/preview-url?file=index.html`,
+      `/api/projects/${taskId}/archive`,
+    ]) {
+      const response = await fetch(`${baseUrl}${route}`, { headers: { 'if-none-match': etag } });
+      expect(response.status).not.toBe(304);
+      expect([403, 503], route).toContain(response.status);
+      const failure = await response.json() as { error: { code: string; message: string } };
+      expect(failure.error.code).toBe(response.status === 403 ? 'DEPENDENCY_ACCESS_DENIED' : 'DEPENDENCY_AUTHORITY_UNAVAILABLE');
+      expect(failure.error.message).not.toContain('window.privateRuntime');
+    }
+    expect((await fetch(`${baseUrl}/api/projects/${taskId}/files`)).status).toBe(200);
+  });
+
+  it('isolates application origins, serves root assets, and keeps scoped authorization', async () => {
+    const taskId = await createProject();
+    const other = await createProject();
+    for (const id of [taskId, other]) {
+      await writeProjectFile(id, 'app/package.json', JSON.stringify({ devDependencies: { vite: '*' } }));
+      await writeProjectFile(id, 'app/index.html', '<script type="module" src="/src/main.ts"></script>');
+      await writeProjectFile(id, 'app/dist/index.html', '<script type="module" src="/assets/main.js"></script>');
+      await writeProjectFile(id, 'app/dist/assets/main.js', `window.task=${JSON.stringify(id)}`);
+    }
+    const prepare = async (id: string) => {
+      const response = await fetch(`${baseUrl}/api/projects/${id}/preview-url?file=app/index.html&runtime=application`);
+      expect(response.status).toBe(200);
+      return await response.json() as import('@open-design/contracts').ProjectPreviewUrlResponse;
+    };
+    const first = await prepare(taskId);
+    const second = await prepare(other);
+    expect(first.application).toBeDefined();
+    expect(first.application?.transport).toBe('document-url');
+    expect(new URL(first.application!.url).origin).not.toBe(new URL(second.application!.url).origin);
+    expect(new URL((await prepare(taskId)).application!.url).origin).toBe(new URL(first.application!.url).origin);
+    const reused = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=app/index.html&runtime=application&scope=${new URL(first.application!.url).searchParams.get('scope')}`, {
+      headers: { 'x-od-preview-scope-renewal': '1' },
+    });
+    const reusedBody = await reused.json() as import('@open-design/contracts').ProjectPreviewUrlResponse;
+    expect(reusedBody.application?.url).toBe(first.application!.url);
+    const host = new URL(first.application!.url).host;
+    // Node fetch normalizes Host; native HTTP preserves the preview hostname
+    // while connecting to the fixture's loopback listener without DNS setup.
+    const previewFetch = (pathname: string, targetHost = host, cookie?: string, method = 'GET', extraHeaders: Record<string, string> = {}) => new Promise<Response>((resolve, reject) => {
+      const request = http.request(`${baseUrl}${pathname}`, { method, headers: { host: targetHost, ...(cookie ? { cookie } : {}), ...extraHeaders } }, (response) => {
+        const chunks: Buffer[] = [];
+        response.on('data', (chunk: Buffer) => chunks.push(chunk));
+        response.on('end', () => {
+          const headers = new Headers();
+          for (const [key, value] of Object.entries(response.headers)) {
+            if (value) headers.set(key, Array.isArray(value) ? value.join(',') : value);
+          }
+          resolve(new Response(Buffer.concat(chunks), { status: response.statusCode!, headers }));
+        });
+      });
+      request.on('error', reject);
+      request.end();
+    });
+    const bootstrap = await previewFetch(`${new URL(first.application!.url).pathname}${new URL(first.application!.url).search}`);
+    expect(bootstrap.status).toBe(200);
+    const cookie = bootstrap.headers.get('set-cookie')!.split(';')[0]!;
+    expect(cookie).toMatch(/^__Host-od-preview=/u);
+    expect(await bootstrap.text()).toContain('bridge.srcdoc=html');
+    const asset = await previewFetch('/assets/main.js', host, cookie);
+    expect(asset.status).toBe(200);
+    expect(await asset.text()).toContain(taskId);
+    const runtimeRoot = path.join(process.env.OD_DATA_DIR!, 'projects', taskId, '.od-resources/components-v1');
+    await mkdir(runtimeRoot, { recursive: true });
+    await writeFile(path.join(runtimeRoot, 'runtime.js'), 'window.externalResourceVersion = 1;');
+    await writeFile(path.join(runtimeRoot, 'knowledge.md'), 'Generation context');
+    expect((await previewFetch('/.od-resources/components-v1/runtime.js', host, cookie)).ok).toBe(false);
+    const stagingArchive = await fetch(`${baseUrl}/api/projects/${taskId}/archive?root=${encodeURIComponent('.od-resources/components-v1')}`);
+    expect(stagingArchive.status).toBe(400);
+    const registered = await fetch(`${baseUrl}/api/projects/${taskId}/dependencies`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ root: '.od-resources/components-v1', files: ['runtime.js'] }),
+    });
+    expect(registered.status).toBe(200);
+    expect((await registered.json() as TaskDependenciesResponse).dependencies[0]?.kind).toBe('runtime');
+    const runtime = await previewFetch('/.od-resources/components-v1/runtime.js', host, cookie);
+    expect(runtime.status).toBe(200);
+    expect(await runtime.text()).toContain('externalResourceVersion = 1');
+    expect((await previewFetch('/.od-resources/components-v1/knowledge.md', host, cookie)).ok).toBe(false);
+    const visible = await (await fetch(`${baseUrl}/api/projects/${taskId}/files`)).text();
+    expect(visible).not.toContain('.od-resources');
+    const undeclared = await fetch(`${baseUrl}/api/projects/${taskId}/dependencies`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ root: '.od-resources/components-v1' }),
+    });
+    expect(undeclared.status).toBe(400);
+    const providerRoot = path.join(path.dirname(runtimeRoot), 'vela-private-source');
+    await mkdir(providerRoot);
+    await writeFile(path.join(providerRoot, 'runtime.js'), 'Acquired resource bytes');
+    const bypass = await fetch(`${baseUrl}/api/projects/${taskId}/dependencies`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ root: '.od-resources/vela-private-source', files: ['runtime.js'] }),
+    });
+    expect(bypass.status).toBe(400);
+    expect((await bypass.json() as { error: { code: string } }).error.code).toBe('DEPENDENCY_SOURCE_REQUIRED');
+    await writeFile(path.join(runtimeRoot, 'runtime.js'), 'changed externally');
+    expect((await previewFetch('/.od-resources/components-v1/runtime.js', host, cookie)).ok).toBe(false);
+    const document = await fetch(`${baseUrl}${first.application!.documentUrl}`);
+    expect(await document.text()).toContain('src="/assets/main.js"');
+    for (const endpoint of ['/api/projects', '/api/config', '/api/health']) {
+      expect((await previewFetch(endpoint, host, cookie)).status).toBe(403);
+    }
+    expect((await previewFetch('/assets/main.js')).status).toBe(403);
+    expect((await previewFetch('/assets/main.js', new URL(second.application!.url).host, cookie)).status).toBe(403);
+    expect((await previewFetch('/assets/main.js', host, cookie, 'POST')).status).toBe(403);
+    await writeFile(path.join(runtimeRoot, 'runtime.js'), 'window.externalResourceVersion = 1;');
+    await writeProjectFile(taskId, 'app/package.json', '{"devDependencies":{"vite":"*"},"dependencies":{"vue-router":"*"}}');
+    const native = await prepare(taskId);
+    expect(native.application?.transport).toBe('document-url');
+    const nativeUrl = new URL(native.application!.url);
+    const nativeHost = nativeUrl.host;
+    const nativeBootstrap = await previewFetch(`${nativeUrl.pathname}${nativeUrl.search}`, nativeHost);
+    const nativeCookie = nativeBootstrap.headers.get('set-cookie')!.split(';')[0]!;
+    expect(await nativeBootstrap.text()).toContain('bridge.srcdoc=html');
+    const navigation = { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'iframe', accept: 'text/html' };
+    const route = await previewFetch('/rooms/42', nativeHost, nativeCookie, 'GET', navigation);
+    expect(route.status).toBe(200);
+    expect(route.headers.get('document-isolation-policy')).toBe('isolate-and-credentialless');
+    expect(await route.text()).toContain('src="/assets/main.js"');
+    expect((await previewFetch('/rooms/42', nativeHost, nativeCookie)).status).toBe(404);
+    expect((await previewFetch('/assets/missing.js', nativeHost, nativeCookie, 'GET', navigation)).status).toBe(404);
+    expect((await previewFetch('/.od-skills/missing', nativeHost, nativeCookie, 'GET', navigation)).status).toBe(404);
+    expect((await previewFetch('/api/health', nativeHost, nativeCookie, 'GET', navigation)).status).toBe(403);
+    await fetch(`${baseUrl}/api/projects/${taskId}`, { method: 'DELETE' });
+    expect((await previewFetch('/assets/main.js', host, cookie)).status).toBe(404);
+    const deletedBootstrap = await previewFetch(`${new URL(first.application!.url).pathname}${new URL(first.application!.url).search}`);
+    expect(deletedBootstrap.status).toBe(404);
+    expect(await deletedBootstrap.text()).toBeTruthy();
+  });
+
+  it('versions new previews without migrating historical tasks or losing the version on metadata edits', async () => {
+    const taskId = await createProject();
+    await writeProjectFile(taskId, 'index.html', '<h1>Application</h1>');
+    const edit = (metadata: unknown) => fetch(`${baseUrl}/api/projects/${taskId}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ metadata }),
+    });
+    const edited = await edit({ kind: 'prototype', entryFile: 'index.html' });
+    expect(edited.status).toBe(200);
+    const database = openDatabase(process.cwd(), { dataDir: process.env.OD_DATA_DIR! });
+    const metadata = { ...getProject(database, taskId)!.metadata };
+    expect(metadata.applicationPreviewVersion).toBe(1);
+    delete metadata.applicationPreviewVersion;
+    updateProject(database, taskId, { metadata });
+    const legacy = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=index.html&runtime=application`);
+    expect(legacy.status).toBe(200);
+    expect(await legacy.json()).not.toHaveProperty('application');
+    expect((await edit({ kind: 'prototype', applicationPreviewVersion: 1 })).status).toBe(400);
+    expect(await (await fetch(`${baseUrl}/api/projects/${taskId}/raw/index.html`)).text()).toBe('<h1>Application</h1>');
+  });
+
+  it('reports a missing Vite build without executing scripts or changing source', async () => {
+    const taskId = await createProject();
+    const html = '<script type="module" src="/src/main.ts"></script>';
+    await writeProjectFile(taskId, 'app/index.html', html);
+    const response = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=app/index.html&runtime=application`);
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain('PREVIEW_BUILD_REQUIRED');
+    expect(await (await fetch(`${baseUrl}/api/projects/${taskId}/raw/app/index.html`)).text()).toBe(html);
+    await writeProjectFile(taskId, 'app/package.json', '{"devDependencies":{"vite":"*"},"dependencies":{"vue":"*"}}');
+    const nativeApplication = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=app/index.html&runtime=application`);
+    expect(nativeApplication.status).toBe(409);
+    await writeProjectFile(taskId, 'app/dist/index.html', '<h1>Built application without a router package</h1>');
+    const builtApplication = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=app/index.html&runtime=application`);
+    expect((await builtApplication.json() as ProjectPreviewUrlResponse).application?.transport).toBe('document-url');
+    await writeProjectFile(taskId, 'app/package.json', '{}');
+    await writeProjectFile(taskId, 'app/index.html', '<script>history.pushState(null,"","/rooms");localStorage.getItem("state")</script>');
+    const nativeHtml = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=app/index.html&runtime=application`);
+    expect(nativeHtml.status).toBe(200);
+    expect((await nativeHtml.json() as ProjectPreviewUrlResponse).application?.transport).toBe('document-url');
+    await writeProjectFile(taskId, 'app/index.html', '<script type="importmap">{"imports":{"runtime":"./runtime.js"}}</script><script type="module">import "runtime";</script>');
+    const inlineModule = await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=app/index.html&runtime=application`);
+    expect(inlineModule.status).toBe(200);
+    expect((await inlineModule.json() as ProjectPreviewUrlResponse).application?.transport).toBe('document-url');
+  });
+
+  it('pins staged resources across preview, metadata updates, task duplication and unbinding', async () => {
+    const taskId = await createProject({ kind: 'prototype', entryFile: 'app/index.html' });
+    const resourceRoot = path.join(process.env.OD_DATA_DIR!, 'projects', taskId, '.od-skills/demo');
+    await mkdir(resourceRoot, { recursive: true });
+    await writeFile(path.join(resourceRoot, 'SKILL.md'), '# Demo');
+    await writeFile(path.join(resourceRoot, 'runtime.js'), 'window.resourceVersion = 1;');
+    await writeProjectFile(taskId, 'app/index.html', '<script src="../.od-skills/demo/runtime.js"></script>');
+    const endpoint = `${baseUrl}/api/projects/${taskId}/dependencies`;
+    const bindingResponse = await fetch(endpoint, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ root: '.od-skills/demo' }),
+    });
+    const pinned = await bindingResponse.json() as TaskDependenciesResponse;
+    expect(bindingResponse.status, JSON.stringify(pinned)).toBe(200);
+    expect(pinned.dependencies).toHaveLength(1);
+    const patch = (metadata: unknown) => fetch(`${baseUrl}/api/projects/${taskId}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ metadata }),
+    });
+    expect((await patch({ kind: 'prototype', runtimeDependencies: [] })).status).toBe(400);
+    expect((await patch(null)).status).toBe(400);
+    expect((await patch({ kind: 'prototype', entryFile: 'app/index.html' })).status).toBe(200);
+    expect((await (await fetch(endpoint)).json() as TaskDependenciesResponse).dependencies).toEqual(pinned.dependencies);
+    const write = await fetch(`${baseUrl}/api/projects/${taskId}/files`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: '.od-skills/demo/runtime.js', content: 'modified' }),
+    });
+    expect(write.ok).toBe(false);
+    const preview = await (await fetch(`${baseUrl}/api/projects/${taskId}/preview-url?file=app/index.html`)).json() as { url: string };
+    const asset = new URL('../.od-skills/demo/runtime.js', `${baseUrl}${preview.url}`);
+    expect(await (await fetch(asset)).text()).toContain('resourceVersion = 1');
+    const duplicate = await fetch(`${baseUrl}/api/projects/${taskId}/duplicate`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    expect(duplicate.status).toBe(200);
+    const copied = await duplicate.json() as { project: { id: string } };
+    projectsToClean.push(copied.project.id);
+    expect(await (await fetch(`${baseUrl}/api/projects/${copied.project.id}/raw/.od-skills/demo/runtime.js`)).text()).toContain('resourceVersion = 1');
+    const unbind = await fetch(endpoint, {
+      method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'demo' }),
+    });
+    expect((await unbind.json() as TaskDependenciesResponse).dependencies).toEqual([]);
+    expect(await (await fetch(`${baseUrl}/api/projects/${taskId}/raw/.od-skills/demo/runtime.js`)).text()).toContain('resourceVersion = 1');
+  });
+
+  it('requires the same workspace authority for dependency reads and mutations', async () => {
+    const taskId = await createProject();
+    bindPersonalProject(taskId, `workspace-${randomUUID()}`, `member-${randomUUID()}`);
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const response = await fetch(`${baseUrl}/api/projects/${taskId}/dependencies`, {
+        method,
+        headers: { ...workspaceHeaders('foreign-workspace', 'foreign-member'), ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) },
+        ...(method === 'GET' ? {} : { body: JSON.stringify({ root: '.od-skills/demo', id: 'demo' }) }),
+      });
+      expect(response.ok, `${method}: ${await response.text()}`).toBe(false);
+      expect([401, 403]).toContain(response.status);
+    }
+  });
+
   function bindPersonalProject(
     projectId: string,
     workspaceId: string,
@@ -91,6 +391,24 @@ describe('project preview containment routes', () => {
     });
     cleanupWorkspaceHeaders.set(projectId, workspaceHeaders(workspaceId, workspaceMemberId));
   }
+
+  it('does not turn read-only preview or ZIP access into permission to run an application compiler', async () => {
+    const projectId = await createProject({ kind: 'prototype' });
+    await writeProjectFile(projectId, 'app/index.html', '<script type="module" src="/src/main.js"></script>');
+    await writeProjectFile(projectId, 'app/package.json', '{"devDependencies":{"vite":"6.1.0"}}');
+    await writeProjectFile(projectId, 'app/dist/index.html', '<h1>Unverified author build</h1>');
+    const db = openDatabase(process.cwd(), { dataDir: process.env.OD_DATA_DIR! });
+    ensureWorkspaceProject(db, { projectId, workspaceId: 'readonly-build-team', visibility: 'team',
+      resourceState: 'active', createdByWorkspaceMemberId: null, updatedByWorkspaceMemberId: null,
+      resourceHubResourceId: null, cloudTombstonedAt: null, syncState: 'synced' });
+    const headers = workspaceHeaders('readonly-build-team', 'recipient');
+    for (const route of ['preview-url?file=app/index.html&runtime=application', 'archive']) {
+      const response = await fetch(`${baseUrl}/api/projects/${projectId}/${route}`, { headers });
+      expect(response.status).toBe(409);
+      expect((await response.json() as { error: { code: string } }).error.code).toBe('PREVIEW_BUILD_REQUIRED');
+    }
+    bindPersonalProject(projectId, 'readonly-build-team', 'recipient');
+  });
 
   it('returns a scoped preview URL with sandbox guidance and serves it with an opaque-origin CSP', async () => {
     const projectId = await createProject({ entryFile: 'pages/index.html' });

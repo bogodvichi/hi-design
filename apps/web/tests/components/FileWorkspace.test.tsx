@@ -53,6 +53,7 @@ import {
   type CollabContextValue,
 } from '../../src/collab/collab-context';
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
+import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
 import { navigate } from '../../src/router';
 
 describe('settleManualEditExit', () => {
@@ -1511,7 +1512,9 @@ describe('FileWorkspace launcher tab creation', () => {
 
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
     const file = workspaceFile('artifact.html');
-    mockedFetchProjectFileText.mockResolvedValue('<html><body>artifact</body></html>');
+    mockedFetchProjectFileText
+      .mockResolvedValueOnce('<html><body>First revision</body></html>')
+      .mockResolvedValue('<html><body>Second revision</body></html>');
 
     function Harness() {
       const [mtime, setMtime] = useState(file.mtime);
@@ -1543,11 +1546,11 @@ describe('FileWorkspace launcher tab creation', () => {
     }
 
     const { container } = render(<Harness />);
-    await waitFor(() => {
-      expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(1);
+    const firstFrame = await waitFor(() => {
+      const frame = screen.getByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('First revision');
+      return frame;
     });
-    const firstFrame = screen.getByTestId('artifact-preview-frame');
-    const initialSrc = firstFrame.getAttribute('src');
     const retainedViewer = screen.getByTestId('retained-file-viewer');
     expect(retainedViewer.style.display).toBe('flex');
 
@@ -1568,10 +1571,10 @@ describe('FileWorkspace launcher tab creation', () => {
 
       if (round === 0) {
         fireEvent.click(screen.getByTestId('advance-artifact-revision'));
-        await waitFor(() => expect(firstFrame.getAttribute('src')).toContain('v=2000000000'));
+        await waitFor(() => expect(firstFrame.getAttribute('srcdoc')).toContain('Second revision'));
       }
 
-      const prewarmedSrc = firstFrame.getAttribute('src');
+      const prewarmedSrcDoc = firstFrame.getAttribute('srcdoc');
 
       fireEvent.click(screen.getByRole('tab', { name: /artifact\.html/i }));
       expect(screen.getByTestId('artifact-preview-frame')).toBe(firstFrame);
@@ -1580,10 +1583,9 @@ describe('FileWorkspace launcher tab creation', () => {
       expect(retainedViewer.style.opacity).toBe('');
       expect(retainedViewer.style.visibility).toBe('');
       expect(retainedViewer.hasAttribute('inert')).toBe(false);
-      expect(firstFrame.getAttribute('src')).toBe(prewarmedSrc);
+      expect(firstFrame.getAttribute('srcdoc')).toBe(prewarmedSrcDoc);
     }
 
-    expect(firstFrame.getAttribute('src')).not.toBe(initialSrc);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
   });
 
@@ -1639,6 +1641,78 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(document.body.contains(betaFrame)).toBe(true);
     expect(screen.getAllByTestId('retained-file-viewer')).toEqual(retainedAfterBeta);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens a loaded published preview from the iframe pool without probing raw assets', async () => {
+    const file = workspaceFile('index.html');
+    const source = '<html><body><script src="./app.js"></script>Published page</body></html>';
+    const cacheKey = `project-1\0${file.name}${publishedReadonlyPreview.PUBLISHED_READONLY_PREVIEW_KEY}scope:srcdoc`;
+    const preview = {
+      taskId: 'project-1',
+      url: '/api/projects/project-1/preview/scope/index.html',
+      version: 1,
+      expiresAt: Date.now() + 60_000,
+      entryRevision: file,
+      cacheKey,
+      document: { source, srcDoc: source },
+    };
+    vi.spyOn(publishedReadonlyPreview, 'usePublishedReadonlyPreview').mockReturnValue({
+      preview,
+      pending: false,
+    });
+    mockedFetchProjectFileText.mockResolvedValue(source);
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL) => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const workspaceContext = teamContext('workspace-a', 'member-a');
+
+    function Harness() {
+      const [tabsState, setTabsState] = useState<OpenTabsState>({
+        tabs: [file.name],
+        active: file.name,
+      });
+      return (
+        <IframeKeepAliveProvider>
+          <CollabProvider value={collabValue(workspaceContext)}>
+            <FileWorkspace
+              projectId="project-1"
+              projectKind="prototype"
+              files={[file]}
+              liveArtifacts={[]}
+              onRefreshFiles={vi.fn()}
+              isDeck={false}
+              tabsState={tabsState}
+              onTabsStateChange={setTabsState}
+            />
+          </CollabProvider>
+        </IframeKeepAliveProvider>
+      );
+    }
+
+    // jsdom lacks moveBefore. The live Electron check verifies that Chromium
+    // preserves the browsing context when the pooled element moves.
+    const moveBefore = vi.fn(function (this: HTMLElement, node: Node, before: Node | null) {
+      this.insertBefore(node, before);
+    });
+    Object.defineProperty(HTMLElement.prototype, 'moveBefore', { configurable: true, value: moveBefore });
+    try {
+      render(<Harness />);
+      const frame = await screen.findByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('Published page');
+      fireEvent.load(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      fireEvent.click(within(screen.getByRole('tab', { name: /index\.html/i })).getByRole('button', { name: /close tab/i }));
+      expect(screen.queryByRole('tab', { name: /index\.html/i })).toBeNull();
+      expect(frame.closest('.iframe-keep-alive-pool')).not.toBeNull();
+
+      const row = await screen.findByTestId('design-file-row-index.html');
+      fireEvent.click(within(row).getAllByRole('button')[0]!);
+
+      expect(await screen.findByTestId('artifact-preview-frame')).toBe(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      expect(fetchMock.mock.calls.some(args => String(args[0]).includes('previewAssetCheck'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'moveBefore');
+    }
   });
 
   it('evicts the fourth HTML tab without reattaching the three surviving preview frames', async () => {

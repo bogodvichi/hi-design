@@ -794,6 +794,17 @@
   align-items: flex-start;
   justify-content: center;
 }
+.preview-viewport.comment-preview-layer-with-deck-rail.comment-preview-layer-with-side-dock {
+  display: grid;
+  grid-template-columns: var(--comment-preview-main-tracks) var(--comment-side-dock-track-width);
+  align-items: stretch;
+}
+.preview-viewport.comment-preview-layer-with-deck-rail.comment-preview-layer-side-dock-stacked {
+  grid-template-columns: var(--comment-preview-main-tracks);
+}
+.comment-preview-layer-with-deck-rail.comment-preview-layer-side-dock-stacked > .comment-side-dock {
+  grid-column: 1 / -1;
+}
 .preview-viewport-mobile.comment-preview-layer-with-deck-rail {
   --deck-device-frame-radius: 28px;
 }

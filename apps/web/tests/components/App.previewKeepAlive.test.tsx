@@ -30,6 +30,7 @@ import {
 } from '../../src/providers/registry';
 import { listProjects, listTemplates } from '../../src/state/projects';
 import { useIframeKeepAlivePool } from '../../src/components/IframeKeepAlivePool';
+import { PUBLISHED_READONLY_PREVIEW_KEY } from '../../src/components/published-readonly-preview';
 
 const evictProjectMock = vi.fn();
 const evictMatchingMock = vi.fn();
@@ -321,9 +322,10 @@ describe('App preview keep-alive invalidation', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: buttonName }));
 
-    await waitFor(() => {
-      expect(evictProjectMock).toHaveBeenCalledWith('project-1', { includeActive: true });
-    });
+    await waitFor(() => expect(evictMatchingMock).toHaveBeenCalledWith(expect.any(Function), { includeActive: true }));
+    const [matches] = evictMatchingMock.mock.calls.at(-1)!;
+    expect(matches({ projectId: 'project-1', fileName: 'index.html' })).toBe(true);
+    expect(matches({ projectId: 'project-1', fileName: `index.html${PUBLISHED_READONLY_PREVIEW_KEY}lease` })).toBe(false);
   });
 
   it('does not evict the active preview while guarded Back is pending or after it is denied', async () => {
@@ -341,9 +343,10 @@ describe('App preview keep-alive invalidation', () => {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     });
     expect(evictProjectMock).not.toHaveBeenCalled();
+    expect(evictMatchingMock).not.toHaveBeenCalled();
   });
 
-  it('evicts the active preview after guarded Back commits', async () => {
+  it('evicts the task preview after guarded Back commits while retaining published read-only previews', async () => {
     mockedNavigate.mockImplementationOnce((_route, options) => {
       options?.onCommit?.();
     });
@@ -351,7 +354,11 @@ describe('App preview keep-alive invalidation', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Back to tasks' }));
 
-    expect(evictProjectMock).toHaveBeenCalledWith('project-1', { includeActive: true });
+    expect(evictMatchingMock).toHaveBeenCalledWith(expect.any(Function), { includeActive: true });
+    const [evict] = evictMatchingMock.mock.calls.at(-1)!;
+    expect(evict({ projectId: 'project-1', fileName: 'page.html' })).toBe(true);
+    expect(evict({ projectId: 'project-1', fileName: `page.html${PUBLISHED_READONLY_PREVIEW_KEY}scope` })).toBe(false);
+    expect(evict({ projectId: 'other-project', fileName: 'page.html' })).toBe(false);
   });
 
   // Regression for the mrcfps follow-up on PR #2190: ProjectView's

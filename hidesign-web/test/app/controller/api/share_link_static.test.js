@@ -1,0 +1,152 @@
+'use strict';
+
+const assert = require('assert');
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const blobStore = require('../../../../app/utils/blob-store.js');
+const ShareLinkController = require('../../../../app/controller/api/share_link');
+
+describe('test/app/controller/api/share_link_static.test.js', () => {
+  function digest(content) {
+    return crypto.createHash('sha256').update(content).digest('hex');
+  }
+
+  function knex(rows, insertedRows) {
+    const query = {
+      join() { return query; },
+      where() { return query; },
+      select() { return query; },
+      first() { return Promise.resolve(query.result || null); },
+      insert(row) {
+        insertedRows.push(row);
+        return query;
+      },
+      onConflict() { return query; },
+      ignore() { return Promise.resolve(); },
+    };
+    return table => {
+      query.result = rows[table] || null;
+      return query;
+    };
+  }
+
+  it('materializes manifest artifacts and makes shell pages load static URLs', async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'share-link-static-'));
+    try {
+      await fs.mkdir(path.join(baseDir, 'app/data'), { recursive: true });
+      await fs.mkdir(path.join(baseDir, 'data/blobs'), { recursive: true });
+      await fs.copyFile(
+        path.join(__dirname, '../../../../app/data/preview_template.html'),
+        path.join(baseDir, 'app/data/preview_template.html')
+      );
+      blobStore.init(path.join(baseDir, 'data/blobs'));
+
+      const png = Buffer.from('png');
+      const font = Buffer.from('font');
+      const imageDigest = digest(png);
+      const assets = new Map([
+        [ 'pages/index.html', '<link rel="stylesheet" href="/assets/style.css">'
+          + `<img src="/hdw/api/workspaces/ws/blobs/${imageDigest}">`
+          + '<script src="app.js"></script>' ],
+        [ 'assets/style.css', '@import url("/fonts/font.woff2");' ],
+        [ 'assets/app.js', 'export const data = "./data.json";' ],
+        [ 'assets/data.json', '{"asset":"./image.png"}' ],
+        [ 'assets/image.png', png ],
+        [ 'fonts/font.woff2', font ],
+      ]);
+      for (const content of assets.values()) {
+        const value = Buffer.isBuffer(content) ? content : Buffer.from(content);
+        await blobStore.writeBlob(digest(value), value);
+      }
+
+      const entries = Array.from(assets, ([ itemPath, content ]) => ({
+        path: itemPath,
+        digest: digest(Buffer.isBuffer(content) ? content : Buffer.from(content)),
+        size: Buffer.byteLength(content),
+      }));
+      const manifest = Buffer.from(JSON.stringify({ entries }));
+      await blobStore.writeBlob(digest(manifest), manifest);
+      const rows = {
+        'team_projects as tp': {
+          id: 'tp-1', resource_id: 'resource-1', display_name: 'Project',
+          last_synced_version_id: 'version-1', workspace_id: 'ws',
+        },
+        resource_versions: { id: 'version-1', version: 1, manifest_digest: digest(manifest) },
+      };
+      const insertedRows = [];
+
+      const instance = Object.create(ShareLinkController.prototype);
+      instance.app = { baseDir, config: {} };
+      instance._knex = knex(rows, insertedRows);
+      instance.getKnex = () => instance._knex;
+      instance.ctx = {
+        origin: 'https://hdw.example.test',
+        request: { body: { project_id: 'project-1', workspace_id: 'ws' } },
+        logger: { error() {} },
+      };
+
+      await instance.generate();
+      assert.strictEqual(instance.ctx.body.code, 0);
+
+      const projectRoot = path.join(
+        baseDir, 'app/public/webresources/projects/project-1'
+      );
+      const index = await fs.readFile(path.join(projectRoot, 'pages/index.html'), 'utf8');
+      const css = await fs.readFile(path.join(projectRoot, 'assets/style.css'), 'utf8');
+      assert.strictEqual(index.includes('../assets/style.css'), true);
+      assert.strictEqual(index.includes('../assets/image.png'), true);
+      assert.strictEqual(index.includes('src="app.js"'), true);
+      assert.strictEqual(css.includes('../fonts/font.woff2'), true);
+
+      const shell = await readShareShell(insertedRows);
+      const files = ShareLinkController.readPreviewData(shell).files;
+      assert.strictEqual(files.length, 1);
+      assert.strictEqual(files[0].url, '../../public/webresources/projects/project-1/pages/index.html');
+    } finally {
+      await fs.rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('replaces a locked project tree in place without swapping its root', async () => {
+    const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'share-link-install-'));
+    try {
+      const sourceRoot = path.join(baseDir, 'source');
+      const projectRoot = path.join(baseDir, 'project');
+      const instance = Object.create(ShareLinkController.prototype);
+      const entries = [
+        { path: 'index.html' },
+        { path: 'assets/style.css' },
+      ];
+
+      await fs.mkdir(path.join(sourceRoot, 'assets'), { recursive: true });
+      await fs.mkdir(path.join(projectRoot, 'assets'), { recursive: true });
+      await fs.writeFile(path.join(sourceRoot, 'index.html'), 'new page');
+      await fs.writeFile(path.join(sourceRoot, 'assets/style.css'), 'body {}');
+      await fs.writeFile(path.join(projectRoot, 'index.html'), 'old page');
+      await fs.writeFile(path.join(projectRoot, 'assets/obsolete.css'), 'old style');
+
+      await instance._installStaticProject(sourceRoot, projectRoot, entries);
+
+      assert.strictEqual(
+        await fs.readFile(path.join(projectRoot, 'index.html'), 'utf8'),
+        'new page'
+      );
+      assert.strictEqual(
+        await fs.readFile(path.join(projectRoot, 'assets/style.css'), 'utf8'),
+        'body {}'
+      );
+      await assert.rejects(fs.access(path.join(projectRoot, 'assets/obsolete.css')));
+      await assert.rejects(fs.access(sourceRoot));
+    } finally {
+      await fs.rm(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  async function readShareShell(insertedRows) {
+    const shellRow = insertedRows.find(row => row.storage_path === 'blob/' + row.digest);
+    const shell = await blobStore.readBlob(shellRow.digest);
+    return shell.toString('utf8');
+  }
+});

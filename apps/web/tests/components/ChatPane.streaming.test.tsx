@@ -109,7 +109,8 @@ vi.mock('../../src/i18n', () => ({
   useT: () => translate,
 }));
 
-vi.mock('../../src/components/AssistantMessage', () => ({
+vi.mock('../../src/components/AssistantMessage', async (importOriginal) => ({
+  hasDeliveredProjectFiles: (await importOriginal<typeof import('../../src/components/AssistantMessage')>()).hasDeliveredProjectFiles,
   AssistantMessage: ({
     streaming,
     message,
@@ -1995,15 +1996,19 @@ const projectMetadata: ProjectMetadata = {
 
 
 describe('context size recovery shortcuts', () => {
-  function renderFailure(error = 'API Error: 400 {"error":"request body so large (1000)"}', agentId = 'claude') {
+  function renderFailure(error = 'maximum context length exceeded', agentId = 'claude', legacyRequestSize = false, fileMtime?: number) {
     const onNewConversation = vi.fn();
     const onNativeCommandComplete = vi.fn();
     const onSend = vi.fn();
     const props = {
       projectKindForTracking: 'prototype' as const,
-      messages: [{ id: 'failed', role: 'assistant' as const, content: error, agentId, createdAt: 1, runStatus: 'failed' as const,
-        events: [{ kind: 'status' as const, label: 'error', detail: error, code: 'AGENT_EXECUTION_FAILED' }] }],
-      streaming: false, error: null, projectId: 'project-1', projectFiles: [],
+      messages: [{ id: 'failed', role: 'assistant' as const, content: fileMtime ? 'Referenced [report.md](report.md).' : error,
+        agentId, createdAt: 1, startedAt: 1000, endedAt: 3000, runStatus: 'failed' as const,
+        events: [{ kind: 'status' as const, label: 'error', detail: error, code: 'AGENT_EXECUTION_FAILED',
+          ...(legacyRequestSize ? { failureCategory: 'prompt_too_large' as const, failureDetail: 'request_too_large' as const } : {}) }] }],
+      streaming: false, error: null, projectId: 'project-1', projectFiles: fileMtime
+        ? [{ name: 'report.md', path: 'report.md', size: 24, mtime: fileMtime, type: 'file' as const, kind: 'text' as const, mime: 'text/markdown' }]
+        : [],
       onEnsureProject: async () => 'project-1', onSend, onStop: vi.fn(), conversations,
       activeConversationId: 'conv-1', onSelectConversation: vi.fn(), onDeleteConversation: vi.fn(),
       onNewConversation, onNativeCommandComplete, projectMetadata,
@@ -2012,11 +2017,33 @@ describe('context size recovery shortcuts', () => {
     const view = render(<ChatPane {...props} />);
     return { ...view, onNewConversation, onNativeCommandComplete, onSend };
   }
+  it('shows the saved request-size failure inline without context actions or a dialog', () => {
+    const { container } = renderFailure('Request Entity Too Large', 'openai-api', true);
+    const card = container.querySelector('[data-user-action-card="run-recovery"]') as HTMLElement;
+    expect(within(card).getByText('chat.runError.title.requestTooLarge')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: 'brand.viewDetails' }));
+    expect(within(card).getByText('chat.runError.requestTooLargeMessage')).toBeTruthy();
+    expect(screen.queryByTestId('context-recovery-actions')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('acknowledges a written report while preserving the terminal size failure in details', () => {
+    const { container } = renderFailure('Request Entity Too Large', 'byok-opencode', true, 2500);
+    const card = container.querySelector('[data-user-action-card="run-recovery"]') as HTMLElement;
+    expect(within(card).getByText('chat.runError.title.partialDelivery')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: 'brand.viewDetails' }));
+    expect(within(card).getByText('chat.runError.requestTooLargeMessage')).toBeTruthy();
+  });
+  it('does not mistake a referenced input uploaded just before the run for a deliverable', () => {
+    const { container } = renderFailure('Request Entity Too Large', 'byok-opencode', true, 950);
+    const card = container.querySelector('[data-user-action-card="run-recovery"]') as HTMLElement;
+    expect(within(card).getByText('chat.runError.title.requestTooLarge')).toBeTruthy();
+  });
   it('places exactly two actions after the failure card and creates a blank conversation through the existing handler', () => {
     const { onNewConversation, container } = renderFailure();
     const actions = screen.getByTestId('context-recovery-actions');
     expect(within(actions).getAllByRole('button')).toHaveLength(2);
     const errorCard = container.querySelector('[data-user-action-card="run-recovery"]')!;
+    expect(errorCard.textContent).toContain('chat.runError.title.promptTooLarge');
     expect(errorCard.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(within(actions).getByRole('button', { name: 'chat.newConversation' }));
     expect(onNewConversation).toHaveBeenCalledOnce();

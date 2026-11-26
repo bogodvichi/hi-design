@@ -24,6 +24,7 @@ import type {
   ImportLocalDesignSystemResponse,
   ReplaceProjectWorkingDirResponse,
   ProjectFileTextPreviewResponse,
+  ProjectFileTextPatch,
   ProjectFileResponse,
   ProjectPreviewScopeRenewResponse,
   ProjectPreviewUrlResponse,
@@ -2359,6 +2360,7 @@ export function projectFileUrl(
 export interface ProjectPreviewBaseScope {
   href: string;
   expiresAt: number;
+  modulePreloadDependencies?: ProjectPreviewUrlResponse['modulePreloadDependencies'];
 }
 
 // Newer daemons return the authoritative scope expiry. During a rolling
@@ -2374,21 +2376,12 @@ function previewCapabilityHref(pathname: string): string {
   return new URL(pathname, runtimeHref).href;
 }
 
-export async function fetchProjectPreviewBaseHref(
+export function projectPreviewDocumentFromResponse(
   projectId: string,
-  name: string,
-  _workspaceContext?: WorkspaceCollabContext | null,
-): Promise<ProjectPreviewBaseScope | null> {
-  const params = new URLSearchParams({ file: name });
-  const requestUrl =
-    `/api/projects/${encodeURIComponent(projectId)}/preview-url?${params.toString()}`;
+  body: ProjectPreviewUrlResponse,
+): (ProjectPreviewBaseScope & { documentUrl: string }) | null {
+  if (typeof body.url !== 'string' || !body.url.startsWith('/') || body.url.startsWith('//')) return null;
   try {
-    const response = await fetch(requestUrl, {
-      cache: 'no-store',
-    });
-    if (!response.ok) return null;
-    const body = (await response.json()) as ProjectPreviewUrlResponse;
-    if (typeof body.url !== 'string' || !body.url.startsWith('/')) return null;
     const parsed = new URL(body.url, 'http://open-design.local');
     const expectedPrefix = `/api/projects/${encodeURIComponent(projectId)}/preview/`;
     if (!parsed.pathname.startsWith(expectedPrefix)) return null;
@@ -2398,13 +2391,44 @@ export async function fetchProjectPreviewBaseHref(
       ? body.expiresAt
       : Date.now() + LEGACY_PREVIEW_SCOPE_REFRESH_MS;
     return {
-      // Electron renders injected HTML from blob:od:// URLs. A root-relative
-      // <base> is ignored in a Blob document, leaving document.baseURI on the
-      // Blob and breaking lazy or script-created relative assets. Resolve the
-      // capability against the host document while it still has a real origin.
+      // The injected <base> needs an absolute URL in the Electron Blob transport.
       href: previewCapabilityHref(parsed.pathname.slice(0, directoryEnd)),
       expiresAt,
+      documentUrl: previewCapabilityHref(parsed.pathname + parsed.search),
+      ...(Array.isArray(body.modulePreloadDependencies) ? { modulePreloadDependencies: body.modulePreloadDependencies } : {}),
     };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchProjectPreviewBaseHref(
+  projectId: string,
+  name: string,
+  _workspaceContext?: WorkspaceCollabContext | null,
+): Promise<ProjectPreviewBaseScope | null> {
+  const preview = await fetchProjectPreviewDocument(projectId, name);
+  if (!preview) return null;
+  const { documentUrl: _documentUrl, ...scope } = preview;
+  return scope;
+}
+
+export async function fetchProjectPreviewDocument(
+  projectId: string,
+  name: string,
+  signal?: AbortSignal,
+): Promise<(ProjectPreviewBaseScope & { documentUrl: string }) | null> {
+  const params = new URLSearchParams({ file: name });
+  const requestUrl =
+    `/api/projects/${encodeURIComponent(projectId)}/preview-url?${params.toString()}`;
+  try {
+    const response = await fetch(requestUrl, {
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as ProjectPreviewUrlResponse;
+    return projectPreviewDocumentFromResponse(projectId, body);
   } catch {
     return null;
   }
@@ -2885,6 +2909,7 @@ export async function writeProjectTextFileDetailed(
     versionPrompt?: string | null;
     parentVersionId?: string;
     baseSource?: string;
+    textPatch?: ProjectFileTextPatch;
   },
   workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<WriteProjectTextFileResult> {
@@ -2897,7 +2922,9 @@ export async function writeProjectTextFileDetailed(
       },
       body: JSON.stringify({
         name,
-        ...(options?.baseSource !== undefined
+        ...(options?.textPatch
+          ? { patch: options.textPatch }
+          : options?.baseSource !== undefined
           ? { patch: await createProjectFileTextPatch(options.baseSource, content) }
           : { content }),
         artifactManifest: options?.artifactManifest,

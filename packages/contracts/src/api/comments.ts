@@ -8,6 +8,47 @@ export type PreviewCommentStatus =
   | 'resolved'
   | 'failed';
 
+export interface PreviewCommentInteractionStep {
+  kind: 'tab' | 'dialog' | 'details' | 'popover';
+  selector: string;
+  trigger?: string;
+  /** Identifies the content displayed in a reused dialog. */
+  contentKey?: string;
+}
+
+export function normalizePreviewCommentInteractionSteps(input: unknown): PreviewCommentInteractionStep[] | undefined {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 8) return undefined;
+  const steps: PreviewCommentInteractionStep[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') return undefined;
+    const { kind, selector, trigger, contentKey } = item as Partial<PreviewCommentInteractionStep>;
+    if (kind !== 'tab' && kind !== 'dialog' && kind !== 'details' && kind !== 'popover') return undefined;
+    if (typeof selector !== 'string' || !selector.trim() || selector.length > 1024) return undefined;
+    if (trigger !== undefined && (typeof trigger !== 'string' || !trigger.trim() || trigger.length > 1024)) return undefined;
+    if (contentKey !== undefined && (kind !== 'dialog' || typeof contentKey !== 'string' || !/^[0-9a-z]{1,7}$/.test(contentKey))) return undefined;
+    steps.push({ kind, selector, ...(trigger ? { trigger } : {}), ...(contentKey ? { contentKey } : {}) });
+  }
+  return steps;
+}
+
+export const PREVIEW_COMMENT_PAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function normalizePreviewCommentPageId(value: unknown): string | undefined {
+  return typeof value === 'string' && PREVIEW_COMMENT_PAGE_ID_PATTERN.test(value) ? value : undefined;
+}
+
+export function normalizePreviewCommentPageAnchor(input: unknown): Pick<PreviewCommentPosition, 'pageId' | 'pagePoint'> {
+  if (!input || typeof input !== 'object') return {};
+  const { pageId: rawId, pagePoint } = input as Partial<PreviewCommentPosition>;
+  const pageId = normalizePreviewCommentPageId(rawId);
+  if (!pageId) return {};
+  const x = pagePoint?.x;
+  const y = pagePoint?.y;
+  const valid = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+  return { pageId, ...(valid(x) && valid(y) ? { pagePoint: { x, y } } : {}) };
+}
+
 export interface PreviewCommentPosition {
   x: number;
   y: number;
@@ -21,6 +62,11 @@ export interface PreviewCommentPosition {
    */
   mx?: number;
   my?: number;
+  interactionSteps?: PreviewCommentInteractionStep[];
+  /** Stable page within a single HTML prototype. */
+  pageId?: string;
+  /** Free-pin position as a fraction of the scrollable page content. */
+  pagePoint?: { x: number; y: number };
 }
 
 export interface PreviewAnnotationStyle {
@@ -122,20 +168,10 @@ export interface PreviewComment {
   status: PreviewCommentStatus;
   createdAt: number;
   updatedAt: number;
-  /**
-   * Permanent canvas pin number within (projectId, filePath). Assigned exactly
-   * once, on creation, and never rewritten by an edit — see
-   * `apps/daemon/src/db.ts`'s `upsertPreviewComment`. On a team-shared project
-   * the freshly-inserted value is a LOCAL provisional guess (this daemon's own
-   * `MAX(pinSeq)+1`) that a background reconciliation
-   * (`confirmPreviewCommentPinSeq`) overwrites once with the collab-cloud's
-   * globally-serialized push `seq` — the mechanism that keeps two devices
-   * creating a comment in the same poll window from ever landing on the same
-   * number. Optional so legacy rows created before this field existed (or a
-   * caller that hasn't migrated a fixture) fall back to a client-computed
-   * creation-order index.
-   */
+  /** Legacy pin sequence, reconciled to the cloud relay cursor for team comments. */
   pinSeq?: number;
+  /** Persisted display number shared by the task's files. Replies do not have a number. */
+  taskPinNumber?: number;
   /**
    * Persisted sidebar display-order key (higher sorts first; default sort is
    * descending so a fresh comment — with the largest key — shows at the top).

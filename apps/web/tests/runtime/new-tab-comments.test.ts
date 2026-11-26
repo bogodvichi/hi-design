@@ -306,6 +306,40 @@ describe('new-tab comment protocol', () => {
     expect(isNewTabCommentStatus('applied')).toBe(false);
   });
 
+  it('persists edits to owned comments and rejects edits to another author’s comment', async () => {
+    const own = makeComment('own', { note: 'Original note' });
+    const other = makeComment('other');
+    const edited = { ...own, note: 'Updated note' };
+    const onEdit = vi.fn().mockResolvedValue(edited);
+    const { session, channel } = makeSession({
+      filePath: FILE_PATH,
+      comments: [own, other],
+      onEdit,
+      canEditComment: (comment) => comment.id === own.id,
+    });
+    channel.emit(channelMessage(session, 'ready'));
+    expect(channel.posted.at(-1)?.comments).toEqual([
+      expect.objectContaining({ id: own.id, canEdit: true }),
+      expect.objectContaining({ id: other.id, canEdit: false }),
+    ]);
+
+    channel.emit(channelMessage(session, 'edit-comment', {
+      requestId: 'denied', commentId: other.id, note: 'Updated note',
+    }));
+    expect(channel.posted.at(-1)).toMatchObject({ ok: false, error: 'not_permitted' });
+    expect(onEdit).not.toHaveBeenCalled();
+
+    channel.emit(channelMessage(session, 'edit-comment', {
+      requestId: 'edited', commentId: own.id, note: 'Updated note',
+    }));
+    await flushOperations();
+    expect(onEdit).toHaveBeenCalledWith(own, 'Updated note');
+    expect(channel.posted.at(-1)).toMatchObject({
+      ok: true,
+      comment: { id: own.id, note: 'Updated note' },
+    });
+  });
+
   it('saves a comment and materializes it into the shared snapshot', async () => {
     const saved = makeComment('saved', {
       filePath: FILE_PATH,
@@ -559,7 +593,13 @@ describe('new-tab comments wrapper', () => {
         type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
         capabilities: { canCreate: true },
         comments: [
-          makeComment('thread', { status: 'applying' }),
+          makeComment('thread', {
+            status: 'applying',
+            taskPinNumber: 7,
+            authorDisplayName: 'Mei',
+            authorAvatarUrl: 'https://open-design.test/avatars/mei.png',
+            position: { ...makeTarget().position, mx: 110, my: 30 },
+          }),
           makeComment('reply', { parentId: 'thread' }),
           makeComment('resolved', { status: 'resolved' }),
           makeComment('other', { filePath: OTHER_FILE_PATH }),
@@ -573,8 +613,69 @@ describe('new-tab comments wrapper', () => {
       expect(panel.hidden).toBe(false);
       expect(button.title).toBe('Close comments');
       expect(button.getAttribute('aria-pressed')).toBe('true');
+      const pin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
+      const avatar = pin.querySelector('img')!;
+      expect(pin.title).toBe('#7 · Comment: Mei');
+      expect(avatar.src).toBe('https://open-design.test/avatars/mei.png');
+      avatar.dispatchEvent(new window.Event('load'));
+      expect(avatar.hidden).toBe(false);
+      avatar.dispatchEvent(new window.Event('error'));
+      expect(avatar.hidden).toBe(true);
+      expect(pin.textContent).toBe('M');
+
+      const card = document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!;
+      card.dispatchEvent(new window.Event('pointerenter'));
+      expect(pin.hasAttribute('data-comment-hovered')).toBe(true);
+      card.dispatchEvent(new window.Event('pointerleave'));
+      expect(pin.hasAttribute('data-comment-hovered')).toBe(false);
+      pin.dispatchEvent(new window.Event('pointerenter'));
+      expect(card.hasAttribute('data-comment-hovered')).toBe(true);
+      pin.dispatchEvent(new window.Event('pointerleave'));
+      expect(card.hasAttribute('data-comment-hovered')).toBe(false);
+
+      const popover = document.querySelector<HTMLElement>('#comment-popover')!;
+      expect(popover.hidden).toBe(true);
+      pin.focus();
+      pin.click();
+      expect(popover.hidden).toBe(false);
+      const activePin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
+      expect(activePin.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(activePin);
+      expect(document.querySelector('[data-comment-card][aria-current="true"]')?.getAttribute('data-comment-id')).toBe('thread');
+      activePin.click();
+      expect(popover.hidden).toBe(true);
+      expect(panel.hidden).toBe(false);
+      const closedPin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
+      expect(closedPin.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(closedPin);
 
       const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
+      const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!.click();
+      expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'od:comment-focus',
+        anchorOffset: { x: 110, y: 30 },
+      }), '*');
+      expect(popover.hidden).toBe(true);
+      const focus = postMessage.mock.calls.find(([message]) => message?.type === 'od:comment-focus')?.[0];
+      window.dispatchEvent(new window.MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { ...makeTarget(), type: 'od:comment-focus-result', requestId: focus.requestId },
+      }));
+      popover.click();
+      expect(popover.hidden).toBe(false);
+      document.querySelector<HTMLElement>('#stage')!.click();
+      expect(popover.hidden).toBe(true);
+      expect(panel.hidden).toBe(false);
+
+      document.querySelector<HTMLButtonElement>('.comment-saved-pin')!.click();
+      window.dispatchEvent(new window.MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'od:comment-target', ...makeTarget(), freePin: true },
+      }));
+      expect(popover.hidden).toBe(true);
+      expect(panel.hidden).toBe(false);
+
       window.dispatchEvent(new window.MessageEvent('message', {
         source: frame.contentWindow,
         data: { type: 'od:comment-target', ...makeTarget() },
@@ -590,6 +691,27 @@ describe('new-tab comments wrapper', () => {
       expect(document.activeElement).toBe(button);
       button.click();
       expect(document.querySelector<HTMLTextAreaElement>('#new-comment-input')?.value).toBe('Continue this draft');
+
+      const pagePoint = { x: 0.4, y: 0.5 };
+      const detail = makeComment('detail-pin', {
+        elementId: 'pin-detail',
+        position: { x: 10, y: 20, width: 24, height: 24, pageId: 'detail', pagePoint },
+      });
+      channel.emit({
+        type: 'comments-snapshot', token, channel: channelName, origin: ORIGIN,
+        capabilities: { canCreate: true }, comments: [detail],
+      });
+      const fromFrame = (data: Record<string, unknown>) => window.dispatchEvent(
+        new window.MessageEvent('message', { source: frame.contentWindow, data }),
+      );
+      fromFrame({ type: 'od:comment-targets', pageId: 'home', hiddenCommentIds: [detail.id], targets: [] });
+      expect(document.querySelector('.comment-saved-pin')).toBeNull();
+      document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="detail-pin"]')!.click();
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'od:comment-focus', elementId: 'pin-detail', pageId: 'detail', pagePoint,
+      }), '*');
+      fromFrame({ type: 'od:comment-targets', pageId: 'detail', hiddenCommentIds: [], targets: [detail] });
+      expect(document.querySelector('.comment-saved-pin')?.getAttribute('data-comment-id')).toBe('detail-pin');
     } finally {
       window.close();
     }
@@ -624,15 +746,16 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('comment-popover');
     expect(wrapper).toContain('comment-popover-meta-avatar');
     expect(wrapper).toContain('comment-popover-reply-bar');
-    expect(wrapper).toContain('comment-popover-reply-floating-actions');
-    expect(wrapper).toContain('comment-popover-close-btn');
+    expect(wrapper).toContain('comment-popover-reply-input-wrap');
+    expect(wrapper).toContain('<button data-comment-action="" id="comment-popover-close"');
     expect(wrapper).toContain('authorAvatarUrl');
     expect(wrapper).toContain('comment-card');
     expect(wrapper).toContain('comment-card-avatar');
     expect(wrapper).toContain('comment-card-author');
     expect(wrapper).toContain('comment-card-time');
     expect(wrapper).toContain('comment-card-replies');
-    expect(wrapper).toContain('repliesRow.appendChild(createAvatar(reply, "comment-card-reply-avatar"));');
+    expect(wrapper).toContain('if (replyCount)');
+    expect(wrapper).not.toContain('"comment-card-reply-avatar"');
     expect(wrapper).toContain('function renderList()');
     expect(wrapper).not.toContain('reply-form');
     expect(wrapper).not.toContain('comment-popover-status');
@@ -693,20 +816,19 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('--glass-backdrop: blur(28px) saturate(1.8);');
     expect(wrapper).toContain('--material-separator: rgba(73, 73, 73, 0.18);');
     expect(wrapper).toContain('.comment-popover-titlebar { display:flex; flex:0 0 auto; align-items:center; gap:8px; min-height:24px; margin:-2px 0 8px; }');
-    expect(wrapper).toContain('.comment-popover-existing-actions { display:inline-flex; flex:0 0 auto; align-items:center; gap:4px; margin-right:24px; }');
-    expect(wrapper).toContain('.comment-popover-reply-note { min-width:0; padding:12px 8px 12px 32px;');
-    expect(wrapper).toContain('position:sticky; bottom:0;');
-    expect(wrapper).toContain('.comment-popover-reply-bar .comment-popover-reply-input { width:100%; min-height:36px; padding:8px 68px 8px 8px;');
-    expect(wrapper).toContain('.comment-popover-reply-bar--expanded { padding:8px 12px 10px; }');
-    expect(wrapper).toContain('.comment-popover-reply-floating-actions { position:absolute; right:12px; bottom:12px;');
-    expect(wrapper).toContain('function resizeReplyInput(area)');
+    expect(wrapper).toContain('class="comment-popover-header-actions"');
+    expect(wrapper).toContain('popover.toggleAttribute("data-comment-thread", Boolean(comment));');
+    expect(wrapper).toMatch(/\.comment-popover \{\s+width: 320px;\s+max-width: calc\(100% - 28px\);/);
+    expect(wrapper).toMatch(/\.comment-popover-composer \{\s+max-height: 50%;\s*\}/);
+    expect(wrapper).toContain('padding: 6px 8px 6px 32px;');
+    expect(wrapper).toContain('field-sizing: content;');
+    expect(wrapper).toContain('row.appendChild(createAvatar(CONFIG.currentAuthor, "comment-popover-meta-avatar"));');
     expect(wrapper).toContain('popoverComposerWrap.appendChild(replyBar);');
     expect(wrapper).toContain('avatar.style.background = avatarColor(name);');
     expect(wrapper).not.toContain('avatar.style.background = comment.authorAvatarColor');
     expect(wrapper).toContain('new ResizeObserver(schedulePopoverPosition)');
     expect(wrapper).toContain('popoverResizeObserver.observe(popover);');
     expect(wrapper).toContain('popoverResizeObserver.observe(popoverComposerWrap);');
-    expect(wrapper).toContain('resizeReplyInput(area);\n        positionPopover();');
 
     const popoverRenderer = wrapper.slice(
       wrapper.indexOf('function renderPopover()'),
@@ -726,32 +848,19 @@ describe('new-tab comments wrapper', () => {
       wrapper.indexOf('function renderLabels()'),
     );
     expect(pinRenderer).toContain('var visible = visibleComments();');
-    expect(pinRenderer).toContain('var authorName = commentAuthorName(comment);');
-    expect(pinRenderer).toContain('pin.style.background = avatarColor(authorName);');
-    expect(pinRenderer).toContain('commentAuthorInitial(authorName)');
-    expect(pinRenderer).not.toContain('comment.authorAvatarColor');
     expect(pinRenderer).not.toContain('pinSeq');
     expect(pinRenderer).not.toContain('markerNumber');
   });
 
-  it('shows the latest reply author in reply rows in the single-frame wrapper', () => {
-    const wrapper = buildNewTabCommentsPreviewDocument('<main id="artifact">Artifact</main>', 'Review', {
+  it('uses the same renderer for both new-tab preview entry points', () => {
+    const options = {
       token: 'token-1',
       channelName: `${NEW_TAB_COMMENT_CHANNEL_PREFIX}token-1`,
       filePath: FILE_PATH,
       labels: LABELS,
-    });
-
-    expect(wrapper).toContain('replyButton.insertAdjacentHTML("beforeend", iconSvg("message"));');
-    expect(wrapper).toContain('replyCountEl.insertAdjacentHTML("beforeend", iconSvg("message"));');
-    expect(wrapper).toContain('if (latestReply) replyButton.appendChild(createAuthorAvatar(latestReply));');
-    expect(wrapper).toContain('if (latestReply) replyCountEl.appendChild(createAuthorAvatar(latestReply));');
-    expect(wrapper).not.toContain('replyButton.appendChild(createAuthorAvatar(comment));');
-    expect(wrapper).not.toContain('replyCountEl.appendChild(createAuthorAvatar(comment));');
-    const unresolvedCounter = wrapper.slice(
-      wrapper.indexOf('function unresolvedCount()'),
-      wrapper.indexOf('function sendFrame(type, payload)'),
-    );
-    expect(unresolvedCounter).toContain('comment.filePath === CONFIG.filePath');
+    };
+    const doc = '<main id="artifact">Artifact</main>';
+    expect(buildNewTabCommentsPreviewDocument(doc, 'Review', options))
+      .toBe(buildNewTabCommentsPreviewDocumentV2(doc, 'Review', options));
   });
 });

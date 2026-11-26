@@ -41,8 +41,8 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(template.includes('.comment-avatar > img'));
     assert(template.includes('.comment-card-reply-count'));
     assert(template.includes('replies.length + \' 条回复\''));
-    assert(!template.includes('_pinNumber'));
-    assert(!template.includes('.comment-pin-num'));
+    assert(template.includes('var number = taskPinNumbers.get(comment.id);'));
+    assert(template.includes('location.textContent = [number ?'));
     assert(!template.includes('.comment-replies-container'));
   });
 
@@ -180,7 +180,7 @@ describe('test/app/data/preview_template.test.js', () => {
     const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
     const template = fs.readFileSync(templatePath, 'utf8');
 
-    assert(template.includes("window.addEventListener('resize', scheduleCommentPinSync);"));
+    assert.match(template, /window.addEventListener\('resize', function\(\) \{\s+scheduleCommentPinSync\(\)/);
     assert(template.includes("iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);"));
     assert(template.includes('new ResizeObserver(scheduleCommentPinSync)'));
     assert(template.includes('syncCommentPinPositions(doc, currentFilePath ? getCommentsForPage(currentFilePath) : []);'));
@@ -196,7 +196,7 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(template.includes('pinRoot.appendChild(style);'));
     assert(template.includes('pinRoot.appendChild(pin);'));
     assert(template.includes('var pins = getCommentPins(doc);'));
-    assert(template.includes("root.querySelector('.__comment_pin__[data-comment-id=\"' + commentId + '\"]')"));
+    assert(template.includes('Array.prototype.find.call(getCommentPins(doc)'));
     assert(!template.includes('doc.head.appendChild(style)'));
     assert(!template.includes("doc.querySelectorAll('.__comment_pin__')"));
   });

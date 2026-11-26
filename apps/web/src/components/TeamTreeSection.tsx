@@ -17,17 +17,10 @@ import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
 import { Icon } from './Icon';
 import { Skeleton } from './Loading';
+import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { useT } from '../i18n';
 import type { FolderDropProps } from './useProjectFolderDrop';
 import styles from './TeamTreeSection.module.css';
-
-/** Material Design 2014, shade 500: https://m1.material.io/style/color.html
- * Each workspace keeps a stable palette color across list reorders/reloads. */
-const TEAM_ICON_COLORS = [
-  '#2196F3', '#9C27B0', '#009688', '#F44336',
-  '#FF9800', '#00BCD4', '#3F51B5', '#E91E63',
-  '#4CAF50', '#FFC107', '#03A9F4', '#673AB7',
-];
 
 /** localStorage key for a team's expanded/collapsed state. */
 const TEAM_EXPANDED_KEY = (workspaceId: string) => `open-design:team-expanded:${workspaceId}`;
@@ -46,27 +39,6 @@ function saveExpanded(workspaceId: string, expanded: boolean): void {
   } catch {
     // localStorage may be unavailable (private mode, quota) — ignore.
   }
-}
-
-function teamIconColor(workspaceId: string): string {
-  let hash = 0;
-  for (let i = 0; i < workspaceId.length; i++) {
-    hash = ((hash << 5) - hash + workspaceId.charCodeAt(i)) | 0;
-  }
-  return TEAM_ICON_COLORS[Math.abs(hash) % TEAM_ICON_COLORS.length] ?? '#2196F3';
-}
-
-/** Team avatar icon — a person silhouette in a rounded square, tinted per workspace. */
-export function TeamIcon({ workspaceId, className }: { workspaceId: string; className?: string }) {
-  const fill = teamIconColor(workspaceId);
-  return (
-    <svg className={className} width="16" height="16" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path
-        d="M0.000205 113.868959v796.262082A113.663955 113.663955 0 0 0 113.868959 1023.999795h796.262082A114.073554 114.073554 0 0 0 1023.999795 910.131041V113.868959A114.073554 114.073554 0 0 0 910.131041 0.000205H113.868959A113.663955 113.663955 0 0 0 0.000205 113.868959z m682.598127 227.532709A170.598332 170.598332 0 1 1 512 170.598537a170.393532 170.393532 0 0 1 170.598332 170.803131z m-511.999795 455.065418c0-113.868754 227.532709-176.332729 341.401463-176.332729s341.401463 61.439975 341.401463 176.332729v56.934377H170.598537v-56.934377z"
-        fill={fill}
-      />
-    </svg>
-  );
 }
 
 /** A folder under a team workspace. */
@@ -453,7 +425,7 @@ function TeamNode({
       >
         {editing ? (
           <div className={styles.teamLabel}>
-            <TeamIcon workspaceId={team.workspaceId} className={styles.teamIcon} />
+            <WorkspaceProjectIcon workspaceId={team.workspaceId} workspaceKind={team.workspaceKind} className={styles.teamIcon} />
             <input
               ref={inputRef}
               className={styles.editInput}
@@ -495,7 +467,7 @@ function TeamNode({
                   />
                 </button>
               )}
-              <TeamIcon workspaceId={team.workspaceId} className={styles.teamIcon} />
+              <WorkspaceProjectIcon workspaceId={team.workspaceId} workspaceKind={team.workspaceKind} className={styles.teamIcon} />
               <span className={styles.teamName}>{team.workspaceName}</span>
             </div>
            <span className={styles.actions}>

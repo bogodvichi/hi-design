@@ -272,6 +272,7 @@ import {
 import { captureAndUploadCover, captureCoverForEditedHtml } from '../lib/capture-cover';
 import { updateRecentlyOpenedProjectCover } from '../lib/recently-opened-projects';
 import {
+  currentWorkspaceAccountGeneration,
   readWorkspaceDirectoryForCurrentGeneration,
   useWorkspaceContext,
   workspaceIdentityCanBillAmr,
@@ -300,6 +301,7 @@ import {
 } from './Theater';
 import { useIframeKeepAlivePool } from './IframeKeepAlivePool';
 import { invalidateHtmlSourceSnapshotProject } from './html-source-snapshot-cache';
+import { invalidatePublishedReadonlyPreview, PUBLISHED_READONLY_PREVIEW_KEY } from './published-readonly-preview';
 import {
   decideAutoOpenAfterWrite,
   selectAutoOpenProducedArtifact,
@@ -2062,6 +2064,11 @@ export function reconcileProjectDetail(
   return authoritativeName ? { ...detail, name: authoritativeName } : detail;
 }
 
+const recentTaskWorkspaces = new Map<string, {
+  files: ProjectFile[];
+  tabs: OpenTabsState;
+}>();
+
 export function ProjectView({
   project,
   workspaceContextOverride,
@@ -2211,6 +2218,14 @@ export function ProjectView({
   projectResourceAuthorityRef.current = projectResourceAuthority;
   const projectRunWorkspaceContextRef = useRef(projectRunWorkspaceContext);
   projectRunWorkspaceContextRef.current = projectRunWorkspaceContext;
+  const taskWorkspaceCacheKey = projectRunWorkspaceContext?.workspaceType === 'team'
+    && projectRunWorkspaceContext.role !== 'guest'
+    ? JSON.stringify([currentWorkspaceAccountGeneration(), project.id, projectRunAuthorityKey]) : null;
+  const [initialTaskWorkspace] = useState(() => {
+    const cached = taskWorkspaceCacheKey && recentTaskWorkspaces.get(taskWorkspaceCacheKey);
+    if (!cached || (routeFileName && !cached.files.some(file => file.name === routeFileName))) return null;
+    return { ...cached, key: taskWorkspaceCacheKey, authorityKey: projectRunAuthorityKey };
+  });
   // The AMR pre-run balance gate uses the project's resolved scope, or the one
   // narrow adoption witness returned above: an exact active Personal caller
   // for an explicitly unbound historical project. When no safe witness exists,
@@ -2689,14 +2704,16 @@ export function ProjectView({
     files: ProjectFile[];
     refreshKey: number;
     generation: number;
-  }>({ files: [], refreshKey: 0, generation: 0 });
+    authorityKey: string;
+  }>({ files: initialTaskWorkspace?.files ?? [], refreshKey: 0, generation: 0, authorityKey: projectRunAuthorityKey });
   const projectFiles = projectFilesSnapshot.files;
   const committedFilesRefreshKey = projectFilesSnapshot.refreshKey;
   const committedFilesGeneration = projectFilesSnapshot.generation;
+  const [filesReadAuthorityKey, setFilesReadAuthorityKey] = useState<string | null>(initialTaskWorkspace?.authorityKey ?? null);
   const projectFilesGenerationRef = useRef(committedFilesGeneration);
   const committedFilesRefreshKeyRef = useRef(committedFilesRefreshKey);
   committedFilesRefreshKeyRef.current = committedFilesRefreshKey;
-  const projectFilesRef = useRef<ProjectFile[]>([]);
+  const projectFilesRef = useRef<ProjectFile[]>(projectFiles);
   const projectFilesRequestSeqRef = useRef(0);
   const [liveArtifacts, setLiveArtifacts] = useState<LiveArtifactSummary[]>([]);
   const [liveArtifactEvents, setLiveArtifactEvents] = useState<LiveArtifactEventItem[]>([]);
@@ -2714,18 +2731,31 @@ export function ProjectView({
     projectCollab.writerAuthority,
     readOnlyFocusProjectId,
   );
-  // The share entry already knows this is a received project before the first
-  // collab poll. Start in preview layout while that poll is pending; a settled
-  // writer verdict still wins over a stale history hint.
-  const openingSharedLayoutRef = useRef({ projectId: project.id, pending: initialSharedWithMe });
-  if (openingSharedLayoutRef.current.projectId !== project.id) {
-    openingSharedLayoutRef.current = { projectId: project.id, pending: initialSharedWithMe };
+  // A shared task can be identified before the first collaboration response
+  // whether opened from the project list or from a received share. Keep Chat
+  // hidden during that first check, without restarting the layout on refresh.
+  const initialWriterCheckRef = useRef({ projectId: project.id, settled: false });
+  if (initialWriterCheckRef.current.projectId !== project.id) {
+    initialWriterCheckRef.current = { projectId: project.id, settled: false };
   }
   if (projectCollab.writerAuthority !== 'pending') {
-    openingSharedLayoutRef.current.pending = false;
+    initialWriterCheckRef.current.settled = true;
   }
-  const workspaceFocused = stableReadOnlyFocus || workspaceFocusRequested
-    || openingSharedLayoutRef.current.pending;
+  const taskVisibility = resolvedProjectScope && 'visibility' in resolvedProjectScope
+    ? resolvedProjectScope.visibility
+    : project.workspaceVisibility;
+  const teamTask = taskVisibility === 'team' || (
+    taskVisibility === undefined
+    && projectRunWorkspaceContext?.workspaceType === 'team'
+    && projectCollab.viewerOnly
+  );
+  const openingSharedPreview = !initialWriterCheckRef.current.settled && (
+    initialSharedWithMe
+    || projectCollab.isSharedNonOwner
+    || (teamTask && !projectCollab.isEffectiveOwner)
+  );
+  const readOnlyPreview = stableReadOnlyFocus || openingSharedPreview;
+  const workspaceFocused = readOnlyPreview || workspaceFocusRequested;
   const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
     () => initialDesignFilesCollapsed ? project.id : null,
   );
@@ -2755,6 +2785,7 @@ export function ProjectView({
   // chat pane stays mounted/visible until the `.split` width transition
   // actually finishes — see the sync effect near the ResizeObserver below.
   const [chatSlotHidden, setChatSlotHidden] = useState(workspaceFocused);
+  const hideChatSlot = readOnlyPreview || chatSlotHidden;
   const [chatTransitionSettled, setChatTransitionSettled] = useState(true);
   const previousChatFocusRef = useRef(workspaceFocused);
   const [commentInspectorActive, setCommentInspectorActive] = useState(false);
@@ -2917,9 +2948,14 @@ export function ProjectView({
   const pendingPointerClientXRef = useRef<number | null>(null);
   // The persisted set of open tabs + active tab. Persisted via PUT on every
   // change; loaded once when the project mounts.
-  const [openTabsState, setOpenTabsState] = useState<OpenTabsState>({
-    tabs: [],
-    active: null,
+  const [openTabsState, setOpenTabsState] = useState<OpenTabsState>(() => {
+    const saved = initialTaskWorkspace?.tabs ?? { tabs: [], active: null };
+    if (!initialTaskWorkspace || !routeFileName) return saved;
+    return {
+      ...saved,
+      tabs: saved.tabs.includes(routeFileName) ? saved.tabs : [...saved.tabs, routeFileName],
+      active: routeFileName,
+    };
   });
   // Artifact context for the header actions (settings gear, handoff) that live
   // in this workspace's header alongside FileViewer's present/share/download.
@@ -2947,9 +2983,28 @@ export function ProjectView({
   const [workspaceContexts, setWorkspaceContexts] = useState<WorkspaceContextItem[]>([]);
   const [activeFileContextActivation, setActiveFileContextActivation] = useState<{ path: string; revision: number } | null>(null);
   const handleFileContextActivate = useCallback((path: string) => setActiveFileContextActivation(previous => ({ path, revision: (previous?.revision ?? 0) + 1 })), []);
-  const tabsLoadedRef = useRef(false);
-  const tabsHydratedFromSavedStateRef = useRef(false);
-  const [tabsHydrationVersion, setTabsHydrationVersion] = useState(0);
+  const tabsLoadedRef = useRef(initialTaskWorkspace !== null);
+  const tabsEditedDuringHydrationRef = useRef<{
+    state: OpenTabsState;
+    closedIds: Set<string>;
+  } | null>(null);
+  const tabsHydratedFromSavedStateRef = useRef(initialTaskWorkspace?.tabs.hasSavedState === true);
+  const [tabsHydratedAuthorityKey, setTabsHydratedAuthorityKey] = useState<string | null>(initialTaskWorkspace?.authorityKey ?? null);
+  // A restored file cannot render until the first file list arrives. Mounting
+  // FileWorkspace earlier makes its Design Files fallback visible in between.
+  const workspaceRestoring = tabsHydratedAuthorityKey !== projectRunAuthorityKey
+    || filesReadAuthorityKey !== projectRunAuthorityKey;
+  const tabsHydratingRef = useRef(true);
+  useLayoutEffect(() => {
+    if (!taskWorkspaceCacheKey || workspaceRestoring || committedFilesGeneration === 0
+      || projectFilesSnapshot.authorityKey !== projectRunAuthorityKey) return;
+    recentTaskWorkspaces.delete(taskWorkspaceCacheKey);
+    recentTaskWorkspaces.set(taskWorkspaceCacheKey, {
+      files: projectFilesSnapshot.files,
+      tabs: { ...openTabsState, hasSavedState: tabsHydratedFromSavedStateRef.current },
+    });
+    if (recentTaskWorkspaces.size > 5) recentTaskWorkspaces.delete(recentTaskWorkspaces.keys().next().value!);
+  }, [taskWorkspaceCacheKey, workspaceRestoring, committedFilesGeneration, projectFilesSnapshot, projectRunAuthorityKey, openTabsState]);
   const hasAppliedInitialPrimaryOpenRef = useRef(false);
   // Routed to FileWorkspace — bumped whenever the user clicks "open" on a
   // tool card, an attachment chip, or a produced-file chip in chat. We
@@ -3764,15 +3819,20 @@ export function ProjectView({
   useEffect(() => {
     let cancelled = false;
     const requestWorkspaceContext = projectRunWorkspaceContextRef.current;
-    tabsLoadedRef.current = false;
-    tabsHydratedFromSavedStateRef.current = false;
-    hasAppliedInitialPrimaryOpenRef.current = false;
-    setOpenTabsState({ tabs: [], active: null });
+    tabsEditedDuringHydrationRef.current = null;
+    tabsHydratingRef.current = true;
+    if (!initialTaskWorkspace || initialTaskWorkspace.key !== taskWorkspaceCacheKey) {
+      tabsLoadedRef.current = false;
+      tabsHydratedFromSavedStateRef.current = false;
+      hasAppliedInitialPrimaryOpenRef.current = false;
+      setOpenTabsState({ tabs: [], active: null });
+    }
     (async () => {
       const state = await loadTabs(project.id, requestWorkspaceContext, {
         reconcileNewerCacheToDaemon: projectTabsCanPersistToDaemonRef.current,
       });
       if (cancelled) return;
+      const pendingEdits = tabsEditedDuringHydrationRef.current;
       const routeActive = routeFileNameRef.current;
       let nextState = routeActive
         ? {
@@ -3783,6 +3843,30 @@ export function ProjectView({
             active: routeActive,
           }
         : state;
+      if (pendingEdits) {
+        // Files can be opened before the tabs read finishes. Restore the other
+        // saved tabs around the live selection so the active viewer stays mounted.
+        const { state: edited, closedIds } = pendingEdits;
+        const editedTabs = new Set(edited.tabs);
+        let editedIndex = 0;
+        const restoredTabs = [...new Set(state.tabs)]
+          .filter(tab => !closedIds.has(tab))
+          .map(tab => editedTabs.has(tab) ? edited.tabs[editedIndex++]! : tab);
+        const browserTabs = new Map(
+          (state.browserTabs ?? [])
+            .filter(tab => !closedIds.has(tab.id))
+            .map(tab => [tab.id, tab]),
+        );
+        for (const tab of edited.browserTabs ?? []) browserTabs.set(tab.id, tab);
+        nextState = {
+          ...state,
+          active: edited.active,
+          tabs: [...restoredTabs, ...edited.tabs.slice(editedIndex)],
+          ...(state.browserTabs || browserTabs.size > 0
+            ? { browserTabs: [...browserTabs.values()] }
+            : {}),
+        };
+      }
       const routeChangesSavedState = Boolean(
         routeActive
         && (
@@ -3790,7 +3874,7 @@ export function ProjectView({
           || !state.tabs.includes(routeActive)
         ),
       );
-      if (routeActive && routeChangesSavedState) {
+      if (pendingEdits || routeChangesSavedState) {
         nextState = cacheTabsLocally(
           project.id,
           nextState,
@@ -3804,15 +3888,17 @@ export function ProjectView({
           );
         }
       }
-      tabsHydratedFromSavedStateRef.current = state.hasSavedState === true;
+      tabsHydratedFromSavedStateRef.current = pendingEdits !== null || state.hasSavedState === true;
+      tabsEditedDuringHydrationRef.current = null;
+      tabsHydratingRef.current = false;
       setOpenTabsState(nextState);
       tabsLoadedRef.current = true;
-      setTabsHydrationVersion((version) => version + 1);
+      setTabsHydratedAuthorityKey(projectRunAuthorityKey);
     })();
     return () => {
       cancelled = true;
     };
-  }, [project.id, projectRunAuthorityKey]);
+  }, [project.id, projectRunAuthorityKey, initialTaskWorkspace, taskWorkspaceCacheKey]);
 
   // Debounce the canonical (daemon + SQLite) tab-state write. The embedded
   // browser fans out url/title/favicon updates in bursts on a single page load
@@ -3845,6 +3931,18 @@ export function ProjectView({
   const persistTabsState = useCallback(
     (next: OpenTabsState) => {
       setOpenTabsState(next);
+      if (tabsHydratingRef.current) {
+        const previous = tabsEditedDuringHydrationRef.current;
+        const closedIds = previous?.closedIds ?? new Set<string>();
+        if (previous) {
+          const nextIds = new Set([...next.tabs, ...(next.browserTabs ?? []).map(tab => tab.id)]);
+          const previousIds = [...previous.state.tabs, ...(previous.state.browserTabs ?? []).map(tab => tab.id)];
+          for (const id of previousIds) {
+            if (!nextIds.has(id)) closedIds.add(id);
+          }
+        }
+        tabsEditedDuringHydrationRef.current = { state: next, closedIds };
+      }
       if (!tabsLoadedRef.current) return;
       // Immediate, cheap, synchronous — keeps the cache canonical for reload.
       const stamped = cacheTabsLocally(
@@ -3948,6 +4046,10 @@ export function ProjectView({
       // Keep the last accepted snapshot and generation, while preserving the
       // refresh helper's historical resolved-list contract for its callers.
       return projectFilesRef.current;
+    } finally {
+      if (requestSeq === projectFilesRequestSeqRef.current) {
+        setFilesReadAuthorityKey(projectRunAuthorityKey);
+      }
     }
     if (requestSeq === projectFilesRequestSeqRef.current) {
       const acceptedGeneration = projectFilesGenerationRef.current + 1;
@@ -3960,6 +4062,7 @@ export function ProjectView({
         files: next,
         refreshKey: requestedRefreshKey,
         generation: acceptedGeneration,
+        authorityKey: projectRunAuthorityKey,
       });
       onAcceptedGeneration?.(acceptedGeneration);
     }
@@ -4441,6 +4544,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const refreshPreviewCommentsRef = useRef<(() => Promise<void>) | null>(null);
   const handleProjectEvent = useCallback((evt: ProjectEvent) => {
    if (evt.type === 'file-changed') {
+     if (taskWorkspaceCacheKey) recentTaskWorkspaces.delete(taskWorkspaceCacheKey);
+     invalidatePublishedReadonlyPreview(project.id);
      iframeKeepAlivePool.evictProject(project.id);
      invalidateHtmlSourceSnapshotProject(project.id);
      coalescedFileChangedRefresh();
@@ -4591,6 +4696,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     projectAuthorizationKey,
     projectRunAuthorityKey,
     projectRunWorkspaceContext,
+    taskWorkspaceCacheKey,
   ]);
   // A bound project must not open a headerless EventSource while its exact
   // authority is unresolved or forbidden: that request can only fail and the
@@ -4647,7 +4753,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
   useEffect(() => {
     if (previousPromptContextSignatureRef.current === activePromptContextSignature) return;
     previousPromptContextSignatureRef.current = activePromptContextSignature;
-    iframeKeepAlivePool.evictProject(project.id, { includeActive: true });
+    iframeKeepAlivePool.evictMatching(entry => entry.projectId === project.id
+      && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
   }, [activePromptContextSignature, iframeKeepAlivePool, project.id]);
 
   // When the URL points at a specific file, fire an open request so the
@@ -4713,7 +4820,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     project.id,
     activeConversationId,
     routeConversationId,
-    tabsHydrationVersion,
+    tabsHydratedAuthorityKey,
   ]);
 
   const handleEnsureProject = useCallback(async (): Promise<string | null> => {
@@ -7533,7 +7640,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               effectiveSelectedAgentChoice?.model,
             )
           : configuredApiModelLabel(config);
-      const preTurnFileNames = projectFiles.map((f) => f.name);
+      const preTurnFileNames = [...new Set([
+        ...projectFiles.map((file) => file.name),
+        ...runAttachments.map((attachment) => attachment.path),
+      ])];
       const assistantId = meta?.assistantMessageId ?? randomUUID();
       const assistantMsg: ChatMessage = {
         id: assistantId,
@@ -10404,7 +10514,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
     projectIsProgrammaticBrandExtraction,
     requestOpenFile,
     routeFileName,
-    tabsHydrationVersion,
+    tabsHydratedAuthorityKey,
   ]);
   const designSystemActivityEvents = useMemo(
     () => designSystemProject ? latestDesignSystemActivityEvents(messages) : [],
@@ -11616,9 +11726,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
           className={[
             'split-chat-slot',
             splitStyles.chatSlot,
-            chatSlotHidden ? 'split-chat-slot-hidden' : '',
+            hideChatSlot ? 'split-chat-slot-hidden' : '',
           ].filter(Boolean).join(' ')}
-          aria-hidden={chatSlotHidden || undefined}
+          aria-hidden={hideChatSlot || undefined}
         >
           {activeConversationId || conversationLoadError || emptyConversationReadOnlySettled ? (
             <ChatPane
@@ -11894,7 +12004,15 @@ const coalescedCoverRefresh = useCoalescedCallback(
             onBlur={handleChatResizeBlur}
           />
         ) : null}
-        <FileWorkspace
+        {workspaceRestoring ? (
+          !designFilesCollapsed && (
+            <div className="workspace">
+              <div className="artifact-preview-first-load" aria-busy="true">
+                <CenteredLoader label={t('fileViewer.loading')} />
+              </div>
+            </div>
+          )
+        ) : <FileWorkspace
           collapsed={designFilesCollapsed}
           designFilesControl={!designFilesCollapsed ? designFilesToggle : null}
           projectId={project.id}
@@ -11922,6 +12040,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onRefreshFiles={refreshFileWorkspace}
           isDeck={isDeck}
           streaming={currentConversationActionDisabled}
+          previewRunActive={currentConversationStreaming || currentConversationHasActiveRun}
           commentQueueOnSend={commentQueueOnSend}
           commentSendDisabled={currentConversationQueueDisabled}
           openRequest={openRequest}
@@ -11999,7 +12118,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onAuthorizeAndRetry={handleSwitchToAmrAndRetry}
           onLaunchTerminalAuth={handleLaunchAntigravityOauth}
           conversationId={activeConversationId}
-        />
+        />}
       </div>
       {contextPluginDetails ? (
         <PluginDetailsModal

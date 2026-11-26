@@ -108,8 +108,8 @@ function createHdwProxyHandler(
     // Default pathSuffix is '' (HDW_BASE already ends with /api).
     // For share-link viewer, pathSuffix is '/share' so the target becomes
     // .../hdw/share/:token instead of .../hdw/api/:token.
-    const suffix = pathSuffix || '';
-    const targetPath = `${basePath}${suffix}${req.url}`;
+    const mount = pathSuffix ? basePath.replace(/\/api$/, '') + pathSuffix : basePath;
+    const targetPath = `${mount}${req.url}`;
    const targetUrl = new URL(targetPath, base.origin);
    // Intercept share-link/generate to inject project comments as extra data.
     if (db && req.url === '/share-link/generate' && (req.method === 'POST' || req.method === 'PUT')) {
@@ -209,6 +209,7 @@ function proxyToUpstream(
 
     const handleResponse = (resp: any) => {
       const status = resp.statusCode ?? 0;
+      const preservePreviewHeaders = /\/(?:workspaces\/[^/]+\/overview\/references|hdw\/share)\//u.test(u.pathname);
       // 3xx 重定向：跟随 Location。
       if (status >= 300 && status < 400 && resp.headers.location) {
         const next = new URL(String(resp.headers.location), u);
@@ -248,7 +249,7 @@ function proxyToUpstream(
             }
           }
           if (!res.headersSent) {
-            copyResponseHeaders(resp, res);
+            copyResponseHeaders(resp, res, preservePreviewHeaders);
             res.status(status);
             res.send(body);
           }
@@ -261,7 +262,7 @@ function proxyToUpstream(
 
       // 二进制响应：逐块 pipe，不缓存。
       if (!res.headersSent) {
-        copyResponseHeaders(resp, res);
+        copyResponseHeaders(resp, res, preservePreviewHeaders);
         res.status(status);
       }
       resp.pipe(res);
@@ -329,7 +330,7 @@ function proxyToUpstream(
 }
 
 /** 把上游响应头里需要透传的字段复制给客户端响应。 */
-function copyResponseHeaders(upstreamResp: any, res: any): void {
+function copyResponseHeaders(upstreamResp: any, res: any, preservePreviewHeaders = false): void {
   const passthrough = [
     'content-type',
     'content-disposition',
@@ -337,6 +338,7 @@ function copyResponseHeaders(upstreamResp: any, res: any): void {
     'etag',
     'last-modified',
     'expires',
+    ...(preservePreviewHeaders ? ['content-security-policy', 'x-content-type-options', 'referrer-policy', 'access-control-allow-origin'] : []),
   ];
   for (const key of passthrough) {
     const val = upstreamResp.headers[key];

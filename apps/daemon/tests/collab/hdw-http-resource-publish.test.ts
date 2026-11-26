@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,38 @@ import { createHdwCloudClient, type HdwCloudClient, type HdwManifest } from '../
 import { createCollabRuntime } from '../../src/collab/runtime.js';
 
 describe('HDW resource blob uploads', () => {
+  it('publishes prepared application builds and releases the prepared snapshot', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hdw-prepared-'));
+    const dispose = vi.fn(async () => {});
+    const check = vi.fn(async () => {});
+    let manifest: HdwManifest | undefined;
+    try {
+      await mkdir(join(dir, 'vue-app/dist/assets/build'), { recursive: true });
+      await writeFile(join(dir, 'vue-app/index.html'), '<script type="module" src="/src/main.js"></script>');
+      await writeFile(join(dir, 'vue-app/dist/index.html'), '<script type="module" src="./assets/main.js"></script>');
+      await writeFile(join(dir, 'vue-app/dist/assets/main.js'), 'console.log("prepared")');
+      await writeFile(join(dir, 'vue-app/dist/assets/build/theme.css'), 'body{color:red}');
+      const adapter = createHdwHttpResourceAdapter({
+        resolveProjectDir: () => { throw new Error('Prepared publication must use its own snapshot'); },
+        resourceIdFor: () => 'prepared',
+        prepareProjectFiles: async () => ({ dir, check, dispose }),
+        hasTeamIdentity: () => true,
+        client: { publishResource: vi.fn(async (_workspace: string, _resource: string, input: { manifest: HdwManifest }) => {
+          manifest = input.manifest;
+          return { version: 1, missingBlobs: [] };
+        }) } as unknown as HdwCloudClient,
+      });
+      await adapter.publish({ projectId: 'prepared', reason: 'share', principal: {
+        teamId: 'team', memberId: 'member', role: 'owner', lifecycleState: 'active',
+      } });
+      expect(manifest?.entries.map(entry => entry.path)).toEqual([
+        'vue-app/dist/assets/build/theme.css', 'vue-app/dist/assets/main.js',
+        'vue-app/dist/index.html', 'vue-app/index.html',
+      ]);
+      expect(check).toHaveBeenCalled();
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
   it('carries a transfer destination folder and original author through the runtime and HTTP adapter', async () => {
     const cloudFetch = vi.fn<typeof fetch>(async () => Response.json({
       resourceId: 'transferred-resource', workspaceId: 'target', version: 3, versionId: 'version-3',
@@ -51,6 +83,10 @@ describe('HDW resource blob uploads', () => {
     });
     try {
       await Promise.all(Array.from({ length: 24 }, (_, i) => writeFile(join(dir, `${i}.md`), `Reference ${i}`)));
+      await mkdir(join(dir, '.od-resources/acquired'), { recursive: true });
+      await writeFile(join(dir, '.od-resources/acquired/knowledge.md'), 'Not a published runtime declaration');
+      await mkdir(join(dir, '.od-process/run-1'), { recursive: true });
+      await writeFile(join(dir, '.od-process/run-1/results.json'), '{"diagnostic":"not shared"}');
       const adapter = createHdwHttpResourceAdapter({
         kind: 'skill', resolveProjectDir: () => dir, hasTeamIdentity: () => true,
         client: { publishResource, uploadBlob } as unknown as HdwCloudClient,
@@ -65,6 +101,7 @@ describe('HDW resource blob uploads', () => {
       expect(peak).toBeGreaterThan(1);
       expect(peak).toBeLessThanOrEqual(8);
       expect(publishResource).toHaveBeenCalledTimes(fail ? 1 : 2);
+      expect(publishResource.mock.calls[0]![2].manifest.entries).toHaveLength(24);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

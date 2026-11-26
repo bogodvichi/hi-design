@@ -13,9 +13,10 @@ import type {
   OdNextDevicePlatformV1,
   ProjectBrowserWorkspaceTab,
   ProjectTabsState,
+  PreviewCommentPosition,
   SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -598,6 +599,7 @@ function migrate(db: SqliteDb): void {
     db.exec(`ALTER TABLE preview_comments ADD COLUMN sort_key REAL`);
   }
   backfillPreviewCommentPinSeqAndSortKey(db);
+  migrateTaskCommentPinNumbers(db);
   const deploymentCols = db.prepare(`PRAGMA table_info(deployments)`).all() as DbRow[];
   if (!deploymentCols.some((c: DbRow) => c.name === 'status')) {
     db.exec(`ALTER TABLE deployments ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'`);
@@ -932,6 +934,68 @@ function migratePreviewCommentsAllowMultiplePerElement(db: SqliteDb): void {
     CREATE INDEX IF NOT EXISTS idx_preview_comments_conversation_created
       ON preview_comments(project_id, conversation_id, created_at ASC);
   `);
+}
+
+function migrateTaskCommentPinNumbers(db: SqliteDb): void {
+  db.transaction(() => {
+    const columns = db.prepare('PRAGMA table_info(preview_comments)').all() as DbRow[];
+    if (!columns.some((column) => column.name === 'task_pin_number')) {
+      // Local conversations are independent design tasks. Team annotations
+      // already share a project scope because their local conversation anchors
+      // may differ across devices.
+      db.exec(`
+        ALTER TABLE preview_comments ADD COLUMN task_pin_number INTEGER;
+        ALTER TABLE preview_comments ADD COLUMN shared_task_pin_number INTEGER;
+        WITH numbered AS (
+          SELECT id,
+                 ROW_NUMBER() OVER (PARTITION BY project_id, conversation_id ORDER BY created_at, id) AS task_pin,
+                 ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY created_at, id) AS shared_pin
+            FROM preview_comments
+           WHERE parent_id IS NULL
+        )
+        UPDATE preview_comments
+           SET task_pin_number = numbered.task_pin, shared_task_pin_number = numbered.shared_pin
+          FROM numbered
+         WHERE preview_comments.id = numbered.id;
+      `);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS preview_comment_task_pin_counters (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        conversation_scope TEXT NOT NULL,
+        last_number INTEGER NOT NULL,
+        PRIMARY KEY (project_id, conversation_scope)
+      );
+      INSERT OR IGNORE INTO preview_comment_task_pin_counters(project_id, conversation_scope, last_number)
+        SELECT project_id, conversation_id, MAX(task_pin_number)
+          FROM preview_comments
+         WHERE task_pin_number IS NOT NULL
+         GROUP BY project_id, conversation_id
+        UNION ALL
+        SELECT project_id, '', MAX(shared_task_pin_number)
+          FROM preview_comments
+         WHERE shared_task_pin_number IS NOT NULL
+         GROUP BY project_id;
+      CREATE TRIGGER IF NOT EXISTS assign_preview_comment_task_pin
+        AFTER INSERT ON preview_comments
+        WHEN NEW.parent_id IS NULL
+      BEGIN
+        INSERT INTO preview_comment_task_pin_counters(project_id, conversation_scope, last_number)
+          VALUES (NEW.project_id, NEW.conversation_id, 1), (NEW.project_id, '', 1)
+          ON CONFLICT(project_id, conversation_scope) DO UPDATE SET last_number = last_number + 1;
+        UPDATE preview_comments
+           SET task_pin_number = (
+             SELECT last_number FROM preview_comment_task_pin_counters
+              WHERE project_id = NEW.project_id AND conversation_scope = NEW.conversation_id
+           ),
+               shared_task_pin_number = (
+             SELECT last_number FROM preview_comment_task_pin_counters
+              WHERE project_id = NEW.project_id AND conversation_scope = ''
+           )
+         WHERE id = NEW.id;
+      END;
+    `);
+  })();
 }
 
 /**
@@ -3698,7 +3762,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
     : '0';
   const existing = db
     .prepare(
-      `SELECT position, run_id AS runId, run_status AS runStatus,
+      `SELECT position, run_id AS runId, run_status AS runStatus, agent_name AS agentName,
               content, events_json AS eventsJson,
               ${eventBatchProjection} AS hasEventBatches
          FROM messages WHERE id = ?`,
@@ -3743,7 +3807,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.role,
       nextContent,
       m.agentId ?? null,
-      m.agentName ?? null,
+      m.agentName ?? (existing.runId && m.runId === existing.runId ? existing.agentName ?? null : null),
       m.runId ?? null,
       m.runStatus ?? null,
       normalizeResultDeliveryStateForStorage(m.resultDeliveryState),
@@ -4127,7 +4191,7 @@ export function listPreviewComments(db: SqliteDb, projectId: string, conversatio
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE project_id = ? AND conversation_id = ?
@@ -4157,7 +4221,7 @@ export function listProjectPreviewComments(db: SqliteDb, projectId: string) {
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, shared_task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE project_id = ?
@@ -4177,6 +4241,7 @@ export interface UpsertPreviewCommentOptions {
    * later `confirmPreviewCommentPinSeq` call once the cloud push resolves.
    */
   pinPendingCloudConfirm?: boolean;
+  projectScopedPins?: boolean;
 }
 
 export function upsertPreviewComment(
@@ -4196,7 +4261,7 @@ export function upsertPreviewComment(
   const label = cleanRequiredString(target.label, 'label');
   const text = typeof target.text === 'string' ? compactWhitespace(target.text).slice(0, 160) : '';
   const htmlHint = typeof target.htmlHint === 'string' ? compactWhitespace(target.htmlHint).slice(0, 180) : '';
-  const position = normalizePosition(target.position);
+  const { pageId, pagePoint, ...position } = normalizePosition(target.position);
   const selectionKind = target.selectionKind === 'pod' ? 'pod' : 'element';
   const podMembers = selectionKind === 'pod' ? normalizePodMembers(target.podMembers) : [];
   const style = normalizeAnnotationStyle(target.style);
@@ -4242,7 +4307,7 @@ export function upsertPreviewComment(
   const existing = requestedId
     ? db
         .prepare(
-          `SELECT id, created_at AS createdAt, attachments_json AS attachmentsJson,
+          `SELECT id, created_at AS createdAt, attachments_json AS attachmentsJson, position_json AS positionJson,
                   parent_id AS parentId, root_comment_id AS rootCommentId
              FROM preview_comments
             WHERE id = ? AND project_id = ? AND conversation_id = ?`,
@@ -4350,7 +4415,12 @@ export function upsertPreviewComment(
     selector,
     label,
     text,
-    JSON.stringify(position),
+    JSON.stringify({
+      ...position,
+      ...(existing
+        ? normalizePreviewCommentPageAnchor(parseJsonOrUndef(existing.positionJson))
+        : normalizePreviewCommentPageAnchor({ pageId, pagePoint })),
+    }),
     htmlHint,
     selectionKind,
     selectionKind === 'pod' ? memberCount : null,
@@ -4374,7 +4444,9 @@ export function upsertPreviewComment(
     pinSeqConfirmed,
     sortKey,
   );
-  return getPreviewComment(db, projectId, conversationId, id);
+  return options.projectScopedPins
+    ? getProjectPreviewComment(db, projectId, id)
+    : getPreviewComment(db, projectId, conversationId, id);
 }
 
 /**
@@ -4933,7 +5005,7 @@ export function getPreviewComment(db: SqliteDb, projectId: string, conversationI
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE id = ? AND project_id = ? AND conversation_id = ?`,
@@ -4958,7 +5030,7 @@ export function getProjectPreviewComment(db: SqliteDb, projectId: string, id: st
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, shared_task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE id = ? AND project_id = ?`,
@@ -5006,6 +5078,7 @@ function normalizePreviewComment(row: DbRow) {
     rootCommentId: typeof row.rootCommentId === 'string' ? row.rootCommentId : undefined,
     lastGoodPosition: parseJsonOrUndef(row.lastGoodPositionJson),
     pinSeq: Number.isFinite(row.pinSeq) ? row.pinSeq : undefined,
+    taskPinNumber: Number.isFinite(row.taskPinNumber) ? row.taskPinNumber : undefined,
     sortKey: Number.isFinite(row.sortKey) ? row.sortKey : undefined,
   };
 }
@@ -5090,18 +5163,12 @@ function compactWhitespace(value: string): string {
 
 function normalizePosition(input: unknown) {
   const value: DbRow = input && typeof input === 'object' ? input as DbRow : {};
-  const position: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    mx?: number;
-    my?: number;
-  } = {
+  const position: PreviewCommentPosition = {
     x: finiteNumber(value.x),
     y: finiteNumber(value.y),
     width: finiteNumber(value.width),
     height: finiteNumber(value.height),
+    ...normalizePreviewCommentPageAnchor(input),
   };
   const mx = optionalFiniteNumber(value.mx);
   const my = optionalFiniteNumber(value.my);
@@ -5109,6 +5176,8 @@ function normalizePosition(input: unknown) {
     position.mx = mx;
     position.my = my;
   }
+  const interactionSteps = normalizePreviewCommentInteractionSteps(value.interactionSteps);
+  if (interactionSteps) position.interactionSteps = interactionSteps;
   return position;
 }
 

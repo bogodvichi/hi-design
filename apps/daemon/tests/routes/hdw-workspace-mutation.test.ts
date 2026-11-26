@@ -9,7 +9,7 @@ vi.mock('../../src/http/hdw.js', () => ({
   UA: 'hi-design-test',
 }));
 
-describe('HDW workspace mutations', () => {
+describe('HDW proxy', () => {
   let upstream: Server | null = null;
   let daemon: Server | null = null;
   let releaseMutationRefresh: (() => void) | null = null;
@@ -124,6 +124,35 @@ describe('HDW workspace mutations', () => {
     expect(response.status).toBe(status);
     expect(await response.json()).toEqual(payload);
     expect(onWorkspaceMutation).not.toHaveBeenCalled();
+  });
+
+  it('routes public share previews to the share mount and preserves sandboxing headers', async () => {
+    const referencePath = '/token/references/ref/content/site/index.html';
+    upstreamHandler = (request, response) => {
+      expect(request.url).toBe(`/hdw/share${referencePath}`);
+      response.setHeader('Content-Type', 'text/html');
+      response.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      response.setHeader('X-Content-Type-Options', 'nosniff');
+      response.setHeader('Cache-Control', 'no-store');
+      response.setHeader('Referrer-Policy', 'no-referrer');
+      response.setHeader('Access-Control-Allow-Origin', '*');
+      response.end('<p>Public preview</p>');
+    };
+    const app = express();
+    registerHdwRoutes(app, {
+      sendApiError: (res: express.Response, status: number) => { res.sendStatus(status); },
+    });
+    daemon = createServer(app);
+    await listen(daemon);
+
+    const response = await fetch(`${baseUrl(daemon)}/api/hdw/share${referencePath}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-security-policy')).toBe('sandbox allow-scripts');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(await response.text()).toBe('<p>Public preview</p>');
   });
 });
 

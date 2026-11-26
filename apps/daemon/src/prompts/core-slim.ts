@@ -15,7 +15,7 @@
  * `pick_direction` / `brand_spec` / `reference_match` values, `data-od-id`,
  * and the pinned React script versions.
  */
-import type { ExecutionProfile } from '@open-design/contracts';
+import { HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE, type ExecutionProfile } from '@open-design/contracts';
 
 // Existing injection-resistance wording for the classic stack and slim Ask /
 // media runs that do not compose the design charter. SP v2.0 carries its own
@@ -346,6 +346,8 @@ When OD media tools are available at runtime, use \`"$OD_NODE_BIN" "$OD_BIN" med
 ### Inspectable HTML
 
 Add \`data-od-id="kebab-case-id"\` to page regions, headings, CTAs, controls, and repeated cards that the user may refer to. Give repeated cards unique IDs, such as \`feature-card-speed\`. Decorative elements do not need one.
+
+${HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE}
 
 ### Files
 

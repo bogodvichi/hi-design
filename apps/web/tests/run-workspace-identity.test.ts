@@ -91,6 +91,23 @@ describe('runWorkspaceIdentity', () => {
     ).toBeNull();
   });
 
+  it('keeps the verified directory role when the local scope confirms the same membership', () => {
+    const owner: WorkspaceCollabContext = {
+      ...CALLER,
+      role: 'owner',
+      permissions: buildWorkspacePermissions({ role: 'owner', lifecycleState: 'active' }),
+    };
+    const scope: ProjectWorkspaceScope = {
+      kind: 'team', projectId: PROJECT_ID, workspaceId: TEAM_WORKSPACE, visibility: 'team',
+      context: { ...CALLER, workspaceType: 'team' },
+    };
+    expect(runWorkspaceIdentity({ loading: false, scope }, owner, TEAM_WORKSPACE)).toBe(owner);
+    const guestScope = { ...scope, context: { ...scope.context, role: 'guest' as const } };
+    expect(runWorkspaceIdentity({ loading: false, scope: guestScope }, owner, TEAM_WORKSPACE)).toBe(guestScope.context);
+    const otherMember = { ...owner, workspaceMemberId: 'other-member' };
+    expect(runWorkspaceIdentity({ loading: false, scope }, otherMember, TEAM_WORKSPACE)).toBe(scope.context);
+  });
+
   it('uses an active Personal caller while an explicitly unbound read model is still loading', () => {
     expect(runWorkspaceIdentity(UNREAD, PERSONAL_CALLER, null)).toEqual(
       PERSONAL_CALLER,

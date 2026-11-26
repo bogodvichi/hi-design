@@ -1,3 +1,4 @@
+import type { WorkspaceOverviewFileMove } from './workspace-overview.js';
 import type { ChatMessage, ChatRunStatus, ChatSessionMode } from './chat.js';
 import type { OrchestratorWorkspace } from './workspaces.js';
 import type {
@@ -291,8 +292,15 @@ export interface ProjectGitCommitMessageDraftResponse {
 }
 
 export interface ProjectMetadata {
+  overviewFileMoves?: WorkspaceOverviewFileMove[];
   /** Source-tracked copies of project-library materials already brought into this session. */
   libraryReferences?: import('./workspace-library.js').WorkspaceLibraryReference[];
+  /** Daemon-owned locks on task-staged resources; never accepted through generic metadata writes. */
+  runtimeDependencies?: import('./task-dependencies.js').TaskDependencyBinding[];
+  /** Daemon-owned generation context locks. Bytes live outside business directories. */
+  contextSources?: import('./task-context.js').TaskContextBinding[];
+  /** Daemon-owned preview rollout. Absence preserves a historical task's origin/storage. */
+  applicationPreviewVersion?: 1;
   kind: ProjectKind;
   // `live-artifact`: the data-backed live dashboard flow (drives the
   // live-artifact skill/system-prompt path). `web-clone`: website reproduction

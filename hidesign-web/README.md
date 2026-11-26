@@ -23,6 +23,14 @@ $ npm start
 $ npm stop
 ```
 
+### 分享页评审部署
+
+- 分享页和 HiDesign 客户端通过同一个 HDW 评论 relay 同步，沿用 `project_comments` 及其序列权限。旧链接会在访问时加载当前分享页模板。
+- 分享页的成果物 iframe 使用沙箱禁用成果物脚本，页面内的批注和定位由分享页自身渲染。依赖成果物 JavaScript 的交互在分享预览中会停用。
+- 配置 `HDW_SHARE_REVIEW_SECRET` 启用游客评论。各 HDW 实例使用相同的随机密钥，长度至少 32 字节。更换密钥会让已有游客会话失效。
+- `HDW_SHARE_OA_LOGIN_URL` 需要指向已注册的 HTTPS 网页登录入口。入口须接受 `returnUrl`，校验目标属于允许的 HDW 分享地址，完成 OA 登录后将浏览器带回该 URL，并使 OA 会话 Cookie 能随分享域名下的请求发送。分享页用 `page` 查询参数恢复页码。已有会话由 HDW 向 OA 验证，无需进入登录入口。
+- 测试网关需转发 `/hdw/share/:token/review` 的 GET 和 POST，保留 Cookie、Set-Cookie、Origin 和 Sec-Fetch-Site。验证时使用测试链接发起批注，在客户端确认后回复，再回分享页确认同步。用同一浏览器打开第二个测试链接检查游客身份隔离，并在非第一页验证 OA 登录回跳。
+
 ### npm scripts
 
 - Use `npm run lint` to check code style.

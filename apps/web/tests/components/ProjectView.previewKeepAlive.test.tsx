@@ -27,6 +27,7 @@ import {
 } from '../../src/components/html-source-snapshot-cache';
 
 const evictProjectMock = vi.fn();
+const evictMatchingMock = vi.fn();
 
 vi.mock('../../src/i18n', () => ({
   useT: () => (key: string) => key,
@@ -215,7 +216,7 @@ describe('ProjectView preview keep-alive invalidation', () => {
       release: vi.fn(),
       evict: vi.fn(),
       evictProject: evictProjectMock,
-      evictMatching: vi.fn(),
+      evictMatching: evictMatchingMock,
       subscribe: vi.fn(() => () => {}),
       revision: vi.fn(() => 0),
     });
@@ -257,9 +258,10 @@ describe('ProjectView preview keep-alive invalidation', () => {
       />,
     );
 
-    await waitFor(() => {
-      expect(evictProjectMock).toHaveBeenCalledWith('project-1', { includeActive: true });
-    });
+    await waitFor(() => expect(evictMatchingMock).toHaveBeenCalledWith(expect.any(Function), { includeActive: true }));
+    const [matches] = evictMatchingMock.mock.calls.at(-1)!;
+    expect(matches({ projectId: 'project-1', fileName: 'index.html' })).toBe(true);
+    expect(matches({ projectId: 'project-1', fileName: 'index.html:published-readonly:lease' })).toBe(false);
   });
 
   it('keeps HTML snapshots across project-internal child remounts but clears them when authorization scope remounts ProjectView', () => {

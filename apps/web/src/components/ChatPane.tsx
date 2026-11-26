@@ -18,7 +18,7 @@ import {
 import { createPortal } from 'react-dom';
 import styles from './ChatPane.module.css';
 import panelControls from './WorkspacePanelControls.module.css';
-import { hasOdCard, OD_NEXT_STRATEGY_ID, isContextSizeError, parseCompactCommand } from '@open-design/contracts';
+import { hasOdCard, OD_NEXT_STRATEGY_ID, isContextSizeError, isRequestBodySizeError, parseCompactCommand } from '@open-design/contracts';
 import { useAnalytics } from '../analytics/provider';
 import { getResolvedDeviceId } from '../analytics/client';
 import {
@@ -78,7 +78,7 @@ import {
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, ChatMessage, ChatMessageFeedbackChange, Conversation, DesignSystemSummary, PreviewComment, Project, ProjectFile, ProjectMetadata, SkillSummary } from '../types';
 import { agentDisplayName } from '../utils/agentLabels';
 import { commentTargetDisplayName, commentsToAttachments, simplePositionLabel } from '../comments';
-import { AssistantMessage, type QuestionFormSubmitHandler } from './AssistantMessage';
+import { AssistantMessage, hasDeliveredProjectFiles, type QuestionFormSubmitHandler } from './AssistantMessage';
 import { TodoCard } from './ToolCard';
 import type { BrandBrowserAssistConfirm } from './OdCard';
 import {
@@ -1397,12 +1397,12 @@ export function ChatPane({
   const runFailureUi = retryAssistant
     ? resolveRunFailureUi(
         failedRunErrorEvent?.code,
-        failedRunErrorEvent?.failureDetail,
+        failedRunErrorEvent?.failureDetail ?? failedRunErrorEvent?.failureCategory,
         retryAssistant.agentId,
         // The raw upstream sentence, so a failure whose copy names something the
         // gateway reported (the instant a model window reopens) can read it back
         // out. Same string the card renders under 「查看详情」.
-        failedRunErrorEvent?.detail,
+        failedRunErrorEvent?.detail ?? error,
       )
     : null;
   const hasInlineAmrAuthorizeFailure = Boolean(
@@ -1569,6 +1569,7 @@ export function ChatPane({
   // the resume_continue analytics), otherwise a plain `onSend` of the canonical
   // continue prompt (resumes the session without re-sending the original turn).
   const canResumeFailedRun =
+    runFailureUi?.titleKey !== 'chat.runError.title.requestTooLarge' &&
     !!retryAssistant?.resumable &&
     !!retryAssistant?.agentId &&
     retryAssistant.agentId === config?.agentId;
@@ -1592,6 +1593,13 @@ export function ChatPane({
   // string; otherwise keep a current pane-level error ahead of the persisted
   // failed-run detail. Historical run errors were already removed above.
   const rawError = currentGlobalError ?? failedRunErrorEvent?.detail ?? null;
+  const requestBodyTooLarge = runFailureUi?.titleKey === 'chat.runError.title.requestTooLarge'
+    || isRequestBodySizeError(rawError ?? '');
+  const contextLimitExceeded = !requestBodyTooLarge && (
+    runFailureUi?.titleKey === 'chat.runError.title.promptTooLarge' || isContextSizeError(rawError ?? '')
+  );
+  const partialDelivery = !!retryAssistant && (requestBodyTooLarge || contextLimitExceeded)
+    && hasDeliveredProjectFiles(retryAssistant, projectFiles, projectId);
   // Friendly agent name for {agent} interpolation in failure copy (e.g. the
   // sign-in messages). Falls back to a neutral word when unreadable, never null.
   const failedAgentLabel =
@@ -1628,7 +1636,7 @@ export function ChatPane({
     runFailureUi?.primaryAction === 'recharge' ||
     runFailureUi?.primaryAction === 'upgrade'
       ? 'brand'
-      : failedRunErrorEvent?.code === 'AGENT_CONNECTION_DROPPED'
+      : partialDelivery || failedRunErrorEvent?.code === 'AGENT_CONNECTION_DROPPED'
         ? 'warning'
         : 'danger';
   const [copiedErrorDiagnostic, setCopiedErrorDiagnostic] = useState(false);
@@ -1691,7 +1699,7 @@ export function ChatPane({
   // no direct recovery action. AMR guidance remains visible whenever the
   // classifier asks for it, alongside a case-specific retry when applicable.
   const showByokRecoveryCta =
-    showByokRecoveryAction && Boolean(onSwitchToLocalCli) && !runFailureHasAction;
+    showByokRecoveryAction && Boolean(onSwitchToLocalCli) && !runFailureHasAction && !requestBodyTooLarge;
   const showErrorActions = showByokRecoveryCta || runFailureHasAction;
   const showAmrGuidance = Boolean(amrSwitchPayload);
   const visibleRecoveryActionTypes = useMemo(() => {
@@ -2890,9 +2898,11 @@ export function ChatPane({
                   icon="alert-triangle"
                   tone={runErrorTone}
                   title={
-                    runFailureUi
-                      ? t(runFailureUi.titleKey)
-                      : t('chat.runError.title.generic')
+                    partialDelivery
+                      ? t('chat.runError.title.partialDelivery')
+                      : runFailureUi
+                        ? t(runFailureUi.titleKey)
+                        : t('chat.runError.title.generic')
                   }
                   open={errorSourceOpen}
                   onOpenChange={setErrorSourceOpen}
@@ -3125,7 +3135,7 @@ export function ChatPane({
                   }}
                 />
               ) : null}
-              {displayError && !viewerOnly && (failedRunErrorEvent?.code === 'AGENT_PROMPT_TOO_LARGE' || failedRunErrorEvent?.failureCategory === 'prompt_too_large' || isContextSizeError(rawError ?? '')) ? (
+              {displayError && !viewerOnly && contextLimitExceeded ? (
                 <ContextRecoveryActions
                   onCompact={() => { void executeCompact(); }}
                   onNewConversation={onNewConversation}
@@ -3518,6 +3528,7 @@ type ChatRenderItem = {
   kind: 'message';
   key: string;
   message: ChatMessage;
+  inputPaths?: readonly string[];
 };
 
 type AppliedContextItem =
@@ -3749,6 +3760,7 @@ function ChatRows({
     return (
       <AssistantMessage
         message={m}
+        inputPaths={item.inputPaths}
         streaming={messageStreaming}
         // Only the streaming row consumes live tool input. Non-streaming rows
         // get a stable `undefined`, so adding `liveToolInput` to the memo
@@ -3923,6 +3935,7 @@ function VirtualChatRow({
 
 function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
   const items: ChatRenderItem[] = [];
+  let inputPaths: readonly string[] | undefined;
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i]!;
     // Structured form answers are rendered as a compact summary on the
@@ -3931,10 +3944,16 @@ function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
     if (message.role === 'user' && /^\[form answers\b/i.test(message.content.trim())) {
       continue;
     }
+    if (message.role === 'user') {
+      inputPaths = (message.attachments ?? [])
+        .map((attachment) => attachment.path)
+        .filter((path) => typeof path === 'string' && path.length > 0);
+    }
     items.push({
       kind: 'message',
       key: `message:${message.id}`,
       message,
+      ...(message.role === 'assistant' && inputPaths?.length ? { inputPaths } : {}),
     });
   }
   return items;

@@ -1836,13 +1836,21 @@ describe('a Home auto-send observes a project billing scope that settles after m
     );
   });
 
-  it('opens a received project with chat hidden while writer authority is pending', () => {
+  it.each([
+    { entry: 'a received share', initialSharedWithMe: true, workspaceVisibility: undefined },
+    { entry: 'the same project', initialSharedWithMe: false, workspaceVisibility: 'team' as const },
+    { entry: 'the same project before visibility loads', initialSharedWithMe: false, workspaceVisibility: undefined },
+  ])('opens from $entry with chat hidden while writer authority is pending', ({ initialSharedWithMe, workspaceVisibility }) => {
     window.sessionStorage.removeItem(`od:auto-send-first:${PROJECT_ID}`);
     projectCollabMocks.writerAuthority = 'pending';
     projectCollabMocks.viewerOnly = true;
     const overrides = {
-      project: { ...project(), pendingPrompt: '' },
-      initialSharedWithMe: true,
+      project: {
+        ...project(),
+        pendingPrompt: '',
+        workspaceVisibility,
+      },
+      initialSharedWithMe,
     };
     const view = renderProjectView(overrides);
     const split = () => view.container.querySelector('.split')!;
@@ -1853,17 +1861,41 @@ describe('a Home auto-send observes a project billing scope that settles after m
     expect(chatSlot()).toHaveAttribute('aria-hidden', 'true');
 
     projectCollabMocks.writerAuthority = 'denied';
-    view.rerender(projectViewElement(overrides));
+    const viewingFile = { ...overrides, routeFileName: 'index.html' };
+    view.rerender(projectViewElement(viewingFile));
+    expect(chatSlot()).toHaveAttribute('aria-hidden', 'true');
     projectCollabMocks.writerAuthority = 'pending';
-    view.rerender(projectViewElement(overrides));
+    view.rerender(projectViewElement(viewingFile));
     expect(split()).toHaveClass('split-focus');
     expect(chatSlot()).toHaveClass('split-chat-slot-hidden');
 
     view.rerender(projectViewElement({
-      project: { ...project(), id: 'another-project', pendingPrompt: '' },
+      project: { ...project(), id: 'another-project', workspaceId: null, pendingPrompt: '' },
       initialSharedWithMe: false,
     }));
     expect(split()).not.toHaveClass('split-focus');
+  });
+
+  it('opens chat once Team writer authority is confirmed and keeps it open during a refresh', () => {
+    window.sessionStorage.removeItem(`od:auto-send-first:${PROJECT_ID}`);
+    projectCollabMocks.writerAuthority = 'pending';
+    projectCollabMocks.viewerOnly = true;
+    const overrides = {
+      project: { ...project(), pendingPrompt: '', workspaceVisibility: 'team' as const },
+    };
+    const view = renderProjectView(overrides);
+    const chatSlot = () => view.container.querySelector('.split-chat-slot');
+    expect(chatSlot()).toHaveAttribute('aria-hidden', 'true');
+
+    projectCollabMocks.writerAuthority = 'allowed';
+    projectCollabMocks.viewerOnly = false;
+    view.rerender(projectViewElement(overrides));
+    expect(chatSlot()).not.toHaveAttribute('aria-hidden');
+
+    projectCollabMocks.writerAuthority = 'pending';
+    projectCollabMocks.viewerOnly = true;
+    view.rerender(projectViewElement(overrides));
+    expect(chatSlot()).not.toHaveAttribute('aria-hidden');
   });
 
   it.each([

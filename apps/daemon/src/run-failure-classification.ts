@@ -6,7 +6,7 @@ import type {
   TrackingRunFailureUserAction,
   TrackingRunTerminalTrigger,
 } from '@open-design/contracts/analytics';
-import { isModelWindowLimitFailure } from '@open-design/contracts';
+import { isContextSizeError, isModelWindowLimitFailure, isRequestBodySizeError } from '@open-design/contracts';
 
 import { classifyAmrAccountFailure } from './integrations/vela-errors.js';
 import { summarizeRunToolProgress } from './run-diagnostics.js';
@@ -273,24 +273,9 @@ function isSessionResumeExpiredText(text: string): boolean {
     /\bsession [\w-]+ not found\b/i.test(text);
 }
 
-function promptTooLargeDetail(text: string): TrackingRunFailureDetail | null {
-  if (
-    /\b(?:Payload Too Large|Request Entity Too Large|request entity too large|request body (?:so|too) large|request body exceeds configured limit)\b/i.test(text) ||
-    /\[code=request_too_large\]/i.test(text)
-  ) {
-    return 'request_too_large';
-  }
-  // `prefill context too large` is the local-runtime (MLX) shape of the same
-  // "the prompt does not fit" failure that currently leaks into execution_failed.
-  // Claude Code's terminal result uses the distinct literal `Prompt is too
-  // long`; keep it here as a fallback for persisted or legacy failures that
-  // do not carry the structured AGENT_PROMPT_TOO_LARGE code.
-  if (
-    /\b(context window|context size (?:has been )?exceeded|prompt too large|prompt is too long|request_too_large|maximum context|too many tokens|input.*too large|request (?:body )?exceeds configured limit|output token maximum|maximum output tokens|CLAUDE_CODE_MAX_OUTPUT_TOKENS|exceeds the safe size|composed prompt exceeds|prompt token count .* exceeds|maximum context length|context too large|prefill context too large|reduce the length of (?:the )?(?:messages|input prompt)|request \(\d+ tokens\) exceeds the available context size|n_keep:\s*\d+\s*>=\s*n_ctx)\b/i.test(text)
-  ) {
-    return 'prompt_too_large';
-  }
-  return null;
+function isPromptTooLarge(text: string): boolean {
+  return isContextSizeError(text) ||
+    /\b(context window|maximum context|input.*too large|output token maximum|maximum output tokens|CLAUDE_CODE_MAX_OUTPUT_TOKENS|exceeds the safe size|composed prompt exceeds|prompt token count .* exceeds|reduce the length of (?:the )?(?:messages|input prompt)|request \(\d+ tokens\) exceeds the available context size|n_keep:\s*\d+\s*>=\s*n_ctx)\b/i.test(text);
 }
 
 function clientRequestFailureDetail(text: string): TrackingRunFailureDetail | null {
@@ -720,11 +705,14 @@ function classifyRunFailureBase(
     );
   }
 
-  const promptSizeDetail = promptTooLargeDetail(text);
-  if (errorCode === 'AGENT_PROMPT_TOO_LARGE' || promptSizeDetail) {
+  if (isRequestBodySizeError(text)) {
+    return classification('request_too_large', 'request_too_large', 'prompt_send', false, 'reduce_request');
+  }
+
+  if (errorCode === 'AGENT_PROMPT_TOO_LARGE' || isPromptTooLarge(text)) {
     return classification(
       'prompt_too_large',
-      promptSizeDetail ?? 'prompt_too_large',
+      'prompt_too_large',
       'prompt_send',
       false,
       'reduce_context',

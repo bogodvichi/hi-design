@@ -228,6 +228,19 @@ export interface ProjectPreviewUrlResponse {
   opaqueOrigin: true;
   /** Unix epoch milliseconds when the bearer scope stops authorizing assets. */
   expiresAt: number;
+  /** Local entry revision verified against a published read-only snapshot. */
+  publishedEntryRevision?: { mtime: number; size: number };
+  /** Small verified published HTML, requested with document=source. */
+  publishedSource?: string;
+  /** Scoped URLs for static runtime imports of an authored module entry. */
+  modulePreloadDependencies?: { module: string; imports: string[] }[];
+  /** Optional task-isolated application transport; requested with runtime=application. */
+  application?: {
+    url: string;
+    baseHref: string;
+    documentUrl: string;
+    transport?: 'document-url';
+  };
 }
 
 export interface ProjectPreviewScopeRenewResponse {
@@ -252,6 +265,8 @@ export interface ProjectPreviewScopeRenewResponse {
 export interface ProjectPreviewIsolationResponse {
   supported: boolean;
   baseOrigin: string | null;
+  /** Platform-provisioned isolated wildcard domain; never a browser-local fallback for remote clients. */
+  applicationOrigin?: string;
   /** URL path segment for the powered file route (`.../:id/<pathPrefix>/<file>`). */
   pathPrefix: string;
 }

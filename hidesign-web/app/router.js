@@ -8,6 +8,7 @@ module.exports = app => {
   const access = require('./utils/workspace-access').createWorkspaceAccess(app);
   // Egg's CommonJS router delegates new business code to Node 24 TypeScript.
   require('./utils/workspace-library.ts').registerWorkspaceLibraryRoutes(app, access);
+  require('./utils/workspace-overview.ts').registerWorkspaceOverviewRoutes(app, access);
   router.get('/', controller.home.index);
   // api:test // 测试路由
   router.get('/hdw/api/test', controller.api.test.index);
@@ -115,6 +116,9 @@ module.exports = app => {
   router.get('/hdw/api/share-link', access('shareLink', 'get'), controller.api.shareLink.get);
   router.del('/hdw/api/share-link', access('shareLink', 'revoke'), controller.api.shareLink.revoke);
   router.get('/hdw/share/:token', controller.api.shareLink.view);
+  router.get('/hdw/share/:token/references/:itemId/content/:asset(.*)', controller.api.shareLink.overviewFile);
+  router.get('/hdw/share/:token/review', access('shareReview', 'read'), controller.api.comment.review);
+  router.post('/hdw/share/:token/review', access('shareReview', 'write'), controller.api.comment.review);
 
   // api:collab // 评论同步 (Collab Cloud comment relay)
   router.put('/hdw/teams/:teamId/members/:memberId', access('comment', 'registerMember'), controller.api.comment.registerMember);

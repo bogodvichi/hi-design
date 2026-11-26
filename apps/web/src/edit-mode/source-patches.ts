@@ -1,5 +1,8 @@
+import { applyProjectFileTextEdits } from '@open-design/contracts';
 import { emptyManualEditStyles, MANUAL_EDIT_STYLE_PROPS, type ManualEditFields, type ManualEditPatch, type ManualEditStyles } from './types';
 import { manualEditRuntimeSelector } from './runtime-target';
+import type { SourceChange, SourceEdit, SourceNode } from './source-edit-plan';
+import { requestSourceEdits, type SourceEditRequest } from './source-edit-worker-client';
 
 const MANUAL_EDIT_RUNTIME_OVERRIDES_ID = 'od-manual-edit-runtime-overrides';
 const MANUAL_EDIT_RUNTIME_APPLY_ID = 'od-manual-edit-runtime-apply';
@@ -114,12 +117,40 @@ export function applyManualEditPatch(source: string, patch: ManualEditPatch): Ma
 
   const doc = parseSource(source);
   if (!doc) return { ok: false, source, error: 'Could not parse source.' };
+  const result = editManualDocument(doc, patch);
+  return result.ok ? { ok: true, source: serializeSource(doc, source) } : { ...result, source };
+}
+
+/** Preserve untouched source and use the existing DOM edit rules for both save paths. */
+export async function prepareManualEditSource(
+  source: string,
+  patch: ManualEditPatch,
+  resolveEdits: (request: SourceEditRequest) => Promise<SourceEdit[] | null> = requestSourceEdits,
+): Promise<ManualEditPatchResult & { edits?: SourceEdit[] }> {
+  if (patch.kind === 'set-full-source') return { ok: true, source: patch.source };
+  const doc = parseSource(source);
+  if (!doc) return { ok: false, source, error: 'Could not parse source.' };
+  const collectChanges = planManualEditChanges(doc, source, patch);
+  const result = editManualDocument(doc, patch);
+  if (!result.ok) return { ...result, source };
+  const changes = collectChanges?.();
+  if (changes) {
+    const edits = changes.length ? await resolveEdits({ kind: 'ranges', source, changes }) : [];
+    if (edits) return { ok: true, source: applyProjectFileTextEdits(source, edits), edits };
+  }
+  return { ok: true, source: serializeSource(doc, source) };
+}
+
+function editManualDocument(
+  doc: Document,
+  patch: Exclude<ManualEditPatch, { kind: 'set-full-source' }>,
+): Omit<ManualEditPatchResult, 'source'> {
 
   if (patch.kind === 'set-token') {
     const changed = setCssToken(doc, patch.token, patch.value);
     return changed
-      ? { ok: true, source: serializeSource(doc, source) }
-      : { ok: false, source, error: `Token not found: ${patch.token}` };
+      ? { ok: true }
+      : { ok: false, error: `Token not found: ${patch.token}` };
   }
 
   const el = findEditableElement(doc, patch.id);
@@ -133,20 +164,20 @@ export function applyManualEditPatch(source: string, patch: ManualEditPatch): Ma
         dynamic = setRuntimeContentOverride(doc, patch);
       }
       return dynamic.ok
-        ? { ok: true, source: serializeSource(doc, source) }
-        : { ok: false, source, error: `Unsupported runtime patch: ${patch.kind}` };
+        ? { ok: true }
+        : { ok: false, error: `Unsupported runtime patch: ${patch.kind}` };
     }
     const dynamic = applyDynamicBrandKitPatch(doc, patch);
     return dynamic.ok
-      ? { ok: true, source: serializeSource(doc, source) }
-      : { ok: false, source, error: `Target not found: ${patch.id}` };
+      ? { ok: true }
+      : { ok: false, error: `Target not found: ${patch.id}` };
   }
 
   if (patch.kind === 'set-text') {
     if (hasElementChildren(el)) {
       const soleText = findSoleMeaningfulTextNode(el);
       if (!soleText) {
-        return { ok: false, source, error: 'This element contains nested markup. Use the HTML tab instead.' };
+        return { ok: false, error: 'This element contains nested markup. Use the HTML tab instead.' };
       }
       soleText.nodeValue = patch.value;
     } else {
@@ -162,7 +193,7 @@ export function applyManualEditPatch(source: string, patch: ManualEditPatch): Ma
         // outright — see findSoleMeaningfulTextNode for the safety bound.
         const soleText = findSoleMeaningfulTextNode(el);
         if (!soleText) {
-          return { ok: false, source, error: 'This link contains nested markup. Use the HTML tab to change its label.' };
+          return { ok: false, error: 'This link contains nested markup. Use the HTML tab to change its label.' };
         }
         soleText.nodeValue = patch.text;
       }
@@ -182,25 +213,112 @@ export function applyManualEditPatch(source: string, patch: ManualEditPatch): Ma
     if (!replaced.ok) {
       return {
         ok: false,
-        source,
         error: 'error' in replaced ? replaced.error : 'Could not replace element HTML.',
       };
     }
   } else if (patch.kind === 'remove-element') {
     if (!el.parentElement) {
-      return { ok: false, source, error: 'Cannot remove the root element.' };
+      return { ok: false, error: 'Cannot remove the root element.' };
     }
     if (el.parentElement === doc.body && isLastRenderableBodyChild(doc, el)) {
-      return { ok: false, source, code: 'MANUAL_EDIT_LAST_RENDERED_ELEMENT', error: 'Cannot remove the last rendered element in the document.' };
+      return { ok: false, code: 'MANUAL_EDIT_LAST_RENDERED_ELEMENT', error: 'Cannot remove the last rendered element in the document.' };
     }
     el.remove();
   }
 
-  return { ok: true, source: serializeSource(doc, source) };
+  return { ok: true };
+}
+
+function sourceNode(node: Node): SourceNode {
+  const path: number[] = [];
+  let current = node;
+  while (current.parentNode) {
+    const parent = current.parentNode;
+    path.push(Array.prototype.indexOf.call(parent.childNodes, current));
+    current = parent;
+  }
+  return { name: node.nodeType === 1 ? (node as Element).localName : node.nodeName, path: path.reverse() };
+}
+
+function escapeSourceText(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+function planManualEditChanges(doc: Document, source: string, patch: ManualEditPatch): (() => SourceChange[]) | null {
+  if (!('id' in patch)) return null;
+  if (manualEditRuntimeSelector(patch.id)) {
+    return isManualEditFullHtmlDocument(source) ? planRuntimeOverrideChanges(doc) : null;
+  }
+  if (patch.kind !== 'set-text' && patch.kind !== 'set-style' && patch.kind !== 'set-link' && patch.kind !== 'set-image') return null;
+  const el = findEditableElement(doc, patch.id);
+  if (!el || el.namespaceURI !== 'http://www.w3.org/1999/xhtml') return null;
+  const element = sourceNode(el);
+  const attrs = (patch.kind === 'set-link' ? ['href'] : patch.kind === 'set-image' ? ['src', 'alt'] : patch.kind === 'set-style' ? ['style'] : [])
+    .map((name) => ({ name, before: el.getAttribute(name) }));
+  const editsText = patch.kind === 'set-text' || patch.kind === 'set-link';
+  const nestedText = editsText && hasElementChildren(el) ? findSoleMeaningfulTextNode(el) : null;
+  const text = nestedText ? sourceNode(nestedText) : element;
+  const textBefore = editsText ? (nestedText ?? el).textContent ?? '' : '';
+  if (editsText && /^(?:script|style|textarea|plaintext|xmp|iframe|noembed|noframes|noscript|template|pre|listing)$/i.test(
+    nestedText?.parentElement?.localName ?? el.localName,
+  )) return null;
+
+  return () => {
+    const changes: SourceChange[] = [];
+    for (const { name, before } of attrs) {
+      const value = el.getAttribute(name);
+      if (value !== before) changes.push({
+        kind: 'attribute', node: element, name, before,
+        value: value == null ? '' : `${name}="${escapeSourceText(value).replaceAll('"', '&quot;')}"`,
+      });
+    }
+    if (editsText) {
+      const value = (nestedText ?? el).textContent ?? '';
+      if (value !== textBefore) {
+        changes.push({ kind: nestedText ? 'text' : 'content', node: text, before: textBefore, value: escapeSourceText(value) });
+      }
+    }
+    return changes;
+  };
+}
+
+function planRuntimeOverrideChanges(doc: Document): (() => SourceChange[]) | null {
+  const existing = doc.getElementById(MANUAL_EDIT_RUNTIME_OVERRIDES_ID);
+  if (existing && existing.localName !== 'script') return null;
+  const readElements = [
+    () => doc.querySelector('style[data-od-manual-edit-runtime-overrides]'),
+    () => doc.getElementById(MANUAL_EDIT_RUNTIME_OVERRIDES_ID),
+    () => doc.getElementById(MANUAL_EDIT_RUNTIME_APPLY_ID),
+  ];
+  const payload = doc.getElementById('od-brand-payload');
+  const head = sourceNode(doc.head);
+  const body = sourceNode(doc.body);
+  const jsonAnchor = payload ? sourceNode(payload) : head;
+  const before = readElements.map((read) => {
+    const node = read();
+    return node ? { node: sourceNode(node), value: node.textContent ?? '' } : null;
+  });
+  return () => {
+    const changes: SourceChange[] = [];
+    readElements.forEach((read, index) => {
+      const node = read();
+      if (!node) return;
+      const previous = before[index];
+      if (!previous) {
+        changes.push({
+          kind: 'insert', node: index === 0 ? head : index === 1 ? jsonAnchor : body,
+          at: index === 1 && payload ? 'after' : 'end', value: node.outerHTML,
+        });
+      } else if (node.textContent !== previous.value) {
+        changes.push({ kind: 'content', node: previous.node, before: previous.value, value: node.textContent ?? '' });
+      }
+    });
+    return changes;
+  };
 }
 
 export function readManualEditFields(source: string, id: string): ManualEditFields {
-  const doc = parseSource(source);
+  const doc = readSourceDocument(source);
   const el = doc ? findEditableElement(doc, id) : null;
   if (!el) {
     const overrides = doc && manualEditRuntimeSelector(id) ? readRuntimeContentOverrides(doc) : {};
@@ -223,7 +341,7 @@ export function readManualEditFields(source: string, id: string): ManualEditFiel
 }
 
 export function readManualEditStyles(source: string, id: string): ManualEditStyles {
-  const doc = parseSource(source);
+  const doc = readSourceDocument(source);
   const el = doc ? findEditableElement(doc, id) : null;
   if (!doc) return emptyManualEditStyles();
   const style = el ? (el as HTMLElement).style : doc.createElement('div').style;
@@ -239,7 +357,7 @@ export function readManualEditStyles(source: string, id: string): ManualEditStyl
 }
 
 export function readManualEditAttributes(source: string, id: string): Record<string, string> {
-  const doc = parseSource(source);
+  const doc = readSourceDocument(source);
   const el = doc ? findEditableElement(doc, id) : null;
   if (!el) return doc && manualEditRuntimeSelector(id) ? readRuntimeContentOverrides(doc).attrs?.[id] ?? {} : {};
   const attrs: Record<string, string> = {};
@@ -251,9 +369,18 @@ export function readManualEditAttributes(source: string, id: string): Record<str
 }
 
 export function readManualEditOuterHtml(source: string, id: string): string {
-  const doc = parseSource(source);
+  const doc = readSourceDocument(source);
   if (doc && manualEditRuntimeSelector(id)) return readRuntimeContentOverrides(doc).html?.[id] ?? '';
   return (doc ? findEditableElement(doc, id)?.outerHTML : '') ?? '';
+}
+
+let readSnapshot: { source: string; document: Document } | undefined;
+
+function readSourceDocument(source: string): Document | null {
+  if (readSnapshot?.source === source) return readSnapshot.document;
+  const parsed = parseSource(source);
+  readSnapshot = parsed ? { source, document: parsed } : undefined;
+  return parsed;
 }
 
 function parseSource(source: string): Document | null {

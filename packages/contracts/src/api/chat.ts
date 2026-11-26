@@ -57,6 +57,7 @@ export type ByokChatProtocol =
 export interface ByokChatProviderConfig {
   contextWindow?: number;
   maxTokens?: number;
+  supportsImageInput?: boolean;
   protocol: ByokChatProtocol;
   apiKey: string;
   baseUrl?: string;

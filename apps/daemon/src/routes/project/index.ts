@@ -1,3 +1,4 @@
+import { validOverviewPath, type ProjectPreviewUrlResponse, type WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { HdwCloudError } from '../../integrations/hdw-cloud.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
@@ -17,10 +18,21 @@ import {
   buildPreviewSandboxShim,
   PREVIEW_URL_GUARD_MAX_HTML_BYTES,
   previewHtmlHasLoadTimeLocationNavigation,
+  previewHtmlKeepsLegacyTransport,
+  previewHtmlNeedsDocumentUrl,
 } from '@open-design/contracts/runtime/preview-guards';
 import { readMeta as readBrandMeta } from '../../brands/store.js';
 import { createProjectArtifactFile } from '../../artifacts/create.js';
+import { resolveBuiltPreviewHtml, resolveBuiltPreviewDocument } from '../../artifacts/built-preview.js';
+import { prepareApplicationBuild } from '../../artifacts/application-build.js';
+import { prepareApplicationExport, type ApplicationExport } from '../../artifacts/application-export.js';
+import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
+import { findBufferedPreviewRuntimeFile, findPreviewModulePreloadDependencies, readPinnedPreviewRuntimeFile } from '../../artifacts/preview-module-dependencies.js';
+import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
+import { copyPreparedApplicationBuilds, mimeFor } from '../../projects.js';
+import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
 import { renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
+import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
 import { ArtifactPublicationBlockedError } from '../../artifacts/publication-guard.js';
 import { ArtifactRegressionError } from '../../artifacts/stub-guard.js';
 import {
@@ -51,7 +63,7 @@ import {
   type ResolveSnapshotOk,
 } from '../../plugins/index.js';
 import { connectorService } from '../../connectors/service.js';
-import type { RouteDeps } from '../../server-context.js';
+import type { ProjectPreviewWorkspace, PublishedProjectPreview, RouteDeps } from '../../server-context.js';
 import { listSkills } from '../../skills.js';
 import { isSafeId } from '../../projects.js';
 import { recoverManagedProjects } from '../../services/managed-project-recovery.js';
@@ -82,6 +94,9 @@ import {
   removeProjectGitWorktree,
 } from '../../git-workspace.js';
 import { registerProjectConversationRoutes } from './conversations.js';
+import { registerProjectDependencyRoutes, sendDependencyAccessFailure } from './dependencies.js';
+import { PROJECT_CONTEXT_TOOL_ENDPOINT, PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT } from '../../tool-tokens.js';
+import type { createToolRequestAuth } from '../../http/tool-request-auth.js';
 import { workspaceProjectGroupCountProperties } from './analytics.js';
 import type { ProjectCommentWorkspaceContextResolution } from './comments.js';
 import {
@@ -399,6 +414,8 @@ type WorkspaceProjectAccessInput = WorkspaceResourceAccessInput;
  * createProjectCoverHelpers so the logic lives in one place.
  */
 interface ProjectCoverDeps {
+  revokePreviewScope?: (scope: string) => void;
+  checkTaskDependencyAccess?: (metadata?: ProjectMetadata | null) => ReturnType<typeof checkTaskDependencyAccess>;
   db: any;
   projectsDir: string;
   runtimeDataDir: string;
@@ -426,6 +443,7 @@ interface ProjectCoverDeps {
  * project without a cover, never without a saved file or a completed run.
  */
 function createProjectCoverHelpers(deps: ProjectCoverDeps) {
+  const queueCover = createProjectCoverQueue();
   const {
     db,
     projectsDir,
@@ -476,45 +494,57 @@ function createProjectCoverHelpers(deps: ProjectCoverDeps) {
     content: Buffer,
     projectMeta: { name?: string; metadata?: Record<string, unknown> | null } | null,
   ) {
-    if (typeof desktopArtifactExporter !== 'function' || !daemonUrlRef) return;
-    try {
-      const { buildDesktopArtifactExportInput } = await import('../../pdf-export.js');
-      const exportInput = await buildDesktopArtifactExportInput({
-        daemonUrl: daemonUrlRef.current,
-        fileName,
-        format: 'image',
-        imageFormat: 'png',
-        width: 1200,
-        height: 800,
-        sourceHtml: '',
-        projectId,
-        projectsRoot: projectsDir,
-        title: projectMeta?.name || fileName,
-      });
-      const coverBuffer = await renderProjectCover({
-        file: { name: fileName, buffer: content },
-        title: projectMeta?.name || fileName,
-        ...(exportInput.baseHref ? { baseHref: exportInput.baseHref } : {}),
-        exporter: desktopArtifactExporter,
-      });
-      const { promises: fsp } = await import('node:fs');
-      const digest = createHash('sha256').update(coverBuffer).digest('hex');
-      const dir = await ensureProject(
-        projectsDir,
-        projectId,
-        projectMeta?.metadata,
-      );
-      const coverFile = path.join(dir, '.cover.png');
-      await fsp.writeFile(coverFile, coverBuffer);
-      updateProject(db, projectId, { coverDigest: digest });
-      await syncCoverToHdw(projectId, coverBuffer, dir);
-      const wp = getWorkspaceProjectByProjectId(db, projectId);
-      if (wp?.visibility === 'team' && wp.workspaceId) {
-        notifyTeamProjectCoverChanged?.(wp.workspaceId, projectId);
-      }
-      return digest;
-    } catch { /* best-effort: no cover */ }
-    return null;
+    const exporter = desktopArtifactExporter;
+    if (typeof exporter !== 'function' || !daemonUrlRef) return;
+    const revision = `${fileName}:\0${createHash('sha256').update(content).digest('hex')}`;
+    return queueCover(projectId, revision, async (isLatest) => {
+      let application: ApplicationExport | null = null;
+      try {
+        const metadata = projectMeta?.metadata as ProjectMetadata | null | undefined;
+        const authority = await (deps.checkTaskDependencyAccess
+          ? deps.checkTaskDependencyAccess(metadata)
+          : checkTaskDependencyAccess(metadata?.runtimeDependencies));
+        if (!metadata?.baseDir && /\.html?$/i.test(fileName) && deps.revokePreviewScope) {
+          application = await prepareApplicationExport({ daemonUrl: daemonUrlRef.current, taskId: projectId,
+            file: fileName, scopes: { revoke: deps.revokePreviewScope } });
+        }
+        const { buildDesktopArtifactExportInput } = await import('../../pdf-export.js');
+        const exportInput = await buildDesktopArtifactExportInput({
+          daemonUrl: daemonUrlRef.current,
+          fileName,
+          format: 'image',
+          imageFormat: 'png',
+          width: 1200,
+          height: 800,
+          sourceHtml: '',
+          projectId,
+          projectsRoot: projectsDir,
+          title: projectMeta?.name || fileName,
+        });
+        const coverBuffer = await renderProjectCover({
+          file: { name: fileName, buffer: application ? Buffer.from(application.html) : content },
+          title: projectMeta?.name || fileName,
+          ...(exportInput.baseHref ? { baseHref: exportInput.baseHref } : {}),
+          exporter,
+          ...(application ? { sourceUrl: application.sourceUrl } : {}),
+        });
+        await authority.recheck();
+        if (!isLatest()) return null;
+        const { promises: fsp } = await import('node:fs');
+        const digest = createHash('sha256').update(coverBuffer).digest('hex');
+        const dir = await ensureProject(projectsDir, projectId, projectMeta?.metadata);
+        if (!isLatest()) return null;
+        const coverFile = path.join(dir, '.cover.png');
+        await fsp.writeFile(coverFile, coverBuffer);
+        updateProject(db, projectId, { coverDigest: digest });
+        await syncCoverToHdw(projectId, coverBuffer, dir);
+        const wp = getWorkspaceProjectByProjectId(db, projectId);
+        if (wp?.visibility === 'team' && wp.workspaceId) {
+          notifyTeamProjectCoverChanged?.(wp.workspaceId, projectId);
+        }
+        return digest;
+      } finally { application?.dispose(); }
+    });
   }
 
   function triggerCoverForProjectEntry(
@@ -2066,6 +2096,8 @@ export function registerProjectRoutes(app: Express, ctx: RegisterProjectRoutesDe
   const { validateProjectDesignSystemId, validateProjectSkillId } = ctx.validation;
  const { collabSync, teamProjectCatalog, workspaceTypes } = ctx;
  const coverHelpers = createProjectCoverHelpers({
+   revokePreviewScope: ctx.projectFiles.revokePreviewScope,
+   checkTaskDependencyAccess: ctx.projectFiles.checkTaskDependencyAccess,
    db,
    projectsDir: PROJECTS_DIR,
    runtimeDataDir: RUNTIME_DATA_DIR,
@@ -4754,6 +4786,15 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       // originalBaseDir / importedFrom='folder' — only the import path
       // owns those state fields.
       if (metadata && typeof metadata === 'object') {
+        if ('contextSources' in metadata) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'contextSources is daemon-owned');
+        }
+        if ('runtimeDependencies' in metadata) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'runtimeDependencies is daemon-owned');
+        }
+        if ('applicationPreviewVersion' in metadata) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'applicationPreviewVersion is daemon-owned');
+        }
         if ('baseDir' in metadata) {
           return sendApiError(
             res, 400, 'BAD_REQUEST',
@@ -5068,7 +5109,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           'automaticStrategyTaskProfile does not match this automatic Design route',
         );
       }
-      const projectMetadata = automaticStrategyBinding || exampleBinding
+      let projectMetadata: (ProjectMetadata & Record<string, unknown>) | null = (automaticStrategyBinding || exampleBinding
         ? {
             ...(baseProjectMetadata ?? {}),
             ...(automaticStrategyBinding
@@ -5076,7 +5117,10 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
               : {}),
             ...(exampleBinding ? { exampleBinding } : {}),
           }
-       : baseProjectMetadata;
+       : baseProjectMetadata) as (ProjectMetadata & Record<string, unknown>) | null;
+      if (!externalProjectDir && (projectMetadata?.kind ?? 'prototype') === 'prototype') {
+        projectMetadata = { ...projectMetadata, kind: 'prototype', applicationPreviewVersion: 1 };
+      }
       const pendingProjectMetadata = markNewProjectGitWorktreePending(
         projectMetadata as Record<string, unknown>,
       );
@@ -5581,6 +5625,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       let insertedProject = false;
       try {
         await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
+        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceProject.metadata?.runtimeDependencies);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -5606,6 +5651,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
           copiedFiles.push(sourceFile.name);
         }
+        await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
+          resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
+          await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
+            options: { mode: 'write', capability: 'writeFiles' }, db,
+            getWorkspaceProject, getWorkspaceProjectByProjectId }));
 
         const now = Date.now();
         const project = insertProject(db, {
@@ -5802,6 +5852,7 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
       let insertedProject = false;
       try {
         await ensureProject(PROJECTS_DIR, targetProjectId, metadata);
+        await (ctx.projectFiles.copyTaskDependencies ?? copyTaskDependencies)(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata), resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceProject.metadata?.runtimeDependencies);
         const sourceFiles = await listFiles(PROJECTS_DIR, sourceProject.id, {
           metadata: sourceProject.metadata,
         });
@@ -5827,6 +5878,11 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
           );
           copiedFiles.push(sourceFile.name);
         }
+        await copyPreparedApplicationBuilds(resolveProjectDir(PROJECTS_DIR, sourceProject.id, sourceProject.metadata),
+          resolveProjectDir(PROJECTS_DIR, targetProjectId, metadata), sourceFiles, sourceProject.metadata,
+          await enforceLocalProjectDataPlaneRequest({ req, projectId: sourceProject.id,
+            options: { mode: 'write', capability: 'writeFiles' }, db,
+            getWorkspaceProject, getWorkspaceProjectByProjectId }));
 
         const now = Date.now();
         const project = insertProject(db, {
@@ -6332,6 +6388,9 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             'metadata cannot be cleared while defaultGitBranch is locked',
           );
         }
+        if (existing?.metadata?.runtimeDependencies?.length) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'metadata cannot be cleared while runtime dependencies are pinned');
+        }
         if (existing?.metadata?.strategyBinding) {
           return sendApiError(
             res,
@@ -6356,10 +6415,25 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             'metadata cannot be cleared for imported projects',
           );
         }
+        if (existing?.metadata?.applicationPreviewVersion === 1) {
+          patch.metadata = { kind: existing.metadata.kind, applicationPreviewVersion: 1 };
+        }
       }
       if (patch.metadata && typeof patch.metadata === 'object') {
         const existing = getProject(db, req.params.id);
         const existingMeta = existing?.metadata;
+        if ('contextSources' in patch.metadata
+          && JSON.stringify(patch.metadata.contextSources) !== JSON.stringify(existingMeta?.contextSources)) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'contextSources is daemon-owned');
+        }
+        if ('applicationPreviewVersion' in patch.metadata
+          && patch.metadata.applicationPreviewVersion !== existingMeta?.applicationPreviewVersion) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'applicationPreviewVersion is daemon-owned');
+        }
+        if ('runtimeDependencies' in patch.metadata
+          && JSON.stringify(patch.metadata.runtimeDependencies) !== JSON.stringify(existingMeta?.runtimeDependencies)) {
+          return sendApiError(res, 400, 'BAD_REQUEST', 'runtimeDependencies is daemon-owned');
+        }
         if (
           'localCatalogScopes' in patch.metadata
           && !sameLocalCatalogScopes(
@@ -6496,6 +6570,15 @@ let updatedByWorkspaceMemberId = effectiveMemberId;
             ...patch.metadata,
             scenarioBinding: existingMeta.scenarioBinding,
           };
+        }
+        if (existingMeta?.runtimeDependencies) {
+          patch.metadata = { ...patch.metadata, runtimeDependencies: existingMeta.runtimeDependencies };
+        }
+        if (existingMeta?.contextSources) {
+          patch.metadata = { ...patch.metadata, contextSources: existingMeta.contextSources };
+        }
+        if (existingMeta?.applicationPreviewVersion === 1) {
+          patch.metadata = { ...patch.metadata, applicationPreviewVersion: 1 };
         }
         if (existingMeta?.strategyBinding) {
           patch.metadata = {
@@ -7053,6 +7136,11 @@ export function registerProjectArtifactRoutes(app: Express, ctx: RegisterProject
 }
 
 export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'uploads' | 'node' | 'projectStore' | 'projectFiles' | 'documents' | 'artifacts' | 'projectPreviewScopes' | 'collabSync'> {
+  dependencyToolAuth?: ReturnType<typeof createToolRequestAuth>;
+  dependencyActorIdentity?: () => string | null;
+  isApiTokenAuthorization?: (authorization: string | undefined) => boolean;
+  authorizeProjectToolRequest?: import('../../collab/project-request-authority.js').AuthorizeProjectToolRequest;
+  applicationPreviews?: ApplicationPreviews;
   verifyWorkspaceRequestAuthority?: VerifyWorkspaceRequestAuthority;
   authorizeProjectRequest?: AuthorizeProjectRequest;
   /** Startup-hydrated O(1) quarantine lookup for stale Team mirrors. */
@@ -7065,6 +7153,8 @@ export interface RegisterProjectFileRoutesDeps extends RouteDeps<'db' | 'http' |
   daemonUrlRef?: { current: string };
   /** HDW cloud client for team project cover_digest updates. Null when not configured. */
   hdwCloudClient?: {
+    getTeamProject?: import('../../integrations/hdw-cloud.js').HdwCloudClient['getTeamProject'];
+    pullResource?: import('../../integrations/hdw-cloud.js').HdwCloudClient['pullResource'];
     listTeamProjects?(workspaceId: string, folderId?: string | null): Promise<Array<{
       projectId: string;
       coverDigest?: string | null;
@@ -7144,9 +7234,51 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     ctx.isProjectUnmaterializedPlaceholder,
   );
   const { listFiles, listProjectFolders, createProjectFolder, deleteProjectFolder, searchProjectFiles, readProjectFile, resolveProjectDir, resolveProjectFilePath, parseByteRange, renameProjectFile, deleteProjectFile, writeProjectFile, sanitizeName, sanitizePath, ensureProject } = ctx.projectFiles;
+  const checkDependencyAccess = (metadata?: ProjectMetadata | null) => ctx.projectFiles.checkTaskDependencyAccess
+    ? ctx.projectFiles.checkTaskDependencyAccess(metadata)
+    : checkTaskDependencyAccess(metadata?.runtimeDependencies);
+  const beginPreviewDependencyAccess: ((metadata?: ProjectMetadata | null) => ReturnType<typeof beginTaskDependencyAccess>) | undefined =
+    ctx.projectFiles.beginTaskDependencyAccess;
   const { buildDocumentPreview } = ctx.documents;
   const { validateArtifactManifestInput } = ctx.artifacts;
   const { projectPreviewScopes } = ctx;
+  registerProjectDependencyRoutes(app, {
+    getTask: (id) => getProject(db, id),
+    updateMetadata: (id, metadata) => { updateProject(db, id, { metadata }); },
+    resolveTaskDir: (task) => resolveProjectDir(PROJECTS_DIR, task.id, task.metadata),
+    authorizeRead: authorizeProjectReadWithShare,
+    authorizeWrite: (req, res, taskId) => enforceWorkspaceProjectMutation(
+      req, res, sendApiError, getWorkspaceProject, getWorkspaceProjectByProjectId, db, taskId, 'writeFiles',
+    ),
+    authorizeAcquisition: async (req, res, taskId, operation = 'project:acquire-dependency') => {
+      const authorization = req.get('authorization');
+      if (authorization && !ctx.isApiTokenAuthorization?.(authorization)) {
+        const grant = ctx.dependencyToolAuth?.authorizeToolRequest(req, res, operation, { endpoint: operation === 'project:context' ? PROJECT_CONTEXT_TOOL_ENDPOINT : PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT });
+        if (!grant) {
+          if (!res.headersSent) sendApiError(res, 401, 'TOOL_TOKEN_INVALID', 'A valid resource acquisition grant is required');
+          return false;
+        }
+        if (!grant.actorIdentity || grant.actorIdentity !== ctx.dependencyActorIdentity?.()) {
+          sendApiError(res, 403, 'DEPENDENCY_ACCESS_DENIED', 'The generation account changed');
+          return false;
+        }
+        if (ctx.dependencyToolAuth!.requestProjectOverride(taskId, grant.projectId)) {
+          sendApiError(res, 403, 'FORBIDDEN', 'tool token belongs to a different task');
+          return false;
+        }
+        const allowed = Boolean(await ctx.authorizeProjectToolRequest?.(res, taskId, { mode: 'write', capability: 'writeFiles' }));
+        if (allowed && grant.actorIdentity !== ctx.dependencyActorIdentity?.()) {
+          sendApiError(res, 403, 'DEPENDENCY_ACCESS_DENIED', 'The generation account changed');
+          return false;
+        }
+        return allowed;
+      }
+      return enforceWorkspaceProjectMutation(req, res, sendApiError, getWorkspaceProject, getWorkspaceProjectByProjectId, db, taskId, 'writeFiles');
+    },
+    ...(ctx.projectFiles.acquireTaskDependency ? { acquire: ctx.projectFiles.acquireTaskDependency } : {}),
+    ...(ctx.projectFiles.useTaskContext ? { context: ctx.projectFiles.useTaskContext } : {}),
+    sendError: sendApiError,
+  });
   const projectPreviewIframeSandbox = 'allow-scripts allow-forms';
   const HTML_POWERED_PREVIEW_HINT_SCAN_MAX_BYTES = 128 * 1024 * 1024;
   const projectPreviewCsp = [
@@ -7168,6 +7300,115 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', projectPreviewCsp);
+  }
+
+  type ReadonlyPreviewFile = { mime: string; buffer: Buffer };
+  type ReadonlyPreviewSnapshot = {
+    scope: string;
+    localRevision: string;
+    files: Map<string, ReadonlyPreviewFile>;
+    bytes: number;
+  };
+  const readonlySnapshots = new Map<string, ReadonlyPreviewSnapshot>();
+  const restoringReadonlySnapshots = new Map<string, Promise<ReadonlyPreviewSnapshot | null>>();
+  const maxReadonlyPreviewBytes = 32 * 1024 * 1024;
+  const maxInlinePublishedSourceBytes = 64 * 1024;
+
+  function touchReadonlySnapshot(key: string, snapshot: ReadonlyPreviewSnapshot) {
+    readonlySnapshots.delete(key);
+    readonlySnapshots.set(key, snapshot);
+    if (readonlySnapshots.size > 2) readonlySnapshots.delete(readonlySnapshots.keys().next().value!);
+  }
+
+  async function resolveReadonlyPreview(
+    req: unknown,
+    taskId: string,
+    entry: string,
+    metadata: ProjectMetadata | null,
+    version: number,
+    restore?: { scope: string; binding: PublishedProjectPreview },
+  ): Promise<ReadonlyPreviewSnapshot | null> {
+    const actor = ctx.dependencyActorIdentity?.();
+    const cloud = ctx.hdwCloudClient;
+    if (!actor || !cloud?.getTeamProject || !cloud.pullResource || !ctx.verifyWorkspaceRequestAuthority) return null;
+    const verified = await ctx.verifyWorkspaceRequestAuthority(req);
+    if (!verified.ok || verified.context.workspaceType !== 'team' || verified.context.role === 'guest') return null;
+    const { workspaceId, workspaceMemberId, role } = verified.context;
+    if (getWorkspaceProjectByProjectId(db, taskId)?.workspaceId !== workspaceId) return null;
+    const task = await cloud.getTeamProject(workspaceId, taskId);
+    if (!task) return null;
+    const published = await cloud.pullResource(workspaceId, task.resourceId);
+    if (!published?.versionId || published.version !== version) return null;
+    const entries = published.manifest.entries.filter(file => validOverviewPath(file.path) && !isTaskProcessPath(file.path));
+    if (entries.length > 1000 || !entries.some(file => file.path === entry)) return null;
+    const bytes = entries.reduce((total, file) => total + file.size, 0);
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > maxReadonlyPreviewBytes) return null;
+    const dependencies = JSON.stringify(metadata?.runtimeDependencies ?? []);
+    const key = JSON.stringify([
+      actor, workspaceId, workspaceMemberId, role, taskId, task.resourceId, version, published.versionId, dependencies,
+    ]);
+    if (restore && restore.binding.snapshotKey !== key) return null;
+    const fileDigests = new Map(entries.map(file => [file.path, file]));
+    const readLocalRevision = async () => {
+      const local = (await listFiles(PROJECTS_DIR, taskId, { metadata }) as ProjectFile[])
+        .filter(file => validOverviewPath(file.name) && !isTaskProcessPath(file.name));
+      if (local.length !== entries.length || local.some(file => fileDigests.get(file.name)?.size !== file.size)) return null;
+      return JSON.stringify(local.map(file => [file.name, file.size, file.mtime]).sort());
+    };
+    const localRevision = await readLocalRevision();
+    if (localRevision === null || ctx.dependencyActorIdentity?.() !== actor) return null;
+    const cached = readonlySnapshots.get(key);
+    if (cached?.localRevision === localRevision && projectPreviewScopes.validate(taskId, cached.scope)) {
+      touchReadonlySnapshot(key, cached);
+      return cached;
+    }
+    const files = new Map<string, ReadonlyPreviewFile>();
+    for (const file of entries) {
+      if (!/^[a-f0-9]{64}$/u.test(file.digest) || !Number.isSafeInteger(file.size) || file.size < 0) return null;
+      const local = await readProjectFile(PROJECTS_DIR, taskId, file.path, metadata);
+      if (local.name !== file.path || local.buffer.length !== file.size
+        || createHash('sha256').update(local.buffer).digest('hex') !== file.digest) return null;
+      files.set(file.path, { mime: local.mime, buffer: local.buffer });
+    }
+    if (await readLocalRevision() !== localRevision || ctx.dependencyActorIdentity?.() !== actor) return null;
+    const retained = readonlySnapshots.get(key);
+    if (retained?.localRevision === localRevision && projectPreviewScopes.validate(taskId, retained.scope)) {
+      touchReadonlySnapshot(key, retained);
+      return retained;
+    }
+    if (restore && !projectPreviewScopes.validate(taskId, restore.scope)) return null;
+    const scope = restore?.scope ?? projectPreviewScopes.mint(taskId, {
+      workspaceId, workspaceMemberId,
+      publishedPreview: { snapshotKey: key, actor, role, entry, version, dependencies },
+    });
+    const snapshot = { scope, localRevision, files, bytes };
+    touchReadonlySnapshot(key, snapshot);
+    return snapshot;
+  }
+
+  function restoreReadonlySnapshot(
+    taskId: string,
+    scope: string,
+    workspace: ProjectPreviewWorkspace,
+    binding: PublishedProjectPreview,
+    metadata: ProjectMetadata | null,
+  ) {
+    const inFlight = restoringReadonlySnapshots.get(scope);
+    if (inFlight) return inFlight;
+    // Iframe navigations have no workspace headers. Verify the membership
+    // bound at issuance using the same authority check as preview preparation.
+    const headers: Record<string, string> = {
+      'x-od-workspace-id': workspace.workspaceId,
+      'x-od-workspace-member-id': workspace.workspaceMemberId,
+      'x-od-workspace-type': 'team',
+      'x-od-workspace-role': binding.role,
+    };
+    const request = { get: (name: string) => headers[name] };
+    const pending = resolveReadonlyPreview(request, taskId, binding.entry, metadata, binding.version, { scope, binding })
+      .catch(() => null)
+      .finally(() => { restoringReadonlySnapshots.delete(scope); });
+    restoringReadonlySnapshots.set(scope, pending);
+    return pending;
   }
 
   // "Powered preview" headers — the opposite trade-off from setProjectPreviewHeaders.
@@ -7519,14 +7760,23 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     transformFile?: (file: { mime: string; buffer: Buffer }) => Buffer | string | Promise<Buffer | string>,
     revalidate = false,
   ) {
+    if (isTaskProcessPath(relPath)) {
+      return sendApiError(res, 403, 'PROCESS_FILE_NOT_RUNTIME', 'Process materials are not application runtime assets');
+    }
+    const runtimeMetadata = metadata as ProjectMetadata | undefined;
+    const controller = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+    const dependencyAuthority = await checkDependencyAccess(runtimeMetadata);
     const meta = await resolveProjectFilePath(
       PROJECTS_DIR,
       projectId,
       relPath,
       metadata,
+      controller.signal,
     );
-    beforeSend?.(meta.mime);
-
+    if (isTaskProcessPath(meta.name)) {
+      return sendApiError(res, 403, 'PROCESS_FILE_NOT_RUNTIME', 'Process materials are not application runtime assets');
+    }
     const isStreamed = meta.mime.startsWith('video/') || meta.mime.startsWith('audio/');
     const shouldStreamBody = isStreamed || !transformFile;
     // A transform (the Vite dev-entry -> dist/index.html substitution, or preview
@@ -7537,6 +7787,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     // keeps the fast mtime ETag with an early 304.
     const willSubstitute =
       !isStreamed && !!transformFile && /^text\/html(?:;|$)/i.test(meta.mime);
+    // Streaming and metadata-only 304 responses can send without the buffered
+    // read's completion check. Buffered responses already recheck after I/O.
+    if (shouldStreamBody || (revalidate && !willSubstitute)) await dependencyAuthority.recheck();
+    beforeSend?.(meta.mime);
 
     let currentEtag: string | null = null;
     if (revalidate && !willSubstitute) {
@@ -7584,6 +7838,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
 
       res.status(statusCode);
       const stream = fs.createReadStream(meta.filePath, { start, end });
+      if (runtimeMetadata?.runtimeDependencies?.some((binding) => binding.source)) {
+        stream.on('data', () => {
+          try { dependencyAuthority.assertIdentity(); }
+          catch (error) { stream.destroy(error); }
+        });
+      }
       stream.on('error', (streamErr: any) => {
         if (!res.headersSent) {
           sendApiError(res, 500, 'STREAM_ERROR', String(streamErr));
@@ -7595,8 +7855,9 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       return;
     }
 
-    const file = await readProjectFile(PROJECTS_DIR, projectId, relPath, metadata);
+    const file = await readProjectFile(PROJECTS_DIR, projectId, relPath, metadata, controller.signal);
     const body = transformFile ? await transformFile(file) : file.buffer;
+    await dependencyAuthority.recheck();
     if (revalidate && willSubstitute) {
       // Validator from the ACTUAL response bytes, so a change to the substituted
       // content (e.g. dist/index.html) busts the cache even when the source
@@ -7750,28 +8011,11 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   }): Promise<Buffer | string> {
     if (!/^text\/html(?:;|$)/i.test(file.mime)) return file.buffer;
     const html = file.buffer.toString('utf8');
-    if (!isViteDevHtmlEntry(html)) return file.buffer;
-
-    const ownerDir = path.posix.dirname(relPath);
-    const distRelPath = ownerDir === '.' ? 'dist/index.html' : `${ownerDir}/dist/index.html`;
-    try {
-      const distFile = await readProjectFile(projectsRoot, projectId, distRelPath, metadata);
-      return rewriteViteDistAssetUrlsForPreview(distFile.buffer.toString('utf8'));
-    } catch {
-      return file.buffer;
-    }
+    return resolveBuiltPreviewHtml(relPath, html, async (name) => {
+      const resource = await readProjectFile(projectsRoot, projectId, name, metadata);
+      return resource.buffer.toString('utf8');
+    });
   }
-
-  function isViteDevHtmlEntry(html: string): boolean {
-    return /<script\b[^>]*\btype\s*=\s*["']module["'][^>]*\bsrc\s*=\s*["']\/src\/[^"']+["'][^>]*>\s*<\/script>/i.test(html);
-  }
-
-  function rewriteViteDistAssetUrlsForPreview(html: string): string {
-    return html.replace(
-      /\b(href|src)\s*=\s*(["'])\/assets\//gi,
-      (_match, attr: string, quote: string) => `${attr}=${quote}dist/assets/`,
-    );
- }
 
   // ---- Project cover (screenshot thumbnail) ----
   const pendingCoverRepairs = new Map<string, Promise<string | null | undefined>>();
@@ -8063,6 +8307,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
 
  // Saving and explicit generation use the same renderer as community publishing.
  const { generateProjectCover, triggerCoverForProjectEntry, syncCoverToHdw } = createProjectCoverHelpers({
+   revokePreviewScope: ctx.projectFiles.revokePreviewScope,
+   checkTaskDependencyAccess: ctx.projectFiles.checkTaskDependencyAccess,
    db,
    projectsDir: PROJECTS_DIR,
    runtimeDataDir: ctx.paths.RUNTIME_DATA_DIR,
@@ -8075,6 +8321,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
    readProjectFile,
    listFiles,
  });
+ const preparedCoverEntries = new Map<string, string>();
 
  // POST /api/projects/:id/cover/generate — capture the project entry or ?file=.
  app.post('/api/projects/:id/cover/generate', async (req, res) => {
@@ -8327,6 +8574,9 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   });
 
   app.get('/api/projects/:id/preview-url', async (req, res) => {
+    const controller = new AbortController();
+    const abort = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', abort);
     try {
       const project = getProject(db, req.params.id);
       if (!project) {
@@ -8334,6 +8584,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         return;
       }
       if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+      const dependencyAuthority = await checkDependencyAccess(project.metadata);
       const requestedPath = previewFilePathForProject(project, req.query.file);
       const meta = await resolveProjectFilePath(
         PROJECTS_DIR,
@@ -8342,32 +8593,146 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project.metadata,
       );
       const requestContext = workspaceProjectContextFromRequest(req);
-      const scope = projectPreviewScopes.mint(
-        project.id,
-        requestContext === null || requestContext === 'missing'
-          ? null
-          : {
-              workspaceId: requestContext.workspaceId,
-              workspaceMemberId: requestContext.workspaceMemberId,
-            },
+      const previewWorkspace = requestContext === null || requestContext === 'missing'
+        ? null : { workspaceId: requestContext.workspaceId, workspaceMemberId: requestContext.workspaceMemberId };
+      const scopedUrl = (scope: string, name: string) =>
+        `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(name)}`;
+      const scopedModulePreloads = async (scope: string, entry: Parameters<typeof findPreviewModulePreloadDependencies>[1]) => {
+        const modules = await findPreviewModulePreloadDependencies(
+          resolveProjectDir(PROJECTS_DIR, project.id, project.metadata), entry, project.metadata?.runtimeDependencies,
+        ).catch(() => []);
+        return modules.length ? modules.map(({ module, imports }) => ({
+          module: scopedUrl(scope, module), imports: imports.map(name => scopedUrl(scope, name)),
+        })) : undefined;
+      };
+      if (req.query.publishedVersion !== undefined) {
+        const version = typeof req.query.publishedVersion === 'string' ? Number(req.query.publishedVersion) : NaN;
+        const snapshot = Number.isSafeInteger(version) && version > 0 && /^text\/html(?:;|$)/iu.test(meta.mime)
+          ? await resolveReadonlyPreview(req, project.id, meta.name, project.metadata, version).catch(() => null) : null;
+        const scope = snapshot?.scope;
+        const entry = snapshot?.files.get(meta.name);
+        const expiresAt = scope ? projectPreviewScopes.expiresAt(project.id, scope) : undefined;
+        if (!entry || !scope || expiresAt === undefined) {
+          sendApiError(res, 409, 'PUBLISHED_PREVIEW_UNAVAILABLE', 'A matching published snapshot is unavailable');
+          return;
+        }
+        const modulePreloadDependencies = await scopedModulePreloads(scope, { name: meta.name, buffer: entry.buffer });
+        await dependencyAuthority.recheck();
+        const publishedSource = req.query.document === 'source' && entry.buffer.length <= maxInlinePublishedSourceBytes
+          ? new TextDecoder().decode(entry.buffer) : undefined;
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          url: scopedUrl(scope, meta.name),
+          file: meta.name, csp: projectPreviewCsp, iframeSandbox: 'allow-scripts', opaqueOrigin: true, expiresAt,
+          publishedEntryRevision: { mtime: meta.mtime, size: meta.size },
+          ...(publishedSource === undefined ? {} : { publishedSource }),
+          ...(modulePreloadDependencies ? { modulePreloadDependencies } : {}),
+        } satisfies ProjectPreviewUrlResponse);
+        return;
+      }
+      const requestedScope = req.query.runtime === 'application'
+        && req.get('x-od-preview-scope-renewal') === '1'
+        && typeof req.query.scope === 'string' ? req.query.scope : null;
+      const previousWorkspace = requestedScope ? projectPreviewScopes.resolve(project.id, requestedScope) : undefined;
+      const sameWorkspace = previousWorkspace !== undefined && !previousWorkspace?.publishedPreview && (
+        previousWorkspace === null
+          ? previewWorkspace === null
+          : previewWorkspace !== null
+            && previousWorkspace.workspaceId === previewWorkspace.workspaceId
+            && previousWorkspace.workspaceMemberId === previewWorkspace.workspaceMemberId
       );
+      const scope = requestedScope && sameWorkspace && projectPreviewScopes.renew(project.id, requestedScope) !== undefined
+        ? requestedScope : projectPreviewScopes.mint(project.id, previewWorkspace);
       const expiresAt = projectPreviewScopes.expiresAt(project.id, scope);
       if (expiresAt === undefined) {
         sendApiError(res, 503, 'PREVIEW_SCOPE_NOT_FOUND', 'preview scope not found');
         return;
       }
-      /** @type {import('@open-design/contracts').ProjectPreviewUrlResponse} */
-      const body = {
-        url: `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(meta.name)}`,
+      const body: ProjectPreviewUrlResponse = {
+        url: scopedUrl(scope, meta.name),
         file: meta.name,
         csp: projectPreviewCsp,
         iframeSandbox: projectPreviewIframeSandbox,
         opaqueOrigin: true,
         expiresAt,
       };
+      if (req.query.runtime === 'application' && ctx.applicationPreviews
+        && project.metadata?.applicationPreviewVersion === 1 && !project.metadata?.baseDir
+        && /^text\/html(?:;|$)/i.test(meta.mime)) {
+        const original = await readProjectFile(PROJECTS_DIR, project.id, meta.name, project.metadata);
+        const originalHtml = original.buffer.toString('utf8');
+        const legacyTransport = previewHtmlKeepsLegacyTransport(originalHtml);
+        const readText = async (name: string) => {
+          const resource = await readProjectFile(PROJECTS_DIR, project.id, name, project.metadata, controller.signal);
+          return resource.buffer.toString('utf8');
+        };
+        const built = legacyTransport ? null : await resolveBuiltPreviewDocument(meta.name, originalHtml, readText, async (appRoot, entry) => {
+          const cwd = resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
+          const inspectResources = async () => {
+            for (const binding of (project.metadata as ProjectMetadata | null)?.runtimeDependencies ?? []) {
+              if (binding.kind !== 'runtime') continue;
+              let actual;
+              try { actual = await bindTaskDependency(cwd, binding.root, binding.files.map(file => file.path)); }
+              catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+                for (const file of binding.files) {
+                  const name = `${binding.root}/${file.path}`;
+                  try { await fs.promises.access(path.join(cwd, name)); }
+                  catch (missing) {
+                    if ((missing as NodeJS.ErrnoException).code !== 'ENOENT') throw missing;
+                    await readText(name); break;
+                  }
+                }
+                actual = await bindTaskDependency(cwd, binding.root, binding.files.map(file => file.path));
+              }
+              if (actual.digest !== binding.digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Application runtime resource bytes changed');
+            }
+          };
+          await inspectResources();
+          const result = await prepareApplicationBuild({
+            taskRoot: cwd, appRoot, entry,
+            allowCompile: req.get('x-od-preview-readonly') !== '1' && await enforceLocalProjectDataPlaneRequest({ req, projectId: project.id,
+              options: { mode: 'write', capability: 'writeFiles' }, db,
+              getWorkspaceProject, getWorkspaceProjectByProjectId }),
+            dependencies: project.metadata?.runtimeDependencies ?? [], signal: controller.signal,
+          });
+          await inspectResources();
+          await dependencyAuthority.recheck();
+          return result;
+        });
+        if (built && built.html === null) {
+          projectPreviewScopes.revoke(scope);
+          sendApiError(res, 409, 'PREVIEW_BUILD_REQUIRED', 'application build is missing');
+          return;
+        }
+        const application = legacyTransport ? null : ctx.applicationPreviews.prepare(
+          project.id, scope, built?.root ?? '.', built?.entry ?? meta.name,
+          previewHtmlNeedsDocumentUrl(originalHtml) || built?.requiresDocumentUrl === true,
+        );
+        if (application) {
+          Object.assign(body, { application });
+          const applicationScope = /\/preview\/([^/]+)\//.exec(application.documentUrl)?.[1];
+          if (applicationScope) Object.assign(body, { expiresAt: projectPreviewScopes.expiresAt(project.id, applicationScope) });
+          if (built?.root && req.get('x-od-preview-readonly') !== '1'
+            && typeof desktopArtifactExporter === 'function' && preparedCoverEntries.get(project.id) !== built.entry) {
+            preparedCoverEntries.set(project.id, built.entry);
+            void generateProjectCover(project.id, meta.name, Buffer.from(originalHtml), project)
+              .then(digest => { if (!digest && preparedCoverEntries.get(project.id) === built.entry) preparedCoverEntries.delete(project.id); });
+          }
+        }
+      }
+      if (!body.application && !project.metadata?.baseDir && /^text\/html(?:;|$)/i.test(meta.mime)) {
+        const modulePreloadDependencies = await scopedModulePreloads(scope, meta);
+        if (modulePreloadDependencies) {
+          dependencyAuthority.assertIdentity();
+          body.modulePreloadDependencies = modulePreloadDependencies;
+        }
+      }
       res.setHeader('Cache-Control', 'no-store');
       res.json(body);
     } catch (err: any) {
+      if (controller.signal.aborted) return;
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
       const status = err && err.code === 'ENOENT' ? 404 : 400;
       sendApiError(
         res,
@@ -8375,7 +8740,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         status === 404 ? 'FILE_NOT_FOUND' : 'BAD_REQUEST',
         String(err),
       );
-    }
+    } finally { res.off('close', abort); }
   });
 
   app.post('/api/projects/:id/preview/:scope/renew', async (req, res) => {
@@ -8533,6 +8898,111 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       if (req.headers.origin === 'null') {
         res.header('Access-Control-Allow-Origin', '*');
       }
+      if (previewWorkspace?.publishedPreview) {
+        const binding = previewWorkspace.publishedPreview;
+        const metadata = project.metadata as ProjectMetadata | null;
+        const hasPreviewAuthority = (currentMetadata: ProjectMetadata | null | undefined) =>
+          binding.actor === ctx.dependencyActorIdentity?.()
+          && getWorkspaceProjectByProjectId(db, projectId)?.workspaceId === previewWorkspace.workspaceId
+          && binding.dependencies === JSON.stringify(currentMetadata?.runtimeDependencies ?? []);
+        if (!hasPreviewAuthority(metadata)) {
+          sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
+          return;
+        }
+        const cached = readonlySnapshots.get(binding.snapshotKey);
+        // Cached snapshot bytes are already integrity-checked. Verify live
+        // dependency access before serving them without a duplicate round.
+        const dependencyAuthority = cached ? null : await checkDependencyAccess(metadata);
+        if (cached) touchReadonlySnapshot(binding.snapshotKey, cached);
+        const snapshot = cached ?? await restoreReadonlySnapshot(projectId, scope, previewWorkspace, binding, metadata);
+        if (!snapshot) {
+          sendApiError(res, 409, 'PUBLISHED_PREVIEW_UNAVAILABLE', 'A matching published snapshot is unavailable');
+          return;
+        }
+        if (!cached) {
+          const current = getProject(db, projectId);
+          if (!current || !hasPreviewAuthority(current.metadata)) {
+            sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
+            return;
+          }
+        }
+        let file = snapshot.files.get(relPath);
+        if (!file && metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'
+          && binding.files.some(entry => `${binding.root}/${entry.path}` === relPath))) {
+          const pinned = !metadata.baseDir ? findBufferedPreviewRuntimeFile(relPath, metadata.runtimeDependencies) : undefined;
+          const buffer = pinned ? await readPinnedPreviewRuntimeFile(
+            resolveProjectDir(PROJECTS_DIR, projectId, metadata), relPath, pinned,
+          ).catch(() => null) : null;
+          if (buffer) {
+            file = { mime: mimeFor(relPath), buffer };
+          } else {
+            const dependency = await readProjectFile(PROJECTS_DIR, projectId, relPath, metadata);
+            file = { mime: dependency.mime, buffer: dependency.buffer };
+          }
+        }
+        if (dependencyAuthority) await dependencyAuthority.recheck();
+        else await checkDependencyAccess(metadata);
+        const current = getProject(db, projectId);
+        if (!current || !hasPreviewAuthority(current.metadata)) {
+          sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
+          return;
+        }
+        if (!file || !projectPreviewScopes.validate(projectId, scope)) {
+          sendApiError(res, 404, 'FILE_NOT_FOUND', 'Preview file unavailable');
+          return;
+        }
+        if (!snapshot.files.has(relPath) && snapshot.bytes + file.buffer.length <= maxReadonlyPreviewBytes) {
+          snapshot.files.set(relPath, file);
+          snapshot.bytes += file.buffer.length;
+        }
+        setProjectPreviewHeaders(res);
+        if (req.query.document === 'source' && /^text\/html(?:;|$)/iu.test(file.mime)) {
+          res.type('text/plain').send(file.buffer);
+          return;
+        }
+        res.type(file.mime).send(applyUrlPreviewBridgesToHtml(file.buffer, file.mime, ['scroll', 'selection', 'snapshot', 'observability', 'scrollbars']));
+        return;
+      }
+      const bindings: ProjectMetadata['runtimeDependencies'] = project.metadata?.runtimeDependencies;
+      if (beginPreviewDependencyAccess && !project.metadata?.baseDir && bindings?.some(binding => binding.kind === 'runtime')
+        && /\.(?:m?js|css)$/i.test(relPath)) {
+        const runtimeFile = findBufferedPreviewRuntimeFile(relPath, bindings);
+        const taskAsset = relPath.split('/').every(part => part && !part.startsWith('.')) && !relPath.includes('\\');
+        if (runtimeFile || taskAsset) {
+          const authority = beginPreviewDependencyAccess(project.metadata);
+          const expectedBindings = JSON.stringify(bindings);
+          // These reads only stage bytes. Recovery stays on the regular path,
+          // and we check the live grant immediately before sending any asset.
+          const readAsset = async (): Promise<Buffer | null> => {
+            if (runtimeFile) {
+              return readPinnedPreviewRuntimeFile(
+                resolveProjectDir(PROJECTS_DIR, project.id, project.metadata), relPath, runtimeFile,
+              );
+            }
+            const meta = await resolveProjectFilePath(PROJECTS_DIR, project.id, relPath, project.metadata);
+            if (meta.name !== relPath || meta.size > 2 * 1024 * 1024) return null;
+            const file = await readProjectFile(PROJECTS_DIR, project.id, relPath, project.metadata);
+            return file.name === relPath ? file.buffer : null;
+          };
+          const asset = await readAsset().then(buffer => ({ buffer }), (error: unknown) => ({ error }));
+          if ('error' in asset || asset.buffer) {
+            await authority.recheck();
+            authority.assertIdentity();
+            if ('error' in asset) throw asset.error;
+            const current = getProject(db, projectId);
+            if (!current || current.metadata?.baseDir || JSON.stringify(current.metadata?.runtimeDependencies) !== expectedBindings) {
+              throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Preview runtime binding changed');
+            }
+            if (!projectPreviewScopes.validate(project.id, scope)) {
+              sendApiError(res, 404, 'PREVIEW_SCOPE_NOT_FOUND', 'preview scope not found');
+              return;
+            }
+            setProjectPreviewHeaders(res);
+            res.type(mimeFor(relPath)).send(asset.buffer);
+            return;
+          }
+        }
+      }
       await sendProjectFile(
         req,
         res,
@@ -8550,6 +9020,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         }),
       );
     } catch (err: any) {
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
       const status = err && err.code === 'ENOENT' ? 404 : 400;
       sendApiError(
         res,
@@ -8574,6 +9045,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   });
 
   app.get(/^\/api\/projects\/([^/]+)\/raw\/(.+)$/u, async (req, res) => {
+    const controller = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) controller.abort(); });
     try {
       const params = req.params as unknown as { 0?: string; 1?: string };
       const projectId = String(params[0] ?? '');
@@ -8604,6 +9077,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         projectId,
         relPath,
         project?.metadata,
+        controller.signal,
       );
       const skipHtmlPreviewBridge =
         /^text\/html(?:;|$)/i.test(meta.mime) && meta.size > PREVIEW_URL_GUARD_MAX_HTML_BYTES;
@@ -8616,7 +9090,9 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project?.metadata,
         undefined,
         skipHtmlPreviewBridge ? undefined : async (file) => {
-          const transformed = await maybeResolveVitePreviewHtml({
+          // Source reads, downloads and code view must return canonical bytes.
+          // Built output belongs only to an explicitly requested preview.
+          const transformed = req.query.odPreviewBridge === undefined ? file.buffer : await maybeResolveVitePreviewHtml({
             file,
             projectId,
             relPath,
@@ -8675,6 +9151,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         true, // revalidate: emit ETag/Last-Modified so covers/preview/export reuse cached assets
       );
     } catch (err: any) {
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
       const status = err && err.code === 'ENOENT' ? 404 : 400;
       sendApiError(
         res,
@@ -8742,6 +9219,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         },
       );
     } catch (err: any) {
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
       const status = err && err.code === 'ENOENT' ? 404 : 400;
       sendApiError(
         res,
@@ -8773,6 +9251,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         'writeFiles',
       )) return;
       await deleteProjectFile(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
+      recordOverviewFileMove(projectId, rawSplat, null);
       await markProjectFileVersionStoreDeleted(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
@@ -9139,6 +9618,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       }
       res.type(file.mime).send(file.buffer);
     } catch (err: any) {
+      if (sendDependencyAccessFailure(err, res, sendApiError)) return;
       const status = err && err.code === 'ENOENT' ? 404 : 400;
       sendApiError(
         res,
@@ -9196,6 +9676,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             // file lands where brand.json references it; sanitizeName would flatten
             // the slash to "_" and orphan the asset at the project root. Raw
             // multipart originalnames are plain basenames, so sanitizeName fits.
+            if (req.body?.name) assertDependencyWritable(req.body.name, uploadProject?.metadata?.runtimeDependencies);
             const desiredName = req.body?.name
               ? sanitizePath(req.body.name)
               : sanitizeName(req.file.originalname);
@@ -9290,6 +9771,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         }
         const textPatch = parsedPatch?.success ? parsedPatch.data : null;
         if (rejectInternalVersionPath(res, name)) return;
+        assertDependencyWritable(name, uploadProject?.metadata?.runtimeDependencies);
         const desiredName = sanitizePath(name);
         if (rejectInternalVersionPath(res, desiredName)) return;
         const requestedSource = uploadProject && /\.html?$/i.test(desiredName)
@@ -9436,6 +9918,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     },
   );
 
+  function recordOverviewFileMove(taskId: string, from: string, to: string | null) {
+    if (from === to || !validOverviewPath(from) || (to !== null && !validOverviewPath(to))) return;
+    const project = getProject(db, taskId);
+    if (!project || !getWorkspaceProjectByProjectId(db, taskId)) return;
+    const metadata = project.metadata ?? {};
+    const move: WorkspaceOverviewFileMove = { id: randomUUID(), from, to };
+    updateProject(db, taskId, { metadata: { ...metadata, overviewFileMoves: [...(metadata.overviewFileMoves ?? []).slice(-255), move] } });
+  }
+
   app.post('/api/projects/:id/files/rename', async (req, res) => {
     try {
       const { from, to } = req.body || {};
@@ -9464,6 +9955,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         to,
         project?.metadata,
       );
+      recordOverviewFileMove(project.id, result.oldName, result.newName);
       await renameProjectFileVersionStore(
         PROJECTS_DIR,
         req.params.id,
@@ -9504,6 +9996,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         'writeFiles',
       )) return;
       await deleteProjectFile(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
+      recordOverviewFileMove(delProject.id, req.params.name, null);
       await markProjectFileVersionStoreDeleted(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
@@ -9549,6 +10042,8 @@ export function registerProjectUploadRoutes(app: Express, ctx: RegisterProjectUp
   const { getProject, getWorkspaceProject, getWorkspaceProjectByProjectId } = ctx.projectStore;
   const { readProjectFile } = ctx.projectFiles;
   const { triggerCoverForProjectEntry } = createProjectCoverHelpers({
+    revokePreviewScope: ctx.projectFiles.revokePreviewScope,
+    checkTaskDependencyAccess: ctx.projectFiles.checkTaskDependencyAccess,
     db,
     projectsDir: PROJECTS_DIR,
     runtimeDataDir: ctx.paths.RUNTIME_DATA_DIR,

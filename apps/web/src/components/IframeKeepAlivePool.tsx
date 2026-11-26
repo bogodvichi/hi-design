@@ -65,6 +65,30 @@ function parkIframeElement(frame: HTMLIFrameElement) {
   frame.setAttribute('tabindex', '-1');
 }
 
+const loadedSrcDocs = new WeakMap<HTMLIFrameElement, string>();
+
+function hasLoadedDocument(frame: HTMLIFrameElement) {
+  const srcDoc = frame.getAttribute('srcdoc');
+  return srcDoc !== null
+    ? loadedSrcDocs.get(frame) === srcDoc
+    : Boolean(frame.dataset.odLoadedSrc && frame.dataset.odLoadedSrc === frame.getAttribute('src'));
+}
+
+function placeIframe(host: HTMLElement, frame: HTMLIFrameElement) {
+  if (frame.parentNode === host) return;
+  const container = host as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
+  if (frame.isConnected && host.isConnected && typeof container.moveBefore === 'function'
+    && hasLoadedDocument(frame)) {
+    container.moveBefore(frame, null);
+    return;
+  }
+  // Reparenting with appendChild starts a new navigation, even for the same URL.
+  delete frame.dataset.odLoadedSrc;
+  delete frame.dataset.odLoadedPreviewEpoch;
+  loadedSrcDocs.delete(frame);
+  host.appendChild(frame);
+}
+
 function parseKeepAliveKey(key: string): { projectId: string; fileName: string } {
   const separator = key.indexOf('\0');
   if (separator < 0) return { projectId: key, fileName: '' };
@@ -133,7 +157,7 @@ export function IframeKeepAliveProvider({
       }
       entry.lastUsedAt = Date.now();
       activeKeysRef.current.add(key);
-      host.appendChild(entry.element);
+      placeIframe(host, entry.element);
       // A project switch can leave parked entries behind immediately before
       // the next project's viewers attach. Enforce the bound here as well as
       // on release so a newly attached frame cannot temporarily push the pool
@@ -147,7 +171,7 @@ export function IframeKeepAliveProvider({
       activeKeysRef.current.delete(key);
       if (entry && parkedHost) {
         parkIframeElement(entry.element);
-        parkedHost.appendChild(entry.element);
+        placeIframe(parkedHost, entry.element);
       }
       enforceLimit();
     },
@@ -380,8 +404,11 @@ function syncIframeProps(
   for (const attribute of nextAttributes) appliedAttributes.add(attribute);
 
   syncStyle(frame, props.style, appliedStyleKeys);
-  frame.onload = props.onLoad
-    ? (event) => props.onLoad?.(event as unknown as SyntheticEvent<HTMLIFrameElement>)
+  frame.onload = props.onLoad || props.srcDoc
+    ? (event) => {
+        if (props.srcDoc) loadedSrcDocs.set(frame, props.srcDoc);
+        props.onLoad?.(event as unknown as SyntheticEvent<HTMLIFrameElement>);
+      }
     : null;
 }
 
@@ -415,6 +442,7 @@ const ClientPooledIframe = forwardRef<HTMLIFrameElement, PooledIframeProps>(func
   );
   const hostRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const cachedLoadRef = useRef(false);
   const propsRef = useRef<PooledIframeProps>({ cacheKey, src, ...props });
   const appliedAttributesRef = useRef<Set<string>>(new Set());
   const appliedStyleKeysRef = useRef<Set<string>>(new Set());
@@ -425,6 +453,7 @@ const ClientPooledIframe = forwardRef<HTMLIFrameElement, PooledIframeProps>(func
     if (!host) return undefined;
     const frame = pool.attach(cacheKey, host, () => document.createElement('iframe'));
     iframeRef.current = frame;
+    cachedLoadRef.current = hasLoadedDocument(frame);
     return () => {
       setForwardedRef(forwardedRef, null);
       iframeRef.current = null;
@@ -442,6 +471,13 @@ const ClientPooledIframe = forwardRef<HTMLIFrameElement, PooledIframeProps>(func
       appliedStyleKeysRef.current,
     );
     setForwardedRef(forwardedRef, frame);
+    if (cachedLoadRef.current) {
+      cachedLoadRef.current = false;
+      if (hasLoadedDocument(frame)) {
+        // The new host still needs its load initialization for a retained document.
+        frame.onload?.(new Event('load'));
+      }
+    }
   });
 
   return (

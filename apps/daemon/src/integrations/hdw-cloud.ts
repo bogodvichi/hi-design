@@ -1,3 +1,4 @@
+import type { WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { hdwSessionHeaders, type HdwSession } from '../http/hdw-session.js';
 import { readSsoConfigFile } from '../http/hik_logins/hicoo.js';
 // hdw cloud HTTP client — the transport layer for the hdw ResourceHub service.
@@ -521,6 +522,7 @@ export interface HdwManifestEntry {
 
 export interface HdwManifest {
   entries: HdwManifestEntry[];
+  overviewFileMoves?: WorkspaceOverviewFileMove[];
 }
 
 export interface HdwPublishResult {

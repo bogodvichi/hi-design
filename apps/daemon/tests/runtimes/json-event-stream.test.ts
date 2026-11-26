@@ -87,6 +87,31 @@ test('opencode step_start without a session id reports a null sessionId (no spur
   ]);
 });
 
+test.each([
+  { name: 'root stop after the overflow', message: 'Delivered the verified report.', sessionID: 'root', reason: 'stop', code: 1, expected: true },
+  { name: 'handoff summary', message: '## Objective\nContinue.\n## Important Details\nKeep sequence.\n## Work State\n### Completed\nFirst crop.\n### Active\nSecond crop.\n### Blocked\nNone.\n## Next Move\nRead the next crop.\n## Relevant Files\n- crop-2.png', sessionID: 'root', reason: 'stop', code: 0, expected: false },
+  { name: 'ordinary Markdown with similar headings', message: '## Objective\nSummarize the material.\n## Next Move\nReview the saved report.', sessionID: 'root', reason: 'stop', code: 0, expected: true },
+  { name: 'answer from a child session', message: 'Done.', sessionID: 'child', reason: 'stop', code: 0, expected: false },
+  { name: 'tool stop without final answer', message: 'Done.', sessionID: 'root', reason: 'tool-calls', code: 0, expected: false },
+  { name: 'a later provider rejection', message: 'Done.', sessionID: 'root', reason: 'stop', code: 1, laterError: true, expected: false },
+])('OpenCode resolves a deferred size error only with a later successful root step: $name', (fixture) => {
+  const events: JsonStreamEvent[] = [];
+  const handler = createJsonEventStreamHandler('opencode', (event) => events.push(event), { deferOpenCodeSizeErrors: true });
+  const feed = (event: JsonStreamEvent) => handler.feed(`${JSON.stringify(event)}\n`);
+  const failure = { type: 'error', sessionID: 'root', error: { data: { message: 'Request Entity Too Large' } } };
+  feed({ type: 'step_start', sessionID: 'root', part: { messageID: 'initial' } });
+  feed(failure);
+  feed({ type: 'step_start', sessionID: fixture.sessionID, part: { messageID: 'next' } });
+  feed({ type: 'text', sessionID: fixture.sessionID, part: { messageID: 'next', text: fixture.message } });
+  feed({ type: 'step_finish', sessionID: fixture.sessionID, part: { messageID: 'next', reason: fixture.reason } });
+  if (fixture.laterError) feed(failure);
+  handler.flush();
+  assert.equal(events.filter((event) => event.type === 'error').length, 0);
+  assert.equal(handler.finishOpenCodeTurn(fixture.code, null, false), fixture.expected);
+  assert.equal(events.at(-1)?.type, fixture.expected ? 'status' : 'error');
+  if (fixture.expected) assert.equal(events.at(-1)?.label, 'request_size_recovered');
+});
+
 test('opencode json stream emits tool events', () => {
   const { events, handler } = collectEvents('opencode');
 
