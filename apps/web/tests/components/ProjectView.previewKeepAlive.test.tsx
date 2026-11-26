@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { StrictMode, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ProjectView } from '../../src/components/ProjectView';
@@ -184,10 +184,13 @@ const designSystem: DesignSystemSummary = {
 function renderProjectView(props?: {
   skills?: SkillSummary[];
   designSystems?: DesignSystemSummary[];
+  shouldRetainTaskPreview?: (projectId: string) => boolean;
+  strict?: boolean;
 }) {
-  return render(
+  const view = (
     <ProjectView
       project={project}
+      shouldRetainTaskPreview={props?.shouldRetainTaskPreview}
       routeFileName={null}
       config={config}
       agents={[] as AgentInfo[]}
@@ -205,8 +208,9 @@ function renderProjectView(props?: {
       onTouchProject={vi.fn()}
       onProjectChange={vi.fn()}
       onProjectsRefresh={vi.fn()}
-    />,
+    />
   );
+  return render(props?.strict ? <StrictMode>{view}</StrictMode> : view);
 }
 
 describe('ProjectView preview keep-alive invalidation', () => {
@@ -262,6 +266,37 @@ describe('ProjectView preview keep-alive invalidation', () => {
     const [matches] = evictMatchingMock.mock.calls.at(-1)!;
     expect(matches({ projectId: 'project-1', fileName: 'index.html' })).toBe(true);
     expect(matches({ projectId: 'project-1', fileName: 'index.html:published-readonly:lease' })).toBe(false);
+  });
+
+  it('leaves cached HTML intact during the dev StrictMode effect replay', () => {
+    setHtmlSourceSnapshot({
+      authorizationScopeKey: 'workspace:test',
+      projectId: project.id,
+      fileName: 'preview.html',
+      refreshKey: '1:1:2',
+      source: '<html>task preview</html>',
+    });
+
+    renderProjectView({ strict: true });
+
+    expect(getHtmlSourceSnapshot('workspace:test', project.id, 'preview.html', '1:1:2')?.source)
+      .toBe('<html>task preview</html>');
+  });
+
+  it('keeps the HTML snapshot when leaving for another verified task tab', () => {
+    const view = renderProjectView({ shouldRetainTaskPreview: (id) => id === project.id });
+    setHtmlSourceSnapshot({
+      authorizationScopeKey: 'workspace:test',
+      projectId: project.id,
+      fileName: 'preview.html',
+      refreshKey: '1:1:2',
+      source: '<html>task preview</html>',
+    });
+
+    view.unmount();
+
+    expect(getHtmlSourceSnapshot('workspace:test', project.id, 'preview.html', '1:1:2')?.source)
+      .toBe('<html>task preview</html>');
   });
 
   it('keeps HTML snapshots across project-internal child remounts but clears them when authorization scope remounts ProjectView', () => {

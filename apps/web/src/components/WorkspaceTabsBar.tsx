@@ -148,6 +148,7 @@ interface Props {
    * tab without exposing those tabs in another scope.
    */
   identityScopeKey?: string | null;
+  onActivateProjectTab?: (projectId: string) => void;
 }
 
 const STORAGE_KEY = 'open-design:workspace-tabs:v1';
@@ -1043,6 +1044,7 @@ export function WorkspaceTabsBar({
   activeProjectWorkspaceId,
   onboardingCompleted = true,
   identityScopeKey,
+  onActivateProjectTab,
 }: Props) {
   const t = useT();
   const [persistedTabsStore] = useState(readPersistedTabsStore);
@@ -1880,7 +1882,7 @@ export function WorkspaceTabsBar({
 
     window.addEventListener('keydown', onWorkspaceTabShortcut, true);
     return () => window.removeEventListener('keydown', onWorkspaceTabShortcut, true);
-  }, [state]);
+  }, [state, onActivateProjectTab]);
 
   function activateTab(tab: WorkspaceChromeTab) {
     if (tab.kind === 'project') clearProjectCompletion(tab.projectId);
@@ -1890,7 +1892,16 @@ export function WorkspaceTabsBar({
       ),
       activeTabId: tab.id,
     }));
-    navigate(routeForTab(tab));
+    navigateToTab(tab);
+  }
+
+  function navigateToTab(tab: WorkspaceChromeTab) {
+    const nextRoute = routeForTab(tab);
+    if (tab.kind === 'project' && onActivateProjectTab) {
+      navigate(nextRoute, { onCommit: () => onActivateProjectTab(tab.projectId) });
+    } else {
+      navigate(nextRoute);
+    }
   }
 
   function activateTabByOffset(offset: number) {
@@ -2071,22 +2082,22 @@ export function WorkspaceTabsBar({
     if (closingTab.kind === 'external') {
       dispatchCloseWorkspaceExternalTab(routeForTab(closingTab));
     }
-    let nextRoute: Route | null = null;
+    let nextActiveTab: WorkspaceChromeTab | null = null;
     const nextTabs = normalized.tabs.filter((tab) => tab.id !== tabId);
     let nextState: WorkspaceTabsState;
     if (nextTabs.length === 0) {
       const homeTab = createEntryTab('home');
-      nextRoute = routeForTab(homeTab);
+      nextActiveTab = homeTab;
       nextState = { tabs: [homeTab], activeTabId: homeTab.id };
     } else if (normalized.activeTabId !== tabId) {
       nextState = { ...normalized, tabs: nextTabs };
     } else {
       const replacement = nextTabs[Math.min(closingIndex, nextTabs.length - 1)] ?? nextTabs[0]!;
-      nextRoute = routeForTab(replacement);
+      nextActiveTab = replacement;
       nextState = { tabs: nextTabs, activeTabId: replacement.id };
     }
     setState(nextState);
-    if (nextRoute) navigate(nextRoute);
+    if (nextActiveTab) navigateToTab(nextActiveTab);
   }
 
   function reorderTab(sourceId: string, targetId: string, edge: TabDropEdge) {

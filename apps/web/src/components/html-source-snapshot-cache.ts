@@ -1,3 +1,5 @@
+import { currentWorkspaceAccountGeneration } from '../collab/useWorkspaceContext';
+
 type HtmlSourceSnapshot = Readonly<{
   authorizationScopeKey: string;
   projectId: string;
@@ -133,6 +135,10 @@ export class HtmlSourceSnapshotCache {
   }
 }
 
+function currentAccountScope(authorizationScopeKey: string) {
+  return `${currentWorkspaceAccountGeneration()}\0${authorizationScopeKey}`;
+}
+
 const htmlSourceSnapshotCache = new HtmlSourceSnapshotCache({
   maxEntries: DEFAULT_MAX_ENTRIES,
   maxUtf16Bytes: DEFAULT_MAX_UTF16_BYTES,
@@ -145,7 +151,7 @@ export function getHtmlSourceSnapshot(
   refreshKey: string,
 ): HtmlSourceSnapshot | null {
   return htmlSourceSnapshotCache.get(
-    authorizationScopeKey,
+    currentAccountScope(authorizationScopeKey),
     projectId,
     fileName,
     refreshKey,
@@ -153,7 +159,10 @@ export function getHtmlSourceSnapshot(
 }
 
 export function setHtmlSourceSnapshot(snapshot: HtmlSourceSnapshot): void {
-  htmlSourceSnapshotCache.set(snapshot);
+  htmlSourceSnapshotCache.set({
+    ...snapshot,
+    authorizationScopeKey: currentAccountScope(snapshot.authorizationScopeKey),
+  });
 }
 
 export function invalidateHtmlSourceSnapshotFile(
@@ -162,7 +171,7 @@ export function invalidateHtmlSourceSnapshotFile(
   fileName: string,
 ): void {
   htmlSourceSnapshotCache.invalidateFile(
-    authorizationScopeKey,
+    currentAccountScope(authorizationScopeKey),
     projectId,
     fileName,
   );

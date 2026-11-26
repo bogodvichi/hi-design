@@ -202,6 +202,7 @@ export function projectWorkspaceScopeAuthorizesAmr(
 export class ProjectWorkspaceScopeFetchError extends Error {
   constructor(
     readonly failure: NonNullable<ProjectWorkspaceScopeState['failure']>,
+    readonly status?: number,
   ) {
     super(`project workspace scope ${failure}`);
     this.name = 'ProjectWorkspaceScopeFetchError';
@@ -225,7 +226,7 @@ function validScopeForProject(
   );
 }
 
-async function fetchProjectWorkspaceScope(
+export async function fetchProjectWorkspaceScope(
   projectId: string,
   signal: AbortSignal,
   options?: {
@@ -272,6 +273,7 @@ async function fetchProjectWorkspaceScope(
             : response.status === 403
               ? 'forbidden'
               : 'unavailable',
+          response.status,
         );
       }
       const body = (await response.json()) as ProjectWorkspaceScopeResponse;
