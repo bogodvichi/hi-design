@@ -1089,7 +1089,7 @@ function printRootHelp() {
   od [--port <n>] [--host <addr>] [--no-open]
       Start the local daemon and open the web UI.
 
-  od project-overview <list|sources|save|preview|share <create|get|revoke>> --workspace <id> [--json]
+  od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 

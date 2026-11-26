@@ -33,6 +33,7 @@ import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDi
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { WorkspaceOverviewPanel } from './WorkspaceOverviewPanel';
 import { WorkspaceOverviewShare } from './WorkspaceOverviewShare';
+import { ReviewAddModal } from './ReviewAddModal';
 import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import {
@@ -143,6 +144,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
+  const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
   const [overviewActor, setOverviewActor] = useState<{ teamId: string; role: CollabMemberRole } | null>(null);
   const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -597,7 +599,12 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
             <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
-              onClick={() => { if (!canReviewOverview) notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' }); }}><RemixIcon name="draft-line" size={16} /></Button>
+              onClick={() => {
+                if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
+                else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
+              }}><RemixIcon name="draft-line" size={16} /></Button>
+            {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
+              key={`review-${teamId}`} open overviewWorkspaceId={teamId} onClose={() => setReviewWorkspaceId(null)} />}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button

@@ -187,6 +187,26 @@ describe('team space tab navigation', () => {
     expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
   });
 
+  it('opens the overview review with the share action mounted and no duplicate keys', async () => {
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await screen.findByRole('button', { name: 'New reference' });
+    const start = screen.getByRole('button', { name: 'Start review' });
+    await waitFor(() => expect(start.getAttribute('aria-disabled')).toBe('false'));
+
+    const errors = vi.spyOn(console, 'error');
+    try {
+      fireEvent.click(start);
+      const review = await screen.findByRole('dialog', { name: '发起评审' });
+      expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy();
+      expect(errors.mock.calls.filter(([message]) => String(message).includes('Encountered two children with the same key'))).toEqual([]);
+      fireEvent.click(within(review).getByRole('button', { name: '关闭' }));
+      expect(screen.queryByRole('dialog', { name: '发起评审' })).toBeNull();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('generates and copies the overview link as a member without showing revocation', async () => {
     overviewRole = 'member';
     window.history.replaceState(null, '', '/team/team-1/deliverables');

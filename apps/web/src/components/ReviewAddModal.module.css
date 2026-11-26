@@ -2,7 +2,7 @@
 .btnPrimary { composes: primary from global; }
 .dtpFootBtnPrimary { composes: primary from global; }
 
-﻿/* ReviewAddModal — 发起评审 Modal 自包含样式。
+/* ReviewAddModal — 发起评审 Modal 自包含样式。
  *
  * 复用 ReviewListModal 的画框结构与全局 token / 关键帧。
  * 发起评审左侧为评审信息、稿件和备注，右侧为作者、评委和抄送；窄屏按列顺序堆叠。

@@ -18,6 +18,7 @@ import {
 import { validWorkspaceLibraryName } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { injectOverviewReviewBridge, overviewAssetKey, overviewPreviewData, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
+import { buildOverviewReviewArchive, ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
 
 const require = createRequire(import.meta.url);
 const { createKnex } = require('./knex.js');
@@ -204,7 +205,12 @@ function overviewCatalog(db: Knex, workspaceId: string) {
     return { file, files: previous.files, updated, updatedAt,
       preparedHtml: previous.preparedHtml.get(workspaceOverviewPreparedHtmlPath(file.path)) };
   }
-  return { tasks, head, entries, resolve };
+  async function reviewEntries(version: Version) {
+    const { files, preparedHtml } = await manifestFor(version);
+    return files.map(file => preparedHtml.has(workspaceOverviewPreparedHtmlPath(file.path))
+      ? { ...preparedHtml.get(workspaceOverviewPreparedHtmlPath(file.path))!, path: file.path } : file);
+  }
+  return { tasks, head, entries, reviewEntries, resolve };
 }
 
 function describeSource(task: TaskRow, id: string, file: Entry, updatedAt: number, updated: boolean): WorkspaceOverviewSource {
@@ -380,6 +386,46 @@ export function registerWorkspaceOverviewRoutes(
   };
   app.router.get(prefix, access('workspaceOverview', 'read'), handle(async (ctx, db, workspaceId, actor) => {
     ctx.body = await responseFor(db, workspaceId, actor, await overviewStore(db, workspaceId).load());
+  }));
+  app.router.get(`${prefix}/review-archive`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
+    if (ctx.query?.access === '1') {
+      ctx.status = 204;
+      return;
+    }
+    const snapshot = await db.transaction(async trx => {
+      const { revision, items } = await overviewStore(trx, workspaceId).load();
+      const catalog = overviewCatalog(trx, workspaceId);
+      const tasks = await catalog.tasks;
+      const heads = new Map(await Promise.all(tasks.map(async task => [task.resource_id, await catalog.head(task)] as const)));
+      const references: ReviewArchiveReference[] = [];
+      for (const item of items) {
+        if (item.kind !== 'reference') continue;
+        const binding = decodeSource(item.sourceId)!;
+        const task = tasks.find(row => row.resource_id === binding.resourceId);
+        const version = heads.get(binding.resourceId);
+        const result = task && version && await catalog.resolve(task, binding, version).catch(() => undefined);
+        if (!result && /\.html?$/i.test(binding.path)) {
+          fail(409, `缺少评审文件：${task?.project_id ?? binding.resourceId}/${binding.path}`);
+        }
+        if (task && result) {
+          references.push({ itemId: item.id, taskId: task.project_id, path: result.file.path });
+        }
+      }
+      return { revision, items, references, tasks: await Promise.all(tasks.flatMap(task => {
+        const head = heads.get(task.resource_id);
+        return head && isId(task.project_id) ? [(async () => ({
+          taskId: task.project_id, version: head.version, manifest: head.manifest_digest,
+          files: await catalog.reviewEntries(head).catch(() => []),
+        }))()] : [];
+      })) };
+    }, { isolationLevel: 'repeatable read', readOnly: true });
+    try {
+      ctx.body = await buildOverviewReviewArchive({ workspaceId, ...snapshot, readBlob: blobs.readBlob });
+      ctx.type = 'application/zip';
+    } catch (error) {
+      if (error instanceof ReviewArchiveError) fail(422, error.message);
+      throw error;
+    }
   }));
   app.router.put(prefix, access('workspaceOverview', 'write'), handle(async (ctx, db, workspaceId, actor) => {
     const { revision, requestId, items, folderSequence } = ctx.request.body ?? {};

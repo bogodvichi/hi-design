@@ -56,6 +56,32 @@ export interface WorkspaceOverviewSaveRequest {
 export const workspaceOverviewApiPath = (workspaceId: string) =>
   `/api/hdw/api/workspaces/${encodeURIComponent(workspaceId)}/overview`;
 
+export const workspaceOverviewReviewApiPath = (workspaceId: string) =>
+  `/api/hik/uedro/workspaces/${encodeURIComponent(workspaceId)}/overview-review`;
+
+export interface WorkspaceOverviewReviewRequest {
+  requestId: string;
+  reviewName: string;
+  description: string;
+  preReviewEndTime: string;
+  reviewerMain: unknown[];
+  author: unknown[];
+  reviewers: unknown[];
+  coreReviewers: unknown[];
+  copyPersons: unknown[];
+  reviewModel: 1 | 2;
+  projectId?: string;
+  projManager?: string;
+  projName?: string;
+  carrierType: 'web' | 'h5';
+  h5Size?: string;
+}
+
+export interface WorkspaceOverviewReviewResult {
+  manuscriptId: string;
+  reviewId: string;
+}
+
 export const WORKSPACE_OVERVIEW_SHARE_TARGET = 'workspace_overview';
 export const WORKSPACE_OVERVIEW_SHARE_API_PATH = '/api/hdw/api/share-link';
 

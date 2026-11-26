@@ -6051,6 +6051,7 @@ export const zhCN: Dict = {
   "workspaceOverview.sourceUnavailableHint": "源文件可能已删除或移至其他项目",
   "workspaceOverview.previewUnavailable": "此文件暂不支持预览",
   "workspaceOverview.runtimePreviewUnavailable": "暂时无法加载此页面的运行依赖",
+  "workspaceOverview.reviewArchive": "成果总览 HTML 与依赖（ZIP）",
   "workspaceOverview.adminRequired": "该操作需要管理员以上权限",
   "workspaceOverview.memberRequired": "该操作需要成员以上权限",
   "workspaceOverview.shareTitle": "分享“{name}”成果总览",
