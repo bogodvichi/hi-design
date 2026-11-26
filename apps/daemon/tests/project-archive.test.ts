@@ -1,10 +1,10 @@
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { workspaceOverviewPreparedHtmlPath } from '@open-design/contracts';
+import { TASK_RUNTIME_ARCHIVE_PATH, workspaceOverviewPreparedHtmlPath } from '@open-design/contracts';
 import { bindTaskDependency } from '../src/artifacts/task-dependencies.js';
 
 import {
@@ -56,30 +56,54 @@ describe('buildProjectArchive', () => {
     if (projectsRoot) rmSync(projectsRoot, { recursive: true, force: true });
   });
 
-  it('includes prepared Vite application builds while retaining legacy source-only archives', async () => {
+  it('includes existing Vite output in ordinary archives and records the runtime for prepared builds', async () => {
     const dir = path.join(projectsRoot, projectId);
-    for (const app of ['vue-app', 'react-app']) {
+    const apps = ['vue-app', 'react-app'];
+    const sourceHtml = '<script type="module" src="/src/main.js"></script>';
+    const builtHtml = '<script type="module" src="./assets/app.js"></script>';
+    for (const app of apps) {
       await mkdir(path.join(dir, app, 'dist', 'assets'), { recursive: true });
-      await writeFile(path.join(dir, app, 'index.html'), '<script type="module" src="/src/main.js"></script>');
+      await writeFile(path.join(dir, app, 'index.html'), sourceHtml);
       await writeFile(path.join(dir, app, 'package.json'), '{"devDependencies":{"vite":"6.1.0"}}');
-      await writeFile(path.join(dir, app, 'dist', 'index.html'), '<script type="module" src="./assets/app.js"></script>');
+      await writeFile(path.join(dir, app, 'dist', 'index.html'), builtHtml);
       await writeFile(path.join(dir, app, 'dist', 'assets', 'app.js'), `window.app=${JSON.stringify(app)}`);
       await mkdir(path.join(dir, app, 'dist', 'assets', 'build'), { recursive: true });
       await writeFile(path.join(dir, app, 'dist', 'assets', 'build', 'theme.css'), 'body{}');
     }
-    const legacy = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '')).buffer);
-    expect(legacy.file('vue-app/dist/index.html')).toBeNull();
+    const ordinaryZip = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '')).buffer);
+    expect(ordinaryZip.file(TASK_RUNTIME_ARCHIVE_PATH)).toBeNull();
+    for (const app of apps) {
+      expect(await ordinaryZip.file(`${app}/index.html`)?.async('string')).toBe(sourceHtml);
+      expect(await ordinaryZip.file(`${app}/dist/index.html`)?.async('string')).toBe(builtHtml);
+    }
     const zip = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '', { applicationPreviewVersion: 1 })).buffer);
-    for (const app of ['vue-app', 'react-app']) {
+    const runtimeManifest = await zip.file(TASK_RUNTIME_ARCHIVE_PATH)?.async('string');
+    expect(JSON.parse(runtimeManifest ?? 'null')).toMatchObject({ applicationPreviewVersion: 1 });
+    for (const app of apps) {
       expect(await zip.file(`${app}/dist/assets/app.js`)?.async('string')).toBe(`window.app=${JSON.stringify(app)}`);
       expect(zip.file(`${app}/dist/index.html`)).not.toBeNull();
       expect(zip.file(`${app}/dist/assets/build/theme.css`)).not.toBeNull();
     }
+    const metadata = { applicationPreviewVersion: 1 };
+    await writeFile(path.join(dir, 'vue-app', 'dist', 'assets', 'app.js'), 'stale build');
+    await writeFile(path.join(dir, 'vue-app', 'dist', 'assets', 'stale.js'), 'stale asset');
+    const archive = await buildProjectArchive(projectsRoot, projectId, 'vue-app', metadata);
+    const folderZip = await JSZip.loadAsync(archive.buffer);
+    expect(await folderZip.file('vue-app/dist/assets/app.js')?.async('string')).toBe('window.app="vue-app"');
+    expect(folderZip.file('vue-app/dist/assets/stale.js')).toBeNull();
+
     const target = path.join(projectsRoot, 'copy');
-    await mkdir(target);
-    await copyPreparedApplicationBuilds(dir, target, [{ name: 'vue-app/index.html' }, { name: 'react-app/index.html' }], { applicationPreviewVersion: 1 });
+    await cp(path.join(dir, 'vue-app', 'dist'), path.join(target, 'vue-app', 'dist'), { recursive: true });
+    await copyPreparedApplicationBuilds(dir, target, apps.map(app => ({ name: `${app}/index.html` })), metadata);
     const copied = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, 'copy', 'vue-app/dist')).buffer);
     expect(await copied.file('assets/app.js')?.async('string')).toBe('window.app="vue-app"');
+    expect(copied.file('assets/stale.js')).toBeNull();
+
+    const publication = await prepareProjectPublicationFiles(projectsRoot, projectId, metadata, path.join(projectsRoot, 'publications'));
+    expect(publication).not.toBeNull();
+    const publishedAssets = path.join(publication!.dir, 'vue-app', 'dist', 'assets');
+    expect(await readFile(path.join(publishedAssets, 'app.js'), 'utf8')).toBe('window.app="vue-app"');
+    await expect(readFile(path.join(publishedAssets, 'stale.js'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
 

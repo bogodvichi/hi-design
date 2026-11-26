@@ -478,8 +478,9 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
   await collectArchiveEntries(archiveRoot, '', entries);
   const archivePrefix = path.relative(await realpath(projectRoot), await realpath(archiveRoot)).split(path.sep).join('/');
   const { entries: dependencyEntries, authority } = await collectDependencyArchiveEntries(projectRoot, entries, metadata?.runtimeDependencies, options?.dependencyAccess, options?.recoverDependency);
-  const applicationEntries = await collectPreparedApplicationBuildEntries(projectRoot,
-    entries.map(entry => path.posix.join(archivePrefix, entry.relPath)), metadata, entries, options?.allowApplicationBuild);
+  const { entries: applicationEntries } = await collectPreparedApplicationBuildEntries(projectRoot,
+    entries.map(entry => path.posix.join(archivePrefix, entry.relPath)), metadata,
+    { sourceEntries: entries, archivePrefix, allowCompile: options?.allowApplicationBuild });
   // A folder-only export must retain its task-relative location when its
   // resource imports point at a sibling staged snapshot.
   if ((dependencyEntries.length > 0 || applicationEntries.length > 0) && root) {
@@ -731,11 +732,15 @@ async function collectArchiveStream(stream) {
 }
 
 /** Include only builds owned by recognized managed applications, never arbitrary ignored trees. */
-async function collectPreparedApplicationBuildEntries(projectRoot, names, metadata, sourceEntries = [], allowCompile = true) {
-  if (metadata?.applicationPreviewVersion !== 1 || metadata?.baseDir) return [];
+async function collectPreparedApplicationBuildEntries(projectRoot, names, metadata, {
+  sourceEntries = [], archivePrefix = '', allowCompile = true,
+} = {}) {
+  const entries = [];
+  const outputDirectories = new Set<string>();
+  if (metadata?.applicationPreviewVersion !== 1 || metadata?.baseDir) return { entries, outputDirectories };
+  const capturesForCopy = sourceEntries.length === 0;
   const roots = new Set<string>();
   const applications = new Map<string, string>();
-  const entries = [];
   const readText = async (name: string) => readFile(await resolveSafeReal(projectRoot, name), 'utf8');
   for (const name of names.filter(name => /\.html?$/i.test(name))) {
     let appRoot: string | undefined;
@@ -755,23 +760,30 @@ async function collectPreparedApplicationBuildEntries(projectRoot, names, metada
     }
     if (!built?.html || roots.has(built.root)) continue;
     roots.add(built.root);
-    let captured = new Map<string, Buffer>();
-    if (appRoot !== undefined) {
-      captured = await captureApplicationBuildSources({ taskRoot: projectRoot, appRoot,
-        dependencies: metadata?.runtimeDependencies ?? [] }, built.root);
-      for (const entry of sourceEntries) {
-        const content = captured.get(path.relative(projectRoot, entry.fullPath).split(path.sep).join('/'));
-        if (content !== undefined) entry.content = content;
+    const outputDirectory = appRoot === undefined ? built.root : path.posix.join(appRoot, 'dist');
+    outputDirectories.add(outputDirectory);
+    const captured = appRoot === undefined ? new Map<string, Buffer>()
+      : await captureApplicationBuildSources({ taskRoot: projectRoot, appRoot,
+          dependencies: metadata?.runtimeDependencies ?? [] }, built.root);
+    // The collected project files can already contain a previous build at this path.
+    for (let i = sourceEntries.length - 1; i >= 0; i--) {
+      const entry = sourceEntries[i];
+      const sourcePath = path.posix.join(archivePrefix, entry.relPath);
+      if (sourcePath.startsWith(`${outputDirectory}/`)) {
+        sourceEntries.splice(i, 1);
+        continue;
       }
-      // Copy callers use the captured source rather than an earlier read made
-      // before preparation. This prevents a new build accompanying old source.
-      if (!sourceEntries.length) for (const [name, content] of captured) entries.push({ relPath: name, content, sourceInput: true });
+      const content = captured.get(sourcePath);
+      if (content !== undefined) entry.content = content;
     }
+    // Copy callers use the captured source rather than an earlier read made
+    // before preparation. This prevents a new build accompanying old source.
+    if (capturesForCopy) for (const [name, content] of captured) entries.push({ relPath: name, content, sourceInput: true });
     const full = await resolveSafeReal(projectRoot, built.root);
     const info = await lstat(path.join(projectRoot, built.root));
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Application build roots must be real task directories');
     const first = entries.length;
-    await collectArchiveEntries(full, appRoot === undefined ? built.root : path.posix.join(appRoot, 'dist'), entries, true);
+    await collectArchiveEntries(full, outputDirectory, entries, true);
     const selected = entries.slice(first);
     for (const entry of selected) {
       entry.applicationBuild = true;
@@ -794,12 +806,26 @@ async function collectPreparedApplicationBuildEntries(projectRoot, names, metada
       receiptEntry.content = JSON.stringify(receipt);
     }
   }
-  return entries;
+  return { entries, outputDirectories };
 }
 
 /** Task copies retain the same prepared application without copying installed packages. */
 export async function copyPreparedApplicationBuilds(sourceDir, targetDir, sourceFiles, metadata, allowCompile = false) {
-  const entries = await collectPreparedApplicationBuildEntries(sourceDir, sourceFiles.map(file => file.name), metadata, [], allowCompile);
+  const { entries, outputDirectories } = await collectPreparedApplicationBuildEntries(
+    sourceDir, sourceFiles.map(file => file.name), metadata, { allowCompile },
+  );
+  // Copy routes have already copied visible files into the new task, including dist.
+  if (outputDirectories.size > 0) {
+    await mkdir(targetDir, { recursive: true });
+    const realTarget = await realpath(targetDir);
+    for (const outputDirectory of outputDirectories) {
+      const output = resolveSafe(realTarget, outputDirectory);
+      if (await resolveSafeReal(realTarget, outputDirectory) !== output) {
+        throw new Error('Application build destinations must not contain symlinks');
+      }
+      await rm(output, { recursive: true, force: true });
+    }
+  }
   for (const entry of entries) {
     const target = path.join(targetDir, entry.relPath);
     await mkdir(path.dirname(target), { recursive: true });
@@ -823,7 +849,9 @@ export async function prepareProjectPublicationFiles(projectsRoot, projectId, me
   }
   const { entries: runtimeEntries, authority } = await collectDependencyArchiveEntries(source, entries, dependencies,
     options?.dependencyAccess, options?.recoverDependency);
-  const builds = await collectPreparedApplicationBuildEntries(source, entries.map(entry => entry.relPath), metadata, entries);
+  const { entries: builds } = await collectPreparedApplicationBuildEntries(
+    source, entries.map(entry => entry.relPath), metadata, { sourceEntries: entries },
+  );
   const previews = [];
   if (preparesHtml) {
     const assets = new Map([...entries, ...runtimeEntries].map(entry => [entry.relPath, entry]));

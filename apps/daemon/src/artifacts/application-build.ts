@@ -56,7 +56,8 @@ async function inventory(root: string, source: boolean): Promise<BuildFile[]> {
     for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       if (source && (entry.name.startsWith('.') && !/^\.env(?:\.|$)/.test(entry.name)
         || entry.name.endsWith('.artifact.json')
-        || (entry.isDirectory() || entry.isSymbolicLink()) && isIgnoredProjectDirName(entry.name))) continue;
+        || (entry.isDirectory() || entry.isSymbolicLink())
+          && (isIgnoredProjectDirName(entry.name) || (!prefix && entry.name === 'dist')))) continue;
       if (!source && entry.name === APPLICATION_BUILD_RECEIPT && !prefix) continue;
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = path.join(dir, entry.name), info = await lstat(full);
