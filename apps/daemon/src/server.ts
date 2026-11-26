@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { isCommunityPublicationScope } from '@open-design/contracts';
+import { isCommunityPublicationScope, LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL } from '@open-design/contracts';
 import { refreshMcpAccessToken as refreshAndPersistToken } from './services/mcp-oauth-tokens.js';
 import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
@@ -9,6 +9,7 @@ import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
 import { activeClaudeCompactions } from './runtimes/claude-compact.js';
 import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, openCodeVisionResultDraftName } from './runtimes/opencode-compaction.js';
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
+import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -12637,6 +12638,85 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       persistRunEventToAssistantMessage(db, run, event, data);
       design.runs.emit(run, event, data);
     };
+    if (byokOpenCodeProvider?.supportsImageInput
+      && byokProvider.protocol === 'openai'
+      && byokProvider.baseUrl?.trim().replace(/\/+$/, '') === LANZ_OPENAI_BASE_URL
+      && byokProvider.apiKey && model === LANZ_DEFAULT_MODEL
+      && !strategyTaskAtStart && !pendingNativeSessionContinue
+      && runSessionMode !== 'plan' && !effectiveRunSkillId
+      && byokImagePaths.length === 1 && safeAttachments.length <= 1 && safeCommentAttachments.length === 0
+      && run.projectId && run.statePath && typeof currentPrompt === 'string' && isPlainImageExtraction(currentPrompt)) {
+      const abort = new AbortController();
+      const finalize = run.onFinalize;
+      const abortOnFinalize = () => {
+        abort.abort();
+        finalize?.();
+      };
+      run.onFinalize = abortOnFinalize;
+      const chinese = /[\p{Script=Han}]/u.test(currentPrompt);
+      const startExtraction = () => {
+        if (run.status === 'running') return;
+        run.status = 'running';
+        run.updatedAt = Date.now();
+        send('start', { runId: run.id, agentId, bin: 'Lanz', model, projectId: run.projectId });
+      };
+      try {
+        const result = await extractLanzLongImage({
+          imagePath: byokImagePaths[0]!,
+          goal: currentPrompt,
+          apiKey: byokProvider.apiKey,
+          maxOutputTokens: byokOpenCodeProvider.limits.output,
+          checkpointPath: path.join(path.dirname(run.statePath), 'vision-extraction.json'),
+          signal: abort.signal,
+          onRequest: (trace) => send('diagnostic', { type: 'vision_extraction_request', ...trace }),
+          onProgress: (rowsRead, totalRows, itemCount) => {
+            startExtraction();
+            send('diagnostic', { type: 'vision_extraction_progress', rowsRead, totalRows, itemCount });
+          },
+        });
+        if (abort.signal.aborted) return;
+        if (result) {
+          startExtraction();
+          send('diagnostic', { type: 'vision_extraction_coverage', strategy: result.strategy,
+            sections: result.sections.length, items: result.items.length, verifiedLinks: result.links.length, missing: result.missing.length });
+          if (result.items.length || result.sections.length) {
+            const file = await writeProjectFile(PROJECTS_DIR, run.projectId, `image-extraction-${run.id}.md`,
+              renderLanzVisionResult(result, chinese), { overwrite: false }, projectRecord?.metadata);
+            visionResultPath = file.path || file.name;
+            if (abort.signal.aborted) return;
+            const title = chinese ? '查看整理结果' : 'View the extracted information';
+            const summary = result.issue
+              ? chinese ? '已整理可读取的内容，尚待核对的部分已在文档中标出。' : 'The document includes the readable content and marks what remains unverified.'
+              : chinese ? '已按图片内容整理成文档。' : 'The information from the image is available in the document.';
+            const unreadable = result.unreadableFields
+              ? chinese ? '原图缺失或无法辨认的内容已在表中标出。'
+                : ' Absent or unreadable text is marked in the table.'
+              : '';
+            send('agent', { type: 'text_delta', delta: `${summary}${unreadable}\n\n[${title}](${visionResultPath})` });
+          }
+          if (result.issue) {
+            const [code, warning] = result.issue === 'request_size'
+              ? ['PAYLOAD_TOO_LARGE', chinese ? '图片请求体超过提供商上限。' : 'The image request body exceeds the provider limit.']
+              : result.issue === 'context_size'
+                ? ['AGENT_PROMPT_TOO_LARGE', chinese ? '图片请求超过模型上下文窗口。' : 'The image request exceeds the model context window.']
+                : ['AGENT_EXECUTION_FAILED', result.issue === 'output_limit'
+                  ? chinese ? '模型达到输出上限，图片内容未能完整整理。' : 'The model reached its output limit before it finished extracting the image.'
+                  : chinese ? '模型未能返回完整的图片整理结果。' : 'The model did not return a complete extraction result.'];
+            send('error', createSseErrorPayload(code, warning, { retryable: false }));
+            return finishRun('failed', 1, null);
+          }
+          return finishRun('succeeded', 0, null);
+        }
+      } catch {
+        if (abort.signal.aborted) return;
+        send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED',
+          chinese ? '图片提取未完成，无法保存当前批次或成果物。' : 'Image extraction could not save the current batch or result.',
+          { retryable: false }));
+        return finishRun('failed', 1, null);
+      } finally {
+        if (run.onFinalize === abortOnFinalize) run.onFinalize = finalize;
+      }
+    }
     const retryAnalyticsBase = (decision, failure, errorCode) => {
       const runProjectKind = resolveRunProjectKindForAnalytics({
         hintProjectKind: null,
