@@ -3,6 +3,7 @@ import type { ProjectPreviewUrlResponse, WorkspaceCollabContext } from '@open-de
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey, workspaceProjectHeaders } from '../collab/workspace-identity';
+import { buildScopedModulePreloadLinks } from '../runtime/preview-module-preloads';
 import { htmlNeedsPoweredPreview } from './file-viewer-render-mode';
 import { loadOverview } from './workspace-overview-api';
 
@@ -45,9 +46,12 @@ function sameEntryRevision(left?: EntryRevision, right?: EntryRevision) {
 async function loadPublishedSrcDoc(preview: ProjectPreviewUrlResponse, epoch: string, signal: AbortSignal) {
   if (!preview.csp || !preview.publishedEntryRevision || preview.publishedEntryRevision.size > PREVIEW_URL_GUARD_MAX_HTML_BYTES) return;
   const url = new URL(preview.url, window.location.origin);
-  const response = await fetch(`${url.pathname}?document=source`, { cache: 'no-store', signal });
-  if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) return;
-  const source = await response.text();
+  let source = preview.publishedSource;
+  if (typeof source !== 'string') {
+    const response = await fetch(`${url.pathname}?document=source`, { cache: 'no-store', signal });
+    if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) return;
+    source = await response.text();
+  }
   // Relative modules resolve under the snapshot base. Browser routers still need a real document URL.
   if (signal.aborted || htmlNeedsPoweredPreview(source)
     || /\bhistory\s*\.\s*(?:pushState|replaceState)\s*\(|\b(?:BrowserRouter|createBrowserRouter|createWebHistory)\b/.test(source)) return;
@@ -76,7 +80,13 @@ async function loadPublishedSrcDoc(preview: ProjectPreviewUrlResponse, epoch: st
   // The srcDoc builder prepends some of its own scripts. Apply the policy before any of them.
   const secured = new DOMParser().parseFromString(document, 'text/html');
   const meta = secured.head.querySelector('meta[http-equiv="Content-Security-Policy"]');
-  if (meta) secured.head.prepend(meta);
+  if (meta) {
+    secured.head.prepend(meta);
+    // Inspect the authored source before the platform policy and base are injected.
+    const dependencies = Array.isArray(preview.modulePreloadDependencies) ? preview.modulePreloadDependencies : undefined;
+    const preloads = buildScopedModulePreloadLinks(source, url.href, dependencies);
+    if (preloads) meta.insertAdjacentHTML('afterend', preloads);
+  }
   return { source, srcDoc: `<!doctype html>${secured.documentElement.outerHTML}` };
 }
 
@@ -123,6 +133,7 @@ export function usePublishedReadonlyPreview(input: {
       }
       if (!publishedVersion || controller.signal.aborted) return;
       const params = new URLSearchParams({ file: name, publishedVersion: String(publishedVersion) });
+      if (!findReference && !candidate?.document) params.set('document', 'source');
       const response = await fetch(`/api/projects/${encodeURIComponent(id)}/preview-url?${params}`, {
         cache: 'no-store', headers: workspaceProjectHeaders(current), signal: controller.signal,
       });

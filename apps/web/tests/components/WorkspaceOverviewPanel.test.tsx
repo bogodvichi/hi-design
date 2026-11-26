@@ -8,6 +8,7 @@ import { createOverviewDemo } from './fixtures/workspace-overview-demo';
 import { I18nProvider } from '../../src/i18n';
 import { TooltipLayer } from '../../src/components/TooltipLayer';
 import type { OverviewSession } from '../../src/components/workspace-overview-model';
+import { workspaceContextFixture } from '../helpers/workspace-context';
 
 const identity = vi.hoisted(() => ({ account: 'overview-user' }));
 vi.mock('../../src/auth/auth', async original => ({ ...await original<typeof import('../../src/auth/auth')>(), getStoredUsername: () => identity.account }));
@@ -82,6 +83,61 @@ describe('project overview frontend', () => {
       expect(screen.queryByRole('status')).toBeNull();
     }
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { authoredPolicy: false, inlineSource: true },
+    { authoredPolicy: false, inlineSource: false },
+    { authoredPolicy: true, inlineSource: true },
+  ])('builds published preloads behind CSP (authored CSP=$authoredPolicy, inline=$inlineSource)', async ({ authoredPolicy, inlineSource }) => {
+    const taskId = 'preview-task';
+    const scope = `/api/projects/${taskId}/preview/verified-scope`;
+    const previewUrl = scope + '/index.html';
+    const html = '<!doctype html><html><head>'
+      + (authoredPolicy ? `<meta http-equiv="Content-Security-Policy" content="script-src 'none'">` : '')
+      + '<script type="importmap">{"imports":{"hui":"./hui.js"}}</script></head>'
+      + '<body><script type="module" src="./app.js"></script></body></html>';
+    const previewFetch = vi.fn(async (request: RequestInfo | URL) => {
+      const url = new URL(String(request), window.location.href);
+      if (url.pathname.endsWith('/preview-url') && url.searchParams.get('publishedVersion') === '3') {
+        return Response.json({
+          url: previewUrl, file: 'index.html', iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000,
+          csp: "script-src 'self' 'unsafe-inline'; sandbox allow-scripts",
+          publishedEntryRevision: { mtime: 100, size: html.length },
+          modulePreloadDependencies: [{ module: scope + '/hui.js', imports: [scope + '/locale.js'] }],
+          ...(inlineSource && url.searchParams.get('document') === 'source' ? { publishedSource: html } : {}),
+        });
+      }
+      if (url.pathname === previewUrl && url.searchParams.get('document') === 'source') {
+        return new Response(html, { headers: { 'Content-Type': 'text/plain' } });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', previewFetch);
+    const { container } = render(<I18nProvider initial="en"><OverviewContent
+      workspaceId={workspaceId} workspaceName="Product workspace"
+      workspaceContext={workspaceContextFixture({ workspaceId, workspaceMemberId: 'preview-member' })}
+      data={{
+        items: [{ id: 'reference', name: 'Published page', parentId: null, kind: 'reference', sourceId: 'file', linkedAt: 100 }],
+        sources: [{ id: 'file', name: 'index.html', taskId, path: 'index.html', kind: 'hidesign',
+          conversation: 'Published task', conversationId: taskId, fileKind: 'html', updatedAt: 100, publishedVersion: 3, preview: 'html' }],
+        sourceNodes: [],
+      }}
+      canEdit={false} onCommit={vi.fn()} />
+    </I18nProvider>);
+    await waitFor(() => expect(container.querySelector('iframe')?.getAttribute('srcdoc')).toContain('hui.js'));
+    const frame = container.querySelector('iframe')!;
+    const doc = new DOMParser().parseFromString(frame.getAttribute('srcdoc')!, 'text/html');
+    const first = doc.head.firstElementChild;
+    expect(first?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+    expect(first?.getAttribute('content')).toContain('base-uri');
+    const hints = Array.from(doc.querySelectorAll('link[data-od-preview-module-preload]'), link =>
+      new URL(link.getAttribute('href')!).pathname);
+    expect(hints).toEqual(authoredPolicy ? [] : [scope + '/app.js', scope + '/hui.js', scope + '/locale.js']);
+    expect(previewFetch.mock.calls.filter(([request]) => String(request).startsWith(previewUrl))).toHaveLength(inlineSource ? 0 : 1);
+    if (authoredPolicy) {
+      expect(doc.querySelector(`meta[content="script-src 'none'"]`)).not.toBeNull();
+    }
   });
 
   it('restores an updated sample and requires a file before adding a reference', () => {

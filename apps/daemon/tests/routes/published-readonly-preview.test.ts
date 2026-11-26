@@ -10,15 +10,16 @@ import { bindTaskDependency, TaskDependencyError } from '../../src/artifacts/tas
 import * as projectFiles from '../../src/projects.js';
 import { registerProjectFileRoutes } from '../../src/routes/project/index.js';
 
-async function startPublishedPreviewFixture(taskIds: string[]) {
+async function startPublishedPreviewFixture(taskIds: string[], options: { withImportMap?: boolean; padding?: number } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'od-published-preview-'));
   const dir = path.join(root, taskIds[0]!);
   await mkdir(dir);
-  const html = '<script type="module" src="./vue.js"></script>';
+  const runtimeRoot = '.od-resources/fixed-hui';
+  const html = (options.withImportMap ? `<script type="importmap">{"imports":{"hui":"./${runtimeRoot}/hui.js"}}</script>` : '')
+    + '<script type="module" src="./vue.js"></script>' + ' '.repeat(options.padding ?? 0);
   const dependency = 'export const vue = "published";';
   await writeFile(path.join(dir, 'index.html'), html);
   await writeFile(path.join(dir, 'vue.js'), dependency);
-  const runtimeRoot = '.od-resources/fixed-hui';
   const hui = 'import "./locale.js"; export const hui = "pinned";';
   await mkdir(path.join(dir, runtimeRoot), { recursive: true });
   await writeFile(path.join(dir, runtimeRoot, 'hui.js'), hui);
@@ -179,6 +180,53 @@ it('returns same-scope preload URLs for verified static imports and drops hints 
   }
 });
 
+it('returns scoped preload dependencies from the verified published HTML and pinned runtime', async () => {
+  const fixture = await startPublishedPreviewFixture(['task'], { withImportMap: true });
+  try {
+    const prepare = fixture.prepareUrl('task');
+    const response = await fetch(prepare);
+    expect(response.status).toBe(200);
+    const preview = await response.json() as ProjectPreviewUrlResponse;
+    const runtime = preview.url.replace('index.html', fixture.runtimeRoot);
+    expect(preview.modulePreloadDependencies).toEqual([{
+      module: runtime + '/hui.js', imports: [runtime + '/locale.js'],
+    }]);
+    expect(preview.publishedSource).toBeUndefined();
+    const bootstrap = await (await fetch(prepare + '&document=source')).json() as ProjectPreviewUrlResponse;
+    expect(bootstrap.url).toBe(preview.url);
+    expect(bootstrap.publishedSource).toBe(fixture.html);
+    expect(bootstrap.modulePreloadDependencies).toEqual(preview.modulePreloadDependencies);
+    // The first module request verifies pinned bytes without the generic file read.
+    fixture.readFile.mockClear();
+    expect(await (await fetch(fixture.base + runtime + '/locale.js')).text()).toBe('export const locale = "pinned";');
+    expect(fixture.readFile).not.toHaveBeenCalled();
+
+    await writeFile(path.join(fixture.dir, fixture.runtimeRoot, 'hui.js'), 'import "./private.js";');
+    expect((await (await fetch(prepare)).json() as ProjectPreviewUrlResponse).modulePreloadDependencies).toBeUndefined();
+    expect((await fetch(fixture.base + runtime + '/hui.js')).status).toBe(409);
+    fixture.recheckDependencies.mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Dependency no longer shared'));
+    const revoked = await fetch(prepare + '&document=source');
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toEqual({ error: { code: 'DEPENDENCY_ACCESS_DENIED' } });
+  } finally {
+    await fixture.close();
+  }
+});
+
+it('keeps large published HTML on the existing scoped document route', async () => {
+  const fixture = await startPublishedPreviewFixture(['task'], { padding: 64 * 1024 });
+  try {
+    const response = await fetch(fixture.prepareUrl('task') + '&document=source');
+    expect(response.ok).toBe(true);
+    const preview = await response.json() as ProjectPreviewUrlResponse;
+    expect(preview.publishedSource).toBeUndefined();
+    expect(await (await fetch(fixture.base + preview.url + '?document=source')).text()).toBe(fixture.html);
+  } finally {
+    await fixture.close();
+  }
+});
+
 it('shares the authorized published HTML and dependencies while rejecting local edits and a changed actor', async () => {
   const fixture = await startPublishedPreviewFixture(['task']);
   const { base, dir, html, dependency, runtimeRoot, hui, readFile } = fixture;
@@ -200,7 +248,7 @@ it('shares the authorized published HTML and dependencies while rejecting local 
     expect(await (await fetch(huiUrl)).text()).toBe(hui);
     expect(await (await fetch(huiUrl)).text()).toBe(hui);
     expect((await fetch(huiUrl.replace('hui.js', 'private.js'))).status).toBe(404);
-    expect(readFile).toHaveBeenCalledTimes(3);
+    expect(readFile).toHaveBeenCalledTimes(2);
 
     await writeFile(path.join(dir, 'draft.js'), 'private draft');
     expect((await fetch(prepare)).status).toBe(409);
@@ -238,7 +286,7 @@ it('restores an evicted snapshot for a delayed document and concurrent asset req
     expect(await script.text()).toBe(dependency);
     expect(await runtime.text()).toBe(hui);
     expect(pullResource).toHaveBeenCalledTimes(1);
-    expect(readFile).toHaveBeenCalledTimes(3);
+    expect(readFile).toHaveBeenCalledTimes(2);
     expect(verifyAuthority).toHaveBeenCalledTimes(1);
     const restoreRequest = verifyAuthority.mock.calls[0]![0];
     expect(restoreRequest.get('x-od-workspace-id')).toBe('workspace');

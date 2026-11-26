@@ -7269,6 +7269,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const readonlySnapshots = new Map<string, ReadonlyPreviewSnapshot>();
   const restoringReadonlySnapshots = new Map<string, Promise<ReadonlyPreviewSnapshot | null>>();
   const maxReadonlyPreviewBytes = 32 * 1024 * 1024;
+  const maxInlinePublishedSourceBytes = 64 * 1024;
 
   function touchReadonlySnapshot(key: string, snapshot: ReadonlyPreviewSnapshot) {
     readonlySnapshots.delete(key);
@@ -8551,22 +8552,38 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       const requestContext = workspaceProjectContextFromRequest(req);
       const previewWorkspace = requestContext === null || requestContext === 'missing'
         ? null : { workspaceId: requestContext.workspaceId, workspaceMemberId: requestContext.workspaceMemberId };
+      const scopedUrl = (scope: string, name: string) =>
+        `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(name)}`;
+      const scopedModulePreloads = async (scope: string, entry: Parameters<typeof findPreviewModulePreloadDependencies>[1]) => {
+        const modules = await findPreviewModulePreloadDependencies(
+          resolveProjectDir(PROJECTS_DIR, project.id, project.metadata), entry, project.metadata?.runtimeDependencies,
+        ).catch(() => []);
+        return modules.length ? modules.map(({ module, imports }) => ({
+          module: scopedUrl(scope, module), imports: imports.map(name => scopedUrl(scope, name)),
+        })) : undefined;
+      };
       if (req.query.publishedVersion !== undefined) {
         const version = typeof req.query.publishedVersion === 'string' ? Number(req.query.publishedVersion) : NaN;
         const snapshot = Number.isSafeInteger(version) && version > 0 && /^text\/html(?:;|$)/iu.test(meta.mime)
           ? await resolveReadonlyPreview(req, project.id, meta.name, project.metadata, version).catch(() => null) : null;
         const scope = snapshot?.scope;
+        const entry = snapshot?.files.get(meta.name);
         const expiresAt = scope ? projectPreviewScopes.expiresAt(project.id, scope) : undefined;
-        if (!scope || expiresAt === undefined) {
+        if (!entry || !scope || expiresAt === undefined) {
           sendApiError(res, 409, 'PUBLISHED_PREVIEW_UNAVAILABLE', 'A matching published snapshot is unavailable');
           return;
         }
+        const modulePreloadDependencies = await scopedModulePreloads(scope, { name: meta.name, buffer: entry.buffer });
         await dependencyAuthority.recheck();
+        const publishedSource = req.query.document === 'source' && entry.buffer.length <= maxInlinePublishedSourceBytes
+          ? new TextDecoder().decode(entry.buffer) : undefined;
         res.setHeader('Cache-Control', 'no-store');
         res.json({
-          url: `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(meta.name)}`,
+          url: scopedUrl(scope, meta.name),
           file: meta.name, csp: projectPreviewCsp, iframeSandbox: 'allow-scripts', opaqueOrigin: true, expiresAt,
           publishedEntryRevision: { mtime: meta.mtime, size: meta.size },
+          ...(publishedSource === undefined ? {} : { publishedSource }),
+          ...(modulePreloadDependencies ? { modulePreloadDependencies } : {}),
         } satisfies ProjectPreviewUrlResponse);
         return;
       }
@@ -8589,7 +8606,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         return;
       }
       const body: ProjectPreviewUrlResponse = {
-        url: `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(meta.name)}`,
+        url: scopedUrl(scope, meta.name),
         file: meta.name,
         csp: projectPreviewCsp,
         iframeSandbox: projectPreviewIframeSandbox,
@@ -8662,16 +8679,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         }
       }
       if (!body.application && !project.metadata?.baseDir && /^text\/html(?:;|$)/i.test(meta.mime)) {
-        const modules = await findPreviewModulePreloadDependencies(
-          resolveProjectDir(PROJECTS_DIR, project.id, project.metadata), meta, project.metadata?.runtimeDependencies,
-        ).catch(() => []);
-        if (modules.length) {
+        const modulePreloadDependencies = await scopedModulePreloads(scope, meta);
+        if (modulePreloadDependencies) {
           dependencyAuthority.assertIdentity();
-          const scopedUrl = (name: string) =>
-            `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(name)}`;
-          body.modulePreloadDependencies = modules.map(entry => ({
-            module: scopedUrl(entry.module), imports: entry.imports.map(scopedUrl),
-          }));
+          body.modulePreloadDependencies = modulePreloadDependencies;
         }
       }
       res.setHeader('Cache-Control', 'no-store');
@@ -8875,11 +8886,15 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         let file = snapshot.files.get(relPath);
         if (!file && metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'
           && binding.files.some(entry => `${binding.root}/${entry.path}` === relPath))) {
-          const dependency = await readProjectFile(PROJECTS_DIR, projectId, relPath, metadata);
-          file = { mime: dependency.mime, buffer: dependency.buffer };
-          if (!snapshot.files.has(relPath) && snapshot.bytes + file.buffer.length <= maxReadonlyPreviewBytes) {
-            snapshot.files.set(relPath, file);
-            snapshot.bytes += file.buffer.length;
+          const pinned = !metadata.baseDir ? findBufferedPreviewRuntimeFile(relPath, metadata.runtimeDependencies) : undefined;
+          const buffer = pinned ? await readPinnedPreviewRuntimeFile(
+            resolveProjectDir(PROJECTS_DIR, projectId, metadata), relPath, pinned,
+          ).catch(() => null) : null;
+          if (buffer) {
+            file = { mime: mimeFor(relPath), buffer };
+          } else {
+            const dependency = await readProjectFile(PROJECTS_DIR, projectId, relPath, metadata);
+            file = { mime: dependency.mime, buffer: dependency.buffer };
           }
         }
         if (dependencyAuthority) await dependencyAuthority.recheck();
@@ -8892,6 +8907,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         if (!file || !projectPreviewScopes.validate(projectId, scope)) {
           sendApiError(res, 404, 'FILE_NOT_FOUND', 'Preview file unavailable');
           return;
+        }
+        if (!snapshot.files.has(relPath) && snapshot.bytes + file.buffer.length <= maxReadonlyPreviewBytes) {
+          snapshot.files.set(relPath, file);
+          snapshot.bytes += file.buffer.length;
         }
         setProjectPreviewHeaders(res);
         if (req.query.document === 'source' && /^text\/html(?:;|$)/iu.test(file.mime)) {

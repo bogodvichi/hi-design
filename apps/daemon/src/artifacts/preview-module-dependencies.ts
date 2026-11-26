@@ -73,11 +73,14 @@ function localImport(owner: string, specifier: unknown): string | null {
 /** Find one hop of static imports from authored import-map entries in pinned runtime files. */
 export async function findPreviewModulePreloadDependencies(
   taskRoot: string,
-  entry: { name: string; filePath: string; size: number },
+  entry: { name: string } & ({ filePath: string; size: number } | { buffer: Buffer }),
   bindings: readonly TaskDependencyBinding[] | undefined,
 ): Promise<{ module: string; imports: string[] }[]> {
-  if (!bindings?.some(binding => binding.kind === 'runtime') || entry.size > MAX_HINT_INPUT_BYTES) return [];
-  const html = (await readSmallFile(entry.filePath, MAX_HINT_INPUT_BYTES))?.toString('utf8');
+  if (!bindings?.some(binding => binding.kind === 'runtime')) return [];
+  const size = 'buffer' in entry ? entry.buffer.length : entry.size;
+  if (size > MAX_HINT_INPUT_BYTES) return [];
+  const sourceBytes = 'buffer' in entry ? entry.buffer : await readSmallFile(entry.filePath, MAX_HINT_INPUT_BYTES);
+  const html = sourceBytes?.toString('utf8');
   if (!html || !/\bimportmap\b/i.test(html)) return [];
   const $ = load(html);
   const maps = $('script[type="importmap" i]');
