@@ -23,6 +23,7 @@ import {
   loadTabs,
 } from '../../src/state/projects';
 import { fetchPreviewComments, fetchProjectFiles } from '../../src/providers/registry';
+import { useProjectFileEvents } from '../../src/providers/project-events';
 
 vi.mock('../../src/i18n', () => ({
   useI18n: () => ({
@@ -104,8 +105,9 @@ vi.mock('../../src/components/InlineModelSwitcher', () => ({
 
 vi.mock('../../src/components/FileWorkspace', () => ({
   DESIGN_SYSTEM_TAB: '__design_system__',
-  FileWorkspace: ({ tabsState, onTabsStateChange, designSystemProject, openRequest }: {
+  FileWorkspace: ({ tabsState, onTabsStateChange, designSystemProject, openRequest, filesRefreshKey }: {
     tabsState: { tabs: string[]; active: string | null };
+    filesRefreshKey: number;
     onTabsStateChange: (state: { tabs: string[]; active: string | null }) => void;
     designSystemProject?: DesignSystemSummary | null;
     openRequest?: { name: string; nonce: number } | null;
@@ -119,7 +121,7 @@ vi.mock('../../src/components/FileWorkspace', () => ({
       onTabsStateChange({ tabs, active: openRequest.name });
     }, [onTabsStateChange, openRequest?.name, openRequest?.nonce, tabsState.tabs]);
     return (
-      <div data-testid="file-workspace">
+      <div data-testid="file-workspace" data-files-refresh-key={filesRefreshKey}>
         <output data-testid="workspace-active-tab">{tabsState.active ?? ''}</output>
         <output data-testid="workspace-design-system-id">{designSystemProject?.id ?? ''}</output>
         <button
@@ -145,7 +147,9 @@ vi.mock('../../src/components/Loading', () => ({
 }));
 
 vi.mock('../../src/components/ChatPane', () => ({
-  ChatPane: () => <div data-testid="chat-pane" />,
+  ChatPane: ({ activeConversationId, sendDisabled }: { activeConversationId?: string; sendDisabled?: boolean }) => (
+    <div data-testid="chat-pane" data-conversation-id={activeConversationId} data-send-disabled={sendDisabled} />
+  ),
 }));
 
 const mockedListConversations = vi.mocked(listConversations);
@@ -305,7 +309,7 @@ describe('ProjectView tab URL hydration', () => {
     expect(screen.getByTestId('workspace-active-tab').textContent).toBe('index.html');
   });
 
-  it('restores the last task tab on the first render while fresh reads are pending', async () => {
+  it('restores the file and conversation on the first render while fresh reads are pending', async () => {
     const workspaceContext = {
       workspaceId: 'team-restore', workspaceType: 'team', workspaceMemberId: 'member-restore',
       role: 'owner', lifecycleState: 'active', memberStatus: 'active',
@@ -314,14 +318,32 @@ describe('ProjectView tab URL hydration', () => {
     const options = { project: { ...project, id: 'recent-team-task', workspaceId: workspaceContext.workspaceId }, workspaceContext };
     const files = [{ name: 'index.html', size: 100, mtime: 1, kind: 'html' as const, mime: 'text/html' }];
     mockedFetchProjectFiles.mockResolvedValue(files);
+    mockedListConversations.mockResolvedValue([{ ...conversation, projectId: options.project.id }]);
     const first = renderProjectView(options);
     await screen.findByTestId('file-workspace');
+    await screen.findByTestId('chat-pane');
     first.unmount();
 
     mockedLoadTabs.mockImplementationOnce(() => new Promise(() => {}));
     mockedFetchProjectFiles.mockImplementationOnce(() => new Promise(() => {}));
-    renderProjectView(options);
+    mockedListConversations.mockImplementationOnce(() => new Promise(() => {}));
+    mockedListMessages.mockImplementationOnce(() => new Promise(() => {}));
+    renderProjectView({ ...options, routeConversationId: conversation.id });
     expect(screen.getByTestId('workspace-active-tab').textContent).toBe('index.html');
+    expect(screen.getByTestId('chat-pane').dataset.conversationId).toBe(conversation.id);
+    expect(screen.getByTestId('chat-pane').dataset.sendDisabled).toBe('true');
+
+    const events = vi.mocked(useProjectFileEvents).mock.calls.at(-1)?.[3];
+    const workspace = screen.getByTestId('file-workspace');
+    const restoredRefreshKey = workspace.dataset.filesRefreshKey;
+    mockedFetchProjectFiles.mockClear();
+    await act(async () => events?.onReady?.());
+    expect(mockedFetchProjectFiles).toHaveBeenCalledWith(options.project.id, expect.objectContaining({ fresh: true }));
+    expect(workspace.dataset.filesRefreshKey).toBe(restoredRefreshKey);
+
+    mockedFetchProjectFiles.mockResolvedValue([{ ...files[0]!, mtime: 2 }]);
+    await act(async () => events?.onReady?.());
+    expect(Number(workspace.dataset.filesRefreshKey)).toBe(Number(restoredRefreshKey) + 1);
   });
 
   it('passes brand-extracted backing systems to the in-project Design System tab', async () => {

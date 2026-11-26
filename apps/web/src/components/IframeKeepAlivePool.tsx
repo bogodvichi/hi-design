@@ -29,6 +29,7 @@ interface PoolEntry {
 interface IframeKeepAlivePoolValue {
   attach(key: string, host: HTMLElement, create: () => HTMLIFrameElement): HTMLIFrameElement;
   release(key: string): void;
+  peekLoaded?(key: string): HTMLIFrameElement | null;
   evict(key: string): void;
   evictProject(projectId: string, options?: { includeActive?: boolean }): void;
   evictMatching(
@@ -85,6 +86,7 @@ function placeIframe(host: HTMLElement, frame: HTMLIFrameElement) {
   // Reparenting with appendChild starts a new navigation, even for the same URL.
   delete frame.dataset.odLoadedSrc;
   delete frame.dataset.odLoadedPreviewEpoch;
+  delete frame.dataset.odVerifiedPreviewGeneration;
   loadedSrcDocs.delete(frame);
   host.appendChild(frame);
 }
@@ -164,6 +166,10 @@ export function IframeKeepAliveProvider({
       // above maxEntries while evictable inactive frames still exist.
       enforceLimit();
       return entry.element;
+    },
+    peekLoaded(key) {
+      const frame = entriesRef.current.get(key)?.element;
+      return frame?.isConnected && hasLoadedDocument(frame) ? frame : null;
     },
     release(key) {
       const entry = entriesRef.current.get(key);
@@ -412,13 +418,16 @@ function syncIframeProps(
     : null;
 }
 
-export const PooledIframe = forwardRef<HTMLIFrameElement, PooledIframeProps>(function PooledIframe({
+export const PooledIframe = forwardRef<
+  HTMLIFrameElement,
+  Omit<PooledIframeProps, 'cacheKey'> & { cacheKey?: string }
+>(function PooledIframe({
   cacheKey,
   src,
   ...props
 }, forwardedRef) {
   const isServerRender = useIsServerRender();
-  if (isServerRender) return <iframe {...props} src={src} />;
+  if (isServerRender || !cacheKey) return <iframe {...props} ref={forwardedRef} src={src} />;
   return (
     <ClientPooledIframe
       ref={forwardedRef}

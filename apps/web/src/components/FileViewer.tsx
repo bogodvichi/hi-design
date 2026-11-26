@@ -115,6 +115,7 @@ import {
 import { useT, useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
 import {
+  currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
   TEAM_PROJECTS_CHANGED_EVENT,
 } from '../collab/useWorkspaceContext';
@@ -708,6 +709,11 @@ type SrcDocTransportCacheEntry = {
   srcDoc: string;
 };
 const htmlPreviewSrcDocTransportState = new Map<string, SrcDocTransportCacheEntry>();
+const verifiedPrivateSrcDocs = new WeakMap<HTMLIFrameElement, {
+  revision: string;
+  source: string;
+  transport: SrcDocTransportCacheEntry;
+}>();
 type SharedPreviewBootstrapUrl = {
   createObjectURL: typeof URL.createObjectURL;
   html: string;
@@ -8045,6 +8051,15 @@ function HtmlViewer({
   const sourceAuthorizationScopeKey = stableWorkspaceContextRef.current.key;
   const projectResourceReadBlocked =
     sourceAuthorizationScopeKey === null;
+  const privateSrcDocKey = OD_PREVIEW_KEEP_ALIVE && sourceAuthorizationScopeKey?.startsWith('workspace:')
+    ? `${previewIframeKeepAliveKey(projectId, file.name)}:private-srcdoc:${currentWorkspaceAccountGeneration()}:${encodeURIComponent(sourceAuthorizationScopeKey)}`
+    : undefined;
+  const privateSrcDocRevision = `${file.mtime}:${file.size}:${filesRefreshKey}`;
+  const retainedPrivateSrcDoc = privateSrcDocKey ? iframeKeepAlivePool.peekLoaded?.(privateSrcDocKey) : null;
+  const retainedPrivateDocument = retainedPrivateSrcDoc ? verifiedPrivateSrcDocs.get(retainedPrivateSrcDoc) : undefined;
+  const hasRetainedPrivateSrcDoc = retainedPrivateDocument?.revision === privateSrcDocRevision;
+  const [restoredPrivateDocument] = useState(() => hasRetainedPrivateSrcDoc && retainedPrivateDocument
+    ? { ...retainedPrivateDocument, key: privateSrcDocKey } : undefined);
   // File-watch pulses are debounced by the URL refresh effect below. Consume
   // them while retained so the hidden document is already current when its tab
   // becomes visible.
@@ -8378,7 +8393,7 @@ function HtmlViewer({
         )
       : null
   ));
-  const initialSource = liveHtml ?? initialSourceSnapshot?.source ?? null;
+  const initialSource = liveHtml ?? initialSourceSnapshot?.source ?? restoredPrivateDocument?.source ?? null;
   const [source, setSource] = useState<string | null>(initialSource);
   const [sourceModeFailureIdentity, setSourceModeFailureIdentity] = useState<string | null>(null);
   const [routingSource, setRoutingSource] = useState<string | null>(initialSource);
@@ -10196,8 +10211,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           sourceSnapshotRefreshKey,
         )
       : null;
+    const cachedSource = cachedSnapshot?.source ?? (
+      reloadKey === 0 && restoredPrivateDocument?.key === privateSrcDocKey
+        && restoredPrivateDocument?.revision === sourceSnapshotRefreshKey
+        ? restoredPrivateDocument.source : null
+    );
     if (fileChanged) {
-      const cachedSource = cachedSnapshot?.source ?? null;
       setSource(cachedSource);
       setRoutingSource(cachedSource);
       setRoutingSourceIdentity(cachedSource === null ? null : sourceFileKey);
@@ -10222,7 +10241,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // metadata / Workspace identity changes. Re-reading the same bytes on
     // every ordinary viewer remount made Design Files ↔ preview round-trips
     // perform one uncached raw request apiece.
-    if (cachedSnapshot !== null) {
+    if (cachedSource !== null) {
       return () => {
         cancelled = true;
       };
@@ -10379,6 +10398,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     currentSourceIdentity,
     shouldDeferPassivePreviewSource,
     projectResourceReadBlocked,
+    privateSrcDocKey,
+    restoredPrivateDocument,
   ]);
 
   useEffect(() => {
@@ -10698,7 +10719,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     entryRevision: file,
     refresh: `${file.mtime}:${file.size}:${filesRefreshKey}:${reloadKey}`,
     enabled: !projectResourceReadBlocked && workspaceActive && mode === 'preview' && liveHtml === undefined
-      && !previewRunActive && !effectiveDeck && !forceInline && !needsPowered,
+      && !previewRunActive && !effectiveDeck && !forceInline && !needsPowered && !hasRetainedPrivateSrcDoc,
     requireSrcDoc: taskToolbarBridges || drawOverlayOpen || boardMode || inspectMode || manualEditMode || commentPanelOpen,
   });
   const verifiedDocument = verifiedPublished.preview?.document;
@@ -11625,6 +11646,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   ].join('\0');
   const candidateSrcDocTransport = useMemo(
     () => {
+      // The verified document is already running. Retain its bridge generation
+      // while source and assets revalidate; recomposing the same HTML would
+      // document.write over the preserved browsing context.
+      if (
+        restoredPrivateDocument?.revision === privateSrcDocRevision
+        && restoredPrivateDocument.key === privateSrcDocKey
+        && reloadKey === 0 && !interactivePreviewModeActive && !applicationPreview
+        && (source === null || source === restoredPrivateDocument.source)
+      ) {
+        return restoredPrivateDocument.transport;
+      }
       const sourceFingerprint = previewSource === null
         ? null
         : previewSourceFingerprint(previewSource);
@@ -11677,8 +11709,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       return entry;
     },
     [
+      restoredPrivateDocument,
+      privateSrcDocKey,
+      privateSrcDocRevision,
+      interactivePreviewModeActive,
+      source,
       previewSource,
-      applicationPreview?.transport,
+      applicationPreview,
       applicationPending,
       applicationFailed,
       effectiveDeck,
@@ -12241,6 +12278,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         srcDocParsingGraceRef.current = null;
         verifiedSrcDocTransportRef.current = { frame, generation: data.generation };
         srcDocNavigationCommittedRef.current = { frame, generation: data.generation };
+        frame.dataset.odVerifiedPreviewGeneration = data.generation;
+        frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
+        if (sourceRef.current !== null && transportSourceSnapshotRefreshKey === privateSrcDocRevision) {
+          verifiedPrivateSrcDocs.set(frame, {
+            revision: privateSrcDocRevision,
+            source: sourceRef.current,
+            transport: committedSrcDocTransportRef.current,
+          });
+        }
       } else if (
         typeof data.probeId === 'string'
         && pending
@@ -12316,10 +12362,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return () => window.removeEventListener('message', onMessage);
   }, [
     clearSrcDocTransportTimeouts,
+    privateSrcDocRevision,
     probeSrcDocTransport,
     recoverUnacknowledgedSrcDocTransport,
     replayPreviewBridgeModes,
     scheduleSrcDocTransportTimeout,
+    transportSourceSnapshotRefreshKey,
     workspaceActive,
   ]);
   // React can commit a fresh `srcdoc` attribute while Chromium aborts the
@@ -12407,6 +12455,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // project activation, or file-tab switch cannot supersede an in-flight
   // parent-frame navigation.
   const srcDocTransportUrl = applicationPreview?.url ?? persistentSrcDocTransportUrl;
+  // Decks and application leases keep their existing mount and recovery rules.
+  // Only the exact authorized ordinary HTML shell can be carried across tasks.
+  const privateSrcDocCacheKey = persistentSrcDocTransportUrl && !applicationPreview && !effectiveDeck
+    ? privateSrcDocKey : undefined;
+  const showingRetainedPrivateSrcDoc = Boolean(privateSrcDocCacheKey && hasRetainedPrivateSrcDoc && !useUrlLoadPreview);
   useLayoutEffect(() => {
     // A new application lease navigates the outer shell. Do not send its
     // document to the previous shell or inherit that shell's ready latch.
@@ -16825,7 +16878,8 @@ async function openReviewListModal() {
   };
   // Published playback already has its own verified URL. Waiting for the
   // private source here hides the retained frame until a file read finishes.
-  const initialPreviewLoading = !publishedReadonly.preview && source === null && !sourceEverLoadedRef.current;
+  const initialPreviewLoading = !publishedReadonly.preview && !showingRetainedPrivateSrcDoc
+    && source === null && !sourceEverLoadedRef.current;
   const sourceModeFailed =
     mode === 'source' &&
     source === null &&
@@ -17825,7 +17879,8 @@ async function openReviewListModal() {
                       {OD_PREVIEW_KEEP_ALIVE ? (
                         <PooledIframe
                           ref={urlPreviewIframeRef}
-                          cacheKey={activeUrlPreviewKeepAliveKey}
+                          cacheKey={urlFrameSrc !== 'about:blank' || publishedSrcDoc
+                            ? activeUrlPreviewKeepAliveKey : undefined}
                           className={undefined}
                           data-testid={workspaceActive
                             ? (useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load')
@@ -17863,10 +17918,11 @@ async function openReviewListModal() {
                           onLoad={handlePooledPreviewLoad}
                         />
                       )}
-                      <iframe
+                      <PooledIframe
                         key={usesPersistentSrcDocTransport
                           ? `${srcDocPreviewFrameName}:persistent`
                           : srcDocTransportResetKey}
+                        cacheKey={privateSrcDocCacheKey}
                         ref={setSrcDocPreviewIframe}
                         name={srcDocPreviewFrameName}
                         data-testid={workspaceActive
@@ -17882,7 +17938,7 @@ async function openReviewListModal() {
                         data-od-powered={applicationPreview ? 'true' : undefined}
                         src={srcDocTransportUrl ?? 'about:blank'}
                         srcDoc={srcDocTransportUrl ? undefined : srcDocTransportContent}
-                        onLoad={() => {
+                        onLoad={(event) => {
                           const frame = srcDocPreviewIframeRef.current;
                           // Record whether this load ever saw a real layout
                           // pass — a load completing in a hidden browser tab
@@ -17929,7 +17985,12 @@ async function openReviewListModal() {
                           // fix while breaking the loop on plain renders.
                           if (frame && srcDocFrameDedupeResetForRef.current !== frame) {
                             srcDocFrameDedupeResetForRef.current = frame;
-                            activatedSrcDocTransportHtmlRef.current = null;
+                            // The pooled frame replays load after a state-preserving move.
+                            // Rewriting its exact verified document would reset its runtime.
+                            const retainedDocument = privateSrcDocCacheKey && !event.isTrusted
+                              && frame.dataset.odVerifiedPreviewGeneration === srcDocTransportGeneration;
+                            activatedSrcDocTransportHtmlRef.current = retainedDocument
+                              ? srcDocActivationContent : null;
                           }
                           if (useLazySrcDocTransport) setSrcDocShellReady(true);
                           const activatedTransport = activateLoadedSrcDocTransport(frame);
@@ -17989,7 +18050,8 @@ async function openReviewListModal() {
                           {t(applicationResolution?.status === 'failed' && applicationResolution.buildRequired ? 'fileViewer.previewBuildRequired' : 'fileViewer.previewUnavailable')}
                         </div>
                       ) : null}
-                      {!applicationFailed && !useUrlLoadPreview && (previewSource === null || applicationPending) ? (
+                      {!applicationFailed && !useUrlLoadPreview && !showingRetainedPrivateSrcDoc
+                        && (previewSource === null || applicationPending) ? (
                         // srcDoc-path twin of the cover above: while the
                         // preview content is still PENDING — the scoped-asset
                         // rewrite waiting on the project file list (deck on a
