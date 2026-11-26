@@ -604,7 +604,8 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                 else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
               }}><RemixIcon name="draft-line" size={16} /></Button>
             {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
-              key={`review-${teamId}`} open overviewWorkspaceId={teamId} onClose={() => setReviewWorkspaceId(null)} />}
+              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
+              onClose={() => setReviewWorkspaceId(null)} />}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button

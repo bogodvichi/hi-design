@@ -30,6 +30,7 @@ vi.mock('../../src/components/uedroLaunch', () => ({
 }));
 
 import { ReviewAddModal } from '../../src/components/ReviewAddModal';
+import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { openExternalUrl } from '../../src/providers/registry';
 import { resolveUedroLaunchUrl } from '../../src/components/uedroLaunch';
 import { exportProjectAsAxureZip } from '../../src/runtime/axure-export';
@@ -48,6 +49,48 @@ afterEach(() => {
 });
 
 describe('HTML review creation', () => {
+  it('submits the typed name with the linked IRDMS project even if the binding arrives after opening', async () => {
+    const workspaceId = 'irdms-review-workspace';
+    const workspaceContext = workspaceContextFromDirectoryItem({
+      workspaceId, workspaceName: '设计项目', workspaceType: 'team', workspaceMemberId: 'member-1',
+      workspaceKind: 'irdms', role: 'owner', memberStatus: 'active', lifecycleState: 'active',
+    });
+    const reviewPath = '/api/hik/uedro/workspaces/irdms-review-workspace/overview-review';
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === '/api/hik/uedro/projectList') {
+        return Response.json({ ok: true, data: { list: [
+          { projNum: 'IRDMS-001', projName: '关联项目', projManager: '项目经理' },
+        ] } });
+      }
+      if (url === reviewPath) return Response.json({ ok: false, msg: '测试提交结果' });
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const modal = render(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId={workspaceId} workspaceContext={workspaceContext} />);
+      const name = screen.getByPlaceholderText('请输入评审名称');
+      fireEvent.change(name, { target: { value: '总览评审第一版' } });
+      modal.rerender(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId={workspaceId}
+        workspaceContext={{ ...workspaceContext, irdmsProjectId: 'IRDMS-001' }} />);
+      expect(await screen.findByDisplayValue('（IRDMS-001）关联项目')).toBeInTheDocument();
+      expect(name).toHaveValue('总览评审第一版');
+
+      fireEvent.click(screen.getByRole('button', { name: '评审组长' }));
+      fireEvent.click(screen.getByRole('button', { name: '作者' }));
+      fireEvent.click(screen.getByRole('button', { name: '核心评委' }));
+      fireEvent.click(screen.getByRole('button', { name: '确定' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('测试提交结果');
+      const submitted = fetchMock.mock.calls.find(([url]) => url === reviewPath);
+      expect(JSON.parse(String(submitted?.[1]?.body))).toMatchObject({
+        reviewModel: 1, projectId: 'IRDMS-001', projName: '关联项目', projManager: '项目经理',
+        reviewName: JSON.stringify({ reviewname_cn: '总览评审第一版', reviewname: '总览评审第一版' }),
+      });
+    } finally {
+      localStorage.removeItem('overview-review:["tester","irdms-review-workspace"]');
+    }
+  });
+
   it('shows the missing overview dependency and reuses the same submission after reopening', async () => {
     const key = 'overview-review:["tester","review-workspace"]';
     localStorage.removeItem(key);

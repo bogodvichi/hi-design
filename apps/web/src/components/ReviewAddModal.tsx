@@ -24,6 +24,7 @@ import { DEFAULT_HTML_REVIEW_H5_SIZE, HTML_REVIEW_H5_SIZES, appendHtmlReviewUplo
  *
  * 对齐羽点原站"发起评审"表单，支持两种评审类型：
  *   - 项目评审（reviewModel=1）：选项目 → 选评审名称模板 → 子类型 → 人员 → 上传稿件 → 提交
+ *   - IRDMS 项目总览评审：按关联编号选中项目，手动输入评审名称
  *   - 部门评审（reviewModel=2）：直接输入评审名称 → 子类型 → 人员 → 上传稿件 → 提交
  *
  * 数据流（全部走 daemon 透传路由，见 apps/daemon/src/routes/hik/_routes/uedro.ts）：
@@ -101,6 +102,17 @@ interface Project {
   projName: string;
   projManager?: string;
   [k: string]: any;
+}
+
+async function searchReviewProjects(query: string, signal?: AbortSignal): Promise<Project[]> {
+  const response = await fetch('/api/hik/uedro/projectList', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projNumOrName: query, processType: 1, pageNo: 1, pageSize: 10 }),
+    signal,
+  });
+  const result = await response.json().catch(() => null);
+  return Array.isArray(result?.data?.list) ? result.data.list : [];
 }
 
 /** 评审稿上传响应 data：{manuscriptId,url,compressUrl,staticTempFileDir,menInfo,reviewType}。 */
@@ -192,13 +204,21 @@ export function ReviewAddModal({
   const rawEndtimeRef = useRef('');
   // 是否正在探测项目绑定的评审单（探测期间禁用模式切换）。
   const [probing, setProbing] = useState(false);
-  const [reviewModel, setReviewModel] = useState<1 | 2>(2); // 1 项目 / 2 部门，默认部门评审
-  // 项目模式：选中的项目 + 评审名称模板列表
-  const [project, setProject] = useState<Project | null>(null);
+  const isIrdmsOverview = overviewWorkspaceId !== undefined
+    && workspaceContext?.workspaceId === overviewWorkspaceId
+    && workspaceContext.workspaceKind === 'irdms';
+  const irdmsProjectNumber = isIrdmsOverview ? workspaceContext.irdmsProjectId?.trim() : undefined;
+  const defaultReviewModel = isIrdmsOverview ? 1 : 2;
+  const [reviewModel, setReviewModel] = useState<1 | 2>(defaultReviewModel);
+  const usesReviewTemplate = reviewModel === 1 && !isIrdmsOverview;
+  const [linkedProject, setLinkedProject] = useState<Project | null>(null);
+  // null 表示用户清空了项目，undefined 表示可使用关联项目。
+  const [chosenProject, setChosenProject] = useState<Project | null>();
+  const defaultProject = linkedProject?.projNum === irdmsProjectNumber ? linkedProject : null;
+  const project = chosenProject === undefined ? defaultProject : chosenProject;
   const [reviewTemplates, setReviewTemplates] = useState<any[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
-  // 部门模式：自由输入评审名称
-  const [deptReviewName, setDeptReviewName] = useState('');
+  const [reviewNameText, setReviewNameText] = useState('');
   const [subtype, setSubtype] = useState(overviewWorkspaceId ? HTML_REVIEW_TYPE : '1');
   const [carrierType, setCarrierType] = useState<HtmlReviewCarrierType>('web');
   const [h5Size, setH5Size] = useState(DEFAULT_HTML_REVIEW_H5_SIZE);
@@ -254,6 +274,20 @@ export function ReviewAddModal({
   const aliveRef = useRef(true);
   const overviewSubmitting = useRef(false);
   const overviewRequestId = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !irdmsProjectNumber) return;
+    const request = new AbortController();
+    void searchReviewProjects(irdmsProjectNumber, request.signal)
+      .then((projects) => {
+        if (request.signal.aborted) return;
+        setLinkedProject(projects.find((item) => item?.projNum === irdmsProjectNumber && item.projName) ?? null);
+      })
+      .catch(() => {
+        // 查询失败时可手动选择羽点项目。
+      });
+    return () => request.abort();
+  }, [open, irdmsProjectNumber]);
 
   // 默认结束时间：今 + 2 天 23:59:59（对齐原站 getEndDate(2)）。
   // 用 datetime-local 的 `YYYY-MM-DDTHH:mm` 格式。
@@ -335,7 +369,7 @@ export function ReviewAddModal({
         setReviewClosed(false);
         setHasExistingReview(true);
         // 主数据能回填的基础字段：名称 / 类型 / 截止时间 / 备注。
-        if (typeof one.reviewName === 'string') setDeptReviewName(one.reviewName);
+        if (typeof one.reviewName === 'string') setReviewNameText(one.reviewName);
         if (one.reviewType != null && String(one.reviewType)) {
           setExistingReviewType(String(one.reviewType));
         }
@@ -381,7 +415,7 @@ export function ReviewAddModal({
             const d = repJson.data;
             infoLoaded = true;
             rawEndtimeRef.current = d.preReviewEndTime ?? rawEndtimeRef.current;
-            if (typeof d.reviewName === 'string' && d.reviewName) setDeptReviewName(d.reviewName);
+            if (typeof d.reviewName === 'string' && d.reviewName) setReviewNameText(d.reviewName);
             if (d.reviewType != null && String(d.reviewType)) {
               setExistingReviewType(String(d.reviewType));
             }
@@ -486,11 +520,12 @@ export function ReviewAddModal({
       setReUploadInfo(null);
       rawEndtimeRef.current = '';
       setProbing(false);
-      setReviewModel(2);
-      setProject(null);
+      setReviewModel(defaultReviewModel);
+      setChosenProject(undefined);
+      setLinkedProject(null);
       setReviewTemplates([]);
       setSelectedTemplate(null);
-      setDeptReviewName('');
+      setReviewNameText('');
       setSubtype(overviewWorkspaceId ? HTML_REVIEW_TYPE : '1');
       setCarrierType('web');
       setH5Size(DEFAULT_HTML_REVIEW_H5_SIZE);
@@ -511,7 +546,7 @@ export function ReviewAddModal({
 
       setFieldErrors({});
     }
-  }, [open, overviewWorkspaceId]);
+  }, [open, overviewWorkspaceId, defaultReviewModel]);
 
   // Esc 关闭。
   useEffect(() => {
@@ -526,14 +561,18 @@ export function ReviewAddModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  /** 评审名称：项目模式取模板的 reviewname_cn，部门模式取自由输入。 */
   const reviewNameForSubmit = useMemo(() => {
-    if (reviewModel === 1) {
+    if (usesReviewTemplate) {
       // 原站提交的是 JSON.stringify(模板对象) —— 对齐原站 select3 的 value。
       return selectedTemplate ? JSON.stringify(selectedTemplate) : '';
     }
-    return deptReviewName;
-  }, [reviewModel, selectedTemplate, deptReviewName]);
+    if (reviewModel === 1) {
+      const name = reviewNameText.trim();
+      // 项目评审沿用羽点的 JSON 名称格式。
+      return name ? JSON.stringify({ reviewname_cn: name, reviewname: name }) : '';
+    }
+    return reviewNameText;
+  }, [reviewModel, usesReviewTemplate, selectedTemplate, reviewNameText]);
 
   /** 是否处于任一"更新"模式（更新模式下基础字段全部禁用）。 */
   const isUpdate = mode !== 'create';
@@ -936,7 +975,7 @@ export function ReviewAddModal({
       errs.project = '请选择项目';
     }
     if (!reviewNameForSubmit) {
-      errs.reviewName = reviewModel === 1 ? '请选择评审名称' : '请输入评审名称';
+      errs.reviewName = usesReviewTemplate ? '请选择评审名称' : '请输入评审名称';
     }
     if (!endtime) {
       errs.endtime = '请选择结束时间';
@@ -1161,10 +1200,10 @@ export function ReviewAddModal({
   /** 切换评审类型时重置项目相关状态。 */
   function switchModel(m: 1 | 2) {
     setReviewModel(m);
-    setProject(null);
+    setChosenProject(undefined);
     setReviewTemplates([]);
     setSelectedTemplate(null);
-    setDeptReviewName('');
+    setReviewNameText('');
     setError(null);
   }
 
@@ -1320,7 +1359,7 @@ export function ReviewAddModal({
                        <input
                          data-dialog-control=""
                          className={styles.input}
-                         value={deptReviewName}
+                         value={reviewNameText}
                          disabled
                          readOnly
                        />
@@ -1369,106 +1408,84 @@ export function ReviewAddModal({
                  </div>
 
                  {reviewModel === 1 ? (
-                   <>
-                     <div data-dialog-field="" className={styles.item}>
-                       <label data-dialog-part="label" className={styles.itemLabel}>
-                         项目名称 <span className={styles.req}>*</span>
-                       </label>
-                       <div className={styles.itemControl}>
-                         <ProjectPicker
-                           value={project}
-                           onChange={(p) => {
-                             setProject(p);
-                             clearFieldError('project');
-                             setSelectedTemplate(null);
-                             setReviewTemplates([]);
-                             if (p?.projNum) void loadReviewTemplates(p.projNum);
-                           }}
-                         />
-                         <span className={styles.itemError}>{fieldErrors.project || ''}</span>
-                       </div>
-                     </div>
-                     <div data-dialog-field="" className={styles.item}>
-                       <label data-dialog-part="label" className={styles.itemLabel}>
-                         评审名称 <span className={styles.req}>*</span>
-                       </label>
-                       <div className={styles.itemControl}>
-                         <div className={styles.inlineRow}>
-                           <select
-                             className={`${styles.select} ${!selectedTemplate ? styles.emptySelect : ''}`}
-                             value={selectedTemplate ? JSON.stringify(selectedTemplate) : ''}
-                             onChange={(e) => {
-                               const v = e.target.value;
-                               setSelectedTemplate(v ? JSON.parse(v) : null);
-                               clearFieldError('reviewName');
-                             }}
-                             disabled={!reviewTemplates.length}
-                           >
-                             {!reviewTemplates.length ? (
-                               <option value="">{project ? '无可用评审名称' : '请先选择项目'}</option>
-                             ) : (
-                               <>
-                                 <option value="">请选择评审名称</option>
-                                 {reviewTemplates.map((t, i) => (
-                                   <option key={i} value={JSON.stringify(t)}>
-                                     {t.reviewname_cn ?? t.reviewname ?? `模板 ${i + 1}`}
-                                   </option>
-                                 ))}
-                               </>
-                             )}
-                           </select>
-                           <CustomSelect
-                             className={styles.subtypeInline}
-                             triggerClassName={styles.subtypeTrigger}
-                             value={subtype}
-                             options={overviewWorkspaceId ? REVIEW_SUBTYPES.filter(option => option.value === HTML_REVIEW_TYPE) : REVIEW_SUBTYPES}
-                             disabled={Boolean(overviewWorkspaceId)}
-                             ariaLabel="评审子类型"
-                             onChange={(value) => {
-                               switchSubtype(value);
-                               clearFieldError('upload');
-                             }}
-                           />
-                         </div>
-                         <span className={styles.itemError}>{fieldErrors.reviewName || ''}</span>
-                       </div>
-                     </div>
-                   </>
-                 ) : (
                    <div data-dialog-field="" className={styles.item}>
                      <label data-dialog-part="label" className={styles.itemLabel}>
-                       评审名称 <span className={styles.req}>*</span>
+                       项目名称 <span className={styles.req}>*</span>
                      </label>
                      <div className={styles.itemControl}>
-                       <div className={styles.inlineRow}>
+                       <ProjectPicker
+                         value={project}
+                         onChange={(p) => {
+                           setChosenProject(p);
+                           clearFieldError('project');
+                           setSelectedTemplate(null);
+                           setReviewTemplates([]);
+                           if (usesReviewTemplate && p?.projNum) void loadReviewTemplates(p.projNum);
+                         }}
+                       />
+                       <span className={styles.itemError}>{fieldErrors.project || ''}</span>
+                     </div>
+                   </div>
+                 ) : null}
+                 <div data-dialog-field="" className={styles.item}>
+                   <label data-dialog-part="label" className={styles.itemLabel}>
+                     评审名称 <span className={styles.req}>*</span>
+                   </label>
+                   <div className={styles.itemControl}>
+                     <div className={styles.inlineRow}>
+                       {usesReviewTemplate ? (
+                         <select
+                           className={`${styles.select} ${!selectedTemplate ? styles.emptySelect : ''}`}
+                           value={selectedTemplate ? JSON.stringify(selectedTemplate) : ''}
+                           onChange={(e) => {
+                             const v = e.target.value;
+                             setSelectedTemplate(v ? JSON.parse(v) : null);
+                             clearFieldError('reviewName');
+                           }}
+                           disabled={!reviewTemplates.length}
+                         >
+                           {!reviewTemplates.length ? (
+                             <option value="">{project ? '无可用评审名称' : '请先选择项目'}</option>
+                           ) : (
+                             <>
+                               <option value="">请选择评审名称</option>
+                               {reviewTemplates.map((t, i) => (
+                                 <option key={i} value={JSON.stringify(t)}>
+                                   {t.reviewname_cn ?? t.reviewname ?? `模板 ${i + 1}`}
+                                 </option>
+                               ))}
+                             </>
+                           )}
+                         </select>
+                       ) : (
                          <input
                            data-dialog-control=""
                            className={styles.input}
                            placeholder="请输入评审名称"
-                           value={deptReviewName}
+                           value={reviewNameText}
                            onChange={(e) => {
-                             setDeptReviewName(e.target.value);
+                             setReviewNameText(e.target.value);
                              clearFieldError('reviewName');
                            }}
                            maxLength={32}
                          />
-                         <CustomSelect
-                           className={styles.subtypeInline}
-                           triggerClassName={styles.subtypeTrigger}
-                           value={subtype}
-                           options={overviewWorkspaceId ? REVIEW_SUBTYPES.filter(option => option.value === HTML_REVIEW_TYPE) : REVIEW_SUBTYPES}
-                           disabled={Boolean(overviewWorkspaceId)}
-                           ariaLabel="评审子类型"
-                           onChange={(value) => {
-                             switchSubtype(value);
-                             clearFieldError('upload');
-                           }}
-                         />
-                       </div>
-                       <span className={styles.itemError}>{fieldErrors.reviewName || ''}</span>
+                       )}
+                       <CustomSelect
+                         className={styles.subtypeInline}
+                         triggerClassName={styles.subtypeTrigger}
+                         value={subtype}
+                         options={overviewWorkspaceId ? REVIEW_SUBTYPES.filter(option => option.value === HTML_REVIEW_TYPE) : REVIEW_SUBTYPES}
+                         disabled={Boolean(overviewWorkspaceId)}
+                         ariaLabel="评审子类型"
+                         onChange={(value) => {
+                           switchSubtype(value);
+                           clearFieldError('upload');
+                         }}
+                       />
                      </div>
+                     <span className={styles.itemError}>{fieldErrors.reviewName || ''}</span>
                    </div>
-                 )}
+                 </div>
                </>
              )}
 
@@ -1816,15 +1833,9 @@ function ProjectPicker({
     }
     const reqId = ++reqIdRef.current;
     setLoading(true);
-    fetch('/api/hik/uedro/projectList', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projNumOrName: debounced, processType: 1, pageNo: 1, pageSize: 10 }),
-    })
-      .then((r) => r.json().catch(() => null))
-      .then((j) => {
+    searchReviewProjects(debounced)
+      .then((list) => {
         if (!aliveRef.current || reqId !== reqIdRef.current) return;
-        const list: Project[] = Array.isArray(j?.data?.list) ? j.data.list : [];
         setResults(list);
         setActiveIdx(0);
         setOpen(true);
@@ -1871,7 +1882,7 @@ function ProjectPicker({
         value={display}
         onChange={(e) => {
           setQuery(e.target.value);
-          if (value) onChange(null);
+          if (value || !query) onChange(null);
         }}
         onFocus={() => {
           setFocused(true);

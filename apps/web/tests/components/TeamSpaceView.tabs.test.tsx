@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
 import { useRoute } from '../../src/router';
-import type { CollabMemberRole } from '@open-design/contracts';
+import type { CollabMemberRole, WorkspaceKind } from '@open-design/contracts';
 import { copyToClipboard } from '../../src/lib/copy-to-clipboard';
 import { notifyToast } from '../../src/components/toast-context';
 
@@ -19,6 +19,7 @@ vi.mock('../../src/components/toast-context', async (original) => ({
 const shareLink = { token: 'overview-token', url: 'http://127.0.0.1:7002/hdw/share/overview-token' };
 const sharePath = '/api/hdw/api/share-link';
 let overviewRole: CollabMemberRole;
+let workspaceKind: WorkspaceKind;
 let currentLink: typeof shareLink | null;
 
 function RoutedTeamSpace() {
@@ -31,6 +32,7 @@ beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
   overviewRole = 'owner';
+  workspaceKind = 'normal';
   currentLink = null;
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -54,8 +56,17 @@ beforeEach(() => {
       return Response.json({ items: [{
         workspaceId: 'team-1', workspaceName: 'Design Team', workspaceType: 'team',
         workspaceMemberId: 'member-1', role: 'owner', memberStatus: 'active',
-        lifecycleState: 'active', isDefaultTeam: false,
+        lifecycleState: 'active', isDefaultTeam: false, workspaceKind,
       }] });
+    }
+    if (url === '/api/hdw/api/team/team-1') {
+      return Response.json({ code: 0, data: { irdms_project_id: 'IRDMS-001' } });
+    }
+    if (url === '/api/hik/uedro/projectList') {
+      return Response.json({ ok: true, data: { list: [
+        { projNum: 'IRDMS-0012', projName: '相似项目' },
+        { projNum: 'IRDMS-001', projName: '关联项目' },
+      ] } });
     }
     if (url === '/api/hdw/api/team/team-1/member/member-1') return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'owner' } });
     if (url === '/api/workspace/members') {
@@ -198,6 +209,7 @@ describe('team space tab navigation', () => {
     try {
       fireEvent.click(start);
       const review = await screen.findByRole('dialog', { name: '发起评审' });
+      expect(within(review).getByLabelText('部门评审')).toBeChecked();
       expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy();
       expect(errors.mock.calls.filter(([message]) => String(message).includes('Encountered two children with the same key'))).toEqual([]);
       fireEvent.click(within(review).getByRole('button', { name: '关闭' }));
@@ -205,6 +217,29 @@ describe('team space tab navigation', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('selects the exact IRDMS project and leaves the review name editable and empty', async () => {
+    workspaceKind = 'irdms';
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    const start = await screen.findByRole('button', { name: 'Start review' });
+    await waitFor(() => expect(start.getAttribute('aria-disabled')).toBe('false'));
+    await screen.findByRole('button', { name: 'Copy project number' });
+
+    fireEvent.click(start);
+
+    const review = within(await screen.findByRole('dialog', { name: '发起评审' }));
+    expect(review.getByLabelText('项目评审')).toBeChecked();
+    expect(await review.findByDisplayValue('（IRDMS-001）关联项目')).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith('/api/hik/uedro/projectList', expect.objectContaining({
+      body: JSON.stringify({ projNumOrName: 'IRDMS-001', processType: 1, pageNo: 1, pageSize: 10 }),
+    }));
+    expect(fetch).not.toHaveBeenCalledWith('/api/hik/uedro/reviewName', expect.anything());
+    const reviewName = review.getByPlaceholderText('请输入评审名称');
+    expect(reviewName).toHaveValue('');
+    fireEvent.change(reviewName, { target: { value: '交互设计评审' } });
+    expect(reviewName).toHaveValue('交互设计评审');
   });
 
   it('generates and copies the overview link as a member without showing revocation', async () => {
