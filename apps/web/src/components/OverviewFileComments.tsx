@@ -1,0 +1,178 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import type { PreviewComment, PreviewCommentStatus, PreviewCommentTarget, ProjectFile, WorkspaceCollabContext } from '@open-design/contracts';
+import { projectKindFromMetadataToTracking, type TrackingProjectKind } from '@open-design/contracts/analytics';
+import { CollabClient } from '../collab/collab-client';
+import { CollabProvider, useProjectCollabContext } from '../collab/collab-context';
+import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
+import { countUnresolvedPreviewCommentThreads, targetFromSnapshot } from '../comments';
+import { useT } from '../i18n';
+import { useProjectFileEvents } from '../providers/project-events';
+import { deletePreviewComment, fetchPreviewComments, fetchProjectFiles, patchPreviewCommentSortKey, patchPreviewCommentStatus, upsertPreviewComment } from '../providers/registry';
+import { getProject, listConversations } from '../state/projects';
+import { FileViewer } from './FileViewer';
+import { FileViewerCommentButton } from './FileViewerCommentButton';
+import { notifyToast } from './toast-context';
+import styles from './WorkspaceOverviewPanel.module.css';
+
+interface Props {
+  taskId: string;
+  path: string;
+  version?: number;
+  context: WorkspaceCollabContext;
+  actionsTarget: HTMLElement | null;
+  active: boolean;
+  children: ReactNode;
+}
+
+interface CommentSource {
+  conversationId: string;
+  file: ProjectFile;
+  projectKind: TrackingProjectKind;
+  isOwner: boolean;
+}
+
+export function OverviewFileComments({ taskId, path, version, context, actionsTarget, active, children }: Props) {
+  const t = useT();
+  const [requested, setRequested] = useState(false);
+  const [source, setSource] = useState<CommentSource | null>(null);
+  const [commentRoute, setCommentRoute] = useState<string>();
+  const [comments, setComments] = useState<PreviewComment[]>([]);
+  const readGeneration = useRef(0);
+  const collab = useProjectCollabContext();
+  const contextKey = workspaceIdentityCacheKey(context);
+
+  useEffect(() => {
+    if (!active || !requested || source) return;
+    const controller = new AbortController();
+    const options = { workspaceContext: context, signal: controller.signal };
+    const readSource = async (fresh = false) => {
+      const [files, conversations, project] = await Promise.all([
+        fetchProjectFiles(taskId, { ...options, fresh }),
+        listConversations(taskId, options),
+        getProject(taskId, context),
+      ]);
+      const file = files.find(candidate => candidate.name === path && candidate.type !== 'dir');
+      const conversation = conversations[0];
+      return file && conversation && project ? {
+        file,
+        conversationId: conversation.id,
+        projectKind: projectKindFromMetadataToTracking(project.metadata) ?? 'prototype',
+        isOwner: project.createdByWorkspaceMemberId === context.workspaceMemberId,
+      } : null;
+    };
+    void (async () => {
+      let result = await readSource();
+      if (!result && !controller.signal.aborted) {
+        await new CollabClient({ projectId: taskId, member: null, workspaceContext: context }).pull();
+        if (!controller.signal.aborted) result = await readSource(true);
+      }
+      if (controller.signal.aborted) return;
+      if (!result) throw new Error('Comment source unavailable');
+      setSource(result);
+    })().catch(() => {
+      if (controller.signal.aborted) return;
+      setRequested(false);
+      notifyToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+    });
+    return () => controller.abort();
+    // Scope by the wire identity so an equivalent workspace object keeps the load alive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, requested, source, taskId, path, contextKey, t]);
+
+  const conversationId = source?.conversationId ?? commentRoute;
+  const refresh = useCallback(async () => {
+    const generation = ++readGeneration.current;
+    if (!conversationId) {
+      // Reading the badge only needs a comment route. Defer loading or
+      // materializing the task files until the user opens the panel.
+      const conversations = await listConversations(taskId, { workspaceContext: context });
+      if (generation === readGeneration.current && conversations[0]) {
+        setCommentRoute(conversations[0].id);
+      }
+      return;
+    }
+    const list = await fetchPreviewComments(taskId, conversationId, context, { throwOnError: true }).catch(() => null);
+    if (list && generation === readGeneration.current) setComments(list);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taskId, conversationId, contextKey]);
+
+  useProjectFileEvents(taskId, active && Boolean(conversationId), event => {
+    if (event.type === 'comment-changed') void refresh();
+  }, { onReady: refresh }, context);
+  useEffect(() => {
+    if (!active) return;
+    void refresh();
+    window.addEventListener('focus', refresh);
+    const timer = window.setInterval(refresh, 15_000);
+    return () => {
+      readGeneration.current += 1;
+      window.removeEventListener('focus', refresh);
+      window.clearInterval(timer);
+    };
+  }, [active, refresh]);
+
+  const save = async (target: PreviewCommentTarget, note: string, _attach: boolean, id?: string, parentId?: string) => {
+    if (!conversationId || target.filePath !== path) return null;
+    const saved = await upsertPreviewComment(taskId, conversationId, { target, note, id, parentId }, context);
+    if (saved) {
+      await refresh();
+    } else {
+      notifyToast({ message: t('project.previewCommentSaveFailed'), tone: 'error' });
+    }
+    return saved;
+  };
+
+  const count = countUnresolvedPreviewCommentThreads(comments, path);
+  if (!source || !conversationId) return <>
+    {children}
+    {active && actionsTarget && createPortal(<FileViewerCommentButton
+      className={`viewer-action viewer-comment-toggle od-tooltip${count ? '' : ' viewer-action-icon'}`} count={count}
+      aria-label={t('fileViewer.openComments')}
+      aria-busy={requested || undefined} disabled={requested}
+      onClick={() => setRequested(true)}
+    />, actionsTarget)}
+  </>;
+
+  return <div className={styles.commentViewer}>
+    <CollabProvider value={{
+      ...collab,
+      workspaceContext: context,
+      workspaceContextLoading: false,
+      projectResourceAuthority: 'workspace',
+      enabled: true,
+      isOwner: source.isOwner,
+      publishedVersion: version ?? null,
+    }}>
+      <FileViewer projectId={taskId} projectKind={source.projectKind} file={source.file}
+        isDeck={source.projectKind === 'slide_deck'} viewerOnly workspaceActive={active}
+        overviewComments={{ actionsTarget, publishedVersion: version }}
+        previewComments={comments} onSavePreviewComment={save}
+        onReplyPreviewComment={(comment, note) => save({
+          ...targetFromSnapshot(comment), anchoredVersion: comment.anchoredVersion,
+        }, note, false, undefined, comment.id)}
+        onRemovePreviewComment={async id => {
+          const removed = await deletePreviewComment(taskId, conversationId, id, context);
+          if (removed) {
+            await refresh();
+          } else {
+            notifyToast({ message: t('project.previewCommentSaveFailed'), tone: 'error' });
+          }
+          return removed;
+        }}
+        onChangeCommentStatus={async (id: string, status: PreviewCommentStatus) => {
+          if (!await patchPreviewCommentStatus(taskId, conversationId, id, status, context)) {
+            notifyToast({ message: t('project.previewCommentSaveFailed'), tone: 'error' });
+          }
+          await refresh();
+        }}
+        onReorderPreviewComment={async (id, sortKey) => {
+          if (!await patchPreviewCommentSortKey(taskId, conversationId, id, sortKey, context)) {
+            notifyToast({ message: t('project.previewCommentReorderFailed'), tone: 'error' });
+          }
+          await refresh();
+        }}
+      />
+    </CollabProvider>
+  </div>;
+}

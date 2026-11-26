@@ -260,6 +260,7 @@ function sameLocalCatalogScopes(left: unknown, right: unknown): boolean {
 }
 
 export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'templates' | 'status' | 'events' | 'ids' | 'telemetry' | 'appConfig' | 'agents' | 'validation' | 'collabSync'> {
+  onLocalCommentsChanged?: (projectId: string) => void;
   pluginScope?: {
     loadRegistry: (options: {
       workspaceId?: string | null;

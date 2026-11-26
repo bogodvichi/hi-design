@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeScrollbars } from '@open-design/components';
+import type { PreviewComment, PreviewCommentUpsertRequest } from '@open-design/contracts';
+import { fetchPreviewComments, upsertPreviewComment } from '../../src/providers/registry';
 import { OverviewContent, WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
 import { en } from '../../src/i18n/locales/en';
 import { createOverviewDemo } from './fixtures/workspace-overview-demo';
@@ -728,6 +730,110 @@ describe('connected project overview', () => {
   function connected(onOpenSource = vi.fn()) {
     return <I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="overview-live" onOpenSource={onOpenSource} /></I18nProvider>;
   }
+
+  it('uses the task comment panel and shares the referenced file comments in both directions', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member' });
+    const commentsUrl = '/api/projects/task/conversations/local-conversation/comments';
+    const html = '<html><body><h1 data-od-id="hero">Home</h1></body></html>';
+    const comments: PreviewComment[] = [];
+    const target = {
+      filePath: source.path, elementId: 'hero', selector: 'h1', label: 'Home', text: 'Home', htmlHint: '<h1>',
+      position: { x: 40, y: 30, width: 200, height: 100 },
+    };
+    const streams = new Set<EventTarget>();
+    class CommentEventSource extends EventTarget {
+      constructor() { super(); streams.add(this); }
+      close() { streams.delete(this); }
+    }
+    vi.stubGlobal('EventSource', CommentEventSource);
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const pathname = new URL(String(input), window.location.origin).pathname;
+      if (pathname === url) return Response.json({
+        items: [item], revision: 1, role: 'member', canEdit: false, folderSequence: 0,
+        sources: [{ ...source, publishedVersion: 3 }],
+      });
+      if (pathname === '/api/projects/task') return Response.json({ project: { id: 'task', name: source.conversation } });
+      if (pathname === '/api/projects/task/conversations') return Response.json({ conversations: [{ id: 'local-conversation' }] });
+      if (pathname === '/api/projects/task/files') return Response.json({
+        files: [{ name: source.path, kind: 'html', mime: 'text/html', size: html.length, mtime: source.updatedAt }],
+      });
+      if (pathname === '/api/projects/task/preview-url') return Response.json({
+        url: '/api/projects/task/preview/comment-scope/pages/index.html', file: source.path,
+        iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000,
+        csp: "script-src 'self' 'unsafe-inline'; sandbox allow-scripts",
+        publishedEntryRevision: { mtime: source.updatedAt, size: html.length }, publishedSource: html,
+      });
+      if (pathname.endsWith('/raw/pages/index.html') || pathname.endsWith('/files/pages/index.html')) return new Response(html);
+      if (pathname === commentsUrl) {
+        if (init?.method !== 'POST') return Response.json({ comments });
+        const body = JSON.parse(String(init.body)) as PreviewCommentUpsertRequest;
+        const comment = {
+          ...body.target, id: `comment-${comments.length + 1}`, projectId: 'task', conversationId: 'local-conversation',
+          note: body.note, status: 'open' as const, createdAt: Date.now(), updatedAt: Date.now(),
+          authorMemberId: context.workspaceMemberId, parentId: body.parentId,
+        };
+        comments.push(comment);
+        for (const stream of streams) stream.dispatchEvent(new MessageEvent('comment-changed', {
+          data: JSON.stringify({ type: 'comment-changed', projectId: 'task' }),
+        }));
+        return Response.json({ comment });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await upsertPreviewComment('task', 'local-conversation', { target, note: 'Existing task comment' }, context);
+    await upsertPreviewComment('task', 'local-conversation', {
+      target: { ...target, filePath: 'other.html' }, note: 'Other file comment',
+    }, context);
+    comments.push({ ...comments[0]!, id: 'resolved-comment', status: 'resolved' });
+    await upsertPreviewComment('task', 'local-conversation', {
+      target, note: 'Reply', parentId: comments[0]!.id,
+    }, context);
+    const actions = document.createElement('div');
+    const { container } = render(<I18nProvider initial="en">
+      <WorkspaceOverviewPanel workspaceId={context.workspaceId} workspaceContext={context} commentActionsTarget={actions} />
+    </I18nProvider>);
+    const toolbar = within(actions);
+    const open = await toolbar.findByRole('button', { name: 'Open comments (1)' });
+    expect(open.textContent).toBe('1');
+    expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === '/api/projects/task/files')).toBe(false);
+    await act(async () => {
+      await upsertPreviewComment('task', 'local-conversation', { target, note: 'Comment before opening' }, context);
+    });
+    await toolbar.findByRole('button', { name: 'Open comments (2)' });
+    fireEvent.click(open);
+    const panel = within(await screen.findByTestId('comment-side-panel'));
+    expect(await panel.findByText('Existing task comment')).toBeTruthy();
+    expect(panel.queryByText('Other file comment')).toBeNull();
+
+    await act(async () => {
+      await upsertPreviewComment('task', 'local-conversation', { target, note: 'New task comment' }, context);
+    });
+    expect(await panel.findByText('New task comment')).toBeTruthy();
+
+    const frame = await waitFor(() => {
+      const preview = container.querySelector<HTMLIFrameElement>('[data-testid="artifact-preview-frame"]');
+      expect(preview?.getAttribute('srcdoc')).toContain('data-od-id="hero"');
+      return preview!;
+    });
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { ...target, type: 'od:comment-target', style: {}, selectionKind: 'element' },
+      }));
+    });
+    fireEvent.change(await screen.findByTestId('comment-popover-input'), { target: { value: 'From overview' } });
+    fireEvent.click(screen.getByTestId('comment-popover-save'));
+    expect(await panel.findByText('From overview')).toBeTruthy();
+    expect(await fetchPreviewComments('task', 'local-conversation', context)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ filePath: source.path, elementId: 'hero', note: 'From overview' }),
+    ]));
+
+    fireEvent.click(toolbar.getByRole('button', { name: 'Close comments (4)' }));
+    expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+    expect(toolbar.getByRole('button', { name: 'Open comments (4)' }).textContent).toBe('4');
+  });
 
   it('loads source content, uses the referenced file base, and persists a rename across remount', async () => {
     let items = [item];

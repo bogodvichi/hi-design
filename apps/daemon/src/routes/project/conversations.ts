@@ -27,6 +27,7 @@ import {
 } from '../../db.js';
 
 export interface RegisterProjectConversationRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'conversations' | 'ids' | 'telemetry' | 'appConfig' | 'agents'> {
+  onLocalCommentsChanged?: (projectId: string) => void;
   /**
    * Threaded straight through to `registerProjectCommentRoutes` — a comment
    * has no workspace binding of its own, so it borrows its PARENT PROJECT's

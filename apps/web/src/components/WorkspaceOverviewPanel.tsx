@@ -4,6 +4,7 @@ import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Fi
 import { validOverviewPath, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
 import { previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
+import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
 import { useProjectFileEvents } from '../providers/project-events';
@@ -12,6 +13,7 @@ import { randomUUID } from '../utils/uuid';
 import { Icon, type IconName } from './Icon';
 import { OD_PREVIEW_KEEP_ALIVE, PooledIframe } from './IframeKeepAlivePool';
 import { CenteredLoader } from './Loading';
+import { OverviewFileComments } from './OverviewFileComments';
 import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { loadOverview, loadOverviewFiles, loadOverviewSourceNodes, overviewContentUrl, overviewSourceToView, saveOverview } from './workspace-overview-api';
 import { notifyToast } from './toast-context';
@@ -45,6 +47,7 @@ interface OverviewPanelProps {
   workspaceKind?: WorkspaceKind;
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
+  commentActionsTarget?: HTMLElement | null;
   onOpenSource?: (taskId: string, name: string, file?: string) => void;
   onRole?: (role: CollabMemberRole) => void;
 }
@@ -54,7 +57,7 @@ export function WorkspaceOverviewPanel(props: OverviewPanelProps) {
   return <ConnectedOverview key={scope} {...props} />;
 }
 
-function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, onOpenSource, onRole }: OverviewPanelProps) {
+function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, commentActionsTarget, onOpenSource, onRole }: OverviewPanelProps) {
   const t = useT();
   const [state, setState] = useState<WorkspaceOverviewResponse | null>(null);
   const [error, setError] = useState(false);
@@ -113,6 +116,7 @@ function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspac
 
   return <OverviewContent
     workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind}
+    commentActionsTarget={commentActionsTarget}
     active={active} workspaceContext={workspaceContext?.workspaceId === workspaceId && workspaceContext.role === state.role ? workspaceContext : null}
     data={{ items: state.items, folderSequence: state.folderSequence, sources: state.sources.map(overviewSourceToView), sourceNodes: [] }}
     canEdit={state.canEdit} canOpenSource={state.role !== 'guest'} onOpenSource={onOpenSource}
@@ -120,7 +124,7 @@ function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspac
   />;
 }
 
-export function OverviewContent({ workspaceId, workspaceName, workspaceKind, workspaceContext, active = true, data, canEdit, canOpenSource, onOpenSource, onCommit, loadCatalog }: OverviewPanelProps & {
+export function OverviewContent({ workspaceId, workspaceName, workspaceKind, workspaceContext, active = true, commentActionsTarget, data, canEdit, canOpenSource, onOpenSource, onCommit, loadCatalog }: OverviewPanelProps & {
   data: OverviewSession;
   canEdit: boolean;
   canOpenSource?: boolean;
@@ -145,6 +149,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
   const [menu, setMenu] = useState<{ item: OverviewItem; left: number; top: number } | null>(null);
   const [retainedPreview, setRetainedPreview] = useState<{ itemId: string; key: string; expiresAt: number } | null>(null);
   const [previewGeneration, setPreviewGeneration] = useState(0);
+  const [localCommentActions, setLocalCommentActions] = useState<HTMLDivElement | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuTrigger = useRef<HTMLElement | null>(null);
@@ -408,14 +413,30 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
             <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.owningTask')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource()}>{source.conversation}</Button></span>
             <span className={styles.metadataEntry}><span className={styles.metadataLabel}>{t('workspaceOverview.originalFileName')}</span><Button variant="link-text" className={styles.metadataLink} aria-disabled={source.taskId && !canOpenSource ? true : undefined} onClick={() => openSource(source.path)}>{source.name}</Button></span>
           </div>}
-          <Button variant="ghost" size="icon" className={`${styles.headerMore} od-tooltip`} aria-label={t('workspaceOverview.more', { name: previewItem.name })} title={t('nextStep.more')} data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom" aria-haspopup="menu" onClick={event => openMenu(previewItem, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
+          <div className={styles.previewActions}>
+            <div ref={setLocalCommentActions} />
+            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('workspaceOverview.more', { name: previewItem.name })} title={t('nextStep.more')} data-tooltip={t('nextStep.more')} data-tooltip-placement="bottom" aria-haspopup="menu" onClick={event => openMenu(previewItem, event.currentTarget)}><Icon name="more-horizontal" size={18} /></Button>
+          </div>
         </header>}
         <div className={styles.stage}>
-          {previews.map(preview => preview && <div key={preview.key} className={styles.livePreview} hidden={preview.key !== activePreview?.key}>
-            <OverviewLivePreview source={preview.source} url={overviewContentUrl(workspaceId, preview.itemId, preview.path)}
+          {previews.map(preview => {
+            if (!preview) return null;
+            const previewActive = preview.key === activePreview?.key;
+            const content = <OverviewLivePreview source={preview.source} url={overviewContentUrl(workspaceId, preview.itemId, preview.path)}
               context={workspaceContext} active={active && preview.key === activePreview?.key} generation={previewGeneration}
-              onRuntimeLoaded={expiresAt => setRetainedPreview({ itemId: preview.itemId, key: preview.key, expiresAt })} />
-          </div>)}
+              onRuntimeLoaded={expiresAt => setRetainedPreview({ itemId: preview.itemId, key: preview.key, expiresAt })} />;
+            const taskId = preview.source.taskId;
+            const commentTarget = commentActionsTarget ?? localCommentActions;
+            return <div key={preview.key} className={styles.livePreview} hidden={!previewActive}>
+              {preview.source.preview === 'html' && taskId && canOpenSource
+                && workspaceContext?.workspaceId === workspaceId && workspaceContext.memberStatus === 'active'
+                && workspaceContext.lifecycleState === 'active' && workspaceContext.role !== 'guest'
+                ? <OverviewFileComments key={workspaceIdentityCacheKey(workspaceContext)} taskId={taskId} path={preview.path}
+                    version={preview.source.publishedVersion} context={workspaceContext} actionsTarget={commentTarget}
+                    active={active && previewActive}>{content}</OverviewFileComments>
+                : content}
+            </div>;
+          })}
           {showPreview && !activePreview && (sourcePending ? <OverviewPreviewLoading />
             : source?.html ? <OverviewHtmlPreview key={source.id} html={source.html} name={source.name} />
             : source ? <div className={styles.document}><div className={styles.documentType}><Icon name={SOURCE_ICONS[source.kind]} size={22} />{sourceName(source.kind)}</div><h3>{source.name}</h3><pre>{source.text}</pre></div>
