@@ -16556,16 +16556,18 @@ async function openReviewListModal() {
     document.addEventListener('click', dismissOnOutsideClick, true);
     return () => document.removeEventListener('click', dismissOnOutsideClick, true);
   }, [activeCommentTargetVisible, boardMode, clearBoardComposer, commentCreateMode, workspaceActive]);
-  // Canvas anchors render from the same current-file/open set, constrained by
-  // the side panel's visible filters. Clear any active target when a sidebar
-  // update removes its anchor from that set.
+  // A resolved thread can still be opened from the resolved filter. Close the
+  // composer if the comment disappears or the default filter hides it.
   useEffect(() => {
     if (!boardMode || !activePreviewCommentId) return;
-    const stillVisible = allSideComments.some(
+    const activeComment = allSideComments.find(
       (comment) => comment.id === activePreviewCommentId,
     );
-    if (!stillVisible) clearBoardComposer();
-  }, [activePreviewCommentId, allSideComments, boardMode]);
+    const hiddenResolved = activeComment?.status === 'resolved'
+      && commentPanelVisibleCommentIds !== null
+      && !commentPanelVisibleCommentIds.has(activePreviewCommentId);
+    if (!activeComment || hiddenResolved) clearBoardComposer();
+  }, [activePreviewCommentId, allSideComments, boardMode, clearBoardComposer, commentPanelVisibleCommentIds]);
   useEffect(() => {
     if (!effectiveDeck || slideState == null || !boardMode) return;
     if (!activePreviewCommentId) return;
@@ -17288,10 +17290,19 @@ async function openReviewListModal() {
         fireCommentPopoverClick('send_to_chat');
         setSendingBoardBatch(true);
         try {
-          await onSendBoardCommentAttachments(
-            commentsToAttachments(selected),
-          );
-          setSelectedSideCommentIds(new Set());
+          const result = await onSendBoardCommentAttachments(commentsToAttachments(selected));
+          const completed = selected.filter((comment) => commentSendCompleted(result, comment.id));
+          if (completed.length === 0) return;
+          setSelectedSideCommentIds((current) => {
+            const next = new Set(current);
+            for (const comment of completed) next.delete(comment.id);
+            return next;
+          });
+          if (onRemovePreviewComment) {
+            for (const comment of completed) {
+              if (canDeleteComment(comment)) await onRemovePreviewComment(comment.id);
+            }
+          }
         } finally {
           setSendingBoardBatch(false);
         }
