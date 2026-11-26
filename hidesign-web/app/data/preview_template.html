@@ -635,7 +635,7 @@
         if (currentIframe) { currentIframe.remove(); currentIframe = null; }
         if (emptyState) { emptyState.style.display = 'none'; }
         var iframe = document.createElement('iframe');
-        if (LIVE_REVIEW) iframe.setAttribute('sandbox', 'allow-same-origin');
+        if (LIVE_REVIEW) iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin');
         iframe.addEventListener('load', function() {
           if (iframe !== currentIframe) return;
           if (commentStateObserver) commentStateObserver.disconnect();
@@ -678,7 +678,11 @@
           renderPageComments(iframe);
           scheduleCommentPinSync();
         });
-        iframe.srcdoc = file.content || file.path || '';
+        if (file.url) {
+          iframe.src = file.url;
+        } else {
+          iframe.srcdoc = file.content || file.path || '';
+        }
         iframeContainer.appendChild(iframe);
         currentIframe = iframe;
         if (activeItem) { activeItem.classList.remove('active'); }
