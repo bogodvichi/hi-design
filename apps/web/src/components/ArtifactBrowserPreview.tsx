@@ -137,6 +137,7 @@ export default function ArtifactBrowserPreview() {
         labels: {
           comments: t('chat.tabComments'),
           openComments: t('fileViewer.openComments'),
+          anchorUnavailable: t('chat.comments.anchorUnavailable'),
           closeComments: t('fileViewer.closeComments'),
           comment: t('chat.comments.comment'),
           placeholder: t('chat.comments.placeholder'),

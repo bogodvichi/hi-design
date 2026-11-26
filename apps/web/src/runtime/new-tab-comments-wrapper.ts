@@ -330,6 +330,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var hoveredCommentId = null;
     var focusRequest = null;
     var currentSlideIndex = null;
+    var currentPageId = null;
     var hiddenCommentIds = new Set();
     var selectedCommentIds = new Set();
     var currentTarget = null;
@@ -371,6 +372,14 @@ export function buildNewTabCommentsPreviewDocumentV2(
       }
       if (Array.isArray(value.interactionSteps) && value.interactionSteps.length <= 8) {
         position.interactionSteps = value.interactionSteps;
+      }
+      if (typeof value.pageId === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value.pageId)) {
+        position.pageId = value.pageId;
+        var point = value.pagePoint;
+        if (point && finite(point.x) && finite(point.y)
+          && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1) {
+          position.pagePoint = { x:point.x, y:point.y };
+        }
       }
       return position;
     }
@@ -552,14 +561,16 @@ export function buildNewTabCommentsPreviewDocumentV2(
       sendFrame("od:comment-watch-anchors", { comments:comments.filter(function(comment) {
         return !comment.parentId;
       }).map(function(comment) {
-        return { id:comment.id, elementId:comment.elementId, selector:comment.selector,
+        return { id:comment.id, elementId:comment.elementId, selector:comment.selector, htmlHint:comment.htmlHint,
+          pageId:comment.position.pageId, pagePoint:comment.position.pagePoint,
           interactionSteps:comment.position.interactionSteps };
       }) });
     }
     function sendCommentFocus(comment) {
       sendFrame("od:comment-focus", {
-        requestId:focusRequest, elementId:comment.elementId, selector:comment.selector,
+        requestId:focusRequest, elementId:comment.elementId, selector:comment.selector, htmlHint:comment.htmlHint,
         anchorOffset:{ x:comment.position.mx || 0, y:comment.position.my || 0 },
+        pageId:comment.position.pageId, pagePoint:comment.position.pagePoint,
         interactionSteps:comment.position.interactionSteps
       });
     }
@@ -572,11 +583,14 @@ export function buildNewTabCommentsPreviewDocumentV2(
       if (activeCommentId !== comment.id) editDraft = null;
       activeCommentId = comment.id;
       currentTarget = null;
+      setStatus("", false);
       activateTarget(comment);
       if (finite(comment.slideIndex) && comment.slideIndex !== currentSlideIndex) {
         sendFrame("od:slide", { action:"go", index:comment.slideIndex });
       }
-      if (!comment.elementId.startsWith("pin-") || comment.position.interactionSteps?.length) {
+      if (!comment.elementId.startsWith("file-comment-") && (!comment.elementId.startsWith("pin-")
+        || comment.position.interactionSteps?.length || comment.position.pageId || currentPageId
+        || hiddenCommentIds.has(comment.id))) {
         focusRequest = requestId();
         sendCommentFocus(comment);
       }
@@ -1036,7 +1050,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
       popover.toggleAttribute("data-comment-thread", Boolean(comment));
       if (!comment && activeCommentId) activeCommentId = null;
       var target = comment || currentTarget;
-      if (!commentMode || !target || (comment && hiddenCommentIds.has(comment.id))) {
+      if (!commentMode || !target || (target.position.pageId && target.position.pageId !== currentPageId)
+        || (comment && (hiddenCommentIds.has(comment.id) || !markerPosition(comment)))) {
         popover.hidden = true;
         return;
       }
@@ -1217,6 +1232,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
     }
     function markerPosition(comment) {
       var live = liveTargets[comment.elementId];
+      if (comment.position.pageId && (comment.position.pageId !== currentPageId
+        || live?.position.pageId !== currentPageId)) return null;
       var current = live && live.position ? live.position : comment.position;
       var position = {
         x:current.x,
@@ -1233,6 +1250,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     }
     function savedMarkerPoint(comment) {
       var position = markerPosition(comment);
+      if (!position) return null;
       return savedCommentHoverPoint(comment.position, position)
         || position.hoverPoint
         || { x:position.x, y:position.y };
@@ -1503,12 +1521,17 @@ export function buildNewTabCommentsPreviewDocumentV2(
         if (!activeComment) return;
         if (data.hidden) hiddenCommentIds.add(activeComment.id);
         else hiddenCommentIds.delete(activeComment.id);
+        if (data.anchorUnavailable && CONFIG.labels.anchorUnavailable) {
+          setStatus(CONFIG.labels.anchorUnavailable, true);
+        }
         var focused = safeTarget(data);
         if (focused) liveTargets[focused.elementId] = focused;
         render();
         return;
       }
       if (data.type === "od:comment-targets") {
+        var pageChanged = currentPageId !== (data.pageId || null);
+        currentPageId = data.pageId || null;
         if (Array.isArray(data.hiddenCommentIds)) hiddenCommentIds = new Set(data.hiddenCommentIds);
         else watchCommentAnchors();
         liveTargets = Object.create(null);
@@ -1519,7 +1542,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
           });
         }
         renderPins();
-        if (activeCommentId && hiddenCommentIds.has(activeCommentId) !== popover.hidden) renderPopover();
+        if (pageChanged || (activeCommentId && hiddenCommentIds.has(activeCommentId) !== popover.hidden)) renderPopover();
         else positionPopover();
         return;
       }

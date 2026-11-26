@@ -2902,6 +2902,7 @@ export const zhCN: Dict = {
   "chat.comments.nSelected": "已选择 {n} 个",
   "chat.comments.pin": "图钉",
   "chat.comments.addNote": "添加备注",
+  "chat.comments.anchorUnavailable": "无法在预览中定位这条评论",
   "chat.comments.savedToast": "评论已保存",
   "chat.comments.pinSavedToast": "图钉已保存",
   "chat.comments.pinAtCoords": "位于 {x}, {y}",

@@ -107,6 +107,7 @@ test('keeps the browser preview isolated while connecting conversation comments'
   const frame = await screen.findByTitle(file);
   await waitFor(() => expect(frame.getAttribute('srcdoc')).toContain('data-od-new-tab-comments'));
   expect(fetchPreviewComments).toHaveBeenCalledWith('task-1', 'conversation-1', null);
+  expect(frame.getAttribute('srcdoc')).toContain('"anchorUnavailable":"chat.comments.anchorUnavailable"');
   expect(frame.getAttribute('srcdoc')).toContain('sandbox="allow-scripts allow-downloads"');
   const wrapper = new DOMParser().parseFromString(frame.getAttribute('srcdoc')!, 'text/html');
   const artifact = new DOMParser().parseFromString(wrapper.querySelector('#preview')?.getAttribute('srcdoc') ?? '', 'text/html');

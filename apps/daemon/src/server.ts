@@ -10341,6 +10341,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         streamFormat,
         locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
+        htmlPrototypePages: sessionMode !== 'ask'
+          && (metadata?.kind === 'prototype' || effectiveCanonicalSkillId === 'od-default'),
       };
       return {
         prompt: composeSystemPrompt(systemPromptInputs),

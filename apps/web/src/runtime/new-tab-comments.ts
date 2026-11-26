@@ -4,7 +4,7 @@ import type {
   PreviewCommentStatus,
   PreviewCommentTarget,
 } from '@open-design/contracts';
-import { normalizePreviewCommentInteractionSteps } from '@open-design/contracts';
+import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor } from '@open-design/contracts';
 import { taskCommentPinNumbers } from '../comments';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 
@@ -40,6 +40,7 @@ const STYLE_KEYS: Array<keyof PreviewAnnotationStyle> = [
 export interface NewTabCommentLabels {
   comments: string;
   openComments: string;
+  anchorUnavailable?: string;
   closeComments: string;
   comment: string;
   placeholder: string;
@@ -246,7 +247,7 @@ function cleanPosition(value: unknown): PreviewCommentTarget['position'] | null 
   const width = cleanFiniteNumber(value.width, { min: 0, max: MAX_POSITION_EXTENT });
   const height = cleanFiniteNumber(value.height, { min: 0, max: MAX_POSITION_EXTENT });
   if (x === null || y === null || width === null || height === null) return null;
-  const position: PreviewCommentTarget['position'] = { x, y, width, height };
+  const position: PreviewCommentTarget['position'] = { x, y, width, height, ...normalizePreviewCommentPageAnchor(value) };
   if (value.mx !== undefined || value.my !== undefined) {
     const mx = cleanFiniteNumber(value.mx, { min: -MAX_POSITION_ABS, max: MAX_POSITION_ABS });
     const my = cleanFiniteNumber(value.my, { min: -MAX_POSITION_ABS, max: MAX_POSITION_ABS });

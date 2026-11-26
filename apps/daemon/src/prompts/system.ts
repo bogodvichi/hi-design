@@ -47,6 +47,7 @@ import { renderPanelPrompt } from './panel.js';
 import { defaultCritiqueConfig, type CritiqueConfig } from '@open-design/contracts/critique';
 import {
   composeOdNextStrategyRequestPromptV2,
+  HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE,
   executionProfileFromStreamFormat,
   SETTINGS_MEDIA_PROVIDERS_PATH,
   type ByokMediaDefaults,
@@ -677,6 +678,8 @@ export function resolvePromptCoreVariant(value: string | undefined): PromptCoreV
 }
 
 export interface ComposeInput {
+  /** Native runs only receive the page contract on HTML design tasks. */
+  htmlPrototypePages?: boolean;
   // Internal OD Next request-stage recipe. The daemon only constructs this
   // after verifying bundled provenance and the Applied Strategy Binding.
   // When present it is the whole stable system prompt; ordinary composition
@@ -834,6 +837,7 @@ export interface ComposeInput {
 
 export function composeSystemPrompt({
   odNextStrategyRecipe,
+  htmlPrototypePages,
   agentId,
   skillBody,
   skillName,
@@ -908,7 +912,8 @@ export function composeSystemPrompt({
     const runGuidance = streamFormat && streamFormat !== 'plain'
       ? NATIVE_RUN_GUIDANCE
       : '';
-    return [replyLanguage, runGuidance, skillPrompt].filter(Boolean).join('\n\n');
+    return [replyLanguage, runGuidance, skillPrompt, htmlPrototypePages ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '']
+      .filter(Boolean).join('\n\n');
   }
 
  // Slim core collapses the discovery layer + designer charter + their tail

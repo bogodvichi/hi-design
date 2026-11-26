@@ -90,7 +90,10 @@ describe('task comment pin numbers', () => {
 
   it('backfills saved roots in creation order without using their relay numbers', () => {
     const db = seededDb();
-    const interactionSteps = [{ kind: 'tab', selector: '#details', trigger: '#details-button' }];
+    const interactionSteps = [
+      { kind: 'tab', selector: '#details', trigger: '#details-button' },
+      { kind: 'dialog', selector: '#detail-dialog', contentKey: '19abc12' },
+    ];
     const first = upsertPreviewComment(db, 'project-1', 'conversation-1', {
       target: target({ position: { ...target().position, interactionSteps } }),
       note: 'First',

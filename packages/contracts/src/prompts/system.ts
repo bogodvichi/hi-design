@@ -41,6 +41,8 @@ import {
 } from './od-next-strategy.js';
 import { SETTINGS_MEDIA_PROVIDERS_PATH } from '../settings-nav.js';
 
+export { HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE } from './official-system.js';
+
 export const BASE_SYSTEM_PROMPT = OFFICIAL_DESIGNER_PROMPT;
 const ELEVENLABS_VOICE_PROMPT_OPTION_LIMIT = 100;
 const SEMANTIC_OUTPUT_FILE_NAMES = `## Semantic output file names
