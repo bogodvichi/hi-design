@@ -23,7 +23,7 @@ import {
   injectDeckStageFallback,
 } from '@open-design/contracts/runtime/deck-stage-fallback';
 import { buildNativeScrollbarsScript } from '@open-design/components';
-import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '@open-design/contracts';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN, type ProjectPreviewUrlResponse } from '@open-design/contracts';
 import {
   buildPreviewBaseHrefBridge,
   buildPreviewObservabilityBridge,
@@ -51,12 +51,14 @@ import {
 } from '../edit-mode/bridge';
 import { isApprovedFontStylesheetHref } from './deck-thumbnail-parser';
 import { buildPagePilotSnapshotBridge } from './page-pilot-snapshot';
+import { buildScopedModulePreloadLinks } from './preview-module-preloads';
 
 export type SrcdocOptions = {
   /** Product preview scrollbars, executed inside the existing opaque sandbox. */
   previewScrollbars?: boolean;
   deck?: boolean;
   baseHref?: string;
+  modulePreloadDependencies?: ProjectPreviewUrlResponse['modulePreloadDependencies'];
   initialSlideIndex?: number;
   hideDeckChrome?: boolean;
   deckClickNavigation?: boolean;
@@ -406,9 +408,13 @@ export function buildSrcdoc(
   // sanitized title as the default filename — one that Microsoft Teams will
   // accept. Only the title text changes; visible page content is untouched.
   const withSafeTitle = sanitizeTitleInDoc(wrapped);
+  const modulePreloads = options.previewObservability && !options.deck && options.baseHref
+    ? buildScopedModulePreloadLinks(withSafeTitle, options.baseHref, options.modulePreloadDependencies)
+    : '';
+  const withModulePreloads = modulePreloads ? injectAfterHeadOpen(withSafeTitle, modulePreloads) : withSafeTitle;
   const withScrollbars = options.previewScrollbars
-    ? injectAfterHeadOpen(withSafeTitle, `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`)
-    : withSafeTitle;
+    ? injectAfterHeadOpen(withModulePreloads, `<script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>`)
+    : withModulePreloads;
   const withOdIds = annotateMissingOdIds(withScrollbars);
   const withSourcePaths = options.editBridge ? annotateManualEditSourcePaths(withOdIds) : withOdIds;
   const withBase = options.baseHref ? injectBaseHref(withSourcePaths, options.baseHref) : withSourcePaths;

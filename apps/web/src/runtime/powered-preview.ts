@@ -21,6 +21,7 @@
 import { buildProjectPoweredFileUrl, type ProjectPreviewIsolationResponse, type ProjectPreviewUrlResponse, type WorkspaceCollabContext } from '@open-design/contracts';
 import { PREVIEW_URL_GUARD_MAX_HTML_BYTES } from '@open-design/contracts/runtime/preview-guards';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
+import { projectPreviewDocumentFromResponse, type ProjectPreviewBaseScope } from '../providers/registry';
 
 let isolationProbe: Promise<ProjectPreviewIsolationResponse | null> | null = null;
 
@@ -128,7 +129,7 @@ export type ApplicationPreview = {
 };
 
 export type ApplicationPreviewResolution =
-  | { status: 'unsupported' }
+  | { status: 'unsupported'; previewBase?: ProjectPreviewBaseScope }
   | { status: 'failed'; buildRequired: boolean; retainPrevious?: boolean }
   | { status: 'ready'; preview: ApplicationPreview; refreshing?: boolean; stale?: boolean };
 
@@ -159,7 +160,12 @@ export async function resolveApplicationPreview(taskId: string, file: string, pr
         ...(typeof code === 'string' && code.startsWith('PREVIEW_') ? { retainPrevious: true } : {}) };
     }
     const body = await response.json() as ProjectPreviewUrlResponse;
-    if (!body.application) return { status: 'unsupported' };
+    if (!body.application) {
+      const scoped = projectPreviewDocumentFromResponse(taskId, body);
+      if (!scoped) return { status: 'unsupported' };
+      const { documentUrl: _documentUrl, ...previewBase } = scoped;
+      return { status: 'unsupported', previewBase };
+    }
     const { url, baseHref, documentUrl } = body.application;
     const transport = new URL(url);
     const daemon = new URL(remoteOrigin ?? isolation!.baseOrigin!);

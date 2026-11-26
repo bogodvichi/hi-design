@@ -6,7 +6,7 @@ import path from 'node:path';
 import type { ProjectPreviewUrlResponse } from '@open-design/contracts';
 import express from 'express';
 import { expect, it, vi } from 'vitest';
-import { bindTaskDependency } from '../../src/artifacts/task-dependencies.js';
+import { bindTaskDependency, TaskDependencyError } from '../../src/artifacts/task-dependencies.js';
 import * as projectFiles from '../../src/projects.js';
 import { registerProjectFileRoutes } from '../../src/routes/project/index.js';
 
@@ -19,11 +19,12 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
   await writeFile(path.join(dir, 'index.html'), html);
   await writeFile(path.join(dir, 'vue.js'), dependency);
   const runtimeRoot = '.od-resources/fixed-hui';
-  const hui = 'export const hui = "pinned";';
+  const hui = 'import "./locale.js"; export const hui = "pinned";';
   await mkdir(path.join(dir, runtimeRoot), { recursive: true });
   await writeFile(path.join(dir, runtimeRoot, 'hui.js'), hui);
+  await writeFile(path.join(dir, runtimeRoot, 'locale.js'), 'export const locale = "pinned";');
   await writeFile(path.join(dir, runtimeRoot, 'private.js'), 'not in the runtime binding');
-  const metadata = { runtimeDependencies: [await bindTaskDependency(dir, runtimeRoot, ['hui.js'])] };
+  const metadata = { runtimeDependencies: [await bindTaskDependency(dir, runtimeRoot, ['hui.js', 'locale.js'])] };
   for (const id of taskIds.slice(1)) {
     await cp(dir, path.join(root, id), { recursive: true });
   }
@@ -42,6 +43,18 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
   }));
   let actor = 'account-1';
   const readFile = vi.fn(projectFiles.readProjectFile);
+  const recheckDependencies = vi.fn(async () => {});
+  const beginDependencies = () => {
+    const identity = actor;
+    return { recheck: recheckDependencies, assertIdentity: () => {
+      if (identity !== actor) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Dependency account changed');
+    } };
+  };
+  const checkDependencies = vi.fn(async () => {
+    const authority = beginDependencies();
+    await authority.recheck();
+    return authority;
+  });
   function resolveScope(taskId: string, scope: string) {
     const record = scopes.get(scope);
     return record?.taskId === taskId && record.expiresAt > Date.now() ? record : undefined;
@@ -60,7 +73,7 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
       getTeamProject: async (_workspace: string, taskId: string) => ({ resourceId: taskId }),
       pullResource,
     },
-    projectFiles: { ...projectFiles, readProjectFile: readFile }, documents: {}, artifacts: {},
+    projectFiles: { ...projectFiles, readProjectFile: readFile, checkTaskDependencyAccess: checkDependencies, beginTaskDependencyAccess: beginDependencies }, documents: {}, artifacts: {},
     projectPreviewScopes: {
       mint: (taskId: string, workspace: typeof context) => {
         const id = randomUUID();
@@ -79,8 +92,9 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
   if (!address || typeof address === 'string') throw new Error('Missing fixture address');
   const base = `http://127.0.0.1:${address.port}`;
   return {
-    base, dir, html, dependency, runtimeRoot, hui, readFile, pullResource, verifyAuthority, published, context,
+    base, dir, html, dependency, runtimeRoot, hui, readFile, pullResource, verifyAuthority, published, context, recheckDependencies,
     switchActor: () => { actor = 'account-2'; },
+    clearRuntimeBindings: () => { metadata.runtimeDependencies = []; },
     prepareUrl: (taskId: string) => `${base}/api/projects/${taskId}/preview-url?file=index.html&publishedVersion=3`,
     async close() {
       server.closeAllConnections();
@@ -89,6 +103,81 @@ async function startPublishedPreviewFixture(taskIds: string[]) {
     },
   };
 }
+
+it('checks dependency access once per immutable cached response and immediately honors revocation', async () => {
+  const fixture = await startPublishedPreviewFixture(['task']);
+  try {
+    const preview = await (await fetch(fixture.prepareUrl('task'))).json() as ProjectPreviewUrlResponse;
+    const url = fixture.base + preview.url.replace('index.html', 'vue.js');
+    fixture.recheckDependencies.mockClear();
+
+    expect(await (await fetch(url)).text()).toBe(fixture.dependency);
+    expect(fixture.recheckDependencies).toHaveBeenCalledTimes(1);
+
+    fixture.recheckDependencies.mockRejectedValueOnce(new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Dependency no longer shared'));
+    const revoked = await fetch(url);
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toEqual({ error: { code: 'DEPENDENCY_ACCESS_DENIED' } });
+  } finally {
+    await fixture.close();
+  }
+});
+
+it('serves ordinary scoped scripts after one live check and immediately honors revocation', async () => {
+  const fixture = await startPublishedPreviewFixture(['task']);
+  try {
+    const first = await fetch(fixture.base + '/api/projects/task/preview-url?file=index.html');
+    expect(first.status).toBe(200);
+    const preview = await first.json() as ProjectPreviewUrlResponse;
+    const url = fixture.base + preview.url.replace('index.html', 'vue.js');
+    fixture.recheckDependencies.mockClear();
+
+    expect(await (await fetch(url)).text()).toBe(fixture.dependency);
+    expect(fixture.recheckDependencies).toHaveBeenCalledTimes(1);
+
+    fixture.recheckDependencies.mockRejectedValueOnce(new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Dependency no longer shared'));
+    const revoked = await fetch(url);
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toEqual({ error: { code: 'DEPENDENCY_ACCESS_DENIED' } });
+  } finally {
+    await fixture.close();
+  }
+});
+
+it('returns same-scope preload URLs for verified static imports and drops hints for changed bytes', async () => {
+  const fixture = await startPublishedPreviewFixture(['task']);
+  try {
+    const { dir, runtimeRoot } = fixture;
+    await writeFile(path.join(dir, 'index.html'), '<script type="importmap">{"imports":{"hui":"./'
+      + runtimeRoot + '/hui.js"}}</script><script type="module" src="./vue.js"></script>');
+    const prepare = fixture.base + '/api/projects/task/preview-url?file=index.html&runtime=application';
+    const response = await fetch(prepare);
+    expect(response.status).toBe(200);
+    const preview = await response.json() as ProjectPreviewUrlResponse;
+    const href = (name: string) => preview.url.replace('index.html', runtimeRoot + '/' + name);
+    expect(preview.modulePreloadDependencies).toEqual([{ module: href('hui.js'), imports: [href('locale.js')] }]);
+
+    fixture.recheckDependencies.mockClear();
+    expect(await (await fetch(fixture.base + href('locale.js'))).text()).toBe('export const locale = "pinned";');
+    expect(fixture.recheckDependencies).toHaveBeenCalledTimes(1);
+    fixture.recheckDependencies.mockRejectedValueOnce(new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Dependency no longer shared'));
+    expect((await fetch(fixture.base + href('locale.js'))).status).toBe(403);
+    fixture.recheckDependencies.mockImplementationOnce(async () => fixture.switchActor());
+    expect((await fetch(fixture.base + href('locale.js'))).status).toBe(403);
+
+    await writeFile(path.join(dir, runtimeRoot, 'hui.js'), 'import "./private.js";');
+    const changed = await (await fetch(prepare)).json() as ProjectPreviewUrlResponse;
+    expect(changed.modulePreloadDependencies).toBeUndefined();
+    expect((await fetch(fixture.base + href('hui.js'))).status).toBe(409);
+
+    fixture.recheckDependencies.mockImplementationOnce(async () => fixture.clearRuntimeBindings());
+    const replaced = await fetch(fixture.base + href('locale.js'));
+    expect(replaced.status).toBe(409);
+    expect(await replaced.json()).toEqual({ error: { code: 'DEPENDENCY_CHANGED' } });
+  } finally {
+    await fixture.close();
+  }
+});
 
 it('shares the authorized published HTML and dependencies while rejecting local edits and a changed actor', async () => {
   const fixture = await startPublishedPreviewFixture(['task']);

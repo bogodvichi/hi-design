@@ -7,6 +7,7 @@ import { stageActiveSkill } from '../cwd-aliases.js';
 const MAX_FILES = 10_000;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+const DEPENDENCY_AUTHORITY_CONCURRENCY = 4;
 const HASH = /^[a-f0-9]{64}$/;
 const taskLocks = new Map<string, Promise<void>>();
 
@@ -54,14 +55,19 @@ export function beginTaskDependencyAccess(
   const assertIdentity = () => {
     if (readIdentity() !== identity) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'The resource account changed during this operation');
   };
-  const recheck = async () => {
+  const checkSource = async (source: TaskDependencySource) => {
+    let allowed: boolean;
+    try { allowed = signal ? await access.authorize(source, signal) : await access.authorize(source); }
+    catch { throw new TaskDependencyError('DEPENDENCY_AUTHORITY_UNAVAILABLE', 'Runtime resource authorization could not be checked'); }
     assertIdentity();
-    for (const source of sources.values()) {
-      let allowed: boolean;
-      try { allowed = signal ? await access.authorize(source, signal) : await access.authorize(source); }
-      catch { throw new TaskDependencyError('DEPENDENCY_AUTHORITY_UNAVAILABLE', 'Runtime resource authorization could not be checked'); }
+    if (!allowed) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Runtime resource access is no longer granted');
+  };
+  const distinctSources = [...sources.values()];
+  const recheck = async () => {
+    for (let offset = 0; offset < distinctSources.length; offset += DEPENDENCY_AUTHORITY_CONCURRENCY) {
       assertIdentity();
-      if (!allowed) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Runtime resource access is no longer granted');
+      const batch = distinctSources.slice(offset, offset + DEPENDENCY_AUTHORITY_CONCURRENCY);
+      await Promise.all(batch.map(checkSource));
     }
     assertIdentity();
   };

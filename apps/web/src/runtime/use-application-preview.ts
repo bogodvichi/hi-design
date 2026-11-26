@@ -55,10 +55,14 @@ export function useApplicationPreview(input: {
       else publish({ ...result, preview: { ...result.preview, expiresAt } });
     };
     const existing = latest.current;
+    // File-list discovery can finish after transport classification. It does
+    // not make an unsupported application transport available for this revision.
+    if (existing?.owner === owner && existing.result.status === 'unsupported'
+      && existing.identity.startsWith(`${owner}\0${revision}\0`)) return;
     if (existing?.identity === identity && existing.result.status === 'ready') publish(existing.result);
     else void resolve();
     return () => { cancelled = true; controller.abort(); clearTimeout(timer); };
-  }, [active, assetVersion, enabled, file, identity, owner, taskId, workspaceContext]);
+  }, [active, assetVersion, enabled, file, identity, owner, revision, taskId, workspaceContext]);
   // Unsupported origin capability does not change with a file revision. Keep
   // the established legacy transport while the next revision is checked.
   if (!enabled && !(classifying && state?.owner === owner && state.result.status === 'ready')) return null;

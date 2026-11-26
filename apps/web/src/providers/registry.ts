@@ -2360,6 +2360,7 @@ export function projectFileUrl(
 export interface ProjectPreviewBaseScope {
   href: string;
   expiresAt: number;
+  modulePreloadDependencies?: ProjectPreviewUrlResponse['modulePreloadDependencies'];
 }
 
 // Newer daemons return the authoritative scope expiry. During a rolling
@@ -2375,13 +2376,41 @@ function previewCapabilityHref(pathname: string): string {
   return new URL(pathname, runtimeHref).href;
 }
 
+export function projectPreviewDocumentFromResponse(
+  projectId: string,
+  body: ProjectPreviewUrlResponse,
+): (ProjectPreviewBaseScope & { documentUrl: string }) | null {
+  if (typeof body.url !== 'string' || !body.url.startsWith('/') || body.url.startsWith('//')) return null;
+  try {
+    const parsed = new URL(body.url, 'http://open-design.local');
+    const expectedPrefix = `/api/projects/${encodeURIComponent(projectId)}/preview/`;
+    if (!parsed.pathname.startsWith(expectedPrefix)) return null;
+    const directoryEnd = parsed.pathname.lastIndexOf('/') + 1;
+    if (directoryEnd <= expectedPrefix.length) return null;
+    const expiresAt = typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt)
+      ? body.expiresAt
+      : Date.now() + LEGACY_PREVIEW_SCOPE_REFRESH_MS;
+    return {
+      // The injected <base> needs an absolute URL in the Electron Blob transport.
+      href: previewCapabilityHref(parsed.pathname.slice(0, directoryEnd)),
+      expiresAt,
+      documentUrl: previewCapabilityHref(parsed.pathname + parsed.search),
+      ...(Array.isArray(body.modulePreloadDependencies) ? { modulePreloadDependencies: body.modulePreloadDependencies } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchProjectPreviewBaseHref(
   projectId: string,
   name: string,
   _workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<ProjectPreviewBaseScope | null> {
   const preview = await fetchProjectPreviewDocument(projectId, name);
-  return preview ? { href: preview.href, expiresAt: preview.expiresAt } : null;
+  if (!preview) return null;
+  const { documentUrl: _documentUrl, ...scope } = preview;
+  return scope;
 }
 
 export async function fetchProjectPreviewDocument(
@@ -2399,24 +2428,7 @@ export async function fetchProjectPreviewDocument(
     });
     if (!response.ok) return null;
     const body = (await response.json()) as ProjectPreviewUrlResponse;
-    if (typeof body.url !== 'string' || !body.url.startsWith('/')) return null;
-    const parsed = new URL(body.url, 'http://open-design.local');
-    const expectedPrefix = `/api/projects/${encodeURIComponent(projectId)}/preview/`;
-    if (!parsed.pathname.startsWith(expectedPrefix)) return null;
-    const directoryEnd = parsed.pathname.lastIndexOf('/') + 1;
-    if (directoryEnd <= expectedPrefix.length) return null;
-    const expiresAt = typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt)
-      ? body.expiresAt
-      : Date.now() + LEGACY_PREVIEW_SCOPE_REFRESH_MS;
-    return {
-      // Electron renders injected HTML from blob:od:// URLs. A root-relative
-      // <base> is ignored in a Blob document, leaving document.baseURI on the
-      // Blob and breaking lazy or script-created relative assets. Resolve the
-      // capability against the host document while it still has a real origin.
-      href: previewCapabilityHref(parsed.pathname.slice(0, directoryEnd)),
-      expiresAt,
-      documentUrl: previewCapabilityHref(parsed.pathname + parsed.search),
-    };
+    return projectPreviewDocumentFromResponse(projectId, body);
   } catch {
     return null;
   }

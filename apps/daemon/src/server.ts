@@ -517,7 +517,7 @@ import { buildDocumentPreview } from './document-preview.js';
 import { lintArtifact, renderFindingsForAgent } from './lint-artifact.js';
 import { loadCraftSections, resolveCraftRequirements } from './craft.js';
 import { skillCwdAliasSegment } from './cwd-aliases.js';
-import { bindStagedTaskDependency, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, stageTaskSkillDependency, TaskDependencyError, withTaskDependencyLock } from './artifacts/task-dependencies.js';
+import { beginTaskDependencyAccess, bindStagedTaskDependency, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, stageTaskSkillDependency, TaskDependencyError, withTaskDependencyLock } from './artifacts/task-dependencies.js';
 import { withTaskDependencyRecovery } from './artifacts/recover-task-dependency.js';
 import { taskRuntimeArchiveManifest } from './artifacts/task-dependency-archive.js';
 import { writeProjectManifest } from './project-locations.js';
@@ -8765,6 +8765,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     }, () => resolveProjectFilePath(root, id, name, metadata, taskDependencyAccess)),
     copyTaskDependencies: (source, target, dependencies) => copyTaskDependencies(source, target, dependencies,
       taskDependencyAccess, binding => recoverDirectoryDependency(source, binding)),
+    beginTaskDependencyAccess: (metadata?: ProjectMetadata | null) => beginTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
     checkTaskDependencyAccess: (metadata) => checkTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
     revokePreviewScope: (scope: string) => projectPreviewScopes.revoke(scope),
     acquireTaskDependency: async (task, request, signal, authorizeTask) => {

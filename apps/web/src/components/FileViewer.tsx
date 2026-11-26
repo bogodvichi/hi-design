@@ -257,6 +257,7 @@ import {
 } from './file-viewer-preview-assets';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
 import { useApplicationPreview } from '../runtime/use-application-preview';
+import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
 import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { saveTemplate } from '../state/projects';
@@ -8391,7 +8392,7 @@ function HtmlViewer({
   const [routingSourceFailureIdentity, setRoutingSourceFailureIdentity] = useState<string | null>(null);
   const [scopedSrcDocPreviewBase, setScopedSrcDocPreviewBase] = useState<{
     identity: string;
-    scope: ProjectPreviewBaseScope;
+    scope: ProjectPreviewBaseScope | null;
   } | null>(null);
   const activeSrcDocPreviewBaseRef = useRef<{
     identity: string;
@@ -10745,9 +10746,24 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const applicationPending = (applicationClassifying && applicationPreview === null)
     || (applicationCandidate && applicationResolution === null);
   const applicationFailed = applicationClassificationFailed || applicationResolution?.status === 'failed';
-  const livePreviewSource = applicationPreview?.source ?? (scopedRelativeAssetRefs && inlinedSource === null
-    ? null
-    : (inlinedSource ?? deckVisualSource));
+  const scopedModuleCandidate = useMemo(() => (
+    scopedRelativeAssetRefs && !effectiveDeck && !forceInline && !needsPowered && liveHtml === undefined
+    && routingSourceIdentity === currentSourceIdentity && routingHtmlSource !== null && !htmlHasAuthoredBase(routingHtmlSource)
+    && deckVisualSource !== null && !htmlHasRootRelativeProjectAssetRefs(deckVisualSource, null)
+    && canUseScopedModulePreview(deckVisualSource)
+  ), [scopedRelativeAssetRefs, effectiveDeck, forceInline, needsPowered, liveHtml,
+    routingSourceIdentity, currentSourceIdentity, routingHtmlSource, deckVisualSource]);
+  const usesScopedModuleAssets = scopedModuleCandidate && effectiveScopedSrcDocPreviewBase !== null;
+  const waitsForScopedModuleBase = scopedModuleCandidate && scopedSrcDocPreviewBase?.identity !== srcDocPreviewBaseIdentity;
+  const fallbackModuleScope = scopedModuleCandidate && applicationResolution?.status === 'unsupported'
+    ? applicationResolution.previewBase
+    : undefined;
+  const livePreviewSource = applicationPreview?.source ?? (
+    usesScopedModuleAssets ? deckVisualSource
+      : scopedRelativeAssetRefs && (waitsForScopedModuleBase || inlinedSource === null)
+        ? null
+        : inlinedSource ?? deckVisualSource
+  );
   const assetInliningSource = effectiveDeck ? deckVisualSource : source;
   // Annotation modes that should hold the preview still while open. Manual
   // Edit is handled by its own freeze just below; these are the non-edit
@@ -10883,6 +10899,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
   );
+  const usesPublishedSnapshot = publishedReadonly.pending || publishedReadonly.preview !== null;
   useEffect(() => {
     if (!workspaceActive) return;
     setPreviewAssetWarning(null);
@@ -10895,6 +10912,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // the preflight because browser-owned iframe requests cannot surface the
     // daemon's scoped raw-route refusal safely to the host UI.
     if (workspaceContext?.workspaceType !== 'team') return;
+    // Published snapshots read resources through their own scoped route.
+    if (usesPublishedSnapshot || usesScopedModuleAssets || waitsForScopedModuleBase) return;
     if (mode !== 'preview' || effectiveDeck) return;
     const s = routingHtmlSource;
     if (!s) return;
@@ -10903,27 +10922,25 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       .slice(0, HTML_PREVIEW_ASSET_PREFLIGHT_LIMIT);
     if (assetPaths.length === 0) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     const cacheBust = `${Math.round(file.mtime)}-${reloadKey}-${filesRefreshKey}`;
     void (async () => {
       for (const assetPath of assetPaths) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         try {
           const resp = await fetch(
             appendResourceQuery(
               projectRawUrl(projectId, assetPath, workspaceContext),
               `previewAssetCheck=${encodeURIComponent(cacheBust)}`,
             ),
-            workspaceContext
-              ? { headers: workspaceProjectHeaders(workspaceContext) }
-              : undefined,
+            { headers: workspaceProjectHeaders(workspaceContext), signal: controller.signal },
           );
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           if (resp.ok || resp.status === 404) continue;
           const body = await readPreviewAssetResponseBody(resp);
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           if (isBlockedPreviewAssetResponse(body)) {
-            if (!cancelled) setPreviewAssetWarning({ filePath: assetPath });
+            setPreviewAssetWarning({ filePath: assetPath });
             return;
           }
         } catch {
@@ -10934,9 +10951,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
     })();
 
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [
     effectiveDeck,
     file.mtime,
@@ -10947,6 +10962,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     projectId,
     reloadKey,
     routingHtmlSource,
+    usesPublishedSnapshot,
+    usesScopedModuleAssets,
+    waitsForScopedModuleBase,
     workspaceActive,
     workspaceContext,
   ]);
@@ -11030,8 +11048,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ) return;
     let cancelled = false;
     const identity = srcDocPreviewBaseIdentity;
-    void fetchProjectPreviewBaseHref(projectId, file.name).then((scope) => {
-      if (cancelled || !scope) return;
+    const previewScope = fallbackModuleScope && fallbackModuleScope.expiresAt > Date.now()
+      ? Promise.resolve(fallbackModuleScope)
+      : fetchProjectPreviewBaseHref(projectId, file.name);
+    void previewScope.then((scope) => {
+      if (cancelled) return;
+      if (!scope) {
+        setScopedSrcDocPreviewBase({ identity, scope: null });
+        return;
+      }
       const next = { identity, scope };
       activeSrcDocPreviewBaseRef.current = next;
       setScopedSrcDocPreviewBase(next);
@@ -11046,6 +11071,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     applicationFailed,
     authoredSrcDocBase,
     effectiveScopedSrcDocPreviewBase,
+    fallbackModuleScope,
     file.name,
     projectId,
     projectResourceReadBlocked,
@@ -11494,6 +11520,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setInlinedSource(null);
     if (useUrlLoadPreview) return;
     if (applicationPreview || applicationPending || applicationFailed) return;
+    // Local ES modules with a scoped base can load their own CSS and imports.
+    // Preserve the raw-asset fallback when a scope cannot be issued.
+    if (usesScopedModuleAssets || waitsForScopedModuleBase) return;
     if (!assetInliningSource) return;
     // Personal-project srcDoc previews already have a stable raw-file base,
     // so Chromium can resolve ordinary relative assets itself. Re-fetching
@@ -11536,6 +11565,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     projectRootAssetRefs,
     relativeProjectAssetRefs,
     scopedRelativeAssetRefs,
+    usesScopedModuleAssets,
+    waitsForScopedModuleBase,
     projectFilePathSet,
     workspaceContext,
   ]);
@@ -11568,6 +11599,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // postMessage. Pinning this build-time value prevents unrelated React
   // renders (slide state, toolbar state, comments) from changing srcdoc.
   const srcDocBaseHref = srcDocBaseSelectionRef.current.href;
+  const modulePreloadDependencies = effectiveScopedSrcDocPreviewBase?.href === srcDocBaseHref
+    ? effectiveScopedSrcDocPreviewBase.modulePreloadDependencies
+    : undefined;
   const latestSrcDocPreviewBaseHref =
     auxiliarySrcDocPreviewBase?.identity === srcDocPreviewBaseIdentity
       ? auxiliarySrcDocPreviewBase.href
@@ -11614,6 +11648,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           deck: effectiveDeck,
           previewScrollbars: true,
           baseHref: srcDocBaseHref,
+          modulePreloadDependencies,
           initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
           hideDeckChrome: effectiveDeck,
           selectionBridge: true,
@@ -11652,6 +11687,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       reloadKey,
       transportPreviewMeasurementDocumentEpoch,
       srcDocBaseHref,
+      modulePreloadDependencies,
     ],
   );
   // A retained file tab stays full-sized but transparent, so a newer srcDoc can

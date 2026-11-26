@@ -53,6 +53,7 @@ import {
   type CollabContextValue,
 } from '../../src/collab/collab-context';
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
+import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
 import { navigate } from '../../src/router';
 
 describe('settleManualEditExit', () => {
@@ -1640,6 +1641,78 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(document.body.contains(betaFrame)).toBe(true);
     expect(screen.getAllByTestId('retained-file-viewer')).toEqual(retainedAfterBeta);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens a loaded published preview from the iframe pool without probing raw assets', async () => {
+    const file = workspaceFile('index.html');
+    const source = '<html><body><script src="./app.js"></script>Published page</body></html>';
+    const cacheKey = `project-1\0${file.name}${publishedReadonlyPreview.PUBLISHED_READONLY_PREVIEW_KEY}scope:srcdoc`;
+    const preview = {
+      taskId: 'project-1',
+      url: '/api/projects/project-1/preview/scope/index.html',
+      version: 1,
+      expiresAt: Date.now() + 60_000,
+      entryRevision: file,
+      cacheKey,
+      document: { source, srcDoc: source },
+    };
+    vi.spyOn(publishedReadonlyPreview, 'usePublishedReadonlyPreview').mockReturnValue({
+      preview,
+      pending: false,
+    });
+    mockedFetchProjectFileText.mockResolvedValue(source);
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL) => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const workspaceContext = teamContext('workspace-a', 'member-a');
+
+    function Harness() {
+      const [tabsState, setTabsState] = useState<OpenTabsState>({
+        tabs: [file.name],
+        active: file.name,
+      });
+      return (
+        <IframeKeepAliveProvider>
+          <CollabProvider value={collabValue(workspaceContext)}>
+            <FileWorkspace
+              projectId="project-1"
+              projectKind="prototype"
+              files={[file]}
+              liveArtifacts={[]}
+              onRefreshFiles={vi.fn()}
+              isDeck={false}
+              tabsState={tabsState}
+              onTabsStateChange={setTabsState}
+            />
+          </CollabProvider>
+        </IframeKeepAliveProvider>
+      );
+    }
+
+    // jsdom lacks moveBefore. The live Electron check verifies that Chromium
+    // preserves the browsing context when the pooled element moves.
+    const moveBefore = vi.fn(function (this: HTMLElement, node: Node, before: Node | null) {
+      this.insertBefore(node, before);
+    });
+    Object.defineProperty(HTMLElement.prototype, 'moveBefore', { configurable: true, value: moveBefore });
+    try {
+      render(<Harness />);
+      const frame = await screen.findByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('Published page');
+      fireEvent.load(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      fireEvent.click(within(screen.getByRole('tab', { name: /index\.html/i })).getByRole('button', { name: /close tab/i }));
+      expect(screen.queryByRole('tab', { name: /index\.html/i })).toBeNull();
+      expect(frame.closest('.iframe-keep-alive-pool')).not.toBeNull();
+
+      const row = await screen.findByTestId('design-file-row-index.html');
+      fireEvent.click(within(row).getAllByRole('button')[0]!);
+
+      expect(await screen.findByTestId('artifact-preview-frame')).toBe(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      expect(fetchMock.mock.calls.some(args => String(args[0]).includes('previewAssetCheck'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'moveBefore');
+    }
   });
 
   it('evicts the fourth HTML tab without reattaching the three surviving preview frames', async () => {

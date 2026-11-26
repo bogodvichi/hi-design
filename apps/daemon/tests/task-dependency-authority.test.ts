@@ -20,6 +20,24 @@ it('checks current membership and the exact independently shared resource, retai
   expect(f.readResources).toHaveBeenCalledTimes(2);
 });
 
+it('shares overlapping checks for the same identity and source, then checks again after they settle', async () => {
+  const f = fixture();
+  type Directory = Awaited<ReturnType<typeof f.readDirectory>>;
+  let deliverDirectory!: (value: Directory) => void;
+  const directory = new Promise<Directory>(resolve => { deliverDirectory = resolve; });
+  f.readDirectory.mockReturnValue(directory);
+  const first = f.access.authorize(f.source);
+  const second = f.access.authorize(f.source);
+  const directoryReads = f.readDirectory.mock.calls.length;
+  deliverDirectory({ ok: true, items: [f.member] });
+  await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+  expect(directoryReads).toBe(1);
+
+  f.readResources.mockResolvedValueOnce('{"resources":[]}');
+  await expect(f.access.authorize(f.source)).resolves.toBe(false);
+  expect(f.readResources).toHaveBeenCalledTimes(2);
+});
+
 it('does not reuse a snapshot against another provider endpoint or profile with coincident resource ids', async () => {
   const f = fixture();
   expect(await f.access.authorize({ ...f.source, authorityId: 'b'.repeat(64) })).toBe(false);

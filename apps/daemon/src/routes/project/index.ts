@@ -27,8 +27,9 @@ import { resolveBuiltPreviewHtml, resolveBuiltPreviewDocument } from '../../arti
 import { prepareApplicationBuild } from '../../artifacts/application-build.js';
 import { prepareApplicationExport, type ApplicationExport } from '../../artifacts/application-export.js';
 import type { ApplicationPreviews } from '../../artifacts/application-preview.js';
-import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, TaskDependencyError } from '../../artifacts/task-dependencies.js';
-import { copyPreparedApplicationBuilds } from '../../projects.js';
+import { findBufferedPreviewRuntimeFile, findPreviewModulePreloadDependencies, readPinnedPreviewRuntimeFile } from '../../artifacts/preview-module-dependencies.js';
+import { assertDependencyWritable, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, TaskDependencyError, type beginTaskDependencyAccess } from '../../artifacts/task-dependencies.js';
+import { copyPreparedApplicationBuilds, mimeFor } from '../../projects.js';
 import { isTaskProcessPath } from '../../runtimes/task-process-context.js';
 import { renderProjectCover, selectProjectCoverEntry } from '../../artifacts/project-cover.js';
 import { createProjectCoverQueue } from '../../artifacts/project-cover-queue.js';
@@ -7193,6 +7194,8 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
   const checkDependencyAccess = (metadata?: ProjectMetadata | null) => ctx.projectFiles.checkTaskDependencyAccess
     ? ctx.projectFiles.checkTaskDependencyAccess(metadata)
     : checkTaskDependencyAccess(metadata?.runtimeDependencies);
+  const beginPreviewDependencyAccess: ((metadata?: ProjectMetadata | null) => ReturnType<typeof beginTaskDependencyAccess>) | undefined =
+    ctx.projectFiles.beginTaskDependencyAccess;
   const { buildDocumentPreview } = ctx.documents;
   const { validateArtifactManifestInput } = ctx.artifacts;
   const { projectPreviewScopes } = ctx;
@@ -7730,9 +7733,6 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     if (isTaskProcessPath(meta.name)) {
       return sendApiError(res, 403, 'PROCESS_FILE_NOT_RUNTIME', 'Process materials are not application runtime assets');
     }
-    await dependencyAuthority.recheck();
-    beforeSend?.(meta.mime);
-
     const isStreamed = meta.mime.startsWith('video/') || meta.mime.startsWith('audio/');
     const shouldStreamBody = isStreamed || !transformFile;
     // A transform (the Vite dev-entry -> dist/index.html substitution, or preview
@@ -7743,6 +7743,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     // keeps the fast mtime ETag with an early 304.
     const willSubstitute =
       !isStreamed && !!transformFile && /^text\/html(?:;|$)/i.test(meta.mime);
+    // Streaming and metadata-only 304 responses can send without the buffered
+    // read's completion check. Buffered responses already recheck after I/O.
+    if (shouldStreamBody || (revalidate && !willSubstitute)) await dependencyAuthority.recheck();
+    beforeSend?.(meta.mime);
 
     let currentEtag: string | null = null;
     if (revalidate && !willSubstitute) {
@@ -8584,8 +8588,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         sendApiError(res, 503, 'PREVIEW_SCOPE_NOT_FOUND', 'preview scope not found');
         return;
       }
-      /** @type {import('@open-design/contracts').ProjectPreviewUrlResponse} */
-      const body = {
+      const body: ProjectPreviewUrlResponse = {
         url: `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(meta.name)}`,
         file: meta.name,
         csp: projectPreviewCsp,
@@ -8656,6 +8659,19 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             void generateProjectCover(project.id, meta.name, Buffer.from(originalHtml), project)
               .then(digest => { if (!digest && preparedCoverEntries.get(project.id) === built.entry) preparedCoverEntries.delete(project.id); });
           }
+        }
+      }
+      if (!body.application && !project.metadata?.baseDir && /^text\/html(?:;|$)/i.test(meta.mime)) {
+        const modules = await findPreviewModulePreloadDependencies(
+          resolveProjectDir(PROJECTS_DIR, project.id, project.metadata), meta, project.metadata?.runtimeDependencies,
+        ).catch(() => []);
+        if (modules.length) {
+          dependencyAuthority.assertIdentity();
+          const scopedUrl = (name: string) =>
+            `/api/projects/${encodeURIComponent(project.id)}/preview/${scope}/${encodeProjectPathForUrl(name)}`;
+          body.modulePreloadDependencies = modules.map(entry => ({
+            module: scopedUrl(entry.module), imports: entry.imports.map(scopedUrl),
+          }));
         }
       }
       res.setHeader('Cache-Control', 'no-store');
@@ -8839,8 +8855,10 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
           sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
           return;
         }
-        const dependencyAuthority = await checkDependencyAccess(metadata);
         const cached = readonlySnapshots.get(binding.snapshotKey);
+        // Cached snapshot bytes are already integrity-checked. Verify live
+        // dependency access before serving them without a duplicate round.
+        const dependencyAuthority = cached ? null : await checkDependencyAccess(metadata);
         if (cached) touchReadonlySnapshot(binding.snapshotKey, cached);
         const snapshot = cached ?? await restoreReadonlySnapshot(projectId, scope, previewWorkspace, binding, metadata);
         if (!snapshot) {
@@ -8864,7 +8882,13 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
             snapshot.bytes += file.buffer.length;
           }
         }
-        await dependencyAuthority.recheck();
+        if (dependencyAuthority) await dependencyAuthority.recheck();
+        else await checkDependencyAccess(metadata);
+        const current = getProject(db, projectId);
+        if (!current || !hasPreviewAuthority(current.metadata)) {
+          sendApiError(res, 403, 'FORBIDDEN', 'Preview authority changed');
+          return;
+        }
         if (!file || !projectPreviewScopes.validate(projectId, scope)) {
           sendApiError(res, 404, 'FILE_NOT_FOUND', 'Preview file unavailable');
           return;
@@ -8876,6 +8900,46 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         }
         res.type(file.mime).send(applyUrlPreviewBridgesToHtml(file.buffer, file.mime, ['scroll', 'selection', 'snapshot', 'observability', 'scrollbars']));
         return;
+      }
+      const bindings: ProjectMetadata['runtimeDependencies'] = project.metadata?.runtimeDependencies;
+      if (beginPreviewDependencyAccess && !project.metadata?.baseDir && bindings?.some(binding => binding.kind === 'runtime')
+        && /\.(?:m?js|css)$/i.test(relPath)) {
+        const runtimeFile = findBufferedPreviewRuntimeFile(relPath, bindings);
+        const taskAsset = relPath.split('/').every(part => part && !part.startsWith('.')) && !relPath.includes('\\');
+        if (runtimeFile || taskAsset) {
+          const authority = beginPreviewDependencyAccess(project.metadata);
+          const expectedBindings = JSON.stringify(bindings);
+          // These reads only stage bytes. Recovery stays on the regular path,
+          // and we check the live grant immediately before sending any asset.
+          const readAsset = async (): Promise<Buffer | null> => {
+            if (runtimeFile) {
+              return readPinnedPreviewRuntimeFile(
+                resolveProjectDir(PROJECTS_DIR, project.id, project.metadata), relPath, runtimeFile,
+              );
+            }
+            const meta = await resolveProjectFilePath(PROJECTS_DIR, project.id, relPath, project.metadata);
+            if (meta.name !== relPath || meta.size > 2 * 1024 * 1024) return null;
+            const file = await readProjectFile(PROJECTS_DIR, project.id, relPath, project.metadata);
+            return file.name === relPath ? file.buffer : null;
+          };
+          const asset = await readAsset().then(buffer => ({ buffer }), (error: unknown) => ({ error }));
+          if ('error' in asset || asset.buffer) {
+            await authority.recheck();
+            authority.assertIdentity();
+            if ('error' in asset) throw asset.error;
+            const current = getProject(db, projectId);
+            if (!current || current.metadata?.baseDir || JSON.stringify(current.metadata?.runtimeDependencies) !== expectedBindings) {
+              throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Preview runtime binding changed');
+            }
+            if (!projectPreviewScopes.validate(project.id, scope)) {
+              sendApiError(res, 404, 'PREVIEW_SCOPE_NOT_FOUND', 'preview scope not found');
+              return;
+            }
+            setProjectPreviewHeaders(res);
+            res.type(mimeFor(relPath)).send(asset.buffer);
+            return;
+          }
+        }
       }
       await sendProjectFile(
         req,

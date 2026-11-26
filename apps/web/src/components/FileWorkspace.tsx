@@ -144,6 +144,7 @@ import {
   type PreviewCommentActivationRequest,
 } from './FileViewer';
 import { useIframeKeepAlivePool } from './IframeKeepAlivePool';
+import { PUBLISHED_READONLY_PREVIEW_KEY } from './published-readonly-preview';
 import { Icon, type IconName } from './Icon';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { FileSyncBadge, type FileSyncBadgeState } from '../collab/FileSyncBadge';
@@ -3396,15 +3397,26 @@ export function FileWorkspace({
     } else {
       for (const name of previous.names) {
         if (next.has(name)) continue;
+        const explicitlyClosed = !persistedTabs.includes(name)
+          && committedHtmlFileNames.has(name)
+          && closedTabsRef.current.some(tab => tab.id === name);
         iframeKeepAlivePool.evictMatching(
-          (entry) => entry.projectId === projectId && (
-            entry.fileName === name || entry.fileName.startsWith(`${name}:`)
-          ),
+          (entry) => {
+            if (entry.projectId !== projectId || !(entry.fileName === name || entry.fileName.startsWith(`${name}:`))) {
+              return false;
+            }
+            // A loaded published srcDoc can reattach under the same verified
+            // scope and file revision. Leave it in the bounded iframe pool.
+            return !(explicitlyClosed
+              && entry.fileName.startsWith(`${name}${PUBLISHED_READONLY_PREVIEW_KEY}`)
+              && entry.fileName.endsWith(':srcdoc')
+              && entry.element.dataset.odLoadedPreviewEpoch === entry.key);
+          },
         );
       }
     }
     previousMountedHtmlViewersRef.current = { projectId, names: next };
-  }, [iframeKeepAlivePool, mountedHtmlViewerNames.join('\0'), projectId]);
+  }, [committedHtmlFileNames, iframeKeepAlivePool, mountedHtmlViewerNames.join('\0'), persistedTabs, projectId]);
   const retainedNonHtmlViewerFileRef = useRef<{ projectId: string; fileName: string } | null>(null);
   if (activeViewerFile && activeViewerFile.kind !== 'html') {
     retainedNonHtmlViewerFileRef.current = { projectId, fileName: activeViewerFile.name };

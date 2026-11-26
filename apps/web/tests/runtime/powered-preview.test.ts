@@ -35,6 +35,21 @@ describe('application preview resolution', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the ordinary project scope returned by a daemon without application transport', async () => {
+    const href = 'http://127.0.0.1:17457/';
+    vi.stubGlobal('window', { location: { origin: 'http://127.0.0.1:17457', href } });
+    vi.stubGlobal('location', { href });
+    const expiresAt = Date.now() + 60_000;
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ supported: true, baseOrigin: 'http://127.0.0.1:17456' }))
+      .mockResolvedValueOnce(Response.json({ url: '/api/projects/task-1/preview/lease/pages/index.html', expiresAt }));
+    vi.stubGlobal('fetch', fetch);
+    expect(await resolveApplicationPreview('task-1', 'pages/index.html')).toEqual({
+      status: 'unsupported',
+      previewBase: { href: `${href}api/projects/task-1/preview/lease/pages/`, expiresAt },
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('uses only the platform-provisioned isolated origin for remote applications', async () => {
     vi.stubGlobal('window', { location: { origin: 'https://design.example.com', href: 'https://design.example.com/' } });
     const remote = 'https://od-preview-01234567890123456789012345678901.preview.example.net';

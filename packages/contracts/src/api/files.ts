@@ -230,6 +230,8 @@ export interface ProjectPreviewUrlResponse {
   expiresAt: number;
   /** Local entry revision verified against a published read-only snapshot. */
   publishedEntryRevision?: { mtime: number; size: number };
+  /** Scoped URLs for static runtime imports of an authored module entry. */
+  modulePreloadDependencies?: { module: string; imports: string[] }[];
   /** Optional task-isolated application transport; requested with runtime=application. */
   application?: {
     url: string;

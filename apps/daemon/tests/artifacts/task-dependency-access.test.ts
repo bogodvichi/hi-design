@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { bindTaskDependency, copyTaskDependencies, type TaskDependencyAccess } from '../../src/artifacts/task-dependencies.js';
+import { beginTaskDependencyAccess, bindTaskDependency, copyTaskDependencies, type TaskDependencyAccess } from '../../src/artifacts/task-dependencies.js';
 import { buildProjectArchive, createProjectArchiveStream, readProjectFile, resolveProjectFilePath } from '../../src/projects.js';
 
 const roots: string[] = [];
@@ -21,6 +21,24 @@ async function fixture() {
   const metadata = { runtimeDependencies: [binding] };
   return { root, cwd, binding, name: `${resource}/module.js`, metadata, state, access };
 }
+
+it('starts independent dependency checks together and waits for every grant', async () => {
+  const f = await fixture();
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const authorize = vi.fn()
+    .mockImplementationOnce(async () => { await pending; return true; })
+    .mockImplementationOnce(async () => { await pending; return false; });
+  const check = beginTaskDependencyAccess([
+    f.binding,
+    { source: { ...f.binding.source, resourceId: 'second-runtime' } },
+  ], { ...f.access, authorize });
+  const result = check.recheck();
+  const startedTogether = authorize.mock.calls.length;
+  release();
+  await expect(result).rejects.toMatchObject({ code: 'DEPENDENCY_ACCESS_DENIED' });
+  expect(startedTogether).toBe(2);
+});
 
 it('requires independent resource authority for registered source bytes across reads, streams, copies and ZIPs', async () => {
   const f = await fixture();
