@@ -599,6 +599,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
         {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
+            <div ref={setOverviewCommentActionsEl} />
             <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
               onClick={() => {
                 if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
@@ -608,7 +609,6 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
               onClose={() => setReviewWorkspaceId(null)} />}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
-            <div ref={setOverviewCommentActionsEl} />
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button
               variant="ghost"

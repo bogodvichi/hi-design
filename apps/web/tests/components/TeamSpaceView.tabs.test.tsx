@@ -181,6 +181,29 @@ describe('team space tab navigation', () => {
     expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
   });
 
+  it('orders comments, review and share before the fullscreen divider', async () => {
+    const defaultFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) !== '/api/hdw/api/workspaces/team-1/overview') return defaultFetch(input, init);
+      return Response.json({
+        items: [{ id: 'ref-1', kind: 'reference', parentId: null, name: 'Prototype', sourceId: 'source-1', linkedAt: 1 }],
+        sources: [{
+          id: 'source-1', taskId: 'task-1', conversation: 'Design task', name: 'index.html', path: 'index.html',
+          updated: false, updatedAt: 1, fileKind: 'html', preview: 'html',
+        }],
+        revision: 1, folderSequence: 0, role: 'owner', canEdit: true,
+      });
+    });
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+
+    await screen.findByRole('button', { name: 'Open comments' });
+    const controls = screen.getByRole('button', { name: 'Fullscreen' }).parentElement!;
+    expect(Array.from(controls.querySelectorAll('button, [role="separator"]'), element =>
+      element.getAttribute('aria-label') ?? element.getAttribute('role'),
+    )).toEqual(['Open comments', 'Start review', 'Share', 'separator', 'Fullscreen']);
+  });
+
   it('keeps the guest share action disabled and explains the minimum role without making a request', async () => {
     overviewRole = 'guest';
     window.history.replaceState(null, '', '/team/team-1/deliverables');
