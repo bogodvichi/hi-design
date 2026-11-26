@@ -1,5 +1,5 @@
 import type { Express, Request } from 'express';
-import type { WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type { TeamResourceScopeResolution } from './routes/team-resource-share.js';
 import type { SkillInfo } from './skills.js';
 import type { DesignSystemSummary } from './design-systems/index.js';
@@ -97,10 +97,24 @@ export interface RoutineDeps {
   routineService: RoutineRoutesService;
 }
 
+export interface PublishedProjectPreview {
+  snapshotKey: string;
+  actor: string;
+  role: WorkspaceCollabContext['role'];
+  entry: string;
+  version: number;
+}
+
+export interface ProjectPreviewWorkspace {
+  workspaceId: string;
+  workspaceMemberId: string;
+  publishedPreview?: PublishedProjectPreview;
+}
+
 export interface ProjectPreviewScopeDeps {
   mint: (
     projectId: string,
-    workspace?: { workspaceId: string; workspaceMemberId: string } | null,
+    workspace?: ProjectPreviewWorkspace | null,
     options?: { readonly ttlMs?: number },
   ) => string;
   revoke: (scope: string) => void;
@@ -114,7 +128,7 @@ export interface ProjectPreviewScopeDeps {
   resolve: (
     projectId: string,
     scope: string,
-  ) => { workspaceId: string; workspaceMemberId: string } | null | undefined;
+  ) => ProjectPreviewWorkspace | null | undefined;
 }
 
 export interface TelemetryDeps {
