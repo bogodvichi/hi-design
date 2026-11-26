@@ -87,14 +87,11 @@ const MEMBER_MIRROR_EXCLUDED_ENTRIES = [
  * `.env.local` file and a stray `.envrc` directory are equally unwelcome in a
  * member mirror.
  *
- * `deriveddata-` mirrors the owner-side rule (`isIgnoredProjectDirName` treats
- * any `deriveddata-*` name as hidden) and is directory-scoped for the same
- * reason the generated-tree names are: a regular file starting with that
- * prefix is ordinary project content. See
+ * See
  * {@link MEMBER_MIRROR_PUSH_EXCLUDED_ENTRIES} for the trailing-slash contract
  * and why it degrades safely on a Vela that predates it.
  */
-const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env', 'deriveddata-/'] as const;
+const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env'] as const;
 
 /**
  * Every entry name a `vela resource push` snapshot skips.
@@ -106,16 +103,14 @@ const MEMBER_MIRROR_EXCLUDED_PREFIXES = ['.env', 'deriveddata-/'] as const;
  *   (credentials, tool state, HiDesign private bookkeeping). These must
  *   never leave the author's machine whether they are a file, a directory, or
  *   a symlink, so they are sent bare and match any entry of that name.
- * - {@link IGNORED_PROJECT_DIR_NAMES} — generated/installed/cache trees the
- *   owner's own file list already hides. The owner hides them as DIRECTORIES
- *   only (`collectFiles` consults `shouldSkipDir` inside its `isDirectory()`
- *   branch), so a bare name here would over-match: a project holding a regular
- *   file called `target` or `out` would have it silently dropped from every
- *   member mirror while the owner still sees it. These are therefore sent with
- *   a trailing slash, the directory-only form.
+ * - {@link IGNORED_PROJECT_DIR_NAMES} — exact hidden/generated/cache trees
+ *   the owner's own file list already hides. The owner hides these as
+ *   DIRECTORIES only (`collectFiles` consults `shouldSkipDir` inside its
+ *   `isDirectory()` branch), so a bare non-secret name would over-match. These
+ *   are therefore sent with a trailing slash, the directory-only form.
  *
  * The trailing slash is also the compatibility seam. A Vela build that does
- * not yet understand it compares `"dist/"` against entry names that never
+ * not yet understand it compares `".cache/"` against entry names that never
  * contain a slash, so the rule matches nothing and the tree is published in
  * full — the pre-optimization payload, never a missing file. Once the CLI
  * understands the form, the same push starts skipping those directories with

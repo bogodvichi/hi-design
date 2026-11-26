@@ -60,9 +60,13 @@ export function makeIgnored(rootDir: string): ProjectWatchIgnored {
     // with followSymlinks disabled. Reject them in the shared predicate too so
     // a project watcher never observes files outside its selected root.
     if (stats?.isSymbolicLink()) return true;
-    return rel.split(/[\\/]/).some((seg) => {
+    const segments = rel.split(/[\\/]/);
+    return segments.some((seg, index) => {
       const normalized = seg.toLowerCase();
-      return WATCHER_ONLY_IGNORE_NAMES.has(normalized) || isIgnoredProjectDirName(normalized);
+      if (WATCHER_ONLY_IGNORE_NAMES.has(normalized) || isIgnoredProjectDirName(normalized)) return true;
+      const isDotDirectorySegment = normalized.startsWith('.')
+        && (index < segments.length - 1 || stats?.isDirectory() === true);
+      return isDotDirectorySegment;
     });
   };
 }

@@ -207,9 +207,8 @@ export async function listFiles(projectsRoot, projectId, opts = {}) {
   const metadata = opts?.metadata;
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const out = [];
-  // Skip generated dependency/build trees for all project roots. Standard OD
-  // projects can contain framework installs too; surfacing package HTML like
-  // node_modules/tslib/*.html as artifacts produces blank previews.
+  // Skip hidden trees and node_modules for all project roots; conventional
+  // build/install output stays visible unless it is stored in one of those.
   await collectFiles(dir, '', out, isIgnoredProjectDirName, dir);
   // Newest first — matches the visual order users expect after generating.
   out.sort((a, b) => b.mtime - a.mtime);

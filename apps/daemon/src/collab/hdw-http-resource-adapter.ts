@@ -61,7 +61,7 @@ const EXCLUDED_ENTRIES = new Set([
   'terraform.tfstate.backup',
 ]);
 
-const EXCLUDED_PREFIXES = ['.env', 'deriveddata-/'];
+const EXCLUDED_PREFIXES = ['.env'];
 
 function shouldSkipEntry(name: string, isDirectory: boolean): boolean {
   if (EXCLUDED_ENTRIES.has(name)) return true;
