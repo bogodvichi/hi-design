@@ -127,7 +127,7 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
   if (!source || !conversationId) return <>
     {children}
     {active && actionsTarget && createPortal(<FileViewerCommentButton
-      className={`viewer-action viewer-comment-toggle od-tooltip${count ? '' : ' viewer-action-icon'}`} count={count}
+      className="viewer-action viewer-comment-toggle od-tooltip" count={count}
       aria-label={t('fileViewer.openComments')}
       aria-busy={requested || undefined} disabled={requested}
       onClick={() => setRequested(true)}

@@ -89,10 +89,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
     #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; font-size:12px; line-height:1; cursor:pointer; }
     #comments-toggle svg { display:block; width:20px; height:20px; flex-shrink:0; }
     #comments-count { font-variant-numeric:tabular-nums; }
-    .panel { position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg); box-shadow:none; }
+    .panel { --comment-panel-inset:12px; position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg); box-shadow:none; }
     .panel:not([hidden]) { display:flex; flex-direction:column; }
     .panel[data-moved] { height:min(100%,540px); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow-lg); }
-    .panel-head { cursor:grab; touch-action:none; user-select:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; border-bottom:1px solid var(--content-divider); }
+    .panel-head { cursor:grab; touch-action:none; user-select:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px var(--comment-panel-inset); border-bottom:1px solid var(--content-divider); }
     .panel-heading { display:flex; flex-direction:column; gap:2px; min-width:0; }
     .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:14px; font-weight:600; line-height:125%; }
     .panel-title svg { width:15px; height:15px; flex:0 0 auto; }
@@ -101,7 +101,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .panel-close { display:inline-flex; width:26px; height:26px; flex:0 0 auto; align-items:center; justify-content:center; padding:0; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-muted); cursor:pointer; }
     .panel-close:hover { border-color:var(--border); background:var(--bg-subtle); color:var(--text); }
     .panel-close svg { width:14px; height:14px; }
-    .panel-controls { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:7px 10px; }
+    .panel-controls { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:7px var(--comment-panel-inset); }
     .panel-search { display:inline-flex; min-width:0; min-height:30px; flex:1 1 auto; align-items:center; gap:6px; padding:0 8px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg); }
     .panel-search-icon { display:inline-flex; flex:0 0 auto; align-items:center; color:var(--text-muted); }
     .panel-search-icon svg { width:15px; height:15px; }
@@ -120,10 +120,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .panel-menu button svg { width:14px; height:14px; visibility:hidden; }
     .panel-menu button[aria-current="true"] svg { visibility:visible; }
     .panel-menu-sep { display:block; height:1px; margin:4px 0; background:var(--border); }
-    .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; min-height:30px; padding:6px 12px; border-bottom:1px solid var(--content-divider); color:var(--text-muted); font-size:11px; }
-    .panel-status { flex:0 0 auto; margin:8px 12px 0; padding:6px 8px; border-radius:var(--radius-sm); background:var(--bg-subtle); font-size:12px; }
+    .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; min-height:30px; padding:6px var(--comment-panel-inset); border-bottom:1px solid var(--content-divider); color:var(--text-muted); font-size:11px; }
+    .panel-status { flex:0 0 auto; margin:8px var(--comment-panel-inset) 0; padding:6px 8px; border-radius:var(--radius-sm); background:var(--bg-subtle); font-size:12px; }
     .panel-status:empty { display:none; }
-    .list { flex:1 1 auto; min-height:0; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
+    .list { flex:1 1 auto; min-height:0; overflow-y:auto; padding-block:12px; display:flex; flex-direction:column; gap:8px; }
     .empty { padding:28px 8px; text-align:center; color:var(--text-muted); font-size:13px; }
     .comment-card { position:relative; border:1px solid var(--border-soft); border-radius:var(--radius); color:var(--text); cursor:pointer; }
     .comment-card-header { display:flex; min-width:0; align-items:center; gap:8px; }
@@ -133,10 +133,10 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-card-time { flex:0 0 auto; color:var(--text-muted); font-size:11px; white-space:nowrap; }
     .comment-card-copy { color:var(--text); font-size:13px; line-height:1.45; }
     .comment-card-footer { display:flex; min-width:0; min-height:24px; align-items:center; gap:8px; }
-    .comment-card-anchor { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); font-size:11px; }
-    .comment-card-replies { display:inline-flex; flex-shrink:0; align-items:center; gap:4px; color:var(--text-muted); font-size:11px; white-space:nowrap; }
+    .comment-card-anchor { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .comment-card-replies { display:inline-flex; flex-shrink:0; align-items:center; gap:4px; white-space:nowrap; }
     .comment-card-replies svg { width:12px; height:12px; }
-    .comment-selection { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-top:1px solid var(--border); }
+    .comment-selection { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:8px var(--comment-panel-inset); border-top:1px solid var(--content-divider); }
     .comment-selection[hidden] { display:none; }
     button:disabled { cursor:not-allowed; opacity:.45; }
     .pins { position:absolute; inset:0; pointer-events:none; }
@@ -254,7 +254,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
         </div>
       </section>
     </section>
-    <aside class="panel" id="panel" hidden>
+      <aside class="panel" id="panel" data-comment-panel hidden>
       <header class="panel-head">
         <div class="panel-heading">
           <div class="panel-title">
@@ -277,7 +277,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       </div>
       <div class="panel-summary"><span id="visible-comment-count"></span></div>
       <div class="panel-status" id="status" role="status" aria-live="polite"></div>
-      <div class="list" id="comment-list"></div>
+        <div class="list" id="comment-list" data-comment-list></div>
       <div class="comment-selection" id="comment-selection" hidden></div>
     </aside>
   </main>
@@ -319,7 +319,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var commentMode = false;
     var searchQuery = "";
     var sortMode = "newest";
-    var filterShowResolved = false;
+    var resolvedOnly = false;
     var filterRelatedToMe = false;
     var sortMenuOpen = false;
     var connected = false;
@@ -522,7 +522,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       var currentMemberId = normalizedMemberId(CONFIG.currentMemberId);
       return topLevel().filter(function(comment) {
         if (!commentMatchesSearch(comment, query)) return false;
-        if (!filterShowResolved && comment.status === "resolved") return false;
+        if ((comment.status === "resolved") !== resolvedOnly) return false;
         if (comment.filePath !== CONFIG.filePath) return false;
         if (filterRelatedToMe && currentMemberId && !commentIsRelatedToCurrentMember(comment, currentMemberId)) return false;
         return true;
@@ -1101,8 +1101,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
     }
     function renderList() {
       listEl.textContent = "";
-      renderSelection();
       var visible = visibleComments();
+      renderSelection(visible);
       visibleCommentCount.textContent = String(CONFIG.labels.nComments || "{n}").replace("{n}", String(visible.length));
       if (!visible.length) {
         listEl.appendChild(el("div", "empty", CONFIG.labels.empty));
@@ -1157,12 +1157,13 @@ export function buildNewTabCommentsPreviewDocumentV2(
           }
           var select = el("input");
           select.type = "checkbox";
+          select.setAttribute("data-comment-checkbox", "");
           select.checked = selectedCommentIds.has(comment.id);
           select.setAttribute("aria-label", CONFIG.labels.select);
           select.addEventListener("change", function() {
             if (select.checked) selectedCommentIds.add(comment.id);
             else selectedCommentIds.delete(comment.id);
-            renderSelection();
+            renderSelection(visible);
           });
           actions.appendChild(select);
         }
@@ -1173,13 +1174,13 @@ export function buildNewTabCommentsPreviewDocumentV2(
         var footer = el("footer", "comment-card-footer");
         var metadata = [comment.taskPinNumber ? "#" + comment.taskPinNumber : "", comment.filePath, comment.targetType].filter(Boolean).join(" · ");
         var anchor = el("span", "comment-card-anchor", metadata);
-        anchor.setAttribute("data-comment-card-meta", "");
+        anchor.setAttribute("data-comment-meta", "");
         anchor.title = metadata;
         footer.appendChild(anchor);
         var replyCount = repliesFor(comment).length;
         if (replyCount) {
           var replies = el("span", "comment-card-replies");
-          replies.setAttribute("data-comment-card-meta", "");
+          replies.setAttribute("data-comment-meta", "");
           replies.innerHTML = iconSvg("message");
           replies.appendChild(el("span", "", String(CONFIG.labels.nReplies || "{n}").replace("{n}", String(replyCount))));
           footer.appendChild(replies);
@@ -1210,13 +1211,17 @@ export function buildNewTabCommentsPreviewDocumentV2(
         setStatus("", false);
       });
     }
-    function renderSelection() {
+    function renderSelection(visible) {
       selectionBar.replaceChildren();
-      var ids = Array.from(selectedCommentIds).filter(function(id) { return findComment(id)?.canSend; });
+      var ids = visible.filter(function(comment) {
+        return comment.canSend && selectedCommentIds.has(comment.id);
+      }).map(function(comment) { return comment.id; });
       selectionBar.hidden = !ids.length;
       if (!ids.length) return;
       var count = String(CONFIG.labels.nSelected || "{n}").replace("{n}", String(ids.length));
-      selectionBar.appendChild(el("span", "", count));
+      var label = el("span", "", count);
+      label.setAttribute("data-comment-selection-count", "");
+      selectionBar.appendChild(label);
       var send = createHeaderAction("chat", CONFIG.labels.sendToChat, function() { sendComments(ids); });
       send.disabled = Object.keys(busy).length > 0;
       selectionBar.appendChild(send);
@@ -1333,8 +1338,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
       separator.setAttribute("role", "separator");
       sortMenu.appendChild(separator);
       addSortMenuItem(CONFIG.labels.showCurrentPage, "menuitemcheckbox", true, null, true);
-      addSortMenuItem(CONFIG.labels.filterResolved, "menuitemcheckbox", filterShowResolved, function() {
-        filterShowResolved = !filterShowResolved;
+      addSortMenuItem(CONFIG.labels.filterResolved, "menuitemcheckbox", resolvedOnly, function() {
+        resolvedOnly = !resolvedOnly;
         sortMenuOpen = false;
         render();
       });

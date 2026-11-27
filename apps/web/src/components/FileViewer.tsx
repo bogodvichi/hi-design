@@ -4772,10 +4772,9 @@ export function CommentSidePanel({
     currentFilePath && commentPagePaths?.has(currentFilePath) && commentPagePaths.size > 1,
   );
   const showMultiplePages = canShowMultiplePages && pageScope === 'multiple';
-  const [filterShowResolved, setFilterShowResolved] = useState(false);
+  const [resolvedOnly, setResolvedOnly] = useState(false);
   const [filterRelatedToMe, setFilterRelatedToMe] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [replyEditorId, setReplyEditorId] = useState<string | null>(null);
   const [replyDraftById, setReplyDraftById] = useState<Record<string, string>>({});
   const [localRepliesById, setLocalRepliesById] = useState<Record<string, Array<{
@@ -4798,7 +4797,6 @@ export function CommentSidePanel({
   }, [replySource]);
   const sortMenuRef = useRef<HTMLSpanElement | null>(null);
   const sortMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const notifMenuRef = useRef<HTMLSpanElement | null>(null);
   const { resolve: resolveCommentAuthor } = useTeamMembers(currentUser);
   const commentNumbers = useMemo(() => taskCommentPinNumbers(replySource), [replySource]);
   const scopedComments = useMemo(() => comments.filter((comment) => (
@@ -4827,11 +4825,7 @@ export function CommentSidePanel({
     if (q) {
       list = list.filter((c) => commentMatchesSearch(c, q, resolveCommentAuthor));
     }
-    // "Show resolved" is off by default: hide resolved comments unless the
-    // user explicitly opts in.
-    if (!filterShowResolved) {
-      list = list.filter((c) => c.status !== 'resolved');
-    }
+    list = list.filter((comment) => (comment.status === 'resolved') === resolvedOnly);
     // "Related to me": author is the current user, or the current user has
     // replied to this comment thread.
     if (filterRelatedToMe && currentMemberId) {
@@ -4856,7 +4850,7 @@ export function CommentSidePanel({
   }, [
     scopedComments,
     searchQuery,
-    filterShowResolved,
+    resolvedOnly,
     filterRelatedToMe,
     replySource,
     sortMode,
@@ -4890,9 +4884,9 @@ export function CommentSidePanel({
     unresolved: t('chat.comments.unresolved', { n: unresolvedCount }),
   });
   const canSend = canSendComment ?? (() => true);
-  const sendableIds = scopedComments.filter(canSend).map((comment) => comment.id);
-  const scopedSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
-  const selectedCount = scopedSelectedIds.size;
+  const sendableIds = filteredComments.filter(canSend).map((comment) => comment.id);
+  const visibleSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
+  const selectedCount = visibleSelectedIds.size;
   const allSelected = sendableIds.length > 0 && selectedCount === sendableIds.length;
   const commentsLabel = t('chat.tabComments');
   const closePanelLabel = onDismiss ? t('fileViewer.closeComments') : t('preview.hideSidebar', { label: commentsLabel });
@@ -4903,20 +4897,16 @@ export function CommentSidePanel({
   const pendingToggleFocusRef = useRef<'collapsed' | 'expanded' | null>(null);
   const panelId = useId();
 
-  // Close sort/notif menus on outside click.
   useEffect(() => {
-    if (!sortMenuOpen && !notifMenuOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (sortMenuOpen && sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+    if (!sortMenuOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(event.target as Node)) {
         setSortMenuOpen(false);
       }
-      if (notifMenuOpen && notifMenuRef.current && !notifMenuRef.current.contains(e.target as Node)) {
-        setNotifMenuOpen(false);
-      }
     };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [sortMenuOpen, notifMenuOpen]);
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [sortMenuOpen]);
 
   const handleDragStart = (event: ReactDragEvent<HTMLButtonElement>, comment: PreviewComment) => {
     if (!canReorder) return;
@@ -5016,6 +5006,7 @@ export function CommentSidePanel({
       ref={panelRef}
       id={panelId}
       className="comment-side-panel"
+      data-comment-panel=""
       data-testid="comment-side-panel"
       aria-label={commentsLabel}
       onKeyDown={(event) => {
@@ -5113,12 +5104,12 @@ export function CommentSidePanel({
              </button>
              <button
                type="button"
-                className={filterShowResolved ? 'selected' : ''}
+                className={resolvedOnly ? 'selected' : ''}
                role="menuitemcheckbox"
-                aria-checked={filterShowResolved}
-                aria-current={filterShowResolved}
+                aria-checked={resolvedOnly}
+                aria-current={resolvedOnly}
                onClick={() => {
-                  setFilterShowResolved((v) => !v);
+                  setResolvedOnly((v) => !v);
                  setSortMenuOpen(false);
                }}
              >
@@ -5142,25 +5133,15 @@ export function CommentSidePanel({
             </div>
           ) : null}
         </span>
-        <span className="comment-tool-control" ref={notifMenuRef}>
-          <button
-            type="button"
-            aria-label={t('chat.comments.notificationSettings')}
-            aria-haspopup="menu"
-            aria-expanded={notifMenuOpen}
-            onClick={() => setNotifMenuOpen((v) => !v)}
-          >
-            <Icon name="bell" size={17} />
-          </button>
-        </span>
       </div>
       <div className="comment-selection-toolbar">
         <label>
           <input
             type="checkbox"
+            data-comment-checkbox=""
             aria-label={t('chat.comments.selectAll')}
             checked={allSelected}
-            disabled={filteredComments.length === 0 || sendableIds.length === 0}
+            disabled={sendableIds.length === 0}
             onChange={() => onSelectAll(sendableIds)}
           />
           {t('chat.comments.selectAll')}
@@ -5169,6 +5150,7 @@ export function CommentSidePanel({
       </div>
       <div
         className="studio-comment-list"
+        data-comment-list=""
         onDragLeave={(event) => {
           const related = event.relatedTarget;
           if (related instanceof Node && event.currentTarget.contains(related)) return;
@@ -5180,7 +5162,7 @@ export function CommentSidePanel({
             {t('chat.comments.emptySaved')}
           </div>
         ) : filteredComments.map((comment) => {
-         const selected = scopedSelectedIds.has(comment.id);
+         const selected = visibleSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
          const author = resolveCommentAuthor(comment.authorMemberId);
@@ -5298,6 +5280,7 @@ export function CommentSidePanel({
                   {sendable ? (
                     <input
                       type="checkbox"
+                      data-comment-checkbox=""
                       aria-label={t('chat.comments.select')}
                       title={t('chat.comments.select')}
                       checked={selected}
@@ -5434,14 +5417,14 @@ export function CommentSidePanel({
                 </div>
               ) : null}
               <footer className="comment-card-footer-row">
-                <span className="comment-anchor" data-comment-card-meta="" title={`${comment.filePath} · ${anchorLabel}`}>
+                <span className="comment-anchor" data-comment-meta="" title={`${comment.filePath} · ${anchorLabel}`}>
                   <Icon name="mouse-pointer" size={12} />
                   {num === undefined ? null : <span className="comment-card-pin">{`#${num} ·`}</span>}
                   <span className="comment-card-file">{comment.filePath}</span>
                   <span className="comment-card-target">{`· ${anchorLabel}`}</span>
                 </span>
                 {replyCount > 0 ? (
-                  <span className="comment-card-user-inline" data-comment-card-meta="">
+                  <span className="comment-card-user-inline" data-comment-meta="">
                     <RemixIcon name="question-answer-line" size={12} />
                     <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
@@ -5467,17 +5450,19 @@ export function CommentSidePanel({
       </div>
       {selectedCount > 0 ? (
         <div className="comment-side-selectbar" data-testid="comment-side-selectbar">
-          <span className="comment-side-selectcount">{t('chat.comments.nSelected', { n: selectedCount })}</span>
-          <Button variant="ghost" onClick={onClearSelection}>
-            {t('chat.comments.clear')}
-          </Button>
+          <div className="comment-side-selection-controls">
+            <span data-comment-selection-count="">{t('chat.comments.nSelected', { n: selectedCount })}</span>
+            <Button variant="ghost" onClick={onClearSelection}>
+              {t('chat.comments.deselect')}
+            </Button>
+          </div>
           {allowSendToChat ? (
             <Button
               variant="primary"
               data-testid="comment-side-send-claude"
               disabled={sending || sendDisabled}
               title={sendDisabled ? sendDisabledReason : undefined}
-              onClick={() => void onSendSelected(scopedSelectedIds)}
+              onClick={() => void onSendSelected(visibleSelectedIds)}
             >
               <RemixIcon name="chat-ai-line" size={16} />
               {sending
@@ -17610,7 +17595,7 @@ async function openReviewListModal() {
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
       {workspaceActive && overviewComments?.actionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
-          className={`viewer-action viewer-comment-toggle od-tooltip${commentButtonCount ? '' : ' viewer-action-icon'}`}
+          className="viewer-action viewer-comment-toggle od-tooltip"
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
@@ -17647,7 +17632,7 @@ async function openReviewListModal() {
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
           comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
-            disabled: pagePilotOpen || pagePilotLoading, reserveCountSpace: workspaceHtmlToolbar,
+            disabled: pagePilotOpen || pagePilotLoading,
             ref: commentPanelToggleRef, onClick: toggleCommentMode } : undefined}
           share={rawCanShare || (workspaceHtmlToolbar && isShareableArtifact) ? { label: shareMenuLabel,
             disabled: !rawCanShare || !canOpenShareDialog || pagePilotOpen || pagePilotLoading,

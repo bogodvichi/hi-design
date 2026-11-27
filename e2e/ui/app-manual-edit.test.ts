@@ -1101,10 +1101,16 @@ test('[P1] prototype comments stay on their page and reopen after reload', async
   const frame = artifactPreviewFrame(page);
   await expect(frame.locator('script[data-od-selection-bridge]')).toHaveCount(1);
   await expect(frame.getByRole('heading', { name: 'Home page' })).toBeVisible();
+  const toggle = page.getByTestId('chrome-comment-panel-toggle');
+  const count = toggle.locator('span');
+  await expect(count).toHaveText('1');
+  await expect(toggle).toHaveCSS('padding-left', '7px');
+  await expect(toggle).toHaveCSS('padding-right', '7px');
+  const commentButtonWidth = () => toggle.evaluate(button => button.getBoundingClientRect().width);
+  expect(await commentButtonWidth()).toBeGreaterThan(32);
   const originalUrl = page.url();
   await frame.getByRole('button', { name: 'Go to detail' }).click();
   await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
-  const toggle = page.getByTestId('chrome-comment-panel-toggle');
   await toggle.click();
   await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
   await expect(frame.getByRole('heading', { name: 'Detail page' })).toBeVisible();
@@ -1151,6 +1157,8 @@ test('[P1] prototype comments stay on their page and reopen after reload', async
 
   await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${legacyFileName}`);
   await expect(frame.getByRole('heading', { name: 'Legacy page' })).toBeVisible();
+  await expect(count).toHaveCount(0);
+  await expect.poll(commentButtonWidth).toBe(32);
   if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
   await expect(frame.locator('html[data-od-comment-mode]')).toHaveCount(1);
   await frame.getByRole('heading', { name: 'Legacy page' }).click();

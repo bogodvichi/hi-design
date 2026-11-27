@@ -27,7 +27,7 @@
   height: 32px;
   min-height: 32px;
   min-width: 32px;
-  padding: 0 8px;
+  padding: 0 var(--viewer-action-inline-padding, 8px);
   gap: 6px;
   border: 1px solid transparent;
   border-radius: var(--radius-md);
@@ -59,12 +59,6 @@
 .toolbar.toolbar.toolbar :where(:global(.icon-only), :global(.viewer-action-icon)) {
   width: 32px;
   padding-inline: 0;
-}
-
-.toolbar.toolbar.toolbar .stableComment {
-  width: 60px;
-  justify-content: flex-start;
-  padding-inline: 6px;
 }
 
 .toolbar :global(.viewer-toolbar-left) { min-width: 0; flex-shrink: 0; }

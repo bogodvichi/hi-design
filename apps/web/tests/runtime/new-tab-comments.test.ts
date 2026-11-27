@@ -623,6 +623,7 @@ describe('new-tab comments wrapper', () => {
       expect(currentPage?.getAttribute('aria-checked')).toBe('true');
       expect(currentPage?.disabled).toBe(true);
       filters.find((option) => option.textContent === LABELS.filterResolved)?.click();
+      expect(document.querySelector('[data-comment-card][data-comment-id="thread"]')).toBeNull();
       const statusButton = document.querySelector<HTMLButtonElement>('[data-comment-id="resolved"] [data-comment-card-actions] > button[data-comment-resolved]');
       expect(statusButton?.getAttribute('aria-label')).toBe(LABELS.resolved);
       expect(statusButton?.disabled).toBe(true);
@@ -812,7 +813,6 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('function visibleComments()');
     expect(wrapper).toContain('function commentActivityAt(comment)');
     expect(wrapper).toContain('function commentMatchesSearch(comment, query)');
-    expect(wrapper).toContain('if (!filterShowResolved && comment.status === "resolved") return false;');
     expect(wrapper).toContain('if (comment.filePath !== CONFIG.filePath) return false;');
     expect(wrapper).toContain('function renderSortMenu()');
     expect(wrapper).toContain('"menuitemradio"');

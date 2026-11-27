@@ -265,7 +265,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 10px;
+  padding: 4px var(--viewer-action-inline-padding, 10px);
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
@@ -318,6 +318,13 @@
   width: 30px;
   height: 30px;
   padding: 0;
+}
+.viewer-action.viewer-comment-toggle {
+  --viewer-action-inline-padding: 7px;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  gap: 6px;
 }
 .viewer-comment-count-trigger {
   position: relative;
@@ -2051,6 +2058,7 @@ button.comment-saved-pin:hover:not(:disabled) {
   writing-mode: horizontal-tb;
 }
 .comment-side-panel {
+  --comment-panel-inset: 12px;
   --comment-accent: #ff5a3c;
   --comment-accent-strong: color-mix(in srgb, var(--comment-accent) 78%, var(--text));
   --comment-accent-surface: color-mix(in srgb, var(--comment-accent) 10%, var(--bg-panel));
@@ -2108,7 +2116,7 @@ button.comment-saved-pin:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px var(--comment-panel-inset);
   border-bottom: 1px solid var(--content-divider);
   background: var(--comment-panel-bg);
 }
@@ -2412,48 +2420,38 @@ button.comment-saved-pin:hover:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  flex: 0 0 auto;
+  padding: 8px var(--comment-panel-inset);
   border-top: 1px solid var(--content-divider);
-  background: var(--comment-accent-surface);
 }
-.comment-side-selectcount {
-  flex: 1;
-  font-size: 12px;
-  color: var(--comment-accent-strong);
+.comment-side-selection-controls {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  margin-inline-end: auto;
 }
 .comment-side-selectbar .ghost {
   background: transparent;
   border: none;
+  height: 32px;
   font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
   color: var(--text);
   cursor: pointer;
-  padding: 4px 6px;
+  padding: 4px;
 }
 .comment-side-selectbar .ghost:hover {
   color: var(--text);
   text-decoration: underline;
 }
-.comment-side-selectbar .primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--comment-accent);
-  color: #fff;
-  border: 1px solid var(--comment-accent);
+.comment-side-selectbar > .primary {
+  height: 32px;
   border-radius: var(--radius-sm);
-  padding: 5px 10px;
-  font-size: 12px;
-  cursor: pointer;
-}
-.comment-side-selectbar .primary:disabled {
-  background: color-mix(in srgb, var(--comment-accent) 45%, var(--bg-panel));
-  border-color: color-mix(in srgb, var(--comment-accent) 45%, var(--border));
-  color: color-mix(in srgb, #fff 68%, var(--text-muted));
-  cursor: not-allowed;
-}
-.comment-side-selectbar .primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--comment-accent) 88%, #000);
-  border-color: color-mix(in srgb, var(--comment-accent) 88%, #000);
+  font-size: 12px !important;
+  padding-inline: 8px !important;
+  gap: 4px !important;
 }
 .comment-side-new-comment {
   flex: 0 0 auto;
@@ -2494,7 +2492,7 @@ button.comment-saved-pin:hover:not(:disabled) {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 8px var(--comment-panel-inset);
   background: var(--comment-panel-bg);
   flex: 0 0 auto;
 }
@@ -2616,7 +2614,7 @@ button.comment-saved-pin:hover:not(:disabled) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px;
+  padding: 6px var(--comment-panel-inset);
   flex: 0 0 auto;
 }
 .comment-selection-toolbar > label {
@@ -2627,17 +2625,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   color: var(--text-muted);
   cursor: pointer;
   min-width: 0;
-}
-.comment-selection-toolbar > label > input {
-  margin: 0;
-  flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
-  padding: 0;
-  border: 0;
-  outline: none;
-  appearance: auto;
-  -webkit-appearance: auto;
 }
 .comment-selection-toolbar > span {
   font-size: 12px;
@@ -2650,7 +2637,7 @@ button.comment-saved-pin:hover:not(:disabled) {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 12px 12px;
+  padding-block: 4px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2758,8 +2745,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   align-items: center;
   gap: 4px;
   min-width: 0;
-  color: var(--text-muted);
-  font-size: 11px;
   white-space: nowrap;
 }
 .comment-card-pin,
@@ -2780,8 +2765,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--text-muted);
-  font-size: 11px;
   white-space: nowrap;
 }
 .comment-user-avatar-image {

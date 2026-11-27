@@ -1453,7 +1453,7 @@ describe('FileViewer toolbar layout', () => {
     const manyComments = Array.from({ length: 100 }, (_, index) => ({ ...comment, id: `comment-${index}` }));
     rerender(<CollabProvider value={collab}>{viewer(manyComments)}</CollabProvider>);
     expect(comments).toHaveAccessibleName('Comments (100)');
-    expect(comments).toHaveTextContent('99+');
+    expect(comments).toHaveTextContent('100');
   });
 
   it('keeps read-only Markdown modes disabled while allowing preview navigation', async () => {
@@ -11854,7 +11854,7 @@ describe('FileViewer tweaks toolbar', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Sort & filter' }));
-    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Show resolved comments' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Show resolved comments only' }));
     const card = screen.getByTestId('comment-side-item');
     const reopenButton = within(card).getByRole('button', { name: 'Reopen comment' });
     expect(reopenButton.parentElement).toHaveAttribute('data-comment-card-actions');
@@ -11866,6 +11866,51 @@ describe('FileViewer tweaks toolbar', () => {
     expect(onChangePreviewCommentStatus).toHaveBeenCalledWith(openComment.id, 'open');
     fireEvent.click(card);
     expect(await screen.findByTestId('comment-popover-existing-note')).toHaveTextContent(openComment.note);
+  });
+
+  it('lists and selects only comments in the active status filter', () => {
+    const open: PreviewComment = {
+      id: 'open-comment',
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+      filePath: 'preview.html',
+      elementId: 'hero',
+      selector: '#hero',
+      label: 'Hero',
+      text: '',
+      htmlHint: '',
+      position: { x: 0, y: 0, width: 0, height: 0 },
+      note: 'Open thread',
+      status: 'open',
+      createdAt: 10,
+      updatedAt: 10,
+    };
+    const resolved: PreviewComment = { ...open, id: 'resolved-comment', status: 'resolved', note: 'Resolved thread' };
+    const selectAll = vi.fn();
+    const sendSelected = vi.fn();
+    render(<CommentSidePanel
+      comments={[open, resolved]}
+      selectedIds={new Set([open.id, resolved.id])}
+      activeCommentId={null}
+      collapsed={false}
+      onCollapsedChange={() => {}}
+      onToggleSelect={() => {}}
+      onSelectAll={selectAll}
+      onClearSelection={() => {}}
+      onReply={() => {}}
+      onSendSelected={sendSelected}
+      sending={false}
+      t={t}
+    />);
+
+    expect(screen.getByTestId('comment-side-item')).toHaveTextContent(open.note);
+    fireEvent.click(screen.getByRole('button', { name: 'chat.comments.sortAndFilter' }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'chat.comments.filterResolved' }));
+    expect(screen.getByTestId('comment-side-item')).toHaveTextContent(resolved.note);
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
+    expect(selectAll).toHaveBeenCalledWith([resolved.id]);
+    fireEvent.click(screen.getByTestId('comment-side-send-claude'));
+    expect(sendSelected).toHaveBeenCalledWith(new Set([resolved.id]));
   });
 
   it('keeps a saved comment open when deletion is rejected', async () => {
@@ -12509,7 +12554,7 @@ describe('FileViewer tweaks toolbar', () => {
     expect(within(card).queryByText('· Link')).toBeNull();
   });
 
-  it('clears the comment selection without deleting when clear is clicked', async () => {
+  it('deselects comments without deleting them', async () => {
     const removed: string[] = [];
 
     function Harness() {
@@ -12568,9 +12613,9 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     const [firstSelectButton] = screen.getAllByRole('checkbox', { name: 'Select' });
     fireEvent.click(firstSelectButton!);
-    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deselect' }));
 
-    // Per #3081, Clear deselects rather than batch-deleting: the comments stay
+    // The comments stay after deselection,
     // and removal stays wired to per-comment delete / send-selected instead.
     expect(screen.queryByText('Second')).not.toBeNull();
     expect(firstSelectButton).not.toBeChecked();
