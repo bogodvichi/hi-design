@@ -30,12 +30,12 @@ const LABELS: NewTabCommentLabels = {
   placeholder: 'Write a comment',
   empty: 'No comments',
   showResolved: 'Show resolved',
-  unresolved: '{n} unresolved',
+  unresolved: 'Current page · {n} unresolved',
   searchPlaceholder: 'Search comments',
   sortAndFilter: 'Sort and filter',
   sortNewest: 'Newest first',
   sortOldest: 'Oldest first',
-  filterOpen: 'Current page only',
+  showCurrentPage: 'Show current page only',
   filterResolved: 'Show resolved',
   filterMentioned: 'Related to me',
   nComments: '{n} comments',
@@ -586,7 +586,9 @@ describe('new-tab comments wrapper', () => {
       const button = document.querySelector<HTMLButtonElement>('#comments-toggle')!;
       const count = document.querySelector<HTMLElement>('#comments-count')!;
       const panel = document.querySelector<HTMLElement>('#panel')!;
+      const summary = document.querySelector<HTMLElement>('#panel-unresolved-count')!;
       expect(count.hidden).toBe(true);
+      expect(summary.textContent).toBe('Current page · 0 unresolved');
       expect(button.title).toBe('Open comments');
 
       channel.emit({
@@ -607,12 +609,27 @@ describe('new-tab comments wrapper', () => {
       });
       expect(count.hidden).toBe(false);
       expect(count.textContent).toBe('1');
+      expect(summary.textContent).toBe('Current page · 1 unresolved');
       expect(button.getAttribute('aria-label')).toBe('Comments (1)');
 
       button.click();
       expect(panel.hidden).toBe(false);
       expect(button.title).toBe('Close comments');
       expect(button.getAttribute('aria-pressed')).toBe('true');
+      const sortToggle = document.querySelector<HTMLButtonElement>('#sort-menu-toggle')!;
+      sortToggle.click();
+      const filters = [...document.querySelectorAll<HTMLButtonElement>('#sort-menu [role="menuitemcheckbox"]')];
+      const currentPage = filters.find((option) => option.textContent === 'Show current page only');
+      expect(currentPage?.getAttribute('aria-checked')).toBe('true');
+      expect(currentPage?.disabled).toBe(true);
+      filters.find((option) => option.textContent === LABELS.filterResolved)?.click();
+      const statusButton = document.querySelector<HTMLButtonElement>('[data-comment-id="resolved"] [data-comment-card-actions] > button[data-comment-resolved]');
+      expect(statusButton?.getAttribute('aria-label')).toBe(LABELS.resolved);
+      expect(statusButton?.disabled).toBe(true);
+      sortToggle.click();
+      [...document.querySelectorAll<HTMLButtonElement>('#sort-menu [role="menuitemcheckbox"]')]
+        .find((option) => option.textContent === LABELS.filterResolved)?.click();
+      expect(sortToggle.getAttribute('aria-expanded')).toBe('false');
       const pin = document.querySelector<HTMLButtonElement>('.comment-saved-pin')!;
       const avatar = pin.querySelector('img')!;
       expect(pin.title).toBe('#7 · Comment: Mei');
@@ -796,19 +813,17 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('function commentActivityAt(comment)');
     expect(wrapper).toContain('function commentMatchesSearch(comment, query)');
     expect(wrapper).toContain('if (!filterShowResolved && comment.status === "resolved") return false;');
-    expect(wrapper).toContain('if (filterCurrentPage && comment.filePath !== CONFIG.filePath) return false;');
+    expect(wrapper).toContain('if (comment.filePath !== CONFIG.filePath) return false;');
     expect(wrapper).toContain('function renderSortMenu()');
     expect(wrapper).toContain('"menuitemradio"');
     expect(wrapper).toContain('"menuitemcheckbox"');
-    expect(wrapper).toContain('var filterCurrentPage = true;');
     const unresolvedCounter = wrapper.slice(
       wrapper.indexOf('function unresolvedCount()'),
       wrapper.indexOf('function findComment(id)'),
     );
-    expect(unresolvedCounter).toContain('(!filterCurrentPage || comment.filePath === CONFIG.filePath)');
+    expect(unresolvedCounter).toContain('&& comment.filePath === CONFIG.filePath');
     expect(wrapper).toContain('button.disabled = true;');
     expect(wrapper).toContain('button.setAttribute("aria-disabled", "true");');
-    expect(wrapper).toContain('addSortMenuItem(CONFIG.labels.filterOpen, "menuitemcheckbox", filterCurrentPage, function() {');
     expect(wrapper).toContain('searchInput.addEventListener("input"');
     expect(wrapper).toContain('sortMenuToggle.addEventListener("click"');
 

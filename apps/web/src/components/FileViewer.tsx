@@ -1842,6 +1842,7 @@ interface Props {
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
+  commentPagePaths?: ReadonlySet<string>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
   onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -1924,6 +1925,7 @@ function FileViewerContent({
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
+  commentPagePaths,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -2020,6 +2022,7 @@ function FileViewerContent({
         commentQueueOnSend={commentQueueOnSend}
         commentSendDisabled={commentSendDisabled}
         previewComments={previewComments}
+        commentPagePaths={commentPagePaths}
         onSavePreviewComment={onSavePreviewComment}
         onReplyPreviewComment={onReplyPreviewComment}
         onRemovePreviewComment={onRemovePreviewComment}
@@ -4655,6 +4658,19 @@ interface CommentHoverProps {
   onCommentHover: (commentId: string, hovered: boolean) => void;
 }
 
+type CommentPageScope = 'current' | 'multiple';
+const COMMENT_PAGE_SCOPE_STORAGE_KEY = 'od-comment-page-scope';
+
+function readCommentPageScope(): CommentPageScope {
+  try {
+    return window.localStorage.getItem(COMMENT_PAGE_SCOPE_STORAGE_KEY) === 'multiple'
+      ? 'multiple'
+      : 'current';
+  } catch {
+    return 'current';
+  }
+}
+
 export function CommentSidePanel({
   comments,
   projectId,
@@ -4689,7 +4705,7 @@ export function CommentSidePanel({
  onReplyComment,
   replyComments,
   currentFilePath,
-  lockCurrentPageOnly = false,
+  commentPagePaths,
   onVisibleCommentIdsChange,
   hoveredCommentId,
   onCommentHover,
@@ -4702,9 +4718,8 @@ export function CommentSidePanel({
   /** The file currently shown in the viewer. Used by the "current page only"
    *  filter and the file-name badge on each comment card. */
   currentFilePath?: string;
-  /** Presentation canvases only ever represent one file, so the current-page
-   *  filter is always active and cannot be turned off. */
-  lockCurrentPageOnly?: boolean;
+  /** HTML files that users can switch to in this viewer. */
+  commentPagePaths?: ReadonlySet<string>;
   /** Reports the top-level comments currently visible after search/filtering. */
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
   selectedIds: Set<string>;
@@ -4713,13 +4728,13 @@ export function CommentSidePanel({
   onCollapsedChange: (collapsed: boolean) => void;
   onDismiss?: () => void;
   onToggleSelect: (commentId: string) => void;
-  onSelectAll: () => void;
+  onSelectAll: (commentIds: string[]) => void;
   canSendComment?: (comment: PreviewComment) => boolean;
   currentUser?: CollabCloudMemberDirectoryEntry | null;
   onClearSelection: () => void;
   onReorder?: (orderedIds: string[], draggedId: string) => void;
   onReply: (comment: PreviewComment) => void;
-  onSendSelected: () => void | Promise<void>;
+  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
   /** Send a single comment to chat immediately. */
   onSendComment?: (comment: PreviewComment) => void | Promise<void>;
   onCreateComment?: (note: string) => boolean | Promise<boolean>;
@@ -4748,8 +4763,11 @@ export function CommentSidePanel({
   const [dragState, setDragState] = useState<CommentSideDragState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<'newest' | 'oldest'>('newest');
-  const [filterCurrentPage, setFilterCurrentPage] = useState(false);
-  const effectiveFilterCurrentPage = lockCurrentPageOnly || filterCurrentPage;
+  const [pageScope, setPageScope] = useState(readCommentPageScope);
+  const canShowMultiplePages = Boolean(
+    currentFilePath && commentPagePaths?.has(currentFilePath) && commentPagePaths.size > 1,
+  );
+  const showMultiplePages = canShowMultiplePages && pageScope === 'multiple';
   const [filterShowResolved, setFilterShowResolved] = useState(false);
   const [filterRelatedToMe, setFilterRelatedToMe] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -4775,15 +4793,33 @@ export function CommentSidePanel({
     return byParent;
   }, [replySource]);
   const sortMenuRef = useRef<HTMLSpanElement | null>(null);
+  const sortMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const notifMenuRef = useRef<HTMLSpanElement | null>(null);
   const { resolve: resolveCommentAuthor } = useTeamMembers(currentUser);
   const commentNumbers = useMemo(() => taskCommentPinNumbers(replySource), [replySource]);
+  const scopedComments = useMemo(() => comments.filter((comment) => (
+    showMultiplePages
+      ? commentPagePaths?.has(comment.filePath)
+      : !currentFilePath || comment.filePath === currentFilePath
+  )), [comments, commentPagePaths, currentFilePath, showMultiplePages]);
+
+  function toggleCurrentPageFilter() {
+    const scope: CommentPageScope = showMultiplePages ? 'current' : 'multiple';
+    setPageScope(scope);
+    setSortMenuOpen(false);
+    sortMenuTriggerRef.current?.focus();
+    try {
+      window.localStorage.setItem(COMMENT_PAGE_SCOPE_STORAGE_KEY, scope);
+    } catch {
+      // Keep the in-panel preference when browser storage is unavailable.
+    }
+  }
 
   // Derived: filter by search query + filter mode, then sort.
   const filteredComments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
-    let list = comments;
+    let list = scopedComments;
     if (q) {
       list = list.filter((c) => commentMatchesSearch(c, q, resolveCommentAuthor));
     }
@@ -4791,10 +4827,6 @@ export function CommentSidePanel({
     // user explicitly opts in.
     if (!filterShowResolved) {
       list = list.filter((c) => c.status !== 'resolved');
-    }
-    // "Current page only": restrict to the file currently shown in the viewer.
-    if (effectiveFilterCurrentPage && currentFilePath) {
-      list = list.filter((c) => c.filePath === currentFilePath);
     }
     // "Related to me": author is the current user, or the current user has
     // replied to this comment thread.
@@ -4818,12 +4850,10 @@ export function CommentSidePanel({
    }
    return sortedList;
   }, [
-    comments,
+    scopedComments,
     searchQuery,
     filterShowResolved,
-    effectiveFilterCurrentPage,
     filterRelatedToMe,
-    currentFilePath,
     replySource,
     sortMode,
     currentUser,
@@ -4848,18 +4878,20 @@ export function CommentSidePanel({
   }, [activeCardVisible, activeCommentId, collapsed, panelRef]);
 
   const unresolvedCount = useMemo(
-    () => comments.filter((c) =>
-      c.status !== 'resolved'
-      && (!effectiveFilterCurrentPage || !currentFilePath || c.filePath === currentFilePath)
-    ).length,
-    [comments, effectiveFilterCurrentPage, currentFilePath],
+    () => scopedComments.filter((comment) => !comment.parentId && comment.status !== 'resolved').length,
+    [scopedComments],
   );
-  const visibleSelectedIds = new Set(comments.filter((comment) => selectedIds.has(comment.id)).map((comment) => comment.id));
-  const selectedCount = visibleSelectedIds.size;
+  const scopeSummary = t('chat.comments.scopeSummary', {
+    scope: t(showMultiplePages ? 'chat.comments.multiplePages' : 'chat.comments.currentPage'),
+    unresolved: t('chat.comments.unresolved', { n: unresolvedCount }),
+  });
   const canSend = canSendComment ?? (() => true);
-  const sendableCount = comments.reduce((count, comment) => (canSend(comment) ? count + 1 : count), 0);
-  const allSelected = sendableCount > 0 && selectedCount === sendableCount;
+  const sendableIds = scopedComments.filter(canSend).map((comment) => comment.id);
+  const scopedSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
+  const selectedCount = scopedSelectedIds.size;
+  const allSelected = sendableIds.length > 0 && selectedCount === sendableIds.length;
   const commentsLabel = t('chat.tabComments');
+  const closePanelLabel = onDismiss ? t('fileViewer.closeComments') : t('preview.hideSidebar', { label: commentsLabel });
   const canCreateComment = Boolean(onCreateComment) && newCommentDraft.trim().length > 0 && !sending;
   const canReorder = Boolean(onReorder && filteredComments.length > 1);
   const collapsedRailRef = useRef<HTMLButtonElement | null>(null);
@@ -4990,36 +5022,32 @@ export function CommentSidePanel({
       }}
     >
       <div className="comment-side-header" {...headerEvents}>
-        <div className="comment-side-title">
-          <RemixIcon name="question-answer-line" size={15} />
-          <span>{commentsLabel}</span>
+        <div className="comment-side-heading">
+          <div className="comment-side-title">
+            <RemixIcon name="question-answer-line" size={15} />
+            <span>{commentsLabel}</span>
+          </div>
+          <span className="comment-side-unresolved-count" aria-live="polite">{scopeSummary}</span>
         </div>
-        <div className="comment-side-header-actions">
-          {unresolvedCount > 0 ? (
-            <span className="comment-side-unresolved-count">
-              {t('chat.comments.unresolved', { n: unresolvedCount })}
-            </span>
-          ) : null}
-          <button
-            ref={expandedToggleRef}
-            type="button"
-            className="comment-side-collapse"
-            data-comment-action=""
-            aria-label={t('preview.hideSidebar', { label: commentsLabel })}
-            aria-controls={panelId}
-            aria-expanded={true}
-            title={t('preview.hideSidebar', { label: commentsLabel })}
-            onClick={() => {
-              if (onDismiss) {
-                onDismiss();
-                return;
-              }
-              handleCollapsedChange(true, 'collapsed');
-            }}
-          >
-            <Icon name="chevron-right" size={14} />
-          </button>
-        </div>
+        <button
+          ref={expandedToggleRef}
+          type="button"
+          className="comment-side-close"
+          data-comment-action=""
+          aria-label={closePanelLabel}
+          aria-controls={onDismiss ? undefined : panelId}
+          aria-expanded={onDismiss ? undefined : true}
+          title={closePanelLabel}
+          onClick={() => {
+            if (onDismiss) {
+              onDismiss();
+              return;
+            }
+            handleCollapsedChange(true, 'collapsed');
+          }}
+        >
+          <Icon name={onDismiss ? 'close' : 'chevron-right'} size={14} />
+        </button>
       </div>
       <div className="studio-comment-tools">
         <label>
@@ -5033,6 +5061,7 @@ export function CommentSidePanel({
         </label>
         <span className="comment-tool-control" ref={sortMenuRef}>
           <button
+            ref={sortMenuTriggerRef}
             type="button"
             data-comment-action=""
             aria-label={t('chat.comments.sortAndFilter')}
@@ -5066,24 +5095,18 @@ export function CommentSidePanel({
                 <Icon name="check" size={14} />
                 {t('chat.comments.sortOldest')}
               </button>
-             <i className="comment-tool-menu-sep" />
-              <button
-                type="button"
-                className={effectiveFilterCurrentPage ? 'selected' : ''}
-                role="menuitemcheckbox"
-                aria-checked={effectiveFilterCurrentPage}
-                aria-current={effectiveFilterCurrentPage}
-                aria-disabled={lockCurrentPageOnly || undefined}
-                disabled={lockCurrentPageOnly}
-                onClick={() => {
-                  if (lockCurrentPageOnly) return;
-                  setFilterCurrentPage((v) => !v);
-                  setSortMenuOpen(false);
-                }}
-              >
-                <Icon name="check" size={14} />
-                {t('chat.comments.filterOpen')}
-              </button>
+             <i className="comment-tool-menu-sep" role="separator" />
+             <button
+               type="button"
+               className={!showMultiplePages ? 'selected' : ''}
+               role="menuitemcheckbox"
+               aria-checked={!showMultiplePages}
+               disabled={!canShowMultiplePages}
+               onClick={toggleCurrentPageFilter}
+             >
+               <Icon name="check" size={14} />
+               {t('chat.comments.showCurrentPage')}
+             </button>
              <button
                type="button"
                 className={filterShowResolved ? 'selected' : ''}
@@ -5127,18 +5150,14 @@ export function CommentSidePanel({
           </button>
         </span>
       </div>
-      <p className="studio-comment-hint">
-        <Icon name="mouse-pointer" size={13} />
-        {t('chat.comments.hint')}
-      </p>
       <div className="comment-selection-toolbar">
         <label>
           <input
             type="checkbox"
             aria-label={t('chat.comments.selectAll')}
             checked={allSelected}
-            disabled={filteredComments.length === 0}
-            onChange={onSelectAll}
+            disabled={filteredComments.length === 0 || sendableIds.length === 0}
+            onChange={() => onSelectAll(sendableIds)}
           />
           {t('chat.comments.selectAll')}
         </label>
@@ -5157,7 +5176,7 @@ export function CommentSidePanel({
             {t('chat.comments.emptySaved')}
           </div>
         ) : filteredComments.map((comment) => {
-         const selected = visibleSelectedIds.has(comment.id);
+         const selected = scopedSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
          const author = resolveCommentAuthor(comment.authorMemberId);
@@ -5173,7 +5192,9 @@ export function CommentSidePanel({
            ? onChangeCommentStatus
            : undefined;
          const deleteComment = !canDeleteComment || canDeleteComment(comment) ? onDeleteComment : undefined;
-         const statusLabel = t(isResolved ? 'chat.comments.reopen' : 'chat.comments.markResolved');
+         const statusLabel = changeStatus
+           ? t(isResolved ? 'chat.comments.reopen' : 'chat.comments.markResolved')
+           : t('chat.comments.resolved');
           const canReply = !canReplyComment || canReplyComment(comment);
           const replyDraft = replyDraftById[comment.id] ?? '';
           const localReplies = localRepliesById[comment.id] ?? [];
@@ -5187,7 +5208,6 @@ export function CommentSidePanel({
           const cardClasses = [
             'comment-card',
             active ? 'active' : '',
-            isResolved ? 'resolved' : '',
             isDragging ? 'dragging' : '',
             dropClass.trim(),
           ].filter(Boolean).join(' ');
@@ -5237,12 +5257,6 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                {isResolved ? (
-                  <span className="comment-status">
-                    <RemixIcon name="checkbox-circle-line" size={11} />
-                    {t('chat.comments.resolved')}
-                  </span>
-                ) : null}
                 <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions="">
                   {deleteComment ? (
                     <button
@@ -5258,21 +5272,23 @@ export function CommentSidePanel({
                       <Icon name="trash" size={14} />
                     </button>
                   ) : null}
-                  {changeStatus ? (
+                  {changeStatus || isResolved ? (
                     <button
                       type="button"
                       data-comment-action=""
+                      data-comment-resolved={isResolved ? '' : undefined}
+                      disabled={!changeStatus}
                       aria-label={statusLabel}
                       title={statusLabel}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void changeStatus(comment.id, isResolved ? 'open' : 'resolved');
+                        void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
                       }}
                     >
-                      {isResolved ? <Icon name="rotate-ccw" size={14} /> : <RemixIcon name="checkbox-circle-line" size={14} />}
+                      <RemixIcon name="checkbox-circle-line" size={14} />
                     </button>
                   ) : null}
-                  {sendable && (deleteComment || changeStatus) ? (
+                  {sendable && (deleteComment || changeStatus || isResolved) ? (
                     <span data-comment-action-divider="" aria-hidden="true" />
                   ) : null}
                   {sendable ? (
@@ -5457,7 +5473,7 @@ export function CommentSidePanel({
               data-testid="comment-side-send-claude"
               disabled={sending || sendDisabled}
               title={sendDisabled ? sendDisabledReason : undefined}
-              onClick={() => void onSendSelected()}
+              onClick={() => void onSendSelected(scopedSelectedIds)}
             >
               <RemixIcon name="chat-ai-line" size={16} />
               {sending
@@ -5571,7 +5587,7 @@ function CommentSideDock({
   onReplyComment,
   replyComments,
   currentFilePath,
-  lockCurrentPageOnly = false,
+  commentPagePaths,
   onVisibleCommentIdsChange,
   hoveredCommentId,
   onCommentHover,
@@ -5583,7 +5599,7 @@ function CommentSideDock({
   replyComments?: PreviewComment[];
   projectId?: string;
   currentFilePath?: string;
-  lockCurrentPageOnly?: boolean;
+  commentPagePaths?: ReadonlySet<string>;
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
   selectedIds: Set<string>;
   activeCommentId: string | null;
@@ -5591,11 +5607,11 @@ function CommentSideDock({
   onCollapsedChange: (collapsed: boolean) => void;
   onDismiss?: () => void;
   onToggleSelect: (commentId: string) => void;
-  onSelectAll: () => void;
+  onSelectAll: (commentIds: string[]) => void;
   onClearSelection: () => void;
   onReorder?: (orderedIds: string[], draggedId: string) => void;
   onReply: (comment: PreviewComment) => void;
-  onSendSelected: () => void | Promise<void>;
+  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
   onSendComment?: (comment: PreviewComment) => void | Promise<void>;
   onCreateComment?: (note: string) => boolean | Promise<boolean>;
   /** Team-collab gate: which comments the viewer may send to the agent (author
@@ -5631,7 +5647,7 @@ function CommentSideDock({
        replyComments={replyComments}
        projectId={projectId}
         currentFilePath={currentFilePath}
-        lockCurrentPageOnly={lockCurrentPageOnly}
+        commentPagePaths={commentPagePaths}
         onVisibleCommentIdsChange={onVisibleCommentIdsChange}
         hoveredCommentId={hoveredCommentId}
         onCommentHover={onCommentHover}
@@ -7940,6 +7956,7 @@ function HtmlViewer({
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
+  commentPagePaths,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -7982,6 +7999,7 @@ function HtmlViewer({
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
+  commentPagePaths?: ReadonlySet<string>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
  onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -16608,10 +16626,8 @@ async function openReviewListModal() {
        .sort((a, b) => commentEffectiveSortKey(b) - commentEffectiveSortKey(a)),
    [file.name, previewComments],
  );
-  // Project-wide comment lists (all HTML pages). The toolbar badge counts
-  // top-level comments only (replies are nested under their parent thread,
-  // not double-counted as separate items). The side panel defaults to showing
-  // every page's comments so the user can review the whole project at once.
+  // The panel selects its page scope from the full comment list. The toolbar
+  // badge counts unresolved threads for the current file.
   const allProjectComments = useMemo(
     () =>
       [...previewComments].sort(
@@ -17350,7 +17366,7 @@ async function openReviewListModal() {
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     lockCurrentPageOnly={inTabPresent || enableOverviewComments}
+     commentPagePaths={inTabPresent || enableOverviewComments ? undefined : commentPagePaths}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -17367,15 +17383,10 @@ async function openReviewListModal() {
           return next;
         });
       }}
-      onSelectAll={() =>
-        {
-          const sendableIds = allProjectComments
-            .filter((comment) => !comment.parentId && canSendCommentToAgent(comment))
-            .map((comment) => comment.id);
-          const allSelected = sendableIds.every((id) => selectedSideCommentIds.has(id));
-          setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
-        }
-      }
+      onSelectAll={(sendableIds) => {
+        const allSelected = sendableIds.every((id) => selectedSideCommentIds.has(id));
+        setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
+      }}
       onClearSelection={() => setSelectedSideCommentIds(new Set())}
       onReorder={(orderedIds, draggedId) => {
         const sortKey = computeReorderedSortKey(allProjectComments, orderedIds, draggedId);
@@ -17389,11 +17400,11 @@ async function openReviewListModal() {
         activatePreviewComment(comment);
       }}
       onSendComment={sendSingleCommentToChat}
-      onSendSelected={async () => {
+      onSendSelected={async (commentIds) => {
         if (!onSendBoardCommentAttachments) return;
         const selected = allProjectComments.filter(
           (comment) => (
-            selectedSideCommentIds.has(comment.id)
+            commentIds.has(comment.id)
             && canSendCommentToAgent(comment)
           ),
         );

@@ -34,6 +34,7 @@ import {
 } from '../analytics/events';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { useI18n, useT, type Locale } from '../i18n';
+import { artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { useStableHandler } from '../lib/use-stable-handler';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { isMacPlatform } from '../utils/platform';
@@ -1690,6 +1691,15 @@ export function FileWorkspace({
     () => files.filter((file) => !isLiveArtifactImplementationPath(file.name)),
     [files],
   );
+  const commentPagePaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const file of visibleFiles) {
+      if (file.type === 'dir') continue;
+      const renderer = artifactRendererRegistry.resolve({ file, isDeckHint: Boolean(isDeck) })?.renderer.id;
+      if (renderer === 'html' || renderer === 'deck-html') paths.add(file.name);
+    }
+    return paths;
+  }, [visibleFiles, isDeck]);
 
   // Known-file set for the side chat's file-link routing — same shape
   // ProjectView feeds its primary ChatPane.
@@ -3494,6 +3504,7 @@ export function FileWorkspace({
      commentQueueOnSend={commentQueueOnSend}
      commentSendDisabled={commentSendDisabled}
       previewComments={previewComments}
+      commentPagePaths={commentPagePaths}
      onSavePreviewComment={onSavePreviewComment}
       onReplyPreviewComment={onReplyPreviewComment}
       onRemovePreviewComment={onRemovePreviewComment}

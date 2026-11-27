@@ -1032,7 +1032,7 @@ test('[P1] HTML preview toolbar exposes comments, mark, and edit workflows', asy
   await expect(page.getByTestId('comment-side-panel')).toBeVisible();
   await expect(page.getByTestId('comment-side-panel')).toContainText('Panel-level comment');
   await expect(commentsButton).toContainText('1');
-  await page.getByRole('button', { name: /hide comments/i }).click();
+  await page.getByTestId('comment-side-panel').getByRole('button', { name: /close comments/i }).click();
   await expect(page.getByTestId('chat-composer')).toBeVisible();
 
   await holdNextRunOpen(page);
