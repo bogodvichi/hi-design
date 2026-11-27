@@ -637,15 +637,6 @@
     opacity: 1;
     transform: none;
   }
-  /* The floating "共享" badge is otherwise gated entirely behind :hover /
-     :focus-within (see .recent-projects__card-badge below) — on a touch
-     device that never satisfies either, it would stay permanently invisible
-     instead of just fading in on hover. Same fallback shape as the "more"
-     button above. */
-  .recent-projects__card-badge {
-    opacity: 1;
-    pointer-events: none;
-  }
 }
 @keyframes recent-projects-pulse {
   0%, 100% { opacity: 1; }
@@ -1128,21 +1119,13 @@
   filter: brightness(1.05);
 }
 
-/* Project type badge on the thumbnail + creator avatar in the meta row.
-   Three variants: personal (blue), team (green), shared-with-me (amber).
-   Hidden at rest in grid view — fades in on card hover so covers stay clean.
-   Always visible in list view (inline variant). */
+/* Task badges overlay the thumbnail in the grid and sit beside the title in the list. */
 .recent-projects__card-badge {
-  /* 4px inside the thumb's top-left corner (the thumb is the positioned
-     ancestor), pill-shaped. Hidden at rest — it fades in on card hover so
-     covers stay clean. */
   position: absolute;
   top: 4px;
   left: 4px;
   z-index: 2;
-  opacity: 0;
   pointer-events: none;
-  transition: opacity 140ms var(--ease-out);
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1172,16 +1155,15 @@
   background: color-mix(in srgb, var(--amber) 10%, var(--bg-panel));
   color: color-mix(in srgb, var(--amber) 72%, var(--text-strong));
 }
-.recent-projects__card:hover .recent-projects__card-badge,
-.recent-projects__card:focus-within .recent-projects__card-badge {
-  opacity: 1;
+.recent-projects__card .recent-projects__card-badge {
+  opacity: 0;
+  transition: opacity 140ms var(--ease-out);
 }
-.recent-projects__card-badge--always {
-  opacity: 1;
+@media (hover: hover) {
+  .recent-projects__card:hover .recent-projects__card-badge {
+    opacity: 1;
+  }
 }
-/* Title + inline shared badge. In list view the thumbnail is only 96px wide,
-   so the overlay badge is dropped from the thumb and rendered inline here
-   instead of covering the glyph. */
 .recent-projects__card-name-row {
   display: flex;
   align-items: center;
@@ -1198,13 +1180,6 @@
   left: auto;
   flex: 0 0 auto;
   height: 18px;
-  /* Inline (list view) badge is part of the name row — always visible. */
-  opacity: 1;
-}
-.recent-projects__card-badge--always {
-  /* Team-series project cards keep the "团队" badge visible at rest in grid
-     view as well as on hover, so the top-left label is always discoverable. */
-  opacity: 1;
 }
 .recent-projects__card-owner {
   min-width: 0;

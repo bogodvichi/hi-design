@@ -91,15 +91,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('RecentProjectsStrip shared-with-me badge override', () => {
-  it('shows the shared badge as an always-visible grid overlay', () => {
+describe('RecentProjectsStrip card badges', () => {
+  it('renders the shared badge as a grid overlay', () => {
     const { container } = renderSharedWithMeCard();
 
     const badge = container.querySelector<HTMLElement>('.recent-projects__card-badge');
     expect(badge?.textContent).toBe('Shared');
     expect(badge?.classList.contains('recent-projects__card-badge--shared-with-me')).toBe(true);
-    expect(badge?.classList.contains('recent-projects__card-badge--always')).toBe(true);
-    expect(badge?.classList.contains('recent-projects__card-badge--team')).toBe(false);
     expect(badge?.closest('.recent-projects__card-thumb')).not.toBeNull();
   });
 
@@ -114,19 +112,21 @@ describe('RecentProjectsStrip shared-with-me badge override', () => {
     expect(badge?.classList.contains('recent-projects__card-badge--shared-with-me')).toBe(true);
   });
 
-  it('keeps the team badge for a team-series view without an override', () => {
+  it.each(['recent', 'team'] as const)('omits badges for team tasks in the %s grid and list', (space) => {
     workspaceState.context = teamContext();
-    const { container } = render(
+    const { container, getByRole } = render(
       <RecentProjectsStrip
-        projects={[project()]}
+        projects={[{ ...project(), workspaceId: 'ws-team' }]}
         onOpen={() => {}}
-        space="team"
-        operator={{ memberId: 'wm-viewer', role: 'member' }}
+        space={space}
+        operator={space === 'team' ? { memberId: 'wm-viewer', role: 'member' } : null}
       />,
     );
 
-    const badge = container.querySelector<HTMLElement>('.recent-projects__card-badge');
-    expect(badge?.textContent).toBe('Team');
-    expect(badge?.classList.contains('recent-projects__card-badge--team')).toBe(true);
+    expect(container.querySelector('.recent-projects__card-badge')).toBeNull();
+
+    fireEvent.click(getByRole('button', { name: 'List view' }));
+
+    expect(container.querySelector('.recent-projects__card-badge')).toBeNull();
   });
 });

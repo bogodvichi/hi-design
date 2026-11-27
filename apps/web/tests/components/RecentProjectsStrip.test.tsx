@@ -549,14 +549,9 @@ describe('RecentProjectsStrip', () => {
       expect(owner?.getAttribute('title')).toBe('林晓');
       expect(owner?.querySelector('img')?.getAttribute('src')).toBe('https://example.com/lin-xiao.png');
     });
-
-    const badges = container.querySelectorAll('.recent-projects__card-badge');
-    expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Task');
-    expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 
-  it('shows Team badge and the other member name for non-self HDW team-series cards', async () => {
+  it('shows the other member name for non-self HDW team-series cards', async () => {
     Object.assign(recentWorkspaceState.context, {
       displayName: '林晓',
     });
@@ -579,11 +574,6 @@ describe('RecentProjectsStrip', () => {
       const owner = container.querySelector<HTMLElement>('.recent-projects__card-owner');
       expect(owner?.querySelector('.recent-projects__card-owner-name')?.textContent).toBe('Ally');
     });
-
-    const badges = container.querySelectorAll('.recent-projects__card-badge');
-    expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Task');
-    expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 
   it('refreshes only the card named by team-project-content-ready', async () => {
@@ -1417,10 +1407,8 @@ describe('recvq5fpqrXzV1 — per-card move-to-team menu item', () => {
 
 describe('recvqabp2Uy23r — shared badge grid overlay vs list inline', () => {
   // The badge has two renderings (see recent-projects.css): a floating
-  // hover-revealed overlay inside the thumb (grid) and an always-visible
-  // inline pill next to the name (list, whose 128x52 thumb has no room for
-  // the overlay). Both must actually be wired to the shared card — a
-  // shared project rendering neither is exactly this bug.
+  // hover-revealed overlay inside the thumbnail in grid view and a
+  // hover-revealed pill next to the name in list view.
   it('renders the shared badge as a thumb overlay in grid view', () => {
     render(
       <RecentProjectsStrip
