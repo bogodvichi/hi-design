@@ -1384,13 +1384,41 @@ describe('FileViewer toolbar layout', () => {
     expect(toolbar.querySelector('button')).toBe(preview);
     const actions = Array.from(toolbar.querySelectorAll('.viewer-toolbar-actions button'));
     expect(actions[0]).toHaveAccessibleName('Fullscreen preview');
-    expect(actions[1]).toHaveAccessibleName('Edit');
-    expect(actions[2]).toHaveAccessibleName('Comments');
-    expect(actions[3]).toHaveAccessibleName('More');
+    expect(actions[1]).toHaveAccessibleName('In-place editing');
+    expect(actions[2]).toHaveAccessibleName('Edit');
+    expect(actions[3]).toHaveAccessibleName('Comments');
+    expect(actions[4]).toHaveAccessibleName('More');
     expect(within(toolbar as HTMLElement).queryByRole('button', { name: /reload preview/i })).toBeNull();
     expect(code).toHaveProperty('disabled', viewerOnly);
     fireEvent.keyDown(preview, { key: 'ArrowRight' });
     expect(viewerOnly ? preview : code).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it.each([
+    ['carousel', '<main><div class="carousel"><div class="slide">A</div><div class="slide">B</div></div></main>', null],
+    ['inferred deck', '<deck-stage><section data-screen-label="Intro">A</section></deck-stage>', 'In-place editing is unavailable for slides'],
+    ['powered preview', '<main>Demo</main><script>new Worker("./worker.js")</script>', 'In-place editing is unavailable for powered previews'],
+  ])('keeps the in-place editing icon visible for a workspace %s', async (_name, markup, disabledReason) => {
+    const file = baseFile({ name: 'editing-toolbar.html', path: 'editing-toolbar.html', kind: 'html', mime: 'text/html' });
+    const source = `<!doctype html><html><body>${markup}</body></html>`;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).includes(`/raw/${file.name}`)
+      ? new Response(source, { headers: { 'Content-Type': 'text/html' } })
+      : Response.json({ files: [], deployments: [] })));
+    render(<FileViewer projectId="editing-toolbar" projectKind="prototype" file={file}
+      liveHtml={source} onManualEditExitHandlerChange={() => {}} />);
+
+    const button = screen.getByRole('button', { name: 'In-place editing' });
+    expect(button).toBeVisible();
+    expect(button.querySelector('svg path')).toHaveAttribute('d', expect.stringMatching(/^M/));
+    expect(button.nextElementSibling).toBe(screen.getByTestId('manual-edit-mode-toggle'));
+    if (disabledReason) {
+      expect(button).toBeDisabled();
+      expect(button).toHaveAttribute('data-tooltip', disabledReason);
+    } else {
+      expect(button).toBeEnabled();
+      fireEvent.click(button);
+      await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'));
+    }
   });
 
   it('keeps workspace HTML actions in place while the file and its comment count arrive', async () => {

@@ -81,6 +81,8 @@ export interface ByokMediaDefaults {
 }
 
 export interface ChatRequest {
+  /** Presentation hint for a tool-initiated user turn; never changes execution authority. */
+  developmentAction?: import('./developer-tools.js').DevelopmentAction;
   executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   agentId: string;
   message: string;
@@ -904,6 +906,9 @@ export type PersistedAgentEvent =
   | { kind: 'raw'; line: string };
 
 export interface ChatMessage {
+  developmentAction?: import('./developer-tools.js').DevelopmentAction;
+  /** Daemon-registered results from this message's run. */
+  developmentResults?: import('./developer-tools.js').DevelopmentResult[];
   id: string;
   role: ChatRole;
   content: string;

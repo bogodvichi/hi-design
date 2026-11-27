@@ -284,6 +284,22 @@ afterEach(() => {
 });
 
 describe('ChatPane streaming state', () => {
+  it('shows a compact tool request with expandable full instructions while keeping ordinary user messages unchanged', () => {
+    const instructions = 'Prepare the project, reuse its mocks, compile and register the actual output.';
+    render(<ChatPane messages={[
+      { id: 'tool', role: 'user', content: instructions, developmentAction: 'build' },
+      { id: 'ordinary', role: 'user', content: 'Please adjust the heading' },
+    ]} streaming={false} error={null} projectId="project-1" projectFiles={[]}
+      onEnsureProject={async () => 'project-1'} onSend={vi.fn()} onStop={vi.fn()}
+      conversations={conversations} activeConversationId="conv-1" onSelectConversation={vi.fn()} onDeleteConversation={vi.fn()} />);
+    const details = screen.getByRole('button', { name: 'developerTools.instructions' });
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByText('Please adjust the heading').closest('.user-bubble')).toBeTruthy();
+    expect(screen.getByText(instructions).closest('.user-bubble')).toBeTruthy();
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText(instructions)).toBeTruthy();
+  });
   it('offers project revision capture after completion and keeps it out of personal tasks', () => {
     sessionStorage.setItem('open-design:auth-session', JSON.stringify({ version: 1, username: 'revision-user', loginAt: 1 }));
     const team = workspaceContextFixture({ workspaceId: 'revision-team', workspaceMemberId: 'revision-member' });

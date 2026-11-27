@@ -64,11 +64,24 @@ async function sourceDigest(root: string, outputFile: string): Promise<string> {
   }
   await walk(root, ''); return hash.digest('hex');
 }
-export async function beginCompiledArtifact(root: string, conversationId: string) {
+export async function beginCompiledArtifact(root: string, conversationId: string, input?: { file: string; sourceFile: string; buildId?: string }) {
+  if (input) {
+    const source = await compiledArtifactPath(root, input.sourceFile);
+    if (!(await lstat(source)).isFile()) throw new Error('Source entry must be a regular file');
+    if (!/\.html?$/i.test(input.file)) throw new Error('Compiled output must be HTML');
+    if (!input.file || path.isAbsolute(input.file) || !pathContains(path.resolve(root), path.resolve(root, input.file))) {
+      throw new Error('Output must be a task-relative path');
+    }
+    input = { ...input, sourceFile: path.relative(await realpath(root), source).split(path.sep).join('/'),
+      file: path.relative(path.resolve(root), path.resolve(root, input.file)).split(path.sep).join('/') };
+  }
+  const captured = input ? await sourceDigest(root, input.file.replaceAll('\\', '/')) : null;
   return mutate(root, receipt => {
     const prior = receipt.builds[conversationId];
-    const build: CompiledArtifactBuild = { id: randomUUID(), status: 'building', sourceFile: prior?.sourceFile ?? 'index.html',
-      outputFile: prior?.outputFile ?? 'preview-dist/index.html', sourceDigest: null, outputDigest: null,
+    if (input?.buildId && (prior?.id !== input.buildId || prior.status !== 'building')) throw new Error('Build attempt is no longer current');
+    const build: CompiledArtifactBuild = { id: input?.buildId ?? randomUUID(), status: 'building', sourceFile: input?.sourceFile ?? prior?.sourceFile ?? 'index.html',
+      outputFile: input?.file ?? prior?.outputFile ?? 'preview-dist/index.html', sourceDigest: captured, outputDigest: null,
+      ...(input ? { inputCaptured: true } : {}),
       startedAt: Date.now(), completedAt: null, error: null };
     receipt.builds[conversationId] = build; return build;
   });
@@ -82,12 +95,26 @@ export async function completeCompiledArtifact(root: string, conversationId: str
   if (document('script[src],script[type="module"],link[rel="stylesheet"][href]').length) {
     throw new Error('Standalone HTML must inline scripts and styles, without ES modules');
   }
+  const inlineResource = (value: string) => !value.trim() || /^(?:data:|#)/i.test(value.trim());
+  const externalAsset = document('img[src],source[src],video[src],video[poster],audio[src],track[src],iframe[src],embed[src],object[data]')
+    .toArray().some(node => ['src', 'poster', 'data'].some(attribute => {
+      const value = document(node).attr(attribute); return value !== undefined && !inlineResource(value);
+    }));
+  const externalCss = document('style').toArray().some(node => {
+    const css = document(node).text().replace(/\/\*[\s\S]*?\*\//g, '');
+    return /@import\b/i.test(css) || Array.from(css.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)).some(match => !inlineResource(match[2] ?? ''));
+  });
+  if (externalAsset || externalCss) throw new Error('Standalone HTML must inline required media and CSS resources');
   const relative = path.relative(await realpath(root), target).split(path.sep).join('/');
   const sourceRelative = path.relative(await realpath(root), sourceTarget).split(path.sep).join('/');
   const input = await sourceDigest(root, relative);
   return mutate(root, receipt => {
     const build = receipt.builds[conversationId];
     if (!build || build.id !== buildId || build.status !== 'building') throw new Error('Build attempt is no longer current');
+    if (!build.inputCaptured) throw new Error('Capture inputs with begin-build before compiling or verifying this artifact');
+    if (build.inputCaptured && (build.sourceDigest !== input || build.outputFile !== relative || build.sourceFile !== sourceRelative)) {
+      throw new Error('Build inputs changed; begin a new build after preparing source and configuration');
+    }
     Object.assign(build, { status: 'ready', sourceFile: sourceRelative, outputFile: relative,
       sourceDigest: input, outputDigest: digest(buffer), completedAt: Date.now(), error: null });
     return build;
@@ -100,7 +127,7 @@ export async function failCompiledArtifact(root: string, conversationId: string,
     Object.assign(build, { status: 'failed', error: error.slice(0, 4096), completedAt: Date.now() }); return build;
   });
 }
-async function verify(root: string, build: CompiledArtifactBuild): Promise<CompiledArtifactBuild> {
+export async function verifyCompiledArtifact(root: string, build: CompiledArtifactBuild): Promise<CompiledArtifactBuild> {
   if (build.status === 'building' && Date.now() - build.startedAt > 15 * 60_000) {
     return { ...build, status: 'failed', error: 'Build completion was not registered within 15 minutes' };
   }
@@ -114,7 +141,7 @@ async function verify(root: string, build: CompiledArtifactBuild): Promise<Compi
 export async function readCompiledArtifact(root: string, conversationId: string): Promise<CompiledArtifactBuild | null> {
   const build = (await records(root)).builds[conversationId];
   if (!build) return null;
-  const checked = await verify(root, build);
+  const checked = await verifyCompiledArtifact(root, build);
   if (checked.status === build.status) return checked;
   return mutate(root, receipt => {
     if (receipt.builds[conversationId]?.id !== build.id) throw new Error('Build changed during verification');

@@ -15,6 +15,14 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.label': string;
+  'developerTools.disconnect': string;
+  'developerTools.reconnect': string;
+  'developerTools.instructions': string;
+  'developerTools.results': string;
+  'developerTools.previewResult': string;
+  'developerTools.external': string;
+  'developerTools.checking': string;
+  'developerTools.resultUnavailable': string;
   'developerTools.start': string;
   'developerTools.open': string;
   'developerTools.stop': string;
@@ -4652,6 +4660,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.layers': string;
   'pagePilot.title': string;
   'pagePilot.exit': string;
+  'pagePilot.unavailableForSlides': string;
+  'pagePilot.unavailableForPoweredPreview': string;
   'pagePilot.interact': string;
   'pagePilot.hold': string;
   'pagePilot.pageBack': string;

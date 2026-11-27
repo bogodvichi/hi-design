@@ -3,6 +3,14 @@ import type { Dict } from "../types";
 
 export const zhCN: Dict = {
   'developerTools.label': '开发工具',
+  'developerTools.disconnect': '断开预览',
+  'developerTools.reconnect': '重新接入预览',
+  'developerTools.instructions': '查看执行指令',
+  'developerTools.results': '本轮预览与编译成果',
+  'developerTools.previewResult': '预览服务',
+  'developerTools.external': '外部启动',
+  'developerTools.checking': '检查中',
+  'developerTools.resultUnavailable': '结果暂不可用，请检查服务状态',
   'developerTools.start': '启动预览服务',
   'developerTools.open': '打开预览',
   'developerTools.stop': '停止预览服务',
@@ -19,6 +27,8 @@ export const zhCN: Dict = {
   'developerTools.preparationTimeout': '准备尚未完成，请先查看会话执行结果再重试。',
   'pagePilot.title': '页面就地编辑',
   'pagePilot.exit': '退出就地编辑',
+  'pagePilot.unavailableForSlides': '演示文稿暂不支持页面就地编辑',
+  'pagePilot.unavailableForPoweredPreview': '高性能预览暂不支持页面就地编辑',
   'pagePilot.interact': '操作原型',
   'pagePilot.hold': '按住',
   'pagePilot.pageBack': '返回原型上一页',

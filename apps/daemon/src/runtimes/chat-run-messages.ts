@@ -612,6 +612,7 @@ export function pinAssistantMessageOnRunCreate(
               session_mode = ?,
               run_context_json = ?,
               events_json = CASE WHEN run_id = ? THEN events_json ELSE NULL END,
+              development_results_json = CASE WHEN run_id = ? THEN development_results_json ELSE NULL END,
               content = CASE WHEN run_id = ? OR run_id IS NULL THEN content ELSE '' END,
               ended_at = NULL,
               last_run_event_id = CASE WHEN run_id = ? THEN last_run_event_id ELSE NULL END,
@@ -636,6 +637,7 @@ export function pinAssistantMessageOnRunCreate(
       run.sessionMode ?? null,
       run.context ? JSON.stringify(run.context) : null,
       run.id, // same-run: preserve events_json
+      run.id, // same-run: preserve registered development results
       run.id, // same-run: preserve content
       run.id, // same-run: preserve last_run_event_id
       run.id, // same-run: preserve started_at

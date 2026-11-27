@@ -29,7 +29,7 @@ it('sends initial preparation to chat and opens only a newly ready managed previ
   state.preview.state = 'failed'; state.preview.error = 'previous attempt failed';
   view(); await settle(); menu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
-  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview');
+  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-preview', 'preview');
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
   expect(onError).not.toHaveBeenCalled();
   Object.assign(state.preview, { state: 'running', url: 'http://127.0.0.1:5173/', generation: 1 });
@@ -53,7 +53,7 @@ it('opens, stops and restarts existing services directly without sending AI mess
 it('sends the build prompt and opens the registered HTML after completion', async () => {
   view(); await settle(); menu();
   fireEvent.click(screen.getByRole('menuitem', { name: /^Compile artifact/ })); await settle();
-  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build');
+  expect(onPrompt).toHaveBeenCalledWith('AI:prompt-build', 'build');
   state.build = { id: 'build', status: 'ready', sourceFile: 'index.html', outputFile: 'preview-dist/index.html',
     sourceDigest: 'source', outputDigest: 'output', startedAt: Date.now(), completedAt: Date.now() + 1, error: null };
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });

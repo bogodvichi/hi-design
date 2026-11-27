@@ -17,6 +17,7 @@ import { activeClaudeCompactions } from './runtimes/claude-compact.js';
 import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, openCodeVisionResultDraftName } from './runtimes/opencode-compaction.js';
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
+import { renderDevelopmentContract } from './prompts/development-contract.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -11790,6 +11791,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
+      projectId && run.conversationId ? renderDevelopmentContract({ taskId: projectId, conversationId: run.conversationId, daemonUrl }) : '',
     ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Ask the user to connect them from Community; do not recreate connections or credentials from project history.`;
     const projectMetadataMcpServerIds = new Set(
@@ -14744,6 +14746,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         // unique environment variables. Those names are not part of Codex's
         // shell allowlist; only the matching MCP subprocess inherits each one.
         ...codexExternalMcpBridgeInjection.env,
+        // Every physical Run supplies its own identity, including resumed Skill workflows.
+        OD_DEVTOOLS_CONTEXT: JSON.stringify({ task: projectId, conversation: run.conversationId, runId: run.id,
+          daemonUrl,
+          ...chatBody.developmentWorkspaceContext }),
         // Daemon-owned resolver for task-input: references. Keep this last so
         // configured/BYOK/runtime env cannot redirect the Agent from the
         // verified Run projection back to mutable or canonical bytes.

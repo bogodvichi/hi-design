@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -38,15 +39,20 @@ afterAll(() => {
 });
 
 describe('OD Next initial prompt bundle service', () => {
-  it('does not inject a pinned Git workspace prompt rule into the request run context', async () => {
+  it('preserves the task worktree context and injects the development contract into the request bundle', async () => {
     const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'od-next-git-hint-'));
     temporaryRoots.push(dataRoot);
     const projectId = 'project-1';
+    const repositoryUrl = path.join(dataRoot, 'fixture-repository');
+    const branch = 'release/1.2';
+    execFileSync('git', ['init', '-b', branch, repositoryUrl], { windowsHide: true });
+    execFileSync('git', ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com',
+      'commit', '--allow-empty', '-m', 'Fixture'], { cwd: repositoryUrl, windowsHide: true });
     const metadata = {
       kind: 'prototype',
       defaultGitBranch: {
-        repositoryUrl: 'https://example.com/team/repo.git',
-        branch: 'release/1.2',
+        repositoryUrl,
+        branch,
         gitRefId: 'e356d5ed-1c14-4bc6-a755-30e090d96ea5',
       },
     } as ProjectMetadata;
@@ -92,7 +98,9 @@ describe('OD Next initial prompt bundle service', () => {
       ],
     };
     const db = {
+      transaction: (work: () => unknown) => ({ immediate: work }),
       prepare: () => ({
+        run: () => ({ changes: 1 }),
         get: () => ({
           id: projectId,
           name: 'Pinned project',
@@ -123,6 +131,7 @@ describe('OD Next initial prompt bundle service', () => {
         agentId: 'hint-agent',
         message: 'Use the pinned repository branch.',
         projectId,
+        conversationId: 'conversation-1',
         appliedPluginSnapshotId: 'snapshot-1',
         context: null,
       },
@@ -131,7 +140,10 @@ describe('OD Next initial prompt bundle service', () => {
     });
 
     expect(prepared.text).not.toContain('Pinned Git workspace (hidden project rule):');
-    expect(prepared.text).not.toContain('release/1.2');
+    expect(prepared.text).toContain('Platform preview and compiled delivery contract');
+    expect(prepared.text).toContain('attach-preview');
+    expect(prepared.text).toContain('begin-build');
+    expect(prepared.text).toContain('Your current working directory is the task repository root for project "project-1".');
     expect(prepared.text).not.toContain(JSON.stringify(
       path.join(dataRoot, 'gitlabs', 'e356d5ed-1c14-4bc6-a755-30e090d96ea5'),
     ));

@@ -1858,7 +1858,7 @@ describe('collab sync routes', () => {
       await writeFile(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.0' } }));
       await mkdir(path.join(dir, 'preview-dist'));
       await writeFile(path.join(dir, 'preview-dist/index.html'), '<h1>Published</h1>');
-      const build = await beginCompiledArtifact(dir, 'conversation');
+      const build = await beginCompiledArtifact(dir, 'conversation', { file: 'preview-dist/index.html', sourceFile: 'index.html' });
       await completeCompiledArtifact(dir, 'conversation', build.id, 'preview-dist/index.html');
     }
     vi.mocked(readVelaControlApiContext).mockReturnValue({
