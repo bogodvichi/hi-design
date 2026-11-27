@@ -30,6 +30,7 @@ vi.mock('../../src/components/uedroLaunch', () => ({
 }));
 
 import { ReviewAddModal } from '../../src/components/ReviewAddModal';
+import { TooltipLayer } from '../../src/components/TooltipLayer';
 import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { openExternalUrl } from '../../src/providers/registry';
 import { resolveUedroLaunchUrl } from '../../src/components/uedroLaunch';
@@ -106,13 +107,14 @@ describe('review creation', () => {
 
   it('shows the missing overview dependency and reuses the same submission after reopening', async () => {
     const key = 'overview-review:["tester","review-workspace"]';
+    const message = '无法读取评审依赖：https://fonts.example.com/assets/notosanssc/v41/full-font-file.woff2';
     localStorage.removeItem(key);
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => ({
-      ok: false, json: async () => ({ ok: false, msg: '缺少评审文件：task/assets/fonts/main.woff2' }),
+      ok: false, json: async () => ({ ok: false, msg: message }),
     }));
     vi.stubGlobal('fetch', fetchMock);
     function submit() {
-      const modal = render(<ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" />);
+      const modal = render(<><ReviewAddModal open onClose={() => {}} overviewWorkspaceId="review-workspace" /><TooltipLayer /></>);
       chooseSubtype('html评审');
       expect(screen.queryByRole('button', { name: '上传' })).toBeNull();
       fireEvent.change(screen.getByPlaceholderText('请输入评审名称'), { target: { value: '总览方案评审' } });
@@ -124,7 +126,19 @@ describe('review creation', () => {
     }
     try {
       const first = submit();
-      expect((await screen.findByRole('alert')).textContent).toContain('task/assets/fonts/main.woff2');
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(message);
+      Object.defineProperties(alert, {
+        clientWidth: { value: 240 },
+        scrollWidth: { value: 240, configurable: true },
+      });
+      fireEvent.pointerOver(alert);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+      fireEvent.pointerOut(alert);
+      Object.defineProperty(alert, 'scrollWidth', { value: 560 });
+      fireEvent.pointerOver(alert);
+      expect(screen.getByRole('tooltip')).toHaveTextContent(message);
+      fireEvent.pointerOut(alert);
       first.unmount();
       submit();
       await screen.findByRole('alert');

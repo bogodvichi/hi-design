@@ -1612,7 +1612,19 @@ export function ReviewAddModal({
                        />
                      )}
                    </div>
-                   <span className={styles.itemError} role={fieldErrors.upload ? 'alert' : undefined}>{fieldErrors.upload || ''}</span>
+                   <span
+                     className={`${styles.itemError} ${styles.uploadError}${fieldErrors.upload ? ' od-tooltip' : ''}`}
+                     role={fieldErrors.upload ? 'alert' : undefined}
+                     data-tooltip-align="start"
+                     onPointerOverCapture={event => {
+                       const label = event.currentTarget;
+                       if (fieldErrors.upload && label.scrollWidth > label.clientWidth) {
+                         label.dataset.tooltip = fieldErrors.upload;
+                       } else {
+                         delete label.dataset.tooltip;
+                       }
+                     }}
+                   >{fieldErrors.upload || ''}</span>
                  </div>
                </div>
              ) : null}
