@@ -115,6 +115,7 @@ import {
 import { useT, useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
 import {
+  currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
   TEAM_PROJECTS_CHANGED_EVENT,
 } from '../collab/useWorkspaceContext';
@@ -147,6 +148,7 @@ import {
   fetchProjectFiles,
   fetchProjectFilePublicPublication,
   fetchProjectFileText,
+  fetchPagePilotVue,
   fetchProjectFileTextPreview,
   uploadProjectFiles,
   liveArtifactPreviewUrl,
@@ -216,6 +218,7 @@ import {
   buildLazySrcdocTransport,
   buildRedirectLoopBlockedDoc,
   buildSrcdoc,
+  buildApplicationBridgeSrcdoc,
   canActivateSrcDocTransport,
   htmlHasAuthoredBase,
   PREVIEW_REDIRECT_LOOP_MESSAGE,
@@ -238,6 +241,7 @@ import {
   hasUrlModeBridge,
   htmlNeedsFocusGuard,
   htmlNeedsPoweredPreview,
+  htmlNeedsApplicationPreview,
   htmlNeedsRedirectGuard,
   htmlNeedsSandboxShim,
   parseForceInline,
@@ -254,6 +258,8 @@ import {
   rewriteInlinedScriptAssetRefs,
 } from './file-viewer-preview-assets';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
+import { useApplicationPreview } from '../runtime/use-application-preview';
+import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
 import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { saveTemplate } from '../state/projects';
@@ -289,6 +295,7 @@ import {
   commentTargetDisplayName,
   commentVisibleOnDeckSlide,
   commentsToAttachments,
+  countUnresolvedPreviewCommentThreads,
   isValidCommentOverlayPosition,
   liveCommentTargetMapsEqual,
   liveSnapshotForComment,
@@ -315,6 +322,7 @@ import {
   previewIframeKeepAliveKey,
   useIframeKeepAlivePool,
 } from './IframeKeepAlivePool';
+import { invalidatePublishedReadonlyPreview, usePublishedReadonlyPreview } from './published-readonly-preview';
 
 import type {
   ChatCommentAttachment,
@@ -703,6 +711,11 @@ type SrcDocTransportCacheEntry = {
   srcDoc: string;
 };
 const htmlPreviewSrcDocTransportState = new Map<string, SrcDocTransportCacheEntry>();
+const verifiedPrivateSrcDocs = new WeakMap<HTMLIFrameElement, {
+  revision: string;
+  source: string;
+  transport: SrcDocTransportCacheEntry;
+}>();
 type SharedPreviewBootstrapUrl = {
   createObjectURL: typeof URL.createObjectURL;
   html: string;
@@ -1813,17 +1826,25 @@ function getPreviewDocumentEpoch(key: string): string {
   return epoch;
 }
 
+interface OverviewCommentControls {
+  actionsTarget: HTMLElement | null;
+  publishedVersion?: number;
+}
+
 interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck?: boolean;
   streaming?: boolean;
+  previewRunActive?: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
+  commentPagePaths?: ReadonlySet<string>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
   onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -1847,6 +1868,7 @@ interface Props {
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
+  overviewComments?: OverviewCommentControls;
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -1898,12 +1920,15 @@ function FileViewerContent({
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
+  previewRunActive = Boolean(streaming),
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
+  commentPagePaths,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -1918,6 +1943,7 @@ function FileViewerContent({
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
+  overviewComments,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -1992,12 +2018,15 @@ function FileViewerContent({
         projectKind={projectKind}
         file={file}
         liveHtml={liveHtml}
+        previewProjectFiles={previewProjectFiles}
         filesRefreshKey={filesRefreshKey}
         isDeck={rendererMatch.renderer.id === 'deck-html'}
         streaming={Boolean(streaming)}
+        previewRunActive={previewRunActive}
         commentQueueOnSend={commentQueueOnSend}
         commentSendDisabled={commentSendDisabled}
         previewComments={previewComments}
+        commentPagePaths={commentPagePaths}
         onSavePreviewComment={onSavePreviewComment}
         onReplyPreviewComment={onReplyPreviewComment}
         onRemovePreviewComment={onRemovePreviewComment}
@@ -2012,6 +2041,7 @@ function FileViewerContent({
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
         onCommentModeChange={onCommentModeChange}
+        overviewComments={overviewComments}
         shareRequest={shareRequest}
         downloadRequest={downloadRequest}
         slideNavRequest={slideNavRequest}
@@ -4632,6 +4662,19 @@ interface CommentHoverProps {
   onCommentHover: (commentId: string, hovered: boolean) => void;
 }
 
+type CommentPageScope = 'current' | 'multiple';
+const COMMENT_PAGE_SCOPE_STORAGE_KEY = 'od-comment-page-scope';
+
+function readCommentPageScope(): CommentPageScope {
+  try {
+    return window.localStorage.getItem(COMMENT_PAGE_SCOPE_STORAGE_KEY) === 'multiple'
+      ? 'multiple'
+      : 'current';
+  } catch {
+    return 'current';
+  }
+}
+
 export function CommentSidePanel({
   comments,
   projectId,
@@ -4666,7 +4709,7 @@ export function CommentSidePanel({
  onReplyComment,
   replyComments,
   currentFilePath,
-  lockCurrentPageOnly = false,
+  commentPagePaths,
   onVisibleCommentIdsChange,
   hoveredCommentId,
   onCommentHover,
@@ -4679,9 +4722,8 @@ export function CommentSidePanel({
   /** The file currently shown in the viewer. Used by the "current page only"
    *  filter and the file-name badge on each comment card. */
   currentFilePath?: string;
-  /** Presentation canvases only ever represent one file, so the current-page
-   *  filter is always active and cannot be turned off. */
-  lockCurrentPageOnly?: boolean;
+  /** HTML files that users can switch to in this viewer. */
+  commentPagePaths?: ReadonlySet<string>;
   /** Reports the top-level comments currently visible after search/filtering. */
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
   selectedIds: Set<string>;
@@ -4690,13 +4732,13 @@ export function CommentSidePanel({
   onCollapsedChange: (collapsed: boolean) => void;
   onDismiss?: () => void;
   onToggleSelect: (commentId: string) => void;
-  onSelectAll: () => void;
+  onSelectAll: (commentIds: string[]) => void;
   canSendComment?: (comment: PreviewComment) => boolean;
   currentUser?: CollabCloudMemberDirectoryEntry | null;
   onClearSelection: () => void;
   onReorder?: (orderedIds: string[], draggedId: string) => void;
   onReply: (comment: PreviewComment) => void;
-  onSendSelected: () => void | Promise<void>;
+  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
   /** Send a single comment to chat immediately. */
   onSendComment?: (comment: PreviewComment) => void | Promise<void>;
   onCreateComment?: (note: string) => boolean | Promise<boolean>;
@@ -4725,8 +4767,11 @@ export function CommentSidePanel({
   const [dragState, setDragState] = useState<CommentSideDragState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<'newest' | 'oldest'>('newest');
-  const [filterCurrentPage, setFilterCurrentPage] = useState(false);
-  const effectiveFilterCurrentPage = lockCurrentPageOnly || filterCurrentPage;
+  const [pageScope, setPageScope] = useState(readCommentPageScope);
+  const canShowMultiplePages = Boolean(
+    currentFilePath && commentPagePaths?.has(currentFilePath) && commentPagePaths.size > 1,
+  );
+  const showMultiplePages = canShowMultiplePages && pageScope === 'multiple';
   const [filterShowResolved, setFilterShowResolved] = useState(false);
   const [filterRelatedToMe, setFilterRelatedToMe] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -4752,15 +4797,33 @@ export function CommentSidePanel({
     return byParent;
   }, [replySource]);
   const sortMenuRef = useRef<HTMLSpanElement | null>(null);
+  const sortMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const notifMenuRef = useRef<HTMLSpanElement | null>(null);
   const { resolve: resolveCommentAuthor } = useTeamMembers(currentUser);
   const commentNumbers = useMemo(() => taskCommentPinNumbers(replySource), [replySource]);
+  const scopedComments = useMemo(() => comments.filter((comment) => (
+    showMultiplePages
+      ? commentPagePaths?.has(comment.filePath)
+      : !currentFilePath || comment.filePath === currentFilePath
+  )), [comments, commentPagePaths, currentFilePath, showMultiplePages]);
+
+  function toggleCurrentPageFilter() {
+    const scope: CommentPageScope = showMultiplePages ? 'current' : 'multiple';
+    setPageScope(scope);
+    setSortMenuOpen(false);
+    sortMenuTriggerRef.current?.focus();
+    try {
+      window.localStorage.setItem(COMMENT_PAGE_SCOPE_STORAGE_KEY, scope);
+    } catch {
+      // Keep the in-panel preference when browser storage is unavailable.
+    }
+  }
 
   // Derived: filter by search query + filter mode, then sort.
   const filteredComments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
-    let list = comments;
+    let list = scopedComments;
     if (q) {
       list = list.filter((c) => commentMatchesSearch(c, q, resolveCommentAuthor));
     }
@@ -4768,10 +4831,6 @@ export function CommentSidePanel({
     // user explicitly opts in.
     if (!filterShowResolved) {
       list = list.filter((c) => c.status !== 'resolved');
-    }
-    // "Current page only": restrict to the file currently shown in the viewer.
-    if (effectiveFilterCurrentPage && currentFilePath) {
-      list = list.filter((c) => c.filePath === currentFilePath);
     }
     // "Related to me": author is the current user, or the current user has
     // replied to this comment thread.
@@ -4795,12 +4854,10 @@ export function CommentSidePanel({
    }
    return sortedList;
   }, [
-    comments,
+    scopedComments,
     searchQuery,
     filterShowResolved,
-    effectiveFilterCurrentPage,
     filterRelatedToMe,
-    currentFilePath,
     replySource,
     sortMode,
     currentUser,
@@ -4825,18 +4882,20 @@ export function CommentSidePanel({
   }, [activeCardVisible, activeCommentId, collapsed, panelRef]);
 
   const unresolvedCount = useMemo(
-    () => comments.filter((c) =>
-      c.status !== 'resolved'
-      && (!effectiveFilterCurrentPage || !currentFilePath || c.filePath === currentFilePath)
-    ).length,
-    [comments, effectiveFilterCurrentPage, currentFilePath],
+    () => scopedComments.filter((comment) => !comment.parentId && comment.status !== 'resolved').length,
+    [scopedComments],
   );
-  const visibleSelectedIds = new Set(comments.filter((comment) => selectedIds.has(comment.id)).map((comment) => comment.id));
-  const selectedCount = visibleSelectedIds.size;
+  const scopeSummary = t('chat.comments.scopeSummary', {
+    scope: t(showMultiplePages ? 'chat.comments.multiplePages' : 'chat.comments.currentPage'),
+    unresolved: t('chat.comments.unresolved', { n: unresolvedCount }),
+  });
   const canSend = canSendComment ?? (() => true);
-  const sendableCount = comments.reduce((count, comment) => (canSend(comment) ? count + 1 : count), 0);
-  const allSelected = sendableCount > 0 && selectedCount === sendableCount;
+  const sendableIds = scopedComments.filter(canSend).map((comment) => comment.id);
+  const scopedSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
+  const selectedCount = scopedSelectedIds.size;
+  const allSelected = sendableIds.length > 0 && selectedCount === sendableIds.length;
   const commentsLabel = t('chat.tabComments');
+  const closePanelLabel = onDismiss ? t('fileViewer.closeComments') : t('preview.hideSidebar', { label: commentsLabel });
   const canCreateComment = Boolean(onCreateComment) && newCommentDraft.trim().length > 0 && !sending;
   const canReorder = Boolean(onReorder && filteredComments.length > 1);
   const collapsedRailRef = useRef<HTMLButtonElement | null>(null);
@@ -4967,36 +5026,32 @@ export function CommentSidePanel({
       }}
     >
       <div className="comment-side-header" {...headerEvents}>
-        <div className="comment-side-title">
-          <RemixIcon name="question-answer-line" size={15} />
-          <span>{commentsLabel}</span>
+        <div className="comment-side-heading">
+          <div className="comment-side-title">
+            <RemixIcon name="question-answer-line" size={15} />
+            <span>{commentsLabel}</span>
+          </div>
+          <span className="comment-side-unresolved-count" aria-live="polite">{scopeSummary}</span>
         </div>
-        <div className="comment-side-header-actions">
-          {unresolvedCount > 0 ? (
-            <span className="comment-side-unresolved-count">
-              {t('chat.comments.unresolved', { n: unresolvedCount })}
-            </span>
-          ) : null}
-          <button
-            ref={expandedToggleRef}
-            type="button"
-            className="comment-side-collapse"
-            data-comment-action=""
-            aria-label={t('preview.hideSidebar', { label: commentsLabel })}
-            aria-controls={panelId}
-            aria-expanded={true}
-            title={t('preview.hideSidebar', { label: commentsLabel })}
-            onClick={() => {
-              if (onDismiss) {
-                onDismiss();
-                return;
-              }
-              handleCollapsedChange(true, 'collapsed');
-            }}
-          >
-            <Icon name="chevron-right" size={14} />
-          </button>
-        </div>
+        <button
+          ref={expandedToggleRef}
+          type="button"
+          className="comment-side-close"
+          data-comment-action=""
+          aria-label={closePanelLabel}
+          aria-controls={onDismiss ? undefined : panelId}
+          aria-expanded={onDismiss ? undefined : true}
+          title={closePanelLabel}
+          onClick={() => {
+            if (onDismiss) {
+              onDismiss();
+              return;
+            }
+            handleCollapsedChange(true, 'collapsed');
+          }}
+        >
+          <Icon name={onDismiss ? 'close' : 'chevron-right'} size={14} />
+        </button>
       </div>
       <div className="studio-comment-tools">
         <label>
@@ -5010,6 +5065,7 @@ export function CommentSidePanel({
         </label>
         <span className="comment-tool-control" ref={sortMenuRef}>
           <button
+            ref={sortMenuTriggerRef}
             type="button"
             data-comment-action=""
             aria-label={t('chat.comments.sortAndFilter')}
@@ -5043,24 +5099,18 @@ export function CommentSidePanel({
                 <Icon name="check" size={14} />
                 {t('chat.comments.sortOldest')}
               </button>
-             <i className="comment-tool-menu-sep" />
-              <button
-                type="button"
-                className={effectiveFilterCurrentPage ? 'selected' : ''}
-                role="menuitemcheckbox"
-                aria-checked={effectiveFilterCurrentPage}
-                aria-current={effectiveFilterCurrentPage}
-                aria-disabled={lockCurrentPageOnly || undefined}
-                disabled={lockCurrentPageOnly}
-                onClick={() => {
-                  if (lockCurrentPageOnly) return;
-                  setFilterCurrentPage((v) => !v);
-                  setSortMenuOpen(false);
-                }}
-              >
-                <Icon name="check" size={14} />
-                {t('chat.comments.filterOpen')}
-              </button>
+             <i className="comment-tool-menu-sep" role="separator" />
+             <button
+               type="button"
+               className={!showMultiplePages ? 'selected' : ''}
+               role="menuitemcheckbox"
+               aria-checked={!showMultiplePages}
+               disabled={!canShowMultiplePages}
+               onClick={toggleCurrentPageFilter}
+             >
+               <Icon name="check" size={14} />
+               {t('chat.comments.showCurrentPage')}
+             </button>
              <button
                type="button"
                 className={filterShowResolved ? 'selected' : ''}
@@ -5104,18 +5154,14 @@ export function CommentSidePanel({
           </button>
         </span>
       </div>
-      <p className="studio-comment-hint">
-        <Icon name="mouse-pointer" size={13} />
-        {t('chat.comments.hint')}
-      </p>
       <div className="comment-selection-toolbar">
         <label>
           <input
             type="checkbox"
             aria-label={t('chat.comments.selectAll')}
             checked={allSelected}
-            disabled={filteredComments.length === 0}
-            onChange={onSelectAll}
+            disabled={filteredComments.length === 0 || sendableIds.length === 0}
+            onChange={() => onSelectAll(sendableIds)}
           />
           {t('chat.comments.selectAll')}
         </label>
@@ -5134,7 +5180,7 @@ export function CommentSidePanel({
             {t('chat.comments.emptySaved')}
           </div>
         ) : filteredComments.map((comment) => {
-         const selected = visibleSelectedIds.has(comment.id);
+         const selected = scopedSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
          const author = resolveCommentAuthor(comment.authorMemberId);
@@ -5150,7 +5196,9 @@ export function CommentSidePanel({
            ? onChangeCommentStatus
            : undefined;
          const deleteComment = !canDeleteComment || canDeleteComment(comment) ? onDeleteComment : undefined;
-         const statusLabel = t(isResolved ? 'chat.comments.reopen' : 'chat.comments.markResolved');
+         const statusLabel = changeStatus
+           ? t(isResolved ? 'chat.comments.reopen' : 'chat.comments.markResolved')
+           : t('chat.comments.resolved');
           const canReply = !canReplyComment || canReplyComment(comment);
           const replyDraft = replyDraftById[comment.id] ?? '';
           const localReplies = localRepliesById[comment.id] ?? [];
@@ -5164,7 +5212,6 @@ export function CommentSidePanel({
           const cardClasses = [
             'comment-card',
             active ? 'active' : '',
-            isResolved ? 'resolved' : '',
             isDragging ? 'dragging' : '',
             dropClass.trim(),
           ].filter(Boolean).join(' ');
@@ -5214,12 +5261,6 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                {isResolved ? (
-                  <span className="comment-status">
-                    <RemixIcon name="checkbox-circle-line" size={11} />
-                    {t('chat.comments.resolved')}
-                  </span>
-                ) : null}
                 <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions="">
                   {deleteComment ? (
                     <button
@@ -5235,21 +5276,23 @@ export function CommentSidePanel({
                       <Icon name="trash" size={14} />
                     </button>
                   ) : null}
-                  {changeStatus ? (
+                  {changeStatus || isResolved ? (
                     <button
                       type="button"
                       data-comment-action=""
+                      data-comment-resolved={isResolved ? '' : undefined}
+                      disabled={!changeStatus}
                       aria-label={statusLabel}
                       title={statusLabel}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void changeStatus(comment.id, isResolved ? 'open' : 'resolved');
+                        void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
                       }}
                     >
-                      {isResolved ? <Icon name="rotate-ccw" size={14} /> : <RemixIcon name="checkbox-circle-line" size={14} />}
+                      <RemixIcon name="checkbox-circle-line" size={14} />
                     </button>
                   ) : null}
-                  {sendable && (deleteComment || changeStatus) ? (
+                  {sendable && (deleteComment || changeStatus || isResolved) ? (
                     <span data-comment-action-divider="" aria-hidden="true" />
                   ) : null}
                   {sendable ? (
@@ -5434,7 +5477,7 @@ export function CommentSidePanel({
               data-testid="comment-side-send-claude"
               disabled={sending || sendDisabled}
               title={sendDisabled ? sendDisabledReason : undefined}
-              onClick={() => void onSendSelected()}
+              onClick={() => void onSendSelected(scopedSelectedIds)}
             >
               <RemixIcon name="chat-ai-line" size={16} />
               {sending
@@ -5548,7 +5591,7 @@ function CommentSideDock({
   onReplyComment,
   replyComments,
   currentFilePath,
-  lockCurrentPageOnly = false,
+  commentPagePaths,
   onVisibleCommentIdsChange,
   hoveredCommentId,
   onCommentHover,
@@ -5560,7 +5603,7 @@ function CommentSideDock({
   replyComments?: PreviewComment[];
   projectId?: string;
   currentFilePath?: string;
-  lockCurrentPageOnly?: boolean;
+  commentPagePaths?: ReadonlySet<string>;
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
   selectedIds: Set<string>;
   activeCommentId: string | null;
@@ -5568,11 +5611,11 @@ function CommentSideDock({
   onCollapsedChange: (collapsed: boolean) => void;
   onDismiss?: () => void;
   onToggleSelect: (commentId: string) => void;
-  onSelectAll: () => void;
+  onSelectAll: (commentIds: string[]) => void;
   onClearSelection: () => void;
   onReorder?: (orderedIds: string[], draggedId: string) => void;
   onReply: (comment: PreviewComment) => void;
-  onSendSelected: () => void | Promise<void>;
+  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
   onSendComment?: (comment: PreviewComment) => void | Promise<void>;
   onCreateComment?: (note: string) => boolean | Promise<boolean>;
   /** Team-collab gate: which comments the viewer may send to the agent (author
@@ -5608,7 +5651,7 @@ function CommentSideDock({
        replyComments={replyComments}
        projectId={projectId}
         currentFilePath={currentFilePath}
-        lockCurrentPageOnly={lockCurrentPageOnly}
+        commentPagePaths={commentPagePaths}
         onVisibleCommentIdsChange={onVisibleCommentIdsChange}
         hoveredCommentId={hoveredCommentId}
         onCommentHover={onCommentHover}
@@ -7910,12 +7953,15 @@ function HtmlViewer({
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
+  previewRunActive,
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
+  commentPagePaths,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -7930,6 +7976,7 @@ function HtmlViewer({
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
+  overviewComments,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -7950,12 +7997,15 @@ function HtmlViewer({
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck: boolean;
   streaming: boolean;
+  previewRunActive: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
+  commentPagePaths?: ReadonlySet<string>;
   onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
  onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
@@ -7970,6 +8020,7 @@ function HtmlViewer({
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
+  overviewComments?: OverviewCommentControls;
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -8035,6 +8086,15 @@ function HtmlViewer({
   const sourceAuthorizationScopeKey = stableWorkspaceContextRef.current.key;
   const projectResourceReadBlocked =
     sourceAuthorizationScopeKey === null;
+  const privateSrcDocKey = OD_PREVIEW_KEEP_ALIVE && sourceAuthorizationScopeKey?.startsWith('workspace:')
+    ? `${previewIframeKeepAliveKey(projectId, file.name)}:private-srcdoc:${currentWorkspaceAccountGeneration()}:${encodeURIComponent(sourceAuthorizationScopeKey)}`
+    : undefined;
+  const privateSrcDocRevision = `${file.mtime}:${file.size}:${filesRefreshKey}`;
+  const retainedPrivateSrcDoc = privateSrcDocKey ? iframeKeepAlivePool.peekLoaded?.(privateSrcDocKey) : null;
+  const retainedPrivateDocument = retainedPrivateSrcDoc ? verifiedPrivateSrcDocs.get(retainedPrivateSrcDoc) : undefined;
+  const hasRetainedPrivateSrcDoc = retainedPrivateDocument?.revision === privateSrcDocRevision;
+  const [restoredPrivateDocument] = useState(() => hasRetainedPrivateSrcDoc && retainedPrivateDocument
+    ? { ...retainedPrivateDocument, key: privateSrcDocKey } : undefined);
   // File-watch pulses are debounced by the URL refresh effect below. Consume
   // them while retained so the hidden document is already current when its tab
   // becomes visible.
@@ -8368,7 +8428,7 @@ function HtmlViewer({
         )
       : null
   ));
-  const initialSource = liveHtml ?? initialSourceSnapshot?.source ?? null;
+  const initialSource = liveHtml ?? initialSourceSnapshot?.source ?? restoredPrivateDocument?.source ?? null;
   const [source, setSource] = useState<string | null>(initialSource);
   const [sourceModeFailureIdentity, setSourceModeFailureIdentity] = useState<string | null>(null);
   const [routingSource, setRoutingSource] = useState<string | null>(initialSource);
@@ -8379,9 +8439,10 @@ function HtmlViewer({
   const [routingSourceIdentity, setRoutingSourceIdentity] = useState<string | null>(
     initialSource !== null ? currentSourceIdentity : null,
   );
+  const [routingSourceFailureIdentity, setRoutingSourceFailureIdentity] = useState<string | null>(null);
   const [scopedSrcDocPreviewBase, setScopedSrcDocPreviewBase] = useState<{
     identity: string;
-    scope: ProjectPreviewBaseScope;
+    scope: ProjectPreviewBaseScope | null;
   } | null>(null);
   const activeSrcDocPreviewBaseRef = useRef<{
     identity: string;
@@ -8854,8 +8915,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // sit queued behind heavy same-origin traffic (e.g. drafts-grid cover
   // iframes still streaming in) — leaving a bare white pane with no feedback.
   // Until that first load event lands, keep a loader over the transport stack.
-  const urlPreviewLoadedKeysRef = useRef<Set<string>>(new Set());
-  const [urlPreviewFirstLoadPending, setUrlPreviewFirstLoadPending] = useState(false);
+  const [urlPreviewLoadedKeys, setUrlPreviewLoadedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [boardMode, setBoardMode] = useState(false);
   const [commentAnchorFocusFile, setCommentAnchorFocusFile] = useState<string | null>(null);
   const [activeCommentPageId, setActiveCommentPageId] = useState<string | undefined>();
@@ -8881,7 +8941,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
-  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; width?: number; height?: number } | null>(null);
+  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; vue?: import('@open-design/contracts').PagePilotVuePreview | null; width?: number; height?: number } | null>(null);
   const [pagePilotLoading, setPagePilotLoading] = useState(false);
   const [pagePilotDiscardOpen, setPagePilotDiscardOpen] = useState(false);
   const pagePilotDirtyRef = useRef(false);
@@ -10162,6 +10222,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // Workspace witness resolves, which reruns this effect with scoped URL and
     // headers. Only an explicit daemon `unbound` result receives the local key.
     if (projectResourceReadBlocked) return;
+    setRoutingSourceFailureIdentity(null);
     const sourceFileKey = currentSourceIdentity;
     if (liveHtml !== undefined) {
       sourceFileKeyRef.current = sourceFileKey;
@@ -10185,8 +10246,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           sourceSnapshotRefreshKey,
         )
       : null;
+    const cachedSource = cachedSnapshot?.source ?? (
+      reloadKey === 0 && restoredPrivateDocument?.key === privateSrcDocKey
+        && restoredPrivateDocument?.revision === sourceSnapshotRefreshKey
+        ? restoredPrivateDocument.source : null
+    );
     if (fileChanged) {
-      const cachedSource = cachedSnapshot?.source ?? null;
       setSource(cachedSource);
       setRoutingSource(cachedSource);
       setRoutingSourceIdentity(cachedSource === null ? null : sourceFileKey);
@@ -10211,7 +10276,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // metadata / Workspace identity changes. Re-reading the same bytes on
     // every ordinary viewer remount made Design Files ↔ preview round-trips
     // perform one uncached raw request apiece.
-    if (cachedSnapshot !== null) {
+    if (cachedSource !== null) {
       return () => {
         cancelled = true;
       };
@@ -10284,6 +10349,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     void sourceLoad.promise.then(({ text, poweredPreviewRequired, sourceLoadMode }) => {
       if (cancelled || currentSourceIdentityRef.current !== sourceFileKey) return;
+      setRoutingSourceFailureIdentity(text == null ? sourceFileKey : null);
       setServerPoweredPreviewRequired(poweredPreviewRequired);
       // Chokidar emits agent rewrites as unlink+add+change bursts; a
       // transient null mid-burst would blank source → srcDoc empty →
@@ -10367,6 +10433,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     currentSourceIdentity,
     shouldDeferPassivePreviewSource,
     projectResourceReadBlocked,
+    privateSrcDocKey,
+    restoredPrivateDocument,
   ]);
 
   useEffect(() => {
@@ -10670,9 +10738,94 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // finishes.
   const scopedRelativeAssetRefs =
     workspaceContext?.workspaceType === 'team' && relativeProjectAssetRefs;
-  const livePreviewSource = scopedRelativeAssetRefs && inlinedSource === null
-    ? null
-    : (inlinedSource ?? deckVisualSource);
+  const needsPowered = useMemo(() => {
+    if (serverPoweredPreviewRequired) return true;
+    const s = routingHtmlSource;
+    return s != null && htmlNeedsPoweredPreview(s);
+  }, [routingHtmlSource, serverPoweredPreviewRequired]);
+  // The workspace registers the editor lifecycle. Start its ordinary HTML
+  // preview with the dormant tool bridges so opening a panel keeps the live
+  // document. Large HTML stays on the bounded passive-preview path.
+  const workspaceHtmlToolbar = onManualEditExitHandlerChange !== undefined;
+  const taskToolbarBridges = workspaceHtmlToolbar
+    && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered
+    && (source !== null || routingSourceFailureIdentity !== currentSourceIdentity);
+  const verifiedPublished = usePublishedReadonlyPreview({
+    taskId: projectId, file: file.name, context: workspaceContext, findReference: !overviewComments,
+    version: overviewComments?.publishedVersion,
+    entryRevision: file,
+    refresh: `${file.mtime}:${file.size}:${filesRefreshKey}:${reloadKey}`,
+    enabled: !projectResourceReadBlocked && workspaceActive && mode === 'preview' && liveHtml === undefined
+      && !previewRunActive && !effectiveDeck && (Boolean(overviewComments) || (!forceInline && !needsPowered && !hasRetainedPrivateSrcDoc)),
+    requireSrcDoc: !overviewComments && (taskToolbarBridges || drawOverlayOpen || boardMode || inspectMode || manualEditMode || commentPanelOpen),
+  });
+  const verifiedDocument = verifiedPublished.preview?.document;
+  const editedPublishedKey = !overviewComments && verifiedDocument && source !== null && source !== verifiedDocument.source
+    ? verifiedPublished.preview?.cacheKey : undefined;
+  // A URL-only snapshot has no selection bridge. Use the task's normal
+  // preview transport in the comment viewer for those files.
+  const publishedWithoutCommentBridge = overviewComments && verifiedPublished.preview && !verifiedDocument;
+  const publishedReadonly = editedPublishedKey || publishedWithoutCommentBridge
+    ? { preview: null, pending: false } : verifiedPublished;
+  const publishedSrcDoc = publishedReadonly.preview?.document?.srcDoc;
+  useLayoutEffect(() => {
+    if (!editedPublishedKey) return;
+    // A task edit can change the live document before the file watcher runs.
+    invalidatePublishedReadonlyPreview(projectId, editedPublishedKey);
+    iframeKeepAlivePool.evict(editedPublishedKey);
+  }, [editedPublishedKey, iframeKeepAlivePool, projectId]);
+  const usePrivateApplicationPreview = !publishedReadonly.pending && publishedReadonly.preview === null;
+  const applicationCandidate = useMemo(() => usePrivateApplicationPreview && !effectiveDeck && liveHtml === undefined
+    && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES
+    && routingSourceIdentity === currentSourceIdentity
+    && htmlNeedsApplicationPreview(routingHtmlSource, serverPoweredPreviewRequired), [
+      currentSourceIdentity, effectiveDeck, file.size, liveHtml, routingHtmlSource,
+      routingSourceIdentity, serverPoweredPreviewRequired, usePrivateApplicationPreview,
+    ]);
+  // Do not execute an unknown application once in the legacy sandbox before
+  // its isolated transport is ready. This waits only for the existing source
+  // request; large passive documents keep their established path.
+  const applicationUnclassified = usePrivateApplicationPreview && liveHtml === undefined && !isDeck
+    && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES && !projectResourceReadBlocked
+    && routingSourceIdentity !== currentSourceIdentity;
+  const applicationClassifying = applicationUnclassified && routingSourceFailureIdentity !== currentSourceIdentity;
+  const applicationClassificationFailed = applicationUnclassified && routingSourceFailureIdentity === currentSourceIdentity;
+  const [applicationAssetVersion, setApplicationAssetVersion] = useState<string | null>(null);
+  const applicationResolution = useApplicationPreview({
+    taskId: projectId,
+    file: file.name,
+    revision: `${file.mtime}:${reloadKey}:${filesRefreshKey}`,
+    assetVersion: applicationAssetVersion,
+    authority: sourceAuthorizationScopeKey,
+    workspaceContext,
+    enabled: applicationCandidate && !projectResourceReadBlocked,
+    classifying: applicationClassifying,
+    active: workspaceActive,
+  });
+  const applicationPreview = applicationResolution?.status === 'ready' ? applicationResolution.preview : null;
+  const applicationRefreshing = applicationResolution?.status === 'ready' && applicationResolution.refreshing === true;
+  const applicationStale = applicationResolution?.status === 'ready' && applicationResolution.stale === true;
+  const applicationPending = (applicationClassifying && applicationPreview === null)
+    || (applicationCandidate && applicationResolution === null);
+  const applicationFailed = applicationClassificationFailed || applicationResolution?.status === 'failed';
+  const scopedModuleCandidate = useMemo(() => (
+    scopedRelativeAssetRefs && !effectiveDeck && !forceInline && !needsPowered && liveHtml === undefined
+    && routingSourceIdentity === currentSourceIdentity && routingHtmlSource !== null && !htmlHasAuthoredBase(routingHtmlSource)
+    && deckVisualSource !== null && !htmlHasRootRelativeProjectAssetRefs(deckVisualSource, null)
+    && canUseScopedModulePreview(deckVisualSource)
+  ), [scopedRelativeAssetRefs, effectiveDeck, forceInline, needsPowered, liveHtml,
+    routingSourceIdentity, currentSourceIdentity, routingHtmlSource, deckVisualSource]);
+  const usesScopedModuleAssets = scopedModuleCandidate && effectiveScopedSrcDocPreviewBase !== null;
+  const waitsForScopedModuleBase = scopedModuleCandidate && scopedSrcDocPreviewBase?.identity !== srcDocPreviewBaseIdentity;
+  const fallbackModuleScope = scopedModuleCandidate && applicationResolution?.status === 'unsupported'
+    ? applicationResolution.previewBase
+    : undefined;
+  const livePreviewSource = applicationPreview?.source ?? (
+    usesScopedModuleAssets ? deckVisualSource
+      : scopedRelativeAssetRefs && (waitsForScopedModuleBase || inlinedSource === null)
+        ? null
+        : inlinedSource ?? deckVisualSource
+  );
   const assetInliningSource = effectiveDeck ? deckVisualSource : source;
   // Annotation modes that should hold the preview still while open. Manual
   // Edit is handled by its own freeze just below; these are the non-edit
@@ -10733,7 +10886,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       : livePreviewSource;
   const manualEditPageStylesEnabled = typeof source === 'string' && isManualEditFullHtmlDocument(source);
   const urlModeBridge = hasUrlModeBridge(routingHtmlSource);
-  const manualEditRequiresSrcDoc = manualEditMode || manualEditSrcDocActive;
+  const manualEditRequiresSrcDoc = !publishedSrcDoc && (manualEditMode || manualEditSrcDocActive);
   // When we URL-load the iframe directly, skip every in-host inlining /
   // srcDoc-rebuilding step. The browser does the asset resolution itself,
   // while the daemon injects passive document guards before authored scripts.
@@ -10778,6 +10931,28 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // while a file-watch token accumulated during inactivity changes
     // filesRefreshKey and therefore still runs this effect on activation.
     if (!workspaceActiveRef.current) return;
+    const applyFiles = (files: readonly ProjectFile[]) => {
+      const paths = new Set(files.map((entry) => entry.name));
+      setProjectFilePathSet(current => (
+        current?.size === paths.size && [...paths].every(path => current.has(path))
+          ? current
+          : paths
+      ));
+      if (applicationCandidate) {
+        setApplicationAssetVersion(files.map(entry => `${entry.name}\0${entry.size}\0${entry.mtime}`).sort().join('\n'));
+      }
+    };
+    if (projectResourceReadBlocked) {
+      setProjectFilePathSet(null);
+      setApplicationAssetVersion(null);
+      return;
+    }
+    // The workspace has already read this revision's directory. An explicit
+    // preview reload still checks the list independently for newly added assets.
+    if (previewProjectFiles && reloadKey === 0) {
+      applyFiles(previewProjectFiles);
+      return;
+    }
     // This viewer's pending file-list read must die with the viewer. Without
     // an AbortSignal, `fetchProjectFiles` PINS the shared single-flight entry
     // (`sharedCancellableGet`): a read that stalls (a request queued behind
@@ -10791,9 +10966,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setProjectFilePathSet(null);
     void fetchProjectFiles(projectId, { workspaceContext, signal: controller.signal })
       .then((files) => {
-        if (!controller.signal.aborted) {
-          setProjectFilePathSet(new Set(files.map((entry) => entry.name)));
-        }
+        if (!controller.signal.aborted) applyFiles(files);
       })
       .catch(() => {
         // Keep the conservative `null` state: a failed read is not proof that
@@ -10802,11 +10975,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return () => {
       controller.abort();
     };
-  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext]);
+  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate, previewProjectFiles, projectResourceReadBlocked]);
   const projectRootAssetRefs = useMemo(
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
   );
+  const usesPublishedSnapshot = publishedReadonly.pending || publishedReadonly.preview !== null;
   useEffect(() => {
     if (!workspaceActive) return;
     setPreviewAssetWarning(null);
@@ -10819,6 +10993,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // the preflight because browser-owned iframe requests cannot surface the
     // daemon's scoped raw-route refusal safely to the host UI.
     if (workspaceContext?.workspaceType !== 'team') return;
+    // Published snapshots read resources through their own scoped route.
+    if (usesPublishedSnapshot || usesScopedModuleAssets || waitsForScopedModuleBase) return;
     if (mode !== 'preview' || effectiveDeck) return;
     const s = routingHtmlSource;
     if (!s) return;
@@ -10827,27 +11003,25 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       .slice(0, HTML_PREVIEW_ASSET_PREFLIGHT_LIMIT);
     if (assetPaths.length === 0) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     const cacheBust = `${Math.round(file.mtime)}-${reloadKey}-${filesRefreshKey}`;
     void (async () => {
       for (const assetPath of assetPaths) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         try {
           const resp = await fetch(
             appendResourceQuery(
               projectRawUrl(projectId, assetPath, workspaceContext),
               `previewAssetCheck=${encodeURIComponent(cacheBust)}`,
             ),
-            workspaceContext
-              ? { headers: workspaceProjectHeaders(workspaceContext) }
-              : undefined,
+            { headers: workspaceProjectHeaders(workspaceContext), signal: controller.signal },
           );
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           if (resp.ok || resp.status === 404) continue;
           const body = await readPreviewAssetResponseBody(resp);
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           if (isBlockedPreviewAssetResponse(body)) {
-            if (!cancelled) setPreviewAssetWarning({ filePath: assetPath });
+            setPreviewAssetWarning({ filePath: assetPath });
             return;
           }
         } catch {
@@ -10858,9 +11032,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
     })();
 
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [
     effectiveDeck,
     file.mtime,
@@ -10871,24 +11043,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     projectId,
     reloadKey,
     routingHtmlSource,
+    usesPublishedSnapshot,
+    usesScopedModuleAssets,
+    waitsForScopedModuleBase,
     workspaceActive,
     workspaceContext,
   ]);
-  // A real WebGL/Worker/WASM/SharedArrayBuffer artifact needs the "powered
-  // preview" path — a cross-origin-isolated iframe with allow-same-origin —
-  // which the opaque preview sandbox cannot provide (issue #724). Powered mode
-  // supersedes the shim/focus-guard srcDoc fallbacks below: those exist only to
-  // work around the opaque origin (localStorage SecurityError, focus theft),
-  // and powered mode fixes the root cause with a REAL same-origin document, so
-  // routing such an artifact to srcDoc would strip exactly the capabilities it
-  // needs. The interactive-bridge srcDoc modes (deck/inspect/edit/palette/
-  // tweaks/comment) still win — they require host-injected bridges powered mode
-  // can't carry.
-  const needsPowered = useMemo(() => {
-    if (serverPoweredPreviewRequired) return true;
-    const s = routingHtmlSource;
-    return s != null && htmlNeedsPoweredPreview(s);
-  }, [routingHtmlSource, serverPoweredPreviewRequired]);
   const previewBridgeQuery = useMemo(() => {
     const query = [BASE_PREVIEW_BRIDGE_QUERY];
     // Preserve the old URL-load behavior for ordinary passive documents. Only
@@ -10902,6 +11062,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const [urlSelectionBridgeReady, setUrlSelectionBridgeReady] = useState(false);
   const urlLoadDecision: UrlLoadDecision = {
     mode,
+    applicationRuntime: applicationPreview !== null || applicationPending || applicationFailed,
+    taskToolbarBridges,
     isDeck: effectiveDeck,
     commentMode: boardMode,
     commentAnchorFocus: commentAnchorFocusFile === previewFileIdentityRef.current,
@@ -10929,7 +11091,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     ...urlLoadDecision,
     mode: 'preview',
   }) && !manualEditRequiresSrcDoc;
-  const useUrlLoadPreview = mode === 'preview' && urlLoadPreviewSupported;
+  // Published srcDoc uses the pooled frame so the overview can transfer its live document.
+  const useUrlLoadPreview = mode === 'preview' && (urlLoadPreviewSupported || publishedReadonly.pending || publishedReadonly.preview !== null);
   const setSrcDocPreviewIframe = useCallback((frame: HTMLIFrameElement | null) => {
     if (srcDocPreviewIframeRef.current !== frame) {
       srcDocNavigationCommittedRef.current = null;
@@ -10962,11 +11125,19 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       || effectiveScopedSrcDocPreviewBase
       || !workspaceActive
       || projectResourceReadBlocked
+      || applicationPreview || applicationPending || applicationFailed
     ) return;
     let cancelled = false;
     const identity = srcDocPreviewBaseIdentity;
-    void fetchProjectPreviewBaseHref(projectId, file.name).then((scope) => {
-      if (cancelled || !scope) return;
+    const previewScope = fallbackModuleScope && fallbackModuleScope.expiresAt > Date.now()
+      ? Promise.resolve(fallbackModuleScope)
+      : fetchProjectPreviewBaseHref(projectId, file.name);
+    void previewScope.then((scope) => {
+      if (cancelled) return;
+      if (!scope) {
+        setScopedSrcDocPreviewBase({ identity, scope: null });
+        return;
+      }
       const next = { identity, scope };
       activeSrcDocPreviewBaseRef.current = next;
       setScopedSrcDocPreviewBase(next);
@@ -10976,8 +11147,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       cancelled = true;
     };
   }, [
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     authoredSrcDocBase,
     effectiveScopedSrcDocPreviewBase,
+    fallbackModuleScope,
     file.name,
     projectId,
     projectResourceReadBlocked,
@@ -11045,6 +11220,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
   }, []);
   useEffect(() => {
+    if (applicationPreview || applicationPending || applicationFailed) return;
     let renewableScope: ProjectPreviewBaseScope | null = null;
     if (useUrlLoadPreview) {
       renewableScope = effectiveUrlLoadedPreviewBase;
@@ -11111,6 +11287,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       if (timeout !== null) window.clearTimeout(timeout);
     };
   }, [
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     authoredSrcDocBase,
     effectiveScopedSrcDocPreviewBase,
     effectiveUrlLoadedPreviewBase,
@@ -11168,7 +11347,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     frozenSrcDocSourceSnapshotRefreshKeyRef.current = sourceSnapshotRefreshKey;
   }
   const transportPreviewMeasurementDocumentEpoch =
-    frozenPreviewMeasurementDocumentEpochRef.current;
+    publishedSrcDoc ? publishedReadonly.preview!.cacheKey : frozenPreviewMeasurementDocumentEpochRef.current;
   // Manual Edit persists immediately, then its file write and version record
   // can arrive as several project watcher refreshes. The edit bridge already
   // shows the saved result in the current document; allowing those metadata
@@ -11323,7 +11502,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     url: null,
   });
   useEffect(() => {
-    if (!(needsPowered && useUrlLoadPreview)) {
+    if (!(needsPowered && useUrlLoadPreview) || applicationPending) {
       setPowered({ resolved: false, url: null });
       return;
     }
@@ -11341,6 +11520,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
   }, [
     needsPowered,
+    applicationPending,
     useUrlLoadPreview,
     projectId,
     file.name,
@@ -11349,7 +11529,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     reloadKey,
   ]);
   const usePoweredPreview = needsPowered && useUrlLoadPreview && powered.url != null;
-  const poweredResolving = needsPowered && useUrlLoadPreview && !powered.resolved;
+  const poweredResolving = applicationPending || (needsPowered && useUrlLoadPreview && !powered.resolved);
   const [poweredPreviewSrcOverride, setPoweredPreviewSrcOverride] = useState<{
     projectId: string;
     fileName: string;
@@ -11420,6 +11600,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     setInlinedSource(null);
     if (useUrlLoadPreview) return;
+    if (applicationPreview || applicationPending || applicationFailed) return;
+    // Local ES modules with a scoped base can load their own CSS and imports.
+    // Preserve the raw-asset fallback when a scope cannot be issued.
+    if (usesScopedModuleAssets || waitsForScopedModuleBase) return;
     if (!assetInliningSource) return;
     // Personal-project srcDoc previews already have a stable raw-file base,
     // so Chromium can resolve ordinary relative assets itself. Re-fetching
@@ -11452,6 +11636,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
   }, [
     assetInliningSource,
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     projectId,
     file.name,
     reloadKey,
@@ -11459,11 +11646,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     projectRootAssetRefs,
     relativeProjectAssetRefs,
     scopedRelativeAssetRefs,
+    usesScopedModuleAssets,
+    waitsForScopedModuleBase,
     projectFilePathSet,
     workspaceContext,
   ]);
 
-  const srcDocBaseSeedHref = effectiveScopedSrcDocPreviewBase?.href
+  const srcDocBaseSeedHref = applicationPreview?.baseHref ?? effectiveScopedSrcDocPreviewBase?.href
     ?? previewRuntimeUrl(projectRawUrl(projectId, baseDirFor(file.name), workspaceContext));
   const srcDocBaseSelectionIdentity = [
     srcDocPreviewBaseIdentity,
@@ -11478,7 +11667,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const sameSrcDocBaseDocument = previousSrcDocBase.identity === srcDocBaseSelectionIdentity;
   if (!sameSrcDocBaseDocument || previousSrcDocBase.seedHref !== srcDocBaseSeedHref) {
     const active = activeSrcDocPreviewBaseRef.current;
-    const scopedHref = active?.identity === srcDocPreviewBaseIdentity ? active.scope.href : null;
+    const scopedHref = !applicationPreview && active?.identity === srcDocPreviewBaseIdentity ? active.scope.href : null;
     // Update a late base in the running comment document so its scroll and bridge state survive.
     const keepCommentDocument = sameSrcDocBaseDocument && boardMode && scopedHref !== null;
     srcDocBaseSelectionRef.current = {
@@ -11491,6 +11680,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // postMessage. Pinning this build-time value prevents unrelated React
   // renders (slide state, toolbar state, comments) from changing srcdoc.
   const srcDocBaseHref = srcDocBaseSelectionRef.current.href;
+  const modulePreloadDependencies = effectiveScopedSrcDocPreviewBase?.href === srcDocBaseHref
+    ? effectiveScopedSrcDocPreviewBase.modulePreloadDependencies
+    : undefined;
   const latestSrcDocPreviewBaseHref =
     auxiliarySrcDocPreviewBase?.identity === srcDocPreviewBaseIdentity
       ? auxiliarySrcDocPreviewBase.href
@@ -11505,6 +11697,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [inTabPresent, liveSrcDocBaseHref, postPreviewBaseUpdate, workspaceActive]);
   const srcDocTransportIdentity = [
     srcDocPreviewBaseIdentity,
+    applicationPreview?.assetRevision ?? '',
     transportSourceSnapshotRefreshKey,
     reloadKey,
     transportPreviewMeasurementDocumentEpoch,
@@ -11513,6 +11706,17 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   ].join('\0');
   const candidateSrcDocTransport = useMemo(
     () => {
+      // The verified document is already running. Retain its bridge generation
+      // while source and assets revalidate; recomposing the same HTML would
+      // document.write over the preserved browsing context.
+      if (
+        restoredPrivateDocument?.revision === privateSrcDocRevision
+        && restoredPrivateDocument.key === privateSrcDocKey
+        && reloadKey === 0 && !interactivePreviewModeActive && !applicationPreview
+        && (source === null || source === restoredPrivateDocument.source)
+      ) {
+        return restoredPrivateDocument.transport;
+      }
       const sourceFingerprint = previewSource === null
         ? null
         : previewSourceFingerprint(previewSource);
@@ -11522,6 +11726,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       // the parked iframe without changing a single srcdoc byte.
       if (
         cached
+        && !applicationPending && !applicationFailed
         && (sourceFingerprint === null || cached.sourceFingerprint === sourceFingerprint)
       ) {
         cacheSrcDocTransport(srcDocTransportIdentity, cached);
@@ -11531,10 +11736,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       const entry: SrcDocTransportCacheEntry = {
         sourceFingerprint: sourceFingerprint ?? '',
         generation,
-        srcDoc: previewSource ? buildSrcdoc(previewSource, {
+        srcDoc: previewSource && !applicationPending && !applicationFailed ? (applicationPreview?.transport === 'document-url' ? buildApplicationBridgeSrcdoc : buildSrcdoc)(previewSource, {
           deck: effectiveDeck,
           previewScrollbars: true,
           baseHref: srcDocBaseHref,
+          modulePreloadDependencies,
           initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
           hideDeckChrome: effectiveDeck,
           selectionBridge: true,
@@ -11559,17 +11765,26 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           transportActivationGeneration: generation,
         }) : '',
       };
-      if (sourceFingerprint !== null) cacheSrcDocTransport(srcDocTransportIdentity, entry);
+      if (sourceFingerprint !== null && !applicationPending && !applicationFailed) cacheSrcDocTransport(srcDocTransportIdentity, entry);
       return entry;
     },
     [
+      restoredPrivateDocument,
+      privateSrcDocKey,
+      privateSrcDocRevision,
+      interactivePreviewModeActive,
+      source,
       previewSource,
+      applicationPreview,
+      applicationPending,
+      applicationFailed,
       effectiveDeck,
       srcDocTransportIdentity,
       previewStateKey,
       reloadKey,
       transportPreviewMeasurementDocumentEpoch,
       srcDocBaseHref,
+      modulePreloadDependencies,
     ],
   );
   // A retained file tab stays full-sized but transparent, so a newer srcDoc can
@@ -11581,7 +11796,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const candidateRepresentsPersistedManualEditDocument =
     persistedManualEditCandidate?.reloadKey === reloadKey
     && persistedManualEditCandidate.sourceFingerprint === candidateSrcDocTransport.sourceFingerprint;
-  if (!candidateRepresentsPersistedManualEditDocument) {
+  if (!candidateRepresentsPersistedManualEditDocument && !applicationRefreshing) {
     committedSrcDocTransportRef.current = candidateSrcDocTransport;
   }
   const srcDocTransport = committedSrcDocTransportRef.current;
@@ -11814,7 +12029,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     () => commentNavigationNeedsFreshDocument ? null : persistentPreviewBootstrapUrl(lazySrcDocTransport),
     [commentNavigationNeedsFreshDocument, lazySrcDocTransport],
   );
-  const usesPersistentSrcDocTransport = persistentSrcDocTransportUrl !== null;
+  const usesPersistentSrcDocTransport = applicationPreview !== null || persistentSrcDocTransportUrl !== null;
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
   const [srcDocShellReady, setSrcDocShellReady] = useState(false);
   const [srcDocRecoveryGeneration, setSrcDocRecoveryGeneration] = useState<string | null>(null);
@@ -12045,6 +12260,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     `${previewIframeKeepAliveKey(projectId, file.name)}`
     + `:scope:${encodeURIComponent(sourceAuthorizationScopeKey ?? 'pending')}`
     + (usePoweredPreview ? ':powered' : '');
+  const activeUrlPreviewKeepAliveKey = publishedReadonly.preview?.cacheKey ?? urlPreviewKeepAliveKey;
   const previousUrlPreviewKeepAliveKeyRef = useRef(urlPreviewKeepAliveKey);
   useEffect(() => {
     const previousKey = previousUrlPreviewKeepAliveKeyRef.current;
@@ -12122,6 +12338,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         srcDocParsingGraceRef.current = null;
         verifiedSrcDocTransportRef.current = { frame, generation: data.generation };
         srcDocNavigationCommittedRef.current = { frame, generation: data.generation };
+        frame.dataset.odVerifiedPreviewGeneration = data.generation;
+        frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
+        if (sourceRef.current !== null && transportSourceSnapshotRefreshKey === privateSrcDocRevision) {
+          verifiedPrivateSrcDocs.set(frame, {
+            revision: privateSrcDocRevision,
+            source: sourceRef.current,
+            transport: committedSrcDocTransportRef.current,
+          });
+        }
       } else if (
         typeof data.probeId === 'string'
         && pending
@@ -12197,10 +12422,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return () => window.removeEventListener('message', onMessage);
   }, [
     clearSrcDocTransportTimeouts,
+    privateSrcDocRevision,
     probeSrcDocTransport,
     recoverUnacknowledgedSrcDocTransport,
     replayPreviewBridgeModes,
     scheduleSrcDocTransportTimeout,
+    transportSourceSnapshotRefreshKey,
     workspaceActive,
   ]);
   // React can commit a fresh `srcdoc` attribute while Chromium aborts the
@@ -12268,6 +12495,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const useLazySrcDocTransport =
     usesPersistentSrcDocTransport
     || srcDocRecoveryGeneration === srcDocTransportGeneration
+    || Boolean(publishedSrcDoc)
     || (!manualEditRequiresSrcDoc && !captureModeActive && useUrlLoadPreview && !srcDocMaterialized);
   // Park on a static "loop detected" document once the guard reports a runaway
   // redirect. A self-redirecting artifact is forced onto the srcDoc iframe by
@@ -12286,7 +12514,21 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // documents move through the activation bridge, so a content generation,
   // project activation, or file-tab switch cannot supersede an in-flight
   // parent-frame navigation.
-  const srcDocTransportUrl = persistentSrcDocTransportUrl;
+  const srcDocTransportUrl = applicationPreview?.url ?? persistentSrcDocTransportUrl;
+  // Decks and application leases keep their existing mount and recovery rules.
+  // Only the exact authorized ordinary HTML shell can be carried across tasks.
+  const privateSrcDocCacheKey = persistentSrcDocTransportUrl && !applicationPreview && !effectiveDeck
+    ? privateSrcDocKey : undefined;
+  const showingRetainedPrivateSrcDoc = Boolean(privateSrcDocCacheKey && hasRetainedPrivateSrcDoc && !useUrlLoadPreview);
+  useLayoutEffect(() => {
+    // A new application lease navigates the outer shell. Do not send its
+    // document to the previous shell or inherit that shell's ready latch.
+    if (!applicationPreview) return;
+    setSrcDocShellReady(false);
+    activatedSrcDocTransportHtmlRef.current = null;
+    srcDocFrameDedupeResetForRef.current = null;
+    invalidateSrcDocTransportActivation();
+  }, [applicationPreview?.url, invalidateSrcDocTransportActivation]);
   // Materialize the srcDoc iframe the first time it actually becomes the active
   // (visible) transport — i.e. the first Mark/Edit/Comment/Inspect entry. We do
   // NOT pre-render it while hidden/idle: that ran a second live copy during
@@ -12302,13 +12544,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // instead of parking it at about:blank. Draw is a quick "mark → screenshot →
   // close" round-trip; parking forces a full artifact re-fetch the moment the
   // overlay closes, which users see as a jarring black → loading → reload right
-  // after every screenshot. Sticky srcDoc modes (inspect / edit / palette /
-  // tweaks / comment / deck / focus-guard / sandbox-shim) keep parking, so two
-  // live copies never linger beyond the brief annotation pass.
+  // after every screenshot. Keep parking when another mode also requires
+  // srcDoc, so an unrelated activation does not start a second document.
   const srcDocForcedOnlyByDraw =
     drawOverlayOpen &&
     !manualEditRequiresSrcDoc &&
     shouldUrlLoadHtmlPreview({ ...urlLoadDecision, drawMode: false });
+  // Comments may need the full bridge, especially for large raw documents.
+  // Retain the already-loaded URL document so closing comments restores it.
+  const keepUrlTransportWarmForComments =
+    boardMode && urlPreviewLoadedKeys.has(activeUrlPreviewKeepAliveKey) &&
+    !manualEditRequiresSrcDoc &&
+    shouldUrlLoadHtmlPreview({ ...urlLoadDecision, commentMode: false });
   // Source mode visually hides the artifact, but it must not destroy a URL
   // document that is otherwise eligible for passive preview. Replacing the
   // URL with about:blank on every Preview -> Code transition creates a fresh
@@ -12319,7 +12566,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const keepUrlTransportWarmInSourceMode = mode === 'source' && urlLoadPreviewSupported;
   const urlTransportSrc = projectResourceReadBlocked
     ? 'about:blank'
-    : useUrlLoadPreview || srcDocForcedOnlyByDraw || keepUrlTransportWarmInSourceMode
+    : useUrlLoadPreview || srcDocForcedOnlyByDraw || keepUrlTransportWarmForComments || keepUrlTransportWarmInSourceMode
       ? activePreviewSrcUrl
       : 'about:blank';
   const activePoweredPreviewSrcOverride = poweredPreviewSrcOverride
@@ -12347,28 +12594,50 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         `odPreviewEpoch=${encodeURIComponent(transportPreviewMeasurementDocumentEpoch)}`,
       );
   const lastRenderedUrlFrameSrcRef = useRef(computedUrlFrameSrc);
-  const urlFrameSrc = filesRefreshPending
+  const ordinaryUrlFrameSrc = filesRefreshPending
     ? lastRenderedUrlFrameSrcRef.current
     : activePoweredPreviewSrcOverride ?? computedUrlFrameSrc;
-  lastRenderedUrlFrameSrcRef.current = urlFrameSrc;
-  const urlFrameSandbox = usePoweredPreview
+  lastRenderedUrlFrameSrcRef.current = ordinaryUrlFrameSrc;
+  const urlFrameSrc = publishedReadonly.pending || publishedSrcDoc ? 'about:blank' : publishedReadonly.preview?.url ?? ordinaryUrlFrameSrc;
+  const urlFrameSandbox = publishedReadonly.preview ? 'allow-scripts' : usePoweredPreview
     ? POWERED_PREVIEW_SANDBOX
     : 'allow-scripts allow-downloads';
   const urlFrameAllow = usePoweredPreview ? POWERED_PREVIEW_ALLOW : undefined;
-  // Arm the first-load overlay only for URL-load previews this pane has never
-  // painted (per keep-alive key, so tab revisits and pooled re-attaches skip
-  // it). about:blank parks (powered probe, srcDoc-active) never arm.
-  useEffect(() => {
-    if (!useUrlLoadPreview || urlFrameSrc === 'about:blank') {
-      setUrlPreviewFirstLoadPending(false);
-      return;
+  // Cover a new URL preview in the same render that reveals the iframe.
+  // A retained iframe replays its load in the layout phase before paint.
+  const urlPreviewFirstLoadPending = (Boolean(publishedSrcDoc) || urlFrameSrc !== 'about:blank')
+    && !urlPreviewLoadedKeys.has(activeUrlPreviewKeepAliveKey);
+  const markUrlPreviewLoaded = () => {
+    setUrlPreviewLoadedKeys((keys) => keys.has(activeUrlPreviewKeepAliveKey)
+      ? keys
+      : new Set([...keys, activeUrlPreviewKeepAliveKey]));
+  };
+  function handlePooledPreviewLoad() {
+    const frame = urlPreviewIframeRef.current;
+    if (!frame) return;
+    if (useUrlLoadPreview) iframeRef.current = frame;
+    const src = frame.getAttribute('src') ?? '';
+    frame.dataset.odLoadedSrc = src;
+    frame.dataset.odLoadedPreviewEpoch = publishedSrcDoc
+      ? transportPreviewMeasurementDocumentEpoch
+      : new URL(src, window.location.href).searchParams.get('odPreviewEpoch') ?? '';
+    if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
+    if (publishedSrcDoc || src !== 'about:blank') markUrlPreviewLoaded();
+    setUrlSelectionBridgeReady(false);
+    dcViewportRestoreAtRef.current = Date.now();
+    frame.contentWindow?.postMessage({ type: '__dc_set_viewport', ...dcViewportRef.current }, '*');
+    if (!publishedSrcDoc) frame.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
+    syncBridgeModes(frame);
+    if (useUrlLoadPreview) {
+      restorePreviewScrollPosition();
+      scheduleDesktopPreviewContentMeasure(frame);
     }
-    setUrlPreviewFirstLoadPending(!urlPreviewLoadedKeysRef.current.has(urlPreviewKeepAliveKey));
-  }, [useUrlLoadPreview, urlFrameSrc, urlPreviewKeepAliveKey]);
+  }
+
   const activateSrcDocTransport = useCallback((target: HTMLIFrameElement | null = srcDocPreviewIframeRef.current) => {
     const activationInputs = {
       srcDoc: srcDocActivationContent,
-      useUrlLoadPreview: useUrlLoadPreview && !srcDocMaterialized,
+      useUrlLoadPreview: Boolean(publishedSrcDoc) || (useUrlLoadPreview && !srcDocMaterialized),
       useLazySrcDocTransport,
       shellReady: srcDocShellReady,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
@@ -12426,6 +12695,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return true;
   }, [
     boardMode,
+    publishedSrcDoc,
     srcDocActivationContent,
     srcDocMaterialized,
     srcDocShellReady,
@@ -12437,7 +12707,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const activateLoadedSrcDocTransport = useCallback((target: HTMLIFrameElement | null = srcDocPreviewIframeRef.current) => {
     if (!canActivateSrcDocTransport({
       srcDoc: srcDocActivationContent,
-      useUrlLoadPreview: useUrlLoadPreview && !srcDocMaterialized,
+      useUrlLoadPreview: Boolean(publishedSrcDoc) || (useUrlLoadPreview && !srcDocMaterialized),
       useLazySrcDocTransport,
       shellReady: true,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
@@ -12452,6 +12722,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     activatedSrcDocTransportHtmlRef.current = srcDocActivationContent;
     return true;
   }, [
+    publishedSrcDoc,
     srcDocActivationContent,
     srcDocMaterialized,
     srcDocTransportGeneration,
@@ -12982,17 +13253,19 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }), [file.name, previewComments]);
 
   useEffect(() => {
-    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview)) return;
-    const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
+    const frame = inTabPresent ? presentIframeRef.current
+      : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
     frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
-  }, [boardMode, inTabPresent, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
+  }, [boardMode, inTabPresent, publishedSrcDoc, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
-    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview)) return;
+    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
     const { id, comment } = commentFocus;
     let sentTo: Window | null = null;
     const sendFocus = () => {
-      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      const frame = inTabPresent ? presentIframeRef.current
+        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       const target = frame?.contentWindow ?? null;
       if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
       sentTo = target;
@@ -13023,7 +13296,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       window.clearTimeout(timeout);
       sentTo?.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
     };
-  }, [boardMode, commentFocus, inTabPresent, t, useUrlLoadPreview, workspaceActive]);
+  }, [boardMode, commentFocus, inTabPresent, publishedSrcDoc, t, useUrlLoadPreview, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
@@ -15173,6 +15446,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     void capturePreviewScrollPosition();
     imageExportSnapshotDataUrlRef.current = null;
+    if (publishedReadonly.preview?.document) {
+      invalidatePublishedReadonlyPreview(projectId, publishedReadonly.preview.cacheKey);
+      iframeKeepAlivePool.evict(publishedReadonly.preview.cacheKey);
+    }
     setInlinedSource(null);
     setReloadKey((key) => key + 1);
     if (!useUrlLoadPreview) {
@@ -15435,6 +15712,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     closeCommentMode();
   }
 
+  const enableOverviewComments = Boolean(overviewComments);
+  useEffect(() => {
+    if (enableOverviewComments && workspaceActive && !commentPanelOpen) toggleCommentMode();
+    // Open on entry. The shared toggle and dock own subsequent open/close actions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enableOverviewComments, workspaceActive, projectId, file.name]);
+
   function activateManualEditTool() {
     if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;
     fireArtifactToolbarClick('edit');
@@ -15452,7 +15736,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setManualEditMode(true);
         closeArtifactToolMenus();
       };
-      if (!useUrlLoadPreview) {
+      if (!useUrlLoadPreview || publishedSrcDoc) {
         // A snapshot is only valid for the URL-load -> srcDoc handoff that
         // captured it. Once srcDoc is already the active transport it owns the
         // newest in-frame navigation state; retaining a missed/late snapshot
@@ -15755,6 +16039,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   function triggerZipExport(context?: HtmlVersionExportContext) {
     fireShareExport('zip', () => exportProjectAsZip({
       projectId,
+      requiresCompleteProject: applicationCandidate || Boolean(applicationPreview),
       filePath: file.name,
       fallbackHtml: context?.content ?? (() => loadFullSource()),
       fallbackTitle: context?.title ?? exportTitle,
@@ -16372,10 +16657,8 @@ async function openReviewListModal() {
        .sort((a, b) => commentEffectiveSortKey(b) - commentEffectiveSortKey(a)),
    [file.name, previewComments],
  );
-  // Project-wide comment lists (all HTML pages). The toolbar badge counts
-  // top-level comments only (replies are nested under their parent thread,
-  // not double-counted as separate items). The side panel defaults to showing
-  // every page's comments so the user can review the whole project at once.
+  // The panel selects its page scope from the full comment list. The toolbar
+  // badge counts unresolved threads for the current file.
   const allProjectComments = useMemo(
     () =>
       [...previewComments].sort(
@@ -16387,9 +16670,7 @@ async function openReviewListModal() {
     () => allProjectComments.filter((comment) => !comment.parentId),
     [allProjectComments],
   );
-  const commentButtonCount = allProjectTopLevelComments.filter(
-    (comment) => comment.filePath === file.name && comment.status !== 'resolved',
-  ).length;
+  const commentButtonCount = countUnresolvedPreviewCommentThreads(previewComments, file.name);
  // The right-side comment panel lists top-level threads only; nested replies
  // appear inline under their parent when that thread is expanded.
  const topLevelSideComments = useMemo(
@@ -16432,16 +16713,18 @@ async function openReviewListModal() {
     document.addEventListener('click', dismissOnOutsideClick, true);
     return () => document.removeEventListener('click', dismissOnOutsideClick, true);
   }, [activeCommentTargetVisible, boardMode, clearBoardComposer, commentCreateMode, workspaceActive]);
-  // Canvas anchors render from the same current-file/open set, constrained by
-  // the side panel's visible filters. Clear any active target when a sidebar
-  // update removes its anchor from that set.
+  // A resolved thread can still be opened from the resolved filter. Close the
+  // composer if the comment disappears or the default filter hides it.
   useEffect(() => {
     if (!boardMode || !activePreviewCommentId) return;
-    const stillVisible = allSideComments.some(
+    const activeComment = allSideComments.find(
       (comment) => comment.id === activePreviewCommentId,
     );
-    if (!stillVisible) clearBoardComposer();
-  }, [activePreviewCommentId, allSideComments, boardMode]);
+    const hiddenResolved = activeComment?.status === 'resolved'
+      && commentPanelVisibleCommentIds !== null
+      && !commentPanelVisibleCommentIds.has(activePreviewCommentId);
+    if (!activeComment || hiddenResolved) clearBoardComposer();
+  }, [activePreviewCommentId, allSideComments, boardMode, clearBoardComposer, commentPanelVisibleCommentIds]);
   useEffect(() => {
     if (!effectiveDeck || slideState == null || !boardMode) return;
     if (!activePreviewCommentId) return;
@@ -16661,7 +16944,10 @@ async function openReviewListModal() {
     if (state === 'failed') return t('fileViewer.deployLinkFailed');
     return t('fileViewer.deployLinkPreparingLabel');
   };
-  const initialPreviewLoading = source === null && !sourceEverLoadedRef.current;
+  // Published playback already has its own verified URL. Waiting for the
+  // private source here hides the retained frame until a file read finishes.
+  const initialPreviewLoading = !publishedReadonly.preview && !showingRetainedPrivateSrcDoc
+    && source === null && !sourceEverLoadedRef.current;
   const sourceModeFailed =
     mode === 'source' &&
     source === null &&
@@ -16669,24 +16955,31 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
-  const pagePilotEntryVisible = showPreviewToolbarControls && !!onManualEditExitHandlerChange && !effectiveDeck && !needsPowered;
-  const pagePilotCanOpen = pagePilotEntryVisible && manualEditEntryAllowed && !viewerOnly && !isTeamGuest
+  // Source detection can rule out the pilot after the toolbar is already visible.
+  const reservePagePilotSlot = showPreviewToolbarControls && workspaceHtmlToolbar && !isDeck;
+  const pagePilotEntryVisible = showPreviewToolbarControls && !effectiveDeck && !needsPowered;
+  const pagePilotCanOpen = pagePilotEntryVisible && artifactActionAvailable && manualEditEntryAllowed && !viewerOnly && !isTeamGuest
     && !streaming && !manualEditMode && workspaceActive;
   const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
   const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
   const pilotStylesheetPaths = useRef(new Set<string>());
   const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
-    const paths = new Set<string>();
+    const paths = new Map<string, string[]>();
     for (const href of refs) {
       const rootRelative = href.startsWith('/') && !href.startsWith('//');
       const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(file.name, href);
-      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) paths.add(path);
+      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) {
+        const hrefs = paths.get(path);
+        if (hrefs) hrefs.push(href); else paths.set(path, [href]);
+      }
     }
-    const results = await Promise.all([...paths].map(async filePath => ({
-      filePath, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
+    const results = await Promise.all([...paths].map(async ([filePath, hrefs]) => ({
+      filePath, hrefs, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
     })));
-    const stylesheets = results.flatMap(({ filePath, text }) => text === null ? [] : [{ filePath, text }]);
-    if (!signal.aborted) pilotStylesheetPaths.current = new Set(stylesheets.map(sheet => sheet.filePath));
+    const stylesheets = results.flatMap(({ filePath, hrefs, text }) => text === null ? [] : [{ filePath, hrefs, text }]);
+    if (!signal.aborted) {
+      for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
+    }
     return stylesheets;
   }, [projectId, file.name, projectFilePathSet, workspaceContext]);
   const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
@@ -16742,6 +17035,14 @@ async function openReviewListModal() {
         setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
         return;
       }
+      const hasVueEntry = /<script\b(?=[^>]*\btype\s*=\s*["']module["'])(?=[^>]*\bsrc\s*=\s*["'][^"']+\.(?:ts|js)["'])[^>]*>/i.test(baseline)
+        && (projectFilePathSet === null || [...projectFilePathSet].some(path => /\.vue$/i.test(path)));
+      const vue = hasVueEntry ? await fetchPagePilotVue(projectId, file.name, workspaceContext) : null;
+      if (currentSourceIdentityRef.current !== identity) return;
+      pilotStylesheetPaths.current = new Set([
+        ...vue?.stylesheets.map(sheet => sheet.filePath) ?? [],
+        ...vue?.components.map(component => component.filePath) ?? [],
+      ]);
       closeCommentMode();
       setInspectMode(false);
       setDrawOverlayOpen(false);
@@ -16750,10 +17051,12 @@ async function openReviewListModal() {
       const desktopWidth = iframeRef.current?.clientWidth || (previewBodyRef.current?.clientWidth ?? 0) / previewScale;
       const desktopHeight = iframeRef.current?.clientHeight || (previewBodyRef.current?.clientHeight ?? 0) / previewScale;
       setPagePilot({
-        identity, source: baseline,
+        identity, source: vue?.entrySource ?? baseline, vue,
         width: previewViewport === 'desktop' ? desktopWidth || undefined : preset?.width ?? undefined,
         height: preset?.height ?? (desktopHeight || undefined),
       });
+    } catch {
+      setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
     } finally {
       setPagePilotLoading(false);
     }
@@ -17111,7 +17414,7 @@ async function openReviewListModal() {
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     lockCurrentPageOnly={inTabPresent}
+     commentPagePaths={inTabPresent || enableOverviewComments ? undefined : commentPagePaths}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -17128,15 +17431,10 @@ async function openReviewListModal() {
           return next;
         });
       }}
-      onSelectAll={() =>
-        {
-          const sendableIds = allProjectComments
-            .filter((comment) => !comment.parentId && canSendCommentToAgent(comment))
-            .map((comment) => comment.id);
-          const allSelected = sendableIds.every((id) => selectedSideCommentIds.has(id));
-          setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
-        }
-      }
+      onSelectAll={(sendableIds) => {
+        const allSelected = sendableIds.every((id) => selectedSideCommentIds.has(id));
+        setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
+      }}
       onClearSelection={() => setSelectedSideCommentIds(new Set())}
       onReorder={(orderedIds, draggedId) => {
         const sortKey = computeReorderedSortKey(allProjectComments, orderedIds, draggedId);
@@ -17150,11 +17448,11 @@ async function openReviewListModal() {
         activatePreviewComment(comment);
       }}
       onSendComment={sendSingleCommentToChat}
-      onSendSelected={async () => {
+      onSendSelected={async (commentIds) => {
         if (!onSendBoardCommentAttachments) return;
         const selected = allProjectComments.filter(
           (comment) => (
-            selectedSideCommentIds.has(comment.id)
+            commentIds.has(comment.id)
             && canSendCommentToAgent(comment)
           ),
         );
@@ -17162,10 +17460,19 @@ async function openReviewListModal() {
         fireCommentPopoverClick('send_to_chat');
         setSendingBoardBatch(true);
         try {
-          await onSendBoardCommentAttachments(
-            commentsToAttachments(selected),
-          );
-          setSelectedSideCommentIds(new Set());
+          const result = await onSendBoardCommentAttachments(commentsToAttachments(selected));
+          const completed = selected.filter((comment) => commentSendCompleted(result, comment.id));
+          if (completed.length === 0) return;
+          setSelectedSideCommentIds((current) => {
+            const next = new Set(current);
+            for (const comment of completed) next.delete(comment.id);
+            return next;
+          });
+          if (onRemovePreviewComment) {
+            for (const comment of completed) {
+              if (canDeleteComment(comment)) await onRemovePreviewComment(comment.id);
+            }
+          }
         } finally {
           setSendingBoardBatch(false);
         }
@@ -17301,7 +17608,15 @@ async function openReviewListModal() {
 
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
-      <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
+      {workspaceActive && overviewComments?.actionsTarget && createPortal(
+        <FileViewerCommentButton ref={commentPanelToggleRef}
+          className={`viewer-action viewer-comment-toggle od-tooltip${commentButtonCount ? '' : ' viewer-action-icon'}`}
+          count={commentButtonCount} active={commentPanelOpen}
+          aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
+          onClick={event => toggleCommentMode(event.currentTarget)} />,
+        overviewComments.actionsTarget,
+      )}
+      {!overviewComments && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode}
             onChange={(id) => { fireArtifactToolbarClick(id); closeToolbarMenu(); selectMode(id); }}
@@ -17318,21 +17633,24 @@ async function openReviewListModal() {
             if (id === 'review') fireArtifactHeaderClick('review_dropdown');
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
-          pagePilot={pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
+          inPlaceEdit={reservePagePilotSlot || pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
+            hidden: !pagePilotEntryVisible,
             disabled: pagePilotLoading || (!pagePilotOpen && !pagePilotCanOpen),
             title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined } : undefined}
           moreDisabled={pagePilotOpen || pagePilotLoading}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
-            disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed),
+            disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading
+              || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading))),
             title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
-          present={showPreviewToolbarControls && showPresent ? {
-            disabled: pagePilotOpen || pagePilotLoading,
+          present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
+            disabled: !showPresent || pagePilotOpen || pagePilotLoading,
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
           comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
-            disabled: pagePilotOpen || pagePilotLoading,
+            disabled: pagePilotOpen || pagePilotLoading, reserveCountSpace: workspaceHtmlToolbar,
             ref: commentPanelToggleRef, onClick: toggleCommentMode } : undefined}
-          share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog || pagePilotOpen || pagePilotLoading,
+          share={rawCanShare || (workspaceHtmlToolbar && isShareableArtifact) ? { label: shareMenuLabel,
+            disabled: !rawCanShare || !canOpenShareDialog || pagePilotOpen || pagePilotLoading,
             title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
           openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete}
             projectId={projectId} projectName={projectName} projectDir={projectDir} agents={agents} artifactId={artifactId}
@@ -17455,6 +17773,7 @@ async function openReviewListModal() {
                     onClick={() => {
                       closeToolbarMenu();
                       fireShareExport('zip', () => exportProjectAsZip({
+                        requiresCompleteProject: applicationCandidate || Boolean(applicationPreview),
                         projectId,
                         filePath: file.name,
                         fallbackHtml: () => loadFullSource(),
@@ -17565,13 +17884,13 @@ async function openReviewListModal() {
                 disabled: slideState !== null && slideState.active >= slideState.count - 1, onSelect: () => postSlide('next') },
             ]] : []),
           ] satisfies ActionMenuEntry[][]} />
-      </div>
-      {(rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
+      </div>}
+      {!overviewComments && (rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
         width={1920} height={1080} className={toolbarStyles.pixsoBridge} /> : null}
       <div className="viewer-body" ref={previewBodyRef}>
         {pagePilot?.identity === currentSourceIdentity ? (
           <Suspense fallback={<FileViewerLoading />}>
-            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} fileName={file.name}
+            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} vue={pagePilot.vue} fileName={file.name}
               active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
               viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
               preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}
@@ -17651,11 +17970,13 @@ async function openReviewListModal() {
                       {OD_PREVIEW_KEEP_ALIVE ? (
                         <PooledIframe
                           ref={urlPreviewIframeRef}
-                          cacheKey={urlPreviewKeepAliveKey}
+                          cacheKey={urlFrameSrc !== 'about:blank' || publishedSrcDoc
+                            ? activeUrlPreviewKeepAliveKey : undefined}
+                          className={undefined}
                           data-testid={workspaceActive
                             ? (useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load')
                             : `artifact-preview-frame-retained-${file.name}`}
-                          data-od-render-mode="url-load"
+                          data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
                           aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
                           tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
@@ -17664,33 +17985,9 @@ async function openReviewListModal() {
                           sandbox={urlFrameSandbox}
                           allow={urlFrameAllow}
                           src={urlFrameSrc}
-                          onLoad={() => {
-                            const frame = urlPreviewIframeRef.current;
-                            if (useUrlLoadPreview) iframeRef.current = frame;
-                            if (frame) frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
-                            if (frame) {
-                              frame.dataset.odLoadedPreviewEpoch =
-                                new URL(frame.getAttribute('src') ?? '', window.location.href)
-                                  .searchParams.get('odPreviewEpoch') ?? '';
-                            }
-                            if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
-                            // First real paint of this artifact URL — drop the
-                            // first-load overlay. about:blank parks don't count.
-                            if ((frame?.getAttribute('src') ?? 'about:blank') !== 'about:blank') {
-                              urlPreviewLoadedKeysRef.current.add(urlPreviewKeepAliveKey);
-                              setUrlPreviewFirstLoadPending(false);
-                            }
-                            setUrlSelectionBridgeReady(false);
-                            dcViewportRestoreAtRef.current = Date.now();
-                            frame?.contentWindow?.postMessage({
-                              type: '__dc_set_viewport',
-                              ...dcViewportRef.current,
-                            }, '*');
-                            frame?.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
-                            syncBridgeModes(frame);
-                            if (useUrlLoadPreview) restorePreviewScrollPosition();
-                            if (useUrlLoadPreview) scheduleDesktopPreviewContentMeasure(frame);
-                          }}
+                          srcDoc={publishedSrcDoc}
+                          referrerPolicy={publishedSrcDoc ? 'no-referrer' : undefined}
+                          onLoad={handlePooledPreviewLoad}
                         />
                       ) : (
                         <iframe
@@ -17698,7 +17995,7 @@ async function openReviewListModal() {
                           data-testid={workspaceActive
                             ? (useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load')
                             : `artifact-preview-frame-retained-${file.name}`}
-                          data-od-render-mode="url-load"
+                          data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
                           aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
                           tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
@@ -17707,39 +18004,16 @@ async function openReviewListModal() {
                           sandbox={urlFrameSandbox}
                           allow={urlFrameAllow}
                           src={urlFrameSrc}
-                          onLoad={() => {
-                            const frame = urlPreviewIframeRef.current;
-                            if (useUrlLoadPreview) iframeRef.current = frame;
-                            if (frame) frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
-                            if (frame) {
-                              frame.dataset.odLoadedPreviewEpoch =
-                                new URL(frame.getAttribute('src') ?? '', window.location.href)
-                                  .searchParams.get('odPreviewEpoch') ?? '';
-                            }
-                            if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
-                            // First real paint of this artifact URL — drop the
-                            // first-load overlay. about:blank parks don't count.
-                            if ((frame?.getAttribute('src') ?? 'about:blank') !== 'about:blank') {
-                              urlPreviewLoadedKeysRef.current.add(urlPreviewKeepAliveKey);
-                              setUrlPreviewFirstLoadPending(false);
-                            }
-                            setUrlSelectionBridgeReady(false);
-                            dcViewportRestoreAtRef.current = Date.now();
-                            frame?.contentWindow?.postMessage({
-                              type: '__dc_set_viewport',
-                              ...dcViewportRef.current,
-                            }, '*');
-                            frame?.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
-                            syncBridgeModes(frame);
-                            if (useUrlLoadPreview) restorePreviewScrollPosition();
-                            if (useUrlLoadPreview) scheduleDesktopPreviewContentMeasure(frame);
-                          }}
+                          srcDoc={publishedSrcDoc}
+                          referrerPolicy={publishedSrcDoc ? 'no-referrer' : undefined}
+                          onLoad={handlePooledPreviewLoad}
                         />
                       )}
-                      <iframe
+                      <PooledIframe
                         key={usesPersistentSrcDocTransport
                           ? `${srcDocPreviewFrameName}:persistent`
                           : srcDocTransportResetKey}
+                        cacheKey={privateSrcDocCacheKey}
                         ref={setSrcDocPreviewIframe}
                         name={srcDocPreviewFrameName}
                         data-testid={workspaceActive
@@ -17750,10 +18024,12 @@ async function openReviewListModal() {
                         aria-hidden={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? undefined : true}
                         tabIndex={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? 0 : -1}
                         title={file.name}
-                        sandbox="allow-scripts allow-downloads"
+                        sandbox={applicationPreview ? POWERED_PREVIEW_SANDBOX : 'allow-scripts allow-downloads'}
+                        allow={applicationPreview ? POWERED_PREVIEW_ALLOW : undefined}
+                        data-od-powered={applicationPreview ? 'true' : undefined}
                         src={srcDocTransportUrl ?? 'about:blank'}
                         srcDoc={srcDocTransportUrl ? undefined : srcDocTransportContent}
-                        onLoad={() => {
+                        onLoad={(event) => {
                           const frame = srcDocPreviewIframeRef.current;
                           // Record whether this load ever saw a real layout
                           // pass — a load completing in a hidden browser tab
@@ -17800,7 +18076,12 @@ async function openReviewListModal() {
                           // fix while breaking the loop on plain renders.
                           if (frame && srcDocFrameDedupeResetForRef.current !== frame) {
                             srcDocFrameDedupeResetForRef.current = frame;
-                            activatedSrcDocTransportHtmlRef.current = null;
+                            // The pooled frame replays load after a state-preserving move.
+                            // Rewriting its exact verified document would reset its runtime.
+                            const retainedDocument = privateSrcDocCacheKey && !event.isTrusted
+                              && frame.dataset.odVerifiedPreviewGeneration === srcDocTransportGeneration;
+                            activatedSrcDocTransportHtmlRef.current = retainedDocument
+                              ? srcDocActivationContent : null;
                           }
                           if (useLazySrcDocTransport) setSrcDocShellReady(true);
                           const activatedTransport = activateLoadedSrcDocTransport(frame);
@@ -17840,7 +18121,7 @@ async function openReviewListModal() {
                           }
                         }}
                       />
-                      {useUrlLoadPreview && urlPreviewFirstLoadPending ? (
+                      {useUrlLoadPreview && (urlPreviewFirstLoadPending || publishedReadonly.pending) ? (
                         // First-ever URL-load of this artifact: the iframe's own
                         // navigation may still be queued behind heavy same-origin
                         // traffic (drafts/all-projects cover iframes) — without
@@ -17855,7 +18136,13 @@ async function openReviewListModal() {
                           <CenteredLoader label={t('fileViewer.loading')} />
                         </div>
                       ) : null}
-                      {!useUrlLoadPreview && previewSource === null ? (
+                      {applicationFailed ? (
+                        <div className="artifact-preview-first-load" role="alert">
+                          {t(applicationResolution?.status === 'failed' && applicationResolution.buildRequired ? 'fileViewer.previewBuildRequired' : 'fileViewer.previewUnavailable')}
+                        </div>
+                      ) : null}
+                      {!applicationFailed && !useUrlLoadPreview && !showingRetainedPrivateSrcDoc
+                        && (previewSource === null || applicationPending) ? (
                         // srcDoc-path twin of the cover above: while the
                         // preview content is still PENDING — the scoped-asset
                         // rewrite waiting on the project file list (deck on a
@@ -17880,6 +18167,11 @@ async function openReviewListModal() {
                       ) : null}
                     </div>
                   </PreviewDrawOverlay>
+                  {applicationStale ? (
+                    <div className="preview-asset-warning" role="status" data-testid="application-preview-stale">
+                      {t('fileViewer.previewStale')}
+                    </div>
+                  ) : null}
                   {previewAssetWarning ? (
                     <div className="preview-asset-warning" role="alert" data-testid="preview-asset-warning">
                       <strong>{t('fileViewer.previewAssetBlockedTitle')}</strong>
@@ -18987,7 +19279,7 @@ async function inlineRelativeAssets(
           : {
               from: tag,
               to:
-                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
+                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${options?.stylesheets ? ` data-od-page-pilot-style="${escapeHtmlAttr(asset.filePath)}"` : ''}${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
                 `${rewriteInlinedCssAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
                   .replace(/<\/style/gi, '<\\/style')}\n</style>`,
             },

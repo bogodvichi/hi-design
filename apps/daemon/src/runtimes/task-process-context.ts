@@ -1,0 +1,52 @@
+import { lstat, mkdir, realpath } from 'node:fs/promises';
+import path from 'node:path';
+
+export const TASK_PROCESS_DIRECTORY = '.od-process';
+
+export function isTaskProcessPath(name: string): boolean {
+  return name.replaceAll('\\', '/').split('/').some(segment => segment.toLowerCase() === TASK_PROCESS_DIRECTORY);
+}
+
+export function taskProcessRelativeRoot(runId: string): string {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(runId)) throw new Error('Invalid process run ID');
+  return `${TASK_PROCESS_DIRECTORY}/${runId}`;
+}
+
+/** Per-turn fact, kept after the request rather than in the cached instructions.
+ * Also works for transports whose persistent manager cannot inherit run env. */
+export function taskProcessRuntimeFact(cwd: string, runId: string): string {
+  const relativeRoot = taskProcessRelativeRoot(runId);
+  return `<platform_process_storage>\n${JSON.stringify({ relativeRoot, absoluteRoot: path.join(cwd, relativeRoot) })}\n</platform_process_storage>`;
+}
+
+/** Inside the authorized task root, outside its business file namespace.
+ * Retained with the task for diagnosis; each run gets a separate directory. */
+export async function prepareTaskProcessDirectory(cwd: string, runId: string): Promise<string> {
+  const root = await realpath(cwd);
+  const relative = taskProcessRelativeRoot(runId);
+  let directory = root;
+  for (const segment of relative.split('/')) {
+    directory = path.join(directory, segment);
+    await mkdir(directory, { recursive: true });
+    const stat = await lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new Error('Platform process storage must be a real directory');
+    }
+  }
+  return directory;
+}
+
+export function taskProcessPrompt(): string {
+  return [
+    '## Platform file destinations',
+    '',
+    'The platform has prepared a separate directory for this run\'s process materials.',
+    'The final `<platform_process_storage>` fact supplies its absoluteRoot and relativeRoot. Use those paths directly with existing file tools; no separate server or tool installation is needed. Native tool shells also expose `OD_PROCESS_DIR` and `OD_PROCESS_RELATIVE_DIR` as aliases.',
+    'Keep the page, its editable business source, runtime assets, and reports explicitly requested by the user in ordinary task files.',
+    'Put work-only verification scripts/results, generation manifests, evidence/read ledgers, pending trackers, debug captures and logs under `OD_PROCESS_DIR`. This platform destination also applies when a Skill specifies logical filenames such as generation-manifest.json, pending.json or evidence/verify.cjs: retain those names below the process directory. Do not write a second copy into business folders.',
+    'Use `"$OD_PROCESS_DIR/report.json"` in shell commands or `"$OD_PROCESS_RELATIVE_DIR/report.json"` with the existing `od files write` wrapper. For tools without shell expansion, use the supplied absoluteRoot instead. Do not dump environment variables or print tokens to discover these paths.',
+    'For temporary command input/output, prefer stdin/stdout. If a temporary file is needed, use `OD_PROCESS_DIR` or the runtime `TMPDIR`/`TEMP` directory. Do not hardcode system-wide `/tmp` or `/var/tmp` paths; those are outside the authorized task.',
+    'Keep running verification from the task working directory so it can read business source. Process files are retained for diagnosis but are not application runtime dependencies or ordinary delivery files. Do not import them from business code or promise their inclusion in a shared/offline application.',
+    'Do not move, delete or hide pre-existing files based on their name or extension. User-requested JSON, test suites and audit reports remain deliverables when they are the requested result.',
+  ].join('\n');
+}

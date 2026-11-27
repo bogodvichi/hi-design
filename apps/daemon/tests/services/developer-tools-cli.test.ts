@@ -1,0 +1,24 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { runDeveloperToolsCli } from '../../src/services/developer-tools-cli.js';
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+it('forwards launch argv and explicit workspace identity to the same API as the web menu', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'developer-tools-cli-'));
+  const config = { command: 'node', args: ['path with spaces/server.ts', '{port}'], cwd: '.' };
+  try {
+    const file = path.join(root, 'launch.json'); await writeFile(file, JSON.stringify(config));
+    const request = vi.fn(async () => new Response(JSON.stringify({ status: { preview: { state: 'running' } } }), { status: 200 }));
+    vi.stubGlobal('fetch', request);
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runDeveloperToolsCli(['start', '--task', 'task', '--conversation', 'conversation', '--config-file', file,
+      '--workspace', 'space', '--workspace-member', 'member', '--workspace-type', 'team', '--json'], async () => 'http://127.0.0.1:1234');
+    expect(request).toHaveBeenCalledWith('http://127.0.0.1:1234/api/projects/task/conversations/conversation/developer-tools', expect.objectContaining({
+      method: 'POST', headers: expect.objectContaining({ 'x-od-workspace-id': 'space', 'x-od-workspace-member-id': 'member' }),
+      body: JSON.stringify({ action: 'start', config }),
+    }));
+    expect(JSON.parse(output.mock.calls[0]![0]).status.preview.state).toBe('running');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

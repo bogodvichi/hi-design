@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { isRequestBodySizeError } from '@open-design/contracts';
 
 type OpenCodeEvent = { type: string; properties: Record<string, unknown> };
+interface TaskFacts { taskDirectory: string; currentUserRequest: string; processContext?: string; staticOrigins?: readonly string[] }
 type VisionToolPart = {
   id: string;
   sessionID: string;
@@ -35,7 +36,7 @@ export function formatOpenCodeVisionBatchingHint(checkpointName: string, resultD
 // Loaded inside OpenCode, where the event bus still has the owner message of
 // each text part. The CLI's JSONL stream can flatten this into ordinary text
 // or omit it entirely, depending on the OpenCode release.
-export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string) {
+export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string, facts?: TaskFacts) {
   const resultDraftName = checkpointName?.replace('.hidesign-vision-', '.hidesign-vision-result-');
   const pending = new Map<string, Map<string, string>>();
   const visionProgress = new Map<string, { checkpoint?: string; reportedCheckpoint?: string; consecutiveSizeErrors: number }>();
@@ -60,6 +61,33 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
     return part.text === legacy || (part.text?.startsWith('The previous request exceeded the provider\'s size limit') && part.text.endsWith(legacy));
   };
   return {
+    ...(facts ? {
+      'experimental.chat.system.transform': (_input: unknown, output: { system: string[] }) => {
+        output.system.push(`Platform task directory: ${facts.taskDirectory}. Resolve relative task paths and run shell commands here, even when the native environment names an ancestor Git worktree. Write business deliverables here. Read external Skill knowledge with the platform context tool; host/home caches are not selected reference sources. Resource acquisition required by the selected Skill is already authorized by the user's generation request.`);
+        if (facts.processContext) output.system.push(facts.processContext);
+        if (facts.staticOrigins?.length) output.system.push('Platform runtime policy: acquire unchanged script/stylesheet/font libraries through `"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file - --json` with JSON {source:{provider:"static-web",baseUrl:"https://<supported-origin>/<directory>"},files:["runtime.js","ui.css"]}. The platform also acquires relative stylesheet fonts/assets. Reference dependency.root in generated HTML. Do not leave supported CDN script/stylesheet URLs in final HTML or download library copies into business runtime/assets folders. This is an automatic part of generation and requires no additional user approval. Supported origins: ' + facts.staticOrigins.join(', '));
+      },
+      'tool.execute.before': (input: { tool: string }, output: { args: Record<string, unknown> }) => {
+        if (input.tool === 'bash' && output.args.workdir === undefined) output.args.workdir = facts.taskDirectory;
+        const file = String(output.args.filePath ?? '').replaceAll('\\', '/');
+        const root = facts.taskDirectory.replaceAll('\\', '/') + '/';
+        const content = input.tool === 'write' ? output.args.content : input.tool === 'edit' ? output.args.newString : undefined;
+        if (!facts.staticOrigins?.length || typeof content !== 'string' || !/\.html?$/i.test(file)
+          || !file.startsWith(root) || file.slice(root.length).split('/').some(part => part.startsWith('.od-'))) return;
+        const html = content.replace(/<!--[\s\S]*?-->/g, '').replace(/<(style|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+        for (const match of html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<script\b[^>]*>|<link\b[^>]*>/gi)) {
+          const tag = match[0].slice(0, match[0].indexOf('>') + 1);
+          const script = /^<script\b/i.test(tag);
+          if (!script && !/\brel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*'|stylesheet(?:\s|>))/i.test(tag)) continue;
+          const attribute = new RegExp('\\b' + (script ? 'src' : 'href') + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i').exec(tag);
+          if (!attribute) continue;
+          let url: URL;
+          try { url = new URL(attribute[1] ?? attribute[2] ?? attribute[3]!); } catch { continue; }
+          if (url.search || url.username || url.password || !facts.staticOrigins.includes(url.origin)) continue;
+          throw new Error('UNPINNED_RUNTIME_RESOURCE: acquire the supported static library with files acquire-dependency, then use dependency.root in the HTML. The acquisition is already authorized; do not ask the user for permission or copy libraries into business folders.');
+        }
+      },
+    } : {}),
     event: ({ event }: { event: OpenCodeEvent }) => {
       if (checkpointName && event.type === 'session.error' &&
         typeof event.properties.sessionID === 'string' &&
@@ -101,10 +129,13 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
       const update = info.error ? { phase: 'failed' } : { phase: 'completed', summary };
       process.stdout.write(`${JSON.stringify({ ...identity, ...update })}\n`);
     },
-    ...(checkpointName ? {
+    ...(facts || checkpointName ? {
       'experimental.session.compacting': (_input: unknown, output: { context: string[] }) => {
-        if (originalRequest) output.context.push(`Keep these original user requirements in the handoff: ${JSON.stringify(originalRequest)}. Checkpoint entries and crop order describe working progress. Preserve the requested output format and any source fields the final answer must cover.`);
+        if (facts) output.context.push(`Preserve these authoritative current-turn facts verbatim in the summary. Keep working on this request; do not ask the user to reconfirm it after compaction:\n${JSON.stringify(facts)}`);
+        if (checkpointName && originalRequest) output.context.push(`Keep these original user requirements in the handoff: ${JSON.stringify(originalRequest)}. Checkpoint entries and crop order describe working progress. Preserve the requested output format and any source fields the final answer must cover.`);
       },
+    } : {}),
+    ...(checkpointName ? {
       'experimental.chat.messages.transform': (_input: unknown, output: { messages: { info?: { role?: string }; parts: VisionToolPart[] }[] }) => {
         if (originalRequest) {
           // Only replace the current synthetic continuation. On a new user
@@ -158,10 +189,13 @@ export function openCodeCompactionPlugin(checkpointName?: string, originalReques
   };
 }
 
-export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.ProcessEnv, checkpointName?: string, originalRequest?: string): () => void {
+export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.ProcessEnv, checkpointName?: string, originalRequest?: string, facts?: TaskFacts): () => void {
   const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}');
   if (!config || typeof config !== 'object' || Array.isArray(config) ||
-    (config.plugin !== undefined && !Array.isArray(config.plugin))) return () => {};
+    (config.plugin !== undefined && !Array.isArray(config.plugin))) {
+    if (facts) throw new Error('The native task context configuration is invalid');
+    return () => {};
+  }
   const directory = mkdtempSync(path.join(dataDir, 'opencode-activity-'));
   const dispose = () => rmSync(directory, { recursive: true, force: true });
   try {
@@ -174,8 +208,8 @@ export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.P
       'const __name = (target, name) => Object.defineProperty(target, "name", { value: name, configurable: true });',
       `const isRequestBodySizeError = ${isRequestBodySizeError.toString()};`,
       `const createPlugin = ${openCodeCompactionPlugin.toString()};`,
-      `export const compaction = () => createPlugin(${JSON.stringify(checkpointName)}, ${JSON.stringify(originalRequest)});`,
-    ].join('\n'));
+      `export const compaction = () => createPlugin(${JSON.stringify(checkpointName)}, ${JSON.stringify(originalRequest)}, ${JSON.stringify(facts)});`,
+    ].join('\n'), { mode: 0o600 });
     env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
       ...config,
       plugin: [...(config.plugin ?? []), pathToFileURL(file).href],

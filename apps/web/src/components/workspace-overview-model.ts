@@ -1,8 +1,8 @@
-import type { ProjectFileKind } from '../types';
+import type { WorkspaceOverviewFileKind, WorkspaceOverviewItem, WorkspaceOverviewSource } from '@open-design/contracts';
 import { randomUUID } from '../utils/uuid';
 
 export type OverviewSourceKind = 'hidesign' | 'pixso' | 'ai';
-export type OverviewFileKind = ProjectFileKind | 'stylesheet';
+export type OverviewFileKind = WorkspaceOverviewFileKind;
 export interface OverviewSource {
   id: string;
   name: string;
@@ -12,6 +12,10 @@ export interface OverviewSource {
   fileKind: OverviewFileKind;
   path?: string;
   updatedAt: number;
+  updated?: boolean;
+  publishedVersion?: number;
+  preview?: WorkspaceOverviewSource['preview'];
+  taskId?: string;
   html?: string;
   text?: string;
 }
@@ -22,26 +26,9 @@ export interface OverviewSourceNode {
   kind: 'folder' | 'conversation';
   coverUrl?: string;
 }
-interface OverviewItemBase {
-  id: string;
-  parentId: string | null;
-  name: string;
-}
-export type OverviewItem = OverviewItemBase & (
-  | { kind: 'folder'; sourceId?: never; linkedAt?: never }
-  | { kind: 'reference'; sourceId: string; linkedAt: number }
-);
+export type OverviewItem = WorkspaceOverviewItem;
 export interface OverviewSession { items: OverviewItem[]; sources: OverviewSource[]; sourceNodes: OverviewSourceNode[]; folderSequence?: number }
 export interface OverviewPlacement { id: string; position: 'before' | 'after' }
-
-// Frontend fixtures only. No server writes or browser-storage persistence.
-export const OVERVIEW_DEMO_REVISION = 4;
-const sessions = new Map<string, OverviewSession>();
-export function overviewSession(scope: string, create: () => OverviewSession): OverviewSession {
-  if (!sessions.has(scope)) sessions.set(scope, create());
-  return sessions.get(scope)!;
-}
-export function writeOverviewSession(scope: string, session: OverviewSession): void { sessions.set(scope, session); }
 
 export function addOverviewReferences(items: OverviewItem[], sources: OverviewSource[], parentId: string | null, linkedAt: number): OverviewItem[] | 'invalidName' {
   const next = [...items];

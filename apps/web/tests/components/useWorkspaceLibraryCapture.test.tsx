@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkspaceCollabContext } from '@open-design/contracts';
+import type { WorkspaceCollabContext, WorkspaceLibraryMaterial, WorkspaceLibraryOperation } from '@open-design/contracts';
 import { I18nProvider } from '../../src/i18n';
 import { workspaceContextFromDirectoryItem } from '../../src/collab/useWorkspaceContext';
 import { useWorkspaceLibraryCapture } from '../../src/components/useWorkspaceLibraryCapture';
-import { readLibrarySession } from '../../src/components/workspace-library-model';
+import { WorkspaceLibraryPanel } from '../../src/components/WorkspaceLibraryPanel';
+import { workspaceLibraryUrl } from '../../src/components/workspace-library-api';
+import { readLibrarySession, writeLibrarySession } from '../../src/components/workspace-library-model';
 
 const identity = vi.hoisted(() => ({ account: 'capture-user' }));
 vi.mock('../../src/auth/auth', async original => ({ ...await original<typeof import('../../src/auth/auth')>(), getStoredUsername: () => identity.account }));
@@ -18,9 +20,13 @@ function Harness({ context, files = ['design.png'] }: { context: WorkspaceCollab
   return <>{capture.available && <><button disabled={capture.importing} onClick={() => void capture.importTaskFiles('task-1', files)}>Capture files</button><button onClick={capture.createRevision}>Create revision</button></>}{capture.dialog}</>;
 }
 function view(context: WorkspaceCollabContext, files?: string[]) { return <I18nProvider initial="en"><Harness context={context} files={files} /></I18nProvider>; }
+function rawFileResponse() { return new Response('image-bytes', { headers: { 'content-type': 'image/png' } }); }
+function batchOperations(form: FormData): WorkspaceLibraryOperation[] {
+  return JSON.parse(String(form.get('operations')));
+}
 beforeEach(() => {
   identity.account = 'capture-user';
-  vi.stubGlobal('fetch', vi.fn(async () => new Response('image-bytes', { headers: { 'content-type': 'image/png' } })));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url.endsWith('/library?q=') ? Response.json({ items: [] }) : rawFileResponse()));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -129,19 +135,137 @@ describe('project library capture shortcuts', () => {
     expect(screen.queryByRole('button', { name: 'Capture files' })).toBeNull();
   });
 
-  it('reads task bytes under the exact workspace identity before confirming library import', async () => {
+  it('uploads the original task bytes on confirmation and loads the saved material from the library', async () => {
     const context = workspace();
-    render(view(context));
+    const libraryUrl = workspaceLibraryUrl(context.workspaceId);
+    const folder: WorkspaceLibraryMaterial = {
+      id: 'review', workspaceId: context.workspaceId, parentId: null, name: 'Review', kind: 'folder',
+      ownerId: 'member-1', updatedBy: 'Server author', updatedAt: 1000, size: 0,
+      permissions: { download: true, reference: true, rename: true, move: true, delete: true },
+    };
+    const stored = [folder];
+    const upload = vi.fn((form: FormData) => {
+      const [operation] = batchOperations(form);
+      if (operation?.action !== 'create') throw new Error('Expected a create operation');
+      stored.push({ ...folder, id: operation.id, parentId: operation.parentId, name: operation.name, kind: 'image', size: 11 });
+      return Response.json({ items: stored, results: [{ id: operation.id, ok: true }] });
+    });
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === `${libraryUrl}/batch?q=` && options?.method === 'POST') return upload(options.body as FormData);
+      if (url === `${libraryUrl}?q=`) return Response.json({ items: stored });
+      return rawFileResponse();
+    });
+    const page = render(view(context));
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('design.png')).toBeTruthy();
-    const url = String(vi.mocked(fetch).mock.calls[0]?.[0]);
-    expect(url).toContain('/api/projects/task-1/raw/design.png');
-    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.headers).toEqual(expect.objectContaining({ 'x-od-workspace-id': context.workspaceId, 'x-od-workspace-member-id': 'member-1' }));
-    expect(readLibrarySession(JSON.stringify([identity.account, context.workspaceId]))).toHaveLength(0);
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/projects/task-1/raw/design.png'),
+      expect.objectContaining({ headers: expect.objectContaining({ 'x-od-workspace-id': context.workspaceId, 'x-od-workspace-member-id': 'member-1' }) }));
+    expect(upload).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole('combobox', { name: 'Save to' }));
+    fireEvent.click(within(dialog.getByRole('treeitem', { name: 'Review' })).getByText('Review'));
+    await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Add' })));
+    expect(upload).toHaveBeenCalledTimes(1);
+    const form = upload.mock.calls[0]![0];
+    expect(batchOperations(form)).toEqual([{ action: 'create', id: stored[1]!.id, name: 'design.png', parentId: 'review', kind: 'file', fileKey: stored[1]!.id }]);
+    const uploaded = form.get(stored[1]!.id) as File;
+    expect(uploaded.type).toBe('image/png');
+    const bytes = await new Promise<string | ArrayBuffer | null>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(uploaded);
+    });
+    expect(bytes).toBe('image-bytes');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    writeLibrarySession(JSON.stringify([identity.account, context.workspaceId]), []);
+    page.rerender(<I18nProvider initial="en"><WorkspaceLibraryPanel workspaceId={context.workspaceId} context={context} /></I18nProvider>);
+    expect((await screen.findByRole('button', { name: 'design.png' })).closest('tr')?.dataset.depth).toBe('1');
+  });
+
+  it('saves a standalone HTML snapshot with the task runtime assets', async () => {
+    const context = workspace();
+    const libraryUrl = workspaceLibraryUrl(context.workspaceId);
+    const entry = 'screens/index.html';
+    const snapshot = '<style>h1{color:green}</style><h1>{{ title }}</h1><script>window.Vue = {};</script>';
+    let uploaded: File | undefined;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === `${libraryUrl}?q=`) return Response.json({ items: [] });
+      if (url === `${libraryUrl}/batch?q=`) {
+        const form = options?.body as FormData;
+        const [operation] = batchOperations(form);
+        if (operation?.action !== 'create') throw new Error('Expected a create operation');
+        uploaded = form.get(operation.fileKey!) as File;
+        return Response.json({ items: [], results: [{ id: operation.id, ok: true }] });
+      }
+      const html = String(url).endsWith('/export/html') ? snapshot : '<script src="../.od-resources/hui/vue.min.js"></script>';
+      return new Response(html, { headers: { 'content-type': 'text/html' } });
+    });
+
+    render(view(context, [entry]));
+    fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
+    const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(readLibrarySession(JSON.stringify([identity.account, context.workspaceId]))[0]?.name).toBe('design.png');
+    expect(uploaded?.name).toBe('index.html');
+    const content = await new Promise<string | ArrayBuffer | null>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(uploaded!);
+    });
+    expect(content).toBe(snapshot);
+    expect(fetch).toHaveBeenCalledWith('/api/projects/task-1/export/html', expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({ 'x-od-workspace-id': context.workspaceId }),
+      body: JSON.stringify({ fileName: entry }),
+    }));
+  });
+
+  it('keeps files after a failed request and retries only the failed items after a partial save', async () => {
+    const context = workspace();
+    const libraryUrl = workspaceLibraryUrl(context.workspaceId);
+    const upload = vi.fn<(form: FormData) => Promise<Response>>();
+    upload.mockResolvedValueOnce(Response.json({ error: 'UNAVAILABLE' }, { status: 503 }));
+    let stored: WorkspaceLibraryMaterial;
+    upload.mockImplementationOnce(async form => {
+      const [first, second] = batchOperations(form);
+      if (first?.action !== 'create' || second?.action !== 'create') throw new Error('Expected two create operations');
+      stored = {
+        id: first.id, workspaceId: context.workspaceId, parentId: first.parentId, name: first.name, kind: 'image',
+        ownerId: 'member-1', updatedBy: 'Server author', updatedAt: 1000, size: 11,
+        permissions: { download: true, reference: true, rename: true, move: true, delete: true },
+      };
+      return Response.json({ items: [stored], results: [{ id: first.id, ok: true }, { id: second.id, ok: false, error: 'UNAVAILABLE' }] });
+    });
+    upload.mockImplementationOnce(async form => {
+      const [operation] = batchOperations(form);
+      if (operation?.action !== 'create') throw new Error('Expected a create operation');
+      return Response.json({
+        items: [stored, { ...stored, id: operation.id, name: operation.name }],
+        results: [{ id: operation.id, ok: true }],
+      });
+    });
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === `${libraryUrl}/batch?q=` && options?.method === 'POST') return upload(options.body as FormData);
+      if (url === `${libraryUrl}?q=`) return Response.json({ items: [] });
+      return rawFileResponse();
+    });
+    render(view(context, ['design.png', 'second.png']));
+    fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    const add = dialog.getByRole('button', { name: 'Add' });
+    fireEvent.click(add);
+    expect((await dialog.findByRole('alert')).textContent).toContain('The operation failed');
+    expect(dialog.getByText('2 files ready')).toBeTruthy();
+    fireEvent.click(add);
+    await waitFor(() => expect(dialog.getByRole('alert').textContent).toContain('1 succeeded, 1 failed'));
+    expect(dialog.getByText('1 files ready')).toBeTruthy();
+    fireEvent.click(add);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(upload.mock.calls.map(([form]) => batchOperations(form).map(operation => operation.action === 'create' && operation.name)))
+      .toEqual([['design.png', 'second.png'], ['design.png', 'second.png'], ['second.png']]);
   });
 
   it('drops a pending capture when the workspace changes', async () => {
@@ -163,7 +287,7 @@ describe('project library capture shortcuts', () => {
     render(view(workspace(), Array.from({ length: 25 }, (_, i) => `${i}.png`)));
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
     const dialog = within(await screen.findByRole('dialog'));
-    expect(fetch).toHaveBeenCalledTimes(25);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/raw/'))).toHaveLength(25);
     expect(dialog.getByText('25 files ready')).toBeTruthy();
   });
 });

@@ -2,9 +2,16 @@ import type { Locator, Page } from '@playwright/test';
 import { expect } from './suite.ts';
 
 /** Drag the browser's own scrollbar, including in scaled opaque preview frames. */
-export async function dragNativeScrollbar(page: Page, scrollport: Locator, axis: 'vertical' | 'horizontal' = 'vertical') {
-  const box = (await scrollport.boundingBox())!;
-  const metrics = await scrollport.evaluate((element, axis) => {
+export async function dragNativeScrollbar(
+  page: Page,
+  scrollport: Locator,
+  axis: 'vertical' | 'horizontal' = 'vertical',
+  viewportFrame?: Locator,
+) {
+  // For an iframe's root scrollbar, use the scaled frame viewport rather
+  // than the document element, whose box excludes the scrollbar gutter.
+  const box = (await (viewportFrame ?? scrollport).boundingBox())!;
+  const metrics = await scrollport.evaluate((element, { axis, useFrameViewport }) => {
     const e = element as HTMLElement;
     const viewport = e === document.scrollingElement;
     const style = getComputedStyle(e);
@@ -13,12 +20,13 @@ export async function dragNativeScrollbar(page: Page, scrollport: Locator, axis:
       gutter: vertical
         ? (viewport ? innerWidth - e.clientWidth : e.offsetWidth - e.clientWidth - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth))
         : (viewport ? innerHeight - e.clientHeight : e.offsetHeight - e.clientHeight - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth)),
-      outerWidth: e.offsetWidth, outerHeight: e.offsetHeight,
+      outerWidth: useFrameViewport ? innerWidth : e.offsetWidth,
+      outerHeight: useFrameViewport ? innerHeight : e.offsetHeight,
       left: e.clientLeft, top: e.clientTop, width: e.clientWidth, height: e.clientHeight,
       position: vertical ? e.scrollTop : e.scrollLeft,
       content: vertical ? e.scrollHeight : e.scrollWidth,
     };
-  }, axis);
+  }, { axis, useFrameViewport: viewportFrame !== undefined });
   expect(metrics.gutter, 'native scrollbar must have a pointer hit area').toBeGreaterThan(0);
   const scaleX = box.width / metrics.outerWidth;
   const scaleY = box.height / metrics.outerHeight;

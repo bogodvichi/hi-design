@@ -47,12 +47,13 @@ import {
   writeProjectTextFile,
   fetchProjectFolders,
 } from '../../src/providers/registry';
-import type { ChatMessage, OpenTabsState, ProjectFile, ProjectFolder } from '../../src/types';
+import type { ChatMessage, OpenTabsState, PreviewComment, ProjectFile, ProjectFolder } from '../../src/types';
 import {
   CollabProvider,
   type CollabContextValue,
 } from '../../src/collab/collab-context';
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
+import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
 import { navigate } from '../../src/router';
 
 describe('settleManualEditExit', () => {
@@ -1509,9 +1510,53 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it('renders a team HTML preview using the confirmed workspace list without waiting for another file list', async () => {
+    const projectId = 'preview-with-confirmed-files';
+    const file = workspaceFile('pages/index.html');
+    const assetPath = 'images/hero.png';
+    const files = [file, { ...workspaceFile(assetPath), kind: 'image' as const, mime: 'image/png' }];
+    mockedFetchProjectFileText.mockResolvedValue(
+      '<html><body><h1>Workspace preview</h1><img src="/images/hero.png"></body></html>',
+    );
+    let resolveFileList!: (response: Response) => void;
+    const fileListResponse = new Promise<Response>(resolve => { resolveFileList = resolve; });
+    const readFiles = vi.fn(() => fileListResponse);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === `/api/projects/${projectId}/files`) return readFiles();
+      return Response.json({ deployments: [] });
+    }));
+
+    try {
+      render(
+        <CollabProvider value={collabValue(teamContext('workspace-a', 'member-a'))}>
+          <FileWorkspace
+            projectId={projectId}
+            projectKind="prototype"
+            files={files}
+            previewProjectFiles={files}
+            liveArtifacts={[]}
+            isDeck={false}
+            onRefreshFiles={vi.fn()}
+            tabsState={{ tabs: [file.name], active: file.name }}
+            onTabsStateChange={vi.fn()}
+          />
+        </CollabProvider>,
+      );
+      await waitFor(() => {
+        const frame = screen.getByTestId('artifact-preview-frame');
+        expect(frame.getAttribute('srcdoc')).toContain(`/api/projects/${projectId}/raw/${assetPath}`);
+      });
+      expect(readFiles).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => resolveFileList(Response.json({ files })));
+    }
+  });
+
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
     const file = workspaceFile('artifact.html');
-    mockedFetchProjectFileText.mockResolvedValue('<html><body>artifact</body></html>');
+    mockedFetchProjectFileText
+      .mockResolvedValueOnce('<html><body>First revision</body></html>')
+      .mockResolvedValue('<html><body>Second revision</body></html>');
 
     function Harness() {
       const [mtime, setMtime] = useState(file.mtime);
@@ -1543,11 +1588,11 @@ describe('FileWorkspace launcher tab creation', () => {
     }
 
     const { container } = render(<Harness />);
-    await waitFor(() => {
-      expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(1);
+    const firstFrame = await waitFor(() => {
+      const frame = screen.getByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('First revision');
+      return frame;
     });
-    const firstFrame = screen.getByTestId('artifact-preview-frame');
-    const initialSrc = firstFrame.getAttribute('src');
     const retainedViewer = screen.getByTestId('retained-file-viewer');
     expect(retainedViewer.style.display).toBe('flex');
 
@@ -1568,10 +1613,10 @@ describe('FileWorkspace launcher tab creation', () => {
 
       if (round === 0) {
         fireEvent.click(screen.getByTestId('advance-artifact-revision'));
-        await waitFor(() => expect(firstFrame.getAttribute('src')).toContain('v=2000000000'));
+        await waitFor(() => expect(firstFrame.getAttribute('srcdoc')).toContain('Second revision'));
       }
 
-      const prewarmedSrc = firstFrame.getAttribute('src');
+      const prewarmedSrcDoc = firstFrame.getAttribute('srcdoc');
 
       fireEvent.click(screen.getByRole('tab', { name: /artifact\.html/i }));
       expect(screen.getByTestId('artifact-preview-frame')).toBe(firstFrame);
@@ -1580,10 +1625,9 @@ describe('FileWorkspace launcher tab creation', () => {
       expect(retainedViewer.style.opacity).toBe('');
       expect(retainedViewer.style.visibility).toBe('');
       expect(retainedViewer.hasAttribute('inert')).toBe(false);
-      expect(firstFrame.getAttribute('src')).toBe(prewarmedSrc);
+      expect(firstFrame.getAttribute('srcdoc')).toBe(prewarmedSrcDoc);
     }
 
-    expect(firstFrame.getAttribute('src')).not.toBe(initialSrc);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
   });
 
@@ -1639,6 +1683,78 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(document.body.contains(betaFrame)).toBe(true);
     expect(screen.getAllByTestId('retained-file-viewer')).toEqual(retainedAfterBeta);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens a loaded published preview from the iframe pool without probing raw assets', async () => {
+    const file = workspaceFile('index.html');
+    const source = '<html><body><script src="./app.js"></script>Published page</body></html>';
+    const cacheKey = `project-1\0${file.name}${publishedReadonlyPreview.PUBLISHED_READONLY_PREVIEW_KEY}scope:srcdoc`;
+    const preview = {
+      taskId: 'project-1',
+      url: '/api/projects/project-1/preview/scope/index.html',
+      version: 1,
+      expiresAt: Date.now() + 60_000,
+      entryRevision: file,
+      cacheKey,
+      document: { source, srcDoc: source },
+    };
+    vi.spyOn(publishedReadonlyPreview, 'usePublishedReadonlyPreview').mockReturnValue({
+      preview,
+      pending: false,
+    });
+    mockedFetchProjectFileText.mockResolvedValue(source);
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL) => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const workspaceContext = teamContext('workspace-a', 'member-a');
+
+    function Harness() {
+      const [tabsState, setTabsState] = useState<OpenTabsState>({
+        tabs: [file.name],
+        active: file.name,
+      });
+      return (
+        <IframeKeepAliveProvider>
+          <CollabProvider value={collabValue(workspaceContext)}>
+            <FileWorkspace
+              projectId="project-1"
+              projectKind="prototype"
+              files={[file]}
+              liveArtifacts={[]}
+              onRefreshFiles={vi.fn()}
+              isDeck={false}
+              tabsState={tabsState}
+              onTabsStateChange={setTabsState}
+            />
+          </CollabProvider>
+        </IframeKeepAliveProvider>
+      );
+    }
+
+    // jsdom lacks moveBefore. The live Electron check verifies that Chromium
+    // preserves the browsing context when the pooled element moves.
+    const moveBefore = vi.fn(function (this: HTMLElement, node: Node, before: Node | null) {
+      this.insertBefore(node, before);
+    });
+    Object.defineProperty(HTMLElement.prototype, 'moveBefore', { configurable: true, value: moveBefore });
+    try {
+      render(<Harness />);
+      const frame = await screen.findByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('Published page');
+      fireEvent.load(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      fireEvent.click(within(screen.getByRole('tab', { name: /index\.html/i })).getByRole('button', { name: /close tab/i }));
+      expect(screen.queryByRole('tab', { name: /index\.html/i })).toBeNull();
+      expect(frame.closest('.iframe-keep-alive-pool')).not.toBeNull();
+
+      const row = await screen.findByTestId('design-file-row-index.html');
+      fireEvent.click(within(row).getAllByRole('button')[0]!);
+
+      expect(await screen.findByTestId('artifact-preview-frame')).toBe(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      expect(fetchMock.mock.calls.some(args => String(args[0]).includes('previewAssetCheck'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'moveBefore');
+    }
   });
 
   it('evicts the fourth HTML tab without reattaching the three surviving preview frames', async () => {
@@ -4562,6 +4678,94 @@ describe('FileWorkspace add-module menu', () => {
       tabs: [],
       active: '__design_files__',
     });
+  });
+
+  it('remembers the comment page scope and counts only switchable HTML files', async () => {
+    const storageKey = 'od-comment-page-scope';
+    window.localStorage.removeItem(storageKey);
+    const comment = (id: string, filePath: string, overrides: Partial<PreviewComment> = {}): PreviewComment => ({
+      id,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+      filePath,
+      elementId: id,
+      selector: `#${id}`,
+      label: id,
+      text: '',
+      htmlHint: '',
+      position: { x: 24, y: 32, width: 16, height: 16 },
+      note: id,
+      status: 'open',
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    });
+    const files = [
+      ...['home.html', 'settings.html', 'nested/detail.html', 'notes.md'].map(workspaceFile),
+      { ...workspaceFile('folder.html'), type: 'dir' as const },
+    ];
+    const previewComments = [
+      comment('home-comment', 'home.html'),
+      comment('detail-comment', 'nested/detail.html'),
+      comment('resolved-comment', 'settings.html', { status: 'resolved' }),
+      comment('detail-reply', 'nested/detail.html', { parentId: 'detail-comment' }),
+      comment('notes-comment', 'notes.md'),
+      comment('folder-comment', 'folder.html'),
+      comment('deleted-file-comment', 'deleted.html'),
+    ];
+    mockedFetchProjectFileText.mockResolvedValue('<html><body>Preview</body></html>');
+    const workspace = (active: string, visibleFiles = files) => (
+      <I18nProvider initial="zh-CN">
+        <FileWorkspace projectId="project-1" projectKind="prototype" files={visibleFiles} liveArtifacts={[]}
+          onRefreshFiles={vi.fn()} isDeck={false} tabsState={{ tabs: [active], active }} onTabsStateChange={vi.fn()}
+          previewComments={previewComments} />
+      </I18nProvider>
+    );
+    const openPanel = async () => {
+      fireEvent.click(await screen.findByTestId('chrome-comment-panel-toggle'));
+      return within(screen.getByTestId('comment-side-panel'));
+    };
+
+    try {
+      const initial = render(workspace('home.html'));
+      const panel = await openPanel();
+      expect(panel.getByText('当前页面 · 1 条未解决')).toBeVisible();
+      expect(panel.queryByText('点击左侧页面区域，添加一条评论')).toBeNull();
+      expect(panel.queryByText('detail-comment')).toBeNull();
+
+      fireEvent.click(panel.getByRole('button', { name: '排序与筛选' }));
+      const pageFilter = panel.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(pageFilter).toBeChecked();
+      fireEvent.click(pageFilter);
+      expect(panel.getByText('多页面 · 2 条未解决')).toBeVisible();
+      expect(panel.getByText('detail-comment')).toBeVisible();
+      expect(panel.queryByText('notes-comment')).toBeNull();
+
+      fireEvent.click(panel.getByRole('button', { name: '关闭评论' }));
+      expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+      expect((await openPanel()).getByText('多页面 · 2 条未解决')).toBeVisible();
+      initial.unmount();
+
+      const settings = render(workspace('settings.html'));
+      const reopened = await openPanel();
+      expect(reopened.getByText('多页面 · 2 条未解决')).toBeVisible();
+
+      settings.rerender(workspace('settings.html', [files[1]!]));
+      expect(reopened.getByText('当前页面 · 0 条未解决')).toBeVisible();
+      fireEvent.click(reopened.getByRole('button', { name: '排序与筛选' }));
+      const singlePageFilter = reopened.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(singlePageFilter).toBeChecked();
+      expect(singlePageFilter).toBeDisabled();
+
+      settings.rerender(workspace('settings.html'));
+      expect(reopened.getByText('多页面 · 2 条未解决')).toBeVisible();
+      const restoredPageFilter = reopened.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(restoredPageFilter).not.toBeChecked();
+      fireEvent.click(restoredPageFilter);
+      expect(reopened.getByText('当前页面 · 0 条未解决')).toBeVisible();
+    } finally {
+      window.localStorage.removeItem(storageKey);
+    }
   });
 
   it('keeps the pinned brand browser tab mounted while another tab is active', () => {

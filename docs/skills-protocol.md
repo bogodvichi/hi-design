@@ -148,6 +148,18 @@ agents, including filesystems where symlink or cross-device rename semantics
 differ. A local library installation may itself be represented by a managed
 link, but that storage detail is separate from per-run staging.
 
+For active Skill runs, the daemon also advertises on-demand runtime acquisition
+through `od files acquire-dependency --prompt-file <path|-> --json`. The request
+contains `{source, files}`: an immutable supported source and an explicit set of
+runtime paths. The generator references the returned `dependency.root` directly
+under `.od-resources/`; editable business code remains in ordinary task files.
+This is a platform capability, with no extra Skill authoring requirement or user
+resource setup. Reading a reference document does not acquire every linked file.
+The task/account grant and independent source permission are checked by the
+daemon. Current enterprise Git support covers public repositories on approved
+enterprise origins; private identity exchange is not established. Missing access
+or a fixed version must not trigger a latest-version or local-Git fallback.
+
 ## 4. Registry modes
 
 The daemon normalizes `od.mode` to one of seven values. These values classify both functional skills and design-template bundles; they are not the same thing as the six New Project tabs described in [`modes.md`](modes.md).

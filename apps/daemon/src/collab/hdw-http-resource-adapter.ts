@@ -23,7 +23,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import type { HdwCloudClient, HdwManifest, HdwManifestEntry } from '../integrations/hdw-cloud.js';
-import type { ResourcePublishAdapter } from './publish-scheduler.js';
+import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
@@ -38,6 +38,8 @@ const EXCLUDED_ENTRIES = new Set([
   '.file-versions',
   '.live-artifacts',
   '.od-skills',
+  '.od-resources',
+  '.od-process',
   '.od-frames',
   '.git',
   'node_modules',
@@ -59,7 +61,7 @@ const EXCLUDED_ENTRIES = new Set([
   'terraform.tfstate.backup',
 ]);
 
-const EXCLUDED_PREFIXES = ['.env', 'deriveddata-/'];
+const EXCLUDED_PREFIXES = ['.env'];
 
 function shouldSkipEntry(name: string, isDirectory: boolean): boolean {
   if (EXCLUDED_ENTRIES.has(name)) return true;
@@ -74,6 +76,7 @@ async function collectManifestEntries(
   dir: string,
   relDir = '',
   out: HdwManifestEntry[] = [],
+  prepared = false,
 ): Promise<HdwManifestEntry[]> {
   let entries;
   try {
@@ -83,15 +86,15 @@ async function collectManifestEntries(
     throw err;
   }
   for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
+    if (entry.name.startsWith('.') && !(prepared && relDir === '' && entry.name === '.open-design')) continue;
     if (entry.name.endsWith('.artifact.json')) continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (shouldSkipEntry(entry.name, true)) continue;
       // Also check against IGNORED_PROJECT_DIR_NAMES for directory-only matching
-      if (IGNORED_PROJECT_DIR_NAMES.has(entry.name)) continue;
-      await collectManifestEntries(full, rel, out);
+      if (!prepared && IGNORED_PROJECT_DIR_NAMES.has(entry.name)) continue;
+      await collectManifestEntries(full, rel, out, prepared);
       continue;
     }
     if (!entry.isFile()) continue;
@@ -113,6 +116,7 @@ async function collectManifestEntries(
 export interface HdwHttpResourceAdapterOptions {
   /** The project's source directory to publish (managed-project root). */
   resolveProjectDir: (projectId: string) => string | Promise<string>;
+  prepareProjectFiles?: PrepareProjectPublicationFiles;
   /** Where a member materializes pulled content. Defaults to the project dir. */
   resolvePullDir?: (projectId: string) => string | Promise<string>;
   /** Resource-index metadata for team project discovery/cards. */
@@ -159,12 +163,14 @@ export function createHdwHttpResourceAdapter(
   return {
    async publish({ projectId, principal, resourceScope, metadata: metadataOverride }) {
       return gated(principal, async () => {
-       const dir = await options.resolveProjectDir(projectId);
        const describedMetadata = await options.describeProject?.(projectId);
        const moves = kind === PROJECT_KIND ? (describedMetadata?.metadata as ProjectMetadata | undefined)?.overviewFileMoves : undefined;
+       const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+       try {
+       const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
        const resourceId = await resolveResourceId(projectId, principal);
        const workspaceId = principal!.teamId;
-       const entries = await collectManifestEntries(dir);
+       const entries = await collectManifestEntries(dir, '', [], Boolean(prepared));
        const manifest: HdwManifest = { entries, ...(moves?.length ? { overviewFileMoves: moves } : {}) };
        const metadata = {
          ...(describedMetadata ?? {}),
@@ -172,6 +178,7 @@ export function createHdwHttpResourceAdapter(
        };
 
        // Phase 1: send manifest, find out what the server still needs.
+      await prepared?.check();
       let result = await options.client.publishResource(workspaceId, resourceId, {
         kind,
         manifest,
@@ -188,6 +195,7 @@ export function createHdwHttpResourceAdapter(
       let attempts = 0;
       while (result.missingBlobs.length > 0 && attempts < 3) {
         await uploadMissingBlobs(options.client, dir, workspaceId, result.missingBlobs, entries);
+        await prepared?.check();
         result = await options.client.publishResource(workspaceId, resourceId, {
           kind,
           manifest,
@@ -208,11 +216,13 @@ export function createHdwHttpResourceAdapter(
           );
         }
 
+        await prepared?.check();
         return {
           resourceId,
          version: result.version,
           ...(result.versionId ? { versionId: result.versionId } : {}),
         };
+       } finally { await prepared?.dispose(); }
       }, null);
     },
 

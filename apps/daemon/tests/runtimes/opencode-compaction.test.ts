@@ -1,9 +1,13 @@
-import { mkdtemp, readFile, rmdir } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, rmdir } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { configureOpenCodeCompactionPlugin, openCodeCompactionPlugin } from '../../src/runtimes/opencode-compaction.js';
+
+import { taskProcessPrompt, taskProcessRuntimeFact } from '../../src/runtimes/task-process-context.js';
 
 const checkpointName = '.hidesign-vision-test.md';
 const checkpoint = {
@@ -93,4 +97,65 @@ describe('OpenCode vision batching', () => {
     plugin.event({ event: { type: 'message.part.updated', properties: { part: checkpoint } } });
     expect(shouldContinue(true)).toBe(true);
   });
+});
+
+it('retains the platform process destination after native compaction, including Skill-mandated manifests', async () => {
+  const processContext = `${taskProcessPrompt()}\n${taskProcessRuntimeFact('/fixture/task', 'run-1')}`;
+  const hooks = openCodeCompactionPlugin(undefined, undefined, { taskDirectory: '/fixture/task', currentUserRequest: '生成页面', processContext }) as Record<string, (...args: any[]) => any>;
+  const compacting = { context: [] as string[] };
+  await hooks['experimental.session.compacting']!({}, compacting);
+  const restored = JSON.parse(compacting.context[0]!.split('\n').at(-1)!);
+  const freshHooks = openCodeCompactionPlugin(undefined, undefined, restored) as typeof hooks;
+  const system = { system: [] as string[] };
+  await freshHooks['experimental.chat.system.transform']!({}, system);
+  expect(system.system.join('\n')).toContain(processContext);
+  expect(system.system.join('\n')).toContain('Do not write a second copy into business folders');
+  expect(system.system.join('\n')).toContain('User-requested JSON, test suites and audit reports remain deliverables');
+});
+
+it('retains the original task request during compaction and keeps native tools in the task directory', async () => {
+  const facts = { taskDirectory: '/fixture/task', currentUserRequest: '生成一个监控设备抓拍报警详情页面' };
+  const hooks = openCodeCompactionPlugin(undefined, undefined, facts) as Record<string, (...args: any[]) => any>;
+  const compacting = { context: [] as string[] };
+  await hooks['experimental.session.compacting']!({}, compacting);
+  expect(compacting.context.join('\n')).toContain(facts.currentUserRequest);
+  expect(compacting.context.join('\n')).toContain(facts.taskDirectory);
+  const system = { system: ['Native worktree: /fixture/ancestor'] };
+  await hooks['experimental.chat.system.transform']!({}, system);
+  expect(system.system.at(-1)).toContain('/fixture/task');
+  const bash = { args: { command: 'pwd' } as Record<string, unknown> };
+  await hooks['tool.execute.before']!({ tool: 'bash' }, bash);
+  expect(bash.args.workdir).toBe('/fixture/task');
+  const explicit = { args: { command: 'pwd', workdir: '/fixture/linked-code' } };
+  await hooks['tool.execute.before']!({ tool: 'bash' }, explicit);
+  expect(explicit.args.workdir).toBe('/fixture/linked-code');
+});
+
+it('requires pinned runtime references for Skill HTML writes without blocking ordinary text, process files or local resource references', async () => {
+  const hooks = openCodeCompactionPlugin(undefined, undefined, { taskDirectory: '/fixture/task', currentUserRequest: '生成页面', staticOrigins: ['https://cdn.jsdelivr.net'] }) as Record<string, (...args: any[]) => any>;
+  const check = (content: string, filePath = '/fixture/task/index.html') => hooks['tool.execute.before']!({ tool: 'write' }, { args: { filePath, content } });
+  expect(() => check('<script src="https://cdn.jsdelivr.net/vue.js"></script>')).toThrow('UNPINNED_RUNTIME_RESOURCE');
+  expect(() => check('<link rel="stylesheet" href="https://cdn.jsdelivr.net/ui.css">')).toThrow('UNPINNED_RUNTIME_RESOURCE');
+  expect(() => check('<script src=".od-resources/web-fixed/vue.js"></script>')).not.toThrow();
+  expect(() => check('<!-- <script src="https://cdn.jsdelivr.net/example.js"></script> -->')).not.toThrow();
+  expect(() => check('<a href="https://cdn.jsdelivr.net/docs">Documentation</a>')).not.toThrow();
+  expect(() => check('<script src="https://cdn.jsdelivr.net/vue.js"></script>', '/fixture/task/.od-process/run/report.html')).not.toThrow();
+});
+
+it('loads the materialized native plugin in a fresh process without parent transpiler globals', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'od-native-hook-'));
+  try {
+    // tools-dev loads source through tsx, which can add keepNames helpers to
+    // function.toString(). The native plugin has no access to that parent scope.
+    const materialized = await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval',
+      'const m=await import(process.argv[1]);const env={};m.configureOpenCodeCompactionPlugin(process.argv[2],env,undefined,undefined,{taskDirectory:"/fixture/task",currentUserRequest:"生成报警详情页面",staticOrigins:["https://cdn.jsdelivr.net"]});console.log(env.OPENCODE_CONFIG_CONTENT)',
+      pathToFileURL(path.resolve('src/runtimes/opencode-compaction.ts')).href, root]);
+    const file = JSON.parse(materialized.stdout).plugin[0];
+    const nativeSource = await readFile(fileURLToPath(file), 'utf8');
+    const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(nativeSource).toString('base64');
+    const result = await promisify(execFile)(process.execPath, ['--permission', '--input-type=module', '--eval',
+      'const m=await import(process.argv[1]);const h=await m.compaction();const out={context:[]};await h["experimental.session.compacting"]({},out);try{await h["tool.execute.before"]({tool:"write"},{args:{filePath:"/fixture/task/index.html",content:"<script src=\\"https://cdn.jsdelivr.net/vue.js\\"></script>"}})}catch(e){out.policyBlocked=e.message.includes("UNPINNED_RUNTIME_RESOURCE")}console.log(JSON.stringify(out))', moduleUrl]);
+    expect(JSON.parse(result.stdout).context.join('')).toContain('生成报警详情页面');
+    expect(JSON.parse(result.stdout).policyBlocked).toBe(true);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

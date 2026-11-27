@@ -1,6 +1,9 @@
 ﻿import type { Express } from 'express';
 import multer from 'multer';
-import type { UedroUserListRequest } from '@open-design/contracts';
+import { isWorkspaceOverviewReviewType, overviewReviewMatchesFile, overviewReviewUsesSingleFile, type UedroUserListRequest } from '@open-design/contracts';
+import { HDW_BASE } from '../../../http/hdw.js';
+import { hdwSessionHeaders } from '../../../http/hdw-session.js';
+import { createOverviewReviewSubmitter, OverviewReviewError } from '../../../services/workspace-overview-review.js';
 import * as https from 'node:https';
 import * as http from 'node:http';
 import { Buffer } from 'node:buffer';
@@ -132,6 +135,7 @@ export function htmlReviewMultipartParts(body: Record<string, unknown>): { name:
 
 export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoutesDeps): void {
   const { dataDir, sendApiError } = deps;
+  const submitOverviewReview = createOverviewReviewSubmitter(dataDir);
 
   /**
    * POST /api/hik/uedro/reviewList — 查询羽点评审列表。
@@ -682,27 +686,7 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
       sendApiError,
       url: UEDRO_REVIEW_ADDITION_URL,
       label: 'reviewAddition',
-      buildBody: (body) => ({
-        reviewName: typeof body.reviewName === 'string' ? body.reviewName : '',
-        description: typeof body.description === 'string' ? body.description : '',
-        reviewType: typeof body.reviewType === 'string' ? body.reviewType : '',
-        preReviewEndTime: typeof body.preReviewEndTime === 'string' ? body.preReviewEndTime : '',
-        reviewerMain: Array.isArray(body.reviewerMain) ? body.reviewerMain : [],
-        author: Array.isArray(body.author) ? body.author : [],
-        reviewers: Array.isArray(body.reviewers) ? body.reviewers : [],
-        coreReviewers: Array.isArray(body.coreReviewers) ? body.coreReviewers : [],
-        copyPersons: Array.isArray(body.copyPersons) ? body.copyPersons : [],
-        manuscriptId: typeof body.manuscriptId === 'string' ? body.manuscriptId : '',
-        reviewModel: typeof body.reviewModel === 'number' ? body.reviewModel : 1,
-        // 项目模式才带这三个字段；部门模式前端不发，buildBody 也跳过。
-        ...(body.reviewModel === 2
-          ? {}
-          : {
-              projectId: typeof body.projectId === 'string' ? body.projectId : '',
-              projManager: typeof body.projManager === 'string' ? body.projManager : '',
-              projName: typeof body.projName === 'string' ? body.projName : '',
-            }),
-      }),
+      buildBody: reviewAdditionBody,
     requireFields: [
       'reviewName',
       'reviewType',
@@ -712,6 +696,127 @@ export function registerHikUedroRoutes(app: Express, deps: RegisterHikUedroRoute
     ],
   });
 });
+
+  app.post('/api/hik/uedro/workspaces/:workspaceId/overview-review', async (req, res) => {
+    const { workspaceId } = req.params;
+    const input = req.body ?? {};
+    const { requestId, referenceId } = input;
+    const reviewType = input.reviewType ?? '12';
+    const review = reviewAdditionBody({ ...input, reviewType, manuscriptId: '' });
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(workspaceId)
+      || typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(requestId)
+      || !isWorkspaceOverviewReviewType(reviewType)
+      || (referenceId !== undefined && (!overviewReviewUsesSingleFile(reviewType)
+        || typeof referenceId !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(referenceId)))
+      || !review.reviewName.trim() || !review.preReviewEndTime || !review.reviewerMain.length
+      || !review.author.length || !review.coreReviewers.length
+      || ![1, 2].includes(review.reviewModel) || (review.reviewModel === 1 && !review.projectId)) {
+      return sendApiError(res, 400, 'BAD_REQUEST', '评审信息不完整');
+    }
+    const session = readSsoConfigFile(dataDir);
+    const headers = hdwSessionHeaders(session);
+    if (!session?.username || !headers['x-hdw-username']) {
+      return sendApiError(res, 401, 'UNAUTHORIZED', '请先登录');
+    }
+    const target = `${HDW_BASE}/workspaces/${encodeURIComponent(workspaceId)}/overview/review-archive`;
+    const query = new URLSearchParams({ reviewType });
+    if (referenceId) query.set('referenceId', referenceId);
+    async function archiveRequest(accessOnly: boolean) {
+      const response = await fetch(`${target}?${accessOnly ? 'access=1' : query}`, {
+        headers, redirect: 'error', signal: AbortSignal.timeout(180000),
+      });
+      if (!response.ok) {
+        const body = await response.json().catch(() => null) as { error?: unknown } | null;
+        throw new OverviewReviewError(response.status, typeof body?.error === 'string' ? body.error : '无法读取成果总览');
+      }
+      return response;
+    }
+    const multipart = htmlReviewMultipartParts({ ...input, reviewType });
+    let cookies: Cookie[] | null = null;
+    async function requireUedroSession() {
+      if (readSsoConfigFile(dataDir)?.username !== session?.username) {
+        throw new OverviewReviewError(401, '登录账号已变更，请重新打开评审');
+      }
+      cookies ??= await ensureUedroSession(dataDir);
+      if (!cookies || readSsoConfigFile(dataDir)?.username !== session?.username) {
+        throw new OverviewReviewError(401, '羽点会话已失效，请重新登录');
+      }
+      return cookies;
+    }
+    try {
+      const result = await submitOverviewReview({
+        identity: session.username, workspaceId, requestId, legacyHtml: reviewType === '12',
+        uploadFormat: JSON.stringify(reviewType === '12' ? multipart : [reviewType, referenceId]),
+        authorize: async () => { await archiveRequest(true); },
+        packageArchive: async () => {
+          const response = await archiveRequest(false);
+          const type = response.headers.get('x-od-review-type');
+          const filename = response.headers.get('x-od-review-filename') ?? 'overview-review.zip';
+          const contentType = response.headers.get('content-type')?.split(';')[0];
+          if (type !== reviewType && !(reviewType === '12' && !type)) {
+            throw new OverviewReviewError(502, '成果总览服务尚未返回所选类型的评审稿');
+          }
+          if (!contentType || !/^overview-[a-z-]+\.[a-z0-9]+$/.test(filename)
+            || (overviewReviewUsesSingleFile(reviewType)
+              ? !overviewReviewMatchesFile(reviewType, filename)
+              : contentType !== 'application/zip' || !filename.endsWith('.zip'))) {
+            throw new OverviewReviewError(502, '成果总览未返回匹配格式的评审稿');
+          }
+          return { bytes: Buffer.from(await response.arrayBuffer()), filename, contentType };
+        },
+        upload: async archive => {
+          const upstream = await forwardMultipart(UEDRO_MANUSCRIPT_UPLOAD_URL, await requireUedroSession(), [
+            { name: 'file', filename: archive.filename, contentType: archive.contentType, data: archive.bytes },
+            { name: 'excelJson', data: '' },
+            ...multipart,
+          ], 'upload overview manuscript');
+          const reply = JSON.parse(upstream.body);
+          const manuscriptId = reply?.data?.manuscriptId;
+          if (reply?.code !== '0' || typeof manuscriptId !== 'string' || !manuscriptId) {
+            throw new OverviewReviewError(502, reply?.msg || '羽点未返回评审稿 ID');
+          }
+          if (reply.data.reviewType != null ? String(reply.data.reviewType) !== reviewType : reviewType !== '12') {
+            throw new OverviewReviewError(422, '羽点识别的评审稿类型与所选子类型不一致');
+          }
+          return manuscriptId;
+        },
+        beforeCreate: async () => { await requireUedroSession(); },
+        findCreated: async manuscriptId => {
+          const cookies = await requireUedroSession();
+          const response = await rawRequest('POST', UEDRO_REVIEW_LIST_URL, cookies, {
+            body: JSON.stringify({ reviewName: '', processType: 2, reviewModel: 0, reviewType, pageSize: 100, pageNo: 1, total: 0 }),
+            extraHeaders: uedroHeaders(cookies),
+          });
+          const reply = JSON.parse(response.body);
+          if (reply?.code !== '0' || !Array.isArray(reply.data?.reviewList)) return undefined;
+          const match = reply.data.reviewList.find((row: { reviewId?: string; manuscriptDtos?: { manuscriptId?: string }[] }) =>
+            typeof row.reviewId === 'string' && row.manuscriptDtos?.some(file => file.manuscriptId === manuscriptId));
+          return match?.reviewId;
+        },
+        create: async manuscriptId => {
+          const response = await rawRequest('POST', UEDRO_REVIEW_ADDITION_URL, cookies!, {
+            body: JSON.stringify({ ...review, manuscriptId }),
+            extraHeaders: uedroHeaders(cookies!),
+            stopRedirect: () => true,
+          });
+          if (response.status < 200 || response.status >= 300) return {};
+          const reply = JSON.parse(response.body);
+          if (reply?.code === '0') {
+            const id = typeof reply.data === 'string' ? reply.data : reply.data?.reviewId;
+            return typeof id === 'string' && id ? { reviewId: id } : {};
+          }
+          return typeof reply?.code === 'string' && reply.code
+            ? { rejection: reply.msg || '羽点拒绝创建评审' } : {};
+        },
+      });
+      return res.json({ ok: true, data: result });
+    } catch (error) {
+      if (error instanceof OverviewReviewError) {
+        return res.status(error.status).json({ ok: false, msg: error.message });
+      }
+      return sendApiError(res, 502, 'BAD_GATEWAY', '提交成果总览评审失败，请重试');
+    }
+  });
 
   /**
    * POST /api/hik/uedro/manuscriptAddition — 向已有评审追加评审稿。
@@ -1090,6 +1195,30 @@ function rewriteUrl(u: string): string {
     return u.slice(UEDRO_ABS_ORIGIN.length);
   }
   return u;
+}
+
+function reviewAdditionBody(body: Record<string, unknown>) {
+  return {
+    reviewName: typeof body.reviewName === 'string' ? body.reviewName : '',
+    description: typeof body.description === 'string' ? body.description : '',
+    reviewType: typeof body.reviewType === 'string' ? body.reviewType : '',
+    preReviewEndTime: typeof body.preReviewEndTime === 'string' ? body.preReviewEndTime : '',
+    reviewerMain: Array.isArray(body.reviewerMain) ? body.reviewerMain : [],
+    author: Array.isArray(body.author) ? body.author : [],
+    reviewers: Array.isArray(body.reviewers) ? body.reviewers : [],
+    coreReviewers: Array.isArray(body.coreReviewers) ? body.coreReviewers : [],
+    copyPersons: Array.isArray(body.copyPersons) ? body.copyPersons : [],
+    manuscriptId: typeof body.manuscriptId === 'string' ? body.manuscriptId : '',
+    reviewModel: typeof body.reviewModel === 'number' ? body.reviewModel : 1,
+    // 项目模式才带这三个字段；部门模式前端不发，buildBody 也跳过。
+    ...(body.reviewModel === 2
+      ? {}
+      : {
+          projectId: typeof body.projectId === 'string' ? body.projectId : '',
+          projManager: typeof body.projManager === 'string' ? body.projManager : '',
+          projName: typeof body.projName === 'string' ? body.projName : '',
+        }),
+  };
 }
 
 /**

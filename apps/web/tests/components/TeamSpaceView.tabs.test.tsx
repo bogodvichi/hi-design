@@ -5,9 +5,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamSpaceView } from '../../src/components/TeamSpaceView';
 import { I18nProvider } from '../../src/i18n';
 import { useRoute } from '../../src/router';
+import type { CollabMemberRole, WorkspaceKind } from '@open-design/contracts';
+import { copyToClipboard } from '../../src/lib/copy-to-clipboard';
+import { notifyToast } from '../../src/components/toast-context';
 
 vi.mock('../../src/auth/auth', async (original) => ({ ...await original<typeof import('../../src/auth/auth')>(), getStoredUsername: () => 'teammate' }));
 vi.mock('../../src/utils/deterministicId', async (original) => ({ ...await original<typeof import('../../src/utils/deterministicId')>(), getTeamMemberId: async () => 'member-1' }));
+vi.mock('../../src/lib/copy-to-clipboard', () => ({ copyToClipboard: vi.fn(async () => true) }));
+vi.mock('../../src/components/toast-context', async (original) => ({
+  ...await original<typeof import('../../src/components/toast-context')>(), notifyToast: vi.fn(),
+}));
+
+const shareLink = { token: 'overview-token', url: 'http://127.0.0.1:7002/hdw/share/overview-token' };
+const sharePath = '/api/hdw/api/share-link';
+let overviewRole: CollabMemberRole;
+let workspaceKind: WorkspaceKind;
+let currentLink: typeof shareLink | null;
 
 function RoutedTeamSpace() {
   const route = useRoute();
@@ -17,14 +30,48 @@ function RoutedTeamSpace() {
 
 beforeEach(() => {
   localStorage.clear();
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+  vi.clearAllMocks();
+  overviewRole = 'owner';
+  workspaceKind = 'normal';
+  currentLink = null;
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url === '/api/hdw/api/workspaces/team-1/overview') {
+      return Response.json({ items: [], sources: [], revision: 0, folderSequence: 0, role: overviewRole, canEdit: overviewRole === 'owner' });
+    }
+    if (url === '/api/hdw/runtime-config') return Response.json({ sharePublicBase: 'http://127.0.0.1:7002' });
+    if (url === `${sharePath}/generate`) {
+      currentLink = shareLink;
+      return Response.json({ code: 0, data: currentLink });
+    }
+    if (url.startsWith(`${sharePath}?`)) {
+      if (init?.method === 'DELETE') {
+        currentLink = null;
+        return Response.json({ code: 0, data: { deleted: true } });
+      }
+      return Response.json({ code: 0, data: currentLink });
+    }
+    if (url === '/api/hdw/api/workspaces/team-1/overview/sources') return Response.json({ nodes: [] });
     if (url === '/api/workspace/directory') {
       return Response.json({ items: [{
         workspaceId: 'team-1', workspaceName: 'Design Team', workspaceType: 'team',
         workspaceMemberId: 'member-1', role: 'owner', memberStatus: 'active',
-        lifecycleState: 'active', isDefaultTeam: false,
+        lifecycleState: 'active', isDefaultTeam: false, workspaceKind,
       }] });
+    }
+    if (url === '/api/hdw/api/team/team-1') {
+      return Response.json({ code: 0, data: { irdms_project_id: 'IRDMS-001' } });
+    }
+    if (url === '/api/hik/uedro/projectList') {
+      return Response.json({ ok: true, data: { list: [
+        { projNum: 'IRDMS-0012', projName: '相似项目' },
+        { projNum: 'IRDMS-001', projName: '关联项目' },
+      ] } });
+    }
+    if (url === '/api/hik/uedro/reviewName') {
+      return Response.json({ ok: true, data: JSON.stringify([
+        { reviewname_cn: '交互设计评审', reviewname: 'UX', reviewstyle: '2', resultsmatter: '034,267' },
+      ]) });
     }
     if (url === '/api/hdw/api/team/team-1/member/member-1') return Response.json({ code: 0, data: { workspace_member_id: 'member-1', role: 'owner' } });
     if (url === '/api/workspace/members') {
@@ -112,7 +159,7 @@ describe('team space tab navigation', () => {
     });
 
     expect(window.location.pathname).toBe('/team/team-1/deliverables');
-    expect(screen.getByTestId('workspace-overview-panel')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'New reference' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: 'Deliverables preview' }).getAttribute('aria-selected')).toBe('true');
   });
 
@@ -134,30 +181,157 @@ describe('team space tab navigation', () => {
     expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
   });
 
-  it('shows overview-wide sharing and review buttons without dialogs or requests', async () => {
+  it('orders comments, review and share before the fullscreen divider', async () => {
+    const defaultFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input) !== '/api/hdw/api/workspaces/team-1/overview') return defaultFetch(input, init);
+      return Response.json({
+        items: [{ id: 'ref-1', kind: 'reference', parentId: null, name: 'Prototype', sourceId: 'source-1', linkedAt: 1 }],
+        sources: [{
+          id: 'source-1', taskId: 'task-1', conversation: 'Design task', name: 'index.html', path: 'index.html',
+          updated: false, updatedAt: 1, fileKind: 'html', preview: 'html',
+        }],
+        revision: 1, folderSequence: 0, role: 'owner', canEdit: true,
+      });
+    });
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
-    await screen.findByTestId('workspace-overview-panel');
+
+    await screen.findByRole('button', { name: 'Open comments' });
+    const controls = screen.getByRole('button', { name: 'Fullscreen' }).parentElement!;
+    expect(Array.from(controls.querySelectorAll('button, [role="separator"]'), element =>
+      element.getAttribute('aria-label') ?? element.getAttribute('role'),
+    )).toEqual(['Open comments', 'Start review', 'Share', 'separator', 'Fullscreen']);
+  });
+
+  it('keeps the guest share action disabled and explains the minimum role without making a request', async () => {
+    overviewRole = 'guest';
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await screen.findByRole('button', { name: 'New reference' });
     const controls = screen.getByRole('button', { name: 'Fullscreen' }).parentElement!;
     expect(within(controls).getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual(['Start review', 'Share', 'Fullscreen']);
     expect(within(controls).getAllByRole('button').every(button => button.textContent === '')).toBe(true);
     expect(within(controls).getByRole('separator').getAttribute('aria-orientation')).toBe('vertical');
     const calls = vi.mocked(fetch).mock.calls.length;
-    fireEvent.click(within(controls).getByRole('button', { name: 'Share' }));
-    fireEvent.click(within(controls).getByRole('button', { name: 'Start review' }));
+    const share = within(controls).getByRole('button', { name: 'Share' });
+    expect(share.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(share);
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(calls);
+    expect(notifyToast).toHaveBeenCalledWith({ message: 'This action requires member permissions or higher.', tone: 'error' });
     expect(window.location.pathname).toBe('/team/team-1/deliverables');
     fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
     expect(screen.queryByRole('button', { name: 'Start review' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Share' })).toBeNull();
   });
 
+  it('opens the overview review with the share action mounted and no duplicate keys', async () => {
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await screen.findByRole('button', { name: 'New reference' });
+    const start = screen.getByRole('button', { name: 'Start review' });
+    await waitFor(() => expect(start.getAttribute('aria-disabled')).toBe('false'));
+
+    const errors = vi.spyOn(console, 'error');
+    try {
+      fireEvent.click(start);
+      const review = await screen.findByRole('dialog', { name: '发起评审' });
+      expect(within(review).getByLabelText('部门评审')).toBeChecked();
+      expect(screen.getByRole('button', { name: 'Share' })).toBeTruthy();
+      expect(errors.mock.calls.filter(([message]) => String(message).includes('Encountered two children with the same key'))).toEqual([]);
+      fireEvent.click(within(review).getByRole('button', { name: '关闭' }));
+      expect(screen.queryByRole('dialog', { name: '发起评审' })).toBeNull();
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('selects the exact IRDMS project and leaves its review template for the user to select', async () => {
+    workspaceKind = 'irdms';
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    const start = await screen.findByRole('button', { name: 'Start review' });
+    await waitFor(() => expect(start.getAttribute('aria-disabled')).toBe('false'));
+    await screen.findByRole('button', { name: 'Copy project number' });
+
+    fireEvent.click(start);
+
+    const review = within(await screen.findByRole('dialog', { name: '发起评审' }));
+    expect(review.getByLabelText('项目评审')).toBeChecked();
+    expect(await review.findByDisplayValue('（IRDMS-001）关联项目')).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith('/api/hik/uedro/projectList', expect.objectContaining({
+      body: JSON.stringify({ projNumOrName: 'IRDMS-001', processType: 1, pageNo: 1, pageSize: 10 }),
+    }));
+    expect(await review.findByRole('option', { name: '交互设计评审' })).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith('/api/hik/uedro/reviewName', expect.objectContaining({
+      body: JSON.stringify({ projectId: 'IRDMS-001' }),
+    }));
+    const reviewName = review.getByRole('combobox', { name: '评审名称' });
+    expect(reviewName).toBeEnabled();
+    expect(reviewName).toHaveValue('');
+  });
+
+  it('generates and copies the overview link as a member without showing revocation', async () => {
+    overviewRole = 'member';
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await screen.findByRole('button', { name: 'New reference' });
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    const dialogTitle = 'Share “Design Team” deliverables overview';
+    const dialog = within(await screen.findByRole('dialog', { name: dialogTitle }));
+    expect(dialog.queryByRole('tablist')).toBeNull();
+    expect(dialog.getByText('Share link')).toBeTruthy();
+    const generate = dialog.getByRole('button', { name: 'Generate Link' });
+    await waitFor(() => expect(generate).toBeEnabled());
+    fireEvent.click(generate);
+    expect(dialog.getByRole('status').textContent).toBe('Generating share link…');
+    const input = await dialog.findByRole<HTMLInputElement>('textbox', { name: 'Share link' });
+    expect(input.value).toBe(shareLink.url);
+    expect(input.readOnly).toBe(true);
+    expect(fetch).toHaveBeenCalledWith(`${sharePath}/generate`, expect.objectContaining({
+      method: 'POST',
+      body: JSON.stringify({ target_type: 'workspace_overview', workspace_id: 'team-1', public_base: 'http://127.0.0.1:7002' }),
+    }));
+    expect(dialog.queryByRole('button', { name: 'Revoke link' })).toBeNull();
+    expect(dialog.getByRole('link', { name: 'Open preview' }).getAttribute('href')).toBe(shareLink.url);
+    fireEvent.click(dialog.getByRole('button', { name: 'Regenerate Link' }));
+    expect((await dialog.findByRole<HTMLInputElement>('textbox', { name: 'Share link' })).value).toBe(shareLink.url);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => url === `${sharePath}/generate`)).toHaveLength(2);
+    fireEvent.click(dialog.getByRole('button', { name: 'Copy link' }));
+    expect(copyToClipboard).toHaveBeenCalledWith(shareLink.url);
+    expect(await dialog.findByRole('button', { name: 'Copied' })).toBeTruthy();
+    fireEvent.click(dialog.getAllByRole('button', { name: 'Close' })[0]!);
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    expect((await screen.findByRole<HTMLInputElement>('textbox', { name: 'Share link' })).value).toBe(shareLink.url);
+    fireEvent.click(screen.getByRole('tab', { name: 'Members' }));
+    expect(screen.queryByRole('dialog', { name: dialogTitle })).toBeNull();
+  });
+
+  it('requires owner confirmation to revoke the existing overview share', async () => {
+    currentLink = shareLink;
+    window.history.replaceState(null, '', '/team/team-1/deliverables');
+    render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
+    await screen.findByRole('button', { name: 'New reference' });
+    fireEvent.click(screen.getByRole('button', { name: 'Share' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke link' }));
+    const confirmation = within(screen.getByRole('alertdialog', { name: 'Revoke link' }));
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+    fireEvent.click(confirmation.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByRole('textbox', { name: 'Share link' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke link' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revoke link' }));
+    await screen.findByRole('button', { name: 'Generate Link' });
+    expect(fetch).toHaveBeenCalledWith(`${sharePath}?target_type=workspace_overview&workspace_id=team-1`, expect.objectContaining({ method: 'DELETE' }));
+    expect(screen.queryByRole('textbox', { name: 'Share link' })).toBeNull();
+  });
+
   it('shows a fullscreen action for deliverables and exits on Escape', async () => {
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
 
-    const panel = await screen.findByTestId('workspace-overview-panel');
+    await screen.findByRole('button', { name: 'New reference' });
+    const panel = screen.getByTestId('workspace-overview-panel');
     const surface = panel.parentElement as HTMLDivElement;
     Object.defineProperty(surface, 'requestFullscreen', {
       configurable: true,
@@ -179,7 +353,8 @@ describe('team space tab navigation', () => {
   it('keeps overview dialogs inside fullscreen without a type filter and closes the dialog before exiting', async () => {
     window.history.replaceState(null, '', '/team/team-1/deliverables');
     render(<I18nProvider initial="en"><RoutedTeamSpace /></I18nProvider>);
-    const panel = await screen.findByTestId('workspace-overview-panel');
+    await screen.findByRole('button', { name: 'New reference' });
+    const panel = screen.getByTestId('workspace-overview-panel');
     const surface = panel.parentElement as HTMLDivElement;
     fireEvent.click(screen.getByRole('button', { name: 'Fullscreen' }));
     expect(screen.queryByRole('combobox', { name: 'Filter by source' })).toBeNull();

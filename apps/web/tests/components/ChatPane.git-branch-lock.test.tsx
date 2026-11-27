@@ -89,6 +89,26 @@ describe('ChatPane git branch locking', () => {
 
     expect(composerProps.conversationStarted).toBe(true);
   });
+
+  it('locks the branch after the managed worktree is active', () => {
+    render(chatPaneElement({
+      messages: [],
+      conversations: [conversation({ id: 'conv-1', messageCount: 0 })],
+      activeConversationId: 'conv-1',
+      messagesConversationId: 'conv-1',
+      projectMetadata: {
+        ...projectMetadata(),
+        defaultGitBranch: {
+          repositoryUrl: 'https://example.com/team/repo.git',
+          branch: 'main',
+          gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
+          worktreeState: 'active',
+        },
+      },
+    }));
+
+    expect(composerProps.conversationStarted).toBe(true);
+  });
 });
 
 function chatPaneElement({
@@ -97,12 +117,14 @@ function chatPaneElement({
   activeConversationId,
   messagesConversationId,
   streaming = false,
+  projectMetadata: metadata = projectMetadata(),
 }: {
   messages: ChatMessage[];
   conversations: Conversation[];
   activeConversationId: string | null;
   messagesConversationId: string | null;
   streaming?: boolean;
+  projectMetadata?: ProjectMetadata;
 }) {
   return (
     <ChatPane
@@ -114,7 +136,7 @@ function chatPaneElement({
       onEnsureProject={async () => 'project-1'}
       onSend={vi.fn()}
       onStop={vi.fn()}
-      projectMetadata={projectMetadata()}
+      projectMetadata={metadata}
       conversations={conversations}
       activeConversationId={activeConversationId}
       messagesConversationId={messagesConversationId}

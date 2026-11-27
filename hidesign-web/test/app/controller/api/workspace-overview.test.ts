@@ -5,12 +5,14 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Knex } from 'knex';
 import type { Application, Context } from 'egg';
-import { followOverviewEntry, registerWorkspaceOverviewRoutes, validateOverviewTree } from '../../../../app/utils/workspace-overview.ts';
+import { followOverviewEntry, registerWorkspaceOverviewRoutes, resolveWorkspaceOverviewReview, validateOverviewTree } from '../../../../app/utils/workspace-overview.ts';
 
 const require = createRequire(import.meta.url);
 const blobs = require('../../../../app/utils/blob-store.js');
+const ShareLinkController = require('../../../../app/controller/api/share_link.js');
 
 const file = (path: string, digest: string) => ({ path, digest, size: 1 });
 const folder = (id: string, name: string, parentId: string | null = null) => ({ id, name, parentId, kind: 'folder' });
@@ -32,7 +34,7 @@ test('follows a move and concurrent edit using the published move log, avoids am
   assert.equal(followOverviewEntry(before, [file('new.html', 'digest')], 'old.html')?.path, 'new.html');
 });
 
-test('overview routes keep metadata, preserve dependencies, enforce revisions, and invalidate a source transferred to a different workspace', async () => {
+test('overview and its public link resolve the latest directory and references, and revoke public access', async () => {
   const root = await mkdtemp(join(tmpdir(), 'hidesign-overview-test-'));
   try {
     blobs.init(root);
@@ -42,24 +44,40 @@ test('overview routes keep metadata, preserve dependencies, enforce revisions, a
       await blobs.writeBlob(key, bytes);
       return key;
     };
-    const html = await digest('<link href="style.css" rel="stylesheet"><p>Release page</p>');
+    const html = await digest('<link href="style.css" rel="stylesheet"><script src="https://runtime.example.test/home.js"></script><p>Release page</p>');
     const css = await digest('p { color: red; }');
-    const v1 = await digest(JSON.stringify({ entries: [file('pages/index.html', html), file('pages/style.css', css)] }));
+    const v1 = await digest(JSON.stringify({ entries: [
+      file('pages/index.html', html), file('pages/style.css', css), file('private.txt', css),
+    ] }));
     const edited = await digest('<link href="style.css" rel="stylesheet"><p>New version</p>');
+    const prepared = await digest('<script type="module" src="data:text/javascript,export{}"></script><p>New version prepared</p>');
     const v2 = await digest(JSON.stringify({
-      entries: [file('pages/renamed.html', edited), file('pages/style.css', css)],
+      entries: [file('pages/renamed.html', edited), file('pages/style.css', css),
+        file('.open-design/share-previews/pages/renamed.html', prepared)],
       overviewFileMoves: [{ id: 'renamed', from: 'pages/index.html', to: 'pages/renamed.html' }],
     }));
+    const notes = await digest('Notes from another task');
+    const notesManifest = await digest(JSON.stringify({ entries: [file('notes.txt', notes)] }));
+    const share = { id: randomUUID(), token: 'public-link', workspace_id: 'workspace', project_id: null };
     const rows: Record<string, any[]> = {
       resources: [],
-      'team_projects as t': [{ 't.workspace_id': 'workspace', 'r.kind': 'project', 'r.deleted_at': null,
-        't.resource_id': 'resource', 't.project_id': 'task', resource_id: 'resource', project_id: 'task', display_name: 'Task' }],
-      'resource_refs as ref': [{ 'ref.resource_id': 'resource', 'ref.ref': 'published', version: 1, manifest_digest: v1, created_at: new Date(1000) }],
+      share_links: [share, { token: 'task-link', project_id: 'task', workspace_id: 'workspace' }],
+      workspaces: [{ workspace_id: 'workspace', workspace_name: '<Workspace>' }],
+      'team_projects as t': [
+        { 't.workspace_id': 'workspace', 'r.kind': 'project', 'r.deleted_at': null,
+          't.resource_id': 'resource', 't.project_id': 'task', resource_id: 'resource', project_id: 'task', display_name: 'Task', owner_member_id: 'admin' },
+        { 't.workspace_id': 'workspace', 'r.kind': 'project', 'r.deleted_at': null,
+          't.resource_id': 'notes', 't.project_id': 'notes-task', resource_id: 'notes', project_id: 'notes-task' },
+      ],
+      'resource_refs as ref': [
+        { 'ref.resource_id': 'resource', 'ref.ref': 'published', version: 1, manifest_digest: v1, created_at: new Date(1000) },
+        { 'ref.resource_id': 'notes', 'ref.ref': 'published', version: 1, manifest_digest: notesManifest, created_at: new Date(1000) },
+      ],
       resource_versions: [{ resource_id: 'resource', version: 1, manifest_digest: v1, created_at: new Date(1000) }],
       folders: [],
     };
     function query(table: string) {
-      let criteria: Array<(row: any) => boolean> = [];
+      const criteria: Array<(row: any) => boolean> = [];
       const match = (row: any) => criteria.every(filter => filter(row));
       const q = {
         where(key: string | Record<string, unknown>, value?: unknown) {
@@ -72,6 +90,11 @@ test('overview routes keep metadata, preserve dependencies, enforce revisions, a
         async first() { return rows[table].find(match); },
         async insert(value: object) { rows[table].push(value); },
         async update(value: object) { rows[table].filter(match).forEach(row => Object.assign(row, value)); },
+        async del() {
+          const removed = rows[table].filter(match).length;
+          rows[table] = rows[table].filter(row => !match(row));
+          return removed;
+        },
         then(resolve: (value: any[]) => void) { return Promise.resolve(rows[table].filter(match)).then(resolve); },
       };
       return q;
@@ -84,19 +107,33 @@ test('overview routes keep metadata, preserve dependencies, enforce revisions, a
     };
     registerWorkspaceOverviewRoutes({ router } as unknown as Application, () => async (_ctx, next) => next(), () => db as unknown as Knex);
     const prefix = '/hdw/api/workspaces/:workspaceId/overview';
-    async function call(method: string, path = '', params = {}, body?: object) {
+    async function call(method: string, path = '', params = {}, body?: object, query = {}) {
       const headers = new Map();
-      const ctx = { params: { workspaceId: 'workspace', ...params }, request: { body }, status: 200, body: null as any,
+      const ctx = { params: { workspaceId: 'workspace', ...params }, query, request: { body }, status: 200, body: null as any,
         state: { libraryActor: { role: 'admin', canEdit: true, workspace_member_id: 'admin', username: 'admin' } },
         set(key: string, value: string) { headers.set(key, value); },
         logger: { warn(_message: string, error: unknown) { throw error; } } };
       await routes.get(`${method} ${prefix}${path}`)!(ctx as unknown as Context);
       return { ...ctx, headers };
     }
+    async function shareRequest(action: 'view' | 'overviewFile' | 'revoke', params = {}, query = {}) {
+      const headers = new Map();
+      const instance = Object.create(ShareLinkController.prototype);
+      const ctx = { params: { token: share.token, ...params }, path: '/hdw/share/public-link', query, status: 200, body: null as any,
+        set(key: string, value: string) { headers.set(key, value); },
+        logger: { warn(_message: string, error: unknown) { throw error; } } };
+      instance.ctx = ctx;
+      instance.app = { baseDir: fileURLToPath(new URL('../../../../', import.meta.url)) };
+      instance.getKnex = () => db;
+      await instance[action]();
+      return { ...ctx, headers };
+    }
     const list = await call('GET', '/sources/:taskId', { taskId: 'task' });
     const selection = list.body.sources.find((entry: any) => entry.path === 'pages/index.html');
+    const notesList = await call('GET', '/sources/:taskId', { taskId: 'notes-task' });
     const body = { revision: 0, requestId: randomUUID(), folderSequence: 1, items: [
       folder('folder', 'Folder 1'), { id: 'ref', kind: 'reference', name: 'Release', parentId: 'folder', sourceId: selection.id, linkedAt: 0 },
+      { id: 'notes-ref', kind: 'reference', name: 'Notes', parentId: null, sourceId: notesList.body.sources[0].id, linkedAt: 0 },
     ] };
     const saved = await call('PUT', '', {}, body);
     assert.equal(saved.body.revision, 1);
@@ -104,6 +141,32 @@ test('overview routes keep metadata, preserve dependencies, enforce revisions, a
     assert.equal(saved.body.sources[0].publishedVersion, 1);
     assert.equal((await call('PUT', '', {}, body)).body.revision, 1);
     assert.equal((await call('PUT', '', {}, { ...body, requestId: randomUUID() })).body.error, 'REVISION_CONFLICT');
+
+    const shared = await shareRequest('view');
+    assert.match(shared.body, /\\u003cWorkspace\\u003e/);
+    assert.match(shared.body, /id="sidebarList"/);
+    assert.match(shared.body, /id="commentPopup"/);
+    assert.match(shared.body, /var LIVE_REVIEW = true/);
+    assert.match(shared.body, /Folder 1/);
+    assert.match(shared.body, /references\/ref\/content\/pages\/index\.html/);
+    assert.match(shared.body, /references\/notes-ref\/content\/notes\.txt/);
+    assert.equal(shared.headers.get('Cache-Control'), 'no-store');
+    const sharedNotes = await shareRequest('overviewFile', { itemId: 'notes-ref', asset: 'notes.txt' });
+    assert.equal(sharedNotes.body, 'Notes from another task');
+    const preview = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/index.html' });
+    assert.match(preview.body, /Release page/);
+    assert.match(preview.body, /overview-review-measure/);
+    assert.match(preview.body, /https:\/\/runtime\.example\.test\/home\.js/);
+    assert.match(preview.headers.get('Content-Security-Policy'), /^sandbox allow-scripts;.*script-src [^;]*https:/);
+    const reviewDb = db as unknown as Knex;
+    assert.deepEqual(await resolveWorkspaceOverviewReview(reviewDb, share, 'ref'),
+      { projectId: 'task', filePath: 'pages/index.html', ownerMemberId: 'admin' });
+    await assert.rejects(resolveWorkspaceOverviewReview(reviewDb, share, 'notes-ref'), /NOT_FOUND/);
+    await assert.rejects(resolveWorkspaceOverviewReview(reviewDb, share, 'missing'), /NOT_FOUND/);
+    const assetKey = /asset_key=([\w-]+)"/.exec(preview.body)![1];
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' })).status, 404);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' }, { asset_key: assetKey })).body, 'p { color: red; }');
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'private.txt' }, { asset_key: assetKey })).status, 404);
 
     rows.resource_versions.push({ resource_id: 'resource', version: 2, manifest_digest: v2, created_at: new Date(2000) });
     Object.assign(rows['resource_refs as ref'][0], rows.resource_versions[1]);
@@ -113,6 +176,19 @@ test('overview routes keep metadata, preserve dependencies, enforce revisions, a
     assert.equal(changed.body.sources[0].updated, true);
     assert.equal(changed.body.sources[0].updatedAt, 2000);
     assert.equal(changed.body.sources[0].publishedVersion, 2);
+    const refreshed = await call('PUT', '', {}, { ...body, revision: 1, requestId: randomUUID(),
+      items: changed.body.items.map((item: any) => item.id === 'folder' ? { ...item, name: 'Renamed folder' } : item),
+    });
+    assert.equal(refreshed.body.revision, 2);
+    const sharedAgain = await shareRequest('view');
+    assert.match(sharedAgain.body, /Renamed folder/);
+    assert.match(sharedAgain.body, /"updated":true/);
+    assert.match(sharedAgain.body, /references\/ref\/content\/pages\/renamed\.html/);
+    const newPreview = await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/renamed.html' });
+    assert.match(newPreview.body, /New version prepared/);
+    assert.match(newPreview.headers.get('Content-Security-Policy'), /script-src [^;]*data:/);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: '.open-design/share-previews/pages/renamed.html' })).status, 404);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'ref', asset: 'pages/style.css' }, { asset_key: assetKey })).status, 404);
 
     const content = await call('GET', '/references/:itemId/content/:asset(.*)', { itemId: 'ref', asset: 'pages/style.css' });
     assert.match(content.headers.get('Content-Security-Policy'), /^sandbox;/);
@@ -120,10 +196,23 @@ test('overview routes keep metadata, preserve dependencies, enforce revisions, a
     for await (const chunk of content.body) chunks.push(chunk);
     assert.equal(Buffer.concat(chunks).toString(), 'p { color: red; }');
 
+    const interaction = await call('GET', '/review-archive', {}, undefined, { reviewType: '1' });
+    assert.equal(interaction.headers.get('x-od-review-type'), '1');
+    assert.equal(interaction.headers.get('x-od-review-filename'), 'overview-interaction.zip');
+    assert.ok(Buffer.isBuffer(interaction.body));
+    assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '4' })).status, 422);
+    assert.equal((await call('GET', '/review-archive', {}, undefined, { reviewType: '1', referenceId: 'ref' })).status, 400);
+
     rows['team_projects as t'][0]['t.workspace_id'] = 'different-workspace';
     const unavailable = await call('GET');
     assert.equal(unavailable.body.items[1].name, 'Release');
-    assert.deepEqual(unavailable.body.sources, []);
+    assert.deepEqual(unavailable.body.sources.map((source: any) => source.path), ['notes.txt']);
     assert.equal((await call('GET', '/references/:itemId/content/:asset(.*)', { itemId: 'ref', asset: 'pages/renamed.html' })).status, 404);
+    assert.match((await shareRequest('view')).body, /"name":"Release"[^\n]+?"unavailable":"源文件不可用"/);
+    await assert.rejects(resolveWorkspaceOverviewReview(reviewDb, share, 'ref'), /NOT_FOUND/);
+    assert.equal((await shareRequest('revoke', {}, { target_type: 'workspace_overview', workspace_id: 'workspace' })).body.data.deleted, true);
+    assert.equal((await shareRequest('view')).status, 404);
+    assert.equal((await shareRequest('overviewFile', { itemId: 'notes-ref', asset: 'notes.txt' })).status, 404);
+    assert.equal(rows.share_links[0].token, 'task-link');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

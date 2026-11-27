@@ -47,6 +47,11 @@
   flex: 0 0 auto;
   opacity: 0.55;
 }
+.triggerLoading {
+  flex: 0 0 auto;
+  color: var(--accent);
+  animation: gbpSpin 900ms linear infinite;
+}
 
 /* Same panel chrome as the working-directory picker; repository groups and
    their branch items scroll inside the list body. */
@@ -148,8 +153,8 @@
   cursor: pointer;
   transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.item:hover,
-.item:focus-visible {
+.item:hover:not(:disabled),
+.item:focus-visible:not(:disabled) {
   outline: none;
   background: var(--bg-subtle);
 }
@@ -165,8 +170,8 @@
 }
 .item:disabled {
   cursor: default;
-  color: var(--text-strong);
-  opacity: 1;
+  color: var(--text-faint, var(--text-muted));
+  opacity: 0.5;
 }
 .itemIcon {
   flex: 0 0 auto;
@@ -183,6 +188,18 @@
   flex: 0 0 auto;
   color: var(--accent);
   opacity: 1;
+}
+.itemHelp {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--warning, #d9a441);
+  opacity: 0.9;
+  cursor: help;
+}
+.item:disabled .itemHelp {
+  opacity: 0.55;
 }
 
 .divider {
@@ -218,5 +235,11 @@
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+@keyframes gbpSpin {
+  to {
+    transform: rotate(360deg);
   }
 }

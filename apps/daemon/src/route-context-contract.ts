@@ -6,6 +6,7 @@ import type { RegisterLanzAccountRoutesDeps } from './routes/auth-lanz.js';
 import type { RegisterActiveContextRoutesDeps } from './routes/active-context.js';
 import type { RegisterAutomationRoutesDeps } from './routes/automation.js';
 import type { RegisterChatRoutesDeps } from './routes/chat.js';
+import type { RegisterDeveloperToolsRoutesDeps } from './routes/developer-tools.js';
 import type { RegisterDeployRoutesDeps, RegisterDeploymentCheckRoutesDeps } from './routes/deploy.js';
 import type { RegisterFinalizeRoutesDeps, RegisterImportRoutesDeps, RegisterProjectExportRoutesDeps } from './import-export-routes.js';
 import type { RegisterGenuiRoutesDeps } from './routes/genui.js';
@@ -34,6 +35,7 @@ type AllRegisteredRouteDeps =
   & RegisterActiveContextRoutesDeps
   & RegisterAutomationRoutesDeps
   & RegisterChatRoutesDeps
+  & Omit<RegisterDeveloperToolsRoutesDeps, 'developerTools' | 'authorizeProjectRequest'>
   & RegisterDeployRoutesDeps
   & RegisterDeploymentCheckRoutesDeps
   & RegisterFinalizeRoutesDeps

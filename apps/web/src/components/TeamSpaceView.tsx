@@ -10,7 +10,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@open-design/components';
-import type { TeamProject, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { CollabMemberRole, TeamProject, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
 import { createPortal } from 'react-dom';
 import { getStoredUsername } from '../auth/auth';
@@ -32,6 +32,8 @@ import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { WorkspaceOverviewPanel } from './WorkspaceOverviewPanel';
+import { WorkspaceOverviewShare } from './WorkspaceOverviewShare';
+import { ReviewAddModal } from './ReviewAddModal';
 import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import {
@@ -93,6 +95,7 @@ function formatJoinedDate(dateStr: string): string {
 }
 
 interface Props {
+ active?: boolean;
  teamId?: string;
  tab?: string;
  onInvite?: () => void;
@@ -117,7 +120,7 @@ interface Props {
   ) => Promise<void> | void;
 }
 
-export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
+export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
   const t = useT();
   const routeTab = tab === 'library' || tab === 'deliverables' || tab === 'members' ? tab : 'projects';
   const [activeTab, setActiveTab] = useState<TeamTab>(routeTab);
@@ -139,8 +142,11 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
   const [libraryActionsEl, setLibraryActionsEl] = useState<HTMLDivElement | null>(null);
   const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
+  const [overviewCommentActionsEl, setOverviewCommentActionsEl] = useState<HTMLDivElement | null>(null);
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
+  const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
+  const [overviewActor, setOverviewActor] = useState<{ teamId: string; role: CollabMemberRole } | null>(null);
   const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [projectConfigRefreshKey, setProjectConfigRefreshKey] = useState(0);
@@ -446,6 +452,9 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
     operatorRole === 'owner' || operatorRole === 'admin' || operatorRole === 'member';
   const canManageWorkspace = operatorRole === 'owner' || operatorRole === 'admin';
   const canViewProjectConfig = Boolean(operator);
+  const overviewRole = overviewActor?.teamId === teamId ? overviewActor?.role
+    : teamWorkspaceContext?.workspaceId === teamId ? teamWorkspaceContext?.role : undefined;
+  const canReviewOverview = overviewRole === 'owner' || overviewRole === 'admin';
   const deliverablesFullscreenLabel = deliverablesFullscreen
     ? t('common.exitFullscreen')
     : t('common.fullscreen');
@@ -590,8 +599,16 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
         {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
-            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom"><RemixIcon name="draft-line" size={16} /></Button>
-            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('common.share')} title={t('common.share')} data-tooltip={t('common.share')} data-tooltip-placement="bottom"><RemixIcon name="share-forward-line" size={16} /></Button>
+            <div ref={setOverviewCommentActionsEl} />
+            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
+              onClick={() => {
+                if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
+                else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
+              }}><RemixIcon name="draft-line" size={16} /></Button>
+            {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
+              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
+              onClose={() => setReviewWorkspaceId(null)} />}
+            {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button
               variant="ghost"
@@ -624,13 +641,17 @@ export function TeamSpaceView({ teamId, tab, onInvite, onCreateTask, designSyste
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
-            {teamId ? (
-              <WorkspaceOverviewPanel
-                workspaceId={teamId}
-                workspaceName={title}
-                workspaceKind={teamWorkspaceContext?.workspaceKind}
-              />
-            ) : null}
+            {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
+              commentActionsTarget={deliverablesFullscreen ? null : overviewCommentActionsEl}
+              onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
+              onOpenSource={(taskId, name, file) => {
+                if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
+                void onOpenProject?.(taskId, file, {
+                  name, workspaceId: teamId, workspaceMemberId: teamWorkspaceContext.workspaceMemberId,
+                  authoritative: true, workspaceContext: teamWorkspaceContext,
+                });
+              }}
+            /> : null}
             {deliverablesFullscreen ? (
               <>
                 {showDeliverablesEscHint ? (

@@ -209,7 +209,7 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
         {rows.length === 0 && <tr className={styles.emptyRow}><td colSpan={7} className={styles.emptyCell}><PageEmptyState title={t('workspaceLibrary.noResults')} search /></td></tr>}
       </tbody></table>
     </div> : <PageEmptyState title={t(q || category !== 'all' ? 'workspaceLibrary.noResults' : 'workspaceLibrary.emptyTitle')} search={Boolean(q || category !== 'all')} />}
-    {action && <WorkspaceLibraryDialog action={action} items={items} parentId={null} ownerId={ownerId} displayName={context?.displayName?.trim() || account} workspaceId={workspaceId} workspaceContext={context} onClose={() => setAction(null)} onCommit={commit} />}
+    {action && <WorkspaceLibraryDialog action={action} items={items} ownerId={ownerId} displayName={context?.displayName?.trim() || account} workspaceId={workspaceId} workspaceContext={context} onClose={() => setAction(null)} onCommit={commit} />}
     {filterMenu && createPortal(<div ref={filterMenuRef} className={`recent-projects__filter-menu ${styles.filterMenu}`} role="menu" aria-label={t('workspaceLibrary.typeFilter')} style={filterMenu} onKeyDown={event => menuKeyDown(event, filterTrigger.current)}>
       {KINDS.map(kind => <button key={kind} type="button" role="menuitemradio" aria-checked={category === kind} className={category === kind ? 'is-active' : undefined} onClick={() => changeCategory(kind)}>{t(`workspaceLibrary.${kind}`)} ({candidates.filter(item => kind === 'all' || item.kind === kind).length})</button>)}
     </div>, document.body)}

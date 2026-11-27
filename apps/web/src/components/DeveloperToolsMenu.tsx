@@ -1,0 +1,131 @@
+import { ActionMenu, Button, type ActionMenuEntry } from '@open-design/components';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import type { DeveloperToolsAction, DeveloperToolsStatus, WorkspaceCollabContext } from '@open-design/contracts';
+import { useT } from '../i18n';
+import { requestDeveloperTools } from '../providers/developer-tools';
+import { Icon } from './Icon';
+import styles from './DeveloperToolsMenu.module.css';
+
+export interface DeveloperToolsMenuProps {
+  taskId: string;
+  conversationId: string;
+  workspaceContext?: WorkspaceCollabContext | null;
+  disabled?: boolean;
+  aiDisabled?: boolean;
+  streaming: boolean;
+  onPrompt: (prompt: string) => Promise<unknown> | unknown;
+  onOpenPreview: (url: string) => void;
+  onOpenBuild: (file: string) => Promise<void> | void;
+  onError: (message: string) => void;
+}
+
+/** Mount with a conversation/authority key; late responses cannot affect another conversation. */
+export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<DeveloperToolsStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const callbacks = useRef(props); callbacks.current = props;
+  const pending = useRef<{ action: 'preview' | 'build'; since: number; generation: number; buildId: string | undefined } | null>(null);
+  const lifecycle = useRef<AbortController | null>(null);
+  const acceptStatus = useRef<(next: DeveloperToolsStatus) => void>(() => {});
+  acceptStatus.current = next => {
+    setStatus(next); setUnavailable(false);
+    const request = pending.current;
+    if (!request) return;
+    if (request.action === 'preview' && next.preview.generation > request.generation && next.preview.state === 'running' && next.preview.url) {
+      pending.current = null; callbacks.current.onOpenPreview(next.preview.url);
+    } else if (request.action === 'preview' && next.preview.generation > request.generation && next.preview.state === 'failed') {
+      pending.current = null; callbacks.current.onError(next.preview.error || t('developerTools.failed'));
+    } else if (request.action === 'build' && next.build?.id === request.buildId && next.build?.status === 'ready') {
+      pending.current = null;
+      void Promise.resolve(callbacks.current.onOpenBuild(next.build.outputFile)).catch(error => callbacks.current.onError(String(error)));
+    } else if (request.action === 'build' && next.build?.id === request.buildId && next.build?.status === 'failed') {
+      pending.current = null; callbacks.current.onError(next.build.error || t('developerTools.failed'));
+    } else if (Date.now() - request.since > 15 * 60_000) {
+      pending.current = null; callbacks.current.onError(t('developerTools.preparationTimeout'));
+    }
+  };
+  useEffect(() => {
+    const controller = new AbortController(); lifecycle.current = controller;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, undefined, controller.signal);
+        if (!controller.signal.aborted) acceptStatus.current(result.status);
+      } catch {
+        if (!controller.signal.aborted) setUnavailable(true);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), callbacks.current.streaming || pending.current ? 2500 : 10_000);
+      }
+    };
+    void poll();
+    return () => { controller.abort(); clearTimeout(timer); pending.current = null; };
+  }, [props.taskId, props.conversationId, props.workspaceContext]);
+
+  async function run(action: DeveloperToolsAction) {
+    const controller = lifecycle.current;
+    if (!controller || busy || props.disabled) return;
+    setBusy(true);
+    try {
+      const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, controller.signal);
+      if (controller.signal.aborted) return;
+      acceptStatus.current(result.status);
+      if (result.prompt) {
+        pending.current = { action: action.action === 'prompt-build' ? 'build' : 'preview', since: Date.now(),
+          generation: result.status.preview.generation, buildId: result.status.build?.id };
+        const outcome = await props.onPrompt(result.prompt);
+        if (outcome === 'restore-draft') pending.current = null;
+      } else if (action.action === 'restart') {
+        if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
+        else props.onError(result.status.preview.error || t('developerTools.failed'));
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        pending.current = null;
+        props.onError(error instanceof Error ? error.message : String(error));
+      }
+    } finally { if (!controller.signal.aborted) setBusy(false); }
+  }
+
+  const preview = status?.preview;
+  const active = preview?.state === 'running' || preview?.state === 'starting';
+  const writesDisabled = Boolean(props.disabled || busy || !status || unavailable);
+  const buildLabel = status?.build ? t(`developerTools.build.${status.build.status}`) : t('developerTools.build.none');
+  const previewEntries: ActionMenuEntry[] = active ? [
+    { id: 'open', label: t('developerTools.open'), icon: <Icon name="eye" size={15} />,
+      disabled: !preview?.url, onSelect: () => { if (preview?.url) props.onOpenPreview(preview.url); } },
+    { id: 'stop', label: t('developerTools.stop'), icon: <Icon name="stop" size={15} />,
+      disabled: writesDisabled, onSelect: () => { pending.current = null; void run({ action: 'stop' }); } },
+    { id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={15} />,
+      disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) },
+  ] : [
+    { id: 'start', label: t('developerTools.start'), icon: <Icon name="play" size={15} />,
+      disabled: writesDisabled || props.streaming || props.aiDisabled, onSelect: () => void run({ action: 'prompt-preview' }) },
+    ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={15} />,
+      disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
+  ];
+  return <span className={styles.root}>
+    <Button ref={anchor} variant="ghost" className={styles.trigger} aria-haspopup="menu" aria-expanded={open}
+      aria-label={t('developerTools.label')} title={unavailable ? t('developerTools.unavailable') : preview?.error ?? t('developerTools.label')}
+      onClick={() => setOpen(value => !value)}>
+      <Icon name="terminal" size={14} /><span>{t('developerTools.label')}</span><Icon name="chevron-down" size={12} />
+    </Button>
+    {createPortal(<ActionMenu label={t('developerTools.label')} anchorRef={anchor} open={open} onClose={() => setOpen(false)}
+      submenuId={null} onSubmenuChange={() => {}} groups={[previewEntries, [{
+        id: 'build', label: t('developerTools.build'), icon: <Icon name="hammer" size={15} />,
+        value: buildLabel, disabled: writesDisabled || props.streaming || props.aiDisabled,
+        onSelect: () => void run({ action: 'prompt-build' }),
+      }, ...(status?.build ? [{ id: 'open-build', label: t('developerTools.openBuild'), icon: <Icon name="file-code" size={15} />,
+        disabled: status.build.status !== 'ready', onSelect: () => {
+          if (status.build) void Promise.resolve(props.onOpenBuild(status.build.outputFile)).catch(error => props.onError(String(error)));
+        },
+      }, { id: 'build-record', label: buildLabel, content: <div className={styles.record} data-testid="compiled-artifact-record">
+        <span role="status">{buildLabel}</span><code title={status.build.outputFile}>{status.build.outputFile}</code>
+        {status.build.error ? <span>{status.build.error}</span> : null}
+      </div> }] : [])]]} />, document.body)}
+  </span>;
+}

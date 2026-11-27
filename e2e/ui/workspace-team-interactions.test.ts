@@ -157,6 +157,25 @@ test.beforeEach(async ({ page }) => {
   await applyStandardMocks(page);
 });
 
+test('[P2] starting an overview review opens the form inside the viewport', async ({ page }) => {
+  await wireWorkspaceMocks(page, TEAM_OWNER, [PERSONAL, TEAM_OWNER]);
+  await pinWindowWorkspace(page, TEAM_OWNER);
+  await page.route(`**/api/hdw/api/workspaces/${TEAM_OWNER.workspaceId}/overview`, route => route.fulfill({
+    json: { revision: 0, items: [], sources: [], folderSequence: 0, role: TEAM_OWNER.role, canEdit: true },
+  }));
+  await page.setViewportSize({ width: 1100, height: 650 });
+  await page.goto(`/team/${TEAM_OWNER.workspaceId}/deliverables`);
+  await page.getByRole('button', { name: 'Start review', exact: true }).click();
+
+  const review = page.getByRole('dialog', { name: '发起评审' });
+  await expect(review.locator('..')).toHaveCSS('position', 'fixed');
+  await expect(review.getByRole('heading')).toBeInViewport();
+  const close = review.getByRole('button', { name: '关闭' });
+  await expect(close).toBeInViewport();
+  await close.click();
+  await expect(review).toBeHidden();
+});
+
 test('[P1] team navigation fits the window and long team pages scroll as a whole', async ({ page }) => {
   const teams = [TEAM_OWNER, ...Array.from({ length: 29 }, (_, i) => ({
     ...TEAM_OWNER, workspaceId: `scroll-team-${i}`, workspaceName: `Scroll Team ${i}`,

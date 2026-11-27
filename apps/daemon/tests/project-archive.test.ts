@@ -1,14 +1,18 @@
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TASK_RUNTIME_ARCHIVE_PATH, workspaceOverviewPreparedHtmlPath } from '@open-design/contracts';
+import { bindTaskDependency } from '../src/artifacts/task-dependencies.js';
 
 import {
   buildProjectArchive,
   createBatchArchiveStream,
   createProjectArchiveStream,
+  copyPreparedApplicationBuilds,
+  prepareProjectPublicationFiles,
 } from '../src/projects.js';
 
 async function collectStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
@@ -19,6 +23,17 @@ async function collectStream(stream: NodeJS.ReadableStream): Promise<Buffer> {
     stream.once('end', () => resolve(Buffer.concat(chunks)));
   });
 }
+
+vi.mock('../src/artifacts/application-build.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/artifacts/application-build.js')>();
+  const { cp } = await import('node:fs/promises');
+  const { TaskDependencyError } = await import('../src/artifacts/task-dependencies.js');
+  return { ...actual, prepareApplicationBuild: (input: Parameters<typeof actual.prepareApplicationBuild>[0]) =>
+    actual.prepareApplicationBuild({ ...input, build: async ({ cwd, outDir }) => {
+      try { await cp(path.join(cwd, 'dist'), outDir, { recursive: true }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new TaskDependencyError('PREVIEW_BUILD_REQUIRED', 'Fixture compiler has no output'); throw error; }
+    } }) };
+});
 
 describe('buildProjectArchive', () => {
   let projectsRoot = '';
@@ -39,6 +54,56 @@ describe('buildProjectArchive', () => {
 
   afterEach(() => {
     if (projectsRoot) rmSync(projectsRoot, { recursive: true, force: true });
+  });
+
+  it('includes existing Vite output in ordinary archives and records the runtime for prepared builds', async () => {
+    const dir = path.join(projectsRoot, projectId);
+    const apps = ['vue-app', 'react-app'];
+    const sourceHtml = '<script type="module" src="/src/main.js"></script>';
+    const builtHtml = '<script type="module" src="./assets/app.js"></script>';
+    for (const app of apps) {
+      await mkdir(path.join(dir, app, 'dist', 'assets'), { recursive: true });
+      await writeFile(path.join(dir, app, 'index.html'), sourceHtml);
+      await writeFile(path.join(dir, app, 'package.json'), '{"devDependencies":{"vite":"6.1.0"}}');
+      await writeFile(path.join(dir, app, 'dist', 'index.html'), builtHtml);
+      await writeFile(path.join(dir, app, 'dist', 'assets', 'app.js'), `window.app=${JSON.stringify(app)}`);
+      await mkdir(path.join(dir, app, 'dist', 'assets', 'build'), { recursive: true });
+      await writeFile(path.join(dir, app, 'dist', 'assets', 'build', 'theme.css'), 'body{}');
+    }
+    const ordinaryZip = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '')).buffer);
+    expect(ordinaryZip.file(TASK_RUNTIME_ARCHIVE_PATH)).toBeNull();
+    for (const app of apps) {
+      expect(await ordinaryZip.file(`${app}/index.html`)?.async('string')).toBe(sourceHtml);
+      expect(await ordinaryZip.file(`${app}/dist/index.html`)?.async('string')).toBe(builtHtml);
+    }
+    const zip = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, projectId, '', { applicationPreviewVersion: 1 })).buffer);
+    const runtimeManifest = await zip.file(TASK_RUNTIME_ARCHIVE_PATH)?.async('string');
+    expect(JSON.parse(runtimeManifest ?? 'null')).toMatchObject({ applicationPreviewVersion: 1 });
+    for (const app of apps) {
+      expect(await zip.file(`${app}/dist/assets/app.js`)?.async('string')).toBe(`window.app=${JSON.stringify(app)}`);
+      expect(zip.file(`${app}/dist/index.html`)).not.toBeNull();
+      expect(zip.file(`${app}/dist/assets/build/theme.css`)).not.toBeNull();
+    }
+    const metadata = { applicationPreviewVersion: 1 };
+    await writeFile(path.join(dir, 'vue-app', 'dist', 'assets', 'app.js'), 'stale build');
+    await writeFile(path.join(dir, 'vue-app', 'dist', 'assets', 'stale.js'), 'stale asset');
+    const archive = await buildProjectArchive(projectsRoot, projectId, 'vue-app', metadata);
+    const folderZip = await JSZip.loadAsync(archive.buffer);
+    expect(await folderZip.file('vue-app/dist/assets/app.js')?.async('string')).toBe('window.app="vue-app"');
+    expect(folderZip.file('vue-app/dist/assets/stale.js')).toBeNull();
+
+    const target = path.join(projectsRoot, 'copy');
+    await cp(path.join(dir, 'vue-app', 'dist'), path.join(target, 'vue-app', 'dist'), { recursive: true });
+    await copyPreparedApplicationBuilds(dir, target, apps.map(app => ({ name: `${app}/index.html` })), metadata);
+    const copied = await JSZip.loadAsync((await buildProjectArchive(projectsRoot, 'copy', 'vue-app/dist')).buffer);
+    expect(await copied.file('assets/app.js')?.async('string')).toBe('window.app="vue-app"');
+    expect(copied.file('assets/stale.js')).toBeNull();
+
+    const publication = await prepareProjectPublicationFiles(projectsRoot, projectId, metadata, path.join(projectsRoot, 'publications'));
+    expect(publication).not.toBeNull();
+    const publishedAssets = path.join(publication!.dir, 'vue-app', 'dist', 'assets');
+    expect(await readFile(path.join(publishedAssets, 'app.js'), 'utf8')).toBe('window.app="vue-app"');
+    await expect(readFile(path.join(publishedAssets, 'stale.js'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
 
@@ -158,6 +223,59 @@ describe('buildProjectArchive', () => {
     // dotfiles and .artifact.json sidecars are filtered, matching listFiles
     expect(fileEntries.find((n) => n.includes('.hidden'))).toBeUndefined();
     expect(fileEntries.find((n) => n.endsWith('.artifact.json'))).toBeUndefined();
+  });
+
+  it('blocks runnable export and sharing when a recognized application has no build, while retaining source files', async () => {
+    const dir = path.join(projectsRoot, projectId, 'unbuilt');
+    await mkdir(dir);
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { vite: '1' } }));
+    const source = '<script type="module" src="/src/main.js"></script>';
+    await writeFile(path.join(dir, 'index.html'), source);
+    const metadata = { applicationPreviewVersion: 1 };
+    await expect(createProjectArchiveStream(projectsRoot, projectId, '', metadata)).rejects.toMatchObject({ code: 'PREVIEW_BUILD_REQUIRED' });
+    await expect(prepareProjectPublicationFiles(projectsRoot, projectId, metadata, path.join(projectsRoot, 'publications'))).rejects.toMatchObject({ code: 'PREVIEW_BUILD_REQUIRED' });
+    expect(await readFile(path.join(dir, 'index.html'), 'utf8')).toBe(source);
+    const selected = await createBatchArchiveStream(projectsRoot, projectId, ['unbuilt/index.html', 'unbuilt/package.json'], metadata);
+    const sourceZip = await JSZip.loadAsync(await collectStream(selected.stream));
+    expect(await sourceZip.file('unbuilt/index.html')?.async('string')).toBe(source);
+    expect(sourceZip.file('unbuilt/package.json')).not.toBeNull();
+  });
+
+  it.each(['HTML', 'JavaScript', 'CSS'])('publishes a standalone overview preview for a runtime dependency reached through %s', async (entryType) => {
+    const dir = path.join(projectsRoot, projectId);
+    const runtime = '.od-resources/fixture';
+    await mkdir(path.join(dir, runtime), { recursive: true });
+    await writeFile(path.join(dir, runtime, 'app.js'), 'export const label = "fixture runtime";');
+    await writeFile(path.join(dir, runtime, 'theme.css'), 'body { color: rebeccapurple; }');
+    await writeFile(path.join(dir, 'entry.js'), 'import { label } from "./helper.js"; document.body.textContent = label;');
+    await writeFile(path.join(dir, 'helper.js'), `export { label } from "./${runtime}/app.js";`);
+    await writeFile(path.join(dir, 'entry.css'), '@import "./helper.css";');
+    await writeFile(path.join(dir, 'helper.css'), `@import "./${runtime}/theme.css";`);
+    const source = entryType === 'HTML' ? `<script type="module" src="./${runtime}/app.js"></script>`
+      : entryType === 'JavaScript' ? '<script type="module" src="./entry.js"></script>'
+        : '<link rel="stylesheet" href="./entry.css">';
+    await writeFile(path.join(dir, 'index.html'), source);
+    const unrelated = `<!-- ${runtime}/app.js --> <p>Unrelated page</p>`;
+    await writeFile(path.join(dir, 'unrelated.html'), unrelated);
+    const binding = await bindTaskDependency(dir, runtime, ['app.js', 'theme.css']);
+    const metadata = { runtimeDependencies: [{ ...binding, source: {
+      provider: 'static-web', baseUrl: 'https://fixture.invalid/', revision: binding.digest, manifest: binding.files,
+    } }] };
+    const publication = await prepareProjectPublicationFiles(projectsRoot, projectId, metadata, path.join(projectsRoot, 'publications'), {
+      dependencyAccess: { identity: () => 'fixture', authorize: async () => true },
+    });
+    if (!publication) throw new Error('Expected a prepared preview publication');
+    try {
+      expect(await readFile(path.join(publication.dir, 'index.html'), 'utf8')).toBe(source);
+      const prepared = await readFile(path.join(publication.dir, workspaceOverviewPreparedHtmlPath('index.html')), 'utf8');
+      expect(prepared).toContain(entryType === 'CSS' ? 'rebeccapurple' : 'data:text/javascript');
+      expect(prepared).not.toContain(`src="./${runtime}/app.js"`);
+      await expect(readFile(path.join(publication.dir, runtime, 'app.js'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readFile(path.join(publication.dir, 'unrelated.html'), 'utf8')).toBe(unrelated);
+      await expect(readFile(path.join(publication.dir, workspaceOverviewPreparedHtmlPath('unrelated.html')))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await publication.dispose();
+    }
   });
 
   it('rejects path traversal in root', async () => {

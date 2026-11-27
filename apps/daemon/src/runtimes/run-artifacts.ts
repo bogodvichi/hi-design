@@ -34,6 +34,7 @@
 
 import type { TrackingRunResult } from '@open-design/contracts/analytics';
 import { emittedRenderableQuestionForm } from '../question-form-detect.js';
+import { isTaskProcessPath } from './task-process-context.js';
 
 // Tool names cover Claude-style, Codex-style, and the ACP/MCP shapes
 // the daemon proxies. Keep aligned with the web-side `WRITE_NAMES` /
@@ -92,6 +93,7 @@ const ARTIFACT_EXTENSIONS: ReadonlySet<string> = new Set([
 // (`run-artifact-fs.ts`) classifies files by the exact same extension set the
 // tool-stream counter uses, keeping the two definitions of "artifact" aligned.
 export function isArtifactPath(path: string): boolean {
+  if (isTaskProcessPath(path)) return false;
   const lower = path.toLowerCase();
   const dot = lower.lastIndexOf('.');
   if (dot < 0) return false;
@@ -101,6 +103,7 @@ export function isArtifactPath(path: string): boolean {
 // Exported so the filesystem counter (`run-artifact-fs.ts`) classifies a
 // touched `DESIGN.md` the same way the tool-stream counter does.
 export function isDesignSystemFile(path: string): boolean {
+  if (isTaskProcessPath(path)) return false;
   const lower = path.toLowerCase();
   return lower.endsWith('/design.md') || lower === 'design.md';
 }
@@ -108,6 +111,7 @@ export function isDesignSystemFile(path: string): boolean {
 // Exported so the filesystem counter (`run-artifact-fs.ts`) recognizes the same
 // `preview/*.html` modules as the tool-stream counter.
 export function isPreviewModulePath(path: string): boolean {
+  if (isTaskProcessPath(path)) return false;
   const lower = path.toLowerCase();
   // Preview modules live under `preview/*.html` in DS workspaces.
   // `preview/index.html` is the shell, others are per-module previews

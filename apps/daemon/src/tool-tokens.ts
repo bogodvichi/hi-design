@@ -18,6 +18,8 @@ export function resolveChatToolTokenTtlMs(inactivityTimeoutMs: number): number {
 export const MEDIA_TASK_WAIT_TOOL_ENDPOINT = '/api/media/tasks/:id/wait';
 export const HYPERFRAMES_SCAFFOLD_TOOL_ENDPOINT = '/api/tools/media/hyperframes/scaffold';
 export const PROJECT_EXPORT_TOOL_ENDPOINT = '/api/projects/:id/export/:format';
+export const PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT = '/api/projects/:id/dependencies/acquire';
+export const PROJECT_CONTEXT_TOOL_ENDPOINT = '/api/projects/:id/context';
 
 export const CHAT_TOOL_ENDPOINTS = [
   '/api/tools/live-artifacts/create',
@@ -30,6 +32,8 @@ export const CHAT_TOOL_ENDPOINTS = [
   HYPERFRAMES_SCAFFOLD_TOOL_ENDPOINT,
   MEDIA_TASK_WAIT_TOOL_ENDPOINT,
   PROJECT_EXPORT_TOOL_ENDPOINT,
+  PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT,
+  PROJECT_CONTEXT_TOOL_ENDPOINT,
   '/api/tools/library/search',
   '/api/tools/library/apply',
   '/api/tools/himind/mcp-token',
@@ -46,6 +50,8 @@ export const CHAT_TOOL_OPERATIONS = [
   'media:generate',
   'media:scaffold',
   'project:export',
+  'project:acquire-dependency',
+  'project:context',
   'library:search',
   'library:apply',
   'himind:mcp-token',
@@ -66,6 +72,8 @@ export interface ToolTokenGrant {
   token: string;
   runId: string;
   projectId: string;
+  /** Non-secret login revision captured by the run; new resource operations cannot cross accounts. */
+  actorIdentity?: string;
   allowedEndpoints: readonly ToolEndpoint[];
   allowedOperations: readonly ToolOperation[];
   issuedAt: string;
@@ -84,6 +92,7 @@ export interface ToolTokenGrant {
 export interface MintToolTokenOptions {
   runId: string;
   projectId: string;
+  actorIdentity?: string;
   allowedEndpoints?: readonly ToolEndpoint[];
   allowedOperations?: readonly ToolOperation[];
   ttlMs?: number;
@@ -185,6 +194,7 @@ export class ToolTokenRegistry {
       ...(options.pluginCapabilitiesGranted
         ? { pluginCapabilitiesGranted: [...options.pluginCapabilitiesGranted] }
         : {}),
+      ...(options.actorIdentity ? { actorIdentity: options.actorIdentity } : {}),
     };
 
     this.#byTokenHash.set(hash, stored);

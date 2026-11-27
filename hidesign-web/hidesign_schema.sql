@@ -1,4 +1,5 @@
 -- Schema dump for database: hidesign
+-- Host: 10.15.68.104:5432
 -- Schema: public
 -- Application role: yapovichi
 -- Reconciled against the live database on 2026-11-20.
@@ -339,16 +340,18 @@ CREATE TABLE public.resources (
 CREATE TABLE public.share_links (
     id text NOT NULL,
     token text NOT NULL,
-    project_id text NOT NULL,
+    project_id text,
     workspace_id text NOT NULL,
-    resource_id text NOT NULL,
-    version_id text NOT NULL,
-    html_digest text NOT NULL,
+    resource_id text,
+    version_id text,
+    html_digest text,
     display_name text,
     created_at timestamp with time zone NOT NULL DEFAULT now(),
     updated_at timestamp with time zone NOT NULL DEFAULT now(),
     CONSTRAINT share_links_pkey PRIMARY KEY (id)
 );
+CREATE UNIQUE INDEX idx_share_links_workspace_overview
+    ON public.share_links (workspace_id) WHERE project_id IS NULL;
 
 -- Table: public.team_projects
 CREATE TABLE public.team_projects (

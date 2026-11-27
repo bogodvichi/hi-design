@@ -113,8 +113,9 @@ class CommentController extends Controller {
   async review() {
     const { ctx } = this;
     const link = ctx.state.reviewLink;
+    const overview = ctx.state.overviewReview;
     ctx.params.teamId = link.workspace_id;
-    ctx.params.projectId = link.project_id;
+    ctx.params.projectId = overview?.projectId ?? link.project_id;
     const account = this.reviewAccount(link);
     const guest = this.reviewGuest(link);
     const actor = ctx.state.reviewActor
@@ -124,8 +125,8 @@ class CommentController extends Controller {
       memberId === actor.id || (actor.username && username === actor.username)
     ));
     const authoredByGuest = memberId => Boolean(guest && memberId === guest.id);
-    const scope = { team_id: link.workspace_id, project_id: link.project_id };
-    const published = await reviewScope(link.html_digest);
+    const scope = { team_id: ctx.params.teamId, project_id: ctx.params.projectId };
+    const published = overview ? { filePaths: new Set([overview.filePath]), snapshotIds: new Set() } : await reviewScope(link.html_digest);
     if (!published) ctx.throw(404, 'SHARE_CONTENT_NOT_FOUND');
     const { filePaths, snapshotIds } = published;
 
@@ -152,13 +153,14 @@ class CommentController extends Controller {
         guestAvailable: Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
         accountLoginAvailable: process.env.HDW_SHARE_ACCOUNT_LOGIN_ENABLED === 'true'
           && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
-        desktopLoginAvailable: Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
+        desktopLoginAvailable: !overview && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
       };
       return;
     }
 
     const { action, nickname, id, filePath, note, position } = ctx.request.body || {};
     if (action === 'desktopStart' || action === 'desktopFinish') {
+      if (overview) ctx.throw(403, 'REVIEW_HANDOFF_UNAVAILABLE');
       if (!/^https:\/\//i.test(ctx.get('origin')) || !handoffSignature('')) ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
       if (action === 'desktopStart') {
         const verifier = crypto.randomBytes(32).toString('base64url');

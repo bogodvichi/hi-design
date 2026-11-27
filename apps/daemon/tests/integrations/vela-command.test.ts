@@ -342,7 +342,7 @@ describe('runVelaCommand', () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
-  it('waits for confirmed termination when an active command is aborted', async () => {
+  it.each(['direct', 'resource'])('waits for confirmed termination when an active %s command is aborted', async (carrier) => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const controller = new AbortController();
     let callback!: (error: Error | null, stdout: string) => void;
@@ -359,7 +359,11 @@ describe('runVelaCommand', () => {
     );
     const stopped = deferred<ReturnType<typeof stoppedResult>>();
     stopProcessesMock.mockReturnValue(stopped.promise);
-    const command = runVelaCommand(['resource', 'pull', 'project-1'], {
+    vi.stubEnv('VELA_BIN', process.execPath);
+    vi.stubEnv('OD_DATA_DIR', '');
+    const command = carrier === 'resource'
+      ? runVelaResourceCommand(['pull', 'plugin', 'resource-1', '/tmp/runtime-task'], 'workspace-1', controller.signal)
+      : runVelaCommand(['resource', 'pull', 'project-1'], {
       env: {
         ...process.env,
         VELA_BIN: process.execPath,

@@ -11,19 +11,22 @@
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
       display: flex;
     }
+    /* PREVIEW_NAV_CSS_START */
     .sidebar {
       width: 0; height: 100vh; background: #000;
       border-right: 1px solid transparent; overflow: hidden;
       flex-shrink: 0; display: flex; flex-direction: column;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
       transition: width 0.3s ease, border-color 0.3s ease;
     }
+    .sidebar * { box-sizing: border-box; }
     .sidebar.expanded { width: 260px; border-right-color: rgba(255,255,255,0.08); }
     .sidebar > * { min-width: 260px; }
     .sidebar-header {
       padding: 16px; border-bottom: 1px solid rgba(255,255,255,0.08);
       flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
     }
-    .sidebar-header h3 { font-size: 16px; font-weight: 600; color: #e8e8e8; }
+    .sidebar-header h3 { margin: 0; font-size: 16px; font-weight: 600; color: #e8e8e8; }
     .icon-btn {
       width: 32px; height: 32px; background: rgba(255,255,255,0.06);
       border: 1px solid rgba(255,255,255,0.1); border-radius: 6px;
@@ -49,7 +52,11 @@
       font-size: 11px; padding: 1px 6px; background: #ef4444; color: #fff;
       border-radius: 10px; flex-shrink: 0; margin-left: 4px; min-width: 18px; text-align: center; line-height: 1.4;
     }
-    .main-content { flex: 1; display: flex; flex-direction: column; position: relative; overflow: hidden; background: #fff; }
+    .overview-folder { color: #c0c0c0; margin: 4px 0; }
+    .overview-folder summary { padding: 8px 12px; cursor: pointer; overflow-wrap: anywhere; }
+    .overview-folder ul { list-style: none; padding-left: 12px; }
+    .overview-file-status { font-size: 11px; margin-left: 6px; flex-shrink: 0; }
+    .sidebar-item[aria-disabled="true"] { opacity: .55; cursor: default; }
     .fab-btn {
       position: absolute; bottom: 16px; left: 16px; z-index: 1001;
       width: 40px; height: 40px; background: #000;
@@ -65,8 +72,18 @@
     }
     .fab-btn .icon-bar::before { top: -6px; }
     .fab-btn .icon-bar::after { top: 6px; }
-    .iframe-container { width: 100%; height: 100%; }
+    /* PREVIEW_NAV_CSS_END */
+    .main-content { flex: 1; display: flex; flex-direction: column; position: relative; overflow: hidden; background: #fff; }
+    .iframe-container { width: 100%; height: 100%; position: relative; }
     .iframe-container iframe { width: 100%; height: 100%; border: none; }
+    .overview-comment-layer { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+    .overview-comment-layer.picking { cursor: crosshair; pointer-events: auto; }
+    .overview-comment-layer button {
+      position: absolute; transform: translate(-50%, -50%); border-radius: 50%;
+      width: 32px; height: 32px; background: #2563eb; color: white; font-weight: 600;
+      border: 2px solid white; pointer-events: auto; cursor: pointer;
+    }
+    .overview-comment-layer.picking button { pointer-events: none; }
     .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; color: #555; }
     .empty-state svg { width: 64px; height: 64px; margin-bottom: 16px; opacity: 0.3; }
     .empty-state p { font-size: 14px; }
@@ -171,6 +188,7 @@
   </style>
 </head>
 <body>
+  <!-- PREVIEW_NAV_SIDEBAR_START -->
   <div class="sidebar" id="sidebar">
     <div class="sidebar-header">
       <h3>页面列表</h3>
@@ -180,9 +198,13 @@
     </div>
     <ul class="sidebar-list" id="sidebarList"></ul>
   </div>
+  <!-- PREVIEW_NAV_SIDEBAR_END -->
   <div class="main-content" id="mainContent">
-    <div class="fab-btn" id="fabBtn" title="展开菜单"><span class="icon-bar"></span></div>
+    <!-- PREVIEW_NAV_OPEN_START -->
+    <button class="fab-btn" id="fabBtn" type="button" title="展开菜单" aria-label="展开菜单"><span class="icon-bar"></span></button>
+    <!-- PREVIEW_NAV_OPEN_END -->
     <div class="iframe-container" id="iframeContainer">
+      <div class="overview-comment-layer" id="overviewCommentLayer" hidden></div>
       <div class="loading-overlay" id="loadingOverlay"><div class="loading-spinner"></div><p>加载中…</p></div>
       <div class="empty-state" id="emptyState">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
@@ -230,6 +252,7 @@
     var COMMENTS_DATA = /*COMMENTS_DATA*/[];
     var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/{};
     var LIVE_REVIEW = /*LIVE_REVIEW*/false;
+    var OVERVIEW = /*OVERVIEW_DATA*/null;
     (function() {
       var allComments = [];
       var currentFilePath = '';
@@ -245,9 +268,6 @@
       var focusRequest = 0;
       var loadingTimer = null;
 
-      var sidebar = document.getElementById('sidebar');
-      var fabBtn = document.getElementById('fabBtn');
-      var collapseBtn = document.getElementById('collapseBtn');
       var sidebarList = document.getElementById('sidebarList');
       var iframeContainer = document.getElementById('iframeContainer');
       var emptyState = document.getElementById('emptyState');
@@ -279,6 +299,9 @@
       var reviewUpgrading = false;
       var reviewGuestAvailable = false;
       var reviewRequest = 0;
+      var currentOverviewFile = null;
+      var overviewScroll = null;
+      var overviewCommentLayer = document.getElementById('overviewCommentLayer');
 
      // Keep this display-name algorithm identical to
      // apps/web/src/utils/avatarColor.ts.
@@ -618,50 +641,128 @@
         return (d.getMonth() + 1) + '月' + d.getDate() + '日';
       }
 
-      function expandMenu() {
-        sidebar.classList.add('expanded');
-        fabBtn.classList.add('hidden');
-      }
-
-      function collapseMenu() {
-        sidebar.classList.remove('expanded');
-        fabBtn.classList.remove('hidden');
-      }
-
-      function renderMenu() {
-        if (!HTML_FILES || HTML_FILES.length === 0) {
+      /* PREVIEW_NAV_SCRIPT_START */
+      function mountPreviewNavigation(files, overview, select, liveReview) {
+        var sidebar = document.getElementById('sidebar');
+        var fabBtn = document.getElementById('fabBtn');
+        var collapseBtn = document.getElementById('collapseBtn');
+        var sidebarList = document.getElementById('sidebarList');
+        function setExpanded(expanded) {
+          sidebar.classList.toggle('expanded', expanded);
+          fabBtn.classList.toggle('hidden', expanded);
+        }
+        fabBtn.addEventListener('click', function() { setExpanded(true); });
+        collapseBtn.addEventListener('click', function() { setExpanded(false); });
+        setExpanded(Boolean(overview));
+        document.addEventListener('keydown', function(event) {
+          if (event.defaultPrevented || (event.target instanceof Element
+            && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
+          var items = Array.from(sidebarList.querySelectorAll('.sidebar-item:not([aria-disabled="true"])'));
+          var current = items.findIndex(function(item) { return item.classList.contains('active'); });
+          if (current < 0) return;
+          var previous = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
+          var next = event.key === 'ArrowRight' || event.key === 'ArrowDown';
+          if (!previous && !next) return;
+          event.preventDefault();
+          var target = items[current + (previous ? -1 : 1)];
+          if (target) target.click();
+        });
+        if (!overview && (!files || files.length === 0)) {
           sidebarList.innerHTML = '<li style="padding:20px;text-align:center;color:#888;font-size:13px;">暂无页面</li>';
           return;
         }
         sidebarList.innerHTML = '';
         var homeFile = null;
         var firstItem = null;
-        HTML_FILES.forEach(function(file, index) {
+        var fileItems = new Map();
+        var pages = [];
+        files.forEach(function(file, index) {
           var li = document.createElement('li');
           li.className = 'sidebar-item';
           li.setAttribute('data-filepath', file.filePath || '');
           li.setAttribute('title', file.name);
           li.innerHTML = '<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span class="file-name"></span>';
           li.querySelector('.file-name').textContent = file.name;
-          li.addEventListener('click', function() { loadPage(file, li); });
-          sidebarList.appendChild(li);
-          if (file.home && !homeFile) { homeFile = { file: file, item: li }; }
-          if (index === 0) { firstItem = { file: file, item: li }; }
+          if (overview) {
+            fileItems.set(file.referenceId, li);
+            if (file.unavailable || file.updated) {
+              var status = document.createElement('span');
+              status.className = 'overview-file-status';
+              status.textContent = file.unavailable || '已更新';
+              li.appendChild(status);
+            }
+            if (!file.url) { li.setAttribute('aria-disabled', 'true'); return; }
+            li.setAttribute('role', 'button');
+            li.tabIndex = 0;
+          } else sidebarList.appendChild(li);
+          li.addEventListener('click', function() { select(file, li); });
+          if (overview) li.addEventListener('keydown', function(event) {
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); li.click(); }
+          });
+          var selection = { file: file, item: li };
+          pages[index] = selection;
+          if (file.home && !homeFile) homeFile = selection;
+          if (!firstItem) firstItem = selection;
         });
-        var defaultSelection = homeFile || firstItem;
-        var page = Number(new URL(location.href).searchParams.get('page'));
-        if (LIVE_REVIEW && Number.isInteger(page) && page > 0 && page <= HTML_FILES.length) {
-          defaultSelection = { file: HTML_FILES[page - 1], item: sidebarList.children[page - 1] };
+        if (overview) {
+          document.title = overview.title ? overview.title + ' · 成果总览' : '成果总览';
+          sidebar.querySelector('h3').textContent = '成果目录';
+          var folders = new Map();
+          overview.directory.forEach(function(node) {
+            if (node.kind !== 'folder') return;
+            var item = document.createElement('li');
+            var details = document.createElement('details');
+            details.open = true;
+            details.className = 'overview-folder';
+            var summary = document.createElement('summary');
+            summary.textContent = node.name;
+            var list = document.createElement('ul');
+            details.append(summary, list);
+            item.appendChild(details);
+            folders.set(node.id, { item: item, list: list });
+          });
+          overview.directory.forEach(function(node) {
+            var parent = folders.get(node.parentId);
+            var item = node.kind === 'folder' ? folders.get(node.id).item : fileItems.get(node.id);
+            if (item) (parent ? parent.list : sidebarList).appendChild(item);
+          });
         }
-        if (defaultSelection) { loadPage(defaultSelection.file, defaultSelection.item); }
+        var defaultSelection = homeFile || firstItem;
+        var params = new URL(location.href).searchParams;
+        var page = Number(params.get('page'));
+        if (overview) {
+          defaultSelection = pages.find(function(selection) {
+            return selection && selection.file.referenceId === params.get('reference');
+          }) || defaultSelection;
+        } else if (liveReview && Number.isInteger(page) && page > 0 && pages[page - 1]) defaultSelection = pages[page - 1];
+        return { pages: pages.filter(Boolean), initial: defaultSelection };
       }
+      /* PREVIEW_NAV_SCRIPT_END */
 
       function loadPage(file, item) {
+        var switchingOverviewFile = OVERVIEW && currentOverviewFile;
         if (LIVE_REVIEW) {
           setReviewDraft(null);
           var url = new URL(location.href);
-          url.searchParams.set('page', String(HTML_FILES.indexOf(file) + 1));
+          if (OVERVIEW) url.searchParams.set('reference', file.referenceId);
+          else url.searchParams.set('page', String(HTML_FILES.indexOf(file) + 1));
           history.replaceState(null, '', url);
+        }
+        if (OVERVIEW) {
+          currentOverviewFile = file;
+          currentFilePath = file.filePath;
+          overviewScroll = null;
+          reviewRequest += 1;
+          reviewRevision = '';
+          reviewActor = null;
+          allComments = [];
+          overviewCommentLayer.hidden = true;
+          overviewCommentLayer.replaceChildren();
+          reviewControls.hidden = !file.interactive;
+          reviewAnchor.hidden = true;
+          renderCommentList([]);
+          updateCommentFabBadge(0);
+          updateSidebarBadges();
         }
         showLoading();
         focusRequest += 1;
@@ -670,11 +771,26 @@
         if (currentIframe) { currentIframe.remove(); currentIframe = null; }
         if (emptyState) { emptyState.style.display = 'none'; }
         var iframe = document.createElement('iframe');
-        if (LIVE_REVIEW) iframe.setAttribute('sandbox', 'allow-same-origin');
+        if (OVERVIEW) {
+          iframe.setAttribute('sandbox', 'allow-scripts');
+          iframe.referrerPolicy = 'no-referrer';
+          iframe.title = file.name;
+        } else if (LIVE_REVIEW) {
+          // A same-origin preview must not run artifact scripts beside the login form.
+          iframe.setAttribute('sandbox', 'allow-same-origin');
+        }
         iframe.addEventListener('load', function() {
           if (iframe !== currentIframe) return;
           if (commentStateObserver) commentStateObserver.disconnect();
           hideLoading();
+          if (OVERVIEW) {
+            overviewScroll = null;
+            overviewCommentLayer.hidden = true;
+            reviewAnchor.hidden = true;
+            if (file.interactive) iframe.contentWindow.postMessage({ type: 'overview-review-measure' }, '*');
+            renderPageComments(iframe);
+            return;
+          }
           try {
             var doc = iframe.contentDocument;
             if (doc && doc.title) { document.title = doc.title; }
@@ -713,11 +829,16 @@
           renderPageComments(iframe);
           scheduleCommentPinSync();
         });
-        iframe.srcdoc = file.content || file.path || '';
+        if (OVERVIEW || file.url) {
+          iframe.src = file.url;
+        } else {
+          iframe.srcdoc = file.content || file.path || '';
+        }
         iframeContainer.appendChild(iframe);
         currentIframe = iframe;
         if (activeItem) { activeItem.classList.remove('active'); }
         if (item) { item.classList.add('active'); activeItem = item; }
+        if (switchingOverviewFile && file.interactive) refreshReview().catch(function() {});
       }
 
       function showLoading() {
@@ -792,12 +913,20 @@
         if (currentIframe) { renderPageComments(currentIframe); }
       }
 
+      function reviewEndpoint() {
+        if (!OVERVIEW) return reviewUrl;
+        if (!currentOverviewFile || !currentOverviewFile.interactive) return null;
+        return reviewUrl + '?reference=' + encodeURIComponent(currentOverviewFile.referenceId);
+      }
+
       async function refreshReview() {
+        var endpoint = reviewEndpoint();
+        if (!endpoint) return;
         var request = ++reviewRequest;
-        var response = await fetch(reviewUrl, { cache: 'no-store' });
+        var response = await fetch(endpoint, { cache: 'no-store' });
         if (!response.ok) throw new Error('无法同步评论');
         var data = await response.json();
-        if (request !== reviewRequest) return;
+        if (request !== reviewRequest || reviewEndpoint() !== endpoint) return;
         reviewActor = data.actor;
         reviewAccountFields.hidden = !data.accountLoginAvailable;
         reviewDesktop.hidden = !data.desktopLoginAvailable;
@@ -805,7 +934,7 @@
         reviewGuestFields.hidden = reviewUpgrading || !reviewGuestAvailable;
         reviewUpgrade.hidden = !reviewActor?.isGuest || (!data.accountLoginAvailable && !data.desktopLoginAvailable);
         if (reviewUpgrading && reviewActor && !reviewActor.isGuest) dismissReviewUpgrade();
-        reviewAnchor.hidden = false;
+        reviewAnchor.hidden = Boolean(OVERVIEW && !overviewScroll);
         var revision = JSON.stringify([data.actor, data.comments]);
         if (revision === reviewRevision) return;
         reviewRevision = revision;
@@ -814,6 +943,7 @@
           merged.set(comment.id, Object.assign(comment, { live: true }));
         });
         allComments = Array.from(merged.values()).filter(function(comment) { return !comment.deleted; });
+        if (OVERVIEW) taskPinNumbers = buildTaskPinNumbers(allComments);
         updateSidebarBadges();
         if (currentIframe) renderPageComments(currentIframe);
       }
@@ -824,6 +954,7 @@
         reviewUpgrading = false;
         reviewIdentity.hidden = true;
         reviewPassword.value = '';
+        overviewCommentLayer.classList.remove('picking');
         reviewDraft = draft;
         reviewNote.hidden = reviewSave.hidden = reviewCancel.hidden = !draft;
         reviewNote.value = note || '';
@@ -857,6 +988,7 @@
         if (body.action === 'create') {
           setReviewDraft(null);
           reviewPicking = true;
+          if (OVERVIEW) overviewCommentLayer.classList.add('picking');
           reviewCancel.hidden = false;
           reviewStatus.textContent = '点击预览中的位置添加批注';
           return;
@@ -867,11 +999,14 @@
 
       async function sendReview(body) {
         if (reviewPending) return;
+        var endpoint = reviewEndpoint();
+        if (!endpoint) return;
         reviewPending = true;
         try {
-          var response = await fetch(reviewUrl, {
+          var response = await fetch(endpoint, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
           });
+          if (reviewEndpoint() !== endpoint) return;
           if (body.action === 'login' && !response.ok) {
             if (response.status === 401 || response.status === 400) throw new Error('请检查 HiDesign 账号和密码');
             if (response.status === 403) throw new Error('当前账号无权评审此分享');
@@ -898,6 +1033,7 @@
           var intent = reviewIntent;
           setReviewDraft(null);
           await refreshReview();
+          if (reviewEndpoint() !== endpoint) return;
           if (intent && intent.resumeDraft && reviewActor) {
             setReviewDraft(intent.body, intent.note);
             reviewNote.focus();
@@ -905,7 +1041,7 @@
             beginReview(intent.body, intent.note);
           }
         } catch (error) {
-          reviewStatus.textContent = error.message;
+          if (reviewEndpoint() === endpoint) reviewStatus.textContent = error.message;
         } finally {
           reviewPending = false;
         }
@@ -953,9 +1089,29 @@
         comments.forEach(function(c) {
           c._hasPin = isTopLevelComment(c) && Boolean(c.position && typeof c.position === 'object');
         });
-        renderCommentPins(iframe, comments);
+        if (OVERVIEW) renderOverviewPins(comments);
+        else renderCommentPins(iframe, comments);
         renderCommentList(comments);
         updateCommentFabBadge(countTopLevelComments(comments));
+      }
+
+      function renderOverviewPins(comments) {
+        overviewCommentLayer.replaceChildren();
+        if (!overviewScroll) return;
+        comments.filter(function(comment) { return comment._hasPin; }).forEach(function(comment) {
+          var pin = document.createElement('button');
+          pin.type = 'button';
+          pin.textContent = String(taskPinNumbers.get(comment.id) || '');
+          pin.setAttribute('aria-label', '查看 ' + commentDisplayName(comment) + ' 的评论');
+          pin.style.left = (comment.position.x - overviewScroll.x) + 'px';
+          pin.style.top = (comment.position.y - overviewScroll.y) + 'px';
+          pin.addEventListener('click', function(event) {
+            event.stopPropagation();
+            setCommentPanelOpen(true);
+            setSelectedComment(comment.id);
+          });
+          overviewCommentLayer.appendChild(pin);
+        });
       }
 
       function renderCommentPins(iframe, comments) {
@@ -1175,6 +1331,14 @@
 
       function openCommentFromCard(comment) {
         var iframe = currentIframe;
+        if (OVERVIEW) {
+          if (overviewScroll && iframe && comment.position) {
+            iframe.contentWindow.postMessage({
+              type: 'overview-review-goto', x: comment.position.x, y: comment.position.y,
+            }, '*');
+          }
+          return;
+        }
         var doc = iframe && iframe.contentDocument;
         if (!doc) return;
         var request = ++focusRequest;
@@ -1312,7 +1476,7 @@
       }
 
       function updateSidebarBadges() {
-        var items = sidebarList.querySelectorAll('.sidebar-item');
+        var items = sidebarList.querySelectorAll('.sidebar-item:not([aria-disabled="true"])');
         items.forEach(function(item) {
           var fp = item.getAttribute('data-filepath');
           var count = fp ? getCommentsForPage(fp).filter(function(c) {
@@ -1348,8 +1512,6 @@
       });
       panelHeader.addEventListener('lostpointercapture', function() { panelDrag = null; });
 
-      fabBtn.addEventListener('click', expandMenu);
-      collapseBtn.addEventListener('click', collapseMenu);
       window.addEventListener('resize', function() {
         scheduleCommentPinSync();
         if (commentPopup.classList.contains('visible')) placeCommentPanel(panelOffset.x, panelOffset.y);
@@ -1361,26 +1523,35 @@
         if (commentPopup.contains(e.target) || commentFab.contains(e.target)) return;
         setCommentPanelOpen(false);
       });
-      document.addEventListener('keydown', function(e) {
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-        var items = sidebarList.querySelectorAll('.sidebar-item');
-        if (items.length === 0) return;
-        var currentIndex = -1;
-        items.forEach(function(item, i) { if (item.classList.contains('active')) currentIndex = i; });
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (currentIndex > 0) items[currentIndex - 1].click();
-        } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          if (currentIndex >= 0 && currentIndex < items.length - 1) items[currentIndex + 1].click();
-        }
-      });
-
-      renderMenu();
-      collapseMenu();
+      var navigation = mountPreviewNavigation(HTML_FILES, OVERVIEW, loadPage, LIVE_REVIEW);
+      if (navigation && navigation.initial) loadPage(navigation.initial.file, navigation.initial.item);
       loadComments();
+      if (OVERVIEW) {
+        window.addEventListener('message', function(event) {
+          var data = event.data;
+          if (!currentIframe || event.source !== currentIframe.contentWindow || event.origin !== 'null'
+            || !data || data.type !== 'overview-review-scroll' || ![data.x, data.y].every(function(value) {
+              return Number.isFinite(value) && value >= 0 && value <= 10000000;
+            })) return;
+          overviewScroll = { x: data.x, y: data.y };
+          overviewCommentLayer.hidden = false;
+          reviewAnchor.hidden = false;
+          renderOverviewPins(getCommentsForPage(currentFilePath));
+        });
+        overviewCommentLayer.addEventListener('click', function(event) {
+          if (!reviewPicking || !overviewScroll || !currentOverviewFile) return;
+          event.stopPropagation();
+          var bounds = overviewCommentLayer.getBoundingClientRect();
+          setReviewDraft({ action: 'create', filePath: currentFilePath, position: {
+            x: event.clientX - bounds.left + overviewScroll.x,
+            y: event.clientY - bounds.top + overviewScroll.y,
+          } });
+          setCommentPanelOpen(true);
+          reviewNote.focus();
+        });
+      }
       if (LIVE_REVIEW) {
-        reviewControls.hidden = false;
+        if (!OVERVIEW) reviewControls.hidden = false;
         function submitReviewLogin() {
           var password = reviewPassword.value;
           reviewPassword.value = '';

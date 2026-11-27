@@ -8,12 +8,15 @@
 // directory to prevent path traversal — see resolveSafe().
 
 import { constants as fsConstants, createReadStream } from 'node:fs';
-import { link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { resolveCompiledDelivery } from './artifacts/compiled-artifact.js';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
+import { TASK_RUNTIME_ARCHIVE_PATH, workspaceOverviewPreparedHtmlPath } from '@open-design/contracts';
 import {
   inferLegacyManifest,
   parsePersistedManifest,
@@ -30,7 +33,16 @@ import {
   isPublicationGuardedArtifactKind,
 } from './artifacts/publication-guard.js';
 import { normalizeArtifactRuntimeImports } from './artifacts/runtime-compat.js';
-import { isIgnoredProjectDirName } from './project-ignored-dirs.js';
+import {
+  isIgnoredProjectDirName,
+  projectGitOutputPathspec,
+} from './project-ignored-dirs.js';
+import { resolveBuiltPreviewDocument, resolveBuiltPreviewHtml } from './artifacts/built-preview.js';
+import { bundleStandaloneHtml, StandaloneHtmlExportError } from './artifacts/standalone-html.js';
+import { APPLICATION_BUILD_RECEIPT, captureApplicationBuildSources, prepareApplicationBuild, verifyApplicationBuildBytes } from './artifacts/application-build.js';
+import { taskRuntimeArchiveManifest } from './artifacts/task-dependency-archive.js';
+import { assertDependencyReadable, assertDependencyWritable, checkTaskDependencyAccess, collectDependencyArchiveEntries, dependencyForPath, TaskDependencyError, verifyDependencyBytes } from './artifacts/task-dependencies.js';
+import { isTaskProcessPath, TASK_PROCESS_DIRECTORY } from './runtimes/task-process-context.js';
 import {
   isSandboxImportedProjectRootAllowed,
   isSandboxModeEnabled,
@@ -116,9 +128,9 @@ export function usesProjectGitWorktree(metadata?) {
     && metadata?.defaultGitBranch?.worktreeState !== 'pending';
 }
 
-// A Git-backed task has two roots: the outer root holds `.git` (a worktree
-// link into the daemon's bare cache), while project output lives below
-// `.hidesign/<projectId>` so it does not mix with unrelated repository files.
+// A Git-backed task has two roots: the outer root owns `.git` for its sparse
+// partial clone, while project output lives below `.hidesign/<projectId>` so
+// it does not mix with unrelated repository files.
 export function resolveProjectWorktreeRoot(projectsRoot, projectId, metadata?) {
   if (!isSafeId(projectId)) throw new Error('invalid project id');
   if (hasExternalProjectRoot(metadata)) {
@@ -182,8 +194,8 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
 export async function ensureProject(projectsRoot, projectId, metadata?) {
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   if (usesProjectGitWorktree(metadata)) {
-    // Only create the outer worktree root. `prepareProjectGitWorktree` owns
-    // attaching `.git` before the nested content directory is materialized.
+  // Only create the outer task root. `prepareProjectGitWorktree` owns
+  // attaching `.git` before the nested content directory is materialized.
     await mkdir(resolveProjectWorktreeRoot(projectsRoot, projectId, metadata), {
       recursive: true,
     });
@@ -200,9 +212,8 @@ export async function listFiles(projectsRoot, projectId, opts = {}) {
   const metadata = opts?.metadata;
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const out = [];
-  // Skip generated dependency/build trees for all project roots. Standard OD
-  // projects can contain framework installs too; surfacing package HTML like
-  // node_modules/tslib/*.html as artifacts produces blank previews.
+  // Skip hidden trees and node_modules for all project roots; conventional
+  // build/install output stays visible unless it is stored in one of those.
   await collectFiles(dir, '', out, isIgnoredProjectDirName, dir);
   // Newest first — matches the visual order users expect after generating.
   out.sort((a, b) => b.mtime - a.mtime);
@@ -254,11 +265,18 @@ async function collectFolders(dir, relDir, out, shouldSkipDir?: (name: string) =
   }
 }
 
+async function assertResolvedDependencyWritable(dir, target, metadata?) {
+  if (!metadata?.runtimeDependencies?.length && !toProjectPath(target).split('/').includes('.od-resources')) return;
+  assertDependencyWritable(toProjectPath(path.relative(await realpath(dir), target)), metadata?.runtimeDependencies);
+}
+
 export async function createProjectFolder(projectsRoot, projectId, name, metadata?) {
+  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = await ensureProject(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
+  await assertResolvedDependencyWritable(dir, target, metadata);
   await mkdir(target, { recursive: true });
   const st = await stat(target);
   if (!st.isDirectory()) {
@@ -281,11 +299,13 @@ export async function createProjectFolder(projectsRoot, projectId, name, metadat
 // upload route so attachments dropped/picked while viewing a folder land in
 // that folder instead of the project root.
 export async function ensureProjectSubdir(projectsRoot, projectId, subdir, metadata?) {
+  if (subdir) assertDependencyWritable(subdir, metadata?.runtimeDependencies);
   const dir = await ensureProject(projectsRoot, projectId, metadata);
   const raw = typeof subdir === 'string' ? subdir.trim() : '';
   if (!raw) return { absDir: dir, relDir: '' };
   const relDir = sanitizePath(raw);
   const target = await resolveSafeReal(dir, relDir);
+  await assertResolvedDependencyWritable(dir, target, metadata);
   await mkdir(target, { recursive: true });
   return { absDir: target, relDir };
 }
@@ -294,10 +314,12 @@ export async function ensureProjectSubdir(projectsRoot, projectId, subdir, metad
 // sandbox. Refuses to delete the project root itself. resolveSafeReal confines
 // the target to the project tree even across descendant symlinks.
 export async function deleteProjectFolder(projectsRoot, projectId, name, metadata?) {
+  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
+  await assertResolvedDependencyWritable(dir, target, metadata);
   const dirReal = await realpath(dir).catch(() => dir);
   if (target === dirReal) {
     const err = new Error('cannot delete project root');
@@ -315,6 +337,7 @@ export async function deleteProjectFolder(projectsRoot, projectId, name, metadat
     projectsRoot,
     projectId,
     metadata,
+    { includeDeletions: true },
   );
 }
 
@@ -384,12 +407,13 @@ async function collectFiles(dir, relDir, out, shouldSkipDir?: (name: string) => 
 // the user sees in the file panel. Used by the "Download as .zip" share
 // menu item, which exports the user's actual project tree (e.g. the
 // uploaded `ui-design/` folder), not just the rendered HTML.
-export async function buildProjectArchive(projectsRoot, projectId, root, metadata?) {
+export async function buildProjectArchive(projectsRoot, projectId, root, metadata?, dependencyAccess?) {
   const { stream, baseName } = await createProjectArchiveStream(
     projectsRoot,
     projectId,
     root,
     metadata,
+    { dependencyAccess },
   );
   return { buffer: await collectArchiveStream(stream), baseName };
 }
@@ -424,6 +448,13 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     // collectArchiveEntries() / readFile() would follow the symlink at
     // open() time and zip files outside the project tree.
     archiveRoot = await resolveSafeReal(projectRoot, root);
+    const relativeRoot = toProjectPath(path.relative(await realpath(projectRoot), archiveRoot));
+    if (isTaskProcessPath(relativeRoot)) {
+      throw new Error('Process materials are not application delivery files');
+    }
+    if (relativeRoot === '.od-resources' || relativeRoot.startsWith('.od-resources/')) {
+      throw new TaskDependencyError('INVALID_DEPENDENCY_ROOT', 'Runtime resources are exported only through the task dependency manifest');
+    }
     archiveBaseName = path.basename(archiveRoot);
   }
 
@@ -448,8 +479,22 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     throw err;
   }
 
+  const compiledReview = options?.format === 'html-review'
+    ? await resolveCompiledDelivery(projectRoot, options.entryFile || undefined) : null;
   const entries = [];
   await collectArchiveEntries(archiveRoot, '', entries);
+  const archivePrefix = path.relative(await realpath(projectRoot), await realpath(archiveRoot)).split(path.sep).join('/');
+  const { entries: dependencyEntries, authority } = await collectDependencyArchiveEntries(projectRoot, entries, metadata?.runtimeDependencies, options?.dependencyAccess, options?.recoverDependency);
+  const { entries: applicationEntries } = compiledReview ? { entries: [] } : await collectPreparedApplicationBuildEntries(projectRoot,
+    entries.map(entry => path.posix.join(archivePrefix, entry.relPath)), metadata,
+    { sourceEntries: entries, archivePrefix, allowCompile: options?.allowApplicationBuild });
+  // A folder-only export must retain its task-relative location when its
+  // resource imports point at a sibling staged snapshot.
+  if ((dependencyEntries.length > 0 || applicationEntries.length > 0) && root) {
+    for (const entry of entries) entry.relPath = `${archivePrefix}/${entry.relPath}`;
+  }
+  entries.push(...applicationEntries);
+  entries.push(...dependencyEntries);
   if (entries.length === 0) {
     const err = new Error('archive root is empty');
     err.code = 'ENOENT';
@@ -458,7 +503,8 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
 
   const htmlReview = options?.format === 'html-review';
   if (htmlReview && root) throw new Error('HTML review ZIP must use the project root');
-  const zipEntries = htmlReview
+  const zipEntries = compiledReview ? [{ relPath: 'index.html', content: compiledReview.buffer,
+    size: compiledReview.buffer.length, mtime: compiledReview.build.completedAt }] : htmlReview
     ? entries.filter((entry) => HTML_REVIEW_RESOURCE_EXTS.test(entry.relPath))
     : entries;
   const htmlEntries = htmlReview
@@ -473,7 +519,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
       throw new Error('当前任务的 HTML 资源超过 500MB，请先精简后再上传');
     }
   }
-  const requestedEntry = htmlReview && typeof options?.entryFile === 'string'
+  const requestedEntry = compiledReview ? 'index.html' : htmlReview && typeof options?.entryFile === 'string'
     ? options.entryFile.trim()
     : '';
   const matchingEntry = requestedEntry
@@ -492,7 +538,23 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
       ?? htmlEntries.sort((a, b) => b.mtime - a.mtime)[0]
     : undefined;
   const zip = new JSZip();
+  if (!htmlReview && (metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime')
+    || metadata?.applicationPreviewVersion === 1)) {
+    if (entries.some(entry => entry.relPath === TASK_RUNTIME_ARCHIVE_PATH)) throw new Error('The runtime archive manifest path is reserved');
+    zip.file(TASK_RUNTIME_ARCHIVE_PATH, JSON.stringify(taskRuntimeArchiveManifest(metadata)));
+  }
   for (const entry of zipEntries) {
+    if (entry.content !== undefined) {
+      zip.file(entry.relPath, entry.content, { date: new Date(entry.mtime) });
+      continue;
+    }
+    if (entry.applicationBuild && /\.html?$/i.test(entry.relPath)) {
+      const html = await readFile(entry.fullPath, 'utf8');
+      const content = await resolveBuiltPreviewHtml(entry.relPath, html,
+        async name => readFile(await resolveSafeReal(projectRoot, name), 'utf8'));
+      zip.file(entry.relPath, content, { date: new Date(entry.mtime) });
+      continue;
+    }
     zip.file(entry.relPath, createLazyArchiveFileStream(entry.fullPath), {
       date: new Date(entry.mtime),
       binary: true,
@@ -510,12 +572,31 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
   // project trees (HTML/CSS/JS plus a handful of assets). Level 9 buys
   // <5% on already-compressed PNGs/fonts at 2-3× CPU; level 1 produces
   // noticeably larger archives. Revisit only if profiling says so.
-  const stream = zip.generateNodeStream({
+  const zipStream = zip.generateNodeStream({
     type: 'nodebuffer',
     streamFiles: true,
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },
   });
+  // Keep the normal export carrier unchanged. Acquired resources revalidate
+  // before lazy file consumption and before releasing the ZIP's final chunk.
+  const stream = metadata?.runtimeDependencies?.some((binding) => binding.source)
+    ? Readable.from((async function* () {
+        try {
+          await authority.recheck();
+          let pending;
+          for await (const chunk of Readable.wrap(zipStream)) {
+            authority.assertIdentity();
+            if (pending !== undefined) yield pending;
+            pending = chunk;
+          }
+          await authority.recheck();
+          if (pending !== undefined) yield pending;
+        } finally {
+          zipStream.destroy();
+        }
+      })())
+    : zipStream;
   return { stream, baseName: archiveBaseName };
 }
 
@@ -658,7 +739,188 @@ async function collectArchiveStream(stream) {
   });
 }
 
-async function collectArchiveEntries(dir, relDir, out) {
+/** Include only builds owned by recognized managed applications, never arbitrary ignored trees. */
+async function collectPreparedApplicationBuildEntries(projectRoot, names, metadata, {
+  sourceEntries = [], archivePrefix = '', allowCompile = true,
+} = {}) {
+  const entries = [];
+  const outputDirectories = new Set<string>();
+  if (metadata?.applicationPreviewVersion !== 1 || metadata?.baseDir) return { entries, outputDirectories };
+  const capturesForCopy = sourceEntries.length === 0;
+  const roots = new Set<string>();
+  const applications = new Map<string, string>();
+  const readText = async (name: string) => readFile(await resolveSafeReal(projectRoot, name), 'utf8');
+  for (const name of names.filter(name => /\.html?$/i.test(name))) {
+    let appRoot: string | undefined;
+    const built = await resolveBuiltPreviewDocument(name, await readText(name), readText, async (root, entry) => {
+      appRoot = root;
+      return prepareApplicationBuild({ taskRoot: projectRoot, appRoot: root, entry,
+        allowCompile,
+        dependencies: metadata?.runtimeDependencies ?? [] });
+    });
+    if (built && built.html === null) {
+      throw new TaskDependencyError('PREVIEW_BUILD_REQUIRED', 'A recognized application build is missing; source files were retained');
+    }
+    if (appRoot !== undefined && built) {
+      const previous = applications.get(appRoot);
+      if (previous && previous !== built.root) throw new TaskDependencyError('PREVIEW_SOURCE_CHANGED', 'Application changed during delivery preparation');
+      applications.set(appRoot, built.root);
+    }
+    if (!built?.html || roots.has(built.root)) continue;
+    roots.add(built.root);
+    const outputDirectory = appRoot === undefined ? built.root : path.posix.join(appRoot, 'dist');
+    outputDirectories.add(outputDirectory);
+    const captured = appRoot === undefined ? new Map<string, Buffer>()
+      : await captureApplicationBuildSources({ taskRoot: projectRoot, appRoot,
+          dependencies: metadata?.runtimeDependencies ?? [] }, built.root);
+    // The collected project files can already contain a previous build at this path.
+    for (let i = sourceEntries.length - 1; i >= 0; i--) {
+      const entry = sourceEntries[i];
+      const sourcePath = path.posix.join(archivePrefix, entry.relPath);
+      if (sourcePath.startsWith(`${outputDirectory}/`)) {
+        sourceEntries.splice(i, 1);
+        continue;
+      }
+      const content = captured.get(sourcePath);
+      if (content !== undefined) entry.content = content;
+    }
+    // Copy callers use the captured source rather than an earlier read made
+    // before preparation. This prevents a new build accompanying old source.
+    if (capturesForCopy) for (const [name, content] of captured) entries.push({ relPath: name, content, sourceInput: true });
+    const full = await resolveSafeReal(projectRoot, built.root);
+    const info = await lstat(path.join(projectRoot, built.root));
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Application build roots must be real task directories');
+    const first = entries.length;
+    await collectArchiveEntries(full, outputDirectory, entries, true);
+    const selected = entries.slice(first);
+    for (const entry of selected) {
+      entry.applicationBuild = true;
+      if (/\.html?$/i.test(entry.relPath)) {
+        entry.content = await resolveBuiltPreviewHtml(entry.relPath, await readFile(entry.fullPath, 'utf8'), async name =>
+          captured.has(name) ? captured.get(name)!.toString('utf8') : readText(name));
+      }
+    }
+    const receiptEntry = selected.find(entry => path.posix.basename(entry.relPath) === APPLICATION_BUILD_RECEIPT);
+    if (receiptEntry) {
+      const receipt = JSON.parse(await readFile(receiptEntry.fullPath, 'utf8'));
+      const prefix = path.posix.dirname(receiptEntry.relPath);
+      for (const file of receipt.files) {
+        const transformed = selected.find(entry => entry.relPath === path.posix.join(prefix, file.path));
+        if (transformed?.content !== undefined) {
+          const bytes = Buffer.from(transformed.content);
+          file.size = bytes.length; file.sha256 = createHash('sha256').update(bytes).digest('hex');
+        }
+      }
+      receiptEntry.content = JSON.stringify(receipt);
+    }
+  }
+  return { entries, outputDirectories };
+}
+
+/** Task copies retain the same prepared application without copying installed packages. */
+export async function copyPreparedApplicationBuilds(sourceDir, targetDir, sourceFiles, metadata, allowCompile = false) {
+  const { entries, outputDirectories } = await collectPreparedApplicationBuildEntries(
+    sourceDir, sourceFiles.map(file => file.name), metadata, { allowCompile },
+  );
+  // Copy routes have already copied visible files into the new task, including dist.
+  if (outputDirectories.size > 0) {
+    await mkdir(targetDir, { recursive: true });
+    const realTarget = await realpath(targetDir);
+    for (const outputDirectory of outputDirectories) {
+      const output = resolveSafe(realTarget, outputDirectory);
+      if (await resolveSafeReal(realTarget, outputDirectory) !== output) {
+        throw new Error('Application build destinations must not contain symlinks');
+      }
+      await rm(output, { recursive: true, force: true });
+    }
+  }
+  for (const entry of entries) {
+    const target = path.join(targetDir, entry.relPath);
+    await mkdir(path.dirname(target), { recursive: true });
+    const content = entry.content ?? await readFile(entry.fullPath);
+    await writeFile(target, content, { flag: entry.sourceInput ? 'w' : 'wx' });
+  }
+}
+
+/** Share source and its selected builds. Receivers acquire runtime resources
+ * using their own authority, rather than receiving an author's resource grant. */
+export async function prepareProjectPublicationFiles(projectsRoot, projectId, metadata, scratchRoot, options?) {
+  const dependencies = (metadata?.runtimeDependencies ?? []).filter(binding => binding.kind === 'runtime');
+  const preparesApplications = metadata?.applicationPreviewVersion === 1;
+  const preparesHtml = dependencies.length > 0 && dependencies.every(binding => binding.source);
+  if ((!preparesApplications && !preparesHtml) || metadata?.baseDir) return null;
+  const source = resolveProjectDir(projectsRoot, projectId, metadata);
+  const entries = [];
+  await collectArchiveEntries(source, '', entries);
+  if (dependencies.some(binding => !binding.source)) {
+    throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Shared runtime resources require a recoverable fixed source');
+  }
+  const { entries: runtimeEntries, authority } = await collectDependencyArchiveEntries(source, entries, dependencies,
+    options?.dependencyAccess, options?.recoverDependency);
+  const { entries: builds } = await collectPreparedApplicationBuildEntries(
+    source, entries.map(entry => entry.relPath), metadata, { sourceEntries: entries },
+  );
+  const previews = [];
+  if (preparesHtml) {
+    const assets = new Map([...entries, ...runtimeEntries].map(entry => [entry.relPath, entry]));
+    const runtimePaths = new Set(runtimeEntries.map(entry => entry.relPath));
+    const capture = async entry => {
+      const content = entry.content ?? await readFile(await resolveSafeReal(source, entry.relPath));
+      verifyDependencyBytes(entry.relPath, Buffer.from(content), dependencies);
+      entry.content = content;
+      return content;
+    };
+    for (const entry of entries) {
+      if (!/\.html?$/i.test(entry.relPath)) continue;
+      const html = (await capture(entry)).toString('utf8');
+      let usesRuntime = false;
+      try {
+        const preview = await bundleStandaloneHtml({
+          entryPath: entry.relPath,
+          html,
+          readAsset: async name => {
+            const asset = assets.get(name);
+            if (!asset) return null;
+            return {
+              mime: mimeFor(name),
+              size: asset.size,
+              read: async () => {
+                const content = Buffer.from(await capture(asset));
+                if (runtimePaths.has(name)) usesRuntime = true;
+                return content;
+              },
+            };
+          },
+        });
+        if (usesRuntime) {
+          previews.push({ relPath: workspaceOverviewPreparedHtmlPath(entry.relPath), content: preview.html });
+        }
+      } catch (error) {
+        if (!(error instanceof StandaloneHtmlExportError)) throw error;
+        // The ordinary source still publishes when a standalone preview cannot be prepared.
+      }
+    }
+  }
+  if (!preparesApplications && previews.length === 0) return null;
+  await mkdir(scratchRoot, { recursive: true });
+  const dir = await mkdtemp(path.join(scratchRoot, 'publication-'));
+  try {
+    for (const entry of [...entries, ...builds, ...previews]) {
+      const target = path.join(dir, entry.relPath);
+      await mkdir(path.dirname(target), { recursive: true });
+      const content = entry.content ?? await readFile(entry.fullPath);
+      await writeFile(target, content, { flag: 'wx' });
+      authority.assertIdentity();
+    }
+    await authority.recheck();
+    return { dir, check: authority.recheck, dispose: () => rm(dir, { recursive: true, force: true }) };
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+async function collectArchiveEntries(dir, relDir, out, preparedBuild = false) {
   let entries = [];
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -672,8 +934,8 @@ async function collectArchiveEntries(dir, relDir, out) {
     const rel = relDir ? `${relDir}/${e.name}` : e.name;
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (isIgnoredProjectDirName(e.name)) continue;
-      await collectArchiveEntries(full, rel, out);
+      if (!preparedBuild && isIgnoredProjectDirName(e.name)) continue;
+      await collectArchiveEntries(full, rel, out, preparedBuild);
       continue;
     }
     if (e.name.endsWith('.artifact.json')) continue;
@@ -913,15 +1175,22 @@ ${list(assetFiles)}
 `;
 }
 
-export async function readProjectFile(projectsRoot, projectId, name, metadata?) {
-  assertVisibleForImportedProject(name, metadata);
+export async function readProjectFile(projectsRoot, projectId, name, metadata?, dependencyAccess?) {
+  assertDependencyReadable(name, metadata?.runtimeDependencies);
+  if (!dependencyForPath(name, metadata?.runtimeDependencies)) assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
-  const buf = await readFile(file);
-  const st = await stat(file);
   const rootReal = await realpath(dir).catch(() => dir);
   const rel = toProjectPath(path.relative(rootReal, file));
+  assertDependencyReadable(rel, metadata?.runtimeDependencies);
+  const binding = dependencyForPath(rel, metadata?.runtimeDependencies);
+  const authority = await checkTaskDependencyAccess(binding ? [binding] : [], dependencyAccess);
+  const buf = await readFile(file);
+  await verifyApplicationBuildBytes(dir, rel, buf);
+  const st = await stat(file);
+  verifyDependencyBytes(rel, buf, metadata?.runtimeDependencies);
   const manifest = await readManifestForPath(dir, rel);
+  await authority.recheck();
   return {
     buffer: buf,
     name: rel,
@@ -937,13 +1206,21 @@ export async function readProjectFile(projectsRoot, projectId, name, metadata?) 
 
 // Like readProjectFile but skips loading the file content into memory.
 // Used by the media streaming endpoint so large video files are never buffered.
-export async function resolveProjectFilePath(projectsRoot, projectId, name, metadata?) {
-  assertVisibleForImportedProject(name, metadata);
+export async function resolveProjectFilePath(projectsRoot, projectId, name, metadata?, dependencyAccess?) {
+  assertDependencyReadable(name, metadata?.runtimeDependencies);
+  const dependency = dependencyForPath(name, metadata?.runtimeDependencies);
+  if (!dependency) assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
   const st = await stat(file);
   const rootReal = await realpath(dir).catch(() => dir);
   const rel = toProjectPath(path.relative(rootReal, file));
+  assertDependencyReadable(rel, metadata?.runtimeDependencies);
+  const binding = dependencyForPath(rel, metadata?.runtimeDependencies);
+  const authority = await checkTaskDependencyAccess(binding ? [binding] : [], dependencyAccess);
+  if (binding) verifyDependencyBytes(rel, await readFile(file), metadata?.runtimeDependencies);
+  if (rel.split('/').includes('.od-preview')) await verifyApplicationBuildBytes(dir, rel, await readFile(file));
+  await authority.recheck();
   return {
     filePath: file,
     name: rel,
@@ -962,10 +1239,12 @@ export async function writeProjectFile(
   { overwrite = true, artifactManifest = null } = {},
   metadata?,
 ) {
+  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = await ensureProject(projectsRoot, projectId, metadata);
   const safeName = sanitizePath(name);
   const target = await resolveSafeReal(dir, safeName);
+  await assertResolvedDependencyWritable(dir, target, metadata);
   body = normalizeArtifactRuntimeImports(safeName, body);
   if (!overwrite) {
     try {
@@ -1146,14 +1425,23 @@ function parseManifest(raw) {
 }
 
 export async function deleteProjectFile(projectsRoot, projectId, name, metadata?) {
+  assertDependencyWritable(name, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(name, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   const file = await resolveSafeReal(dir, name);
+  await assertResolvedDependencyWritable(dir, file, metadata);
   await unlink(file);
-  await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
+  await stageProjectGitWorktreeOutput(
+    projectsRoot,
+    projectId,
+    metadata,
+    { includeDeletions: true },
+  );
 }
 
 export async function renameProjectFile(projectsRoot, projectId, fromName, toName, metadata?) {
+  assertDependencyWritable(fromName, metadata?.runtimeDependencies);
+  assertDependencyWritable(toName, metadata?.runtimeDependencies);
   assertVisibleForImportedProject(fromName, metadata);
   assertVisibleForImportedProject(toName, metadata);
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
@@ -1170,6 +1458,7 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     throw err;
   }
   const source = await resolveSafeReal(dir, oldName);
+  await assertResolvedDependencyWritable(dir, source, metadata);
   const sourceStat = await stat(source);
   if (!sourceStat.isFile()) {
     const err = new Error('source is not a regular file');
@@ -1196,6 +1485,7 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
   }
 
   const target = await resolveSafeReal(dir, newName);
+  await assertResolvedDependencyWritable(dir, target, metadata);
   const targetPath = source === target ? resolveSafe(dir, newName) : target;
 
   if (source !== target) {
@@ -1220,6 +1510,7 @@ export async function renameProjectFile(projectsRoot, projectId, fromName, toNam
     projectsRoot,
     projectId,
     metadata,
+    { includeDeletions: true },
   );
 
   const st = await stat(targetPath);
@@ -1252,9 +1543,14 @@ async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
 
 async function hasProjectGitWorktreeChanges(
   worktreeRoot: string,
-  outputDir: string,
+  relativeOutputDir: string,
 ): Promise<boolean> {
-  const { stdout } = await execFileAsync('git', ['status', '--porcelain', '--', outputDir], {
+  const { stdout } = await execFileAsync('git', [
+    'status',
+    '--porcelain',
+    '--',
+    ...projectGitOutputPathspec(relativeOutputDir),
+  ], {
     cwd: worktreeRoot,
     timeout: PROJECT_GIT_STAGE_TIMEOUT_MS,
     windowsHide: true,
@@ -1262,10 +1558,11 @@ async function hasProjectGitWorktreeChanges(
   return stdout.trim().length > 0;
 }
 
-async function stageProjectGitWorktreeOutput(
+export async function stageProjectGitWorktreeOutput(
   projectsRoot: string,
   projectId: string,
   metadata: unknown,
+  options: { includeDeletions?: boolean } = {},
 ): Promise<void> {
   if (!usesProjectGitWorktree(metadata)) return;
 
@@ -1289,7 +1586,12 @@ async function stageProjectGitWorktreeOutput(
     await execFileAsync(
       'git',
       [
-        'add', '--all', '--', relativeOutputDir,
+        // Agents often clean up before producing the next revision. Do not turn
+        // that accidental output deletion into an intentional staged deletion;
+        // explicit daemon delete/rename APIs opt in.
+        'add', options.includeDeletions ? '--all' : '--no-all',
+        '--',
+        ...projectGitOutputPathspec(relativeOutputDir),
       ],
       {
         cwd: worktreeRoot,
@@ -1700,7 +2002,11 @@ async function resolveExistingPrefix(p) {
 
 export function sanitizePath(raw) {
   const normalized = validateProjectPath(raw);
-  return normalized.split('/').map(sanitizeName).join('/');
+  // Only the explicit platform process namespace survives leading-dot
+  // sanitization. Ordinary uploaded names retain their existing behavior.
+  return normalized.split('/').map((segment, index) =>
+    index === 0 && segment === TASK_PROCESS_DIRECTORY ? segment : sanitizeName(segment),
+  ).join('/');
 }
 
 export function validateProjectPath(raw) {

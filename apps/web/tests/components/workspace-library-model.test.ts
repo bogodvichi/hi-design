@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  importLibraryFiles, libraryFile, moveLibraryItems, restoreLibraryItems, LIBRARY_MAX_BYTES,
+  importLibraryFiles, libraryFile, moveLibraryItems, LIBRARY_MAX_BYTES,
   type WorkspaceLibraryItem,
 } from '../../src/components/workspace-library-model';
 
@@ -52,14 +52,6 @@ describe('project library file operations', () => {
     expect((moveLibraryItems(rows, ['c'], 'b') as WorkspaceLibraryItem[]).find(row => row.id === 'c')?.parentId).toBe('b');
     expect(Array.isArray(moveLibraryItems(rows, ['c', 'd'], null))).toBe(true);
     expect((moveLibraryItems(rows, ['b'], null) as WorkspaceLibraryItem[]).find(row => row.id === 'b')?.parentId).toBeNull();
-  });
-
-  it('recovers ancestors and refuses a recovery that would overwrite a replacement file', () => {
-    const rows = [item('a', 'Research'), item('b', 'Notes', 'a'), item('c', 'Brief.md', 'b', 'document')].map(row => ({ ...row, deletedAt: 100 }));
-    const recovered = restoreLibraryItems(rows, ['c']) as WorkspaceLibraryItem[];
-    expect(recovered.every(row => !row.deletedAt)).toBe(true);
-    expect(restoreLibraryItems([...rows, item('d', 'brief.md', 'b', 'document')], ['c'])).toBe('duplicate');
-    expect(rows.every(row => row.deletedAt === 100)).toBe(true);
   });
 
   it('preserves nesting when moving a selected folder together with its selected children', () => {

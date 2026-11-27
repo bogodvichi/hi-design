@@ -139,7 +139,23 @@ export function runWorkspaceIdentity(
   persistedProjectWorkspaceId: string | null | undefined,
 ): WorkspaceCollabContext | null {
   const resolved = projectWorkspaceContext(state.scope);
-  if (resolved) return resolved;
+  if (resolved) {
+    // The local task scope uses a generic member role for team memberships.
+    // Keep the directory role when the task confirms that exact membership.
+    if (
+      resolved.workspaceType === 'team'
+      && resolved.role === 'member'
+      && caller?.workspaceType === 'team'
+      && caller.role !== 'guest'
+      && caller.workspaceId === resolved.workspaceId
+      && caller.workspaceId === persistedProjectWorkspaceId
+      && caller.workspaceMemberId === resolved.workspaceMemberId
+      && caller.memberStatus === 'active'
+      && resolved.memberStatus === 'active'
+      && caller.lifecycleState === resolved.lifecycleState
+    ) return caller;
+    return resolved;
+  }
   const callerAuthority = projectWorkspaceAuthority(caller);
   const exactBoundCaller =
     caller
@@ -186,6 +202,7 @@ export function projectWorkspaceScopeAuthorizesAmr(
 export class ProjectWorkspaceScopeFetchError extends Error {
   constructor(
     readonly failure: NonNullable<ProjectWorkspaceScopeState['failure']>,
+    readonly status?: number,
   ) {
     super(`project workspace scope ${failure}`);
     this.name = 'ProjectWorkspaceScopeFetchError';
@@ -209,7 +226,7 @@ function validScopeForProject(
   );
 }
 
-async function fetchProjectWorkspaceScope(
+export async function fetchProjectWorkspaceScope(
   projectId: string,
   signal: AbortSignal,
   options?: {
@@ -256,6 +273,7 @@ async function fetchProjectWorkspaceScope(
             : response.status === 403
               ? 'forbidden'
               : 'unavailable',
+          response.status,
         );
       }
       const body = (await response.json()) as ProjectWorkspaceScopeResponse;

@@ -759,6 +759,7 @@ interface Props {
   byokSpeechVoice?: string;
   onChangeByokSpeechVoice?: (voice: string) => void;
   composerFooterAccessory?: ReactNode;
+  composerWorkingDirRowAccessory?: ReactNode;
   // Slot rendered next to the composer's "+" menu (e.g. the working-dir pill).
   composerLeadingAccessory?: ReactNode;
   // Forwarded straight to the chat composer's mid-chat design-system
@@ -1068,6 +1069,7 @@ export function ChatPane({
   onChangeByokSpeechVoice,
   composerLeadingAccessory,
   composerFooterAccessory,
+  composerWorkingDirRowAccessory,
   currentDesignSystemId,
   onActiveDesignSystemChange,
   onShowToast,
@@ -1125,7 +1127,9 @@ export function ChatPane({
     queuedItems.length,
     streaming,
   ]);
-  const gitBranchLocked = conversationStarted || activeConversationHasActivity;
+  const gitBranchLocked = conversationStarted
+    || activeConversationHasActivity
+    || projectMetadata?.defaultGitBranch?.worktreeState === 'active';
   const [inlineAmrLoginStatus, setInlineAmrLoginStatus] =
     useState<VelaLoginStatus | null>(null);
   const amrAuthRetrySignedOutWitnessRef =
@@ -2576,6 +2580,7 @@ export function ChatPane({
       onProjectSkillChange={onProjectSkillChange}
       pinnedPluginId={activePluginSnapshot?.pluginId ?? null}
       footerAccessory={composerFooterAccessory}
+      workingDirRowAccessory={composerWorkingDirRowAccessory}
       leadingAccessory={composerLeadingAccessory}
       onShowToast={onShowToast}
     />

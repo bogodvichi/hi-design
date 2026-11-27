@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
 import { isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
 import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
+import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
+import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -254,7 +255,7 @@ const PROJECT_STRING_FLAGS = new Set([
   'daemon-url', 'name', 'skill', 'plugin', 'metadata-json',
   'pending-prompt', 'project', 'conversation', 'message', 'prompt',
   'prompt-file', 'task-execution', 'path', 'dir', 'as', 'url',
-  'client-request-id',
+  'client-request-id', 'description',
   'agent', 'model', 'service-tier', 'snapshot-id', 'inputs', 'grant-caps', 'editor',
   'title', 'label', 'against', 'seed-from', 'fork-after', 'mode',
   'source',
@@ -390,6 +391,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 ]);
 
 const SUBCOMMAND_MAP = {
+  'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
   auth: runAuth,
   agent: runAgent,
   artifacts: runArtifacts,
@@ -433,8 +435,8 @@ const SUBCOMMAND_MAP = {
   doctor: runDoctor,
   config: runConfig,
   models: runModelConnections,
-  'project-overview': args => runWorkspaceOverviewCli(args, libraryDaemonUrl),
   library: runLibrary,
+  'project-overview': args => runWorkspaceOverviewCli(args, libraryDaemonUrl),
   'project-library': args => runWorkspaceLibraryCli(args, libraryDaemonUrl),
  figma: runFigma,
  'shared-space': runSharedSpace,
@@ -1107,7 +1109,8 @@ function printRootHelp() {
   od [--port <n>] [--host <addr>] [--no-open]
       Start the local daemon and open the web UI.
 
-  od project-overview <list|sources|save|preview> --workspace <id> [--json]
+  od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
+  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 
@@ -7431,6 +7434,18 @@ async function runProject(args) {
                     [--prompt "<text>" | --prompt-file <path|->] [--json]
   od project duplicate <id> [--name "<title>"] [--json]
                     Duplicate a project and copy its Design Files.
+  od project git pull <id> [--json]
+                    Fetch the task's selected upstream branch.
+  od project git commit <id> --message "<text>" [--json]
+                    Stage and commit task outputs without pushing.
+  od project git push <id> [--json]
+                    Push the committed task branch without creating a merge request.
+  od project git mr <id> --description "<text>" [--json]
+                    Ensure the task branch is pushed and create a merge request.
+  od project git mr-check <id> [--json]
+                    Check whether committed task outputs can be merged.
+  od project git commit-message <id> [--json]
+                    Draft a commit message from managed output changes.
   od project import <baseDir> [--name "<title>"]
   od project import-folder <path> [--name "<title>"] [--skill <id>] [--json]
   od project list                         List projects.
@@ -7481,6 +7496,68 @@ Common options:
   const explicitWorkspaceHeaders = workspaceHeadersFromExplicitFlags(flags);
   const workspaceHeaders = explicitWorkspaceHeaders ?? {};
   switch (sub) {
+    case 'git': {
+      const action = rest[0];
+      const projectId = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
+      const gitPath = projectId
+        ? `/api/projects/${encodeURIComponent(projectId)}/git/${action}`
+        : null;
+      if (
+        !projectId
+        || (
+          action !== 'pull'
+          && action !== 'commit'
+          && action !== 'push'
+          && action !== 'mr'
+          && action !== 'mr-check'
+          && action !== 'commit-message'
+        )
+        || !gitPath
+      ) {
+        console.error(
+          'Usage: od project git <pull|commit|push|mr|mr-check|commit-message> <id>'
+          + (action === 'commit' ? ' --message "<text>"' : '')
+          + (action === 'mr' ? ' --description "<text>"' : '') + ' [--json]',
+        );
+        process.exit(2);
+      }
+      if (action === 'commit' && !(typeof flags.message === 'string' && flags.message.trim())) {
+        console.error('Usage: od project git commit <id> --message "<text>" [--json]');
+        process.exit(2);
+      }
+      if (action === 'mr' && !(typeof flags.description === 'string' && flags.description.trim())) {
+        console.error('Usage: od project git mr <id> --description "<text>" [--json]');
+        process.exit(2);
+      }
+      const data = await postJsonToDaemon(
+        base,
+        gitPath,
+        action === 'commit'
+          ? { message: String(flags.message).trim() }
+          : action === 'mr'
+            ? { description: String(flags.description).trim() }
+            : {},
+        workspaceHeaders,
+      );
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      if (action === 'pull') {
+        console.log(`[project] fetched ${data.selectedBranch} at ${data.upstreamCommit} for ${projectId}`);
+      } else if (action === 'commit') {
+        console.log(`[project] committed ${data.changedFiles} files at ${data.commit}`);
+      } else if (action === 'push') {
+        console.log(`[project] pushed ${data.branch} at ${data.commit}`);
+      } else if (action === 'mr-check') {
+        console.log(`[project] MR readiness: ${data.state}`);
+      } else if (action === 'commit-message') {
+        console.log(data.content);
+      } else {
+        console.log(
+          `[project] MR ${data.mergeRequestCreated ? 'created' : 'pushed'} `
+          + `${data.branch} -> ${data.selectedBranch}${data.mergeRequestUrl ? `: ${data.mergeRequestUrl}` : ''}`,
+        );
+      }
+      return;
+    }
     case 'set-skill': {
       const [projectId, skillId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
       if (!projectId || !skillId || Boolean(flags['skill-workspace']) !== Boolean(flags['skill-member'])) {
@@ -8673,7 +8750,23 @@ async function runFiles(args) {
   if (args.length === 0 || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
   od files list   <projectId>                  List files in a project.
+  od files dependencies <taskId>              List pinned runtime resources and staged candidates.
+  od files context <taskId> --prompt-file <path|-> [--json]
+                                               Acquire, browse or read external Skill knowledge without local paths.
+      Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
+      Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
+      Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
+  od files acquire-dependency <taskId> --prompt-file <path|-> [--json]
+                                               Prepare fixed runtime files and return their immutable reference root.
+      JSON: {source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",revision:"<40-character commit>"},files:["path/to/runtime.js"]}
+      Static JSON: {source:{provider:"static-web",baseUrl:"https://<approved-static-host>/<directory>"},files:["runtime.js","fonts/icons.woff"]}
+  od files bind-dependency <taskId> <root>     Bind an existing staged Skill or runtime resource without copying it.
+                                               Runtime roots require --prompt-file <path|-> with JSON {files:[...]}.
+  od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
+  od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
+  od files preview-vue <projectId> <entry.html>
+                                               Compile a Vue preview. Use --json to include source mappings.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8712,6 +8805,89 @@ Common options:
   const workspaceHeaders =
     workspaceHeadersFromExplicitFlags(flags) ?? {};
   switch (sub) {
+    case 'context': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files context <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request = safeReadJsonFile(flags['prompt-file']);
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/context`, {
+        method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'context-unavailable');
+      const result = await response.json();
+      // The subcommand dispatcher exits explicitly. Drain long UTF-8 output
+      // before it exits, including when this command is piped into a parser.
+      const output = !flags.json && result.operation === 'read' ? result.content + '\n' : JSON.stringify(result, null, 2) + '\n';
+      await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
+      return;
+    }
+    case 'preview': {
+      const [taskId, file] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || !file) {
+        console.error('Usage: od files preview <taskId> <relpath> [--json]');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/preview-url?${new URLSearchParams({ file, runtime: 'application' })}`, { headers: workspaceHeaders });
+      if (!response.ok) return structuredHttpFailure(response, 'preview-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      console.log(new URL(result.application?.url ?? result.url, base).href);
+      return;
+    }
+    case 'acquire-dependency': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files acquire-dependency <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request = safeReadJsonFile(flags['prompt-file']);
+      if (!request || !request.source || !Array.isArray(request.files) || !request.files.length || request.files.some(file => typeof file !== 'string')) {
+        console.error('Expected --prompt-file JSON {source:{provider,...},files:["relative/runtime/file",...]}');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/dependencies/acquire`, {
+        method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'dependency-unavailable');
+      const result = await response.json();
+      if (flags.json) {
+        await new Promise<void>((resolve, reject) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? reject(error) : resolve()));
+        return;
+      }
+      console.log(result.dependency.root);
+      return;
+    }
+    case 'dependencies':
+    case 'bind-dependency':
+    case 'unbind-dependency': {
+      const [taskId, value] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || (sub !== 'dependencies' && !value)) {
+        console.error(`Usage: od files ${sub} <taskId>${sub === 'dependencies' ? '' : ' <root-or-id>'} [--json]`);
+        process.exit(2);
+      }
+      const method = sub === 'dependencies' ? 'GET' : sub === 'bind-dependency' ? 'POST' : 'DELETE';
+      let selection;
+      if (method === 'POST' && typeof flags['prompt-file'] === 'string') {
+        selection = safeReadJsonFile(flags['prompt-file']);
+        if (!selection || !Array.isArray(selection.files) || selection.files.some((file) => typeof file !== 'string')) {
+          console.error('Expected --prompt-file JSON {files:["relative/runtime/file", ...]}');
+          process.exit(2);
+        }
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/dependencies`, {
+        method,
+        headers: { ...workspaceHeaders, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(method === 'POST' ? { root: value, ...(selection ? { files: selection.files } : {}) } : { id: value }) }),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'dependency-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      for (const binding of result.dependencies ?? []) console.log(`${binding.id}\t${binding.digest}\t${binding.files.length} files`);
+      if (sub === 'dependencies') for (const root of result.stagedRoots ?? []) console.log(`staged\t${root}`);
+      return;
+    }
     case 'list': {
       const id = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
       if (!id) {
@@ -8726,6 +8902,22 @@ Common options:
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       const files = Array.isArray(data?.files) ? data.files : [];
       for (const f of files) console.log(`${f.size}\t${f.name ?? f.path}`);
+      return;
+    }
+    case 'preview-vue': {
+      const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!id || !entry) {
+        console.error('Usage: od files preview-vue <projectId> <entry.html> [--json]');
+        process.exit(2);
+      }
+      const query = new URLSearchParams({ file: entry });
+      const resp = await fetch(`${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue?${query}`, { headers: workspaceHeaders });
+      if (!resp.ok) return structuredHttpFailure(resp);
+      const data = await resp.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      if (data?.html) return process.stdout.write(data.html);
+      console.error('The entry does not contain a Vue project.');
+      process.exitCode = 1;
       return;
     }
     case 'read': {

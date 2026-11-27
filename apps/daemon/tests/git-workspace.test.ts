@@ -9,8 +9,10 @@ import type { ProjectMetadata } from '@open-design/contracts';
 
 import {
   activateProjectGitWorktreeSelection,
+  getProjectGitMergeRequestReadiness,
   prepareProjectGitWorktree,
-  resolveDefaultGitCacheDir,
+  PROJECT_GIT_TASK_BRANCH_PREFIX,
+  renderProjectGitWorktreeHint,
   settlePulledProjectGitWorktree,
 } from '../src/git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../src/projects.js';
@@ -34,6 +36,17 @@ function branchMetadata(
     defaultGitBranch: {
       repositoryUrl,
       branch,
+    },
+  } as unknown as ProjectMetadata;
+}
+
+function pendingMetadata(branch: string, repositoryUrl: string): ProjectMetadata {
+  return {
+    kind: 'prototype',
+    defaultGitBranch: {
+      repositoryUrl,
+      branch,
+      worktreeState: 'pending',
     },
   } as unknown as ProjectMetadata;
 }
@@ -92,266 +105,157 @@ async function currentBranch(dir: string): Promise<string> {
   return git(['rev-parse', '--abbrev-ref', 'HEAD'], dir);
 }
 
-describe('resolveDefaultGitCacheDir', () => {
-  it('resolves a repository-scoped bare cache directory', () => {
-    const metadata = branchMetadata('main');
-    const expected = resolveDefaultGitCacheDir(metadata, 'C:\\oda-data\\root');
-    expect(expected).toMatch(/^C:\\oda-data\\root\\git-cache\\[0-9a-f]{64}\.git$/);
-    expect(expected).toBe(resolveDefaultGitCacheDir(branchMetadata('feature/x'), 'C:\\oda-data\\root'));
-  });
-
-  it('requires a repository URL and branch', () => {
-    expect(resolveDefaultGitCacheDir({
-      kind: 'prototype',
-      defaultGitBranch: {
-        repositoryUrl: '',
-        branch: 'main',
-      },
-    } as unknown as ProjectMetadata, '/data/root')).toBeNull();
-    expect(resolveDefaultGitCacheDir({
-      kind: 'prototype',
-      defaultGitBranch: {
-        repositoryUrl: 'https://example.com/team/repo.git',
-        branch: '',
-      },
-    } as unknown as ProjectMetadata, '/data/root')).toBeNull();
-    expect(resolveDefaultGitCacheDir({
-      kind: 'prototype',
-    } as unknown as ProjectMetadata, '/data/root')).toBeNull();
-  });
-});
-
 describe('prepareProjectGitWorktree', () => {
-  it('defers legacy output and Git attachment until pending activation', { timeout: 120_000 }, async () => {
+  it('creates a project-local sparse partial clone after pending activation', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pending');
-    const projectId = 'git-worktree-pending';
+    const projectId = 'git-workspace-pending';
     const worktreeRoot = path.join(projectsRoot, projectId);
     const targetDir = path.join(worktreeRoot, '.hidesign', projectId);
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
     await mkdir(worktreeRoot, { recursive: true });
     await writeFile(path.join(worktreeRoot, 'legacy-output.md'), 'legacy\n', 'utf8');
 
     const activeMetadata = await activateProjectGitWorktreeSelection({
-      metadata: {
-        ...branchMetadata('feature/pending', remoteDir),
-        defaultGitBranch: {
-          repositoryUrl: remoteDir,
-          branch: 'feature/pending',
-          worktreeState: 'pending',
-        },
-      } as unknown as ProjectMetadata,
+      metadata: pendingMetadata('feature/pending', remoteDir),
       projectId,
       projectsRoot,
       dataDir,
     });
 
     expect(activeMetadata.defaultGitBranch?.worktreeState).toBe('active');
-    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
-    expect(await currentBranch(worktreeRoot)).toBe(`hidesign/${projectId}`);
+    expect((await stat(path.join(worktreeRoot, '.git'))).isDirectory()).toBe(true);
+    expect((await readdir(worktreeRoot)).sort()).toEqual(['.git', '.hidesign']);
+    expect(await currentBranch(worktreeRoot)).toBe(taskBranch);
+    expect(await git(['config', 'remote.origin.partialclonefilter'], worktreeRoot)).toBe('blob:none');
+    expect(await git(['config', 'remote.origin.fetch'], worktreeRoot)).toContain('refs/heads/feature/pending');
+    expect(await git(['config', 'od.repositoryUrl'], worktreeRoot)).toBe(remoteDir);
+    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/pending');
+    expect(await git(['sparse-checkout', 'list'], worktreeRoot)).toBe(`/.hidesign/${projectId}/`);
+    expect(await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], worktreeRoot))
+      .toBe('origin/feature/pending');
     expect((await stat(path.join(targetDir, 'legacy-output.md'))).isFile()).toBe(true);
     expect(await git(['status', '--porcelain'], worktreeRoot))
-      .toContain('.hidesign/git-worktree-pending/legacy-output.md');
+      .toContain(`.hidesign/${projectId}/legacy-output.md`);
   });
 
-  it('attaches managed task directories to an on-demand bare cache', { timeout: 120_000 }, async () => {
+  it('reuses an active workspace without cloning again', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/one');
     await pushBranch(seedDir, 'feature/two');
+    const projectId = 'git-workspace-managed';
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
 
-    const metadata = branchMetadata('feature/one', remoteDir);
-    const cacheDir = resolveDefaultGitCacheDir(metadata, dataDir);
     const first = await prepareProjectGitWorktree({
-      metadata,
-      projectId: 'git-worktree-managed',
+      metadata: branchMetadata('feature/one', remoteDir),
+      projectId,
       projectsRoot,
       dataDir,
     });
-    const worktreeRoot = path.join(projectsRoot, 'git-worktree-managed');
-    const targetDir = path.join(worktreeRoot, '.hidesign', 'git-worktree-managed');
-
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    const targetDir = path.join(worktreeRoot, '.hidesign', projectId);
     expect(first).toEqual({
-      cacheDir,
+      gitDir: path.join(worktreeRoot, '.git'),
       worktreeRoot,
       targetDir,
-      branch: 'hidesign/git-worktree-managed',
+      branch: taskBranch,
       selectedBranch: 'feature/one',
       worktreeCreated: true,
     });
-    expect(await git(['rev-parse', '--is-bare-repository'], cacheDir!)).toBe('true');
-    expect(await git(['config', 'remote.origin.partialclonefilter'], cacheDir!)).toBe('blob:none');
-    expect(await currentBranch(worktreeRoot)).toBe('hidesign/git-worktree-managed');
-    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/one');
-    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
-    expect((await readdir(worktreeRoot, { withFileTypes: true })).map((entry) => entry.name).sort())
-      .toEqual(['.git', '.hidesign']);
-    expect(await git(['status', '--porcelain'], worktreeRoot)).toBe('');
-    expect(await git(['sparse-checkout', 'list'], worktreeRoot))
-      .toBe('/.hidesign/git-worktree-managed/');
 
     const second = await prepareProjectGitWorktree({
-      metadata,
-      projectId: 'git-worktree-managed',
+      metadata: branchMetadata('feature/one', remoteDir),
+      projectId,
       projectsRoot,
       dataDir,
     });
     expect(second).toEqual({
-      cacheDir,
+      gitDir: path.join(worktreeRoot, '.git'),
       worktreeRoot,
       targetDir,
-      branch: 'hidesign/git-worktree-managed',
+      branch: taskBranch,
       selectedBranch: 'feature/one',
       worktreeCreated: false,
     });
 
+    const otherTaskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_other-task`;
     const third = await prepareProjectGitWorktree({
       metadata: branchMetadata('feature/two', remoteDir),
-      projectId: 'git-worktree-second-branch',
+      projectId: 'other-task',
       projectsRoot,
       dataDir,
     });
-    expect(third).toMatchObject({
-      cacheDir,
-      branch: 'hidesign/git-worktree-second-branch',
-      selectedBranch: 'feature/two',
-      worktreeCreated: true,
-    });
-    expect(await currentBranch(third!.worktreeRoot)).toBe('hidesign/git-worktree-second-branch');
+    expect(third?.branch).toBe(otherTaskBranch);
+    expect(await currentBranch(third!.worktreeRoot)).toBe(otherTaskBranch);
   });
 
-  it('migrates the legacy task branch name without dropping its head', { timeout: 120_000 }, async () => {
+  it('shares upstream objects through the daemon-owned object cache', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/legacy-name');
-    const projectId = 'git-worktree-legacy';
-    const metadata = branchMetadata('feature/legacy-name', remoteDir);
-    const cacheDir = resolveDefaultGitCacheDir(metadata, dataDir);
+    await pushBranch(seedDir, 'feature/shared');
 
-    const initial = await prepareProjectGitWorktree({
-      metadata,
-      projectId,
+    const first = await prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/shared', remoteDir),
+      projectId: 'git-workspace-cache-first',
       projectsRoot,
       dataDir,
     });
-    await writeFile(path.join(initial!.targetDir, 'legacy-output.md'), 'legacy\n', 'utf8');
-    await git(['add', '.'], initial!.worktreeRoot);
-    await git(['commit', '-m', 'legacy task output'], initial!.worktreeRoot);
-    await git(
-      ['branch', '-m', `hidesign/${projectId}`, `hideisgn/${projectId}`],
-      cacheDir!,
+    const cacheRoot = path.join(dataDir, 'git-object-cache');
+    const cacheEntries = await readdir(cacheRoot);
+    expect(cacheEntries).toHaveLength(1);
+    const cachePath = path.join(cacheRoot, cacheEntries[0]!);
+    expect(await git(['rev-parse', '--is-bare-repository'], cachePath)).toBe('true');
+    expect(await git(['config', 'remote.origin.url'], cachePath)).toBe(remoteDir);
+
+    const second = await prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/shared', remoteDir.replace(/\.git$/u, '')),
+      projectId: 'git-workspace-cache-second',
+      projectsRoot,
+      dataDir,
+    });
+    const alternates = await readFile(
+      path.join(second!.gitDir, 'objects', 'info', 'alternates'),
+      'utf8',
     );
+    expect(alternates).toContain(
+      path.resolve(cachePath).replaceAll('\\', '/'),
+    );
+    expect(await currentBranch(second!.worktreeRoot))
+      .toBe(`${PROJECT_GIT_TASK_BRANCH_PREFIX}_git-workspace-cache-second`);
+    expect(first?.worktreeCreated).toBe(true);
+    expect(second?.worktreeCreated).toBe(true);
+  });
 
-    const migrated = await prepareProjectGitWorktree({
-      metadata,
+  it('does not adopt an unmanaged repository or unmanaged root files', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/foreign');
+    const projectId = 'git-workspace-foreign';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    await mkdir(worktreeRoot, { recursive: true });
+    await git(['init', '-b', 'master'], worktreeRoot);
+    await git(['config', 'user.name', 'Test User'], worktreeRoot);
+    await git(['config', 'user.email', 'test@example.com'], worktreeRoot);
+    await git(['commit', '--allow-empty', '-m', 'unmanaged'], worktreeRoot);
+    await writeFile(path.join(worktreeRoot, 'owner-file.md'), 'owner\n', 'utf8');
+
+    await expect(prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/foreign', remoteDir),
       projectId,
       projectsRoot,
       dataDir,
-    });
-
-    expect(migrated).toMatchObject({
-      branch: `hidesign/${projectId}`,
-      selectedBranch: 'feature/legacy-name',
-    });
-    expect(await currentBranch(initial!.worktreeRoot)).toBe(`hidesign/${projectId}`);
-    await expect(git(['rev-parse', '--quiet', '--verify', `refs/heads/hideisgn/${projectId}`], cacheDir!))
-      .rejects.toThrow();
-    expect(await git(['rev-parse', `refs/heads/hidesign/${projectId}`], cacheDir!))
-      .toBe(await git(['rev-parse', 'HEAD'], initial!.worktreeRoot));
-  });
-
-  it('ignores a parent repository when the task root has no own .git', { timeout: 120_000 }, async () => {
-    const root = await makeDataRoot();
-    const outerDir = path.join(root, 'outer');
-    const dataDir = path.join(outerDir, 'data');
-    const projectsRoot = path.join(dataDir, 'projects');
-    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/nested');
-    await makeRepository(outerDir);
-    await writeFile(path.join(outerDir, '.gitignore'), '/data/\n', 'utf8');
-    await git(['add', '.gitignore'], outerDir);
-    await git(['commit', '-m', 'ignore data'], outerDir);
-
-    const result = await prepareProjectGitWorktree({
-      metadata: branchMetadata('feature/nested', remoteDir),
-      projectId: 'git-worktree-nested',
-      projectsRoot,
-      dataDir,
-    });
-
-    expect(result).toMatchObject({
-      worktreeRoot: path.join(projectsRoot, 'git-worktree-nested'),
-      targetDir: path.join(
-        projectsRoot,
-        'git-worktree-nested',
-        '.hidesign',
-        'git-worktree-nested',
-      ),
-      selectedBranch: 'feature/nested',
-    });
-    expect(await currentBranch(result!.worktreeRoot)).toBe('hidesign/git-worktree-nested');
-    expect(path.normalize(await git(['rev-parse', '--show-toplevel'], result!.worktreeRoot)))
-      .toBe(path.normalize(result!.worktreeRoot));
-  });
-
-  it('materializes a remote-only branch as a tracked local branch', { timeout: 120_000 }, async () => {
-    const root = await makeDataRoot();
-    const dataDir = path.join(root, 'data');
-    const projectsRoot = path.join(dataDir, 'projects');
-    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/remote');
-
-    const result = await prepareProjectGitWorktree({
-      metadata: branchMetadata('feature/remote', remoteDir),
-      projectId: 'git-worktree-remote-only',
-      projectsRoot,
-      dataDir,
-    });
-
-    expect(result).toMatchObject({
-      branch: 'hidesign/git-worktree-remote-only',
-      selectedBranch: 'feature/remote',
-      worktreeCreated: true,
-    });
-    expect(await currentBranch(result!.worktreeRoot)).toBe('hidesign/git-worktree-remote-only');
-    expect(await git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], result!.worktreeRoot))
-      .toBe('origin/feature/remote');
-  });
-
-  it('attaches an explicitly configured project location without importing its root', { timeout: 120_000 }, async () => {
-    const root = await makeDataRoot();
-    const dataDir = path.join(root, 'data');
-    const projectsRoot = path.join(dataDir, 'projects');
-    const projectDir = path.join(dataDir, 'locations', 'configured-task');
-    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/location');
-    await mkdir(projectDir, { recursive: true });
-
-    const result = await prepareProjectGitWorktree({
-      metadata: {
-        ...branchMetadata('feature/location', remoteDir),
-        baseDir: projectDir,
-        importedFrom: 'project-location',
-      } as unknown as ProjectMetadata,
-      projectId: 'git-worktree-location',
-      projectsRoot,
-      dataDir,
-    });
-
-    expect(result).toMatchObject({
-      worktreeRoot: projectDir,
-      targetDir: path.join(projectDir, '.hidesign', 'git-worktree-location'),
-      branch: 'hidesign/git-worktree-location',
-      selectedBranch: 'feature/location',
-      worktreeCreated: true,
-    });
-    expect(await currentBranch(projectDir)).toBe('hidesign/git-worktree-location');
+    })).rejects.toThrow('task directory belongs to a different git repository');
+    expect(await currentBranch(worktreeRoot)).toBe('master');
   });
 
   it('settles cloud-pulled content into the isolated output directory', { timeout: 120_000 }, async () => {
@@ -360,14 +264,13 @@ describe('prepareProjectGitWorktree', () => {
     const projectsRoot = path.join(dataDir, 'projects');
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pulled');
-    const projectId = 'git-worktree-pulled';
-    const metadata = branchMetadata('feature/pulled', remoteDir);
+    const projectId = 'git-workspace-pulled';
     const worktreeRoot = path.join(projectsRoot, projectId);
     await mkdir(worktreeRoot, { recursive: true });
     await writeFile(path.join(worktreeRoot, 'PULLED.md'), 'pulled\n', 'utf8');
 
     const result = await settlePulledProjectGitWorktree({
-      metadata,
+      metadata: branchMetadata('feature/pulled', remoteDir),
       projectId,
       projectsRoot,
       dataDir,
@@ -376,152 +279,61 @@ describe('prepareProjectGitWorktree', () => {
     expect(result).toMatchObject({
       worktreeRoot,
       targetDir: path.join(worktreeRoot, '.hidesign', projectId),
-      branch: `hidesign/${projectId}`,
+      branch: `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`,
       selectedBranch: 'feature/pulled',
     });
     await expect(stat(path.join(worktreeRoot, 'PULLED.md'))).rejects.toMatchObject({
       code: 'ENOENT',
     });
     expect((await stat(path.join(result!.targetDir, 'PULLED.md'))).isFile()).toBe(true);
-    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect((await stat(path.join(worktreeRoot, '.git'))).isDirectory()).toBe(true);
   });
 
-  it('replaces stale pulled Git metadata before settling cloud content', { timeout: 120_000 }, async () => {
-    const root = await makeDataRoot();
-    const dataDir = path.join(root, 'data');
-    const projectsRoot = path.join(dataDir, 'projects');
-    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/stale-git');
-    const projectId = 'git-worktree-stale-git';
-    const metadata = branchMetadata('feature/stale-git', remoteDir);
-    const worktreeRoot = path.join(projectsRoot, projectId);
-    await mkdir(worktreeRoot, { recursive: true });
-    await git(['init'], worktreeRoot);
-    await writeFile(path.join(worktreeRoot, 'PULLED.md'), 'pulled\n', 'utf8');
-
-    const result = await settlePulledProjectGitWorktree({
-      metadata,
-      projectId,
-      projectsRoot,
-      dataDir,
-    });
-
-    expect(result).toMatchObject({
-      worktreeRoot,
-      targetDir: path.join(worktreeRoot, '.hidesign', projectId),
-      selectedBranch: 'feature/stale-git',
-    });
-    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
-    expect((await stat(path.join(result!.targetDir, 'PULLED.md'))).isFile()).toBe(true);
-  });
-
-  it('switches selected branches in the same repository while preserving output', { timeout: 120_000 }, async () => {
-    const root = await makeDataRoot();
-    const dataDir = path.join(root, 'data');
-    const projectsRoot = path.join(dataDir, 'projects');
-    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
-    await pushBranch(seedDir, 'feature/one');
-    await pushBranch(seedDir, 'feature/two');
-    const projectId = 'git-worktree-branch-switch';
-
-    await prepareProjectGitWorktree({
-      metadata: branchMetadata('feature/one', remoteDir),
-      projectId,
-      projectsRoot,
-      dataDir,
-    });
-    const worktreeRoot = path.join(projectsRoot, projectId);
-    const outputDir = path.join(worktreeRoot, '.hidesign', projectId);
-    await writeFile(path.join(outputDir, 'output.md'), 'output\n', 'utf8');
-
-    const switched = await prepareProjectGitWorktree({
-      metadata: branchMetadata('feature/two', remoteDir),
-      projectId,
-      projectsRoot,
-      dataDir,
-    });
-
-    expect(switched).toMatchObject({
-      branch: `hidesign/${projectId}`,
-      selectedBranch: 'feature/two',
-      worktreeCreated: false,
-    });
-    expect(await currentBranch(worktreeRoot)).toBe(`hidesign/${projectId}`);
-    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/two');
-    expect((await stat(path.join(outputDir, 'output.md'))).isFile()).toBe(true);
-    expect(await git(['status', '--porcelain'], worktreeRoot))
-      .toContain(`?? .hidesign/${projectId}/output.md`);
-  });
-
-  it('resolves a switching selection as the managed output directory', () => {
-    const projectsRoot = path.join('projects-root');
-    const projectId = 'git-worktree-switching-path';
-    const metadata = {
-      kind: 'prototype',
-      defaultGitBranch: {
-        repositoryUrl: 'https://example.com/team/repo.git',
-        branch: 'main',
-        worktreeState: 'switching',
-      },
-    } as unknown as ProjectMetadata;
-
-    expect(usesProjectGitWorktree(metadata)).toBe(true);
-    expect(resolveProjectDir(projectsRoot, projectId, metadata))
-      .toBe(path.join(projectsRoot, projectId, '.hidesign', projectId));
-  });
-
-  it('switches managed worktrees to another repository at the next run', { timeout: 120_000 }, async () => {
+  it('locks repository and selected branch after workspace creation', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
     const first = await makeBareRemote(dataDir, 'main');
     const second = await makeBareRemote(path.join(root, 'other'), 'main');
     await pushBranch(first.seedDir, 'feature/first');
-    await pushBranch(second.seedDir, 'feature/second');
-    const projectId = 'git-worktree-repo-switch';
+    await pushBranch(first.seedDir, 'feature/next');
+    await pushBranch(second.seedDir, 'feature/other-repo');
+    const projectId = 'git-workspace-locked';
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
+
+    await prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/first', first.remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
     const worktreeRoot = path.join(projectsRoot, projectId);
     const outputDir = path.join(worktreeRoot, '.hidesign', projectId);
+    await writeFile(path.join(outputDir, 'output.md'), 'output\n', 'utf8');
 
-    const activeMetadata = await activateProjectGitWorktreeSelection({
+    await expect(prepareProjectGitWorktree({
+      metadata: branchMetadata('feature/next', first.remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    })).rejects.toThrow('managed git workspace selection is locked after creation');
+    await expect(activateProjectGitWorktreeSelection({
       metadata: {
         kind: 'prototype',
         defaultGitBranch: {
-          repositoryUrl: first.remoteDir,
-          branch: 'feature/first',
-          worktreeState: 'pending',
+          repositoryUrl: second.remoteDir,
+          branch: 'feature/other-repo',
+          worktreeState: 'switching',
         },
       } as unknown as ProjectMetadata,
       projectId,
       projectsRoot,
       dataDir,
-    });
-    await writeFile(path.join(outputDir, 'output.md'), 'output\n', 'utf8');
-
-    const switchingMetadata = {
-      kind: 'prototype',
-      defaultGitBranch: {
-        repositoryUrl: second.remoteDir,
-        branch: 'feature/second',
-        worktreeState: 'switching',
-      },
-    } as unknown as ProjectMetadata;
-    const switchedMetadata = await activateProjectGitWorktreeSelection({
-      metadata: switchingMetadata,
-      projectId,
-      projectsRoot,
-      dataDir,
-    });
-    const firstCacheDir = resolveDefaultGitCacheDir(activeMetadata, dataDir)!;
-    const secondCacheDir = resolveDefaultGitCacheDir(switchedMetadata, dataDir)!;
-
-    expect(switchedMetadata.defaultGitBranch?.worktreeState).toBe('active');
-    expect(path.normalize(await git(['rev-parse', '--git-common-dir'], worktreeRoot)))
-      .toBe(path.normalize(secondCacheDir));
-    expect(await currentBranch(worktreeRoot)).toBe(`hidesign/${projectId}`);
-    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/second');
+    })).rejects.toThrow('managed git workspace selection is locked after creation');
+    expect(await currentBranch(worktreeRoot)).toBe(taskBranch);
+    expect(await git(['config', 'od.selectedBranch'], worktreeRoot)).toBe('feature/first');
+    expect(await git(['config', 'od.repositoryUrl'], worktreeRoot)).toBe(first.remoteDir);
     expect((await stat(path.join(outputDir, 'output.md'))).isFile()).toBe(true);
-    expect(await git(['worktree', 'list', '--porcelain'], firstCacheDir))
-      .not.toContain(worktreeRoot);
   });
 
   it('reports missing and invalid selected branches', { timeout: 120_000 }, async () => {
@@ -532,16 +344,76 @@ describe('prepareProjectGitWorktree', () => {
 
     await expect(prepareProjectGitWorktree({
       metadata: branchMetadata('feature/missing', remoteDir),
-      projectId: 'git-worktree-missing',
+      projectId: 'git-workspace-missing',
       projectsRoot,
       dataDir,
     })).rejects.toThrow('selected git branch does not exist: feature/missing');
     await expect(prepareProjectGitWorktree({
       metadata: branchMetadata('..', remoteDir),
-      projectId: 'git-worktree-invalid',
+      projectId: 'git-workspace-invalid',
       projectsRoot,
       dataDir,
     })).rejects.toThrow('invalid git branch: ..');
+  });
+
+  it('detects task outputs already landed in the selected branch', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    const projectId = 'git-workspace-mr-check';
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
+    const metadata = {
+      kind: 'prototype',
+      defaultGitBranch: {
+        repositoryUrl: remoteDir,
+        branch: 'main',
+        worktreeState: 'active',
+      },
+    } as unknown as ProjectMetadata;
+
+    const prepared = await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const worktreeRoot = prepared!.worktreeRoot;
+    const outputPath = path.join(prepared!.targetDir, 'deliverable.md');
+    await writeFile(outputPath, 'task output\n', 'utf8');
+    await git(['add', `--`, `.hidesign/${projectId}/deliverable.md`], worktreeRoot);
+    await git(['commit', '-m', 'add task output'], worktreeRoot);
+    await git(['push', 'origin', `${taskBranch}:${taskBranch}`], worktreeRoot);
+
+    await expect(getProjectGitMergeRequestReadiness({
+      metadata,
+      projectId,
+      projectsRoot,
+    })).resolves.toMatchObject({ branch: taskBranch, selectedBranch: 'main', state: 'ready' });
+
+    await git(['fetch', 'origin', taskBranch], seedDir);
+    await git(['checkout', 'main'], seedDir);
+    await git(['reset', '--hard', 'origin/main'], seedDir);
+    await git(['merge', '--squash', 'FETCH_HEAD'], seedDir);
+    await git(['commit', '-m', 'land task output'], seedDir);
+    await git(['push', 'origin', 'main:refs/heads/main'], seedDir);
+
+    await expect(getProjectGitMergeRequestReadiness({
+      metadata,
+      projectId,
+      projectsRoot,
+    })).resolves.toMatchObject({
+      branch: taskBranch,
+      selectedBranch: 'main',
+      state: 'already-merged',
+    });
+
+    await writeFile(outputPath, 'new task output\n', 'utf8');
+    await expect(getProjectGitMergeRequestReadiness({
+      metadata,
+      projectId,
+      projectsRoot,
+    })).resolves.toMatchObject({ state: 'ready' });
   });
 
   it('skips imported user folders and unusable branch settings', { timeout: 120_000 }, async () => {
@@ -556,7 +428,7 @@ describe('prepareProjectGitWorktree', () => {
         baseDir: importedDir,
         importedFrom: 'folder',
       } as unknown as ProjectMetadata,
-      projectId: 'git-worktree-imported',
+      projectId: 'git-workspace-imported',
       projectsRoot,
       dataDir,
     })).resolves.toBeNull();
@@ -568,9 +440,45 @@ describe('prepareProjectGitWorktree', () => {
           branch: 'main',
         },
       } as unknown as ProjectMetadata,
-      projectId: 'git-worktree-no-url',
+      projectId: 'git-workspace-no-url',
       projectsRoot,
       dataDir,
     })).resolves.toBeNull();
+  });
+
+  it('resolves a switching selection as the managed output directory', () => {
+    const projectsRoot = path.join('projects-root');
+    const projectId = 'git-workspace-switching-path';
+    const metadata = {
+      kind: 'prototype',
+      defaultGitBranch: {
+        repositoryUrl: 'https://example.com/team/repo.git',
+        branch: 'main',
+        worktreeState: 'switching',
+      },
+    } as unknown as ProjectMetadata;
+
+    expect(usesProjectGitWorktree(metadata)).toBe(true);
+    expect(resolveProjectDir(projectsRoot, projectId, metadata))
+      .toBe(path.join(projectsRoot, projectId, '.hidesign', projectId));
+  });
+});
+
+describe('renderProjectGitWorktreeHint', () => {
+  it('confines managed deliverables to the nested output directory', () => {
+    const projectId = 'git-workspace-output';
+    const hint = renderProjectGitWorktreeHint(
+      branchMetadata('feature/output'),
+      projectId,
+    );
+
+    expect(hint).toContain('sparse partial clone');
+    expect(hint).toContain(`feature/hd_${projectId}`);
+    expect(hint).toContain('Your current working directory is .hidesign/git-workspace-output.');
+    expect(hint).toContain('Write every user-facing deliverable there.');
+    expect(hint).toContain('Never write deliverables to the task root');
+    expect(hint).toContain('git clean, git reset --hard');
+    expect(hint).toContain('assets');
+    expect(hint).toContain('daemon-owned Git metadata in .git');
   });
 });

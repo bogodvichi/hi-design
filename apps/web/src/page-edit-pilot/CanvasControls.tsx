@@ -1,4 +1,4 @@
-import { ActionMenu, Button, Input, Select, ViewModeSwitch } from '@open-design/components';
+import { ActionMenu, Button, Input, Select, ViewModeSwitch, type ButtonProps } from '@open-design/components';
 import { Maximize, MoveHorizontal, Ratio } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -18,6 +18,12 @@ export const viewportPresets = [
 ].map(size => ({ ...size, id: `${size.width}x${size.height}` }));
 const widthPresets = [...new Set(viewportPresets.map(size => size.width))].sort((a, b) => b - a);
 const zoomPresets = [25, 50, 75, 100, 125, 150, 175, 200];
+
+export function PageToolbarIcon({ label, className, ...props }: ButtonProps & { label: string }) {
+  return <Button {...props} variant="ghost" size="icon"
+    className={`viewer-action viewer-action-icon od-tooltip${className ? ' ' + className : ''}`}
+    aria-label={label} data-tooltip={label} data-tooltip-placement="bottom" />;
+}
 
 function DimensionInput({ label, value, onChange }: { label: string; value: number; onChange: (value: number) => void }) {
   const [draft, setDraft] = useState<string | null>(null);
@@ -51,20 +57,20 @@ function CanvasZoom({ zoom, fit, onZoom }: { zoom: number; fit: boolean; onZoom:
   }
 
   return <div className={styles.canvasZoom} role="group" aria-label={t('fileViewer.zoom')}>
-    <Button variant="ghost" size="icon" aria-label={t('fileViewer.zoomOut')} title={t('fileViewer.zoomOut')}
+    <PageToolbarIcon label={t('fileViewer.zoomOut')}
       disabled={zoom <= 25} onClick={() => onZoom(Math.max(25, percent - 25))}>
       <RemixIcon name="subtract-line" size={14} />
-    </Button>
+    </PageToolbarIcon>
     <Button ref={trigger} variant="ghost" className={styles.zoomValue} aria-haspopup="menu" aria-expanded={open}
       onClick={() => setOpen(!open)} onKeyDown={event => {
         if (event.key === 'ArrowDown') { event.preventDefault(); setOpen(true); }
       }}>
       {percent}%<RemixIcon name="arrow-down-s-line" size={12} />
     </Button>
-    <Button variant="ghost" size="icon" aria-label={t('fileViewer.zoomIn')} title={t('fileViewer.zoomIn')}
+    <PageToolbarIcon label={t('fileViewer.zoomIn')}
       disabled={zoom >= 200} onClick={() => onZoom(Math.min(200, Math.max(25, percent + 25)))}>
       <RemixIcon name="add-line" size={14} />
-    </Button>
+    </PageToolbarIcon>
     {open && createPortal(<div ref={menu}><ActionMenu
       label={t('fileViewer.zoom')} anchorRef={trigger} open={open} onClose={() => setOpen(false)}
       submenuId={null} onSubmenuChange={() => {}}

@@ -1676,6 +1676,15 @@ describe('work completeness vs a settled OD Next verdict', () => {
     expect(run.endedWithUnfinishedWork).toBe(true);
   });
 
+  it('keeps permission-blocked reads unfinished even after the event buffer rolls over', () => {
+    const runs = createRuns(1);
+    const run = runs.create({ projectId: 'p1', conversationId: 'c1' });
+    runs.emit(run, 'agent', { type: 'tool_result', toolUseId: 'read-manifest', isError: true, content: 'The user rejected permission to use this specific tool call.' });
+    runs.emit(run, 'agent', { type: 'text_delta', delta: 'Now let me read the manifest.' });
+    runs.finish(run, 'succeeded', 0);
+    expect(runs.statusBody(run).endedWithUnfinishedWork).toBe(true);
+  });
+
   it('flags a failed file write followed by a normal process exit', () => {
     const runs = createRuns(1);
     const run = runs.create({ projectId: 'p1', conversationId: 'c1' });

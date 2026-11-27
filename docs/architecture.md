@@ -172,7 +172,134 @@ The host keeps URL and srcDoc frames mounted when switching render mode to
 avoid reload flashes. Message handlers validate the sending iframe, and
 signals that must come from the active frame re-check the active window.
 
+New managed prototype tasks record daemon-owned `applicationPreviewVersion: 1`.
+Small, recognized application entries can use a task/application/member-scoped
+localhost origin with a read-only file gateway. The outer URL shell relays
+messages; enhanced HTML and editing bridges remain in its child srcDoc.
+Entries that require a native document URL use `application.transport =
+'document-url'`: the application runs at its actual HTTP URL, and a separate
+srcDoc owns the editing, selection, measurement, and capture bridges with an
+explicit application Window/Document target. Both HTML documents receive the
+same isolation policy. Only native HTML navigation may fall back to the SPA
+entry; missing scripts, data, and runtime resources keep their actual status.
+Resources retain existing scoped-route authorization and integrity checks.
+The web viewer and `od files preview` use the same preview-url contract.
+Recognized built Vite applications use the real document URL even without a
+declared router: bundled libraries can resolve relative URLs against location,
+which cannot be reliably inferred from entry HTML. Inline and local ES modules
+also select a real document URL through a shared web/daemon classifier, so
+relative imports and URL construction use the same origin. Plain HTML and Babel
+artifacts retain their existing selection rules.
+
+Historical tasks and imported folders keep their previous transport and storage
+origin. Large single-file pages and Babel artifacts retain their existing
+adapter. This is a partial local adapter: remote Web, full framework routing
+and build lifecycle, portable publication, and
+release performance acceptance remain unfinished. See
+`docs/testing/task-runtime-readiness-2026-11-19.md` for measured limits.
+
 ## 4. Generation data flow
+
+### Task files and runtime output
+
+The task filesystem is the canonical source inventory. The file panel keeps its
+existing file-type categories and displays business files without a separate
+Deliverables/All files scope. Skill resources remain in the hidden `.od-skills`
+namespace; users do not manage dependency bindings from the file panel.
+
+Source reads and downloads retain source HTML. An explicitly requested preview
+can resolve an existing Vite build for the **same page**, including root module
+entries such as `/main.js`. Nested pages use their nearest package and
+corresponding path under `dist`; a missing page never borrows another page's
+build. Preview markup resource URLs are resolved relative to the built page
+without rewriting inline JavaScript.
+
+This static preview adapter does not install dependencies, run arbitrary
+package scripts, attest build freshness, or provide a full application origin
+for runtime-generated absolute URLs. Those require a managed runtime with its
+own lifecycle, isolated origin, build identity, and diagnostics. A successful
+HTML response is separate from a running application acceptance check.
+
+### Task-bound Skill resources
+
+Active Skills reuse their existing `.od-skills/<alias>` staging directory.
+The task metadata holds a daemon-owned file manifest and digest; unchanged
+resources reuse that directory, while an installed Skill upgrade gets another
+alias. Old bindings survive source updates and uninstall. Frozen Skill packages
+also reuse verified bound roots instead of replacing them each turn. No second
+resource store or copy under the business source directory is created.
+
+The daemon manages bindings automatically when staging active Skills. The
+`od files dependencies`, `bind-dependency`, and `unbind-dependency` commands
+remain diagnostic tools using `/api/projects/:id/dependencies` with the existing
+task read/write authority. Binding captures an already staged Skill directory;
+unbinding removes only the lock, retaining staged bytes and business references.
+Ordinary file APIs reject writes to bound paths and verify
+the digest on reads. Agent shell tools still have filesystem access: this is an
+integrity check and platform convention, not an OS sandbox.
+
+Already acquired external runtime artifacts can instead register an explicit
+file set under the task's hidden `.od-resources/<alias>` namespace. This does
+not require `SKILL.md` or duplicate files into business source folders. The
+same binding endpoint accepts `{root, files}`; `od files bind-dependency`
+accepts that relative file list through `--prompt-file <path|->`. These remain
+platform/diagnostic operations, not a new user setup flow or resource panel.
+The daemon fixes the selected bytes and rejects links, hidden control paths,
+unlisted reads, and API writes. Task duplication and ZIP export validate and
+include this explicit runtime set, including files addressed by computed URLs;
+they do not infer its closure by searching source text. The isolated application
+gateway maps this namespace to the same task file authority as Skill resources.
+
+Registration is not acquisition, source attestation, or resource authorization.
+An internal Vela acquisition module records the provider endpoint/profile
+namespace, workspace, resource and immutable version, retaining only declared
+runtime files. It uses the same identity-fenced resource authorization interface
+as subsequent reads, copies and task ZIPs. The production Vela adapter checks
+fresh membership and independent live resource publication; a missing authority
+fails closed. A task grant or a local cache hit does not grant resource access.
+Account changes during an operation invalidate its result, and deferred ZIP
+consumption revalidates before reading files and releasing its final chunk.
+Preview reads also check the task's source-backed dependencies, including
+already bundled assets and conditional cache requests. Business source reads
+remain available independently. Direct exports rooted inside `.od-resources`,
+including aliases into it, are rejected so they cannot bypass the declared set.
+
+Generation with active Skills now advertises on-demand acquisition through
+`od files acquire-dependency --prompt-file <path|-> --json` and
+`POST /api/projects/:id/dependencies/acquire`. The generator supplies a fixed
+source version and an explicit runtime file set, then references the returned
+hidden task-relative root. No Skill rewrite, resource panel, manual binding or
+eager crawl of reference links is required. Run-scoped grants restrict this
+operation to the original task and account; browser requests use the existing
+task write authority. Cancellation settles downloads and cleans staging before
+releasing the task lock.
+
+The enterprise Git adapter reads approved enterprise origins through repository
+APIs at full commit IDs. It requires a current platform login and checks public
+repository readability through a live, bounded branches read; public project
+metadata alone is not a repository-feature grant. It does not forward platform
+cookies or use OS Git credentials. Raw bytes are checked against Git blob metadata before binding,
+including binary fonts. Warm reuse checks current resource access and local
+bytes. Metadata-only warm acquisition captures the starting identity, validates
+the local snapshot, then checks live resource access once before returning;
+it does not query the current published ref or reuse a prior authorization.
+Byte-serving, preview and delivery operations retain their own checks before
+and after access. A missing snapshot is recovered only at its pinned commit. Private Git
+identity exchange remains unavailable and fails closed. Real fresh generation,
+performance gates, complete recovery and recipient materialization remain
+incomplete. Both member-mirror transports
+exclude the entire staging namespace to avoid uploading unselected context;
+this exclusion does not make shared tasks portable. No second team resource
+store is introduced.
+
+Preview URLs resolve resource imports within the same task. Task duplication
+retains bound snapshots. The legacy Skill ZIP path includes whole bound snapshots referenced
+literally by HTML/CSS/JS/TS/JSON source, keeping task-relative paths for folder
+exports; they do not resolve computed imports. Hidden control files are excluded
+from bindings. External knowledge-base downloads such as HUI `reference-demo`
+are not automatically discovered or acquired by this adapter. Team publish transports still
+exclude `.od-skills` and `.od-resources`; shared publication requires a separate dependency
+materialization contract before this path can be treated as portable sharing.
 
 ### Filesystem execution profile
 

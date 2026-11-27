@@ -68,6 +68,38 @@ function getAddressDisplay(container: HTMLElement) {
 }
 
 describe('DesignBrowserPanel <webview> navigation', () => {
+  it('reports a refused dev-server connection while ignoring subframe failures and navigation aborts', () => {
+    const { container } = render(
+      <DesignBrowserPanel projectId="browser-load-failure" initialUrl="http://localhost:5173/"
+        onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+    );
+    const webview = container.querySelector('webview.db-webview')!;
+    const fail = (errorCode: number, isMainFrame: boolean) => act(() => {
+      webview.dispatchEvent(Object.assign(new Event('did-fail-load'), {
+        errorCode, isMainFrame, errorDescription: 'ERR_CONNECTION_REFUSED',
+        validatedURL: 'http://localhost:5173/',
+      }));
+    });
+    fail(-3, true);
+    fail(-102, false);
+    expect(screen.queryByText(/Could not open/)).toBeNull();
+    fail(-102, true);
+    expect(screen.getByText(/Could not open http:\/\/localhost:5173\/ \(ERR_CONNECTION_REFUSED\)/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reload' })).toBeTruthy();
+  });
+
+  it.each(['http://localhost:5173/', 'https://example.com/'])(
+    'uses the desktop-approved session partition when opening %s', (url) => {
+      const { container } = render(
+        <DesignBrowserPanel projectId="browser-partition" initialUrl={url}
+          onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+      );
+      const webview = container.querySelector('webview.db-webview');
+      expect(webview?.getAttribute('partition')).toBe('persist:hi-design-team-design-browser');
+      expect(webview?.getAttribute('src')).toBe(url);
+    },
+  );
+
   it('keeps external browser mutation and annotation tools hidden', () => {
     render(
       <DesignBrowserPanel

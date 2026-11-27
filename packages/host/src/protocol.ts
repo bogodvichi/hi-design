@@ -12,6 +12,9 @@ import type { ReleaseChannel } from "@open-design/release";
 export const OPEN_DESIGN_HOST_GLOBAL = "__od__";
 export const OPEN_DESIGN_HOST_VERSION = 2;
 
+/** Session shared by the renderer webview, desktop attach policy and data clearing. */
+export const DESIGN_BROWSER_PARTITION = "persist:hi-design-team-design-browser";
+
 export const OPEN_DESIGN_HOST_CLIENT_TYPES = Object.freeze({
   DESKTOP: "desktop",
 } as const);

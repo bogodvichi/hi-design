@@ -56,15 +56,19 @@ function pageFile(): ProjectFile {
   };
 }
 
-function installFetchMock(projectId: string) {
-  const filesUrl = `/api/projects/${encodeURIComponent(projectId)}/files`;
+function installFetchMock(projectId: string, pageSource?: string) {
+  const projectUrl = `/api/projects/${encodeURIComponent(projectId)}`;
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
-    if (url.split('?')[0] === filesUrl) {
+    const path = url.split('?')[0];
+    if (path === `${projectUrl}/files`) {
       return new Response(
         JSON.stringify({ files: [pageFile()] }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
+    }
+    if (pageSource !== undefined && path === `${projectUrl}/raw/page.html`) {
+      return new Response(pageSource, { headers: { 'content-type': 'text/html' } });
     }
     return new Response('', { status: 404 });
   }));
@@ -115,13 +119,14 @@ describe('HTML viewer review and push menus', () => {
     const { container } = render(<Wrap><FileViewer projectId="proj-toolbar-order" projectKind="prototype"
       file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>" /></Wrap>);
     const toolbar = container.querySelector('.viewer-toolbar')!;
-    const buttons = toolbar.querySelectorAll<HTMLButtonElement>('.viewer-toolbar-actions > button');
-    expect(Array.from(buttons).map(button => button.getAttribute('aria-label'))).toEqual(['编辑', '评论', '更多']);
+    const [present, ...buttons] = toolbar.querySelectorAll<HTMLButtonElement>('.viewer-toolbar-actions > button');
+    expect(present).toHaveAttribute('data-testid', 'present-in-tab-button');
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['页面就地编辑', '编辑', '评论', '更多']);
     expect(toolbar.querySelector('button[aria-label="分享"]')).not.toBeNull();
     expect(toolbar.querySelector('button[aria-label*="刷新"]')).toBeNull();
     fireEvent.click(toolbar.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);
     expect(Array.from(document.querySelectorAll('[data-action-menu-id]')).map(item => item.getAttribute('data-action-menu-id')))
-      .toEqual(['review', 'pixso', 'export', 'open-with', 'new-tab', 'present', 'device', 'screen-tools', 'versions']);
+      .toEqual(['review', 'pixso', 'export', 'open-with', 'present', 'browser-preview', 'device', 'screen-tools', 'versions']);
     fireEvent.click(document.querySelector('[data-action-menu-id="device"]')!);
     const devices = document.querySelector('[role="menu"][aria-label="设备预览"]')!;
     expect(devices.querySelector('[aria-label="返回"]')).toBeNull();
@@ -134,6 +139,29 @@ describe('HTML viewer review and push menus', () => {
     expect(zoom.value).toBe('125%');
     fireEvent.click(document.querySelector('button[aria-label="重置缩放"]')!);
     expect(zoom.value).toBe('100%');
+  });
+
+  it.each(['other', 'slide_deck'] as const)('opens in-place editing for an HTML page in a %s task without a workspace exit handler', async projectKind => {
+    const projectId = `proj-in-place-edit-${projectKind}`;
+    installFetchMock(projectId, '<!doctype html><html><body><main>Editable page</main></body></html>');
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    const file: ProjectFile = {
+      ...pageFile(),
+      artifactManifest: { version: 1, kind: 'html', title: 'Page', entry: 'page.html', renderer: 'html', exports: ['html'] },
+    };
+    render(<Wrap><FileViewer projectId={projectId} projectKind={projectKind} isDeck={projectKind === 'slide_deck'} file={file} /></Wrap>);
+    const entry = screen.getByRole('button', { name: '页面就地编辑' });
+    await waitFor(() => expect(entry).toBeEnabled());
+    expect(entry.querySelector('svg path')).toBeInTheDocument();
+    fireEvent.click(entry);
+    expect(await screen.findByRole('region', { name: '页面就地编辑' })).toBeInTheDocument();
+    expect(entry).toHaveAttribute('aria-pressed', 'true');
+    expect(entry).toHaveAttribute('data-tooltip', '退出就地编辑');
+    fireEvent.click(entry);
+    expect(screen.queryByRole('region', { name: '页面就地编辑' })).not.toBeInTheDocument();
   });
 
   it('lets read-only teammates and guests view review history without initiating reviews', () => {
@@ -151,6 +179,7 @@ describe('HTML viewer review and push menus', () => {
       </Wrap>,
     );
 
+    expect(screen.getByTestId('page-pilot-mode-toggle')).toBeDisabled();
     fireEvent.click(document.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);
     const review = document.querySelector<HTMLButtonElement>('[data-action-menu-id="review"]')!;
     expect(review).not.toBeDisabled();
@@ -208,6 +237,7 @@ describe('HTML viewer review and push menus', () => {
         />
       </Wrap>,
     );
+    expect(screen.getByTestId('page-pilot-mode-toggle')).toBeDisabled();
     fireEvent.click(await screen.findByRole('button', { hidden: true, name: '更多' }));
     expect(screen.getByRole('menuitem', { hidden: true, name: '推送到 Pixso' })).toBeDisabled();
     expect(screen.getByRole('menuitem', { hidden: true, name: '导出' })).toBeDisabled();

@@ -7,6 +7,9 @@
     "declarations": true
   },
   "dependencies": {
+    "@babel/parser": "7.29.3",
+    "cheerio": "1.2.0",
+    "postcss": "8.5.15",
     "@modelcontextprotocol/sdk": "^1.27.1",
     "egg": "^2.15.1",
     "egg-cors": "^3.0.1",

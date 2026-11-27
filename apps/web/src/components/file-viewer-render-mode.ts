@@ -20,9 +20,15 @@
  * jsdom harness.
  */
 
+import { previewHtmlKeepsLegacyTransport, previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
+
 export interface UrlLoadDecision {
   /** Whether the viewer is showing the rendered preview vs. the raw source. */
   mode: 'preview' | 'source';
+  /** The isolated application keeps its bridges and state in srcDoc. */
+  applicationRuntime?: boolean;
+  /** The task workspace needs editing and comment bridges from first paint. */
+  taskToolbarBridges?: boolean;
   /** Treat as a slide deck — needs the deck postMessage bridge. */
   isDeck: boolean;
   /** Comment mode is active. Needs either srcDoc injection or a URL-load bridge. */
@@ -107,6 +113,7 @@ export function hasTweaksTemplate(source: string | null | undefined): boolean {
  */
 export function shouldUrlLoadHtmlPreview(d: UrlLoadDecision): boolean {
   if (d.mode !== 'preview') return false;
+  if (d.applicationRuntime || d.taskToolbarBridges) return false;
   if (d.isDeck || d.commentPages || d.commentDialogs) return false;
   if (d.commentMode && (d.commentAnchorFocus || !(d.urlCommentBridge || d.urlModeBridge))) return false;
   // Inspect needs the selection bridge injected via buildSrcdoc; a raw
@@ -259,6 +266,15 @@ export function htmlNeedsPoweredPreview(source: string | null | undefined): bool
   if (/\bOffscreenCanvas\b/.test(source)) return true;
   if (/\bnavigator\s*\.\s*gpu\b/.test(source)) return true;
   return false;
+}
+
+/** Local modules and authored storage need the same task origin as Workers. */
+export function htmlNeedsApplicationPreview(source: string | null | undefined, poweredRequired = false): boolean {
+  if (!source) return poweredRequired;
+  // Babel artifacts retain their established source adapter.
+  if (previewHtmlKeepsLegacyTransport(source)) return false;
+  if (previewHtmlNeedsDocumentUrl(source)) return true;
+  return poweredRequired || htmlNeedsPoweredPreview(source) || /\b(?:local|session)Storage\b/.test(source);
 }
 
 export function htmlNeedsSandboxShim(source: string): boolean {

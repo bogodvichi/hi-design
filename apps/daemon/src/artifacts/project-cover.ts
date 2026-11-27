@@ -22,13 +22,14 @@ export async function renderProjectCover(options: {
   file: CoverFile;
   title: string;
   baseHref?: string;
+  sourceUrl?: string;
   exporter: Exporter;
 }): Promise<Buffer> {
   const { file, title, exporter } = options;
   const kind = kindFor(file.name);
   const fallback = coverDocument(file, title, `<div class="file-icon">${escapeHtml(path.extname(file.name).slice(1).toUpperCase() || 'FILE')}</div>`);
   let html = fallback;
-  let sourceUrl: string | undefined;
+  let sourceUrl: string | undefined = options.sourceUrl;
   let height = 800;
   let closeSource: (() => Promise<void>) | undefined;
   try {

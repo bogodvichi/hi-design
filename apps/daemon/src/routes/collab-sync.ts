@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import { CompiledArtifactUnavailableError, resolveCompiledDelivery } from '../artifacts/compiled-artifact.js';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,6 +58,7 @@ import {
 } from '../collab/public-file-publication-store.js';
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
+import { validateTaskRuntimeArchiveDeclaration } from '../artifacts/task-dependency-archive.js';
 import { redactSecrets } from '../redact.js';
 import { getDefaultTeamId, getTeamMemberId } from '../ids.js';
 
@@ -67,6 +69,7 @@ export interface PulledProjectManifest {
   designSystemId?: string | null;
   createdAt?: number;
   updatedAt?: number;
+  runtime?: unknown;
 }
 
 export interface RegisterPulledProjectInput {
@@ -1031,6 +1034,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     existing: { name?: string | null } | null;
     fallbackName: string;
     manifest: PulledProjectManifest | null;
+    runtime: ReturnType<typeof validateTaskRuntimeArchiveDeclaration> | null;
     now: number;
     projectId: string;
   }
@@ -1056,10 +1060,15 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     } catch {
       manifest = null;
     }
+    const previousMetadata = existing?.metadata as ProjectMetadata | undefined;
+    if (projectDirOverride && previousMetadata?.applicationPreviewVersion === 1 && manifest?.runtime === undefined) {
+      throw new Error('The incoming application version omitted its runtime declaration');
+    }
     return {
       existing: existing ?? null,
       fallbackName: await resolvePulledProjectName(projectDir, manifest),
       manifest,
+      runtime: manifest?.runtime === undefined ? null : validateTaskRuntimeArchiveDeclaration(manifest.runtime),
       now: Date.now(),
       projectId,
     };
@@ -1079,14 +1088,20 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     receipt?: AuthorizedTeamProjectPullReceipt,
   ): boolean {
     if (!prepared || !projectStore) return false;
-    const { existing, fallbackName, manifest, now, projectId } = prepared;
+    const { existing, fallbackName, manifest, runtime, now, projectId } = prepared;
+    const metadata = runtime ? {
+      ...teamProject?.metadata,
+      kind: teamProject?.metadata?.kind ?? 'prototype',
+      runtimeDependencies: runtime.dependencies,
+      ...(runtime.applicationPreviewVersion === 1 ? { applicationPreviewVersion: 1 as const } : {}),
+    } : teamProject?.metadata;
    const input = {
      id: projectId,
      ...(teamProject?.resourceId ? { resourceHubResourceId: teamProject.resourceId } : {}),
      name: cleanPulledProjectName(teamProject?.name) ?? fallbackName,
      skillId: teamProject?.skillId ?? manifest?.skillId ?? null,
      designSystemId: teamProject?.designSystemId ?? manifest?.designSystemId ?? null,
-     ...(teamProject?.metadata ? { metadata: teamProject.metadata } : {}),
+     ...(metadata ? { metadata } : {}),
      createdAt: typeof teamProject?.createdAt === 'number'
        ? teamProject.createdAt
        : typeof manifest?.createdAt === 'number'
@@ -1323,8 +1338,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     let data: Buffer;
     try {
       const sourceFile = await resolvePublicSourceFile(projectDir, filePath);
-      data = await readFile(sourceFile);
+      const compiled = await resolveCompiledDelivery(projectDir, filePath);
+      data = compiled?.buffer ?? await readFile(sourceFile);
     } catch (error) {
+      if (error instanceof CompiledArtifactUnavailableError) return res.status(409).json({ error: { code: error.code, message: error.message } });
       const code = (error as NodeJS.ErrnoException)?.code;
       return res.status(code === 'ENOENT' ? 404 : 400).json({
         error: code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'FILE_UNAVAILABLE',

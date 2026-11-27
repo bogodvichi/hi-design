@@ -5,9 +5,18 @@ import {
   buildPreviewSandboxShim,
   PREVIEW_URL_GUARD_MAX_HTML_BYTES,
   previewHtmlHasLoadTimeLocationNavigation,
+  previewHtmlNeedsDocumentUrl,
 } from '../../src/runtime/preview-guards';
 
 describe('preview document guards', () => {
+  it('selects real document URLs for inline and local modules while retaining plain HTML and Babel', () => {
+    expect(previewHtmlNeedsDocumentUrl('<script type="module">import "./runtime.js";</script>')).toBe(true);
+    expect(previewHtmlNeedsDocumentUrl('<script type=module src="./main.js"></script>')).toBe(true);
+    expect(previewHtmlNeedsDocumentUrl('<script type="module" src="https://example.com/main.js"></script>')).toBe(false);
+    expect(previewHtmlNeedsDocumentUrl('<h1>Plain HTML</h1>')).toBe(false);
+    expect(previewHtmlNeedsDocumentUrl('<script type="text/babel"></script><script type="module">import "./support.js";</script>')).toBe(false);
+  });
+
   it('builds inert scripts with stable markers for transport-level deduplication', () => {
     expect(buildPreviewSandboxShim()).toContain('<script data-od-sandbox-shim>');
     expect(buildPreviewFocusGuard()).toContain('<script data-od-preview-focus-guard>');

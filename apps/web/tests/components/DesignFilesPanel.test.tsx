@@ -146,6 +146,22 @@ describe("DesignFilesPanel sections", () => {
     vi.useRealTimers();
   });
 
+  it("shows business files through the existing categories without resource-management controls", () => {
+    renderPanel([
+      file({ name: 'app/index.html' }),
+      file({ name: 'app/public/component-preview.svg', kind: 'sketch' }),
+      file({ name: 'app/main.js', kind: 'code' }),
+      file({ name: 'proposal.md', kind: 'text' }),
+    ]);
+    expect(tabLabels().join(' ')).toContain('Scripts');
+    expect(tabLabels().join(' ')).toContain('Sketches');
+    expect(screen.queryByRole('button', { name: 'Deliverables' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'All files' })).toBeNull();
+    expect(screen.queryByText('Runtime resources')).toBeNull();
+    clickTab('cat:code');
+    expect(screen.getByText('app/main.js')).toBeTruthy();
+  });
+
   it("does not show grouping, sort, filter, or pagination chrome", () => {
     renderPanel(generateFiles(60));
 
@@ -609,7 +625,7 @@ describe("DesignFilesPanel page thumbnails", () => {
       expect(iframe?.getAttribute("srcdoc") ?? iframe?.srcdoc ?? "").toContain("Small");
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      "/api/projects/test-project/raw/small.html?v=1700000000000",
+      "/api/projects/test-project/raw/small.html?v=1700000000000&odPreviewBridge=base",
       expect.any(Object),
     );
   });
