@@ -5,6 +5,7 @@ import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
+import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -107,7 +108,7 @@ const MCP_BOOLEAN_FLAGS = new Set([
   'h',
 ]);
 
-const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url']);
+const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url', 'token', 'challenge', 'page']);
 const AUTH_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
 
 // Hoisted next to MCP_*_FLAGS for the same TDZ reason as the MEDIA flags
@@ -393,6 +394,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 ]);
 
 const SUBCOMMAND_MAP = {
+  'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
   auth: runAuth,
   agent: runAgent,
   artifacts: runArtifacts,
@@ -457,9 +459,10 @@ async function runAuth(args) {
     process.exitCode = 2;
     return;
   }
-  const supportedSubcommands = new Set(['himind', 'avatar', 'uedro-launch']);
+  const supportedSubcommands = new Set(['himind', 'avatar', 'uedro-launch', 'share-review']);
   if (flags.help || flags.h || (sub && !supportedSubcommands.has(sub))) {
-    const usage = 'Usage: od auth <himind|avatar|uedro-launch> [--target-url <url>] [--daemon-url <url>] [--json]';
+    const usage = 'Usage: od auth <himind|avatar|uedro-launch> [--target-url <url>] [--daemon-url <url>] [--json]\n'
+      + '       od auth share-review --token <token> --challenge <challenge> --page <n> [--daemon-url <url>] [--json]';
     if (sub && !supportedSubcommands.has(sub)) {
       console.error(`unknown subcommand: od auth ${sub}`);
       console.error(usage);
@@ -471,6 +474,23 @@ async function runAuth(args) {
   }
 
   const base = await resolveDaemonUrl({ flagUrl: flags['daemon-url'] });
+  if (sub === 'share-review') {
+    const response = await fetch(`${base}/api/auth/share-review/desktop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: flags.token, challenge: flags.challenge, page: Number(flags.page) }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || typeof body?.returnUrl !== 'string') {
+      const message = body?.error?.message || `Share review handoff failed (HTTP ${response.status})`;
+      if (flags.json) console.log(JSON.stringify({ ok: false, error: { message } }, null, 2));
+      else console.error(message);
+      process.exitCode = 1;
+    } else {
+      console.log(flags.json ? JSON.stringify(body, null, 2) : body.returnUrl);
+    }
+    return;
+  }
   const isAvatar = sub === 'avatar';
   const isUedroLaunch = sub === 'uedro-launch';
   const requestInit: RequestInit = isAvatar
@@ -1093,6 +1113,7 @@ function printRootHelp() {
       Start the local daemon and open the web UI.
 
   od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
+  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 
@@ -8787,6 +8808,8 @@ async function runFiles(args) {
   od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
   od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
+  od files preview-vue <projectId> <entry.html>
+                                               Compile a Vue preview. Use --json to include source mappings.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8922,6 +8945,22 @@ Common options:
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       const files = Array.isArray(data?.files) ? data.files : [];
       for (const f of files) console.log(`${f.size}\t${f.name ?? f.path}`);
+      return;
+    }
+    case 'preview-vue': {
+      const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!id || !entry) {
+        console.error('Usage: od files preview-vue <projectId> <entry.html> [--json]');
+        process.exit(2);
+      }
+      const query = new URLSearchParams({ file: entry });
+      const resp = await fetch(`${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue?${query}`, { headers: workspaceHeaders });
+      if (!resp.ok) return structuredHttpFailure(resp);
+      const data = await resp.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      if (data?.html) return process.stdout.write(data.html);
+      console.error('The entry does not contain a Vue project.');
+      process.exitCode = 1;
       return;
     }
     case 'read': {

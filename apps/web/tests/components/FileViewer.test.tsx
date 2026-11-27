@@ -1393,6 +1393,69 @@ describe('FileViewer toolbar layout', () => {
     expect(viewerOnly ? preview : code).toHaveAttribute('aria-selected', 'true');
   });
 
+  it('keeps workspace HTML actions in place while the file and its comment count arrive', async () => {
+    const context = teamWorkspaceContext();
+    const file = baseFile({ name: 'loading-toolbar.html', path: 'loading-toolbar.html', mime: 'text/html', kind: 'html' });
+    let resolveSource!: (response: Response) => void;
+    const pendingSource = new Promise<Response>(resolve => { resolveSource = resolve; });
+    const readSource = vi.fn(() => pendingSource);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes(`/raw/${file.name}`)) return readSource();
+      return Response.json({ files: [], deployments: [] });
+    }));
+    const comment: PreviewComment = {
+      id: 'comment-loading-toolbar',
+      projectId: 'loading-toolbar',
+      conversationId: 'conversation-1',
+      filePath: file.name,
+      elementId: 'hero',
+      selector: '#hero',
+      label: 'Hero',
+      text: '',
+      htmlHint: '',
+      position: { x: 0, y: 0, width: 12, height: 12 },
+      note: 'Open comment',
+      status: 'open',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const viewer = (previewComments: PreviewComment[] = []) => (
+      <FileViewer projectId="loading-toolbar" projectKind="prototype" file={file}
+        onManualEditExitHandlerChange={() => {}} previewComments={previewComments} />
+    );
+    const collab = projectWorkspaceCollabValue(context);
+    const { container, rerender } = render(<CollabProvider value={collab}>{viewer()}</CollabProvider>);
+    const actions = () => [...container.querySelectorAll('.viewer-toolbar-actions button')];
+    await waitFor(() => expect(readSource).toHaveBeenCalledTimes(1));
+
+    const present = screen.getByTestId('present-in-tab-button');
+    const pilot = screen.getByTestId('page-pilot-mode-toggle');
+    const edit = screen.getByTestId('manual-edit-mode-toggle');
+    const comments = screen.getByTestId('chrome-comment-panel-toggle');
+    const more = screen.getByRole('button', { name: 'More' });
+    const share = screen.getByRole('button', { name: 'Share' });
+    const buttons = [present, pilot, edit, comments, more, share];
+    expect(actions()).toEqual(buttons);
+    for (const button of [present, pilot, edit, share]) expect(button).toBeDisabled();
+    expect(comments).toBeEnabled();
+    expect(comments).toHaveAccessibleName('Comments');
+
+    await act(async () => resolveSource(new Response('<!doctype html><html><body><main id="hero">Preview</main></body></html>')));
+    for (const button of buttons) expect(button).toBeEnabled();
+    expect(actions()).toEqual(buttons);
+
+    const commentButtonClass = comments.className;
+    rerender(<CollabProvider value={collab}>{viewer([comment])}</CollabProvider>);
+    expect(comments).toHaveAccessibleName('Comments (1)');
+    expect(comments.className).toBe(commentButtonClass);
+    expect(actions()).toEqual(buttons);
+
+    const manyComments = Array.from({ length: 100 }, (_, index) => ({ ...comment, id: `comment-${index}` }));
+    rerender(<CollabProvider value={collab}>{viewer(manyComments)}</CollabProvider>);
+    expect(comments).toHaveAccessibleName('Comments (100)');
+    expect(comments).toHaveTextContent('99+');
+  });
+
   it('keeps read-only Markdown modes disabled while allowing preview navigation', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('# Notes')));
     const file = baseFile({ name: 'notes.md', path: 'notes.md', kind: 'text', mime: 'text/markdown' });
@@ -9659,7 +9722,8 @@ describe('FileViewer tweaks toolbar', () => {
     const trigger = screen.getByTestId('chrome-comment-panel-toggle');
     fireEvent.click(trigger);
 
-    const firstDismiss = await screen.findByRole('button', { name: /hide comments/i });
+    const firstDismiss = within(await screen.findByTestId('comment-side-panel'))
+      .getByRole('button', { name: /close comments/i });
     firstDismiss.focus();
     fireEvent.click(firstDismiss);
 
@@ -9671,7 +9735,8 @@ describe('FileViewer tweaks toolbar', () => {
     // The close path must also clear create/board mode: one click reopens the
     // floating card instead of being consumed by a stale pressed state.
     fireEvent.click(trigger);
-    const secondDismiss = await screen.findByRole('button', { name: /hide comments/i });
+    const secondDismiss = within(await screen.findByTestId('comment-side-panel'))
+      .getByRole('button', { name: /close comments/i });
     secondDismiss.focus();
     fireEvent.keyDown(secondDismiss, { key: 'Escape' });
 
@@ -9715,7 +9780,7 @@ describe('FileViewer tweaks toolbar', () => {
     const input = await screen.findByTestId('comment-popover-input');
     fireEvent.change(input, { target: { value: 'Draft to resume' } });
     const panel = screen.getByTestId('comment-side-panel');
-    const dismiss = within(panel).getByRole('button', { name: /hide comments/i });
+    const dismiss = within(panel).getByRole('button', { name: /close comments/i });
     dismiss.focus();
     fireEvent.click(dismiss);
 
@@ -9835,7 +9900,7 @@ describe('FileViewer tweaks toolbar', () => {
     expect(canvas.contains(screen.getByTestId('artifact-preview-frame'))).toBe(true);
     expect(dock.contains(screen.getByTestId('artifact-preview-frame'))).toBe(false);
 
-    fireEvent.click(screen.getByRole('button', { name: /hide comments/i }));
+    fireEvent.click(within(screen.getByTestId('comment-side-panel')).getByRole('button', { name: /close comments/i }));
 
     expect(screen.queryByTestId('comment-side-panel')).toBeNull();
     expect(screen.queryByTestId('comment-side-dock')).toBeNull();
@@ -10968,7 +11033,7 @@ describe('FileViewer tweaks toolbar', () => {
       expect(screen.queryByTestId('comment-saved-marker-beta-note')).toBeNull();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /hide comments/i }));
+    fireEvent.click(within(screen.getByTestId('comment-side-panel')).getByRole('button', { name: /close comments/i }));
 
     await waitFor(() => {
       expect(screen.queryByTestId('comment-side-panel')).toBeNull();
@@ -11743,6 +11808,7 @@ describe('FileViewer tweaks toolbar', () => {
       updatedAt: Date.now(),
     };
 
+    const onChangePreviewCommentStatus = vi.fn();
     const { rerender } = render(
       <FileViewer
         projectId="project-1"
@@ -11750,10 +11816,16 @@ describe('FileViewer tweaks toolbar', () => {
         file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
         previewComments={[openComment]}
+        onChangeCommentStatus={onChangePreviewCommentStatus}
       />,
     );
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const openCard = screen.getByTestId('comment-side-item');
+    const resolveButton = within(openCard).getByRole('button', { name: 'Mark as resolved' });
+    const checkmark = resolveButton.querySelector('svg')?.outerHTML;
+    const actionIndex = [...resolveButton.parentElement!.children].indexOf(resolveButton);
+    expect(resolveButton).not.toHaveAttribute('data-comment-resolved');
     fireEvent.click(screen.getByRole('button', { name: 'Open comment for pin-transition' }));
 
     expect((await screen.findByTestId('comment-popover-existing-note')).textContent)
@@ -11769,6 +11841,7 @@ describe('FileViewer tweaks toolbar', () => {
         file={htmlPreviewFile()}
         liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
         previewComments={[{ ...openComment, status: 'resolved' }]}
+        onChangeCommentStatus={onChangePreviewCommentStatus}
       />,
     );
 
@@ -11782,7 +11855,16 @@ describe('FileViewer tweaks toolbar', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Sort & filter' }));
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Show resolved comments' }));
-    fireEvent.click(screen.getByTestId('comment-side-item'));
+    const card = screen.getByTestId('comment-side-item');
+    const reopenButton = within(card).getByRole('button', { name: 'Reopen comment' });
+    expect(reopenButton.parentElement).toHaveAttribute('data-comment-card-actions');
+    expect([...reopenButton.parentElement!.children].indexOf(reopenButton)).toBe(actionIndex);
+    expect(reopenButton.querySelector('svg')?.outerHTML).toBe(checkmark);
+    expect(reopenButton).toHaveAttribute('data-comment-resolved');
+    expect(within(card).queryByText('Resolved')).toBeNull();
+    fireEvent.click(reopenButton);
+    expect(onChangePreviewCommentStatus).toHaveBeenCalledWith(openComment.id, 'open');
+    fireEvent.click(card);
     expect(await screen.findByTestId('comment-popover-existing-note')).toHaveTextContent(openComment.note);
   });
 

@@ -14,6 +14,16 @@ export interface LoginRequest {
   password: string;
 }
 
+export interface ShareReviewDesktopRequest {
+  token: string;
+  challenge: string;
+  page: number;
+}
+
+export interface ShareReviewDesktopResponse {
+  returnUrl: string;
+}
+
 /** Successful response from `POST /api/auth/login`. */
 export interface LoginResponse {
   ok: true | false;

@@ -163,8 +163,21 @@ class ShareLinkController extends Controller {
           throw new Error(`Invalid artifact entry: ${entry.path}`);
         }
         const target = this._staticTargetPath(buildRoot, entry.path);
-        const content = await blobStore.readBlob(entry.digest);
-        const output = this._artifactForStatic(entry, content, entryMap);
+        const prepared = /\.html?$/i.test(entry.path)
+          ? entryMap.get(workspaceOverviewPreparedHtmlPath(entry.path))
+          : undefined;
+        let output;
+        if (prepared) {
+          if (!SHA256_PATTERN.test(prepared.digest)) {
+            throw new Error(`Invalid artifact entry: ${prepared.path}`);
+          }
+          // The standalone HTML already embeds the runtime. Keep its bytes and
+          // install it at the source page path so existing page URLs still work.
+          output = await blobStore.readBlob(prepared.digest);
+        } else {
+          const content = await blobStore.readBlob(entry.digest);
+          output = this._artifactForStatic(entry, content, entryMap);
+        }
         await fs.mkdir(path.dirname(target), { recursive: true });
         await fs.writeFile(target, output);
       }
@@ -507,12 +520,12 @@ class ShareLinkController extends Controller {
         entryMap.set(entry.path, entry);
       }
 
-      // 4. Rebuild the complete artifact tree for public static serving.
-      await this._rebuildStaticProject(projectId, entries, entryMap);
+      // 4. Rebuild the public tree with prepared HTML at the original page paths.
+      const preparedPrefix = workspaceOverviewPreparedHtmlPath('');
+      const staticEntries = entries.filter(entry => !entry.path.startsWith(preparedPrefix));
+      await this._rebuildStaticProject(projectId, staticEntries, entryMap);
 
-      // Use persisted page URLs and keep the overview-only copies out of task links.
-      const htmlEntries = entries.filter(e => /\.html?$/i.test(e.path)
-        && !e.path.startsWith(workspaceOverviewPreparedHtmlPath('')));
+      const htmlEntries = staticEntries.filter(e => /\.html?$/i.test(e.path));
       if (htmlEntries.length === 0) {
         ctx.body = fail('No HTML files found in the project manifest');
         return;

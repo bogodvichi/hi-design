@@ -2494,6 +2494,17 @@ export async function fetchProjectFilePreview(
   }
 }
 
+export async function fetchPagePilotVue(
+  projectId: string, file: string, workspaceContext?: WorkspaceCollabContext | null,
+): Promise<import('@open-design/contracts').PagePilotVuePreview | null> {
+  const query = new URLSearchParams({ file });
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/page-pilot/vue?${query}`, {
+    cache: 'no-store', headers: workspaceContext ? workspaceProjectHeaders(workspaceContext) : undefined,
+  });
+  if (!response.ok) throw new Error('Vue preview unavailable');
+  return response.json();
+}
+
 export async function fetchProjectFileText(
   projectId: string,
   name: string,
@@ -2738,20 +2749,23 @@ export async function fetchPreviewComments(
   projectId: string,
   conversationId: string,
   workspaceContext?: WorkspaceCollabContext | null,
+  options?: { throwOnError?: boolean },
 ): Promise<PreviewComment[]> {
   try {
     const resp = await fetch(
       `/api/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/comments`,
       {
+        cache: 'no-store',
         headers: workspaceContext
           ? workspaceProjectHeaders(workspaceContext)
           : undefined,
       },
     );
-    if (!resp.ok) return [];
+    if (!resp.ok) throw new Error(`Preview comments request failed (${resp.status})`);
     const json = (await resp.json()) as { comments: PreviewComment[] };
     return json.comments ?? [];
-  } catch {
+  } catch (error) {
+    if (options?.throwOnError) throw error;
     return [];
   }
 }

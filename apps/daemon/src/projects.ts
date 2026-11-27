@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { resolveCompiledDelivery } from './artifacts/compiled-artifact.js';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import JSZip from 'jszip';
@@ -471,11 +472,13 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
     throw err;
   }
 
+  const compiledReview = options?.format === 'html-review'
+    ? await resolveCompiledDelivery(projectRoot, options.entryFile || undefined) : null;
   const entries = [];
   await collectArchiveEntries(archiveRoot, '', entries);
   const archivePrefix = path.relative(await realpath(projectRoot), await realpath(archiveRoot)).split(path.sep).join('/');
   const { entries: dependencyEntries, authority } = await collectDependencyArchiveEntries(projectRoot, entries, metadata?.runtimeDependencies, options?.dependencyAccess, options?.recoverDependency);
-  const { entries: applicationEntries } = await collectPreparedApplicationBuildEntries(projectRoot,
+  const { entries: applicationEntries } = compiledReview ? { entries: [] } : await collectPreparedApplicationBuildEntries(projectRoot,
     entries.map(entry => path.posix.join(archivePrefix, entry.relPath)), metadata,
     { sourceEntries: entries, archivePrefix, allowCompile: options?.allowApplicationBuild });
   // A folder-only export must retain its task-relative location when its
@@ -493,7 +496,8 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
 
   const htmlReview = options?.format === 'html-review';
   if (htmlReview && root) throw new Error('HTML review ZIP must use the project root');
-  const zipEntries = htmlReview
+  const zipEntries = compiledReview ? [{ relPath: 'index.html', content: compiledReview.buffer,
+    size: compiledReview.buffer.length, mtime: compiledReview.build.completedAt }] : htmlReview
     ? entries.filter((entry) => HTML_REVIEW_RESOURCE_EXTS.test(entry.relPath))
     : entries;
   const htmlEntries = htmlReview
@@ -508,7 +512,7 @@ export async function createProjectArchiveStream(projectsRoot, projectId, root, 
       throw new Error('当前任务的 HTML 资源超过 500MB，请先精简后再上传');
     }
   }
-  const requestedEntry = htmlReview && typeof options?.entryFile === 'string'
+  const requestedEntry = compiledReview ? 'index.html' : htmlReview && typeof options?.entryFile === 'string'
     ? options.entryFile.trim()
     : '';
   const matchingEntry = requestedEntry

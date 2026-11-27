@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import {
+  DESIGN_BROWSER_PARTITION,
   clearHostBrowserData,
   isOpenDesignHostAvailable,
 } from '@open-design/host';
@@ -243,6 +244,12 @@ type WebviewNavigationEvent = Event & {
   url?: string;
 };
 
+type WebviewLoadFailureEvent = WebviewNavigationEvent & {
+  errorCode?: number;
+  errorDescription?: string;
+  validatedURL?: string;
+};
+
 type WebviewTitleEvent = Event & {
   explicitSet?: boolean;
   title?: string;
@@ -308,7 +315,6 @@ export interface BrowserPageInfo {
 }
 
 const EMPTY_URL = 'about:blank';
-const DESIGN_BROWSER_PARTITION = 'persist:open-design-design-browser';
 const HISTORY_LIMIT = DESIGN_BROWSER_HISTORY_LIMIT;
 const HISTORY_SUGGESTION_LIMIT = 20;
 const EMPTY_PREVIEW_COMMENTS: PreviewComment[] = [];
@@ -1395,11 +1401,15 @@ export function DesignBrowserPanel({
       syncFromWebview(undefined, undefined, { iconUrl, recordNavigation: false, recordVisit: false });
     };
     const onFail = (event: Event) => {
-      const navigationEvent = event as WebviewNavigationEvent;
-      if (navigationEvent.isMainFrame === false) return;
+      const failure = event as WebviewLoadFailureEvent;
+      // Redirects, replacement navigations and Stop produce ERR_ABORTED.
+      if (failure.isMainFrame === false || failure.errorCode === -3) return;
       setIsLoading(false);
       pendingLoadTargetRef.current = null;
-      updateLoadingState(node);
+      setStatusMessage(t('designBrowser.status.loadFailed', {
+        url: failure.validatedURL || safeGetWebviewUrl(node),
+        error: failure.errorDescription || String(failure.errorCode ?? ''),
+      }));
     };
 
     node.addEventListener('did-start-loading', onStart);
@@ -1421,7 +1431,7 @@ export function DesignBrowserPanel({
       node.removeEventListener('did-fail-load', onFail);
       node.removeEventListener('dom-ready', onStop);
     };
-  }, [addressEditing, commitHistory, recordNavigation, updateCurrentNavigationTitle, updateLoadingState, webviewNode]);
+  }, [addressEditing, commitHistory, recordNavigation, t, updateCurrentNavigationTitle, updateLoadingState, webviewNode]);
 
   const suggestions = useMemo(() => {
     const query = addressValue.trim().toLocaleLowerCase();
@@ -3448,15 +3458,20 @@ export function normalizeBrowserAddress(rawAddress: string): string {
   if (!value) return EMPTY_URL;
   if (value === EMPTY_URL) return EMPTY_URL;
   if (/^(https?|file):\/\//i.test(value)) return value;
-  if (/^localhost(:\d+)?(\/.*)?$/i.test(value)) return `http://${value}`;
-  if (/^(127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/.*)?$/i.test(value)) return `http://${value}`;
+  if (/^(localhost|\[::1\]|(?:\d{1,3}\.){3}\d{1,3})(:\d+)?([/?#].*)?$/i.test(value)) {
+    try {
+      // Validate IP octets and ports before treating address-bar text as a URL.
+      new URL(`http://${value}`);
+      return `http://${value}`;
+    } catch { /* Fall through to search for malformed addresses. */ }
+  }
   if (value.startsWith('/')) {
     if (/^\/(api|artifacts|frames)(\/|$)/.test(value) && typeof window !== 'undefined') {
       return new URL(value, window.location.origin).toString();
     }
     return `file://${encodeURI(value)}`;
   }
-  if (/^[\w.-]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(value)) return `https://${value}`;
+  if (/^[\w.-]+\.[a-z]{2,}(:\d+)?([/?#].*)?$/i.test(value)) return `https://${value}`;
   return `https://www.google.com/search?q=${encodeURIComponent(value)}`;
 }
 

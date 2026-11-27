@@ -14,6 +14,21 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // flat (not deeply nested) so missing-key TS errors point straight at the
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
+  'developerTools.label': string;
+  'developerTools.start': string;
+  'developerTools.open': string;
+  'developerTools.stop': string;
+  'developerTools.restart': string;
+  'developerTools.build': string;
+  'developerTools.openBuild': string;
+  'developerTools.build.none': string;
+  'developerTools.build.building': string;
+  'developerTools.build.ready': string;
+  'developerTools.build.failed': string;
+  'developerTools.build.stale': string;
+  'developerTools.failed': string;
+  'developerTools.unavailable': string;
+  'developerTools.preparationTimeout': string;
   'modelConnections.defaultModel': string;
   'modelConnections.reorderModel': string;
   'modelConnections.modelLimits': string;
@@ -272,6 +287,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designBrowser.addImageToChatButton': string;
   'designBrowser.status.imageAddedToChat': string;
   'designBrowser.status.screenshotFailed': string;
+  'designBrowser.status.loadFailed': string;
   'designBrowser.status.openBeforeBrief': string;
   'designBrowser.status.briefSaveFailed': string;
   'designBrowser.status.openBeforeDownload': string;
@@ -3626,11 +3642,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.reply': string;
   'chat.comments.nReplies': string;
   'chat.comments.unresolved': string;
+  'chat.comments.currentPage': string;
+  'chat.comments.multiplePages': string;
+  'chat.comments.showCurrentPage': string;
+  'chat.comments.scopeSummary': string;
   'chat.comments.searchPlaceholder': string;
   'chat.comments.resizePanel': string;
   'chat.comments.sortAndFilter': string;
   'chat.comments.notificationSettings': string;
-  'chat.comments.hint': string;
   'chat.comments.nComments': string;
   'chat.comments.resolved': string;
   'chat.comments.markResolved': string;
@@ -3640,7 +3659,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.sortNewest': string;
   'chat.comments.sortOldest': string;
   'chat.comments.filterAll': string;
-  'chat.comments.filterOpen': string;
   'chat.comments.filterResolved': string;
   'chat.comments.filterMentioned': string;
   'chat.annotationNotePlaceholder': string;
@@ -4635,6 +4653,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.title': string;
   'pagePilot.exit': string;
   'pagePilot.interact': string;
+  'pagePilot.hold': string;
+  'pagePilot.pageBack': string;
+  'pagePilot.pageForward': string;
+  'pagePilot.backToProperties': string;
   'pagePilot.interactiveFrame': string;
   'pagePilot.direct': string;
   'pagePilot.variable': string;
@@ -4642,7 +4664,17 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.fit': string;
   'pagePilot.fill': string;
   'pagePilot.restore': string;
+  'pagePilot.goToVariable': string;
+  'pagePilot.goToOriginalVariable': string;
+  'pagePilot.placeholder': string;
+  'pagePilot.overlayTitle': string;
+  'pagePilot.columnLabel': string;
+  'pagePilot.controlLabel': string;
+  'pagePilot.emptyText': string;
+  'pagePilot.tableRows': string;
+  'pagePilot.sharedTemplate': string;
   'pagePilot.valueMode': string;
+  'pagePilot.styleState': string;
   'pagePilot.resolvedValue': string;
   'pagePilot.colorPicker': string;
   'pagePilot.chooseVariable': string;
@@ -4663,8 +4695,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.applyZoom': string;
   'pagePilot.noEditableVariables': string;
   'pagePilot.variables': string;
-  'pagePilot.variableScope': string;
-  'pagePilot.allScopes': string;
+  'pagePilot.variableTheme': string;
+  'pagePilot.defaultTheme': string;
+  'pagePilot.sharedVariables': string;
+  'pagePilot.blueLight': string;
+  'pagePilot.blueDark': string;
+  'pagePilot.lightTheme': string;
+  'pagePilot.darkTheme': string;
+  'pagePilot.moreVariables': string;
   'pagePilot.searchElements': string;
   'pagePilot.resizeLayers': string;
   'pagePilot.resizeInspector': string;
@@ -5771,6 +5809,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.previewUnavailable': string;
   'workspaceOverview.runtimePreviewUnavailable': string;
   "workspaceOverview.reviewArchive": string;
+  'workspaceOverview.reviewPreparing': string;
+  'workspaceOverview.reviewDownloadHint': string;
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;
   'workspaceOverview.shareTitle': string;
@@ -5807,8 +5847,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.ungroupFolder': string;
   'workspaceOverview.removeFolder': string;
   'workspaceOverview.removeReference': string;
-  'workspaceOverview.folderTitle': string;
-  'workspaceOverview.folderHint': string;
   'workspaceOverview.emptyTitle': string;
   'workspaceOverview.emptyHint': string;
   'workspaceOverview.action.reference': string;

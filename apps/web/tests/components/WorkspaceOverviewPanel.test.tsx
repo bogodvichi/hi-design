@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeScrollbars } from '@open-design/components';
+import type { PreviewComment, PreviewCommentUpsertRequest } from '@open-design/contracts';
+import { fetchPreviewComments, upsertPreviewComment } from '../../src/providers/registry';
 import { OverviewContent, WorkspaceOverviewPanel } from '../../src/components/WorkspaceOverviewPanel';
 import { en } from '../../src/i18n/locales/en';
 import { createOverviewDemo } from './fixtures/workspace-overview-demo';
@@ -66,6 +68,43 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('project overview frontend', () => {
+  it('keeps the last deliverable preview while a folder is selected', () => {
+    const demo = createOverviewDemo(name => en[name]);
+    sessions.set(JSON.stringify([identity.account, workspaceId]), {
+      ...demo,
+      items: [...demo.items, { id: 'unsupported-ref', name: 'Unpreviewable file', kind: 'reference', parentId: null, sourceId: 'unsupported', linkedAt: 0 }],
+      sources: [...demo.sources, { ...demo.sources[0]!, id: 'unsupported', preview: 'unsupported' }],
+    });
+    render(view());
+    const preview = within(screen.getByRole('region', { name: 'Deliverable preview' }));
+    select('Mobile interaction design');
+    const frame = preview.getByTitle('project-details.html');
+    fireEvent.load(frame);
+
+    select('Desktop');
+    expect(screen.getByRole('treeitem', { name: 'Desktop' }).getAttribute('aria-selected')).toBe('true');
+    expect(preview.getByRole('heading', { name: 'Mobile interaction design' })).toBeTruthy();
+    expect(preview.getByTitle('project-details.html')).toBe(frame);
+    expect(preview.queryByText('Organize your deliverables')).toBeNull();
+
+    select('Design guidelines');
+    select('Unpreviewable file');
+    select('Desktop');
+    expect(preview.getByRole('heading', { name: 'Design guidelines' })).toBeTruthy();
+    expect(preview.getByRole('heading', { name: 'design-guidelines.md' })).toBeTruthy();
+  });
+
+  it('leaves the preview blank when selecting a folder before any deliverable is available', () => {
+    const demo = createOverviewDemo(name => en[name]);
+    sessions.set(JSON.stringify([identity.account, workspaceId]), { ...demo, items: demo.items.filter(item => item.kind === 'folder') });
+    render(view());
+
+    select('Desktop');
+    const preview = within(screen.getByRole('region', { name: 'Deliverable preview' }));
+    expect(preview.queryByRole('heading')).toBeNull();
+    expect(preview.queryByRole('button')).toBeNull();
+  });
+
   it('shows loading and reuses native scrollbar styles in isolated previews after switching files', () => {
     const { container } = render(<>{view()}<NativeScrollbars /></>);
     const globalStyles = document.head.querySelector('[data-od-native-scrollbars-style]')!.textContent;
@@ -666,20 +705,6 @@ describe('project overview frontend', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('keeps edits when reopening a project and isolates other projects and accounts', () => {
-    const { rerender } = render(view());
-    menu('Project workspace', 'Rename');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Rename' }), { target: { value: 'Only in this project' } });
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Rename' }), { key: 'Enter' });
-    rerender(view(`${workspaceId}-other`));
-    expect(screen.queryByRole('treeitem', { name: 'Only in this project' })).toBeNull();
-    rerender(view());
-    expect(screen.getByRole('treeitem', { name: 'Only in this project' })).toBeTruthy();
-    identity.account = 'another-account';
-    rerender(view());
-    expect(screen.queryByRole('treeitem', { name: 'Only in this project' })).toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
-  });
 });
 
 
@@ -691,6 +716,110 @@ describe('connected project overview', () => {
   function connected(onOpenSource = vi.fn()) {
     return <I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId="overview-live" onOpenSource={onOpenSource} /></I18nProvider>;
   }
+
+  it('uses the task comment panel and shares the referenced file comments in both directions', async () => {
+    const context = workspaceContextFixture({ workspaceId: 'overview-live', workspaceMemberId: 'overview-member' });
+    const commentsUrl = '/api/projects/task/conversations/local-conversation/comments';
+    const html = '<html><body><h1 data-od-id="hero">Home</h1></body></html>';
+    const comments: PreviewComment[] = [];
+    const target = {
+      filePath: source.path, elementId: 'hero', selector: 'h1', label: 'Home', text: 'Home', htmlHint: '<h1>',
+      position: { x: 40, y: 30, width: 200, height: 100 },
+    };
+    const streams = new Set<EventTarget>();
+    class CommentEventSource extends EventTarget {
+      constructor() { super(); streams.add(this); }
+      close() { streams.delete(this); }
+    }
+    vi.stubGlobal('EventSource', CommentEventSource);
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const pathname = new URL(String(input), window.location.origin).pathname;
+      if (pathname === url) return Response.json({
+        items: [item], revision: 1, role: 'member', canEdit: false, folderSequence: 0,
+        sources: [{ ...source, publishedVersion: 3 }],
+      });
+      if (pathname === '/api/projects/task') return Response.json({ project: { id: 'task', name: source.conversation } });
+      if (pathname === '/api/projects/task/conversations') return Response.json({ conversations: [{ id: 'local-conversation' }] });
+      if (pathname === '/api/projects/task/files') return Response.json({
+        files: [{ name: source.path, kind: 'html', mime: 'text/html', size: html.length, mtime: source.updatedAt }],
+      });
+      if (pathname === '/api/projects/task/preview-url') return Response.json({
+        url: '/api/projects/task/preview/comment-scope/pages/index.html', file: source.path,
+        iframeSandbox: 'allow-scripts', expiresAt: Date.now() + 60_000,
+        csp: "script-src 'self' 'unsafe-inline'; sandbox allow-scripts",
+        publishedEntryRevision: { mtime: source.updatedAt, size: html.length }, publishedSource: html,
+      });
+      if (pathname.endsWith('/raw/pages/index.html') || pathname.endsWith('/files/pages/index.html')) return new Response(html);
+      if (pathname === commentsUrl) {
+        if (init?.method !== 'POST') return Response.json({ comments });
+        const body = JSON.parse(String(init.body)) as PreviewCommentUpsertRequest;
+        const comment = {
+          ...body.target, id: `comment-${comments.length + 1}`, projectId: 'task', conversationId: 'local-conversation',
+          note: body.note, status: 'open' as const, createdAt: Date.now(), updatedAt: Date.now(),
+          authorMemberId: context.workspaceMemberId, parentId: body.parentId,
+        };
+        comments.push(comment);
+        for (const stream of streams) stream.dispatchEvent(new MessageEvent('comment-changed', {
+          data: JSON.stringify({ type: 'comment-changed', projectId: 'task' }),
+        }));
+        return Response.json({ comment });
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await upsertPreviewComment('task', 'local-conversation', { target, note: 'Existing task comment' }, context);
+    await upsertPreviewComment('task', 'local-conversation', {
+      target: { ...target, filePath: 'other.html' }, note: 'Other file comment',
+    }, context);
+    comments.push({ ...comments[0]!, id: 'resolved-comment', status: 'resolved' });
+    await upsertPreviewComment('task', 'local-conversation', {
+      target, note: 'Reply', parentId: comments[0]!.id,
+    }, context);
+    const actions = document.createElement('div');
+    const { container } = render(<I18nProvider initial="en">
+      <WorkspaceOverviewPanel workspaceId={context.workspaceId} workspaceContext={context} commentActionsTarget={actions} />
+    </I18nProvider>);
+    const toolbar = within(actions);
+    const open = await toolbar.findByRole('button', { name: 'Open comments (1)' });
+    expect(open.textContent).toBe('1');
+    expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input) === '/api/projects/task/files')).toBe(false);
+    await act(async () => {
+      await upsertPreviewComment('task', 'local-conversation', { target, note: 'Comment before opening' }, context);
+    });
+    await toolbar.findByRole('button', { name: 'Open comments (2)' });
+    fireEvent.click(open);
+    const panel = within(await screen.findByTestId('comment-side-panel'));
+    expect(await panel.findByText('Existing task comment')).toBeTruthy();
+    expect(panel.queryByText('Other file comment')).toBeNull();
+
+    await act(async () => {
+      await upsertPreviewComment('task', 'local-conversation', { target, note: 'New task comment' }, context);
+    });
+    expect(await panel.findByText('New task comment')).toBeTruthy();
+
+    const frame = await waitFor(() => {
+      const preview = container.querySelector<HTMLIFrameElement>('[data-testid="artifact-preview-frame"]');
+      expect(preview?.getAttribute('srcdoc')).toContain('data-od-id="hero"');
+      return preview!;
+    });
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { ...target, type: 'od:comment-target', style: {}, selectionKind: 'element' },
+      }));
+    });
+    fireEvent.change(await screen.findByTestId('comment-popover-input'), { target: { value: 'From overview' } });
+    fireEvent.click(screen.getByTestId('comment-popover-save'));
+    expect(await panel.findByText('From overview')).toBeTruthy();
+    expect(await fetchPreviewComments('task', 'local-conversation', context)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ filePath: source.path, elementId: 'hero', note: 'From overview' }),
+    ]));
+
+    fireEvent.click(toolbar.getByRole('button', { name: 'Close comments (4)' }));
+    expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+    expect(toolbar.getByRole('button', { name: 'Open comments (4)' }).textContent).toBe('4');
+  });
 
   it('loads source content, uses the referenced file base, and persists a rename across remount', async () => {
     let items = [item];
@@ -723,6 +852,46 @@ describe('connected project overview', () => {
     first.unmount();
     render(connected());
     await screen.findByRole('treeitem', { name: 'Renamed reference' });
+  });
+
+  it('reloads the directory and preview when switching projects or accounts', async () => {
+    const otherUrl = '/api/hdw/api/workspaces/overview-other/overview';
+    const contentPath = '/references/ref/content/pages/index.html';
+    const overview = { items: [item], revision: 2, role: 'admin', canEdit: true, folderSequence: 0, sources: [source] };
+    const fetcher = vi.mocked(fetch).mockImplementation(async input => {
+      const scope = String(input).startsWith(otherUrl) ? 'other project'
+        : identity.account === 'another-account' ? 'other account' : 'original project';
+      if (input === url || input === otherUrl) return Response.json({
+        ...overview, revision: scope === 'original project' ? 2 : 1, items: [{ ...item, name: scope }],
+      });
+      if (input === url + contentPath || input === otherUrl + contentPath) return new Response(`<main>${scope} preview</main>`);
+      throw new Error(String(input));
+    });
+    const panel = (id = 'overview-live') => <I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId={id} /></I18nProvider>;
+    const { rerender } = render(panel());
+
+    async function expectOverview(scope: string, endpoint: string) {
+      expect(await screen.findByRole('treeitem', { name: scope })).toBeTruthy();
+      await waitFor(() => expect(screen.getByTitle('index.html').getAttribute('srcdoc')).toContain(`<main>${scope} preview</main>`));
+      expect(fetcher).toHaveBeenCalledWith(endpoint, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(fetcher).toHaveBeenCalledWith(endpoint + contentPath, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    }
+
+    await expectOverview('original project', url);
+    fetcher.mockClear();
+    rerender(panel('overview-other'));
+    expect(screen.queryByRole('treeitem', { name: 'original project' })).toBeNull();
+    expect(screen.queryByTitle('index.html')).toBeNull();
+    await expectOverview('other project', otherUrl);
+
+    rerender(panel());
+    await expectOverview('original project', url);
+    fetcher.mockClear();
+    identity.account = 'another-account';
+    rerender(panel());
+    expect(screen.queryByRole('treeitem', { name: 'original project' })).toBeNull();
+    expect(screen.queryByTitle('index.html')).toBeNull();
+    await expectOverview('other account', url);
   });
 
   it('previews a newly linked HTML file after the reference is saved', async () => {

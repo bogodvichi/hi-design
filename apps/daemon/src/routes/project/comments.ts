@@ -19,6 +19,8 @@ export type ProjectCommentWorkspaceContextResolution =
     };
 
 export interface RegisterProjectCommentRoutesDeps extends RouteDeps<'db' | 'projectStore' | 'conversations'> {
+  /** Notify local project viewers after a comment mutation commits. */
+  onLocalCommentsChanged?: (projectId: string) => void;
   /** Optional in focused CRUD fixtures; production supplies request-scoped analytics. */
   telemetry?: RouteDeps<'telemetry'>['telemetry'];
   /** Runtime data root used to re-read the current SSO session for each
@@ -544,6 +546,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         }
         return saved;
       })();
+      if (comment) ctx.onLocalCommentsChanged?.(req.params.id);
       // Only a genuinely new, successfully persisted comment is counted.
       // Edits reuse this POST route with an id and must not inflate creation.
       if (comment && !requestedId) {
@@ -657,6 +660,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         })();
         if (!comment)
           return res.status(404).json({ error: 'comment not found' });
+        ctx.onLocalCommentsChanged?.(req.params.id);
         res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
@@ -747,6 +751,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
           sortKey,
         );
         if (!comment) return res.status(404).json({ error: 'comment not found' });
+        ctx.onLocalCommentsChanged?.(req.params.id);
         res.json({ comment: { ...comment, taskPinNumber: existing.taskPinNumber } });
       } catch (err: any) {
         res.status(400).json({ error: String(err?.message || err) });
@@ -812,6 +817,7 @@ export function registerProjectCommentRoutes(app: Express, ctx: RegisterProjectC
         return res.status(400).json({ error: String(err?.message || err) });
       }
       if (!ok) return res.status(404).json({ error: 'comment not found' });
+      ctx.onLocalCommentsChanged?.(req.params.id);
       res.json({ ok: true });
     },
   );

@@ -1057,6 +1057,7 @@ export async function runDesktopMain(
   // Route opendesign:// team-invite deeplinks to the daemon (desktop wake-up).
   registerInviteDeeplink({
     resolveDaemonBaseUrl: resolveDaemonBaseUrl(runtime, options),
+    openReviewReturnUrl: (url) => shell.openExternal(url),
     focus: () => focusDesktopForDeeplink(desktop),
     onCompleted: (outcome) => {
       console.info("[open-design desktop] invite deeplink continuation completed", outcome);

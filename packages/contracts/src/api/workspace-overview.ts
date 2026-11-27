@@ -56,11 +56,40 @@ export interface WorkspaceOverviewSaveRequest {
 export const workspaceOverviewApiPath = (workspaceId: string) =>
   `/api/hdw/api/workspaces/${encodeURIComponent(workspaceId)}/overview`;
 
+export function workspaceOverviewContentApiPath(workspaceId: string, referenceId: string, filePath: string): string {
+  const assetPath = filePath.split('/').map(encodeURIComponent).join('/');
+  return `${workspaceOverviewApiPath(workspaceId)}/references/${encodeURIComponent(referenceId)}/content/${assetPath}`;
+}
+
 export const workspaceOverviewReviewApiPath = (workspaceId: string) =>
   `/api/hik/uedro/workspaces/${encodeURIComponent(workspaceId)}/overview-review`;
 
+export type WorkspaceOverviewReviewType = '1' | '2' | '3' | '4' | '11' | '12';
+
+export function isWorkspaceOverviewReviewType(value: unknown): value is WorkspaceOverviewReviewType {
+  return value === '1' || value === '2' || value === '3' || value === '4' || value === '11' || value === '12';
+}
+
+export function overviewReviewUsesSingleFile(type: WorkspaceOverviewReviewType): boolean {
+  return type === '3' || type === '4' || type === '11';
+}
+
+export function overviewReviewMatchesFile(type: WorkspaceOverviewReviewType, path: string): boolean {
+  switch (type) {
+    case '1':
+    case '12': return /\.html?$/i.test(path);
+    case '2': return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(path);
+    case '3': return /\.(pdf|docx?)$/i.test(path);
+    case '4': return /\.xlsx$/i.test(path);
+    case '11': return /\.zip$/i.test(path);
+  }
+}
+
 export interface WorkspaceOverviewReviewRequest {
   requestId: string;
+  /** Omitted by older clients that always generate an HTML review. */
+  reviewType?: WorkspaceOverviewReviewType;
+  referenceId?: string;
   reviewName: string;
   description: string;
   preReviewEndTime: string;

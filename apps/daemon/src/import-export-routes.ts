@@ -1,4 +1,5 @@
 import type { Express, Response } from 'express';
+import { resolveCompiledDelivery } from './artifacts/compiled-artifact.js';
 import {
   PROJECT_EXPORT_MANIFEST_SCHEMA,
   TASK_RUNTIME_ARCHIVE_PATH,
@@ -2370,6 +2371,8 @@ async function resolveHtmlExportSource({
   resolveProjectFilePath: (projectsRoot: string, projectId: string, relPath: string, metadata?: unknown) => Promise<{ size: number; mime: string }>;
 }): Promise<{ html: string; relPath: string }> {
   const managed = metadata as ProjectMetadata | null;
+  const compiled = await resolveCompiledDelivery(resolveProjectDir(projectsRoot, projectId, metadata), relPath);
+  if (compiled) return { html: compiled.buffer.toString('utf8'), relPath: compiled.file };
   if (managed?.applicationPreviewVersion === 1 && !managed.baseDir) {
     const built = await resolveBuiltPreviewDocument(relPath, html, async name =>
       (await readProjectFile(projectsRoot, projectId, name, metadata)).buffer.toString('utf8'),

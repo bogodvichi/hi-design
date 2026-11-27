@@ -257,8 +257,7 @@ import type { KnownProvider } from '../state/config';
 
 // Persist the entry nav-rail open/collapsed state so it survives both a
 // home -> project -> home navigation (EntryShell unmounts on the project
-// route) and a full reload. Without this the rail always reset to its
-// collapsed default on return. The storage key, the rail toggle/state window
+// route) and a full reload. The storage key, the rail toggle/state window
 // events, and the seed reader live in `entryRailBridge` so the pinned Home
 // tab's sidebar toggle (WorkspaceTabsBar, a sibling React tree) can share
 // them without importing this module's graph.
@@ -1261,11 +1260,6 @@ const homeProjectsList = useMemo(
      resolve: (decision: AmrLowBalanceDecision) => void;
    } | null
  >(null);
- // The entry nav rail is collapsed by default (Manus-style) so the entry
- // view opens clean and full-width; the panel toggle in the topbar opens it
- // as an overlay that dismisses on selection / backdrop click / Escape.
- // Its open/collapsed state is persisted (localStorage) so it survives reloads;
- // App now also keeps this shell mounted behind project/tool tabs.
  const [railOpen, setRailOpen] = useState<boolean>(readStoredRailOpen);
  const [projectSearchOpen, setProjectSearchOpen] = useState(false);
  const [projectSearchWorkspaceItems, setProjectSearchWorkspaceItems] = useState<

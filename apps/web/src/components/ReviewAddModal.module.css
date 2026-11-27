@@ -355,6 +355,11 @@
   min-height: 16px; /* 预留一行错误高度，避免显示/隐藏时表单跳动 */
   line-height: 16px;
 }
+.uploadError {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 控件在 itemControl 内铺满宽度 */
 .itemControl > .input,
@@ -825,8 +830,15 @@
   animation: rlmSpin 700ms linear infinite;
 }
 .loadingText {
+  padding-inline: 16px;
   font-size: 13px;
   color: var(--text-muted);
+  text-align: center;
+}
+.loadingHint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 /* ── 自定义日期时间选择器（替代原生 datetime-local）── */

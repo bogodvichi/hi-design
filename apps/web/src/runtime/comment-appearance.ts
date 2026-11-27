@@ -152,6 +152,15 @@ button[data-comment-action]:disabled {
   opacity: .42;
   cursor: not-allowed;
 }
+[data-comment-card-actions] > button[data-comment-resolved] {
+  opacity: 1;
+}
+button[data-comment-resolved]:not(:disabled) {
+  pointer-events: auto;
+}
+button[data-comment-resolved] > svg {
+  color: var(--green);
+}
 .comment-popover {
   width: 320px;
   max-width: calc(100% - 28px);

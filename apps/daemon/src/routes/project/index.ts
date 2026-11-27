@@ -260,6 +260,7 @@ function sameLocalCatalogScopes(left: unknown, right: unknown): boolean {
 }
 
 export interface RegisterProjectRoutesDeps extends RouteDeps<'db' | 'design' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations' | 'templates' | 'status' | 'events' | 'ids' | 'telemetry' | 'appConfig' | 'agents' | 'validation' | 'collabSync'> {
+  onLocalCommentsChanged?: (projectId: string) => void;
   pluginScope?: {
     loadRegistry: (options: {
       workspaceId?: string | null;
@@ -9300,6 +9301,41 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         status === 404 ? 'FILE_NOT_FOUND' : 'BAD_REQUEST',
         err?.message || 'preview unavailable',
       );
+    }
+  });
+
+  app.get('/api/projects/:id/page-pilot/vue', async (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
+    if (!await authorizeProjectReadWithShare(req, res, project.id)) return;
+    const entry = typeof req.query.file === 'string' ? req.query.file : '';
+    if (!/\.html?$/i.test(entry)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
+    const sources = new Map<string, Promise<string | null>>();
+    let bytes = 0;
+    function read(name: string) {
+      const previous = sources.get(name);
+      if (previous) return previous;
+      if (sources.size >= 400) throw new Error('Too many project modules');
+      const next = (async () => {
+        const file = await resolveProjectFilePath(PROJECTS_DIR, project.id, name, project.metadata).catch(() => null);
+        if (!file || file.size > 4_500_000) return null;
+        bytes += file.size;
+        if (bytes > 12_000_000) throw new Error('Project preview source is too large');
+        const content = await readProjectFile(PROJECTS_DIR, project.id, name, project.metadata);
+        return content.buffer.toString('utf8');
+      })();
+      sources.set(name, next);
+      return next;
+    }
+    try {
+      const source = await read(entry);
+      if (source === null) return sendApiError(res, 404, 'FILE_NOT_FOUND', 'HTML entry unavailable');
+      const { preparePagePilotVue } = await import('./page-pilot-vue.js');
+      const body = await preparePagePilotVue(entry, source, read);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(body);
+    } catch (error) {
+      sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
     }
   });
 

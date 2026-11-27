@@ -4,14 +4,26 @@ import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
 import { RemixIcon } from '../components/RemixIcon';
 import { variableBinding } from './source';
+import type { PilotInteractionState, PilotStyleState } from './protocol';
 import styles from './PageEditPilot.module.css';
 
 type Mode = 'direct' | 'variable' | 'auto' | 'fit' | 'fill';
 type Choice = { name: string; value: string };
 const dimensions = { auto: 'auto', fit: 'fit-content', fill: 'stretch' };
 
-function VariablePicker({ label, selected, choices, onChange }: {
-  label: string; selected?: string; choices: Choice[]; onChange: (name: string) => void;
+const variablePageSize = 50;
+
+export function FieldAction({ label, icon, onClick }: {
+  label: string; icon: 'reset-left-line' | 'external-link-line' | 'link'; onClick: () => void;
+}) {
+  return <Button type="button" variant="ghost" size="icon" className={`od-tooltip ${styles.fieldAction}`}
+    aria-label={label} data-tooltip={label} data-tooltip-placement="top" onClick={onClick}>
+    <RemixIcon name={icon} size={14} />
+  </Button>;
+}
+
+function VariablePicker({ label, selected, choices, exclude, onChange }: {
+  label: string; selected?: string; choices: Choice[]; exclude?: string; onChange: (name: string) => void;
 }) {
   const t = useT();
   const id = useId();
@@ -19,8 +31,10 @@ function VariablePicker({ label, selected, choices, onChange }: {
   const menu = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<CSSProperties | null>(null);
   const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(variablePageSize);
   const search = query.trim().toLowerCase();
-  const filtered = choices.filter(choice => `${choice.name} ${choice.value}`.toLowerCase().includes(search));
+  const filtered = position ? choices.filter(choice => choice.name !== exclude
+    && (!search || `${choice.name} ${choice.value}`.toLowerCase().includes(search))) : [];
   function close(focus = false) {
     setPosition(null);
     if (focus) trigger.current?.focus();
@@ -32,7 +46,7 @@ function VariablePicker({ label, selected, choices, onChange }: {
       const right = Math.max(8, window.innerWidth - bounds.width - 8);
       if (right !== position.right) setPosition({ ...position, right });
     }
-  }, [position, filtered.length]);
+  }, [position, filtered.length, limit]);
   useEffect(() => {
     if (!position) return;
     function outside(event: PointerEvent) {
@@ -54,6 +68,7 @@ function VariablePicker({ label, selected, choices, onChange }: {
         const bounds = trigger.current!.getBoundingClientRect();
         const spaceBelow = window.innerHeight - bounds.bottom;
         setQuery('');
+        setLimit(variablePageSize);
         setPosition({
           right: Math.max(8, window.innerWidth - bounds.right),
           ...(spaceBelow >= 220 ? { top: bounds.bottom + 4 } : { bottom: window.innerHeight - bounds.top + 4 }),
@@ -72,13 +87,16 @@ function VariablePicker({ label, selected, choices, onChange }: {
           }
         }}>
         <Input autoFocus type="search" value={query} aria-label={t('pagePilot.searchVariables')}
-          placeholder={t('pagePilot.searchVariables')} onChange={event => setQuery(event.target.value)} />
+          placeholder={t('pagePilot.searchVariables')} onChange={event => { setQuery(event.target.value); setLimit(variablePageSize); }} />
         <div className={styles.variableOptions}>
           {filtered.length === 0 && <span className={styles.hint}>{t('pagePilot.noVariables')}</span>}
-          {filtered.map(choice => <Button key={choice.name} variant="ghost" className={styles.variableOption}
+          {filtered.slice(0, limit).map(choice => <Button key={choice.name} variant="ghost" className={styles.variableOption}
             aria-pressed={choice.name === selected} onClick={() => { onChange(choice.name); close(true); }}>
             <span>{choice.name}</span><small>{choice.value}</small>
           </Button>)}
+          {filtered.length > limit && <Button variant="ghost" onClick={() => setLimit(current => current + variablePageSize)}>
+            {t('pagePilot.moreVariables', { count: filtered.length - limit })}
+          </Button>}
         </div>
       </div>, document.body,
     )}
@@ -94,12 +112,20 @@ function hexColor(value: string) {
   return rgb ? '#' + rgb.slice(1, 4).map(channel => Number(channel).toString(16).padStart(2, '0')).join('') : '#000000';
 }
 
-export function ValueField({ label, value, resolved, choices, size, fill, color, changed, onChange, onReset }: {
-  label: string; value: string; resolved?: string; choices: Choice[]; size?: boolean; fill?: string; color?: boolean;
+export function ValueField({ label, value, originalValue, resolved, choices, excludeVariable, size, fill, color, changed, onChange, onReset, resolveVariableLink, interaction, readOnly }: {
+  label: string; value: string; originalValue: string; resolved?: string; choices: Choice[]; size?: boolean; fill?: string; color?: boolean;
+  excludeVariable?: string;
   changed: boolean; onChange: (value: string) => boolean; onReset: () => void;
+  resolveVariableLink: (name: string) => (() => void) | undefined;
+  interaction?: { state: PilotStyleState; available: readonly PilotInteractionState[]; select: (state: PilotStyleState) => void };
+  readOnly?: boolean;
 }) {
   const t = useT();
   const binding = variableBinding(value);
+  const currentName = binding?.[1];
+  const originalName = variableBinding(originalValue)?.[1];
+  const openCurrent = currentName ? resolveVariableLink(currentName) : undefined;
+  const openOriginal = originalName && originalName !== currentName ? resolveVariableLink(originalName) : undefined;
   const originalMode: Mode = binding ? 'variable' : !size ? 'direct' : value === 'auto' ? 'auto'
     : value === 'fit-content' ? 'fit' : fill && (value === fill || value === '100%') ? 'fill' : 'direct';
   const [requested, setRequested] = useState<Mode | null>(null);
@@ -112,7 +138,7 @@ export function ValueField({ label, value, resolved, choices, size, fill, color,
     fit: t('pagePilot.fit'), fill: t('pagePilot.fill'),
   };
   const modes: Mode[] = ['direct'];
-  if (choices.length || binding || mode === 'variable') modes.push('variable');
+  if (choices.some(choice => choice.name !== excludeVariable) || binding || mode === 'variable') modes.push('variable');
   if (size) modes.push('auto', 'fit');
   if (fill) modes.push('fill');
 
@@ -120,20 +146,34 @@ export function ValueField({ label, value, resolved, choices, size, fill, color,
     setInput(directValue);
     setRequested(null);
     setInvalid(false);
-  }, [value, directValue]);
+  }, [value, directValue, interaction?.state]);
 
   function assign(next: string) {
     setInvalid(!onChange(next));
   }
   return <div className={styles.field}>
     <div className={styles.fieldHeading}>
-      <span>{label}</span>
-      {(changed || mode !== originalMode) && <Button type="button" variant="link-text" className={styles.reset}
-        onClick={() => { if (changed) onReset(); setRequested(null); setInput(directValue); setInvalid(false); }}>
-        {t('pagePilot.restore')}
-      </Button>}
+      <div className={styles.fieldLabel}>
+        <span>{label}</span>
+        {interaction && <Select className={styles.interactionState} aria-label={t('pagePilot.styleState', { label })}
+          value={interaction.state} onChange={event => {
+            const state = event.target.value as PilotStyleState;
+            if (state === 'normal' || interaction.available.includes(state)) interaction.select(state);
+          }}>
+          <option value="normal">normal</option>
+          {interaction.available.map(state => <option key={state} value={state}>{state}</option>)}
+        </Select>}
+      </div>
+      <div className={styles.fieldActions}>
+        {currentName && openCurrent && <FieldAction icon="external-link-line"
+          label={t('pagePilot.goToVariable', { name: currentName })} onClick={openCurrent} />}
+        {originalName && openOriginal && <FieldAction icon={openCurrent ? 'link' : 'external-link-line'}
+          label={t('pagePilot.goToOriginalVariable', { name: originalName })} onClick={openOriginal} />}
+        {(changed || mode !== originalMode) && <FieldAction icon="reset-left-line" label={t('pagePilot.restore')}
+          onClick={() => { if (changed) onReset(); setRequested(null); setInput(directValue); setInvalid(false); }} />}
+      </div>
     </div>
-    <div className={styles.valueRow} data-mode={mode}>
+    <fieldset className={styles.valueRow} data-mode={mode} disabled={readOnly}>
       <Select aria-label={t('pagePilot.valueMode', { label })} value={mode} onChange={event => {
         const selected = event.target.value as Mode;
         setInvalid(false);
@@ -142,7 +182,7 @@ export function ValueField({ label, value, resolved, choices, size, fill, color,
       }}>
         {modes.map(choice => <option key={choice} value={choice}>{labels[choice]}</option>)}
       </Select>
-      {mode === 'variable' ? <VariablePicker label={label} selected={binding?.[1]} choices={choices} onChange={name => {
+      {mode === 'variable' ? <VariablePicker label={label} selected={binding?.[1]} choices={choices} exclude={excludeVariable} onChange={name => {
         assign(`var(${name}${binding?.[2] ? ', ' + binding[2] : ''})`);
       }} /> : mode === 'direct' ? <div className={color ? styles.colorControl : styles.inputControl}>
         {color && <span className={styles.colorSwatch} style={{ backgroundColor: input || resolved }}>
@@ -158,7 +198,7 @@ export function ValueField({ label, value, resolved, choices, size, fill, color,
           }}
           onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
       </div> : <output className={styles.computed} aria-label={label}>{resolved}</output>}
-    </div>
+    </fieldset>
     {mode === 'direct' && /^(?:clamp|calc|min|max)\(/i.test(value) && resolved && resolved !== value
       && <span className={styles.hint}>{t('pagePilot.resolvedValue', { value: resolved })}</span>}
     {invalid && <span role="alert" className={styles.error}>{t('feedback.styleInvalid')}</span>}

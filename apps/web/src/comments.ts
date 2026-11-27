@@ -476,6 +476,12 @@ export function commentsToAttachments(comments: PreviewComment[]): ChatCommentAt
   return comments.map((comment, index) => commentToAttachment(comment, index + 1));
 }
 
+export function countUnresolvedPreviewCommentThreads(comments: readonly PreviewComment[], filePath: string): number {
+  return comments.filter(comment =>
+    comment.filePath === filePath && !comment.parentId && comment.status !== 'resolved',
+  ).length;
+}
+
 /** Number root comments across the task, independently of the relay sequence and display order. */
 export function taskCommentPinNumbers(comments: readonly PreviewComment[]): ReadonlyMap<string, number> {
   const roots = comments.filter((comment) => !comment.parentId).sort((a, b) =>

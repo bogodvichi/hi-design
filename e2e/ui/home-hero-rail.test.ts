@@ -466,8 +466,6 @@ async function gotoEntryHome(page: Page) {
   if (await privacyDialog.isVisible().catch(() => false)) {
     await privacyDialog.getByRole('button', { name: /I get it|not now|got it|don't share/i }).click();
   }
-  // #5517 moved the settings entry into the collapsed-by-default nav rail, so it
-  // is not in the accessibility tree on load; the hero is the ready signal now.
   await expect(page.getByTestId('home-hero')).toBeVisible();
 }
 
@@ -722,13 +720,18 @@ test('[P1] last project list row keeps its overflow menu inside the viewport', a
   expect((menuBox?.y ?? 0) + (menuBox?.height ?? 0)).toBeLessThan(triggerBox?.y ?? 0);
 });
 
-test('[P1] home left rail expands and collapses from the shell controls', async ({ page }) => {
+test('[P1] home left rail opens by default and responds to the shell controls', async ({ page }) => {
   await gotoEntryHome(page);
 
   const shell = page.locator('.entry');
   const rail = page.locator('.entry-nav-rail');
   const expand = page.getByTestId('workspace-home-rail-toggle');
 
+  await expect(shell).toHaveClass(/entry--rail-open/);
+  await expect(page.getByTestId('entry-nav-home')).toBeInViewport();
+  await expect(expand).toHaveAttribute('aria-expanded', 'true');
+
+  await page.getByTestId('entry-rail-collapse').click();
   await expect(shell).not.toHaveClass(/entry--rail-open/);
   await expect(rail).toHaveAttribute('aria-hidden', 'true');
   await expect(expand).toHaveAttribute('aria-expanded', 'false');
@@ -736,18 +739,7 @@ test('[P1] home left rail expands and collapses from the shell controls', async 
   await expand.click();
   await expect(shell).toHaveClass(/entry--rail-open/);
   await expect(rail).not.toHaveAttribute('aria-hidden', 'true');
-  await expect(page.getByTestId('entry-nav-home')).toBeVisible();
-  // #5517's rail dropped the single "Projects" destination; Design systems is
-  // the stable second destination in both the signed-out and team rails.
-  await expect(page.getByTestId('entry-nav-design-systems')).toBeVisible();
-
-  // The rail has no in-rail collapse control (the header is chrome-free);
-  // the pinned Home tab's toggle folds it back.
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
-  await expand.click();
-  await expect(shell).not.toHaveClass(/entry--rail-open/);
-  await expect(rail).toHaveAttribute('aria-hidden', 'true');
-  await expect(expand).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('[P1] home composer plus menu exposes attachment, connector, plugin, and MCP entries', async ({ page }) => {
@@ -1801,7 +1793,7 @@ test('[P1] live dashboard preset sends the active workspace name to plugin apply
   });
 
   await gotoEntryHome(page);
-  await page.getByTestId('workspace-home-rail-toggle').click();
+  await ensureRailOpen(page);
   await expect(page.getByTestId('workspace-switcher')).toContainText('Personal Workspace');
 
   await pickHomeTemplate(page, 'live-artifact');

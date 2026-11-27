@@ -47,7 +47,7 @@ import {
   writeProjectTextFile,
   fetchProjectFolders,
 } from '../../src/providers/registry';
-import type { ChatMessage, OpenTabsState, ProjectFile, ProjectFolder } from '../../src/types';
+import type { ChatMessage, OpenTabsState, PreviewComment, ProjectFile, ProjectFolder } from '../../src/types';
 import {
   CollabProvider,
   type CollabContextValue,
@@ -1508,6 +1508,48 @@ describe('FileWorkspace launcher tab creation', () => {
     bar.dispatchEvent(event);
     expect(bar.scrollLeft).toBe(0);
     expect(event.defaultPrevented).toBe(false);
+  });
+
+  it('renders a team HTML preview using the confirmed workspace list without waiting for another file list', async () => {
+    const projectId = 'preview-with-confirmed-files';
+    const file = workspaceFile('pages/index.html');
+    const assetPath = 'images/hero.png';
+    const files = [file, { ...workspaceFile(assetPath), kind: 'image' as const, mime: 'image/png' }];
+    mockedFetchProjectFileText.mockResolvedValue(
+      '<html><body><h1>Workspace preview</h1><img src="/images/hero.png"></body></html>',
+    );
+    let resolveFileList!: (response: Response) => void;
+    const fileListResponse = new Promise<Response>(resolve => { resolveFileList = resolve; });
+    const readFiles = vi.fn(() => fileListResponse);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === `/api/projects/${projectId}/files`) return readFiles();
+      return Response.json({ deployments: [] });
+    }));
+
+    try {
+      render(
+        <CollabProvider value={collabValue(teamContext('workspace-a', 'member-a'))}>
+          <FileWorkspace
+            projectId={projectId}
+            projectKind="prototype"
+            files={files}
+            previewProjectFiles={files}
+            liveArtifacts={[]}
+            isDeck={false}
+            onRefreshFiles={vi.fn()}
+            tabsState={{ tabs: [file.name], active: file.name }}
+            onTabsStateChange={vi.fn()}
+          />
+        </CollabProvider>,
+      );
+      await waitFor(() => {
+        const frame = screen.getByTestId('artifact-preview-frame');
+        expect(frame.getAttribute('srcdoc')).toContain(`/api/projects/${projectId}/raw/${assetPath}`);
+      });
+      expect(readFiles).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => resolveFileList(Response.json({ files })));
+    }
   });
 
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
@@ -4636,6 +4678,94 @@ describe('FileWorkspace add-module menu', () => {
       tabs: [],
       active: '__design_files__',
     });
+  });
+
+  it('remembers the comment page scope and counts only switchable HTML files', async () => {
+    const storageKey = 'od-comment-page-scope';
+    window.localStorage.removeItem(storageKey);
+    const comment = (id: string, filePath: string, overrides: Partial<PreviewComment> = {}): PreviewComment => ({
+      id,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+      filePath,
+      elementId: id,
+      selector: `#${id}`,
+      label: id,
+      text: '',
+      htmlHint: '',
+      position: { x: 24, y: 32, width: 16, height: 16 },
+      note: id,
+      status: 'open',
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    });
+    const files = [
+      ...['home.html', 'settings.html', 'nested/detail.html', 'notes.md'].map(workspaceFile),
+      { ...workspaceFile('folder.html'), type: 'dir' as const },
+    ];
+    const previewComments = [
+      comment('home-comment', 'home.html'),
+      comment('detail-comment', 'nested/detail.html'),
+      comment('resolved-comment', 'settings.html', { status: 'resolved' }),
+      comment('detail-reply', 'nested/detail.html', { parentId: 'detail-comment' }),
+      comment('notes-comment', 'notes.md'),
+      comment('folder-comment', 'folder.html'),
+      comment('deleted-file-comment', 'deleted.html'),
+    ];
+    mockedFetchProjectFileText.mockResolvedValue('<html><body>Preview</body></html>');
+    const workspace = (active: string, visibleFiles = files) => (
+      <I18nProvider initial="zh-CN">
+        <FileWorkspace projectId="project-1" projectKind="prototype" files={visibleFiles} liveArtifacts={[]}
+          onRefreshFiles={vi.fn()} isDeck={false} tabsState={{ tabs: [active], active }} onTabsStateChange={vi.fn()}
+          previewComments={previewComments} />
+      </I18nProvider>
+    );
+    const openPanel = async () => {
+      fireEvent.click(await screen.findByTestId('chrome-comment-panel-toggle'));
+      return within(screen.getByTestId('comment-side-panel'));
+    };
+
+    try {
+      const initial = render(workspace('home.html'));
+      const panel = await openPanel();
+      expect(panel.getByText('当前页面 · 1 条未解决')).toBeVisible();
+      expect(panel.queryByText('点击左侧页面区域，添加一条评论')).toBeNull();
+      expect(panel.queryByText('detail-comment')).toBeNull();
+
+      fireEvent.click(panel.getByRole('button', { name: '排序与筛选' }));
+      const pageFilter = panel.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(pageFilter).toBeChecked();
+      fireEvent.click(pageFilter);
+      expect(panel.getByText('多页面 · 2 条未解决')).toBeVisible();
+      expect(panel.getByText('detail-comment')).toBeVisible();
+      expect(panel.queryByText('notes-comment')).toBeNull();
+
+      fireEvent.click(panel.getByRole('button', { name: '关闭评论' }));
+      expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+      expect((await openPanel()).getByText('多页面 · 2 条未解决')).toBeVisible();
+      initial.unmount();
+
+      const settings = render(workspace('settings.html'));
+      const reopened = await openPanel();
+      expect(reopened.getByText('多页面 · 2 条未解决')).toBeVisible();
+
+      settings.rerender(workspace('settings.html', [files[1]!]));
+      expect(reopened.getByText('当前页面 · 0 条未解决')).toBeVisible();
+      fireEvent.click(reopened.getByRole('button', { name: '排序与筛选' }));
+      const singlePageFilter = reopened.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(singlePageFilter).toBeChecked();
+      expect(singlePageFilter).toBeDisabled();
+
+      settings.rerender(workspace('settings.html'));
+      expect(reopened.getByText('多页面 · 2 条未解决')).toBeVisible();
+      const restoredPageFilter = reopened.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(restoredPageFilter).not.toBeChecked();
+      fireEvent.click(restoredPageFilter);
+      expect(reopened.getByText('当前页面 · 0 条未解决')).toBeVisible();
+    } finally {
+      window.localStorage.removeItem(storageKey);
+    }
   });
 
   it('keeps the pinned brand browser tab mounted while another tab is active', () => {

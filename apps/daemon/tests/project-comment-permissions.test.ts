@@ -69,6 +69,7 @@ function asMember(memberId: string): { authorization: string } {
   const updated: string[] = [];
   const deleted: string[] = [];
   const created: string[] = [];
+  const localChanges: string[] = [];
   const productEvents: Array<{
     eventName: string;
     properties: Record<string, unknown>;
@@ -111,6 +112,7 @@ function asMember(memberId: string): { authorization: string } {
     onCommentCreated: (c) => { created.push(c.id); },
     onCommentUpdated: (c) => { updated.push(c.id); },
     onCommentDeleted: (c) => { deleted.push(c.id); },
+    onLocalCommentsChanged: (projectId) => { localChanges.push(projectId); },
     telemetry: {
       captureProductEvent: (_req: unknown, eventName: string, properties: Record<string, unknown>) => {
         productEvents.push({ eventName, properties });
@@ -186,12 +188,26 @@ function asMember(memberId: string): { authorization: string } {
     created,
     updated,
     deleted,
+    localChanges,
     productEvents,
     commentTarget,
   };
 }
 
 describe('preview comment permission gating', () => {
+  it('notifies project viewers after committed comment changes', async () => {
+    const api = await startServer();
+    const comment = await api.createComment(OWNER);
+    const path = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments/${comment.id}`;
+    expect(api.localChanges).toEqual([PROJECT]);
+    expect((await api.json(path, { method: 'PATCH', member: 'm-stranger', body: { status: 'resolved' } })).status).toBe(403);
+    expect(api.localChanges).toEqual([PROJECT]);
+    expect((await api.json(path, { method: 'PATCH', member: OWNER, body: { status: 'resolved' } })).status).toBe(200);
+    expect((await api.json(`${path}/reorder`, { method: 'PATCH', member: OWNER, body: { sortKey: 22 } })).status).toBe(200);
+    expect((await api.json(path, { method: 'DELETE', member: OWNER })).status).toBe(200);
+    expect(api.localChanges).toEqual([PROJECT, PROJECT, PROJECT, PROJECT]);
+  });
+
   it('classifies new comments as self or other and does not count edits', async () => {
     const api = await startServer();
     const ownComment = await api.createComment(OWNER, 'owner note');

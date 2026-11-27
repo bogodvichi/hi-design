@@ -41,9 +41,18 @@ export function useWorkspaceLibraryCapture(context: WorkspaceCollabContext | nul
     controller.current = request;
     setImporting(true);
     try {
+      const headers = workspaceProjectHeaders(context);
       const [files, items] = await Promise.all([
         Promise.all(names.map(async name => {
-          const response = await fetch(projectRawUrl(taskId, name, context), { headers: workspaceProjectHeaders(context), signal: request.signal });
+          // The library stores one file per material, so bundle task-local HTML dependencies before upload.
+          const response = /\.html?$/i.test(name)
+            ? await fetch(`/api/projects/${encodeURIComponent(taskId)}/export/html`, {
+                method: 'POST',
+                headers: { ...headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ fileName: name }),
+                signal: request.signal,
+              })
+            : await fetch(projectRawUrl(taskId, name, context), { headers, signal: request.signal });
           if (!response.ok) throw new Error();
           const blob = await response.blob();
           return new File([blob], name.split('/').pop() || name, { type: blob.type });

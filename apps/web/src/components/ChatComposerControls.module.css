@@ -1,0 +1,8 @@
+/* Shared picker host classes are owned by WorkingDirPicker/GitBranchPicker.
+   Reserve room for the task-only developer tools slot without overflowing a narrow chat column. */
+.directoryRow { min-width: 0; }
+.directoryRow > :global(.working-dir-picker),
+.directoryRow > :global(.git-branch-picker) { min-width: 0; flex: 0 1 auto; }
+.directoryRow > :global(.working-dir-picker) > div:first-child { min-width: 0; max-width: 100%; }
+.directoryRow :global(.working-dir-picker-trigger),
+.directoryRow :global(.git-branch-picker-trigger) { min-width: 0; max-width: 100%; }

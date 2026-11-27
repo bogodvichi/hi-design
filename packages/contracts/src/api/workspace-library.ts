@@ -1,5 +1,6 @@
 /** Project conclusions, independent of the global asset registry and task folders. */
 export const WORKSPACE_LIBRARY_MAX_BYTES = 100 * 1024 * 1024;
+export const WORKSPACE_LIBRARY_NAME_MAX_LENGTH = 200;
 export const WORKSPACE_LIBRARY_REVISION_MAX_CHARS = 2000;
 export type WorkspaceLibraryKind = 'folder' | 'document' | 'image' | 'website' | 'archive' | 'other';
 export interface WorkspaceLibraryPermissions {
@@ -74,6 +75,12 @@ export function workspaceLibraryKind(name: string): WorkspaceLibraryKind {
   return 'other';
 }
 export function validWorkspaceLibraryName(name: unknown): name is string {
-  return typeof name === 'string' && name.trim().length > 0 && name.trim().length <= 200
-    && !['.', '..'].includes(name.trim()) && !/[/\\\x00-\x1f\x7f]/u.test(name);
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= WORKSPACE_LIBRARY_NAME_MAX_LENGTH
+    && !['.', '..'].includes(trimmed) && !/[/\\\x00-\x1f\x7f]/u.test(name);
+}
+
+export function workspaceLibraryNameKey(name: string): string {
+  return name.trim().toLowerCase();
 }

@@ -14,6 +14,15 @@ afterEach(() => {
 });
 
 describe('ChatComposer external-run controls', () => {
+  it('places developer tools next to the directory and Git controls, outside the input card', async () => {
+    const { container } = render(<ChatComposer projectId="project-1" projectFiles={[]} streaming={false}
+      onEnsureProject={async () => 'project-1'} onSend={vi.fn()} onStop={vi.fn()}
+      workingDirRowAccessory={<button>Developer tools placement</button>} />);
+    await flushMounts();
+    const tools = screen.getByRole('button', { name: 'Developer tools placement' });
+    expect(tools.closest('.composer-working-dir-row')).toBeTruthy();
+    expect(container.querySelector('[data-composer-surface-part="input"]')?.contains(tools)).toBe(false);
+  });
   const cases: Array<{ name: string; props: Partial<ComponentProps<typeof ChatComposer>> }> = [
     { name: 'an empty composer', props: {} },
     { name: 'an unsent draft', props: { initialDraft: 'Keep this follow-up' } },

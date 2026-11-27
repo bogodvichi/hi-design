@@ -34,6 +34,7 @@ import {
 } from '../analytics/events';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { useI18n, useT, type Locale } from '../i18n';
+import { artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { useStableHandler } from '../lib/use-stable-handler';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { isMacPlatform } from '../utils/platform';
@@ -237,6 +238,8 @@ interface Props {
    * the Design Files panel's "copy absolute path" action. */
   resolvedDir?: string | null;
   files: ProjectFile[];
+  /** File list accepted for the current workspace authority, including unlisted preview assets. */
+  previewProjectFiles?: readonly ProjectFile[];
   liveArtifacts: LiveArtifactSummary[];
   filesRefreshKey?: number;
   filesGeneration?: number;
@@ -1327,6 +1330,7 @@ export function FileWorkspace({
   reloading,
   resolvedDir,
   files,
+  previewProjectFiles,
   liveArtifacts,
   filesRefreshKey = 0,
   filesGeneration,
@@ -1690,6 +1694,15 @@ export function FileWorkspace({
     () => files.filter((file) => !isLiveArtifactImplementationPath(file.name)),
     [files],
   );
+  const commentPagePaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const file of visibleFiles) {
+      if (file.type === 'dir') continue;
+      const renderer = artifactRendererRegistry.resolve({ file, isDeckHint: Boolean(isDeck) })?.renderer.id;
+      if (renderer === 'html' || renderer === 'deck-html') paths.add(file.name);
+    }
+    return paths;
+  }, [visibleFiles, isDeck]);
 
   // Known-file set for the side chat's file-link routing — same shape
   // ProjectView feeds its primary ChatPane.
@@ -3487,6 +3500,7 @@ export function FileWorkspace({
       projectId={projectId}
       projectKind={projectKind}
       file={file}
+      previewProjectFiles={previewProjectFiles}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
       streaming={streaming}
@@ -3494,6 +3508,7 @@ export function FileWorkspace({
      commentQueueOnSend={commentQueueOnSend}
      commentSendDisabled={commentSendDisabled}
       previewComments={previewComments}
+      commentPagePaths={commentPagePaths}
      onSavePreviewComment={onSavePreviewComment}
       onReplyPreviewComment={onReplyPreviewComment}
       onRemovePreviewComment={onRemovePreviewComment}
