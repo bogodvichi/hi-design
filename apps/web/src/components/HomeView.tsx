@@ -32,6 +32,7 @@ import type {
  WorkspaceContextItem,
  WorkspaceDirectoryItem,
 } from '@open-design/contracts';
+
 import {
   automaticStrategyTaskProfileForRouteId,
 } from '@open-design/contracts';
@@ -67,6 +68,7 @@ import {
 } from '../state/projects';
 import { FigmaImportModal } from './FigmaImportModal';
 import { fetchMcpServers } from '../state/mcp';
+import { pullProjectGitBranch } from '../state/project-git';
 import { takeHomeComposerAssetSeed } from '../state/libraryHandoff';
 import { useI18n, useT } from '../i18n';
 import {
@@ -381,6 +383,34 @@ const EMPTY_DESIGN_SYSTEMS: DesignSystemSummary[] = [];
 const EMPTY_SKILLS: SkillSummary[] = [];
 const EMPTY_CONNECTORS: ConnectorDetail[] = [];
 const EMPTY_PROMPT_TEMPLATES: PromptTemplateSummary[] = [];
+
+function gitRepositoryName(repositoryUrl: string): string {
+  const input = repositoryUrl.trim();
+  if (!input) return '';
+  let normalized = input;
+  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
+  const scpHost = scpLikeMatch?.[2];
+  const scpPath = scpLikeMatch?.[3];
+  if (input.startsWith('ssh://')) {
+    normalized = input.replace(/^ssh:\/\//i, 'https://');
+  } else if (scpHost && scpPath?.includes('/')) {
+    normalized = `https://${scpHost}/${scpPath}`;
+  }
+  try {
+    const pathSegments = new URL(normalized).pathname.split(/[\\/]+/u).filter(Boolean);
+    const repositoryName = pathSegments.at(-1)?.replace(/\.git$/iu, '') ?? '';
+    if (repositoryName) return repositoryName;
+  } catch {
+    // Fall back to the last URL-independent path segment.
+  }
+  return input.split(/[\\/]+/u).filter(Boolean).at(-1)?.replace(/\.git$/iu, '') ?? '';
+}
+
+function taskNameForGitBranch(branch: ProjectDefaultGitBranch): string {
+  const selectedBranch = branch.branch.trim();
+  const repositoryName = gitRepositoryName(branch.repositoryUrl);
+  return repositoryName ? `${repositoryName}/${selectedBranch}` : selectedBranch;
+}
 
 // The Home composer lives inside EntryView, which App.tsx fully UNMOUNTS the
 // moment the user opens a project tab (the single `appMain` slot swaps
@@ -3233,6 +3263,36 @@ const handleMcpOpen = useCallback(() => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingCarouselSubmit, prompt, active, sending]);
 
+  async function submitPullDefaultGitBranch() {
+    const branch = defaultGitBranch;
+    if (!branch || sending) return;
+    setError(null);
+    setSending(true);
+    try {
+      const { project } = await createProject({
+        name: taskNameForGitBranch(branch),
+        skillId: null,
+        designSystemId: null,
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: branch,
+        },
+        workspaceContext: workspaceContextState.identityChangePending
+          ? null
+          : resolvedWorkspaceContextForWrite(
+              workspaceContextState,
+              { unavailablePolicy: 'unscoped' },
+            ),
+      });
+      await pullProjectGitBranch(project.id, workspaceContext);
+      setDefaultGitBranch(null);
+      onOpenProject(project.id);
+    } catch {
+      setError(t('homeGitBranch.pullFailed'));
+      setSending(false);
+    }
+  }
+
   async function submit() {
     // The send button disables itself while sending, but the Enter-to-send
     // path lands here directly — swallow re-entry during the in-flight window.
@@ -3792,6 +3852,7 @@ const handleMcpOpen = useCallback(() => {
         recentDirs={recentDirs}
         defaultGitBranch={defaultGitBranch}
         onChangeDefaultGitBranch={setDefaultGitBranch}
+        onPullDefaultGitBranch={submitPullDefaultGitBranch}
         onOpenNewTeam={() => onOpenNewTeam?.()}
         onPickWorkingDir={handlePickWorkingDir}
         onPickLocalCodeDir={handlePickLocalCodeDir}

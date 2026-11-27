@@ -58,6 +58,10 @@
   gap: 6px;
 }
 
+.field + .field {
+  margin-top: 14px;
+}
+
 .fieldHeader {
   display: flex;
   align-items: center;
@@ -69,6 +73,41 @@
   color: var(--text-strong, var(--text));
   font-size: 13px;
   font-weight: 600;
+}
+
+.field > label {
+  color: var(--text-strong, var(--text));
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fieldHint {
+  margin: 0;
+  color: var(--text-faint, var(--text-muted));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.saveToken {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.saveToken:has(input:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.saveToken input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--selected);
 }
 
 .textarea {

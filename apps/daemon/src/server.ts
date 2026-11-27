@@ -105,6 +105,7 @@ import {
   activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  removeProjectGitWorktree,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -11449,11 +11450,28 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               `[project-git-worktree] activation failed for ${projectId}`,
               error,
             );
-        throw new Error(
-          `Git workspace activation failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+            if (chatMeta?.defaultGitBranch?.worktreeState === 'pending') {
+              try {
+                dbDeleteProject(db, projectId);
+                await removeProjectGitWorktree({
+                  metadata: chatMeta,
+                  projectId,
+                  projectsRoot: PROJECTS_DIR,
+                  dataDir: RUNTIME_DATA_DIR,
+                }).catch(() => {});
+                await removeProjectDir(PROJECTS_DIR, projectId).catch(() => {});
+              } catch (rollbackError) {
+                console.error(
+                  `[project-git-worktree] rollback failed for ${projectId}`,
+                  rollbackError,
+                );
+              }
+            }
+            throw new Error(
+              `Git workspace activation failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
           }
         }
         
@@ -11576,16 +11594,22 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       typeof projectId === 'string' && projectId
         ? getProject(db, projectId)
         : null;
+    let projectGitContextCheckoutPath: string | null = null;
     if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
-      await prepareProjectGitWorktree({
+      const preparedGitWorktree = await prepareProjectGitWorktree({
         metadata: projectRecord.metadata,
         projectId: projectRecord.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
       });
+      projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
     }
     const projectGitWorktreeHint = projectRecord
-      ? renderProjectGitWorktreeHint(projectRecord.metadata, projectRecord.id)
+      ? renderProjectGitWorktreeHint(
+          projectRecord.metadata,
+          projectRecord.id,
+          projectGitContextCheckoutPath,
+        )
       : '';
     const effectiveRunSkillId = resolveSkillId(
       typeof skillId === 'string' && skillId
@@ -12277,6 +12301,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         linkedDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
+      ...(projectGitContextCheckoutPath ? [projectGitContextCheckoutPath] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -15315,8 +15340,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         createSseErrorPayload(
           PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
           `Run terminated: deliverable path \`${violation.requestedPath}\` is outside ` +
-            'the managed project output directory. Write project outputs only under ' +
-            '`.hidesign/<projectId>/` in a managed Git workspace.',
+            'the managed task repository root. Write project outputs directly in ' +
+            'the task repository root or one of its subdirectories.',
           { retryable: true },
         ),
       );

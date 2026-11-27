@@ -224,8 +224,7 @@ export interface RegisterCollabSyncRoutesDeps {
   resolveProjectDir?: (projectId: string) => string | Promise<string>;
   /**
    * Settle a just-pulled Git-backed task after its local record has been
-   * committed: move content staged at the outer project root into the task's
-   * isolated `.hidesign` output directory, then attach the worktree.
+   * committed: attach the task repository root as its Git workspace.
    */
   settlePulledProjectGitWorktree?: (projectId: string) => Promise<void>;
   /** Durable publication metadata used to restore public links after restart. */

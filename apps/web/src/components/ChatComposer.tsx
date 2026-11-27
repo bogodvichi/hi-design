@@ -2,7 +2,7 @@
 
 import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
-import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ProjectGitCommitResponse, ProjectGitMergeRequestReadinessResponse, ProjectGitMergeRequestResponse, ProjectGitPushResponse, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
   Fragment,
   forwardRef,
@@ -44,6 +44,7 @@ import { notifyCompletionFeedbackGesture } from '../utils/notifications';
 import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists } from "../providers/registry";
 import {
   duplicatePluginAsProject,
+  getProjectDetail,
   patchProject,
   listPlugins,
 } from "../state/projects";
@@ -89,14 +90,8 @@ import {
 import { workspaceContextLinkedDir, workspaceContextLinkedDirs } from './workspace-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import {
-  checkProjectGitMergeRequest,
-  ProjectGitOperationError,
-  generateProjectGitCommitMessageDraft,
   projectGitTaskBranch,
   pullProjectGitBranch,
-  submitProjectGitCommit,
-  submitProjectGitMergeRequest,
-  submitProjectGitPush,
 } from '../state/project-git';
 import { currentWorkspaceAccountGeneration, useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
@@ -150,8 +145,6 @@ export interface StageAttachmentEventDetail {
 }
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
-
-type ProjectGitCheckingStep = 'fetching' | 'checking';
 
 interface TrackedWorkspaceLinkedDir {
   dir: string;
@@ -624,11 +617,25 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     }, [workspaceContext?.workspaceId]);
     const selectedProjectUnavailable = projectDeleted
       || (projectResourceAuthority === 'pending' && !workspaceContextLoading);
-    const activeGitWorkspace = Boolean(
+    const selectedDefaultGitBranch = projectMetadata?.defaultGitBranch;
+    const gitBranchSelection = Boolean(
+      selectedDefaultGitBranch?.repositoryUrl?.trim()
+      && selectedDefaultGitBranch.branch?.trim(),
+    );
+    const gitBranchLocked = Boolean(
+      gitBranchSelection
+      && (conversationStarted || selectedDefaultGitBranch?.worktreeState === 'active'),
+    );
+    const gitWorkspaceReady = Boolean(
+      projectId
+      && gitBranchSelection
+      && selectedDefaultGitBranch?.worktreeState === 'active',
+    );
+    const gitActionsAvailable = Boolean(
       projectId
       && !selectedProjectUnavailable
-      && workspaceContext
-      && projectMetadata?.defaultGitBranch?.worktreeState === 'active',
+      && gitBranchSelection
+      && gitWorkspaceReady,
     );
     const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
@@ -689,16 +696,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [figmaModalOpen, setFigmaModalOpen] = useState(false);
     const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
-    const [pullBusy, setPullBusy] = useState(false);
-    const [commitBusy, setCommitBusy] = useState(false);
-    const [pushBusy, setPushBusy] = useState(false);
-    const [commitOpen, setCommitOpen] = useState(false);
-    const [commitChecking, setCommitChecking] = useState<ProjectGitCheckingStep | null>(null);
-    const [commitReadiness, setCommitReadiness] = useState<ProjectGitMergeRequestReadinessResponse | null>(null);
-    const [mergeRequestBusy, setMergeRequestBusy] = useState(false);
+    const [commitDialogOpen, setCommitDialogOpen] = useState(false);
     const [mergeRequestOpen, setMergeRequestOpen] = useState(false);
-    const [mergeRequestChecking, setMergeRequestChecking] = useState<ProjectGitCheckingStep | null>(null);
-    const [mergeRequestReadiness, setMergeRequestReadiness] = useState<ProjectGitMergeRequestReadinessResponse | null>(null);
+    const [pullBranchBusy, setPullBranchBusy] = useState(false);
     const [stagedVisualComments, setStagedVisualComments] = useState<ChatCommentAttachment[]>(
       () => restoredTransientDraft?.commentAttachments ?? [],
     );
@@ -2644,135 +2644,80 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onProjectMetadataChange?.(result);
     }
 
-    async function handlePullSelectedGitBranch() {
-      if (!projectId || !activeGitWorkspace || pullBusy) return;
-      const selectedBranch = projectMetadata?.defaultGitBranch?.branch;
-      setPullBusy(true);
+    async function submitPullBranchInitialization() {
+      const selectedBranch = selectedDefaultGitBranch;
+      if (!selectedBranch?.repositoryUrl?.trim() || !selectedBranch.branch?.trim()) return;
+      if (!projectId || gitWorkspaceReady || pullBranchBusy) return;
+      setPullBranchBusy(true);
       try {
         await pullProjectGitBranch(projectId, workspaceContext);
-        onShowToast?.(t('homeGitBranch.pullSuccess', { branch: selectedBranch ?? '' }));
-      } catch (error) {
-        onShowToast?.(error instanceof ProjectGitOperationError
-          ? t('homeGitBranch.pullFailed')
-          : userFacingError(error, t, 'homeGitBranch.pullFailed'));
+        const detail = await getProjectDetail(projectId, { ensureDir: false }, workspaceContext);
+        if (detail) onProjectMetadataChange?.(detail.project);
+      } catch {
+        onShowToast?.(t('homeGitBranch.pullFailed'));
       } finally {
-        setPullBusy(false);
+        setPullBranchBusy(false);
       }
     }
 
-    async function handleOpenProjectGitCommit() {
-      if (!projectId || !activeGitWorkspace || commitBusy) return;
-      setCommitOpen(true);
-      setCommitReadiness(null);
-      setCommitBusy(true);
-      setCommitChecking('fetching');
-      try {
-        await pullProjectGitBranch(projectId, workspaceContext);
-        setCommitChecking('checking');
-        const readiness = await checkProjectGitMergeRequest(
-          projectId,
-          workspaceContext,
-          { fetchRemote: false },
-        );
-        setCommitReadiness(readiness);
-        if (readiness.state !== 'needs-commit') {
-          setCommitOpen(false);
-          onShowToast?.(t('homeGitBranch.noCommitChanges'));
-        }
-      } catch (error) {
-        setCommitOpen(false);
-        onShowToast?.(userFacingError(error, t, 'homeGitBranch.commitFailed'));
-      } finally {
-        setCommitChecking(null);
-        setCommitBusy(false);
-      }
+    function submitPullSelectedGitBranch() {
+      if (!projectId || !gitActionsAvailable) return;
+      sendComposedTurn(
+        t('homeGitBranch.pullPrompt', { branch: selectedDefaultGitBranch?.branch ?? '' }),
+        [],
+        [],
+        currentRunContextMeta(),
+      );
     }
 
-    async function handlePushProjectGitBranch() {
-      if (!projectId || !activeGitWorkspace || pushBusy) return;
-      setPushBusy(true);
-      try {
-        const result = await submitProjectGitPush(projectId, workspaceContext);
-        handleProjectGitPushSubmitted(result);
-      } catch (error) {
-        onShowToast?.(userFacingError(error, t, 'homeGitBranch.pushFailed'));
-      } finally {
-        setPushBusy(false);
-      }
+    function handleOpenProjectGitCommit() {
+      if (!projectId || !gitActionsAvailable) return;
+      setCommitDialogOpen(true);
     }
 
-    async function handleOpenProjectGitMergeRequest() {
-      if (!projectId || !activeGitWorkspace || mergeRequestBusy) return;
+    function submitProjectGitCommit({ description }: { description: string }) {
+      if (!projectId || !gitActionsAvailable) return false;
+      const trimmedDescription = description.trim();
+      const prompt = trimmedDescription
+        ? t('homeGitBranch.commitPrompt', { description: trimmedDescription })
+        : t('homeGitBranch.commitPromptWithoutDescription');
+      return sendComposedTurn(
+        prompt,
+        [],
+        [],
+        currentRunContextMeta(),
+      );
+    }
+
+    function submitPushProjectGitBranch() {
+      if (!projectId || !gitActionsAvailable) return;
+      sendComposedTurn(
+        t('homeGitBranch.pushPrompt', { branch: projectGitTaskBranch(projectId) }),
+        [],
+        [],
+        currentRunContextMeta(),
+      );
+    }
+
+    function handleOpenProjectGitMergeRequest() {
+      if (!projectId || !gitActionsAvailable) return;
       setMergeRequestOpen(true);
-      setMergeRequestReadiness(null);
-      setMergeRequestBusy(true);
-      setMergeRequestChecking('fetching');
-      try {
-        await pullProjectGitBranch(projectId, workspaceContext);
-        setMergeRequestChecking('checking');
-        const readiness = await checkProjectGitMergeRequest(
-          projectId,
-          workspaceContext,
-          { fetchRemote: false },
-        );
-        setMergeRequestReadiness(readiness);
-      } catch (error) {
-        setMergeRequestOpen(false);
-        onShowToast?.(userFacingError(error, t, 'homeGitBranch.mergeRequestFailed'));
-      } finally {
-        setMergeRequestChecking(null);
-        setMergeRequestBusy(false);
-      }
     }
 
-    async function handleSubmitProjectGitCommit(message: string) {
-      if (!projectId || !activeGitWorkspace) throw new Error('git workspace is not active');
-      setCommitBusy(true);
-      try {
-        return await submitProjectGitCommit(
-          projectId,
-          { message },
-          workspaceContext,
-        );
-      } finally {
-        setCommitBusy(false);
-      }
-    }
-
-    async function handleSubmitProjectGitMergeRequest(description: string) {
-      if (!projectId || !activeGitWorkspace) throw new Error('git workspace is not active');
-      setMergeRequestBusy(true);
-      try {
-        return await submitProjectGitMergeRequest(
-          projectId,
-          { description },
-          workspaceContext,
-        );
-      } finally {
-        setMergeRequestBusy(false);
-      }
-    }
-
-    async function handleGenerateProjectGitCommitMessageDraft() {
-      if (!projectId || !activeGitWorkspace) throw new Error('git workspace is not active');
-      const draft = await generateProjectGitCommitMessageDraft(projectId, workspaceContext);
-      return draft.content;
-    }
-
-    function handleProjectGitCommitSubmitted(result: ProjectGitCommitResponse) {
-      onShowToast?.(t('homeGitBranch.commitSuccess', { count: result.changedFiles }));
-    }
-
-    function handleProjectGitMergeRequestSubmitted(result: ProjectGitMergeRequestResponse) {
-      onShowToast?.(result.pushed
-        ? (result.mergeRequestCreated
-          ? t('homeGitBranch.mergeRequestSuccess')
-          : t('homeGitBranch.mergeRequestPushed'))
-        : t('homeGitBranch.noMergeRequestChanges'));
-    }
-
-    function handleProjectGitPushSubmitted(result: ProjectGitPushResponse) {
-      onShowToast?.(t('homeGitBranch.pushSuccess', { branch: result.branch }));
+    function submitProjectGitMergeRequest({ description }: { description: string }) {
+      if (!projectId || !gitActionsAvailable) return false;
+      const trimmedDescription = description.trim();
+      const prompt = trimmedDescription
+        ? t('homeGitBranch.mergeRequestPrompt', {
+          sourceBranch: projectGitTaskBranch(projectId),
+          targetBranch: selectedDefaultGitBranch?.branch ?? '',
+          description: trimmedDescription,
+        })
+        : t('homeGitBranch.mergeRequestPromptWithoutDescription', {
+          sourceBranch: projectGitTaskBranch(projectId),
+          targetBranch: selectedDefaultGitBranch?.branch ?? '',
+        });
+      return sendComposedTurn(prompt, [], [], currentRunContextMeta());
     }
 
     // Lexical drives every text change through this callback. `present` is the
@@ -3743,16 +3688,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               workspaceName={workspaceContext?.workspaceName}
               workspaceContext={workspaceContext}
               placement="up"
-              readOnly={streaming || conversationStarted}
-              showGitActions={activeGitWorkspace}
-              pullBusy={pullBusy || streaming}
-              commitBusy={commitBusy || streaming}
-              pushBusy={pushBusy || streaming}
-              mergeRequestBusy={mergeRequestBusy || streaming}
-              onPull={() => void handlePullSelectedGitBranch()}
-              onOpenCommit={() => void handleOpenProjectGitCommit()}
-              onPush={() => void handlePushProjectGitBranch()}
-              onOpenMergeRequest={() => void handleOpenProjectGitMergeRequest()}
+              readOnly={streaming || gitBranchLocked}
+              showGitActions={gitBranchSelection}
+              gitWorkspaceReady={gitWorkspaceReady}
+              actionsBusy={streaming || pullBranchBusy}
+              onPullBranch={() => submitPullBranchInitialization()}
+              onPull={() => submitPullSelectedGitBranch()}
+              onOpenCommit={handleOpenProjectGitCommit}
+              onPush={() => submitPushProjectGitBranch()}
+              onOpenMergeRequest={handleOpenProjectGitMergeRequest}
               onChange={(value) => void setDefaultGitBranch(value)}
             />
           </div>
@@ -3779,34 +3723,22 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             onClose={() => setDetailsSkill(null)}
           />
         ) : null}
-        {activeGitWorkspace && projectId && projectMetadata?.defaultGitBranch && commitOpen ? (
-          <GitCommitDialog
-            projectId={projectId}
-            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
-            readiness={commitReadiness}
-            checking={commitChecking ?? undefined}
-            onClose={() => setCommitOpen(false)}
-            onSubmit={handleSubmitProjectGitCommit}
-            onGenerateDraft={handleGenerateProjectGitCommitMessageDraft}
-            onSubmitted={handleProjectGitCommitSubmitted}
-            onNothingToCommit={() => {
-              setCommitOpen(false);
-              onShowToast?.(t('homeGitBranch.noCommitChanges'));
-            }}
-          />
-        ) : null}
-        {activeGitWorkspace && projectId && projectMetadata?.defaultGitBranch && mergeRequestOpen ? (
+        {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && mergeRequestOpen ? (
           <GitMergeRequestDialog
             projectId={projectId}
             repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
             sourceBranch={projectGitTaskBranch(projectId)}
             targetBranch={projectMetadata.defaultGitBranch.branch}
-            readiness={mergeRequestReadiness}
-            checking={mergeRequestChecking ?? undefined}
             onClose={() => setMergeRequestOpen(false)}
-            onSubmit={handleSubmitProjectGitMergeRequest}
-            onGenerateDraft={handleGenerateProjectGitCommitMessageDraft}
-            onSubmitted={handleProjectGitMergeRequestSubmitted}
+            onSubmit={submitProjectGitMergeRequest}
+          />
+        ) : null}
+        {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && commitDialogOpen ? (
+          <GitCommitDialog
+            projectId={projectId}
+            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
+            onClose={() => setCommitDialogOpen(false)}
+            onSubmit={submitProjectGitCommit}
           />
         ) : null}
         {projectId && workspaceContext && libraryPickerScope && openLibraryPickerScope === libraryPickerScope ? (

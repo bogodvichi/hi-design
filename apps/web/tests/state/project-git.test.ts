@@ -4,10 +4,13 @@ import type { WorkspaceCollabContext } from '@open-design/contracts';
 
 import {
   checkProjectGitMergeRequest,
+  clearProjectGitLabToken,
   generateProjectGitCommitMessageDraft,
+  getProjectGitLabTokenStatus,
   projectGitTaskBranch,
   pullProjectGitBranch,
   ProjectGitOperationError,
+  saveProjectGitLabToken,
   submitProjectGitMergeRequest,
   submitProjectGitPush,
 } from '../../src/state/project-git';
@@ -153,6 +156,54 @@ describe('project git API helpers', () => {
       code: 'WORKSPACE_UNAVAILABLE',
       status: 409,
     });
+  });
+
+  it('loads GitLab token status through the scoped status endpoint', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
+      configured: true,
+      source: 'stored',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getProjectGitLabTokenStatus('project-git', workspaceContext))
+      .resolves.toEqual({ configured: true, source: 'stored' });
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/projects/project-git/git/mr-token/status');
+    expect(init?.method).toBe('POST');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('x-od-workspace-id')).toBe('workspace-git');
+  });
+
+  it('saves GitLab tokens through the scoped write endpoint', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
+      configured: true,
+      source: 'stored',
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(saveProjectGitLabToken('project-git', 'api-token', workspaceContext))
+      .resolves.toEqual({ configured: true, source: 'stored' });
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/projects/project-git/git/mr-token');
+    expect(init?.method).toBe('POST');
+    expect(init?.body).toBe(JSON.stringify({ token: 'api-token' }));
+  });
+
+  it('clears GitLab tokens through the scoped clear endpoint', async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
+      configured: false,
+      source: null,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(clearProjectGitLabToken('project-git', workspaceContext))
+      .resolves.toEqual({ configured: false, source: null });
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe('/api/projects/project-git/git/mr-token/clear');
+    expect(init?.method).toBe('POST');
   });
 
   it('derives the immutable task branch from the project id', () => {

@@ -50,27 +50,25 @@ describe('resolveProjectOutputContainmentRoot', () => {
     })).resolves.toBeNull();
   });
 
-  it('activates only when both Git admin and output markers exist', async () => {
+  it('activates only when the task root contains Git admin metadata', async () => {
     const projectsRoot = await mkdtemp(path.join(tmpdir(), 'od-output-git-'));
     temporaryRoots.push(projectsRoot);
     const projectId = 'managed-project';
     const worktreeRoot = path.join(projectsRoot, projectId);
-    const outputRoot = path.join(worktreeRoot, '.hidesign', projectId);
     const metadata = activeWorktreeMetadata();
 
     await expect(resolveProjectOutputContainmentRoot({
       projectsRoot,
       projectId,
       metadata,
-      cwd: outputRoot,
+      cwd: worktreeRoot,
     })).resolves.toBeNull();
 
-    await mkdir(outputRoot, { recursive: true });
     await expect(resolveProjectOutputContainmentRoot({
       projectsRoot,
       projectId,
       metadata,
-      cwd: outputRoot,
+      cwd: worktreeRoot,
     })).resolves.toBeNull();
 
     await mkdir(path.join(worktreeRoot, '.git'), { recursive: true });
@@ -78,14 +76,14 @@ describe('resolveProjectOutputContainmentRoot', () => {
       projectsRoot,
       projectId,
       metadata,
-      cwd: outputRoot,
-    })).resolves.toBe(outputRoot);
+      cwd: worktreeRoot,
+    })).resolves.toBe(worktreeRoot);
   });
 });
 
 describe('findProjectOutputContainmentViolation', () => {
   it('allows relative writes below the managed output directory', () => {
-    const outputRoot = path.resolve('/projects/task/.hidesign/task');
+    const outputRoot = path.resolve('/projects/task');
     expect(findProjectOutputContainmentViolation(
       toolUse('Write', { file_path: 'assets/icon.png' }),
       outputRoot,
@@ -94,13 +92,13 @@ describe('findProjectOutputContainmentViolation', () => {
   });
 
   it('rejects absolute, traversal, and Git metadata writes', () => {
-    const outputRoot = path.resolve('/projects/task/.hidesign/task');
-    const worktreeRoot = path.resolve('/projects/task');
+    const outputRoot = path.resolve('/projects/task');
+    const outsideRoot = path.resolve('/projects/other-task');
     const events = [
-      toolUse('Write', { file_path: path.join(worktreeRoot, 'assets', 'icon.png') }),
+      toolUse('Write', { file_path: path.join(outsideRoot, 'assets', 'icon.png') }),
       toolUse('Write', { file_path: '../escaped.html' }),
-      toolUse('Edit', { file_path: path.join(worktreeRoot, '.git', 'HEAD') }),
-      toolUse('MultiEdit', { path: path.join(worktreeRoot, 'README.md') }),
+      toolUse('Edit', { file_path: path.join(outputRoot, '.git', 'HEAD') }),
+      toolUse('Edit', { file_path: path.join(outputRoot, '.file-versions', 'snapshot.json') }),
     ];
 
     for (const event of events) {
@@ -110,7 +108,7 @@ describe('findProjectOutputContainmentViolation', () => {
   });
 
   it('ignores non-write tools and unconfigured roots', () => {
-    const outputRoot = path.resolve('/projects/task/.hidesign/task');
+    const outputRoot = path.resolve('/projects/task');
     expect(findProjectOutputContainmentViolation(
       toolUse('Bash', { command: 'echo x > ../outside.html' }),
       outputRoot,
@@ -134,8 +132,8 @@ describe('findProjectOutputDestructiveCommandViolation', () => {
       'git rebase origin/feature/hd/task',
       'git filter-repo --force',
       'git reflog expire --all',
-      'git checkout -- .hidesign/task',
-      'git restore .hidesign/task/index.html',
+      'git checkout -- .',
+      'git restore index.html',
       'git rm -r assets',
       'git stash',
       'git worktree remove ../other',
@@ -152,7 +150,7 @@ describe('findProjectOutputDestructiveCommandViolation', () => {
     expect(findProjectOutputDestructiveCommandViolation({
       type: 'tool_use',
       name: 'Bash',
-      input: { command: 'rm -rf .hidesign/task/assets' },
+      input: { command: 'rm -rf assets' },
     })).toMatchObject({ matchedOperation: 'shell deletion inside the managed output directory' });
     expect(findProjectOutputDestructiveCommandViolation({
       type: 'tool_use',
@@ -162,14 +160,14 @@ describe('findProjectOutputDestructiveCommandViolation', () => {
   });
 
   it.each([
-      'find .hidesign/task -name "*.html" -delete',
+      'find . -name "*.html" -delete',
       'find . -name "*.tmp" -exec rm {} \\;',
       'git ls-files --others -z | xargs -0 rm --',
-      'node -e "require(\'fs\').rmSync(\'.hidesign/task/index.html\')"',
-      'python -c "import os; os.remove(\'.hidesign/task/index.html\')"',
-      'mv .hidesign/task/index.html .hidesign/task/renamed.html',
-      'Move-Item .hidesign/task/index.html .hidesign/task/renamed.html',
-      'echo replace > .hidesign/task/index.html',
+      'node -e "require(\'fs\').rmSync(\'index.html\')"',
+      'python -c "import os; os.remove(\'index.html\')"',
+      'mv index.html renamed.html',
+      'Move-Item index.html renamed.html',
+      'echo replace > index.html',
   ])('%s', (command) => {
       expect(findProjectOutputDestructiveCommandViolation({
         type: 'tool_use',
@@ -180,11 +178,11 @@ describe('findProjectOutputDestructiveCommandViolation', () => {
 
   it('allows normal tracking and MR commands', () => {
     const commands = [
-      'git add --all -- .hidesign/task',
+      'git add --all -- .',
       'git commit -m "update deliverables"',
       'git push --set-upstream origin feature/hd/task',
-      'git status --porcelain -- .hidesign/task',
-      'echo append >> .hidesign/task/index.html',
+      'git status --porcelain -- .',
+      'echo append >> index.html',
     ];
 
     for (const command of commands) {

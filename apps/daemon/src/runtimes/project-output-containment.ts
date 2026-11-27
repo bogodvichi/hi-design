@@ -246,9 +246,8 @@ export function findProjectOutputDestructiveCommandViolation(
 }
 
 /**
- * Managed Git workspaces keep `.git` at the outer root and user deliverables in
- * `.hidesign/<projectId>`. A plain project has neither marker and keeps using
- * its normal project directory.
+ * Managed Git workspaces use the task repository root as the deliverable root.
+ * A plain project keeps using its normal project directory.
  */
 export async function resolveProjectOutputContainmentRoot({
   projectsRoot,
@@ -289,8 +288,17 @@ export function findProjectOutputContainmentViolation(
     ? path.resolve(requestedPath)
     : path.resolve(effectiveCwd, requestedPath);
   const resolvedPath = canonicalPathForWrite(requested);
-  if (!isInsideDir(canonicalDirPath(outputRoot), resolvedPath)) {
-    return { requestedPath, resolvedPath };
+  const relativeOutputPath = path
+    .relative(canonicalDirPath(outputRoot), resolvedPath)
+    .replace(/\\/gu, '/');
+  if (
+    !isInsideDir(canonicalDirPath(outputRoot), resolvedPath)
+    || relativeOutputPath === '.git'
+    || relativeOutputPath.startsWith('.git/')
+    || relativeOutputPath === '.file-versions'
+    || relativeOutputPath.startsWith('.file-versions/')
+  ) {
+      return { requestedPath, resolvedPath };
   }
   return null;
 }

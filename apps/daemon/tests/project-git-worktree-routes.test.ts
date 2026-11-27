@@ -118,7 +118,7 @@ describe('project routes materialize selected git branches', () => {
       worktreeState: 'pending',
     });
     expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(false);
-    expect(existsSync(resolve(projectsRoot, id, '.hidesign'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, id, 'index.html'))).toBe(false);
   });
 
   it('marks a branch selected after blank task creation pending', async () => {
@@ -300,9 +300,9 @@ describe('project routes materialize selected git branches', () => {
     expect(duplicate.copiedFiles).toContain('index.html');
 
     expect(existsSync(resolve(projectsRoot, id, '.git'))).toBe(true);
-    expect(existsSync(resolve(projectsRoot, id, '.hidesign', id, 'index.html'))).toBe(true);
+    expect(existsSync(resolve(projectsRoot, id, 'index.html'))).toBe(true);
     expect(existsSync(resolve(projectsRoot, targetId, '.git'))).toBe(false);
-    expect(existsSync(resolve(projectsRoot, targetId, '.hidesign'))).toBe(false);
+    expect(existsSync(resolve(projectsRoot, targetId, 'index.html'))).toBe(true);
     expect(readFileSync(resolve(projectsRoot, targetId, 'index.html'), 'utf8'))
       .toBe('<p>managed output</p>');
 

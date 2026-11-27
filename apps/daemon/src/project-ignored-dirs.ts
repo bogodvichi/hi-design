@@ -36,8 +36,13 @@ export function isIgnoredProjectDirName(name: unknown): boolean {
  * push, or merge request.
  */
 export function projectGitOutputPathspec(relativeOutputDir: string): string[] {
+  const normalizedOutputDir = String(relativeOutputDir ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+$/, '');
   return [
-    `:(top,literal)${relativeOutputDir}`,
-    `:(top,exclude,literal)${relativeOutputDir}/.file-versions`,
+    normalizedOutputDir ? `:(top,literal)${normalizedOutputDir}` : ':/',
+    ':(top,exclude,literal).file-versions',
+    ':(top,exclude,glob)**/.file-versions/**',
   ];
 }
