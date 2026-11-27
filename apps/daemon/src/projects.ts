@@ -128,9 +128,7 @@ export function usesProjectGitWorktree(metadata?) {
     && metadata?.defaultGitBranch?.worktreeState !== 'pending';
 }
 
-// A Git-backed task has two roots: the outer root owns `.git` for its sparse
-// partial clone, while project output lives below `.hidesign/<projectId>` so
-// it does not mix with unrelated repository files.
+// A Git-backed task owns its repository and deliverables in the same directory.
 export function resolveProjectWorktreeRoot(projectsRoot, projectId, metadata?) {
   if (!isSafeId(projectId)) throw new Error('invalid project id');
   if (hasExternalProjectRoot(metadata)) {
@@ -181,8 +179,7 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
     assertSandboxProjectRootAvailable(metadata);
   }
   if (usesProjectGitWorktree(metadata)) {
-    const worktreeRoot = resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
-    return path.join(worktreeRoot, '.hidesign', projectId);
+    return resolveProjectWorktreeRoot(projectsRoot, projectId, metadata);
   }
   if (usesExternalProjectRoot(metadata)) {
     return path.normalize(metadata.baseDir);
@@ -194,11 +191,7 @@ export function resolveProjectDir(projectsRoot, projectId, metadata?, opts = {})
 export async function ensureProject(projectsRoot, projectId, metadata?) {
   const dir = resolveProjectDir(projectsRoot, projectId, metadata);
   if (usesProjectGitWorktree(metadata)) {
-  // Only create the outer task root. `prepareProjectGitWorktree` owns
-  // attaching `.git` before the nested content directory is materialized.
-    await mkdir(resolveProjectWorktreeRoot(projectsRoot, projectId, metadata), {
-      recursive: true,
-    });
+    await mkdir(dir, { recursive: true });
     return dir;
   }
   // Imported folders already exist; skip mkdir to avoid side-effects.
@@ -1581,7 +1574,7 @@ export async function stageProjectGitWorktreeOutput(
     if (!(await hasOwnGitAdminPath(worktreeRoot))) return;
 
     const relativeOutputDir = toProjectPath(path.relative(worktreeRoot, outputDir));
-    if (!relativeOutputDir || relativeOutputDir.startsWith('..')) return;
+    if (relativeOutputDir.startsWith('..') || path.isAbsolute(relativeOutputDir)) return;
     if (!(await hasProjectGitWorktreeChanges(worktreeRoot, relativeOutputDir))) return;
     await execFileAsync(
       'git',
@@ -1589,7 +1582,7 @@ export async function stageProjectGitWorktreeOutput(
         // Agents often clean up before producing the next revision. Do not turn
         // that accidental output deletion into an intentional staged deletion;
         // explicit daemon delete/rename APIs opt in.
-        'add', options.includeDeletions ? '--all' : '--no-all',
+        'add', '--sparse', options.includeDeletions ? '--all' : '--no-all',
         '--',
         ...projectGitOutputPathspec(relativeOutputDir),
       ],

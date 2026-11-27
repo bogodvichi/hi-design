@@ -14,6 +14,7 @@ function createDb(): Database.Database {
       agent_name TEXT,
       content TEXT NOT NULL,
       events_json TEXT,
+      development_results_json TEXT,
       run_id TEXT,
       run_status TEXT,
       last_run_event_id TEXT,
@@ -65,7 +66,7 @@ function readMessage(db: Database.Database, id: string) {
   return db
     .prepare(
       `SELECT id, conversation_id AS conversationId, role, content, agent_name AS agentName,
-              events_json AS eventsJson, run_id AS runId, run_status AS runStatus,
+              events_json AS eventsJson, development_results_json AS developmentResultsJson, run_id AS runId, run_status AS runStatus,
               last_run_event_id AS lastRunEventId,
               started_at AS startedAt, ended_at AS endedAt
          FROM messages WHERE id = ?`,
@@ -88,6 +89,7 @@ describe('pinAssistantMessageOnRunCreate generation boundary (#6418)', () => {
       startedAt: 100,
       endedAt: 200,
     });
+    db.prepare("UPDATE messages SET development_results_json = '[]' WHERE id = 'msg-1'").run();
 
     pinAssistantMessageOnRunCreate(db, {
       id: 'run-b',
@@ -103,6 +105,7 @@ describe('pinAssistantMessageOnRunCreate generation boundary (#6418)', () => {
     expect(m.agentName).toBe('Lanz · EB-DeepSeek-Flash');
     expect(m.runStatus).toBe('queued');
     expect(m.eventsJson).toBeNull();
+    expect(m.developmentResultsJson).toBeNull();
     expect(m.content).toBe('');
     expect(m.lastRunEventId).toBeNull();
     expect(m.endedAt).toBeNull();

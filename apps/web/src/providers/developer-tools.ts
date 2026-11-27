@@ -3,8 +3,9 @@ import { workspaceProjectHeaders } from '../state/projects';
 
 export async function requestDeveloperTools(taskId: string, conversationId: string,
   workspaceContext: WorkspaceCollabContext | null | undefined, action?: DeveloperToolsAction,
-  signal?: AbortSignal): Promise<DeveloperToolsResponse> {
-  const response = await fetch(developerToolsApiPath(taskId, conversationId), {
+  signal?: AbortSignal, runId?: string): Promise<DeveloperToolsResponse> {
+  const url = developerToolsApiPath(taskId, conversationId) + (runId ? `?runId=${encodeURIComponent(runId)}` : '');
+  const response = await fetch(url, {
     method: action ? 'POST' : 'GET', signal,
     headers: { ...(workspaceContext ? workspaceProjectHeaders(workspaceContext) : {}), ...(action ? { 'Content-Type': 'application/json' } : {}) },
     ...(action ? { body: JSON.stringify(action) } : {}),

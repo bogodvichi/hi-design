@@ -1,9 +1,11 @@
 import type { Express } from 'express';
-import type { DeveloperToolsAction } from '@open-design/contracts';
+import type { DeveloperToolsAction, DeveloperToolsStatus } from '@open-design/contracts';
 import type { RouteDeps } from '../server-context.js';
 import type { AuthorizeProjectRequest } from '../collab/project-request-authority.js';
 import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
+import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
+import { verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
 
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations'> {
   developerTools: DeveloperToolsService;
@@ -24,28 +26,71 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
     const root = ctx.projectFiles.resolveProjectDir(ctx.paths.PROJECTS_DIR, project.id, project.metadata);
     const key = conversation.id;
     try {
-      if (method === 'get') return res.json({ status: await ctx.developerTools.status(key, root) });
+      if (method === 'get') {
+        const status = await ctx.developerTools.status(key, root);
+        if (typeof req.query.runId === 'string') {
+          const results = developmentResultMessage(ctx.db, key, req.query.runId).results;
+          const build = results.find(item => item.kind === 'build');
+          status.build = build?.kind === 'build' ? await verifyCompiledArtifact(root, build.build) : null;
+          const preview = results.find(item => item.kind === 'preview');
+          if (preview?.kind !== 'preview' || preview.generation !== status.preview.generation
+            || preview.instanceId !== status.preview.instanceId
+            || status.preview.state === 'running' && preview.url !== status.preview.url) {
+            Object.assign(status.preview, { state: 'stopped', url: null, canRestart: false });
+          }
+        }
+        return res.json({ status });
+      }
       const body = req.body as DeveloperToolsAction | undefined;
+      if (body?.runId !== undefined) {
+        if (typeof body.runId !== 'string' || !body.runId || body.runId.length > 128) throw new Error('Invalid runId');
+        developmentResultMessage(ctx.db, key, body.runId);
+      }
+      const finish = (status: DeveloperToolsStatus, kind?: 'preview' | 'build') => {
+        if (body?.runId) {
+          if (kind === 'preview' && status.preview.state === 'running' && status.preview.url) {
+            recordDevelopmentResult(ctx.db, key, body.runId, { kind, url: status.preview.url,
+              generation: status.preview.generation, ownership: status.preview.ownership ?? 'managed',
+              ...(status.preview.instanceId ? { instanceId: status.preview.instanceId } : {}) });
+          }
+          if (kind === 'build' && status.build) recordDevelopmentResult(ctx.db, key, body.runId, { kind, build: status.build });
+        }
+        return res.json({ status });
+      };
       switch (body?.action) {
         case 'prompt-preview': case 'prompt-build': {
-          const status = body.action === 'prompt-build' ? await ctx.developerTools.beginBuild(key, root) : await ctx.developerTools.status(key, root);
+          let status = await ctx.developerTools.status(key, root);
+          if (body.action === 'prompt-build' && status.build?.status !== 'ready') status = await ctx.developerTools.beginBuild(key, root);
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
             daemonUrl: `http://127.0.0.1:${ctx.http.resolvedPortRef.current}`,
             workspaceId: req.get('x-od-workspace-id'), memberId: req.get('x-od-workspace-member-id'),
             workspaceType: req.get('x-od-workspace-type'),
             buildId: status.build?.id,
+            existingBuildFile: status.build?.status === 'ready' ? status.build.outputFile : undefined,
           }) });
         }
-        case 'start': return res.json({ status: await ctx.developerTools.start(key, root, body.config) });
-        case 'stop': return res.json({ status: await ctx.developerTools.stop(key, root) });
-        case 'restart': return res.json({ status: await ctx.developerTools.restart(key, root) });
+        case 'begin-build':
+          if (typeof body.file !== 'string' || typeof body.sourceFile !== 'string') throw new Error('file and sourceFile are required');
+          return finish(await ctx.developerTools.beginBuild(key, root, { file: body.file, sourceFile: body.sourceFile,
+            ...(typeof body.buildId === 'string' ? { buildId: body.buildId } : {}) }), 'build');
+        case 'use-build': {
+          const status = await ctx.developerTools.status(key, root);
+          if (status.build?.status !== 'ready') throw new Error('No matching ready compiled artifact; verify or compile it first');
+          return finish(status, 'build');
+        }
+        case 'attach-preview':
+          if (typeof body.url !== 'string') throw new Error('url is required');
+          return finish(await ctx.developerTools.attach(key, root, body.url), 'preview');
+        case 'start': return finish(await ctx.developerTools.start(key, root, body.config), 'preview');
+        case 'stop': return res.json({ status: await ctx.developerTools.stop(key, root, body.instanceId) });
+        case 'restart': return finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
         case 'build-complete':
           if (typeof body.file !== 'string' || typeof body.buildId !== 'string') throw new Error('file and buildId are required');
-          return res.json({ status: await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile) });
+          return finish(await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile), 'build');
         case 'build-failed':
           if (typeof body.buildId !== 'string' || typeof body.error !== 'string') throw new Error('buildId and error are required');
-          return res.json({ status: await ctx.developerTools.failBuild(key, root, body.buildId, body.error) });
+          return finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');
         default: return ctx.http.sendApiError(res, 400, 'BAD_REQUEST', 'Unknown developer-tools action');
       }
     } catch (error) {

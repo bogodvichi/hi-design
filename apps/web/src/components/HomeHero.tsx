@@ -280,6 +280,8 @@ interface Props {
   defaultGitBranch?: ProjectDefaultGitBranch | null;
   /** HomeView owns the state; the picker only reports selections and clears. */
   onChangeDefaultGitBranch?: (value: ProjectDefaultGitBranch | null) => void;
+  /** Submit the task-initialization prompt for the selected branch. */
+  onPullDefaultGitBranch?: () => void;
   /** Opens the existing create-team / new-project dialog from the working-directory panel. */
   onOpenNewTeam?: () => void;
   /** Initial project selection for a team task draft, until the user changes or clears it. */
@@ -496,6 +498,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     defaultGitBranch = null,
     defaultSelectedProject = null,
     onChangeDefaultGitBranch,
+    onPullDefaultGitBranch,
     onOpenNewTeam,
     onPickWorkingDir,
     onPickLocalCodeDir,
@@ -2084,6 +2087,9 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             isTeamProject={selectedProjectIsTeam}
             workspaceName={homeFolderWorkspaceName}
             workspaceContext={selectedProjectContext || workspaceContext}
+            showGitActions={Boolean(defaultGitBranch)}
+            gitWorkspaceReady={false}
+            onPullBranch={onPullDefaultGitBranch}
             onChange={onChangeDefaultGitBranch}
             placement={taskDraft ? 'up' : 'down'}
           />

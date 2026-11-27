@@ -69,8 +69,27 @@ export const COMMENT_APPEARANCE_CSS = `
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
-  justify-content: flex-end;
+  gap: 0;
   margin-inline-start: auto;
+}
+[data-comment-card-actions] > input[type="checkbox"] {
+  --comment-selection-color: #d1d1d1;
+  position: absolute;
+  inset: 0 0 auto auto;
+  z-index: 1;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  border: 0;
+  border-top-right-radius: var(--radius);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  background: var(--comment-selection-color);
+  cursor: pointer;
+}
+[data-comment-card-actions] > input[type="checkbox"]:checked {
+  --comment-selection-color: var(--selected, #353535);
+  background: var(--comment-selection-color) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m12.25 9 2.7 2.7 4.4-4.4' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 24px 24px no-repeat;
 }
 [data-comment-checkbox] {
   appearance: none;
@@ -86,10 +105,6 @@ export const COMMENT_APPEARANCE_CSS = `
   background: transparent;
   color: var(--text);
   cursor: pointer;
-}
-[data-comment-card-actions] > [data-comment-checkbox] {
-  width: 32px;
-  height: 32px;
 }
 [data-comment-checkbox]::before,
 [data-comment-checkbox]::after {
@@ -137,12 +152,6 @@ export const COMMENT_APPEARANCE_CSS = `
     border-color: HighlightText;
   }
 }
-[data-comment-action-divider] {
-  flex: 0 0 1px;
-  height: 16px;
-  margin-inline: 2px 4px;
-  background: var(--content-divider);
-}
 [data-comment-meta] {
   color: color-mix(in srgb, var(--text) 50%, transparent);
   font-size: 11px;
@@ -159,7 +168,7 @@ export const COMMENT_APPEARANCE_CSS = `
   transition: opacity 120ms ease;
 }
 [data-comment-card]:is(:hover, [data-comment-hovered], :focus-visible, :has(:focus-visible)) [data-comment-hover-actions] > *,
-[data-comment-hover-actions] > input:checked {
+[data-comment-card-actions] > input[type="checkbox"]:checked {
   opacity: 1;
   pointer-events: auto;
 }
@@ -296,7 +305,6 @@ button[data-comment-resolved] > svg {
   bottom: 0;
   z-index: 1;
   flex: 0 0 auto;
-  background: var(--glass-regular, var(--bg-panel));
 }
 .comment-popover .comment-popover-reply-input-wrap {
   display: flex;

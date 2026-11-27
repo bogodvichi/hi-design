@@ -3,24 +3,29 @@ import type {
   ProjectGitCommitRequest,
   ProjectGitCommitResponse,
   ProjectGitCommitMessageDraftResponse,
+  ProjectGitLabTokenRequest,
+  ProjectGitLabTokenStatusResponse,
   ProjectGitMergeRequestReadinessRequest,
   ProjectGitMergeRequestRequest,
   ProjectGitMergeRequestReadinessResponse,
   ProjectGitPushResponse,
-  ProjectMetadata,
 } from '@open-design/contracts';
 import type { RouteDeps } from '../../server-context.js';
 import type { AuthorizeProjectRequest } from '../../collab/project-request-authority.js';
 import { LanzAccountService } from '../../integrations/lanz-account.js';
 import { callFinalizeProviderWithRetry, extractDesignMd } from '../../design/finalize-design.js';
 import {
+  clearProjectGitLabToken,
   createProjectGitCommit,
   createProjectGitMergeRequest,
   fetchSelectedProjectGitBranch,
   getProjectGitCommitMessageContext,
+  getProjectGitLabTokenStatus,
   getProjectGitMergeRequestReadiness,
+  removeProjectGitWorktree,
   ProjectGitOperationError,
   pushProjectGitTaskBranch,
+  setProjectGitLabToken,
 } from '../../git-workspace.js';
 
 export interface RegisterProjectGitRoutesDeps extends
@@ -40,10 +45,18 @@ type GitRouteFailure = { status: number; code: string };
 
 function gitRouteFailure(error: unknown): GitRouteFailure {
   if (error instanceof ProjectGitOperationError) {
-    if (error.code === 'GIT_MR_AUTH_REQUIRED') {
-      return { status: 401, code: error.code };
+    switch (error.code) {
+      case 'GIT_MR_TOKEN_REQUIRED':
+        return { status: 409, code: error.code };
+      case 'GIT_MR_AUTH_FAILED':
+        return { status: 401, code: error.code };
+      case 'GIT_MR_TLS_UNTRUSTED':
+      case 'GIT_PUSH_FAILED':
+      case 'GIT_MR_CREATE_FAILED':
+        return { status: 502, code: error.code };
+      default:
+        return { status: 502, code: error.code };
     }
-    return { status: 502, code: error.code };
   }
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes('invalid project id')) return { status: 400, code: 'INVALID_REQUEST' };
@@ -117,10 +130,46 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         projectId: taskId,
         metadata: task.metadata,
         projectsRoot: ctx.paths.PROJECTS_DIR,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
       });
+      if (
+        task.metadata?.defaultGitBranch
+        && task.metadata.defaultGitBranch.worktreeState !== 'active'
+      ) {
+        ctx.projectStore.updateProject(ctx.db, taskId, {
+          metadata: {
+            ...task.metadata,
+            defaultGitBranch: {
+              ...task.metadata.defaultGitBranch,
+              worktreeState: 'active',
+            },
+          },
+        });
+      }
       res.setHeader('Cache-Control', 'no-store');
       return res.json(result);
     } catch (error) {
+      if (
+        task.metadata?.defaultGitBranch?.worktreeState === 'pending'
+        && !task.pendingPrompt
+      ) {
+        try {
+          ctx.projectStore.dbDeleteProject(ctx.db, taskId);
+          await removeProjectGitWorktree({
+            metadata: task.metadata,
+            projectId: taskId,
+            projectsRoot: ctx.paths.PROJECTS_DIR,
+            dataDir: ctx.paths.RUNTIME_DATA_DIR,
+          }).catch(() => {});
+          await ctx.projectStore.removeProjectDir(ctx.paths.PROJECTS_DIR, taskId)
+            .catch(() => {});
+        } catch (rollbackError) {
+          console.error(
+            `[project-git-worktree] rollback failed for ${taskId}`,
+            rollbackError,
+          );
+        }
+      }
       const routeFailure = gitRouteFailure(error);
       return fail(routeFailure.status, routeFailure.code);
     }
@@ -131,6 +180,8 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
     const body = req.body && typeof req.body === 'object' ? req.body as Partial<ProjectGitMergeRequestRequest> : {};
     const description = typeof body.description === 'string' ? body.description.trim() : '';
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    const saveToken = body.saveToken === true;
     if (!ctx.validation.isSafeId(taskId) || !description) return fail(400, 'INVALID_REQUEST');
     if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
     const task = await loadTask(req);
@@ -140,10 +191,85 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
         projectId: taskId,
         metadata: task.metadata,
         projectsRoot: ctx.paths.PROJECTS_DIR,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
         description,
+        ...(token ? { token } : {}),
+        ...(saveToken ? { saveToken: true } : {}),
       });
       res.setHeader('Cache-Control', 'no-store');
       return res.json(result);
+    } catch (error) {
+      const routeFailure = gitRouteFailure(error);
+      return fail(routeFailure.status, routeFailure.code);
+    }
+  });
+
+  app.post('/api/projects/:id/git/mr-token/status', async (req, res) => {
+    const taskId = String(req.params.id);
+    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    if (!ctx.validation.isSafeId(taskId)) return fail(400, 'INVALID_REQUEST');
+    if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'read' })) return;
+    const task = await loadTask(req);
+    if (!task) return fail(404, 'PROJECT_NOT_FOUND');
+    try {
+      const result = await getProjectGitLabTokenStatus({
+        projectId: taskId,
+        metadata: task.metadata,
+        projectsRoot: ctx.paths.PROJECTS_DIR,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
+      });
+      const body: ProjectGitLabTokenStatusResponse = result;
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(body);
+    } catch (error) {
+      const routeFailure = gitRouteFailure(error);
+      return fail(routeFailure.status, routeFailure.code);
+    }
+  });
+
+  app.post('/api/projects/:id/git/mr-token', async (req, res) => {
+    const taskId = String(req.params.id);
+    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    const body = req.body && typeof req.body === 'object' ? req.body as Partial<ProjectGitLabTokenRequest> : {};
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    if (!ctx.validation.isSafeId(taskId) || !token) return fail(400, 'INVALID_REQUEST');
+    if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
+    const task = await loadTask(req);
+    if (!task) return fail(404, 'PROJECT_NOT_FOUND');
+    try {
+      const result = await setProjectGitLabToken({
+        projectId: taskId,
+        metadata: task.metadata,
+        projectsRoot: ctx.paths.PROJECTS_DIR,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
+        token,
+      });
+      const response: ProjectGitLabTokenStatusResponse = result;
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(response);
+    } catch (error) {
+      const routeFailure = gitRouteFailure(error);
+      return fail(routeFailure.status, routeFailure.code);
+    }
+  });
+
+  app.post('/api/projects/:id/git/mr-token/clear', async (req, res) => {
+    const taskId = String(req.params.id);
+    const fail = (status: number, code: string) => ctx.http.sendApiError(res, status, code, code);
+    if (!ctx.validation.isSafeId(taskId)) return fail(400, 'INVALID_REQUEST');
+    if (!await ctx.authorizeProjectRequest(req, res, taskId, { mode: 'write', capability: 'writeFiles' })) return;
+    const task = await loadTask(req);
+    if (!task) return fail(404, 'PROJECT_NOT_FOUND');
+    try {
+      const result = await clearProjectGitLabToken({
+        projectId: taskId,
+        metadata: task.metadata,
+        projectsRoot: ctx.paths.PROJECTS_DIR,
+        dataDir: ctx.paths.RUNTIME_DATA_DIR,
+      });
+      const body: ProjectGitLabTokenStatusResponse = result;
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(body);
     } catch (error) {
       const routeFailure = gitRouteFailure(error);
       return fail(routeFailure.status, routeFailure.code);

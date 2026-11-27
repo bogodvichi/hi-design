@@ -1,10 +1,11 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import type {
   ProjectGitCommitResponse,
+  ProjectGitLabTokenStatusResponse,
   ProjectGitMergeRequestReadinessResponse,
   ProjectGitPushResponse,
   ProjectMetadata,
@@ -18,23 +19,34 @@ import {
 } from './projects.js';
 import { projectGitOutputPathspec } from './project-ignored-dirs.js';
 import {
+  clearStoredGitLabToken,
   ensureGitLabMergeRequest,
+  getGitLabTokenStatus as readGitLabTokenStatus,
   GitLabMergeRequestError,
   parseGitCredentialOutput,
   parseGitLabRemote,
+  resolveGitLabCredentialToken,
+  resolveGitLabToken,
+  setStoredGitLabToken,
+  validateGitLabProjectAccess,
   type GitLabRemote,
   type GitLabToken,
 } from './project-git-gitlab.js';
 
 const GIT_COMMAND_TIMEOUT_MS = 120_000;
 const GIT_CLONE_TIMEOUT_MS = 600_000;
-const MANAGED_OUTPUT_MOVE_RETRY_DELAYS_MS = [0, 100, 250, 500];
 const GIT_OBJECT_CACHE_DIR_NAME = 'git-object-cache';
+const GIT_CONTEXT_CACHE_DIR_NAME = 'git-context-cache';
+const GIT_EMPTY_SPARSE_PATH = '/.od-no-checkout';
 const GIT_COMMIT_MESSAGE_MAX_LENGTH = 2_000;
+const GIT_NONINTERACTIVE_ENV: NodeJS.ProcessEnv = {
+  GCM_INTERACTIVE: 'Never',
+  GIT_TERMINAL_PROMPT: '0',
+};
 
 const execFileAsync = promisify(execFile);
 
-const gitObjectCacheOperations = new Map<string, Promise<string | null>>();
+const gitObjectCacheOperations = new Map<string, Promise<unknown>>();
 
 export interface PrepareProjectGitWorktreeInput {
   metadata: ProjectMetadata | null | undefined;
@@ -46,13 +58,15 @@ export interface PrepareProjectGitWorktreeInput {
 export interface PrepareProjectGitWorktreeResult {
   /** The managed repository admin directory, directly below the task root. */
   gitDir: string;
-  /** The task directory that owns `.git` and `.hidesign/<projectId>`. */
+  /** The sparse task worktree and deliverable root. */
   worktreeRoot: string;
-  /** Daemon-owned project output directory below `.hidesign/<projectId>`. */
+  /** The project deliverable directory, identical to `worktreeRoot`. */
   targetDir: string;
   branch: string;
   selectedBranch: string;
-  /** True when a new partial clone was initialized; false on an existing one. */
+  /** Full-checkout reference checkout shared by tasks on this repo/branch. */
+  contextCheckoutPath: string;
+  /** True when a new sparse worktree was initialized; false on reuse. */
   worktreeCreated: boolean;
 }
 
@@ -88,16 +102,19 @@ export interface ProjectGitCommitMessageContext {
 }
 
 export type ProjectGitOperationErrorCode =
+  | 'GIT_MR_AUTH_FAILED'
   | 'GIT_PUSH_FAILED'
-  | 'GIT_MR_CREATE_FAILED'
-  | 'GIT_MR_AUTH_REQUIRED';
+  | 'GIT_MR_TOKEN_REQUIRED'
+  | 'GIT_MR_TLS_UNTRUSTED'
+  | 'GIT_MR_CREATE_FAILED';
 
 export class ProjectGitOperationError extends Error {
   constructor(
     message: string,
     readonly code: ProjectGitOperationErrorCode,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'ProjectGitOperationError';
   }
 }
@@ -124,6 +141,7 @@ function taskBranchFor(projectId: string): string {
 export function renderProjectGitWorktreeHint(
   metadata: ProjectMetadata | null | undefined,
   projectId: string,
+  contextCheckoutPath?: string,
 ): string {
   if (!usesProjectGitWorktree(metadata) || !isSafeId(projectId)) return '';
   const branch = typeof metadata?.defaultGitBranch?.branch === 'string'
@@ -138,7 +156,7 @@ export function renderProjectGitWorktreeHint(
     '',
     '',
     'Managed Git workspace rule:',
-    `This project is a sparse partial clone of repository ${JSON.stringify(repositoryUrl)}.`,
+    `This project is a sparse Git worktree of repository ${JSON.stringify(repositoryUrl)}.`,
     `Its only writable task branch is ${JSON.stringify(taskBranch)}.`,
     `The selected base branch is ${JSON.stringify(branch)}; use it only as the MR/PR target.`,
     'The daemon stages deliverable changes automatically, but it does not auto-commit them.',
@@ -148,11 +166,20 @@ export function renderProjectGitWorktreeHint(
     'Creating an MR or PR only pushes the already committed task branch; never stage, commit, amend, or rewrite history as part of that request.',
     'If task outputs still have uncommitted changes, tell the user to use the separate commit action before creating an MR or PR.',
     `Never push to or modify ${JSON.stringify(branch)} directly.`,
-    `Your current working directory is .hidesign/${projectId}. Write every user-facing deliverable there.`,
-    'This includes assets, generated media, reports, source files, and intermediate outputs. Never write deliverables to the task root, another repository path, or a parent directory.',
-    `The only exception is daemon-owned Git metadata in .git; it is never a deliverable location. Use relative paths below .hidesign/${projectId} unless a tool requires an absolute path.`,
-    'Keep sparse checkout enabled; do not materialize unrelated upstream files into this workspace.',
-    'Do not change remotes, sparse rules, Git config, branches, or repository history.',
+    `Your current working directory is the task repository root for project ${JSON.stringify(projectId)}.`,
+    'When this is a repository task, the repository\'s existing directory structure is the baseline to continue and extend. Inspect the selected-branch reference checkout first, identify its language/framework/layout conventions, and place new or modified deliverables in the directory the repository already uses for that kind of file.',
+    'Do not impose a parallel output structure or dump generated outputs into the task root merely because it is the writable root. Augment the existing source, app, pages, components, assets, docs, scripts, tests, and generated-output directories. Create a new directory only when it follows an established repository pattern or no suitable existing location exists. Use the task root only for a standalone preview, a repository-root file, or when no suitable existing convention exists.',
+    'Write every user-facing deliverable in this directory or one of its subdirectories.',
+    'This includes assets, generated media, reports, source files, and intermediate outputs. Never write deliverables to a parent directory or a sibling task.',
+    'The only reserved paths are daemon-owned Git metadata in .git and local snapshots in .file-versions; neither is a deliverable location.',
+    'The task worktree starts sparse and has no checked-out base files; do not infer repository structure from the task root. Do not create or use a .hidesign subdirectory.',
+    ...(contextCheckoutPath ? [
+      `The selected branch reference checkout is ${JSON.stringify(contextCheckoutPath)}.`,
+      'Read existing source and business files there when you need repository context; it is read-only daemon-owned context.',
+      'Never edit, switch, reset, clean, build, install dependencies in, or delete the reference checkout. Do not copy its dependencies or build output into the task worktree.',
+      'Copy only source files you genuinely need to modify into the task worktree before editing them.',
+    ] : []),
+    'Do not change remotes, Git config, branches, or repository history.',
   ].join('\n');
 }
 
@@ -203,18 +230,6 @@ async function gitSucceeds(args: readonly string[], cwd: string): Promise<boolea
   } catch {
     return false;
   }
-}
-
-function selectedRemoteBranchMissing(error: unknown, branch: string): boolean {
-  const err = error as { stderr?: unknown; stdout?: unknown; message?: unknown };
-  const output = [
-    typeof err?.stderr === 'string' ? err.stderr : '',
-    typeof err?.stdout === 'string' ? err.stdout : '',
-    typeof err?.message === 'string' ? err.message : '',
-  ].join('\n');
-  return output.includes(`Remote branch ${branch} not found`)
-    || output.includes(`couldn't find remote ref ${branch}`)
-    || output.includes(`remote ref refs/heads/${branch} does not exist`);
 }
 
 function samePath(left: string, right: string): boolean {
@@ -275,46 +290,84 @@ async function fetchObjectCacheBranch(
   cachePath: string,
   branch: string,
 ): Promise<void> {
-  await runGit(
-    [
-      'fetch',
-      '--no-tags',
-      '--',
-      'origin',
-      `+refs/heads/${branch}:refs/heads/${branch}`,
-    ],
-    cachePath,
-    GIT_CLONE_TIMEOUT_MS,
-  );
+  try {
+    await runGit(
+      [
+        'fetch',
+        '--no-tags',
+        'origin',
+        `+refs/heads/${branch}:refs/heads/${branch}`,
+      ],
+      cachePath,
+      GIT_CLONE_TIMEOUT_MS,
+    );
+  } catch (error) {
+    if (/couldn't find remote ref refs\/heads\//iu.test((error as Error).message)) {
+      throw new Error(`selected git branch does not exist: ${branch}`);
+    }
+    throw error;
+  }
+}
+
+async function worktreeGitDir(worktreeRoot: string): Promise<string> {
+  const adminPath = path.join(worktreeRoot, '.git');
+  const adminStat = await stat(adminPath);
+  if (adminStat.isDirectory()) return adminPath;
+  const gitFile = await readFile(adminPath, 'utf8');
+  const match = /^gitdir:\s*(.+)$/imu.exec(gitFile);
+  if (!match) throw new Error(`invalid git worktree metadata: ${worktreeRoot}`);
+  return path.resolve(path.dirname(adminPath), match[1]!.trim());
+}
+
+async function withGitObjectCacheOperation<T>(
+  cachePath: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previousOperation = gitObjectCacheOperations.get(cachePath)
+    ?? Promise.resolve();
+  const nextOperation = previousOperation.catch(() => undefined).then(operation);
+  gitObjectCacheOperations.set(cachePath, nextOperation);
+  nextOperation.catch(() => undefined).finally(() => {
+    if (gitObjectCacheOperations.get(cachePath) === nextOperation) {
+      gitObjectCacheOperations.delete(cachePath);
+    }
+  });
+  return await nextOperation;
 }
 
 /**
- * A daemon-owned bare cache lets managed task clones borrow upstream Git
- * objects instead of duplicating the selected branch's history and blobs. It
- * is an optimization only: a stale, invalid, or unreachable cache must never
- * prevent the project-local partial clone from being created.
+ * The daemon-owned bare cache owns the selected refs and objects. Every task
+ * and shared reference checkout is a Git worktree backed by this repository.
  */
 async function ensureGitObjectCache(
   repositoryUrl: string,
   branch: string,
   dataDir: string,
-): Promise<string | null> {
+): Promise<string> {
   const cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
-  const previousOperation = gitObjectCacheOperations.get(cachePath)
-    ?? Promise.resolve(null);
-  const operation = previousOperation.catch(() => null).then(async () => {
+  return await withGitObjectCacheOperation(cachePath, async () => {
     const cacheRoot = path.join(dataDir, GIT_OBJECT_CACHE_DIR_NAME);
     await mkdir(cacheRoot, { recursive: true });
 
     const cacheStat = await stat(cachePath).catch(() => null);
     if (cacheStat) {
-      if (!await isUsableObjectCache(cachePath, repositoryUrl)) return null;
-      try {
+      if (!await isUsableObjectCache(cachePath, repositoryUrl)) {
+        await rm(cachePath, { recursive: true, force: true });
+      } else {
+        await runGit(
+          ['config', 'extensions.worktreeConfig', 'true'],
+          cachePath,
+        );
+        await runGit(
+          ['config', 'core.longpaths', 'true'],
+          cachePath,
+        );
         await fetchObjectCacheBranch(cachePath, branch);
-      } catch {
-        // Existing objects can still be borrowed even if refreshing fails.
+        if (!await hasBranch(cachePath, branch)) {
+          throw new Error(`selected git branch does not exist: ${branch}`);
+        }
+        return cachePath;
       }
-      return await hasBranch(cachePath, branch) ? cachePath : null;
     }
 
     const temporaryCachePath = path.join(
@@ -323,30 +376,33 @@ async function ensureGitObjectCache(
     );
     try {
       await runGit(
-        ['init', '--bare', '--', temporaryCachePath],
+        ['init', '--bare', temporaryCachePath],
         cacheRoot,
       );
       await runGit(
-        ['remote', 'add', 'origin', '--', repositoryUrl],
+        ['config', 'extensions.worktreeConfig', 'true'],
+        temporaryCachePath,
+      );
+      await runGit(
+        ['config', 'core.longpaths', 'true'],
+        temporaryCachePath,
+      );
+      await runGit(
+        ['remote', 'add', 'origin', repositoryUrl],
         temporaryCachePath,
       );
       await fetchObjectCacheBranch(temporaryCachePath, branch);
+      if (!await hasBranch(temporaryCachePath, branch)) {
+        throw new Error(`selected git branch does not exist: ${branch}`);
+      }
       await rename(temporaryCachePath, cachePath);
       return cachePath;
-    } catch {
+    } catch (error) {
       await rm(temporaryCachePath, { recursive: true, force: true })
         .catch(() => undefined);
-      return null;
+      throw error;
     }
   });
-
-  gitObjectCacheOperations.set(cachePath, operation);
-  operation.catch(() => undefined).finally(() => {
-    if (gitObjectCacheOperations.get(cachePath) === operation) {
-      gitObjectCacheOperations.delete(cachePath);
-    }
-  });
-  return operation;
 }
 
 async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
@@ -360,7 +416,8 @@ async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
 }
 
 async function ensureProjectGitExcludeRules(worktreeRoot: string): Promise<void> {
-  const excludePath = path.join(worktreeRoot, '.git', 'info', 'exclude');
+  const gitDir = await worktreeGitDir(worktreeRoot);
+  const excludePath = path.join(gitDir, 'info', 'exclude');
   const current = await readFile(excludePath, 'utf8').catch((error) => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
     throw error;
@@ -449,10 +506,12 @@ async function runGitWithDiagnostics(
   args: readonly string[],
   cwd: string,
   timeoutMs: number = GIT_COMMAND_TIMEOUT_MS,
+  extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<{ stdout: string; stderr: string }> {
   try {
     const result = await execFileAsync('git', [...args], {
       cwd,
+      env: { ...process.env, ...extraEnv },
       timeout: timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
@@ -461,6 +520,67 @@ async function runGitWithDiagnostics(
   } catch (error) {
     throw new Error(messageFromGitError(error, `git ${args[0] ?? ''} failed`));
   }
+}
+
+async function gitLabTokenFromCredentialHelper(
+  remote: GitLabRemote,
+  cwd: string,
+): Promise<GitLabToken | null> {
+  const protocol = new URL(remote.apiBaseUrl).protocol === 'http:' ? 'http' : 'https';
+  let output: string;
+  try {
+    output = await runGitWithInput(
+      ['credential', 'fill'],
+      [
+        `protocol=${protocol}`,
+        `host=${remote.credentialHost}`,
+        `path=${remote.credentialPath}`,
+        '',
+        '',
+      ].join('\n'),
+      cwd,
+      15_000,
+      GIT_NONINTERACTIVE_ENV,
+    );
+  } catch {
+    // SSH remotes and machines without a configured helper have no HTTPS
+    // credential available. Git operations can still fail explicitly later.
+    return null;
+  }
+  const credential = parseGitCredentialOutput(output);
+  if (!credential) return null;
+  return await resolveGitLabCredentialToken({ credential, remote });
+}
+
+function isGitAuthenticationError(message: string): boolean {
+  return /authentication|credential|permission denied|access denied|401|403/iu.test(message);
+}
+
+export function parseGitLabMergeRequestPushUrl(
+  output: string,
+  remote: GitLabRemote,
+): string | null {
+  const expectedOrigin = new URL(remote.webBaseUrl).origin;
+  const matches = output.matchAll(
+    /https?:\/\/[^\s<>"']+\/-\/merge_requests\/\d+(?:[?#][^\s<>"']*)?/giu,
+  );
+  for (const match of matches) {
+    const candidate = match[0].replace(/[),.;\]}]+$/u, '');
+    try {
+      const url = new URL(candidate);
+      if (url.origin === expectedOrigin) return url.toString();
+    } catch {
+      // Ignore URLs embedded in unexpected remote output.
+    }
+  }
+  return null;
+}
+
+function gitPushOptionValue(value: string): string {
+  return value
+    .replace(/\u0000/gu, ' ')
+    .replace(/\r\n|\r|\n/gu, ' ')
+    .trim();
 }
 
 async function configuredValue(cwd: string, key: string): Promise<string | null> {
@@ -494,7 +614,7 @@ async function assertActiveManagedGitWorkspace(
 
   const outputDir = resolveProjectDir(projectsRoot, projectId, metadata);
   const relativeOutputDir = path.relative(worktreeRoot, outputDir).replace(/\\/gu, '/');
-  if (!relativeOutputDir || relativeOutputDir.startsWith('..')) {
+  if (relativeOutputDir.startsWith('..') || path.isAbsolute(relativeOutputDir)) {
     throw new Error('managed output directory is outside the git workspace');
   }
 
@@ -577,203 +697,238 @@ export async function getProjectGitCommitMessageContext(input: {
   );
 }
 
-function isGitAuthenticationError(message: string): boolean {
-  return /authentication|credential|permission denied|access denied|401|403/iu.test(message);
-}
-
-function gitLabTokenFromEnvironment(): GitLabToken | null {
-  const oauthToken = process.env.GITLAB_OAUTH_TOKEN?.trim();
-  if (oauthToken) return { scheme: 'bearer', value: oauthToken };
-  const privateToken = process.env.GITLAB_PRIVATE_TOKEN?.trim()
-    ?? process.env.GITLAB_TOKEN?.trim()
-    ?? process.env.GL_TOKEN?.trim();
-  return privateToken ? { scheme: 'private-token', value: privateToken } : null;
-}
-
-async function gitLabTokenFromCredentialHelper(
-  remote: GitLabRemote,
-  cwd: string,
-): Promise<GitLabToken | null> {
-  try {
-    const output = await runGitWithInput(
-      ['credential', 'fill'],
-      [
-        'protocol=https',
-        `host=${remote.credentialHost}`,
-        `path=${remote.credentialPath}`,
-        '',
-        '',
-      ].join('\n'),
-      cwd,
-      15_000,
-      {
-        GCM_INTERACTIVE: 'Never',
-        GIT_TERMINAL_PROMPT: '0',
-      },
-    );
-    return parseGitCredentialOutput(output);
-  } catch {
-    // The Git remote may use an SSH key and have no HTTPS credential helper.
-    return null;
-  }
-}
-
-async function applyTaskSparseCheckout(
-  worktreeRoot: string,
-  projectId: string,
-): Promise<void> {
-  const sparsePattern = `/.hidesign/${projectId}/`;
-  await runGit(['sparse-checkout', 'init', '--no-cone'], worktreeRoot);
-  await runGit(
-    ['sparse-checkout', 'set', '--no-cone', '--', sparsePattern],
-    worktreeRoot,
+async function managedProjectGitLabContext(input: {
+  projectId: string;
+  metadata: ProjectMetadata | null | undefined;
+  projectsRoot: string;
+}): Promise<{
+  remote: GitLabRemote;
+  relativeOutputDir: string;
+  selectedBranch: string;
+  taskBranch: string;
+  worktreeRoot: string;
+}> {
+  const workspace = await assertActiveManagedGitWorkspace(
+    input.projectsRoot,
+    input.projectId,
+    input.metadata,
   );
-  // A no-checkout clone has an index but no working tree. Refresh the index
-  // while keeping paths excluded by the sparse rule out of the task root.
-  await runGit(['read-tree', '-mu', 'HEAD'], worktreeRoot);
-}
-
-async function settlePulledContent(
-  worktreeRoot: string,
-  targetDir: string,
-): Promise<void> {
-  await mkdir(targetDir, { recursive: true });
-  const entries = await readdir(worktreeRoot, { withFileTypes: true });
-  for (const entry of entries) {
-    if (entry.name === '.git' || entry.name === '.hidesign') continue;
-    const source = path.join(worktreeRoot, entry.name);
-    const destination = path.join(targetDir, entry.name);
-    try {
-      await stat(destination);
-      // Do not silently overwrite an output directory that already exists.
-      // A conflict is reported by worktree preparation below.
-      continue;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-    await movePathToManagedOutput(source, destination);
+  const metadata = input.metadata!;
+  const selectedBranch = metadata.defaultGitBranch!.branch.trim();
+  // The locked metadata URL is the provider identity. `origin` may be
+  // rewritten by url.<base>.insteadOf for enterprise proxies or local mirrors,
+  // so resolving the GitLab API host from it would reject a valid workspace.
+  const repositoryUrl = metadata.defaultGitBranch!.repositoryUrl.trim();
+  const remote = parseGitLabRemote(repositoryUrl);
+  if (!remote) {
+    throw new Error('merge requests require a GitLab HTTP or SSH repository remote');
   }
+  return {
+    remote,
+    relativeOutputDir: workspace.relativeOutputDir,
+    selectedBranch,
+    taskBranch: taskBranchFor(input.projectId),
+    worktreeRoot: workspace.worktreeRoot,
+  };
 }
 
-/**
- * Windows processes can hold transient handles over task-root entries while
- * outputs are being migrated. A short retry usually clears it; the recursive
- * copy fallback keeps activation working when rename remains unavailable.
- */
-async function movePathToManagedOutput(
-  source: string,
-  destination: string,
-): Promise<void> {
-  for (let attempt = 0; attempt < MANAGED_OUTPUT_MOVE_RETRY_DELAYS_MS.length; attempt += 1) {
-    try {
-      await rename(source, destination);
-      return;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EPERM' && code !== 'EBUSY') throw error;
-      const isFinalAttempt = attempt === MANAGED_OUTPUT_MOVE_RETRY_DELAYS_MS.length - 1;
-      if (isFinalAttempt) break;
-      await new Promise((resolve) => setTimeout(resolve, MANAGED_OUTPUT_MOVE_RETRY_DELAYS_MS[attempt + 1]));
-    }
+function projectGitLabFailure(error: unknown): never {
+  if (error instanceof GitLabMergeRequestError) {
+    throw new ProjectGitOperationError(
+      error.message,
+      error.failure === 'auth'
+        ? 'GIT_MR_AUTH_FAILED'
+        : error.failure === 'tls'
+          ? 'GIT_MR_TLS_UNTRUSTED'
+          : 'GIT_MR_CREATE_FAILED',
+    );
   }
-
-  await cp(source, destination, { recursive: true, force: false, errorOnExist: true });
-  await rm(source, { recursive: true, force: true });
+  throw error;
 }
 
-async function clonePartialWorkspace(
+export async function getProjectGitLabTokenStatus(input: {
+  projectId: string;
+  metadata: ProjectMetadata | null | undefined;
+  projectsRoot: string;
+  dataDir: string;
+}): Promise<ProjectGitLabTokenStatusResponse> {
+  const { remote, worktreeRoot } = await managedProjectGitLabContext(input);
+  return await readGitLabTokenStatus(
+    input.dataDir,
+    remote,
+    () => gitLabTokenFromCredentialHelper(remote, worktreeRoot),
+  );
+}
+
+export async function setProjectGitLabToken(input: {
+  projectId: string;
+  metadata: ProjectMetadata | null | undefined;
+  projectsRoot: string;
+  dataDir: string;
+  token: string;
+}): Promise<ProjectGitLabTokenStatusResponse> {
+  const value = input.token.trim();
+  if (!value) throw new Error('GitLab access token is required');
+  const { remote } = await managedProjectGitLabContext(input);
+  const token = { scheme: 'private-token' as const, value };
+  await validateGitLabProjectAccess({ remote, token }).catch(projectGitLabFailure);
+  await setStoredGitLabToken(input.dataDir, remote, token);
+  return { configured: true, source: 'stored' };
+}
+
+export async function clearProjectGitLabToken(input: {
+  projectId: string;
+  metadata: ProjectMetadata | null | undefined;
+  projectsRoot: string;
+  dataDir: string;
+}): Promise<ProjectGitLabTokenStatusResponse> {
+  const { remote, worktreeRoot } = await managedProjectGitLabContext(input);
+  await clearStoredGitLabToken(input.dataDir, remote);
+  return await readGitLabTokenStatus(
+    input.dataDir,
+    remote,
+    () => gitLabTokenFromCredentialHelper(remote, worktreeRoot),
+  );
+}
+
+function contextCheckoutPath(dataDir: string, repositoryUrl: string, branch: string): string {
+  return path.join(
+    dataDir,
+    GIT_CONTEXT_CACHE_DIR_NAME,
+    repositoryCacheKey(repositoryUrl),
+    createHash('sha256').update(branch).digest('hex'),
+  );
+}
+
+async function usableSharedContextCheckout(
+  contextPath: string,
   repositoryUrl: string,
   branch: string,
-  worktreeRoot: string,
-  dataDir: string,
-): Promise<void> {
-  const cloneDir = path.join(
-    path.dirname(worktreeRoot),
-    `.${path.basename(worktreeRoot)}.partial-clone-${randomUUID()}`,
-  );
-  const destinationGitDir = path.join(worktreeRoot, '.git');
+): Promise<boolean> {
   try {
-    const objectCachePath = await ensureGitObjectCache(
-      repositoryUrl,
-      branch,
-      dataDir,
+    const contextStat = await stat(contextPath);
+    if (!contextStat.isDirectory()) return false;
+    if (!await gitSucceeds(['rev-parse', '--show-toplevel'], contextPath)) return false;
+    const configuredUrl = await configuredValue(contextPath, 'od.repositoryUrl');
+    const configuredBranch = await configuredValue(contextPath, 'od.selectedBranch');
+    if (!sameRepositoryUrlForCache(configuredUrl ?? '', repositoryUrl)
+      || configuredBranch !== branch) return false;
+    return await gitSucceeds(
+      ['diff', '--quiet', 'HEAD', `refs/heads/${branch}`],
+      contextPath,
     );
-    try {
-      await runGit(
-        [
-          'clone',
-          '--filter=blob:none',
-          '--no-checkout',
-          '--single-branch',
-          '--branch',
-          branch,
-          ...(objectCachePath
-            ? ['--reference-if-able', objectCachePath]
-            : []),
-          // Windows can refuse to rename an active `.git` directory. Ask Git
-          // to create the daemon-owned admin directory at its final location.
-          '--separate-git-dir',
-          destinationGitDir,
-          '--no-hardlinks',
-          '--',
-          repositoryUrl,
-          cloneDir,
-        ],
-        dataDir,
-        GIT_CLONE_TIMEOUT_MS,
-      );
-    } catch (error) {
-      if (selectedRemoteBranchMissing(error, branch)) {
-        throw new Error(`selected git branch does not exist: ${branch}`);
-      }
-      throw error;
-    }
-
-    await runGit(['config', 'core.worktree', worktreeRoot], destinationGitDir);
-    await rm(cloneDir, { recursive: true, force: true });
-  } catch (error) {
-    await rm(cloneDir, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
+  } catch {
+    return false;
   }
 }
 
-async function initializeManagedWorkspace(
+export async function getSharedProjectGitContextCheckout(input: {
+  repositoryUrl: string;
+  branch: string;
+  dataDir: string;
+}): Promise<string> {
+  const repositoryUrl = input.repositoryUrl.trim();
+  const branch = input.branch.trim();
+  if (!repositoryUrl || !branch) throw new Error('git context checkout requires repository and branch');
+  const cachePath = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir);
+  const contextPath = contextCheckoutPath(input.dataDir, repositoryUrl, branch);
+  return await withGitObjectCacheOperation(cachePath, async () => {
+    if (await usableSharedContextCheckout(contextPath, repositoryUrl, branch)) {
+      return contextPath;
+    }
+
+    const contextStat = await stat(contextPath).catch(() => null);
+    if (contextStat) {
+      await rm(contextPath, { recursive: true, force: true });
+    }
+    try {
+      await runGit(
+        ['worktree', 'add', '--detach', contextPath, `refs/heads/${branch}`],
+        cachePath,
+        GIT_CLONE_TIMEOUT_MS,
+      );
+      await runGit(
+        ['config', '--worktree', 'core.bare', 'false'],
+        contextPath,
+      );
+      await runGit(
+        ['config', '--worktree', 'od.repositoryUrl', repositoryUrl],
+        contextPath,
+      );
+      await runGit(
+        ['config', '--worktree', 'od.selectedBranch', branch],
+        contextPath,
+      );
+      return contextPath;
+    } catch (error) {
+      await rm(contextPath, { recursive: true, force: true }).catch(() => undefined);
+      await runGit(['worktree', 'prune'], cachePath).catch(() => undefined);
+      throw error;
+    }
+  });
+}
+
+async function createSparseTaskWorktree(
   input: PrepareProjectGitWorktreeInput,
   worktreeRoot: string,
   targetDir: string,
   repositoryUrl: string,
   branch: string,
+  rootExisted: boolean,
 ): Promise<PrepareProjectGitWorktreeResult> {
   const taskBranch = taskBranchFor(input.projectId);
+  const cachePath = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir);
 
-  await clonePartialWorkspace(
-    repositoryUrl,
-    branch,
-    worktreeRoot,
-    input.dataDir,
-  );
-  await applyTaskSparseCheckout(worktreeRoot, input.projectId);
-  await runGit(
-    ['checkout', '--track', '-b', taskBranch, `origin/${branch}`],
-    worktreeRoot,
-  );
-  await runGit(
-    ['branch', '--set-upstream-to', `origin/${branch}`, taskBranch],
-    worktreeRoot,
-  );
-  await runGit(['config', 'od.repositoryUrl', repositoryUrl], worktreeRoot);
-  await runGit(['config', 'od.selectedBranch', branch], worktreeRoot);
-  await ensureProjectGitExcludeRules(worktreeRoot);
+  await withGitObjectCacheOperation(cachePath, async () => {
+    await runGit(
+      [
+        'worktree',
+        'add',
+        '--no-checkout',
+        ...(rootExisted ? ['--force'] : []),
+        '--track',
+        '-b',
+        taskBranch,
+        worktreeRoot,
+        `origin/${branch}`,
+      ],
+      cachePath,
+      GIT_CLONE_TIMEOUT_MS,
+    );
+    await runGit(
+      ['config', '--worktree', 'core.bare', 'false'],
+      worktreeRoot,
+    );
+    await runGit(['sparse-checkout', 'init', '--no-cone'], worktreeRoot);
+    await runGit(
+      ['sparse-checkout', 'set', GIT_EMPTY_SPARSE_PATH],
+      worktreeRoot,
+    );
+    await runGit(['checkout', taskBranch], worktreeRoot);
+    await runGit(
+      ['branch', '--set-upstream-to', `origin/${branch}`, taskBranch],
+      worktreeRoot,
+    );
+    await runGit(['config', '--worktree', 'od.repositoryUrl', repositoryUrl], worktreeRoot);
+    await runGit(['config', '--worktree', 'od.selectedBranch', branch], worktreeRoot);
+    await ensureProjectGitExcludeRules(worktreeRoot);
+  });
 
   const checkedOut = await currentGitBranch(worktreeRoot);
   if (checkedOut !== taskBranch) {
     throw new Error(`git workspace did not select branch ${taskBranch}`);
   }
   await mkdir(targetDir, { recursive: true });
+  const contextCheckoutPathValue = await getSharedProjectGitContextCheckout({
+    repositoryUrl,
+    branch,
+    dataDir: input.dataDir,
+  });
   return {
     gitDir: path.join(worktreeRoot, '.git'),
     worktreeRoot,
     targetDir,
+    contextCheckoutPath: contextCheckoutPathValue,
     branch: taskBranch,
     selectedBranch: branch,
     worktreeCreated: true,
@@ -781,9 +936,9 @@ async function initializeManagedWorkspace(
 }
 
 /**
- * Ensure a selected branch is represented on disk by a project-local partial
- * Git clone. Home creation and the in-project default-branch PATCH share this
- * helper. Only daemon-owned outputs below `.hidesign/<projectId>` materialize.
+ * Ensure a selected branch is represented by a sparse task worktree plus a
+ * shared read-only reference checkout. Home creation and the in-project
+ * default-branch PATCH share this helper.
  */
 export async function prepareProjectGitWorktree(
   input: PrepareProjectGitWorktreeInput,
@@ -833,15 +988,26 @@ export async function prepareProjectGitWorktree(
     if (!await gitSucceeds(['rev-parse', '--git-dir'], worktreeRoot)) {
       throw new Error('task directory contains invalid git metadata');
     }
-    await applyTaskSparseCheckout(worktreeRoot, input.projectId);
-    await runGit(['config', 'od.repositoryUrl', repositoryUrl], worktreeRoot);
-    await runGit(['config', 'od.selectedBranch', branch], worktreeRoot);
+    const adminStat = await stat(path.join(worktreeRoot, '.git'));
+    if (adminStat.isFile()) {
+      await runGit(['config', '--worktree', 'od.repositoryUrl', repositoryUrl], worktreeRoot);
+      await runGit(['config', '--worktree', 'od.selectedBranch', branch], worktreeRoot);
+    } else {
+      await runGit(['config', 'od.repositoryUrl', repositoryUrl], worktreeRoot);
+      await runGit(['config', 'od.selectedBranch', branch], worktreeRoot);
+    }
     await ensureProjectGitExcludeRules(worktreeRoot);
+    const contextCheckoutPath = await getSharedProjectGitContextCheckout({
+      repositoryUrl,
+      branch,
+      dataDir: input.dataDir,
+    });
     await mkdir(targetDir, { recursive: true });
     return {
       gitDir: path.join(worktreeRoot, '.git'),
       worktreeRoot,
       targetDir,
+      contextCheckoutPath,
       branch: taskBranch,
       selectedBranch: branch,
       worktreeCreated: false,
@@ -849,45 +1015,66 @@ export async function prepareProjectGitWorktree(
   }
 
   const entries = rootStat?.isDirectory() ? await readdir(worktreeRoot) : [];
-  const unmanaged = entries.filter((entry) => entry !== '.git' && entry !== '.hidesign');
+  const unmanaged = entries.filter((entry) => entry !== '.git' && entry !== '.file-versions');
   if (unmanaged.length > 0) {
     throw new Error(
-      `task directory already contains files outside .hidesign: ${
+      `task directory already contains files outside Git metadata: ${
         unmanaged.slice(0, 5).join(', ')
       }`,
     );
   }
   await mkdir(worktreeRoot, { recursive: true });
-  return initializeManagedWorkspace(
+  return createSparseTaskWorktree(
     input,
     worktreeRoot,
     targetDir,
     repositoryUrl,
     branch,
+    rootStat?.isDirectory() === true,
   );
 }
 
 /**
  * Fetch only the selected upstream ref. This intentionally never checks out,
- * merges, resets, or expands sparse rules; the task's current working tree is
+ * merges, or resets; the task's current working tree is
  * the authoritative deliverable surface and must remain untouched.
  */
 export async function fetchSelectedProjectGitBranch(input: {
   projectId: string;
   metadata: ProjectMetadata | null | undefined;
   projectsRoot: string;
+  dataDir: string;
 }): Promise<ProjectGitPullResult> {
+  const defaultGitBranch = input.metadata?.defaultGitBranch;
+  if (!defaultGitBranch) throw new Error('git workspace has not been prepared');
+  const activeMetadata: ProjectMetadata = {
+    ...input.metadata!,
+    defaultGitBranch: {
+      ...defaultGitBranch,
+      worktreeState: 'active',
+    },
+  };
+  const worktreeRoot = resolveProjectWorktreeRoot(
+    input.projectsRoot,
+    input.projectId,
+    activeMetadata,
+  );
+  if (!(await hasOwnGitAdminPath(worktreeRoot))) {
+    await prepareProjectGitWorktree({
+      ...input,
+      metadata: activeMetadata,
+    });
+  }
   const workspace = await assertActiveManagedGitWorkspace(
     input.projectsRoot,
     input.projectId,
-    input.metadata,
+    activeMetadata,
   );
-  const selectedBranch = input.metadata!.defaultGitBranch!.branch.trim();
+  const selectedBranch = defaultGitBranch.branch.trim();
   await runGit(
     [
       'fetch',
       '--no-tags',
-      '--',
       'origin',
       `+refs/heads/${selectedBranch}:refs/remotes/origin/${selectedBranch}`,
     ],
@@ -932,7 +1119,6 @@ export async function getProjectGitMergeRequestReadiness(input: {
       [
         'fetch',
         '--no-tags',
-        '--',
         'origin',
         `+refs/heads/${selectedBranch}:refs/remotes/origin/${selectedBranch}`,
       ],
@@ -1058,7 +1244,10 @@ export async function createProjectGitCommit(input: {
     input.metadata,
   );
   const pathspec = projectGitOutputPathspec(workspace.relativeOutputDir);
-  await runGit(['add', '--all', '--', ...pathspec], workspace.worktreeRoot);
+  await runGit(
+    ['add', '--sparse', '--all', '--', ...pathspec],
+    workspace.worktreeRoot,
+  );
   const stagedNames = (await runGit(
     ['diff', '--cached', '--name-only', '--find-renames', '--', ...pathspec],
     workspace.worktreeRoot,
@@ -1098,7 +1287,7 @@ export async function pushProjectGitTaskBranch(input: {
   const commit = (await runGit(['rev-parse', 'HEAD'], workspace.worktreeRoot)).trim();
   try {
     await runGitWithDiagnostics(
-      ['push', '--set-upstream', '--', 'origin', taskBranch],
+      ['push', '--set-upstream', 'origin', taskBranch],
       workspace.worktreeRoot,
       GIT_CLONE_TIMEOUT_MS,
     );
@@ -1118,15 +1307,20 @@ export async function pushProjectGitTaskBranch(input: {
 }
 
 /**
- * Push the already-committed immutable task branch, then find or create an MR
- * through the GitLab API. Push options alone are not sufficient because GitLab
- * skips them when the remote branch is already up to date.
+ * Push the already-committed immutable task branch and ask GitLab to create
+ * the MR in the same push. This reuses the user's normal Git authentication
+ * without persisting its secret. The REST API remains the fallback when GitLab
+ * does not return an MR URL, notably when the branch is already up to date and
+ * Git ignores push options.
  */
 export async function createProjectGitMergeRequest(input: {
   projectId: string;
   metadata: ProjectMetadata | null | undefined;
   projectsRoot: string;
+  dataDir: string;
   description: string;
+  token?: string;
+  saveToken?: boolean;
 }): Promise<ProjectGitMergeRequestResult> {
   const description = input.description.trim();
   if (!description) throw new Error('merge request description is required');
@@ -1146,83 +1340,122 @@ export async function createProjectGitMergeRequest(input: {
     throw new Error('task branch has no merge request changes');
   }
 
-  const workspace = await assertActiveManagedGitWorkspace(
-    input.projectsRoot,
-    input.projectId,
-    input.metadata,
-  );
-  const metadata = input.metadata!;
-  const selectedBranch = metadata.defaultGitBranch!.branch.trim();
-  const taskBranch = taskBranchFor(input.projectId);
-  const headCommit = (await runGit(['rev-parse', 'HEAD'], workspace.worktreeRoot)).trim();
+  const context = await managedProjectGitLabContext(input);
+  const title = description.split(/\r?\n/u, 1)[0]?.trim().slice(0, 200)
+    || 'Update task outputs';
+  const headCommit = (await runGit(['rev-parse', 'HEAD'], context.worktreeRoot)).trim();
   const changedFiles = (await runGit(
     [
       'diff',
       '--name-only',
       '--find-renames',
-      `origin/${selectedBranch}...HEAD`,
+      `origin/${context.selectedBranch}...HEAD`,
       '--',
-      ...projectGitOutputPathspec(workspace.relativeOutputDir),
+      ...projectGitOutputPathspec(context.relativeOutputDir),
     ],
-    workspace.worktreeRoot,
+    context.worktreeRoot,
   )).split('\n').filter(Boolean).length;
 
+  let pushOutput: { stdout: string; stderr: string };
   try {
-    await runGitWithDiagnostics(
-      ['push', '--set-upstream', '--', 'origin', taskBranch],
-      workspace.worktreeRoot,
+    pushOutput = await runGitWithDiagnostics(
+      [
+        'push',
+        '--set-upstream',
+        '--push-option',
+        'merge_request.create',
+        '--push-option',
+        `merge_request.target=${context.selectedBranch}`,
+        '--push-option',
+        `merge_request.title=${title}`,
+        '--push-option',
+        `merge_request.description=${gitPushOptionValue(description)}`,
+        'origin',
+        context.taskBranch,
+      ],
+      context.worktreeRoot,
       GIT_CLONE_TIMEOUT_MS,
+      GIT_NONINTERACTIVE_ENV,
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new ProjectGitOperationError(
       'failed to push task branch before creating merge request',
-      isGitAuthenticationError(message) ? 'GIT_MR_AUTH_REQUIRED' : 'GIT_MR_CREATE_FAILED',
+      isGitAuthenticationError(message) ? 'GIT_MR_AUTH_FAILED' : 'GIT_PUSH_FAILED',
+      { cause: error },
     );
   }
 
-  const repositoryUrl = (
-    await runGit(['remote', 'get-url', 'origin'], workspace.worktreeRoot).catch(() => '')
-  ).trim().split(/\r?\n/u)[0]
-    || metadata.defaultGitBranch!.repositoryUrl.trim();
-  const remote = parseGitLabRemote(repositoryUrl);
-  if (!remote) {
+  const pushedMergeRequestUrl = parseGitLabMergeRequestPushUrl(
+    `${pushOutput.stdout}\n${pushOutput.stderr}`,
+    context.remote,
+  );
+  if (pushedMergeRequestUrl) {
+    return {
+      projectId: input.projectId,
+      branch: context.taskBranch,
+      selectedBranch: context.selectedBranch,
+      commit: headCommit,
+      changedFiles,
+      pushed: true,
+      mergeRequestCreated: true,
+      mergeRequestUrl: pushedMergeRequestUrl,
+    };
+  }
+
+  // Git drivers do not send push options when the remote branch is already
+  // up to date. Only that fallback needs GitLab API authentication.
+  const resolvedToken = await resolveGitLabToken({
+    dataDir: input.dataDir,
+    remote: context.remote,
+    ...(input.token?.trim() ? { explicitToken: input.token } : {}),
+    resolveGitCredentialToken: () => (
+      gitLabTokenFromCredentialHelper(context.remote, context.worktreeRoot)
+    ),
+  });
+  if (!resolvedToken) {
     throw new ProjectGitOperationError(
-      'merge requests require a GitLab HTTP or SSH repository remote',
-      'GIT_MR_CREATE_FAILED',
+      'The branch is already up to date; a GitLab access token is required to create the merge request through the API',
+      'GIT_MR_TOKEN_REQUIRED',
     );
   }
 
-  const token = gitLabTokenFromEnvironment()
-    ?? await gitLabTokenFromCredentialHelper(remote, workspace.worktreeRoot);
-  if (!token) {
-    throw new ProjectGitOperationError(
-      'GitLab authentication is required to create a merge request',
-      'GIT_MR_AUTH_REQUIRED',
-    );
+  if (input.token?.trim() && input.saveToken) {
+    await validateGitLabProjectAccess({
+      remote: context.remote,
+      token: resolvedToken.token,
+    }).catch(projectGitLabFailure);
+    await setStoredGitLabToken(input.dataDir, context.remote, resolvedToken.token);
   }
 
-  const mergeRequest = await ensureGitLabMergeRequest({
-    description,
-    remote,
-    sourceBranch: taskBranch,
-    targetBranch: selectedBranch,
-    title: description.split('\n', 1)[0]?.slice(0, 200) || 'Update task outputs',
-    token,
-  }).catch((error: unknown) => {
-    if (error instanceof GitLabMergeRequestError) {
+  let mergeRequest: Awaited<ReturnType<typeof ensureGitLabMergeRequest>>;
+  try {
+    mergeRequest = await ensureGitLabMergeRequest({
+      description,
+      remote: context.remote,
+      sourceBranch: context.taskBranch,
+      targetBranch: context.selectedBranch,
+      title,
+      token: resolvedToken.token,
+    });
+  } catch (error) {
+    if (
+      resolvedToken.source === 'git-credential'
+      && error instanceof GitLabMergeRequestError
+      && error.failure === 'auth'
+    ) {
       throw new ProjectGitOperationError(
-        error.message,
-        error.failure === 'auth' ? 'GIT_MR_AUTH_REQUIRED' : 'GIT_MR_CREATE_FAILED',
+        'Git credentials can push the branch but cannot access the GitLab API when there are no new commits; a GitLab access token is required',
+        'GIT_MR_TOKEN_REQUIRED',
       );
     }
-    throw error;
-  });
+    projectGitLabFailure(error);
+  }
 
   return {
     projectId: input.projectId,
-    branch: taskBranch,
-    selectedBranch,
+    branch: context.taskBranch,
+    selectedBranch: context.selectedBranch,
     commit: headCommit,
     changedFiles,
     pushed: true,
@@ -1232,10 +1465,9 @@ export async function createProjectGitMergeRequest(input: {
 }
 
 /**
- * Promote a deferred Git selection on the next run. A pending selection
- * migrates legacy task-root outputs before Git is attached; a switching
- * selection keeps its existing output directory and moves only Git metadata.
- * Callers must persist the returned metadata atomically.
+ * Promote a deferred Git selection on the next run. The task root itself is
+ * initialized as the Git workspace. Callers must persist the returned metadata
+ * atomically.
  */
 export async function activateProjectGitWorktreeSelection(
   input: ActivatePendingProjectGitWorktreeInput,
@@ -1252,26 +1484,7 @@ export async function activateProjectGitWorktreeSelection(
     input.projectId,
     metadata,
   );
-  const outputDir = path.join(worktreeRoot, '.hidesign', input.projectId);
   await mkdir(worktreeRoot, { recursive: true });
-  await mkdir(outputDir, { recursive: true });
-
-  if (defaultGitBranch.worktreeState === 'pending') {
-    const entries = await readdir(worktreeRoot, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.name === '.git' || entry.name === '.hidesign') continue;
-      const source = path.join(worktreeRoot, entry.name);
-      const destination = path.join(outputDir, entry.name);
-      try {
-        await stat(destination);
-        // Preserve existing daemon-owned output on retries; never overwrite it.
-        continue;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-      await movePathToManagedOutput(source, destination);
-    }
-  }
 
   const activeMetadata: ProjectMetadata = {
     ...metadata,
@@ -1287,23 +1500,14 @@ export async function activateProjectGitWorktreeSelection(
     dataDir: input.dataDir,
   });
 
-  try {
-    const relativeOutputDir = path.relative(worktreeRoot, outputDir).replace(/\\/gu, '/');
-    await runGit(
-      ['add', '--no-all', '--', ...projectGitOutputPathspec(relativeOutputDir)],
-      worktreeRoot,
-    );
-  } catch {
-    // Files remain safe in the managed output directory. A subsequent file
-    // mutation will retry staging through the daemon's project-file writer.
-  }
   if (!prepared) throw new Error('git workspace preparation returned no result');
   return activeMetadata;
 }
 
 /**
- * Move cloud-materialized content from the legacy project root into the
- * Git-backed task's isolated output directory, then attach its partial clone.
+ * Attach the Git-backed task root after cloud synchronization. Existing root
+ * content is never migrated; managed preparation fails closed if it cannot
+ * safely attach without touching unrelated files.
  */
 export async function settlePulledProjectGitWorktree(
   input: ProjectGitWorktreeInput,
@@ -1315,25 +1519,19 @@ export async function settlePulledProjectGitWorktree(
     input.projectId,
     metadata,
   );
-  const targetDir = resolveProjectDir(
-    input.projectsRoot,
-    input.projectId,
-    metadata,
-  );
   const rootStat = await stat(worktreeRoot).catch(() => null);
   if (rootStat?.isDirectory()) {
     if (await hasOwnGitAdminPath(worktreeRoot)) {
       return prepareProjectGitWorktree(input);
     }
-    await settlePulledContent(worktreeRoot, targetDir);
   }
   return prepareProjectGitWorktree(input);
 }
 
 /**
- * A project-local partial clone owns its `.git` and output directory together.
- * Project deletion removes the whole task root rather than leaving admin state
- * behind or touching a repository that lives elsewhere.
+ * Remove a task worktree and its deliverable root, then prune the shared
+ * repository registration. Imported folders and legacy local clones remain
+ * direct filesystem removals.
  */
 export async function removeProjectGitWorktree(
   input: ProjectGitWorktreeInput,
@@ -1344,6 +1542,24 @@ export async function removeProjectGitWorktree(
     input.projectId,
     input.metadata,
   );
-  await rm(worktreeRoot, { recursive: true, force: true });
+  const repositoryUrl = typeof input.metadata?.defaultGitBranch?.repositoryUrl === 'string'
+    ? input.metadata.defaultGitBranch.repositoryUrl.trim()
+    : '';
+  if (repositoryUrl) {
+    try {
+      await runGit(
+        ['worktree', 'remove', '--force', worktreeRoot],
+        repositoryObjectCachePath(input.dataDir, repositoryUrl),
+      );
+    } catch {
+      await rm(worktreeRoot, { recursive: true, force: true });
+    }
+    await runGit(
+      ['worktree', 'prune'],
+      repositoryObjectCachePath(input.dataDir, repositoryUrl),
+    ).catch(() => undefined);
+  } else {
+    await rm(worktreeRoot, { recursive: true, force: true });
+  }
   return true;
 }

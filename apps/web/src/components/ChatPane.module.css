@@ -53,3 +53,10 @@
   max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
   margin-inline: auto;
 }
+.developmentRequest {
+  width: 100%;
+  min-width: 0;
+}
+:global(.app) .developmentMessage:global(.msg.user) {
+  width: min(88%, 280px);
+}

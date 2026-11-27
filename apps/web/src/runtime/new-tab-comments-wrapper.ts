@@ -1149,15 +1149,8 @@ export function buildNewTabCommentsPreviewDocumentV2(
           actions.appendChild(statusButton);
         }
         if (capabilities.canSend && comment.canSend && CONFIG.labels.select) {
-          if (actions.childElementCount) {
-            var divider = el("span");
-            divider.setAttribute("data-comment-action-divider", "");
-            divider.setAttribute("aria-hidden", "true");
-            actions.appendChild(divider);
-          }
           var select = el("input");
           select.type = "checkbox";
-          select.setAttribute("data-comment-checkbox", "");
           select.checked = selectedCommentIds.has(comment.id);
           select.setAttribute("aria-label", CONFIG.labels.select);
           select.addEventListener("change", function() {

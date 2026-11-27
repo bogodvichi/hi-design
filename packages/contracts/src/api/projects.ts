@@ -256,6 +256,10 @@ export interface ProjectGitPushResponse {
 export interface ProjectGitMergeRequestRequest {
   /** Description for the merge request. Committing belongs to `/git/commit`. */
   description: string;
+  /** One-time GitLab personal access token. Never returned by the daemon. */
+  token?: string;
+  /** Persist a successfully validated one-time token for this GitLab host. */
+  saveToken?: boolean;
 }
 
 export interface ProjectGitMergeRequestReadinessRequest {
@@ -285,6 +289,17 @@ export interface ProjectGitMergeRequestReadinessResponse {
   hasUncommittedChanges: boolean;
   committedMessage: string | null;
   aheadCommitCount: number;
+}
+
+export type ProjectGitLabTokenSource = 'stored' | 'environment' | 'git-credential';
+
+export interface ProjectGitLabTokenStatusResponse {
+  configured: boolean;
+  source: ProjectGitLabTokenSource | null;
+}
+
+export interface ProjectGitLabTokenRequest {
+  token: string;
 }
 
 export interface ProjectGitCommitMessageDraftResponse {

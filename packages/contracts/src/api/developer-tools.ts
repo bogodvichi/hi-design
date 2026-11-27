@@ -19,7 +19,14 @@ export interface CompiledArtifactBuild {
   startedAt: number;
   completedAt: number | null;
   error: string | null;
+  /** Set only when the producer captured inputs immediately before compilation. */
+  inputCaptured?: boolean;
 }
+
+export type DevelopmentAction = 'preview' | 'build';
+export type DevelopmentResult =
+  | { kind: 'preview'; url: string; generation: number; ownership: 'managed' | 'external'; instanceId?: string }
+  | { kind: 'build'; build: CompiledArtifactBuild };
 
 export interface DeveloperToolsStatus {
   preview: {
@@ -31,16 +38,22 @@ export interface DeveloperToolsStatus {
     output: string;
     canRestart: boolean;
     generation: number;
+    ownership?: 'managed' | 'external';
+    instanceId?: string;
   };
   build: CompiledArtifactBuild | null;
 }
 
-export type DeveloperToolsAction =
+export type DeveloperToolsAction = (
   | { action: 'prompt-preview' | 'prompt-build' }
+  | { action: 'begin-build'; file: string; sourceFile: string; buildId?: string }
+  | { action: 'use-build' }
+  | { action: 'attach-preview'; url: string }
   | { action: 'start'; config: PreviewLaunchConfig }
-  | { action: 'stop' | 'restart' }
+  | { action: 'stop' | 'restart'; instanceId?: string }
   | { action: 'build-complete'; file: string; buildId: string; sourceFile?: string }
-  | { action: 'build-failed'; buildId: string; error: string };
+  | { action: 'build-failed'; buildId: string; error: string }
+) & { runId?: string };
 
 export interface DeveloperToolsResponse {
   status: DeveloperToolsStatus;

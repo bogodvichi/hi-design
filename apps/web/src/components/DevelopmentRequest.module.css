@@ -1,0 +1,43 @@
+:global(.app) :global(.msg.user) .bubble:global(.user-text) {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px;
+  white-space: normal;
+}
+.summary { display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 12px; }
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  color: inherit;
+}
+.copy { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 2px; }
+.title { font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+.bubble .toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  opacity: 0.72;
+  cursor: pointer;
+}
+.bubble .toggle:hover { background: transparent; opacity: 1; }
+.toggle:focus-visible { outline: 1px solid currentColor; outline-offset: 3px; }
+.chevronExpanded { transform: rotate(180deg); }
+.instructions { margin-top: 12px; max-height: 320px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.6; }

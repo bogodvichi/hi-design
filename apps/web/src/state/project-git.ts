@@ -2,6 +2,7 @@ import type {
   ProjectGitCommitRequest,
   ProjectGitCommitResponse,
   ProjectGitCommitMessageDraftResponse,
+  ProjectGitLabTokenStatusResponse,
   ProjectGitMergeRequestRequest,
   ProjectGitMergeRequestResponse,
   ProjectGitMergeRequestReadinessResponse,
@@ -134,6 +135,38 @@ export async function generateProjectGitCommitMessageDraft(
 ): Promise<ProjectGitCommitMessageDraftResponse> {
   return requestProjectGit<ProjectGitCommitMessageDraftResponse>({
     path: `/api/projects/${encodeURIComponent(projectId)}/git/commit-message-draft`,
+    workspaceContext,
+  });
+}
+
+export async function getProjectGitLabTokenStatus(
+  projectId: string,
+  workspaceContext: WorkspaceCollabContext | null | undefined,
+): Promise<ProjectGitLabTokenStatusResponse> {
+  return requestProjectGit<ProjectGitLabTokenStatusResponse>({
+    path: `/api/projects/${encodeURIComponent(projectId)}/git/mr-token/status`,
+    workspaceContext,
+  });
+}
+
+export async function saveProjectGitLabToken(
+  projectId: string,
+  token: string,
+  workspaceContext: WorkspaceCollabContext | null | undefined,
+): Promise<ProjectGitLabTokenStatusResponse> {
+  return requestProjectGit<ProjectGitLabTokenStatusResponse>({
+    path: `/api/projects/${encodeURIComponent(projectId)}/git/mr-token`,
+    body: { token },
+    workspaceContext,
+  });
+}
+
+export async function clearProjectGitLabToken(
+  projectId: string,
+  workspaceContext: WorkspaceCollabContext | null | undefined,
+): Promise<ProjectGitLabTokenStatusResponse> {
+  return requestProjectGit<ProjectGitLabTokenStatusResponse>({
+    path: `/api/projects/${encodeURIComponent(projectId)}/git/mr-token/clear`,
     workspaceContext,
   });
 }

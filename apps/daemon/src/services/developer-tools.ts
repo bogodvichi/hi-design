@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -84,7 +85,7 @@ export function createDeveloperToolsService() {
     const controller = new AbortController();
     entry.config = config; entry.controller = controller;
     Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
-      generation: entry.status.preview.generation + 1 });
+      generation: entry.status.preview.generation + 1, ownership: 'managed', instanceId: randomUUID() });
     // Engineering tools receive normal OS/toolchain inputs, never daemon credentials.
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
       !/^(?:OD_|VELA_|AMR_|CODEX_|CLAUDE_|OPENAI_|ANTHROPIC_)/i.test(name)
@@ -145,24 +146,60 @@ export function createDeveloperToolsService() {
     async status(key: string, root: string) {
       const entry = entryFor(key, root);
       entry.status.build = await readCompiledArtifact(root, key);
+      if (entry.status.preview.ownership === 'external' && entry.status.preview.url) {
+        try {
+          const response = await fetch(entry.status.preview.url, { redirect: 'manual', signal: AbortSignal.timeout(1500) });
+          await response.body?.cancel();
+          if (response.status < 200 || response.status >= 400) throw new Error(`HTTP ${response.status}`);
+          Object.assign(entry.status.preview, { state: 'running', error: null });
+        } catch { Object.assign(entry.status.preview, { state: 'failed', error: 'External preview is unavailable' }); }
+      }
       return snapshot(entry);
     },
-    async beginBuild(key: string, root: string) {
+    async beginBuild(key: string, root: string, input?: { file: string; sourceFile: string; buildId?: string }) {
       const entry = entryFor(key, root);
-      entry.status.build = await beginCompiledArtifact(root, key);
+      entry.status.build = await beginCompiledArtifact(root, key, input);
       return snapshot(entry);
+    },
+    attach(key: string, root: string, rawUrl: string) {
+      const entry = entryFor(key, root);
+      return serial(entry, async () => {
+        const url = new URL(rawUrl);
+        if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+          || !url.port || url.username || url.password) throw new Error('Expected a local HTTP preview URL with an explicit port');
+        if (entry.child) {
+          if (entry.status.preview.url === url.href) return snapshot(entry);
+          throw new Error('Stop the managed preview before attaching another service');
+        }
+        const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(3000) });
+        await response.body?.cancel();
+        if (response.status < 200 || response.status >= 400) throw new Error(`Preview is not HTTP-ready (${response.status})`);
+        if (entry.status.preview.ownership === 'external' && entry.status.preview.state === 'running' && entry.status.preview.url === url.href) return snapshot(entry);
+        delete entry.config;
+        Object.assign(entry.status.preview, { state: 'running', url: url.href, pid: null, error: null, output: '',
+          ownership: 'external', canRestart: false, generation: entry.status.preview.generation + 1, instanceId: randomUUID() });
+        return snapshot(entry);
+      });
     },
     start(key: string, root: string, config: PreviewLaunchConfig) {
       const entry = entryFor(key, root);
       return serial(entry, () => entry.status.preview.state === 'running' ? Promise.resolve(snapshot(entry)) : startOwned(entry, config));
     },
-    stop(key: string, root: string) {
-      const entry = entryFor(key, root); entry.controller?.abort(new Error('Preview stopped'));
-      return serial(entry, async () => { await stopOwned(entry); return snapshot(entry); });
-    },
-    restart(key: string, root: string) {
-      const entry = entryFor(key, root); entry.controller?.abort(new Error('Preview restarted'));
+    stop(key: string, root: string, instanceId?: string) {
+      const entry = entryFor(key, root);
+      if (instanceId && instanceId !== entry.status.preview.instanceId) return Promise.reject(new Error('Preview instance changed; refresh before controlling it'));
+      entry.controller?.abort(new Error('Preview stopped'));
       return serial(entry, async () => {
+        if (instanceId && instanceId !== entry.status.preview.instanceId) throw new Error('Preview instance changed');
+        await stopOwned(entry); return snapshot(entry);
+      });
+    },
+    restart(key: string, root: string, instanceId?: string) {
+      const entry = entryFor(key, root);
+      if (instanceId && instanceId !== entry.status.preview.instanceId) return Promise.reject(new Error('Preview instance changed; refresh before controlling it'));
+      entry.controller?.abort(new Error('Preview restarted'));
+      return serial(entry, async () => {
+        if (instanceId && instanceId !== entry.status.preview.instanceId) throw new Error('Preview instance changed');
         if (!entry.config) throw new Error('No managed preview configuration; ask AI to start preview first');
         await stopOwned(entry); return startOwned(entry, entry.config);
       });

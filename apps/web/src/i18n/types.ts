@@ -15,6 +15,14 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'developerTools.label': string;
+  'developerTools.disconnect': string;
+  'developerTools.reconnect': string;
+  'developerTools.instructions': string;
+  'developerTools.results': string;
+  'developerTools.previewResult': string;
+  'developerTools.external': string;
+  'developerTools.checking': string;
+  'developerTools.resultUnavailable': string;
   'developerTools.start': string;
   'developerTools.open': string;
   'developerTools.stop': string;
@@ -1971,18 +1979,28 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.branchesLoadFailed': string;
   'homeGitBranch.branchesEmpty': string;
   'homeGitBranch.applyFailed': string;
+  'homeGitBranch.more': string;
+  'homeGitBranch.pullBranch': string;
+  'homeGitBranch.pullBranchHint': string;
+  'homeGitBranch.pullBranchPrompt': string;
+  'homeGitBranch.pullPrompt': string;
   'homeGitBranch.pull': string;
   'homeGitBranch.pullHint': string;
   'homeGitBranch.pullSuccess': string;
   'homeGitBranch.pullFailed': string;
   'homeGitBranch.commit': string;
   'homeGitBranch.commitHint': string;
+  'homeGitBranch.commitPrompt': string;
+  'homeGitBranch.commitPromptWithoutDescription': string;
   'homeGitBranch.push': string;
   'homeGitBranch.pushHint': string;
+  'homeGitBranch.pushPrompt': string;
   'homeGitBranch.pushSuccess': string;
   'homeGitBranch.pushFailed': string;
   'homeGitBranch.mergeRequest': string;
   'homeGitBranch.mergeRequestHint': string;
+  'homeGitBranch.mergeRequestPrompt': string;
+  'homeGitBranch.mergeRequestPromptWithoutDescription': string;
   'homeGitBranch.fetchingRemoteUpdates': string;
   'homeGitBranch.checkingLocalCommitUpdates': string;
   'homeGitBranch.checkingLocalMergeUpdates': string;
@@ -1993,6 +2011,13 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.mergeRequestDescription': string;
   'homeGitBranch.mergeRequestDescriptionLabel': string;
   'homeGitBranch.mergeRequestDescriptionPlaceholder': string;
+  'homeGitBranch.gitLabTokenLabel': string;
+  'homeGitBranch.gitLabTokenPlaceholder': string;
+  'homeGitBranch.gitLabTokenHelp': string;
+  'homeGitBranch.saveGitLabToken': string;
+  'homeGitBranch.gitLabTokenRequired': string;
+  'homeGitBranch.gitLabTokenRejected': string;
+  'homeGitBranch.gitLabTlsUntrusted': string;
   'homeGitBranch.mergeRequestSource': string;
   'homeGitBranch.mergeRequestTarget': string;
   'homeGitBranch.commitMessageLabel': string;
@@ -2010,6 +2035,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.commitSuccess': string;
   'homeGitBranch.commitFailed': string;
   'homeGitBranch.mergeRequestSuccess': string;
+  'homeGitBranch.mergeRequestExisting': string;
   'homeGitBranch.mergeRequestPushed': string;
   'homeGitBranch.mergeRequestFailed': string;
   'homeGitBranch.aiModelUnavailable': string;
@@ -4633,6 +4659,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'manualEdit.layers': string;
   'pagePilot.title': string;
   'pagePilot.exit': string;
+  'pagePilot.unavailableForSlides': string;
+  'pagePilot.unavailableForPoweredPreview': string;
   'pagePilot.interact': string;
   'pagePilot.hold': string;
   'pagePilot.pageBack': string;

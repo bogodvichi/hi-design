@@ -129,9 +129,9 @@ describe('project file persistence and git worktrees', () => {
       metadata,
     );
     expect(await currentBranch(worktreeRoot)).toBe(`${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`);
-    expect(await gitStatus(worktreeRoot)).toBe(`A  .hidesign/${projectId}/index.html`);
+    expect(await gitStatus(worktreeRoot)).toBe(`A  index.html`);
     expect(await stagedPaths(worktreeRoot)).toEqual([
-      `.hidesign/${projectId}/index.html`,
+      'index.html',
     ]);
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
 
@@ -147,11 +147,11 @@ describe('project file persistence and git worktrees', () => {
     expect(
       (await readFile(path.join(prepared!.targetDir, 'nested/second.txt'), 'utf8')).trim(),
     ).toBe('rename me');
-    expect(await stagedPaths(worktreeRoot)).toContain(`.hidesign/${projectId}/nested/second.txt`);
+    expect(await stagedPaths(worktreeRoot)).toContain('nested/second.txt');
     expect(await gitStatus(worktreeRoot)).not.toBe('');
 
     await deleteProjectFile(projectsRoot, projectId, 'nested/second.txt', metadata);
-    expect(await stagedPaths(worktreeRoot)).toEqual([`.hidesign/${projectId}/index.html`]);
+    expect(await stagedPaths(worktreeRoot)).toEqual(['index.html']);
 
     await writeProjectFile(
       projectsRoot,
@@ -162,7 +162,7 @@ describe('project file persistence and git worktrees', () => {
       metadata,
     );
     await deleteProjectFolder(projectsRoot, projectId, 'folders/removed', metadata);
-    expect(await stagedPaths(worktreeRoot)).toEqual([`.hidesign/${projectId}/index.html`]);
+    expect(await stagedPaths(worktreeRoot)).toEqual(['index.html']);
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
   }, 120_000);
 
@@ -195,9 +195,9 @@ describe('project file persistence and git worktrees', () => {
 
     expect(await currentBranch(worktreeRoot)).toBe(`${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`);
     expect(await gitStatus(worktreeRoot))
-      .toBe(`A  .hidesign/${projectId}/assets/shell-created.svg`);
+      .toBe(`A  assets/shell-created.svg`);
     expect(await stagedPaths(worktreeRoot)).toEqual([
-      `.hidesign/${projectId}/assets/shell-created.svg`,
+      'assets/shell-created.svg',
     ]);
     expect(await git(['rev-parse', 'HEAD'], worktreeRoot)).toBe(initialHead);
   }, 120_000);

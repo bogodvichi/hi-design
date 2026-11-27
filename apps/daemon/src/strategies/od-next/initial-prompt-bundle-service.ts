@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { renderDevelopmentContract } from '../../prompts/development-contract.js';
 
 import {
   OD_NEXT_BUNDLE_ECHO_GUARD_V2,
@@ -28,8 +29,11 @@ import {
 } from '../../db.js';
 import { readMcpConfig, type McpServerConfig } from '../../mcp-config.js';
 import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
-import { resolveProjectDir } from '../../projects.js';
-import { renderProjectGitWorktreeHint } from '../../git-workspace.js';
+import {
+  prepareProjectGitWorktree,
+  renderProjectGitWorktreeHint,
+} from '../../git-workspace.js';
+import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
 import { resolveOdNextStrategyRequestRecipeV2 } from '../../plugins/strategy-recipe.js';
 import { resolveExternalMcpServersForRun } from '../../run-tool-bundle.js';
@@ -290,8 +294,22 @@ export function createOdNextInitialPromptBundleService(
     const projectRoot = projectId
       ? resolveProjectDir(deps.projectsDir, projectId, project?.metadata)
       : null;
+    let projectGitContextCheckoutPath: string | null = null;
+    if (project && projectId && usesProjectGitWorktree(project.metadata)) {
+      const preparedGitWorktree = await prepareProjectGitWorktree({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: deps.projectsDir,
+        dataDir: deps.runtimeDataDir,
+      });
+      projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
+    }
     const projectGitWorktreeHint = project && projectId
-      ? renderProjectGitWorktreeHint(project.metadata, projectId)
+      ? renderProjectGitWorktreeHint(
+        project.metadata,
+        projectId,
+        projectGitContextCheckoutPath ?? undefined,
+      )
       : '';
     const appliedPluginSnapshotId = stringValue(meta.appliedPluginSnapshotId);
     const userPrompt = resolveOdNextRequestUserPrompt({
@@ -403,6 +421,7 @@ export function createOdNextInitialPromptBundleService(
     runContextPrompt = [
       renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
+      projectId && conversationId ? renderDevelopmentContract({ taskId: projectId, conversationId, daemonUrl: deps.daemonUrl }) : '',
     ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Connect them from Community before use; never restore connections from history.`;
     const promptMcpPlan = buildRunMcpPlan({ context,

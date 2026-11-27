@@ -17,6 +17,7 @@ import { activeClaudeCompactions } from './runtimes/claude-compact.js';
 import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, openCodeVisionResultDraftName } from './runtimes/opencode-compaction.js';
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
+import { renderDevelopmentContract } from './prompts/development-contract.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -106,6 +107,7 @@ import {
   activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  removeProjectGitWorktree,
 } from './git-workspace.js';
 import {
   buildBrowserUseRunState,
@@ -11460,11 +11462,28 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               `[project-git-worktree] activation failed for ${projectId}`,
               error,
             );
-        throw new Error(
-          `Git workspace activation failed: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+            if (chatMeta?.defaultGitBranch?.worktreeState === 'pending') {
+              try {
+                dbDeleteProject(db, projectId);
+                await removeProjectGitWorktree({
+                  metadata: chatMeta,
+                  projectId,
+                  projectsRoot: PROJECTS_DIR,
+                  dataDir: RUNTIME_DATA_DIR,
+                }).catch(() => {});
+                await removeProjectDir(PROJECTS_DIR, projectId).catch(() => {});
+              } catch (rollbackError) {
+                console.error(
+                  `[project-git-worktree] rollback failed for ${projectId}`,
+                  rollbackError,
+                );
+              }
+            }
+            throw new Error(
+              `Git workspace activation failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
           }
         }
         
@@ -11587,16 +11606,22 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       typeof projectId === 'string' && projectId
         ? getProject(db, projectId)
         : null;
+    let projectGitContextCheckoutPath: string | null = null;
     if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
-      await prepareProjectGitWorktree({
+      const preparedGitWorktree = await prepareProjectGitWorktree({
         metadata: projectRecord.metadata,
         projectId: projectRecord.id,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
       });
+      projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
     }
     const projectGitWorktreeHint = projectRecord
-      ? renderProjectGitWorktreeHint(projectRecord.metadata, projectRecord.id)
+      ? renderProjectGitWorktreeHint(
+          projectRecord.metadata,
+          projectRecord.id,
+          projectGitContextCheckoutPath,
+        )
       : '';
     const effectiveRunSkillId = resolveSkillId(
       typeof skillId === 'string' && skillId
@@ -11766,6 +11791,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
         : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
       projectGitWorktreeHint,
+      projectId && run.conversationId ? renderDevelopmentContract({ taskId: projectId, conversationId: run.conversationId, daemonUrl }) : '',
     ].filter(Boolean).join('\n\n');
     if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Ask the user to connect them from Community; do not recreate connections or credentials from project history.`;
     const projectMetadataMcpServerIds = new Set(
@@ -12288,6 +12314,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         linkedDirs,
       }),
       ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
+      ...(projectGitContextCheckoutPath ? [projectGitContextCheckoutPath] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -14719,6 +14746,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         // unique environment variables. Those names are not part of Codex's
         // shell allowlist; only the matching MCP subprocess inherits each one.
         ...codexExternalMcpBridgeInjection.env,
+        // Every physical Run supplies its own identity, including resumed Skill workflows.
+        OD_DEVTOOLS_CONTEXT: JSON.stringify({ task: projectId, conversation: run.conversationId, runId: run.id,
+          daemonUrl,
+          ...chatBody.developmentWorkspaceContext }),
         // Daemon-owned resolver for task-input: references. Keep this last so
         // configured/BYOK/runtime env cannot redirect the Agent from the
         // verified Run projection back to mutable or canonical bytes.
@@ -15405,8 +15436,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         createSseErrorPayload(
           PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
           `Run terminated: deliverable path \`${violation.requestedPath}\` is outside ` +
-            'the managed project output directory. Write project outputs only under ' +
-            '`.hidesign/<projectId>/` in a managed Git workspace.',
+            'the managed task repository root. Write project outputs directly in ' +
+            'the task repository root or one of its subdirectories.',
           { retryable: true },
         ),
       );

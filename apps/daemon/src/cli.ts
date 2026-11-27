@@ -256,6 +256,7 @@ const PROJECT_STRING_FLAGS = new Set([
   'pending-prompt', 'project', 'conversation', 'message', 'prompt',
   'prompt-file', 'task-execution', 'path', 'dir', 'as', 'url',
   'client-request-id', 'description',
+  'token-file',
   'agent', 'model', 'service-tier', 'snapshot-id', 'inputs', 'grant-caps', 'editor',
   'title', 'label', 'against', 'seed-from', 'fork-after', 'mode',
   'source',
@@ -267,7 +268,9 @@ const PROJECT_RESOURCE_STRING_FLAGS = new Set([
   'skill-workspace',
   'skill-member',
 ]);
- const PROJECT_BOOLEAN_FLAGS = new Set(['help', 'h', 'json', 'follow', 'no-skip-discovery']);
+const PROJECT_BOOLEAN_FLAGS = new Set([
+  'help', 'h', 'json', 'follow', 'no-skip-discovery', 'save-token',
+]);
 const WORKSPACE_STRING_FLAGS = new Set([
   'daemon-url', 'workspace', 'view', 'visibility', 'owner', 'project',
   'member', 'role', 'email', 'app-user', 'lifecycle-state',
@@ -1110,7 +1113,7 @@ function printRootHelp() {
       Start the local daemon and open the web UI.
 
   od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
-  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|build-complete|build-failed> --task <id> --conversation <id> [--json]
+  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 
@@ -7442,6 +7445,13 @@ async function runProject(args) {
                     Push the committed task branch without creating a merge request.
   od project git mr <id> --description "<text>" [--json]
                     Ensure the task branch is pushed and create a merge request.
+                    Optional: --token-file <path|-> [--save-token].
+  od project git token-status <id> [--json]
+                    Show whether a GitLab token is available without printing it.
+  od project git token-set <id> --token-file <path|-> [--json]
+                    Validate and securely save a GitLab access token.
+  od project git token-clear <id> [--json]
+                    Remove the saved token for this GitLab host.
   od project git mr-check <id> [--json]
                     Check whether committed task outputs can be merged.
   od project git commit-message <id> [--json]
@@ -7499,25 +7509,34 @@ Common options:
     case 'git': {
       const action = rest[0];
       const projectId = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
-      const gitPath = projectId
-        ? `/api/projects/${encodeURIComponent(projectId)}/git/${action}`
+      const gitActionPaths = {
+        pull: 'pull',
+        commit: 'commit',
+        push: 'push',
+        mr: 'mr',
+        'mr-check': 'mr-check',
+        'commit-message': 'commit-message',
+        'token-status': 'mr-token/status',
+        'token-set': 'mr-token',
+        'token-clear': 'mr-token/clear',
+      } as const;
+      const actionPath = action && Object.hasOwn(gitActionPaths, action)
+        ? gitActionPaths[action as keyof typeof gitActionPaths]
+        : null;
+      const gitPath = projectId && actionPath
+        ? `/api/projects/${encodeURIComponent(projectId)}/git/${actionPath}`
         : null;
       if (
         !projectId
-        || (
-          action !== 'pull'
-          && action !== 'commit'
-          && action !== 'push'
-          && action !== 'mr'
-          && action !== 'mr-check'
-          && action !== 'commit-message'
-        )
+        || !actionPath
         || !gitPath
       ) {
         console.error(
-          'Usage: od project git <pull|commit|push|mr|mr-check|commit-message> <id>'
+          'Usage: od project git <pull|commit|push|mr|mr-check|commit-message|token-status|token-set|token-clear> <id>'
           + (action === 'commit' ? ' --message "<text>"' : '')
-          + (action === 'mr' ? ' --description "<text>"' : '') + ' [--json]',
+          + (action === 'mr' ? ' --description "<text>" [--token-file <path|->] [--save-token]' : '')
+          + (action === 'token-set' ? ' --token-file <path|->' : '')
+          + ' [--json]',
         );
         process.exit(2);
       }
@@ -7526,8 +7545,16 @@ Common options:
         process.exit(2);
       }
       if (action === 'mr' && !(typeof flags.description === 'string' && flags.description.trim())) {
-        console.error('Usage: od project git mr <id> --description "<text>" [--json]');
+        console.error('Usage: od project git mr <id> --description "<text>" [--token-file <path|->] [--json]');
         process.exit(2);
+      }
+      let token = '';
+      if (action === 'mr' || action === 'token-set') {
+        token = ((await readFileFlagOrStdin(flags['token-file'])) ?? '').trim();
+        if (action === 'token-set' && !token) {
+          console.error('Usage: od project git token-set <id> --token-file <path|-> [--json]');
+          process.exit(2);
+        }
       }
       const data = await postJsonToDaemon(
         base,
@@ -7535,7 +7562,12 @@ Common options:
         action === 'commit'
           ? { message: String(flags.message).trim() }
           : action === 'mr'
-            ? { description: String(flags.description).trim() }
+            ? {
+                description: String(flags.description).trim(),
+                ...(token ? { token, saveToken: flags['save-token'] === true } : {}),
+              }
+            : action === 'token-set'
+              ? { token }
             : {},
         workspaceHeaders,
       );
@@ -7550,9 +7582,20 @@ Common options:
         console.log(`[project] MR readiness: ${data.state}`);
       } else if (action === 'commit-message') {
         console.log(data.content);
-      } else {
+      } else if (action === 'token-status' || action === 'token-set' || action === 'token-clear') {
         console.log(
-          `[project] MR ${data.mergeRequestCreated ? 'created' : 'pushed'} `
+          data.configured
+            ? `[project] GitLab token configured (${data.source})`
+            : '[project] GitLab token not configured',
+        );
+      } else {
+        const mergeRequestState = data.mergeRequestCreated
+          ? 'created'
+          : data.mergeRequestUrl
+            ? 'already exists'
+            : 'not confirmed';
+        console.log(
+          `[project] MR ${mergeRequestState} `
           + `${data.branch} -> ${data.selectedBranch}${data.mergeRequestUrl ? `: ${data.mergeRequestUrl}` : ''}`,
         );
       }

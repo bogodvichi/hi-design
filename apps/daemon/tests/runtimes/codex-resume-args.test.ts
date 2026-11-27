@@ -175,6 +175,7 @@ describe('codex buildArgs session resume', () => {
     expect(includeOnly).toContain('"OD_HYPERFRAMES_BIN"');
     expect(includeOnly).toContain('"OD_BIN"');
     expect(includeOnly).toContain('"OD_DAEMON_URL"');
+    expect(includeOnly).toContain('"OD_DEVTOOLS_CONTEXT"');
     expect(includeOnly).toContain('"OD_TOOL_TOKEN"');
     expect(includeOnly).toContain('"OD_DATA_DIR"');
     expect(includeOnly).toContain('"OD_PROJECT_ID"');

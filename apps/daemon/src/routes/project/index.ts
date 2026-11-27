@@ -2054,8 +2054,8 @@ function cloneProjectMetadataForDuplicate(sourceProject: any): Record<string, un
   delete sourceMetadata.fromTrustedPicker;
   delete sourceMetadata.orchestratorWorkspace;
   // A managed Git task owns its partial clone and task branch. A copy is a
-  // plain task: it receives files only and must not attach `.git`, reuse the
-  // source branch, or nest outputs under `.hidesign/<newProjectId>`.
+  // plain task: it receives files only and must not attach `.git` or reuse
+  // the source branch.
   delete sourceMetadata.defaultGitBranch;
   return {
     ...sourceMetadata,
