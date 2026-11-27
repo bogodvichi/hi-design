@@ -8,6 +8,8 @@
 .toolbar.toolbar {
   padding-inline: var(--workspace-toolbar-start-inset, 14px) var(--workspace-toolbar-end-inset, 12px);
 }
+/* Match the 32px controls, the toolbar's vertical padding and its divider. */
+.restoring { min-height: 49px; }
 /* Match the design files breadcrumb text inset (12px toolbar margin + 4px label padding). */
 .toolbar.toolbar:has(> :global(.viewer-toolbar-left) > :global(.viewer-meta)) { padding-inline-start: calc(var(--spacing-12, 12px) + 4px); }
 
@@ -57,6 +59,12 @@
 .toolbar.toolbar.toolbar :where(:global(.icon-only), :global(.viewer-action-icon)) {
   width: 32px;
   padding-inline: 0;
+}
+
+.toolbar.toolbar.toolbar .stableComment {
+  width: 60px;
+  justify-content: flex-start;
+  padding-inline: 6px;
 }
 
 .toolbar :global(.viewer-toolbar-left) { min-width: 0; flex-shrink: 0; }

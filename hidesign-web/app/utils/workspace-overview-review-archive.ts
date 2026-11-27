@@ -6,6 +6,7 @@ import { posix } from 'node:path';
 import postcss from 'postcss';
 import { validOverviewPath, type WorkspaceOverviewItem } from '../../../packages/contracts/src/api/workspace-overview.ts';
 import { overviewSharePath } from './workspace-overview-share.ts';
+import { loadOverviewReviewNavigation, type OverviewReviewNavigation } from './workspace-overview-review-navigation.ts';
 import { readOverviewReviewExternal } from './workspace-overview-review-external.ts';
 
 export interface ReviewArchiveFile { path: string; digest: string; size: number }
@@ -27,10 +28,6 @@ function relativeUrl(from: string, target: string) {
   const relative = posix.relative(posix.dirname(from), target);
   return `${relative.startsWith('../') ? '' : './'}${overviewSharePath(relative)}`;
 }
-const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-}[char]!));
-
 export async function buildOverviewReviewArchive(input: {
   workspaceId: string;
   revision: number;
@@ -39,7 +36,7 @@ export async function buildOverviewReviewArchive(input: {
   references: ReviewArchiveReference[];
   readBlob: (digest: string) => Promise<Buffer>;
   readExternal?: typeof readOverviewReviewExternal;
-}, addReviewRuntime?: (zip: JSZip) => Promise<void>) {
+}, addReviewRuntime?: (zip: JSZip, navigation: OverviewReviewNavigation) => Promise<void>) {
   const { workspaceId, revision, items, tasks, references, readBlob, readExternal = readOverviewReviewExternal } = input;
   const pages = references.filter(reference => htmlFile.test(reference.path));
   if (!pages.length) throw new ReviewArchiveError('成果总览中没有可评审的 HTML 文件');
@@ -47,7 +44,6 @@ export async function buildOverviewReviewArchive(input: {
     ...task, byPath: new Map(task.files.map(file => [file.path, file])),
   }]));
   const byItem = new Map(references.map(reference => [reference.itemId, reference]));
-  const pagesByItem = new Map(pages.map(page => [page.itemId, page]));
   const zip = new JSZip();
   const visited = new Set<string>();
   const usedTasks = new Set<string>();
@@ -78,8 +74,12 @@ export async function buildOverviewReviewArchive(input: {
     const outputPath = external ? file.path : archivePath(taskId, file.path);
     let remote = external && externalContent.get(external.href);
     if (external && !remote) {
-      remote = await readExternal(external, deadline).catch(() => {
-        throw new ReviewArchiveError(`无法读取评审依赖：${external.origin}${external.pathname}`);
+      remote = await readExternal(external, deadline).catch((error: unknown) => {
+        const resource = `${external.origin}${external.pathname}`;
+        if (error instanceof DOMException && error.name === 'TimeoutError') {
+          throw new ReviewArchiveError(`下载评审稿所需资源超时，请重试：${resource}`);
+        }
+        throw new ReviewArchiveError(`无法读取评审依赖：${resource}`);
       });
       externalContent.set(external.href, remote);
     }
@@ -219,27 +219,13 @@ export async function buildOverviewReviewArchive(input: {
     zip.file(outputPath, output);
   }
 
-  const children = new Map<string | null, WorkspaceOverviewItem[]>();
-  for (const item of items) {
-    const siblings = children.get(item.parentId) ?? [];
-    siblings.push(item);
-    children.set(item.parentId, siblings);
-  }
-  function directory(parent: string | null): string {
-    const rows = (children.get(parent) ?? []).map(item => {
-      const name = escapeHtml(item.name);
-      if (item.kind === 'folder') return `<li><details open><summary>${name}</summary>${directory(item.id)}</details></li>`;
-      const page = pagesByItem.get(item.id);
-      return page ? `<li><a href="${overviewSharePath(archivePath(page.taskId, page.path))}">${name}</a></li>` : '';
-    }).join('');
-    return `<ul>${rows}</ul>`;
-  }
-  zip.file('index.html', `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>成果总览</title><h1>成果总览</h1>${directory(null)}</html>`);
+  const navigation = await loadOverviewReviewNavigation(items, pages);
+  zip.file('index.html', navigation.html);
   zip.file('overview.json', JSON.stringify({
     revision, items, pages,
     versions: tasks.filter(task => usedTasks.has(task.taskId)).map(({ taskId, version, manifest }) => ({ taskId, version, manifest })),
   }));
-  await addReviewRuntime?.(zip);
+  await addReviewRuntime?.(zip, navigation);
   const result = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   if (result.length >= MAX_BYTES) throw new ReviewArchiveError('评审稿 ZIP 必须小于 500 MB');
   return result;

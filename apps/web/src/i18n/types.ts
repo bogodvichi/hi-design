@@ -14,6 +14,21 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // flat (not deeply nested) so missing-key TS errors point straight at the
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
+  'developerTools.label': string;
+  'developerTools.start': string;
+  'developerTools.open': string;
+  'developerTools.stop': string;
+  'developerTools.restart': string;
+  'developerTools.build': string;
+  'developerTools.openBuild': string;
+  'developerTools.build.none': string;
+  'developerTools.build.building': string;
+  'developerTools.build.ready': string;
+  'developerTools.build.failed': string;
+  'developerTools.build.stale': string;
+  'developerTools.failed': string;
+  'developerTools.unavailable': string;
+  'developerTools.preparationTimeout': string;
   'modelConnections.defaultModel': string;
   'modelConnections.reorderModel': string;
   'modelConnections.modelLimits': string;
@@ -5774,6 +5789,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.previewUnavailable': string;
   'workspaceOverview.runtimePreviewUnavailable': string;
   "workspaceOverview.reviewArchive": string;
+  'workspaceOverview.reviewPreparing': string;
+  'workspaceOverview.reviewDownloadHint': string;
   'workspaceOverview.adminRequired': string;
   'workspaceOverview.memberRequired': string;
   'workspaceOverview.shareTitle': string;

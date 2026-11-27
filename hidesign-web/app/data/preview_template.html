@@ -11,19 +11,22 @@
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
       display: flex;
     }
+    /* PREVIEW_NAV_CSS_START */
     .sidebar {
       width: 0; height: 100vh; background: #000;
       border-right: 1px solid transparent; overflow: hidden;
       flex-shrink: 0; display: flex; flex-direction: column;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
       transition: width 0.3s ease, border-color 0.3s ease;
     }
+    .sidebar * { box-sizing: border-box; }
     .sidebar.expanded { width: 260px; border-right-color: rgba(255,255,255,0.08); }
     .sidebar > * { min-width: 260px; }
     .sidebar-header {
       padding: 16px; border-bottom: 1px solid rgba(255,255,255,0.08);
       flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
     }
-    .sidebar-header h3 { font-size: 16px; font-weight: 600; color: #e8e8e8; }
+    .sidebar-header h3 { margin: 0; font-size: 16px; font-weight: 600; color: #e8e8e8; }
     .icon-btn {
       width: 32px; height: 32px; background: rgba(255,255,255,0.06);
       border: 1px solid rgba(255,255,255,0.1); border-radius: 6px;
@@ -54,7 +57,6 @@
     .overview-folder ul { list-style: none; padding-left: 12px; }
     .overview-file-status { font-size: 11px; margin-left: 6px; flex-shrink: 0; }
     .sidebar-item[aria-disabled="true"] { opacity: .55; cursor: default; }
-    .main-content { flex: 1; display: flex; flex-direction: column; position: relative; overflow: hidden; background: #fff; }
     .fab-btn {
       position: absolute; bottom: 16px; left: 16px; z-index: 1001;
       width: 40px; height: 40px; background: #000;
@@ -70,6 +72,8 @@
     }
     .fab-btn .icon-bar::before { top: -6px; }
     .fab-btn .icon-bar::after { top: 6px; }
+    /* PREVIEW_NAV_CSS_END */
+    .main-content { flex: 1; display: flex; flex-direction: column; position: relative; overflow: hidden; background: #fff; }
     .iframe-container { width: 100%; height: 100%; position: relative; }
     .iframe-container iframe { width: 100%; height: 100%; border: none; }
     .overview-comment-layer { position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
@@ -169,6 +173,7 @@
   </style>
 </head>
 <body>
+  <!-- PREVIEW_NAV_SIDEBAR_START -->
   <div class="sidebar" id="sidebar">
     <div class="sidebar-header">
       <h3>页面列表</h3>
@@ -178,8 +183,11 @@
     </div>
     <ul class="sidebar-list" id="sidebarList"></ul>
   </div>
+  <!-- PREVIEW_NAV_SIDEBAR_END -->
   <div class="main-content" id="mainContent">
-    <div class="fab-btn" id="fabBtn" title="展开菜单"><span class="icon-bar"></span></div>
+    <!-- PREVIEW_NAV_OPEN_START -->
+    <button class="fab-btn" id="fabBtn" type="button" title="展开菜单" aria-label="展开菜单"><span class="icon-bar"></span></button>
+    <!-- PREVIEW_NAV_OPEN_END -->
     <div class="iframe-container" id="iframeContainer">
       <div class="overview-comment-layer" id="overviewCommentLayer" hidden></div>
       <div class="loading-overlay" id="loadingOverlay"><div class="loading-spinner"></div><p>加载中…</p></div>
@@ -234,9 +242,6 @@
       var focusRequest = 0;
       var loadingTimer = null;
 
-      var sidebar = document.getElementById('sidebar');
-      var fabBtn = document.getElementById('fabBtn');
-      var collapseBtn = document.getElementById('collapseBtn');
       var sidebarList = document.getElementById('sidebarList');
       var iframeContainer = document.getElementById('iframeContainer');
       var emptyState = document.getElementById('emptyState');
@@ -600,18 +605,33 @@
         return (d.getMonth() + 1) + '月' + d.getDate() + '日';
       }
 
-      function expandMenu() {
-        sidebar.classList.add('expanded');
-        fabBtn.classList.add('hidden');
-      }
-
-      function collapseMenu() {
-        sidebar.classList.remove('expanded');
-        fabBtn.classList.remove('hidden');
-      }
-
-      function renderMenu() {
-        if (!OVERVIEW && (!HTML_FILES || HTML_FILES.length === 0)) {
+      /* PREVIEW_NAV_SCRIPT_START */
+      function mountPreviewNavigation(files, overview, select, liveReview) {
+        var sidebar = document.getElementById('sidebar');
+        var fabBtn = document.getElementById('fabBtn');
+        var collapseBtn = document.getElementById('collapseBtn');
+        var sidebarList = document.getElementById('sidebarList');
+        function setExpanded(expanded) {
+          sidebar.classList.toggle('expanded', expanded);
+          fabBtn.classList.toggle('hidden', expanded);
+        }
+        fabBtn.addEventListener('click', function() { setExpanded(true); });
+        collapseBtn.addEventListener('click', function() { setExpanded(false); });
+        setExpanded(Boolean(overview));
+        document.addEventListener('keydown', function(event) {
+          if (event.defaultPrevented || (event.target instanceof Element
+            && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
+          var items = Array.from(sidebarList.querySelectorAll('.sidebar-item:not([aria-disabled="true"])'));
+          var current = items.findIndex(function(item) { return item.classList.contains('active'); });
+          if (current < 0) return;
+          var previous = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
+          var next = event.key === 'ArrowRight' || event.key === 'ArrowDown';
+          if (!previous && !next) return;
+          event.preventDefault();
+          var target = items[current + (previous ? -1 : 1)];
+          if (target) target.click();
+        });
+        if (!overview && (!files || files.length === 0)) {
           sidebarList.innerHTML = '<li style="padding:20px;text-align:center;color:#888;font-size:13px;">暂无页面</li>';
           return;
         }
@@ -620,14 +640,14 @@
         var firstItem = null;
         var fileItems = new Map();
         var pages = [];
-        HTML_FILES.forEach(function(file, index) {
+        files.forEach(function(file, index) {
           var li = document.createElement('li');
           li.className = 'sidebar-item';
           li.setAttribute('data-filepath', file.filePath || '');
           li.setAttribute('title', file.name);
           li.innerHTML = '<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span class="file-name"></span>';
           li.querySelector('.file-name').textContent = file.name;
-          if (OVERVIEW) {
+          if (overview) {
             fileItems.set(file.referenceId, li);
             if (file.unavailable || file.updated) {
               var status = document.createElement('span');
@@ -639,8 +659,8 @@
             li.setAttribute('role', 'button');
             li.tabIndex = 0;
           } else sidebarList.appendChild(li);
-          li.addEventListener('click', function() { loadPage(file, li); });
-          if (OVERVIEW) li.addEventListener('keydown', function(event) {
+          li.addEventListener('click', function() { select(file, li); });
+          if (overview) li.addEventListener('keydown', function(event) {
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); li.click(); }
           });
           var selection = { file: file, item: li };
@@ -648,11 +668,11 @@
           if (file.home && !homeFile) homeFile = selection;
           if (!firstItem) firstItem = selection;
         });
-        if (OVERVIEW) {
-          document.title = OVERVIEW.title + ' · 成果总览';
+        if (overview) {
+          document.title = overview.title ? overview.title + ' · 成果总览' : '成果总览';
           sidebar.querySelector('h3').textContent = '成果目录';
           var folders = new Map();
-          OVERVIEW.directory.forEach(function(node) {
+          overview.directory.forEach(function(node) {
             if (node.kind !== 'folder') return;
             var item = document.createElement('li');
             var details = document.createElement('details');
@@ -665,7 +685,7 @@
             item.appendChild(details);
             folders.set(node.id, { item: item, list: list });
           });
-          OVERVIEW.directory.forEach(function(node) {
+          overview.directory.forEach(function(node) {
             var parent = folders.get(node.parentId);
             var item = node.kind === 'folder' ? folders.get(node.id).item : fileItems.get(node.id);
             if (item) (parent ? parent.list : sidebarList).appendChild(item);
@@ -674,13 +694,14 @@
         var defaultSelection = homeFile || firstItem;
         var params = new URL(location.href).searchParams;
         var page = Number(params.get('page'));
-        if (OVERVIEW) {
+        if (overview) {
           defaultSelection = pages.find(function(selection) {
             return selection && selection.file.referenceId === params.get('reference');
           }) || defaultSelection;
-        } else if (LIVE_REVIEW && Number.isInteger(page) && page > 0 && pages[page - 1]) defaultSelection = pages[page - 1];
-        if (defaultSelection) { loadPage(defaultSelection.file, defaultSelection.item); }
+        } else if (liveReview && Number.isInteger(page) && page > 0 && pages[page - 1]) defaultSelection = pages[page - 1];
+        return { pages: pages.filter(Boolean), initial: defaultSelection };
       }
+      /* PREVIEW_NAV_SCRIPT_END */
 
       function loadPage(file, item) {
         var switchingOverviewFile = OVERVIEW && currentOverviewFile;
@@ -1389,8 +1410,6 @@
       });
       panelHeader.addEventListener('lostpointercapture', function() { panelDrag = null; });
 
-      fabBtn.addEventListener('click', expandMenu);
-      collapseBtn.addEventListener('click', collapseMenu);
       window.addEventListener('resize', function() {
         scheduleCommentPinSync();
         if (commentPopup.classList.contains('visible')) placeCommentPanel(panelOffset.x, panelOffset.y);
@@ -1402,24 +1421,8 @@
         if (commentPopup.contains(e.target) || commentFab.contains(e.target)) return;
         setCommentPanelOpen(false);
       });
-      document.addEventListener('keydown', function(e) {
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-        var items = sidebarList.querySelectorAll('.sidebar-item:not([aria-disabled="true"])');
-        if (items.length === 0) return;
-        var currentIndex = -1;
-        items.forEach(function(item, i) { if (item.classList.contains('active')) currentIndex = i; });
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-          e.preventDefault();
-          if (currentIndex > 0) items[currentIndex - 1].click();
-        } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          if (currentIndex >= 0 && currentIndex < items.length - 1) items[currentIndex + 1].click();
-        }
-      });
-
-      renderMenu();
-      if (OVERVIEW) expandMenu();
-      else collapseMenu();
+      var navigation = mountPreviewNavigation(HTML_FILES, OVERVIEW, loadPage, LIVE_REVIEW);
+      if (navigation && navigation.initial) loadPage(navigation.initial.file, navigation.initial.item);
       loadComments();
       if (OVERVIEW) {
         window.addEventListener('message', function(event) {

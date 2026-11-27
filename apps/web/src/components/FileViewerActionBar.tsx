@@ -17,10 +17,10 @@ interface ToolbarAction {
 }
 
 export interface FileViewerActionBarProps {
-  inPlaceEdit?: ToolbarAction;
+  inPlaceEdit?: ToolbarAction & { hidden?: boolean };
   edit?: ToolbarAction;
   present?: ToolbarAction;
-  comments?: ToolbarAction & { count: number; ref?: RefObject<HTMLButtonElement> };
+  comments?: ToolbarAction & { count: number; reserveCountSpace?: boolean; ref?: RefObject<HTMLButtonElement> };
   share?: ToolbarAction & { label: string; panel?: ReactNode; ref?: RefObject<HTMLDivElement> };
   openWith?: (onComplete: () => void) => ReactNode;
   groups: ActionMenuEntry[][];
@@ -67,6 +67,7 @@ export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, shar
       onClick={event => { close(); present.onClick(event.currentTarget); }}><RemixIcon name="slideshow-3-line" size={16} /></button> : null}
     {inPlaceEdit ? <button type="button" data-testid="page-pilot-mode-toggle"
       className={`viewer-action viewer-action-icon od-tooltip${inPlaceEdit.active ? ' active' : ''}`}
+      aria-hidden={inPlaceEdit.hidden || undefined} style={inPlaceEdit.hidden ? { visibility: 'hidden' } : undefined}
       aria-label={t('pagePilot.title')} aria-pressed={Boolean(inPlaceEdit.active)} disabled={inPlaceEdit.disabled}
       data-tooltip={inPlaceEdit.active ? t('pagePilot.exit') : inPlaceEdit.title ?? t('pagePilot.title')} data-tooltip-placement="bottom"
       onClick={event => { close(); inPlaceEdit.onClick(event.currentTarget); }}><RemixIcon name="layout-line" size={16} /></button> : null}
@@ -76,8 +77,9 @@ export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, shar
       data-tooltip={edit.active ? t('fileViewer.exitEdit') : edit.title ?? t('fileViewer.edit')} data-tooltip-placement="bottom"
       onClick={event => { close(); edit.onClick(event.currentTarget); }}><RemixIcon name="edit-line" size={16} /></button> : null}
     {comments ? <FileViewerCommentButton ref={comments.ref} data-testid="chrome-comment-panel-toggle"
-      className={`viewer-action viewer-comment-toggle od-tooltip${comments.count > 0 ? '' : ' viewer-action-icon'}`}
-      count={comments.count} active={comments.active} disabled={comments.disabled} tooltip={comments.title}
+      className={`viewer-action viewer-comment-toggle od-tooltip ${comments.reserveCountSpace ? styles.stableComment : comments.count > 0 ? '' : 'viewer-action-icon'}`}
+      count={comments.count} compactCount={comments.reserveCountSpace}
+      active={comments.active} disabled={comments.disabled} tooltip={comments.title}
       onClick={event => { close(); comments.onClick(event.currentTarget); }} /> : null}
     <button type="button" ref={anchorRef} className={`viewer-action viewer-action-icon od-tooltip${open ? ' active' : ''}`}
       aria-label={menuLabel} aria-haspopup="menu" aria-expanded={open} disabled={moreDisabled}

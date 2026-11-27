@@ -777,6 +777,8 @@ import { registerChatRoutes } from './routes/chat.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { registerStrategyRolloutRoutes } from './routes/strategy-rollout.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
+import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
+import { createDeveloperToolsService } from './services/developer-tools.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
@@ -9422,6 +9424,11 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
+  const developerTools = createDeveloperToolsService();
+  registerDeveloperToolsRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
+    projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+  });
   registerTerminalRoutes(app, {
     db,
     http: httpDeps,
@@ -18037,6 +18044,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       await design.runs.shutdownActive({ graceMs: resolveChatRunShutdownGraceMs() });
       shutdownCodexAppServers();
       await terminalService.shutdownActive();
+      await developerTools.shutdown();
       await browserSessionService.shutdownActive();
       await design.analytics.shutdown();
     };

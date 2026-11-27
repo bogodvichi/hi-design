@@ -154,7 +154,7 @@ describe('HTML viewer review and push menus', () => {
     };
     render(<Wrap><FileViewer projectId={projectId} projectKind={projectKind} isDeck={projectKind === 'slide_deck'} file={file} /></Wrap>);
     const entry = screen.getByRole('button', { name: '页面就地编辑' });
-    expect(entry).toBeEnabled();
+    await waitFor(() => expect(entry).toBeEnabled());
     expect(entry.querySelector('svg path')).toBeInTheDocument();
     fireEvent.click(entry);
     expect(await screen.findByRole('region', { name: '页面就地编辑' })).toBeInTheDocument();

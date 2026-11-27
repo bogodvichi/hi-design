@@ -186,7 +186,7 @@ async function runGit(
       windowsHide: true,
     });
     return stdout;
-  } catch {
+  } catch (error) {
     throw new Error(messageFromGitError(error, `git ${args[0] ?? ''} failed`));
   }
 }

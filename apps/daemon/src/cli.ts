@@ -5,6 +5,7 @@ import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
+import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -390,6 +391,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 ]);
 
 const SUBCOMMAND_MAP = {
+  'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
   auth: runAuth,
   agent: runAgent,
   artifacts: runArtifacts,
@@ -1090,6 +1092,7 @@ function printRootHelp() {
       Start the local daemon and open the web UI.
 
   od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
+  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 

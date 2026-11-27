@@ -57,6 +57,7 @@ import {
   type TeamMirrorPullScope,
 } from '../src/routes/collab-sync.js';
 import { writeProjectManifest } from '../src/project-locations.js';
+import { beginCompiledArtifact, completeCompiledArtifact } from '../src/artifacts/compiled-artifact.js';
 import type { AuthorizedTeamProjectPullReceipt } from '../src/collab/authorized-team-project-pull.js';
 
 vi.mock('../src/collab/vela-cli-resource-adapter.js', async (importOriginal) => {
@@ -1840,7 +1841,7 @@ describe('collab sync routes', () => {
     expect(res.body.error).toBe('WORKSPACE_PROJECT_UNSHARE_DENIED');
   });
 
-  it('publishes a public file from a personal workspace, scoped by its workspace id', async () => {
+  it.each([false, true])('publishes a public file from a personal workspace with compiled Vue = %s', async (compiledVue) => {
     // The public-file routes require A workspace, not a TEAM workspace.
     //
     // They were briefly team-only, on the premise that a hub snapshot is keyed
@@ -1852,6 +1853,14 @@ describe('collab sync routes', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'od-public-file-'));
     tempDirs.push(dir);
     await writeFile(path.join(dir, 'index.html'), '<h1>Published</h1>');
+    if (compiledVue) {
+      await writeFile(path.join(dir, 'index.html'), '<script type="module" src="/main.ts"></script>');
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.0' } }));
+      await mkdir(path.join(dir, 'preview-dist'));
+      await writeFile(path.join(dir, 'preview-dist/index.html'), '<h1>Published</h1>');
+      const build = await beginCompiledArtifact(dir, 'conversation');
+      await completeCompiledArtifact(dir, 'conversation', build.id, 'preview-dist/index.html');
+    }
     vi.mocked(readVelaControlApiContext).mockReturnValue({
       profile: 'test',
       apiUrl: 'https://hub.example.test',
@@ -1860,6 +1869,7 @@ describe('collab sync routes', () => {
       configMtimeMs: null,
     });
     vi.mocked(runVelaResourceCommand).mockImplementation(async (args) => {
+      if (args[0] === 'push') expect(await readFile(path.join(args[3]!, 'index.html'), 'utf8')).toBe('<h1>Published</h1>');
       if (args[0] === 'snapshot') {
         return JSON.stringify({
           slug: 'personal-slug',
@@ -1901,6 +1911,12 @@ describe('collab sync routes', () => {
       body: { slug: 'personal-slug' },
     });
     expect(unpublish.status).toBe(200);
+    if (compiledVue) {
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.1' } }));
+      const stale = await api.json('/api/projects/p1/files/index.html/publish-public', { method: 'POST' });
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe('COMPILED_ARTIFACT_REQUIRED');
+    }
   });
 
   it('keeps public file ownership reads on request workspace A while ambient workspace B is active', async () => {

@@ -91,7 +91,7 @@ function remoteFromScpSyntax(value: string): GitLabRemote | null {
   const match = /^(?:[^@/\s]+@)?([^:/\s]+):(.+)$/u.exec(value);
   if (!match) return null;
   const host = match[1];
-  const projectPath = parseRepositoryPath(match[2]);
+  const projectPath = parseRepositoryPath(match[2] ?? '');
   if (!host || !projectPath) return null;
   const webBaseUrl = `https://${host}`;
   return {
@@ -150,7 +150,7 @@ export function parseGitCredentialOutput(output: string): GitLabToken | null {
   };
 }
 
-function requestHeaders(token: GitLabToken): HeadersInit {
+function requestHeaders(token: GitLabToken): Record<string, string> {
   return {
     Accept: 'application/json',
     ...(token.scheme === 'bearer'

@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import { CompiledArtifactUnavailableError, resolveCompiledDelivery } from '../artifacts/compiled-artifact.js';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1337,8 +1338,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     let data: Buffer;
     try {
       const sourceFile = await resolvePublicSourceFile(projectDir, filePath);
-      data = await readFile(sourceFile);
+      const compiled = await resolveCompiledDelivery(projectDir, filePath);
+      data = compiled?.buffer ?? await readFile(sourceFile);
     } catch (error) {
+      if (error instanceof CompiledArtifactUnavailableError) return res.status(409).json({ error: { code: error.code, message: error.message } });
       const code = (error as NodeJS.ErrnoException)?.code;
       return res.status(code === 'ENOENT' ? 404 : 400).json({
         error: code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'FILE_UNAVAILABLE',
