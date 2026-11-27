@@ -5,10 +5,37 @@ const Controller = require('egg').Controller;
 const crypto = require('node:crypto');
 const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
+const { verifyReviewPassword } = require('../../utils/share-review-oa');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
 const VALID_STATUSES = new Set(['open', 'resolved', 'archived']);
 const reviewScopes = new Map();
+const loginAttempts = new Map();
+const HANDOFF_CODE = /^[A-Za-z0-9_-]{43}$/;
+
+function reviewHandoffHash(value) {
+  return crypto.createHash('sha256').update(value).digest('base64url');
+}
+
+function handoffSignature(payload) {
+  const secret = process.env.HDW_SHARE_REVIEW_SECRET || '';
+  return Buffer.byteLength(secret) < 32 ? null
+    : crypto.createHmac('sha256', secret).update('review-handoff:').update(payload).digest('base64url');
+}
+
+function allowReviewLogin(key, limit) {
+  const now = Date.now();
+  let entry = loginAttempts.get(key);
+  if (!entry || entry.until <= now) {
+    for (const [key, value] of loginAttempts) {
+      if (value.until <= now) loginAttempts.delete(key);
+    }
+    if (loginAttempts.size >= 2000) return false;
+    entry = { count: 0, until: now + 5 * 60 * 1000 };
+    loginAttempts.set(key, entry);
+  }
+  return ++entry.count <= limit;
+}
 
 async function reviewScope(digest) {
   if (reviewScopes.has(digest)) return reviewScopes.get(digest);
@@ -33,6 +60,36 @@ function parseJsonb(value) {
 }
 
 class CommentController extends Controller {
+  async reviewDesktop() {
+    const { ctx } = this;
+    const { challenge } = ctx.request.body || {};
+    if (!HANDOFF_CODE.test(typeof challenge === 'string' ? challenge : '')) ctx.throw(400, 'INVALID_CHALLENGE');
+    const payload = Buffer.from(JSON.stringify({
+      link: ctx.state.reviewLink.id, username: ctx.state.reviewActor.username,
+      challenge, expires: Date.now() + 90 * 1000,
+    })).toString('base64url');
+    const signature = handoffSignature(payload);
+    if (!signature) ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
+    ctx.body = { ticket: payload + '.' + signature };
+  }
+
+  reviewAccount(link, username) {
+    const secret = process.env.HDW_SHARE_REVIEW_SECRET;
+    if (!secret || Buffer.byteLength(secret) < 32) return null;
+    const sign = payload => crypto.createHmac('sha256', secret).update('review-account:').update(payload).digest('hex');
+    if (username) {
+      const maxAge = 30 * 60;
+      const payload = Buffer.from(JSON.stringify({ link: link.id, username, expires: Date.now() + maxAge * 1000 })).toString('base64url');
+      this.ctx.append('Set-Cookie', `hdw_review_account=${payload}.${sign(payload)}; Max-Age=${maxAge}; HttpOnly; SameSite=Strict; Secure`);
+      return username;
+    }
+    const value = this.ctx.cookies?.get('hdw_review_account', { signed: false });
+    const match = /^([\w-]{1,1024})\.([a-f0-9]{64})$/.exec(value || '');
+    if (!match || !crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(sign(match[1])))) return null;
+    const account = JSON.parse(Buffer.from(match[1], 'base64url').toString());
+    return account.link === link.id && account.expires > Date.now() ? account.username : null;
+  }
+
   reviewGuest(link, nickname) {
     const secret = process.env.HDW_SHARE_REVIEW_SECRET;
     if (!secret || Buffer.byteLength(secret) < 32) return null;
@@ -46,7 +103,7 @@ class CommentController extends Controller {
       this.ctx.append('Set-Cookie', `hdw_review=${payload}.${sign(payload)}; Max-Age=2592000; HttpOnly; SameSite=Strict${secure}`);
       return guest;
     }
-    const value = this.ctx.cookies.get('hdw_review', { signed: false });
+    const value = this.ctx.cookies?.get('hdw_review', { signed: false });
     const match = /^([\w-]{1,1024})\.([a-f0-9]{64})$/.exec(value || '');
     if (!match || !crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(sign(match[1])))) return null;
     const guest = JSON.parse(Buffer.from(match[1], 'base64url').toString());
@@ -58,7 +115,15 @@ class CommentController extends Controller {
     const link = ctx.state.reviewLink;
     ctx.params.teamId = link.workspace_id;
     ctx.params.projectId = link.project_id;
-    const actor = ctx.state.reviewActor || this.reviewGuest(link);
+    const account = this.reviewAccount(link);
+    const guest = this.reviewGuest(link);
+    const actor = ctx.state.reviewActor
+      || (account && await ctx.state.findReviewActor(account))
+      || guest;
+    const authoredByActor = (memberId, username) => Boolean(actor && (
+      memberId === actor.id || (actor.username && username === actor.username)
+    ));
+    const authoredByGuest = memberId => Boolean(guest && memberId === guest.id);
     const scope = { team_id: link.workspace_id, project_id: link.project_id };
     const published = await reviewScope(link.html_digest);
     if (!published) ctx.throw(404, 'SHARE_CONTENT_NOT_FOUND');
@@ -78,17 +143,73 @@ class CommentController extends Controller {
           filePath: comment.filePath, position: comment.position, selector: comment.selector,
           status: comment.status, parentId: comment.parentId, rootCommentId: comment.rootCommentId,
           createdAt: comment.createdAt, updatedAt: comment.updatedAt, deleted: comment.deleted,
-          authoredByViewer: Boolean(actor && (comment.memberId === actor.id
-            || (actor.username && comment.username === actor.username))),
+          authoredByViewer: authoredByActor(comment.memberId, comment.username) || authoredByGuest(comment.memberId),
+          canChangeStatus: !comment.parentId && Boolean(actor?.canModerate
+            || authoredByActor(comment.memberId, comment.username)),
         })),
-        actor: actor ? { id: actor.id, displayName: actor.displayName, canModerate: Boolean(actor.canModerate) } : null,
+        actor: actor ? { id: actor.id, displayName: actor.displayName, isGuest: !actor.username,
+          canModerate: Boolean(actor.canModerate) } : null,
         guestAvailable: Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
-        loginUrl: /^https:\/\//i.test(process.env.HDW_SHARE_OA_LOGIN_URL || '') ? process.env.HDW_SHARE_OA_LOGIN_URL : null,
+        accountLoginAvailable: process.env.HDW_SHARE_ACCOUNT_LOGIN_ENABLED === 'true'
+          && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
+        desktopLoginAvailable: Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
       };
       return;
     }
 
     const { action, nickname, id, filePath, note, position } = ctx.request.body || {};
+    if (action === 'desktopStart' || action === 'desktopFinish') {
+      if (!/^https:\/\//i.test(ctx.get('origin')) || !handoffSignature('')) ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
+      if (action === 'desktopStart') {
+        const verifier = crypto.randomBytes(32).toString('base64url');
+        this.setReviewChallenge(verifier, 180);
+        ctx.body = { challenge: reviewHandoffHash(verifier) };
+        return;
+      }
+      const verifier = ctx.cookies.get('hdw_review_challenge', { signed: false }) || '';
+      const ticket = ctx.request.body.ticket;
+      const match = /^([\w-]{1,1024})\.([\w-]{43})$/.exec(typeof ticket === 'string' ? ticket : '');
+      if (!HANDOFF_CODE.test(verifier) || !match
+        || !crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(handoffSignature(match[1])))) {
+        ctx.throw(401, 'INVALID_HANDOFF');
+      }
+      const handoff = JSON.parse(Buffer.from(match[1], 'base64url').toString());
+      if (handoff.link !== link.id || handoff.expires <= Date.now() || handoff.challenge !== reviewHandoffHash(verifier)) {
+        ctx.throw(401, 'INVALID_HANDOFF');
+      }
+      this.setReviewChallenge('', 0);
+      if (!await ctx.state.findReviewActor(handoff.username)) ctx.throw(403, 'SHARE_ACCESS_DENIED');
+      this.reviewAccount(link, handoff.username);
+      ctx.body = { ok: true };
+      return;
+    }
+    if (action === 'login') {
+      const credentials = ctx.request.body;
+      const username = typeof credentials.username === 'string' ? credentials.username.trim().toLowerCase() : '';
+      const password = credentials.password;
+      delete credentials.password;
+      if (process.env.HDW_SHARE_ACCOUNT_LOGIN_ENABLED !== 'true'
+        || !/^https:\/\//i.test(ctx.get('origin')) || Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') < 32) {
+        ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
+      }
+      if (!/^[a-z0-9._-]{2,100}$/.test(username) || typeof password !== 'string' || !password || password.length > 117) {
+        ctx.throw(400, 'INVALID_CREDENTIALS');
+      }
+      if (!allowReviewLogin('ip:' + ctx.ip, 120) || !allowReviewLogin('account:' + username, 8)) {
+        ctx.throw(429, 'REVIEW_LOGIN_RATE_LIMITED');
+      }
+      let verified;
+      try {
+        verified = await verifyReviewPassword(username, password);
+      } catch {
+        ctx.throw(503, 'OA_LOGIN_UNAVAILABLE');
+      }
+      if (!verified) ctx.throw(401, 'INVALID_CREDENTIALS');
+      if (!await ctx.state.findReviewActor(username)) ctx.throw(403, 'SHARE_ACCESS_DENIED');
+      this.reviewAccount(link, username);
+      ctx.body = { ok: true };
+      return;
+    }
     if (action === 'guest') {
       const name = typeof nickname === 'string' ? nickname.trim() : '';
       if (!name || name.length > 60) ctx.throw(400, 'INVALID_NICKNAME');
@@ -124,9 +245,11 @@ class CommentController extends Controller {
     }
 
     if (!['edit', 'delete', 'resolve', 'reopen'].includes(action)) ctx.throw(400, 'INVALID_ACTION');
-    const author = target.member_id === actor.id || (actor.username && target.username === actor.username);
+    const changesStatus = action === 'resolve' || action === 'reopen';
+    const author = authoredByActor(target.member_id, target.username)
+      || (!changesStatus && authoredByGuest(target.member_id));
     if (!author && (!actor.canModerate || action === 'edit')) ctx.throw(403, 'NOT_COMMENT_AUTHOR');
-    if (target.parent_id && ['resolve', 'reopen'].includes(action)) ctx.throw(400, 'INVALID_ACTION');
+    if (target.parent_id && changesStatus) ctx.throw(400, 'INVALID_ACTION');
     const changes = action === 'edit' ? { note: text } : action === 'delete' ? { deleted: true }
       : { status: action === 'resolve' ? 'resolved' : 'open' };
     const k = this.getKnex();
@@ -142,6 +265,10 @@ class CommentController extends Controller {
       this._knex = createKnex(this.app.config.db);
     }
     return this._knex;
+  }
+
+  setReviewChallenge(value, age) {
+    this.ctx.append('Set-Cookie', `hdw_review_challenge=${value}; Max-Age=${age}; HttpOnly; SameSite=Strict; Secure`);
   }
 
   _avatarUrl(digest) {

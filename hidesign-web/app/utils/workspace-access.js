@@ -466,7 +466,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
         if (action === 'write' && (ctx.get('sec-fetch-site') !== 'same-origin' || !ctx.is('application/json'))) {
           throw denied(403, 'SAME_ORIGIN_REQUIRED');
         }
-        if (action === 'write') {
+        if (action !== 'read') {
           const task = await db()('team_projects').where({
             workspace_id: link.workspace_id, project_id: link.project_id, resource_id: link.resource_id,
           }).first();
@@ -476,16 +476,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
           if (!current || current.deleted_at) throw denied(403, 'SHARE_ACCESS_DENIED');
         }
         ctx.state.reviewLink = link;
-        if (ctx.headers.cookie) {
-          let username;
-          try {
-            // Browser review accepts only the browser's ambient OA cookie.
-            const cookie = ctx.headers.cookie.split(';').filter(part => !/^\s*hdw_review=/.test(part)).join(';');
-            const browser = { headers: { cookie }, request: {}, query: {}, state: {} };
-            username = await authenticate(browser);
-          } catch (err) {
-            if (err.status !== 401) throw err;
-          }
+        ctx.state.findReviewActor = async username => {
           if (username) {
             const actor = await db()('workspace_members').where({ workspace_id: link.workspace_id, username }).first();
             if (actor && ['owner', 'admin', 'member', 'guest'].includes(actor.role)) {
@@ -497,7 +488,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
                 if (task.resource_id !== link.resource_id || currentResource?.deleted_at) {
                   throw denied(403, 'SHARE_ACCESS_DENIED');
                 }
-                ctx.state.reviewActor = {
+                return {
                   id: actor.workspace_member_id,
                   displayName: actor.displayname || username,
                   username,
@@ -508,6 +499,23 @@ function createWorkspaceAccess(app, dependencies = {}) {
               }
             }
           }
+          return null;
+        };
+        if (action === 'desktop') {
+          ctx.state.reviewActor = await ctx.state.findReviewActor(await authenticate(ctx));
+          if (!ctx.state.reviewActor) throw denied(403, 'SHARE_ACCESS_DENIED');
+          return next();
+        }
+        if (ctx.headers.cookie) {
+          let username;
+          try {
+            const cookie = ctx.headers.cookie.split(';').filter(part => !/^\s*hdw_review(?:_account|_challenge)?=/.test(part)).join(';');
+            const browser = { headers: { cookie }, request: {}, query: {}, state: {} };
+            username = await authenticate(browser);
+          } catch (err) {
+            if (err.status !== 401) throw err;
+          }
+          ctx.state.reviewActor = (await ctx.state.findReviewActor(username)) || undefined;
         }
         return next();
       }

@@ -118,6 +118,7 @@ module.exports = app => {
   router.get('/hdw/share/:token', controller.api.shareLink.view);
   router.get('/hdw/share/:token/review', access('shareReview', 'read'), controller.api.comment.review);
   router.post('/hdw/share/:token/review', access('shareReview', 'write'), controller.api.comment.review);
+  router.post('/hdw/share/:token/review/desktop', access('shareReview', 'desktop'), controller.api.comment.reviewDesktop);
 
   // api:collab // 评论同步 (Collab Cloud comment relay)
   router.put('/hdw/teams/:teamId/members/:memberId', access('comment', 'registerMember'), controller.api.comment.registerMember);

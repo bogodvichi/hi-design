@@ -204,6 +204,9 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@open-design/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
       '@open-design/diagnostics':
         specifier: workspace:*
         version: link:../../packages/diagnostics
@@ -907,10 +910,6 @@ importers:
       cac:
         specifier: 6.7.14
         version: 6.7.14
-    optionalDependencies:
-      '@powerformer/vela-cli':
-        specifier: 0.0.33
-        version: 0.0.33
     devDependencies:
       '@types/node':
         specifier: 24.12.2
@@ -924,6 +923,10 @@ importers:
       typescript:
         specifier: 6.0.3
         version: 6.0.3
+    optionalDependencies:
+      '@powerformer/vela-cli':
+        specifier: 0.0.33
+        version: 0.0.33
 
   tools/pack:
     dependencies:

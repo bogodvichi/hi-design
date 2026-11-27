@@ -107,7 +107,7 @@ const MCP_BOOLEAN_FLAGS = new Set([
   'h',
 ]);
 
-const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url']);
+const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url', 'token', 'challenge', 'page']);
 const AUTH_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
 
 // Hoisted next to MCP_*_FLAGS for the same TDZ reason as the MEDIA flags
@@ -454,9 +454,10 @@ async function runAuth(args) {
     process.exitCode = 2;
     return;
   }
-  const supportedSubcommands = new Set(['himind', 'avatar', 'uedro-launch']);
+  const supportedSubcommands = new Set(['himind', 'avatar', 'uedro-launch', 'share-review']);
   if (flags.help || flags.h || (sub && !supportedSubcommands.has(sub))) {
-    const usage = 'Usage: od auth <himind|avatar|uedro-launch> [--target-url <url>] [--daemon-url <url>] [--json]';
+    const usage = 'Usage: od auth <himind|avatar|uedro-launch> [--target-url <url>] [--daemon-url <url>] [--json]\n'
+      + '       od auth share-review --token <token> --challenge <challenge> --page <n> [--daemon-url <url>] [--json]';
     if (sub && !supportedSubcommands.has(sub)) {
       console.error(`unknown subcommand: od auth ${sub}`);
       console.error(usage);
@@ -468,6 +469,23 @@ async function runAuth(args) {
   }
 
   const base = await resolveDaemonUrl({ flagUrl: flags['daemon-url'] });
+  if (sub === 'share-review') {
+    const response = await fetch(`${base}/api/auth/share-review/desktop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: flags.token, challenge: flags.challenge, page: Number(flags.page) }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || typeof body?.returnUrl !== 'string') {
+      const message = body?.error?.message || `Share review handoff failed (HTTP ${response.status})`;
+      if (flags.json) console.log(JSON.stringify({ ok: false, error: { message } }, null, 2));
+      else console.error(message);
+      process.exitCode = 1;
+    } else {
+      console.log(flags.json ? JSON.stringify(body, null, 2) : body.returnUrl);
+    }
+    return;
+  }
   const isAvatar = sub === 'avatar';
   const isUedroLaunch = sub === 'uedro-launch';
   const requestInit: RequestInit = isAvatar
