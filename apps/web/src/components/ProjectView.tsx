@@ -12095,6 +12095,11 @@ const coalescedCoverRefresh = useCoalescedCallback(
           reloading={false}
           resolvedDir={projectDetail.resolvedDir}
           files={projectFiles}
+          previewProjectFiles={
+            committedFilesGeneration > 0 && projectFilesSnapshot.authorityKey === projectRunAuthorityKey
+              ? projectFiles
+              : undefined
+          }
           liveArtifacts={liveArtifacts}
           filesRefreshKey={committedFilesRefreshKey}
           filesGeneration={committedFilesGeneration}

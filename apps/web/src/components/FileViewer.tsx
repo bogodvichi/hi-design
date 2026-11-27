@@ -1835,6 +1835,7 @@ interface Props {
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck?: boolean;
   streaming?: boolean;
@@ -1917,6 +1918,7 @@ function FileViewerContent({
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
@@ -2013,6 +2015,7 @@ function FileViewerContent({
         projectKind={projectKind}
         file={file}
         liveHtml={liveHtml}
+        previewProjectFiles={previewProjectFiles}
         filesRefreshKey={filesRefreshKey}
         isDeck={rendererMatch.renderer.id === 'deck-html'}
         streaming={Boolean(streaming)}
@@ -7933,6 +7936,7 @@ function HtmlViewer({
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
@@ -7975,6 +7979,7 @@ function HtmlViewer({
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck: boolean;
   streaming: boolean;
@@ -10907,6 +10912,28 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // while a file-watch token accumulated during inactivity changes
     // filesRefreshKey and therefore still runs this effect on activation.
     if (!workspaceActiveRef.current) return;
+    const applyFiles = (files: readonly ProjectFile[]) => {
+      const paths = new Set(files.map((entry) => entry.name));
+      setProjectFilePathSet(current => (
+        current?.size === paths.size && [...paths].every(path => current.has(path))
+          ? current
+          : paths
+      ));
+      if (applicationCandidate) {
+        setApplicationAssetVersion(files.map(entry => `${entry.name}\0${entry.size}\0${entry.mtime}`).sort().join('\n'));
+      }
+    };
+    if (projectResourceReadBlocked) {
+      setProjectFilePathSet(null);
+      setApplicationAssetVersion(null);
+      return;
+    }
+    // The workspace has already read this revision's directory. An explicit
+    // preview reload still checks the list independently for newly added assets.
+    if (previewProjectFiles && reloadKey === 0) {
+      applyFiles(previewProjectFiles);
+      return;
+    }
     // This viewer's pending file-list read must die with the viewer. Without
     // an AbortSignal, `fetchProjectFiles` PINS the shared single-flight entry
     // (`sharedCancellableGet`): a read that stalls (a request queued behind
@@ -10920,10 +10947,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setProjectFilePathSet(null);
     void fetchProjectFiles(projectId, { workspaceContext, signal: controller.signal })
       .then((files) => {
-        if (!controller.signal.aborted) {
-          setProjectFilePathSet(new Set(files.map((entry) => entry.name)));
-          if (applicationCandidate) setApplicationAssetVersion(files.map(entry => `${entry.name}\0${entry.size}\0${entry.mtime}`).sort().join('\n'));
-        }
+        if (!controller.signal.aborted) applyFiles(files);
       })
       .catch(() => {
         // Keep the conservative `null` state: a failed read is not proof that
@@ -10932,7 +10956,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return () => {
       controller.abort();
     };
-  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate]);
+  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate, previewProjectFiles, projectResourceReadBlocked]);
   const projectRootAssetRefs = useMemo(
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
