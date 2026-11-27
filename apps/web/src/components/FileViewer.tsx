@@ -5292,9 +5292,6 @@ export function CommentSidePanel({
                       <RemixIcon name="checkbox-circle-line" size={14} />
                     </button>
                   ) : null}
-                  {sendable && (deleteComment || changeStatus || isResolved) ? (
-                    <span data-comment-action-divider="" aria-hidden="true" />
-                  ) : null}
                   {sendable ? (
                     <input
                       type="checkbox"
