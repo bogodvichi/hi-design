@@ -9171,6 +9171,9 @@ const resolveShareAccess = async (projectId: string, _req: any) => {
 };
 const projectRouteResult = registerProjectRoutes(app, {
     db,
+    onLocalCommentsChanged: (projectId) => {
+      emitProjectEvent(projectId, { type: 'comment-changed', projectId, at: Date.now() });
+    },
     design,
     http: httpDeps,
     paths: pathDeps,

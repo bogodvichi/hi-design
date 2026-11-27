@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
 import { buildOverviewReviewArchive } from '../../../../app/utils/workspace-overview-review-archive.ts';
+import { buildOverviewReviewManuscript } from '../../../../app/utils/workspace-overview-review-manuscript.ts';
 
 function fixture() {
   const content: Record<string, string> = {
@@ -54,6 +55,49 @@ test('packages the overview tree and transitive dependencies from distinct publi
   const snapshot = JSON.parse(await read('overview.json'));
   assert.equal(snapshot.revision, 7);
   assert.deepEqual(snapshot.versions.map((task: { version: number }) => task.version), [3, 4]);
+});
+
+test('generates an Axure interaction manuscript with the overview tree and original page dependencies', async () => {
+  const { input } = fixture();
+  const manuscript = await buildOverviewReviewManuscript({ ...input, items: [...input.items] }, '1');
+  const zip = await JSZip.loadAsync(manuscript.bytes);
+  const get = (path: string) => zip.file(path)!.async('string');
+  assert.equal(manuscript.filename, 'overview-interaction.zip');
+  assert.ok(zip.file('start.html'));
+  assert.match(await get('data/document.js'), /方案.*首页.*tasks\/a\/pages\/main\.html.*结果页/);
+  assert.match(await get('files/first/data.js'), /\$axure\.loadCurrentPage\(.*tasks\/a\/pages\/main\.html/);
+  const page = await get('tasks/a/pages/main.html');
+  assert.match(page, /\.\.\/\.\.\/\.\.\/files\/first\/data\.js/);
+  assert.match(page, /\.\.\/styles\/theme\.css/);
+  assert.match(page, /\.\.\/\.\.\/b\/pages\/result\.html#details/);
+  assert.equal(await get('tasks/a/fonts/font.woff2'), 'font');
+});
+
+test('packages only referenced visual assets and uses original file formats for single-file reviews', async () => {
+  const { input, content } = fixture();
+  const variants = ['cover.PNG', 'summary.pdf', 'notes.docx', 'schedule.xlsx', 'handoff.zip'];
+  for (const path of variants) {
+    const digest = `a/${path}`;
+    content[digest] = `data for ${path}`;
+    input.tasks[0]!.files.push({ path, digest, size: Buffer.byteLength(content[digest]!) });
+    input.references.push({ itemId: path, taskId: 'a', path });
+  }
+  const snapshot = { ...input, items: [...input.items] };
+  const visual = await buildOverviewReviewManuscript(snapshot, '2');
+  const files = await JSZip.loadAsync(visual.bytes);
+  assert.deepEqual(Object.keys(files.files), ['0001-cover.PNG']);
+  await assert.rejects(buildOverviewReviewManuscript(snapshot, '3'), /请选择一份成果物/);
+  const doc = await buildOverviewReviewManuscript(snapshot, '3', 'notes.docx');
+  assert.equal(doc.filename, 'overview-review.docx');
+  assert.match(doc.contentType, /wordprocessingml/);
+  assert.equal(doc.bytes.toString(), content['a/notes.docx']);
+  const sheet = await buildOverviewReviewManuscript(snapshot, '4');
+  assert.equal(sheet.filename, 'overview-review.xlsx');
+  assert.equal(sheet.bytes.toString(), content['a/schedule.xlsx']);
+  const handoff = await buildOverviewReviewManuscript(snapshot, '11');
+  assert.equal(handoff.filename, 'overview-review.zip');
+  assert.equal(handoff.bytes.toString(), content['a/handoff.zip']);
+  await assert.rejects(buildOverviewReviewManuscript(snapshot, '4', 'notes.docx'), /没有可用于本次评审/);
 });
 
 test('shows the exact path for a missing manifest entry or blob behind a transitive CSS import', async () => {

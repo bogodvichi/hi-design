@@ -295,6 +295,7 @@ import {
   commentTargetDisplayName,
   commentVisibleOnDeckSlide,
   commentsToAttachments,
+  countUnresolvedPreviewCommentThreads,
   isValidCommentOverlayPosition,
   liveCommentTargetMapsEqual,
   liveSnapshotForComment,
@@ -1825,6 +1826,11 @@ function getPreviewDocumentEpoch(key: string): string {
   return epoch;
 }
 
+interface OverviewCommentControls {
+  actionsTarget: HTMLElement | null;
+  publishedVersion?: number;
+}
+
 interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
@@ -1860,6 +1866,7 @@ interface Props {
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
+  overviewComments?: OverviewCommentControls;
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -1932,6 +1939,7 @@ function FileViewerContent({
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
+  overviewComments,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -2027,6 +2035,7 @@ function FileViewerContent({
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
         onCommentModeChange={onCommentModeChange}
+        overviewComments={overviewComments}
         shareRequest={shareRequest}
         downloadRequest={downloadRequest}
         slideNavRequest={slideNavRequest}
@@ -7946,6 +7955,7 @@ function HtmlViewer({
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
+  overviewComments,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -7987,6 +7997,7 @@ function HtmlViewer({
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
+  overviewComments?: OverviewCommentControls;
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -10716,17 +10727,22 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered
     && (source !== null || routingSourceFailureIdentity !== currentSourceIdentity);
   const verifiedPublished = usePublishedReadonlyPreview({
-    taskId: projectId, file: file.name, context: workspaceContext, findReference: true,
+    taskId: projectId, file: file.name, context: workspaceContext, findReference: !overviewComments,
+    version: overviewComments?.publishedVersion,
     entryRevision: file,
     refresh: `${file.mtime}:${file.size}:${filesRefreshKey}:${reloadKey}`,
     enabled: !projectResourceReadBlocked && workspaceActive && mode === 'preview' && liveHtml === undefined
-      && !previewRunActive && !effectiveDeck && !forceInline && !needsPowered && !hasRetainedPrivateSrcDoc,
-    requireSrcDoc: taskToolbarBridges || drawOverlayOpen || boardMode || inspectMode || manualEditMode || commentPanelOpen,
+      && !previewRunActive && !effectiveDeck && (Boolean(overviewComments) || (!forceInline && !needsPowered && !hasRetainedPrivateSrcDoc)),
+    requireSrcDoc: !overviewComments && (taskToolbarBridges || drawOverlayOpen || boardMode || inspectMode || manualEditMode || commentPanelOpen),
   });
   const verifiedDocument = verifiedPublished.preview?.document;
-  const editedPublishedKey = verifiedDocument && source !== null && source !== verifiedDocument.source
+  const editedPublishedKey = !overviewComments && verifiedDocument && source !== null && source !== verifiedDocument.source
     ? verifiedPublished.preview?.cacheKey : undefined;
-  const publishedReadonly = editedPublishedKey ? { preview: null, pending: false } : verifiedPublished;
+  // A URL-only snapshot has no selection bridge. Use the task's normal
+  // preview transport in the comment viewer for those files.
+  const publishedWithoutCommentBridge = overviewComments && verifiedPublished.preview && !verifiedDocument;
+  const publishedReadonly = editedPublishedKey || publishedWithoutCommentBridge
+    ? { preview: null, pending: false } : verifiedPublished;
   const publishedSrcDoc = publishedReadonly.preview?.document?.srcDoc;
   useLayoutEffect(() => {
     if (!editedPublishedKey) return;
@@ -15648,6 +15664,13 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     closeCommentMode();
   }
 
+  const enableOverviewComments = Boolean(overviewComments);
+  useEffect(() => {
+    if (enableOverviewComments && workspaceActive && !commentPanelOpen) toggleCommentMode();
+    // Open on entry. The shared toggle and dock own subsequent open/close actions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enableOverviewComments, workspaceActive, projectId, file.name]);
+
   function activateManualEditTool() {
     if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;
     fireArtifactToolbarClick('edit');
@@ -16601,9 +16624,7 @@ async function openReviewListModal() {
     () => allProjectComments.filter((comment) => !comment.parentId),
     [allProjectComments],
   );
-  const commentButtonCount = allProjectTopLevelComments.filter(
-    (comment) => comment.filePath === file.name && comment.status !== 'resolved',
-  ).length;
+  const commentButtonCount = countUnresolvedPreviewCommentThreads(previewComments, file.name);
  // The right-side comment panel lists top-level threads only; nested replies
  // appear inline under their parent when that thread is expanded.
  const topLevelSideComments = useMemo(
@@ -17345,7 +17366,7 @@ async function openReviewListModal() {
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     lockCurrentPageOnly={inTabPresent}
+     lockCurrentPageOnly={inTabPresent || enableOverviewComments}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -17544,7 +17565,15 @@ async function openReviewListModal() {
 
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
-      <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
+      {workspaceActive && overviewComments?.actionsTarget && createPortal(
+        <FileViewerCommentButton ref={commentPanelToggleRef}
+          className={`viewer-action viewer-comment-toggle od-tooltip${commentButtonCount ? '' : ' viewer-action-icon'}`}
+          count={commentButtonCount} active={commentPanelOpen}
+          aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
+          onClick={event => toggleCommentMode(event.currentTarget)} />,
+        overviewComments.actionsTarget,
+      )}
+      {!overviewComments && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode}
             onChange={(id) => { fireArtifactToolbarClick(id); closeToolbarMenu(); selectMode(id); }}
@@ -17809,8 +17838,8 @@ async function openReviewListModal() {
                 disabled: slideState !== null && slideState.active >= slideState.count - 1, onSelect: () => postSlide('next') },
             ]] : []),
           ] satisfies ActionMenuEntry[][]} />
-      </div>
-      {(rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
+      </div>}
+      {!overviewComments && (rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
         width={1920} height={1080} className={toolbarStyles.pixsoBridge} /> : null}
       <div className="viewer-body" ref={previewBodyRef}>
         {pagePilot?.identity === currentSourceIdentity ? (

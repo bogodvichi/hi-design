@@ -4,12 +4,14 @@ import { Redo2, Undo2 } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useT } from '../i18n';
 import { CommentDockResizeHandle } from '../components/CommentDockResizeHandle';
+import toolbarStyles from '../components/FileViewerToolbar.module.css';
 import { RemixIcon } from '../components/RemixIcon';
 import { buildSrcdoc } from '../runtime/srcdoc';
-import { CanvasControls, viewportPresets, type CanvasSetting, type CanvasSize, type CanvasView } from './CanvasControls';
-import type { PilotInspection, PilotRuntimeCommand, PilotRuntimeConfig, PilotRuntimeEvent, PilotRuntimeLayer, PilotTextAttribute } from './protocol';
+import { CanvasControls, PageToolbarIcon, viewportPresets, type CanvasSetting, type CanvasSize, type CanvasView } from './CanvasControls';
+import type { PilotInspection, PilotNavigationState, PilotRuntimeCommand, PilotRuntimeConfig, PilotRuntimeEvent, PilotRuntimeLayer, PilotTextAttribute } from './protocol';
+import { pilotInteractionStates } from './protocol';
 import {
-  addPilotVueSources, createPilotSource, editableTextAttributes, emptyDraft, isSizeEditable, isVariantEditable, normalizeStyleValue,
+  addPilotVueSources, createPilotSource, editableInteractionStates, editableTextAttributes, emptyDraft, isSizeEditable, isVariantEditable, normalizeStyleValue,
   pilotVariableTarget, renderPilotSource, renderPilotStylesheets, resolvedTokenValue, sizeValues, styleKeys,
   tableProjectionSelector, tokenPrefix, validTokenEdit, variantValues,
   type PilotDraft, type PilotElementEdit, type PilotNode, type PilotSource, type PilotStylesheet, type StyleKey,
@@ -214,6 +216,7 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
   const [variables, setVariables] = useState(false);
   const [variableVisit, setVariableVisit] = useState<{ target: VariableTarget; count: number }>();
   const [interacting, setInteracting] = useState(false);
+  const [navigation, setNavigation] = useState<PilotNavigationState>({ back: false, forward: false });
   const [prepared, setPrepared] = useState<PreviewMarkup | null>(null);
   const [runtimeLayers, setRuntimeLayers] = useState<PilotRuntimeLayer[] | null>(null);
   const [inspection, setInspection] = useState<PilotInspection | null>(null);
@@ -270,12 +273,10 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
     const element = canvas.current;
     const body = pilotBody.current;
     if (!element || !body) return;
-    const read = () => setCanvasSize({
-      width: element.offsetWidth,
-      height: element.offsetHeight,
-      clientHeight: element.clientHeight,
-      workspaceWidth: body.clientWidth,
-    });
+    const read = () => {
+      const { width, height } = element.getBoundingClientRect();
+      setCanvasSize({ width, height, clientHeight: element.clientHeight, workspaceWidth: body.clientWidth });
+    };
     const resize = new ResizeObserver(read);
     read();
     resize.observe(element);
@@ -301,6 +302,7 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
   const runtimeConfig = useMemo<Omit<PilotRuntimeConfig, 'accent'>>(() => ({
     nodes: Object.fromEntries([...model.nodes].map(([id, node]) => [id, {
       tag: node.tag,
+      interactionStates: editableInteractionStates(node),
       label: node.tag === 'table-rows' ? t('pagePilot.tableRows')
         : ['aria-label', 'label', 'title', 'placeholder', 'id'].map(key => node.attrs.get(key)).find(Boolean),
       style: node.attrs.get('style') ?? '',
@@ -404,6 +406,9 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
       const data = event.data as PilotRuntimeEvent;
       if (data.type === 'ready') initializeRuntime();
       else if (data.type === 'control' && typeof data.held === 'boolean') control(data.held);
+      else if (data.type === 'navigation' && typeof data.state?.back === 'boolean' && typeof data.state.forward === 'boolean') {
+        setNavigation(data.state);
+      }
       else if (data.type === 'selected' && latest.current.active && !activeControl.current && model.nodes.has(data.id)) {
         choose(data.id, false, Array.isArray(data.ancestors) ? data.ancestors.filter(id => model.nodes.has(id)) : undefined);
       }
@@ -417,6 +422,7 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
       } else if (data.type === 'inspection') {
         const value = data.value;
         if (value === null || (value?.id === currentSelection.current && model.nodes.has(value.itemId)
+          && (value.styleState === 'normal' || runtimeConfig.nodes[value.id]?.interactionStates?.includes(value.styleState))
           && Number.isSafeInteger(value.version) && value.version === sentDraft.current.version
           && Array.isArray(value.sortable) && value.sortable.length <= model.nodes.size
           && Array.isArray(value.texts) && Array.isArray(value.attributes) && Array.isArray(value.theme)
@@ -453,6 +459,13 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
       const patch = next.elements[id] ?? {};
       change(patch);
       if (patch.styles && !Object.keys(patch.styles).length) delete patch.styles;
+      if (patch.stateStyles) {
+        for (const state of pilotInteractionStates) {
+          const styles = patch.stateStyles[state];
+          if (styles && !Object.keys(styles).length) delete patch.stateStyles[state];
+        }
+        if (!Object.keys(patch.stateStyles).length) delete patch.stateStyles;
+      }
       if (patch.texts && !Object.keys(patch.texts).length) delete patch.texts;
       if (patch.attributes && !Object.keys(patch.attributes).length) delete patch.attributes;
       if (Object.keys(patch).length) next.elements[id] = patch;
@@ -529,10 +542,12 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
   const fitScale = Math.min(1, available.width / baseViewport.width, available.height / baseViewport.height);
   const scale = manualZoom === null ? fitScale : manualZoom / 100;
   const scaledWidth = baseViewport.width * scale;
-  const clipWidth = manualZoom === null ? Math.min(available.width, scaledWidth) : scaledWidth;
+  const clipWidth = canvasView === 'fill' ? available.width
+    : manualZoom === null ? Math.min(available.width, scaledWidth) : scaledWidth;
   const fixedWidthHeight = clipWidth > available.width ? canvasSize.clientHeight || available.height : available.height;
-  const viewport = canvasView === 'width' ? { ...baseViewport, height: fixedWidthHeight / scale } : baseViewport;
-  const clipHeight = canvasView === 'width' ? fixedWidthHeight
+  const viewport = canvasView === 'fill' ? { width: available.width / scale, height: available.height / scale }
+    : canvasView === 'width' ? { ...baseViewport, height: fixedWidthHeight / scale } : baseViewport;
+  const clipHeight = canvasView === 'fill' ? available.height : canvasView === 'width' ? fixedWidthHeight
     : manualZoom === null ? Math.min(available.height, viewport.height * scale) : viewport.height * scale;
 
   function changeViewport(choice: string, size?: CanvasSize) {
@@ -567,6 +582,15 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
 
   function inspector(node: PilotNode, details: PilotInspection): ReactNode {
     const patch = draft.elements[node.id] ?? {};
+    const { styleState } = details;
+    const interactionStates = runtimeConfig.nodes[node.id]?.interactionStates;
+    const styleEdits = styleState === 'normal' ? patch.styles : patch.stateStyles?.[styleState];
+    function changeStyle(key: StyleKey, value?: string) {
+      editNode(node.id, change => {
+        const styles = styleState === 'normal' ? (change.styles ??= {}) : ((change.stateStyles ??= {})[styleState] ??= {});
+        if (value === undefined) delete styles[key]; else styles[key] = value;
+      });
+    }
     const { itemId, canHide } = details;
     const sortable = details.sortable.filter(id => {
       const peer = model.nodes.get(id);
@@ -637,7 +661,7 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
             if (!field || typeof field.original !== 'string' || typeof field.resolved !== 'string'
               || field.original.length > 4000 || field.resolved.length > 4000) return null;
             const size = key === 'width' || key === 'height';
-            const active = patch.styles?.[key];
+            const active = styleEdits?.[key];
             const originalValue = field.original;
             const value = active ?? originalValue;
             const choices = details.variables.filter(choice => choice && typeof choice.name === 'string' && typeof choice.value === 'string'
@@ -646,16 +670,16 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
             return <ValueField key={key} label={t(styleLabel[key])} value={value} originalValue={originalValue} resolved={field.resolved}
               choices={choices} size={size} fill={size ? field.fill : undefined}
               color={key.includes('color')} changed={active !== undefined}
+              readOnly={field.readOnly === true}
+              interaction={interactionStates ? { state: styleState, available: interactionStates,
+                select: state => post({ type: 'style-state', id: node.id, state }) } : undefined}
               resolveVariableLink={resolveVariableLink}
               onChange={input => {
                 const next = normalizeStyleValue(key, input);
                 if (next === undefined) return false;
-                editNode(node.id, change => {
-                  if (next === originalValue) { if (change.styles) delete change.styles[key]; }
-                  else (change.styles ??= {})[key] = next;
-                });
+                changeStyle(key, next === originalValue ? undefined : next);
                 return true;
-              }} onReset={() => editNode(node.id, change => { if (change.styles) delete change.styles[key]; })} />;
+              }} onReset={() => changeStyle(key)} />;
           })}
         </FieldGroup>}
       </>}
@@ -675,30 +699,38 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
 
   return <section className={styles.pilot} aria-label={t('pagePilot.title')} data-testid="page-edit-pilot"
     data-compact-layers={compactLayers}>
-    <header className={styles.toolbar}>
-      <div className={styles.toolbarTitle}>
-        <strong title={t('pagePilot.title')}>{t('pagePilot.title')}</strong>
-        <span className={styles.controlHint} title={`Ctrl ${t('pagePilot.interact')}`}><kbd>Ctrl</kbd> <span>{t('pagePilot.interact')}</span></span>
+    <header className={`${toolbarStyles.toolbar} ${styles.toolbar}`}>
+      <div className={styles.toolbarStart}>
+        <PageToolbarIcon label={t('pagePilot.pageBack')} disabled={!active || !navigation.back}
+          onClick={() => post({ type: 'navigate', step: -1 })}><RemixIcon name="arrow-left-line" /></PageToolbarIcon>
+        <PageToolbarIcon label={t('pagePilot.pageForward')} disabled={!active || !navigation.forward}
+          onClick={() => post({ type: 'navigate', step: 1 })}><RemixIcon name="arrow-right-line" /></PageToolbarIcon>
+        <span className={`${styles.toolbarDivider} ${styles.controlDivider}`} aria-hidden="true" />
+        <span className={styles.controlHint} title={`${t('pagePilot.hold')} Ctrl ${t('pagePilot.interact')}`}>
+          {t('pagePilot.hold')} <kbd>Ctrl</kbd> <span className={styles.controlInstructions}>{t('pagePilot.interact')}</span>
+        </span>
       </div>
       <CanvasControls view={canvasView} setting={setting} size={viewport} zoom={scale * 100} fit={manualZoom === null}
         onView={changeCanvasView} onChoice={changeViewport} onSize={size => changeViewport('custom', size)} onZoom={setManualZoom} />
       <div className={styles.toolbarActions}>
-        <Button variant="ghost" size="icon" className={styles.layersToggle} aria-label={t('manualEdit.layers')}
+        {compactLayers && <PageToolbarIcon label={t('manualEdit.layers')}
           aria-pressed={layersOpen} onClick={() => setLayersOpen(open => !open)}>
           <RemixIcon name="list-check-2" size={16} />
-        </Button>
-        <Button variant="ghost" aria-pressed={variables} aria-controls={inspectorId}
+        </PageToolbarIcon>}
+        <PageToolbarIcon label={t('pagePilot.variables')} aria-pressed={variables} aria-controls={inspectorId}
           onClick={() => { setVariableVisit(undefined); setVariables(value => !value); }}>
-          <RemixIcon name="palette-line" size={16} /><span>{t('pagePilot.variables')}</span>
-        </Button>
-        <Button variant="ghost" size="icon" aria-label={t('manualEdit.undo')} title={t('manualEdit.undo')}
-          disabled={saving || !history.past.length} onClick={() => travel('undo')}><Undo2 size={16} aria-hidden="true" /></Button>
-        <Button variant="ghost" size="icon" aria-label={t('manualEdit.redo')} title={t('manualEdit.redo')}
-          disabled={saving || !history.future.length} onClick={() => travel('redo')}><Redo2 size={16} aria-hidden="true" /></Button>
-        <Button variant="primary" disabled={!dirty || saving} onClick={() => void save()}>{saving ? t('manualEdit.autosave.saving') : t('common.save')}</Button>
-        <Button variant="ghost" size="icon" disabled={saving} aria-label={t('common.close')} onClick={onClose}>
+          <RemixIcon name="palette-line" size={16} />
+        </PageToolbarIcon>
+        <span className={styles.toolbarDivider} aria-hidden="true" />
+        <PageToolbarIcon label={t('manualEdit.undo')}
+          disabled={saving || !history.past.length} onClick={() => travel('undo')}><Undo2 size={16} aria-hidden="true" /></PageToolbarIcon>
+        <PageToolbarIcon label={t('manualEdit.redo')}
+          disabled={saving || !history.future.length} onClick={() => travel('redo')}><Redo2 size={16} aria-hidden="true" /></PageToolbarIcon>
+        <Button variant="primary" className={toolbarStyles.primary} disabled={!dirty || saving}
+          onClick={() => void save()}>{saving ? t('manualEdit.autosave.saving') : t('common.save')}</Button>
+        <PageToolbarIcon disabled={saving} label={t('common.close')} onClick={onClose}>
           <RemixIcon name="close-line" size={16} />
-        </Button>
+        </PageToolbarIcon>
       </div>
     </header>
     {error && <div role="alert" className={styles.status}>{error}</div>}
@@ -738,7 +770,13 @@ export function PageEditPilot({ active, source, vue, fileName, baseHref, viewpor
       </div>
       <div className={`${styles.dock} ${styles.inspectorDock}`}>
       <aside id={inspectorId} className={styles.inspector} aria-label={t('manualEdit.parameters')} aria-busy={!variables && (runtimeLayers === null || (selected !== '' && !selectedInspection))}>
-        <div className={styles.panelHeader}><h3>{variables ? t('pagePilot.variables') : selectedLabel || t('manualEdit.parameters')}</h3></div>
+        <div className={styles.panelHeader}>
+          {variables && <PageToolbarIcon className={styles.panelBack} label={t('pagePilot.backToProperties')}
+            onClick={() => { setVariableVisit(undefined); setVariables(false); }}>
+            <RemixIcon name="arrow-left-line" size={16} />
+          </PageToolbarIcon>}
+          <h3>{variables ? t('pagePilot.variables') : selectedLabel || t('manualEdit.parameters')}</h3>
+        </div>
         {variables ? <VariablesPanel key={variableVisit?.count ?? 0} model={model} draft={draft} update={update}
           loading={stylesheetsLoading} target={variableVisit?.target} onNavigate={goToVariable} />
           : <div className={styles.panelScroll}>{selectedNode && selectedInspection ? <div key={selectedNode.id}>{inspector(selectedNode, selectedInspection)}</div>

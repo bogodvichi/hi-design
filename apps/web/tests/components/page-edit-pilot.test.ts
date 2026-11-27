@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildSrcdoc } from '../../src/runtime/srcdoc';
 import {
-  createPilotSource, editableTextAttributes, emptyDraft, marker, normalizeStyleValue, pilotVariableTarget,
+  createPilotSource, editableInteractionStates, editableTextAttributes, emptyDraft, marker, normalizeStyleValue, pilotVariableTarget,
   renderPilotSource, renderPilotStylesheets, resolvedTokenValue, validTokenEdit,
 } from '../../src/page-edit-pilot/source';
+import { controlStateSelector, controlStyleAnchor, controlStyleMarker, previewStateSelector } from '../../src/page-edit-pilot/interaction-styles';
 
 describe('page editing pilot source', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -13,6 +14,42 @@ describe('page editing pilot source', () => {
     expect(normalizeStyleValue('width', '0')).toBeUndefined();
     expect(normalizeStyleValue('height', '130%')).toBeUndefined();
     expect(normalizeStyleValue('width', '240px;display:none')).toBeUndefined();
+  });
+
+  it('writes independent control states with a stable anchor and keeps the authored stylesheet intact', () => {
+    vi.stubGlobal('CSS', { supports: () => true });
+    const html = '<html><head><style>.action:hover{color:blue}</style></head><body>'
+      + '<button class="action">Edit</button><button class="action">Other</button><p>Copy</p></body></html>';
+    const initial = createPilotSource(html);
+    const button = [...initial.nodes.values()].find(node => node.tag === 'button')!;
+    expect(editableInteractionStates(button)).toEqual(['hover', 'focus', 'focus-visible', 'active', 'disabled']);
+    expect(editableInteractionStates([...initial.nodes.values()].find(node => node.tag === 'p')!)).toBeUndefined();
+    const updated = renderPilotSource(initial, { ...emptyDraft, elements: {
+      [button.id]: { stateStyles: { hover: { color: 'var(--brand)' }, active: { color: 'green' } } },
+    } });
+    expect(updated).toContain('<style>.action:hover{color:blue}</style>');
+    expect(updated).toContain(`<button class="action" ${controlStyleAnchor}="${button.id}">Edit</button>`);
+    expect(updated).toContain('<button class="action">Other</button>');
+    const anchor = `[${controlStyleAnchor}="${button.id}"]`;
+    expect(updated).toContain(controlStateSelector(anchor, 'hover') + ' {color:var(--brand)!important}');
+    const reopened = createPilotSource(updated);
+    const reopenedButton = [...reopened.nodes.values()].find(node => node.tag === 'button')!;
+    const merged = renderPilotSource(reopened, { ...emptyDraft, elements: {
+      [reopenedButton.id]: { stateStyles: { hover: { 'background-color': 'yellow' }, focus: { color: 'gray' } } },
+    } });
+    expect(merged.split(controlStyleMarker)).toHaveLength(2);
+    expect(merged).toContain(controlStateSelector(anchor, 'hover') + ' {color:var(--brand)!important;background-color:yellow!important}');
+    expect(merged).toContain(controlStateSelector(anchor, 'focus') + ' {color:gray!important}');
+    expect(merged.indexOf(controlStateSelector(anchor, 'focus'))).toBeLessThan(merged.indexOf(controlStateSelector(anchor, 'active')));
+    expect(merged).toContain(`${controlStyleAnchor}="${button.id}"`);
+  });
+
+  it('mirrors state selectors without changing quoted attributes or pseudo-elements', () => {
+    const selector = '[title=":hover"].action:hover:focus-visible::before,button[aria-disabled="true"]';
+    expect(previewStateSelector(selector, 'data-state')).toBe('[title=":hover"].action'
+      + ':is(:hover:not(:where([data-state])),[data-state~="hover"])'
+      + ':is(:focus-visible:not(:where([data-state])),[data-state~="focus-visible"])::before,'
+      + 'button:is([aria-disabled="true"]:not(:where([data-state])),[data-state~="disabled"])');
   });
 
   it('writes changed text and the selected theme declaration into the original source', () => {

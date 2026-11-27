@@ -1,7 +1,10 @@
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '@open-design/contracts';
 import { createPilotLayout } from '../page-edit-pilot/layout';
+import { createPilotPageNavigation } from '../page-edit-pilot/navigation';
+import { controlPreviewMarker, controlStateSelector, previewStateSelector } from '../page-edit-pilot/interaction-styles';
 import {
   pilotNodeMarker, pilotStyleKeys, pilotStyleMarker, pilotTableMarker,
-  type PilotInspection, type PilotRuntimeCommand, type PilotRuntimeConfig, type PilotRuntimeEvent, type PilotRuntimeToken, type PilotTextAttribute,
+  type PilotInspection, type PilotRuntimeCommand, type PilotRuntimeConfig, type PilotRuntimeEvent, type PilotRuntimeToken, type PilotStyleState, type PilotTextAttribute,
 } from '../page-edit-pilot/protocol';
 import type { PilotDraft, PilotElementEdit, PilotOrder, StyleKey } from '../page-edit-pilot/source';
 
@@ -9,6 +12,8 @@ import type { PilotDraft, PilotElementEdit, PilotOrder, StyleKey } from '../page
 function runPilot(
   revision: string, marker: string, sheetMarker: string, tableMarker: string, keys: readonly StyleKey[],
   layout: ReturnType<typeof createPilotLayout>,
+  createNavigation: typeof createPilotPageNavigation, pageIdPattern: RegExp,
+  stateMarker: string, stateSelector: typeof controlStateSelector, previewSelector: typeof previewStateSelector,
 ) {
   const tagged = `[${marker}]`;
   const disabled = ':disabled,[disabled],[aria-disabled="true"],.is-disabled,.disabled';
@@ -29,6 +34,10 @@ function runPilot(
   let active = true;
   let interacting = false;
   let selected = '';
+  let styleState: PilotStyleState = 'normal';
+  let previewControl: HTMLElement | undefined;
+  let stateSheetsDirty = true;
+  const processedSelectors = new WeakMap<CSSStyleRule, { original: string; preview: string }>();
   let selectedElement: HTMLElement | undefined;
   let selectedAncestors: string[] = [];
   let highlighted: HTMLElement | undefined;
@@ -56,9 +65,39 @@ function runPilot(
   const declarations = new Map<string, CSSStyleDeclaration>();
   let documentStyle: HTMLStyleElement | undefined;
   let projectionStyle: HTMLStyleElement | undefined;
+  let interactionStyle: HTMLStyleElement | undefined;
 
   function send(data: PilotRuntimeEvent) {
     parent.postMessage({ ...data, channel: 'od:page-pilot', revision }, '*');
+  }
+  const navigation = createNavigation(pageIdPattern, state => send({ type: 'navigation', state }));
+
+  function synchronizeInteractionStyles(el?: HTMLElement) {
+    const control = active && !interacting && config!.nodes[selected]?.interactionStates ? el : undefined;
+    if (previewControl !== control) previewControl?.removeAttribute(stateMarker);
+    previewControl = control;
+    if (!control) return;
+    if (stateSheetsDirty) {
+      stateSheetsDirty = false;
+      inspectBaseline = undefined;
+      function visit(rules: CSSRuleList) {
+        for (const rule of rules) {
+          if (rule instanceof CSSStyleRule && processedSelectors.get(rule)?.preview !== rule.selectorText) {
+            const original = rule.selectorText;
+            const selector = previewSelector(original, stateMarker);
+            if (selector !== original) rule.selectorText = selector;
+            processedSelectors.set(rule, { original, preview: rule.selectorText });
+          }
+          if ('cssRules' in rule) visit((rule as CSSGroupingRule).cssRules);
+        }
+      }
+      for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) {
+        if (sheet === documentStyle?.sheet || sheet === interactionStyle?.sheet) continue;
+        try { visit(sheet.cssRules); } catch { /* cross-origin stylesheets cannot be inspected */ }
+      }
+    }
+    const force = styleState === 'focus-visible' ? 'focus focus-visible' : styleState === 'active' ? 'hover active' : styleState;
+    if (control.getAttribute(stateMarker) !== force) control.setAttribute(stateMarker, force);
   }
 
   function refreshIndex() {
@@ -71,7 +110,11 @@ function runPilot(
     const nextHosts = new Map<string, HTMLElement[]>();
     const duplicate = new Set<string>();
     const checkedOverlays = new Map<Element, boolean>();
+    const activePages = document.querySelectorAll('[data-od-page-id][data-od-page-active]');
+    const activePage = activePages.length === 1 ? activePages[0] : undefined;
     function visible(el: HTMLElement): boolean {
+      const page = activePage && el.closest('[data-od-page-id]');
+      if (page && page !== activePage) return false;
       const parent = el.closest(overlay);
       if (!parent) return true;
       let visible = checkedOverlays.get(parent);
@@ -270,7 +313,7 @@ function runPilot(
           const group = rule as CSSGroupingRule;
           visit(group.cssRules, [...path, normalized(group.cssText.split('{', 1)[0] ?? '')]);
         }
-        if (rule instanceof CSSStyleRule && normalized(rule.selectorText) === selector
+        if (rule instanceof CSSStyleRule && normalized(processedSelectors.get(rule)?.original ?? rule.selectorText) === selector
           && context.join('|') === path.join('|') && rule.style.getPropertyValue(token.name)
           && (rule.style.getPropertyPriority(token.name) === 'important') === token.important) {
           found = rule.style;
@@ -307,6 +350,7 @@ function runPilot(
 
   function applyDraft() {
     const rules: string[] = [];
+    const interactionRules: string[] = [];
     for (const id of new Set([...Object.keys(previous.elements), ...Object.keys(draft.elements)])) {
       const node = config!.nodes[id];
       if (!node) continue;
@@ -319,8 +363,25 @@ function runPilot(
             ? [key + ':' + value + '!important'] : []);
         if (declarations.length) rules.push(node.projectionSelector + '{' + declarations.join(';') + '}');
       }
+      const states = draft.elements[id]?.stateStyles;
+      if (states) for (const state of node.interactionStates ?? []) {
+        const declarations = keys.flatMap(key => {
+          const value = states[state]?.[key];
+          return value && CSS.supports(key, value) ? [key + ':' + value + '!important'] : [];
+        });
+        if (declarations.length) {
+          const selector = stateSelector('[' + marker + '="' + id + '"]', state);
+          interactionRules.push(previewSelector(selector, stateMarker) + '{' + declarations.join(';') + '}');
+        }
+      }
     }
     if (projectionStyle && projectionStyle.textContent !== rules.join('\n')) projectionStyle.textContent = rules.join('\n');
+    if (!interactionStyle && interactionRules.length) {
+      interactionStyle = document.createElement('style');
+      document.body.append(interactionStyle);
+    }
+    const interactionCss = interactionRules.join('\n');
+    if (interactionStyle && interactionStyle.textContent !== interactionCss) interactionStyle.textContent = interactionCss;
     for (const id of new Set([...Object.keys(previous.tokens), ...Object.keys(draft.tokens)])) {
       const token = config!.tokens[id];
       if (token) {
@@ -357,20 +418,21 @@ function runPilot(
       const size = key === 'width' || key === 'height';
       if ((size && (node.projection || !layout.supportsSize(el, key))) || (el.matches('img') && (key === 'color' || key === 'font-size'))) continue;
       if (!inspectBaseline.fields[key]) {
-        const projectedSheet = node.projection ? projectionStyle?.sheet : undefined;
-        if (projectedSheet) projectedSheet.disabled = true;
+        const draftSheet = node.projection ? projectionStyle?.sheet : interactionStyle?.sheet;
+        if (draftSheet) draftSheet.disabled = true;
         try {
           const target = node.tag === 'table-rows' ? (el.firstElementChild as HTMLElement | null) ?? el : el;
           const original = layout.originalStyleValue(target, sourceStyles.get(id) ?? el, key, !node.projection && draft.elements[id]?.styles?.[key] !== undefined);
           inspectBaseline.fields[key] = { original, resolved: '', fill: size ? layout.fillDimension(key, el) : undefined };
         } finally {
-          if (projectedSheet) projectedSheet.disabled = false;
+          if (draftSheet) draftSheet.disabled = false;
         }
       }
       const computed = getComputedStyle(el);
       const resolved = node.tag === 'table-rows' && key === 'background-color'
         ? getComputedStyle(el.firstElementChild ?? el).getPropertyValue(key).trim() : computed.getPropertyValue(key).trim();
-      fields[key] = { ...inspectBaseline.fields[key]!, resolved };
+      const readOnly = styleState !== 'normal' && sourceStyles.get(id)?.style.getPropertyPriority(key) === 'important';
+      fields[key] = { ...inspectBaseline.fields[key]!, resolved, readOnly };
     }
     const computed = getComputedStyle(el);
     const names = new Set(Object.values(config!.tokens).map(token => token.name));
@@ -387,7 +449,7 @@ function runPilot(
     theme.push(computed.colorScheme, matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     const attributeHost = node.projection ? hosts.get(id)?.[0] : el;
     return {
-      id, itemId, sortable, canHide, fields, version,
+      id, itemId, sortable, canHide, fields, version, styleState,
       texts: node.texts.filter(({ key, value }) => textSlot(el, key, value)).map(({ key }) => key),
       attributes: attributeHost ? (Object.keys(node.attributes) as PilotTextAttribute[]).filter(key => attributeTarget(attributeHost, node.tag, key)) : [],
       theme,
@@ -470,6 +532,7 @@ function runPilot(
     }
     const el = selectedElement?.isConnected && hitId(selectedElement) === selected && indexed.has(selected)
       ? selectedElement : indexed.get(selected);
+    synchronizeInteractionStyles(el);
     const nextHighlight = active && !interacting ? el : undefined;
     if (highlighted !== nextHighlight) {
       highlighted?.removeAttribute(selectedAttr);
@@ -500,6 +563,7 @@ function runPilot(
   }
 
   function select(id: string, scroll = false) {
+    if (selected !== id) styleState = 'normal';
     if (selected !== id || scroll) selectedElement = undefined;
     selected = id;
     inspectionDirty = true;
@@ -567,6 +631,12 @@ function runPilot(
     let relevant = false;
     for (const record of records) {
       if (record.type === 'childList') {
+        if (record.target !== interactionStyle && record.target !== documentStyle && record.target !== projectionStyle
+          && (record.target instanceof HTMLStyleElement || [...record.addedNodes].some(node =>
+            node instanceof HTMLStyleElement || node instanceof HTMLLinkElement && node.rel === 'stylesheet'))) {
+          stateSheetsDirty = true;
+          relevant = true;
+        }
         if ([...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element
           && (node.matches(tagged) || node.querySelector(tagged) || (record.target instanceof Element
             && record.target.closest('[' + tableMarker + ']'))))) {
@@ -582,7 +652,8 @@ function runPilot(
           reapply = true;
           relevant = true;
         }
-      } else if (record.attributeName === marker || (record.target instanceof Element && record.target.matches(overlay)
+      } else if (record.attributeName === marker || record.attributeName === 'data-od-page-id'
+        || record.attributeName === 'data-od-page-active' || (record.target instanceof Element && record.target.matches(overlay)
         && (record.attributeName !== 'style' || /(?:^|;)\s*display:\s*none\b/i.test(record.oldValue ?? '')
           !== /(?:^|;)\s*display:\s*none\b/i.test(record.target.getAttribute('style') ?? '')))) {
         indexDirty = true;
@@ -605,6 +676,14 @@ function runPilot(
   }
   window.addEventListener('resize', invalidateInspection);
   window.addEventListener('load', invalidateInspection, { once: true });
+  window.addEventListener('load', event => {
+    if (event.target instanceof HTMLLinkElement && event.target.rel === 'stylesheet') {
+      stateSheetsDirty = true;
+      invalidateInspection();
+    }
+  }, true);
+  document.addEventListener('od:preview-page-change', invalidateInspection);
+  window.addEventListener('hashchange', invalidateInspection);
   document.addEventListener('DOMContentLoaded', schedule, { once: true });
 
   window.addEventListener('message', event => {
@@ -626,10 +705,12 @@ function runPilot(
       const probe = document.createElement('div').style;
       probe.color = config.accent;
       documentStyle.textContent = `html[${editAttr}] ${tagged}:is(${disabled}){pointer-events:auto!important}
+        [${stateMarker}]{transition:none!important}
         html[${editAttr}] [${selectedAttr}]{outline:2px solid ${probe.color || 'Highlight'}!important;outline-offset:-2px!important}`;
       observer.observe(document.documentElement, {
         subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true,
-        attributeFilter: [marker, 'class', 'style', 'hidden', 'open', 'data-theme', 'data-hui-theme-scope', 'data-color-scheme', 'data-color-mode'],
+        attributeFilter: [marker, 'class', 'style', 'hidden', 'open', 'data-od-page-id', 'data-od-page-active',
+          'data-theme', 'data-hui-theme-scope', 'data-color-scheme', 'data-color-mode'],
       });
       indexDirty = true;
       updateMode();
@@ -645,6 +726,13 @@ function runPilot(
       updateLayers = true;
       schedule();
     }
+    else if (data.type === 'navigate' && active && (data.step === -1 || data.step === 1)) void navigation.go(data.step);
+    else if (data.type === 'style-state' && data.id === selected
+      && (data.state === 'normal' || config?.nodes[selected]?.interactionStates?.includes(data.state))) {
+      styleState = data.state;
+      stateSheetsDirty = true;
+      invalidateInspection();
+    }
     else if (data.type === 'mode') {
       active = data.active;
       interacting = data.interacting;
@@ -658,5 +746,8 @@ export function buildPagePilotRuntimeBridge(revision: string) {
   const json = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c');
   const marker = json(pilotNodeMarker);
   // The TS test runner can preserve function names via an outer helper.
-  return `<script data-od-page-pilot-bridge>(function(){const __name=(fn)=>fn;(${runPilot.toString()})(${json(revision)},${marker},${json(pilotStyleMarker)},${json(pilotTableMarker)},${json(pilotStyleKeys)},(${createPilotLayout.toString()})(${marker}));})();</script>`;
+  return `<script data-od-page-pilot-bridge>(function(){const __name=(fn)=>fn;(${runPilot.toString()})(
+    ${json(revision)},${marker},${json(pilotStyleMarker)},${json(pilotTableMarker)},${json(pilotStyleKeys)},
+    (${createPilotLayout.toString()})(${marker}),(${createPilotPageNavigation.toString()}),${PREVIEW_COMMENT_PAGE_ID_PATTERN},
+    ${json(controlPreviewMarker)},(${controlStateSelector.toString()}),(${previewStateSelector.toString()}));})();</script>`;
 }

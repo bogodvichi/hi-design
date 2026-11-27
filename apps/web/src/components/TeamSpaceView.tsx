@@ -142,6 +142,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
   const [libraryActionsEl, setLibraryActionsEl] = useState<HTMLDivElement | null>(null);
   const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
+  const [overviewCommentActionsEl, setOverviewCommentActionsEl] = useState<HTMLDivElement | null>(null);
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
   const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
@@ -598,13 +599,15 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
         {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
+            <div ref={setOverviewCommentActionsEl} />
             <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
               onClick={() => {
                 if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
                 else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
               }}><RemixIcon name="draft-line" size={16} /></Button>
             {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
-              key={`review-${teamId}`} open overviewWorkspaceId={teamId} onClose={() => setReviewWorkspaceId(null)} />}
+              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
+              onClose={() => setReviewWorkspaceId(null)} />}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button
@@ -639,6 +642,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               : styles.deliverablesSurface}
           >
             {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
+              commentActionsTarget={deliverablesFullscreen ? null : overviewCommentActionsEl}
               onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
               onOpenSource={(taskId, name, file) => {
                 if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;

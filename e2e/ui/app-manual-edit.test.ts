@@ -46,12 +46,26 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   <details><summary>Details</summary><p>Editable detail</p></details>
   <section aria-label="Layer branch"><div><div><div><p>Deep layer</p></div></div></div></section>
   <p style="color:var(--brand-text)">Token example</p>
+  <section data-od-page-id="overview" data-od-page-active>
+    <button type="button" onclick="window.odShowPage('detail')">Open prototype detail</button>
+  </section>
+  <section data-od-page-id="detail" hidden><p>Prototype detail</p></section>
   <button type="button" onclick="document.querySelector('dialog').showModal()">Open overlay</button>
   <dialog><p>Overlay copy</p><button type="button" onclick="this.closest('dialog').close()">Close overlay</button></dialog>
   <canvas id="trend-chart" width="80" height="24" aria-label="Attendance trend"></canvas>
   <p id="late-content" hidden>Loading example</p>
   <img src="refresh-gate.svg" alt="" hidden>
   <script>
+    window.odShowPage = function (id) {
+      const target = Array.from(document.querySelectorAll('[data-od-page-id]')).find(page => page.dataset.odPageId === id);
+      if (!target) return false;
+      for (const page of document.querySelectorAll('[data-od-page-id]')) {
+        page.hidden = page !== target;
+        page.toggleAttribute('data-od-page-active', page === target);
+      }
+      document.dispatchEvent(new Event('od:preview-page-change'));
+      return true;
+    };
     const chart = document.querySelector('#trend-chart');
     const paint = color => {
       const ctx = chart.getContext('2d');
@@ -133,6 +147,36 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await expect(size).toHaveCount(0);
   await expect.poll(canvasHorizontalOverflow).toBe(0);
   await expectNoOuterHorizontalOverflow();
+  for (const percent of [50, 150]) {
+    await chooseZoom(`${percent}%`);
+    await expect.poll(() => iframe.evaluate((element, scale) => {
+      const canvas = element.closest('[data-canvas-view]')!;
+      const region = canvas.getBoundingClientRect();
+      const box = element.getBoundingClientRect();
+      return Math.max(Math.abs(box.width - region.width), Math.abs(box.height - region.height),
+        Math.abs((element as HTMLIFrameElement).offsetWidth * scale - region.width),
+        canvas.scrollWidth - canvas.clientWidth, canvas.scrollHeight - canvas.clientHeight);
+    }, percent / 100)).toBeLessThanOrEqual(1);
+  }
+  const pageBack = header.getByRole('button', { name: 'Go back in prototype' });
+  const pageForward = header.getByRole('button', { name: 'Go forward in prototype' });
+  await expect(pageBack).toBeDisabled();
+  await expect(pageForward).toBeDisabled();
+  await expect(pageBack).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await page.keyboard.down('Control');
+  try {
+    await runtime.getByRole('button', { name: 'Open prototype detail' }).click();
+  } finally {
+    await page.keyboard.up('Control');
+  }
+  await expect(runtime.getByText('Prototype detail', { exact: true })).toBeVisible();
+  await pageBack.click();
+  await expect(runtime.getByRole('button', { name: 'Open prototype detail' })).toBeVisible();
+  await pageForward.click();
+  await expect(runtime.getByText('Prototype detail', { exact: true })).toBeVisible();
+  await pageBack.click();
+  await expect(runtime.getByRole('button', { name: 'Open prototype detail' })).toBeVisible();
+  await expect(runtime.locator('html')).toHaveAttribute('data-paint-check', 'existing-document');
   await ratioView.click();
   await expect(ratioView).toHaveAttribute('aria-selected', 'true');
   await expect(size).toHaveValue('original');
@@ -286,6 +330,8 @@ h1 { font-size: clamp(30px, 4.6vw, 52px); }
   await expect(editor.getByRole('searchbox', { name: 'Search variables' })).toHaveValue('--brand-text');
   await inspector.getByRole('button', { name: 'Go to variable --brand-primary' }).click();
   await expect(editor.getByRole('searchbox', { name: 'Search variables' })).toHaveValue('--brand-primary');
+  await inspector.getByRole('button', { name: 'Back to properties' }).click();
+  await expect(inspector.getByRole('heading')).toHaveText('Token example');
   await disabled.scrollIntoViewIfNeeded();
   const disabledBounds = (await disabled.boundingBox())!;
   await page.mouse.click(disabledBounds.x + disabledBounds.width / 2, disabledBounds.y + disabledBounds.height / 2);

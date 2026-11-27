@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, nativeTheme, session, shell, webFrameMain } from "electron";
 import type { WebFrameMain } from "electron";
+import { DESIGN_BROWSER_PARTITION } from "@open-design/host";
 import {
   DESKTOP_UPDATE_CHANNELS,
   DESKTOP_UPDATE_MODES,
@@ -320,7 +321,6 @@ const summarizeExpression = (expression: string): Record<string, unknown> => ({
 const MAX_CONSOLE_ENTRIES = 200;
 const UPDATER_STATUS_EVENT = "od:update:status-changed";
 const UPDATER_OPEN_DIALOG_EVENT = "od:update:open-dialog";
-const DESIGN_BROWSER_PARTITION = "persist:hi-design-team-design-browser";
 const FEDERATED_TOOLS_PARTITION = "persist:hi-design-team-federated-tools";
 const UPDATER_IPC_CHANNELS = [
   "od:update:status",

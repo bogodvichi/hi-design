@@ -2749,20 +2749,23 @@ export async function fetchPreviewComments(
   projectId: string,
   conversationId: string,
   workspaceContext?: WorkspaceCollabContext | null,
+  options?: { throwOnError?: boolean },
 ): Promise<PreviewComment[]> {
   try {
     const resp = await fetch(
       `/api/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/comments`,
       {
+        cache: 'no-store',
         headers: workspaceContext
           ? workspaceProjectHeaders(workspaceContext)
           : undefined,
       },
     );
-    if (!resp.ok) return [];
+    if (!resp.ok) throw new Error(`Preview comments request failed (${resp.status})`);
     const json = (await resp.json()) as { comments: PreviewComment[] };
     return json.comments ?? [];
-  } catch {
+  } catch (error) {
+    if (options?.throwOnError) throw error;
     return [];
   }
 }

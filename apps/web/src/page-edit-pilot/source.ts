@@ -2,9 +2,10 @@ import { parse, type DefaultTreeAdapterTypes as Html } from 'parse5';
 import { parse as parseCss, generate as generateCss } from 'css-tree';
 import type { PagePilotVuePreview } from '@open-design/contracts';
 import {
-  pilotNodeMarker, pilotProjectedStyleKeys, pilotStyleKeys, pilotStyleMarker, pilotTableColumnPrefix, pilotTableMarker,
-  type PilotTableProjection, type PilotTextAttribute,
+  pilotInteractionStates, pilotNodeMarker, pilotProjectedStyleKeys, pilotStyleKeys, pilotStyleMarker, pilotTableColumnPrefix, pilotTableMarker,
+  type PilotInteractionState, type PilotTableProjection, type PilotTextAttribute,
 } from './protocol';
+import { controlStateSelector, controlStyleAnchor, controlStyleMarker } from './interaction-styles';
 
 export const marker = pilotNodeMarker;
 export const styleKeys = pilotStyleKeys;
@@ -69,6 +70,7 @@ export type PilotTheme = {
 export type PilotStylesheet = { filePath: string; text: string; hrefs?: string[] };
 type ProjectedStyles = Partial<Record<typeof pilotProjectedStyleKeys[number], string>>;
 type TableStyle = { range: Range; rules: Map<string, ProjectedStyles> };
+type ControlStyles = { range: Range; rules: Map<string, string> };
 export type PilotSource = {
   source: string;
   nodes: ReadonlyMap<string, PilotNode>;
@@ -77,10 +79,12 @@ export type PilotSource = {
   stylesheetRefs: string[];
   stylesheets: readonly PilotStylesheet[];
   tableStyles?: ReadonlyMap<string, TableStyle>;
+  controlStyles?: ControlStyles;
   headEnd?: number;
 };
 export type PilotElementEdit = {
   styles?: Partial<Record<StyleKey, string>>;
+  stateStyles?: Partial<Record<PilotInteractionState, Partial<Record<StyleKey, string>>>>;
   texts?: Record<number, string>;
   attributes?: Partial<Record<PilotTextAttribute, string>>;
   hidden?: boolean;
@@ -94,6 +98,28 @@ export type PilotDraft = {
   orders: Record<string, PilotOrder>;
 };
 export const emptyDraft: PilotDraft = { elements: {}, tokens: {}, orders: {} };
+
+const disabledStateTags = new Set(['button', 'input', 'select', 'textarea', 'el-button']);
+const interactiveRoles = new Set('button link tab menuitem checkbox radio switch option combobox textbox slider'.split(' '));
+
+export function editableInteractionStates(node: PilotNode): readonly PilotInteractionState[] | undefined {
+  if (node.boundStyle || node.projection || (node.tag === 'input' && node.attrs.get('type')?.toLowerCase() === 'hidden')) return;
+  if (disabledStateTags.has(node.tag) || interactiveRoles.has(node.attrs.get('role') ?? '')) return pilotInteractionStates;
+  if (node.tag === 'summary' || node.tag === 'a' && ['href', ':href', 'v-bind:href'].some(name => node.attrs.has(name))) {
+    return node.attrs.has('aria-disabled') ? pilotInteractionStates : pilotInteractionStates.filter(state => state !== 'disabled');
+  }
+}
+
+function readControlStyles(source: string, range: Range): ControlStyles {
+  const rules = new Map<string, string>();
+  const ast = parseCss(source.slice(range.startOffset, range.endOffset)) as CssNode;
+  ast.children?.forEach(rule => {
+    if (rule.type === 'Rule' && rule.prelude && rule.block) {
+      rules.set(generateCss(rule.prelude), generateCss(rule.block).slice(1, -1));
+    }
+  });
+  return { range, rules };
+}
 
 export function editableTextAttributes(node: PilotNode): Partial<Record<PilotTextAttribute, string>> {
   const { tag, attrs } = node;
@@ -302,6 +328,7 @@ export function createPilotSource(source: string, stylesheets: readonly PilotSty
   const doc = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: false });
   const nodes = new Map<string, PilotNode>();
   const tableStyles = new Map<string, TableStyle>();
+  let controlStyles: ControlStyles | undefined;
   const reservedAnchors = new Set<string>();
   const reservedColumns = new Set<string>();
   let headEnd: number | undefined;
@@ -338,7 +365,9 @@ export function createPilotSource(source: string, stylesheets: readonly PilotSty
       if (node.tagName === 'style' && loc?.startTag && loc.endTag) {
         const text = source.slice(loc.startTag.endOffset, loc.endTag.startOffset);
         const tableAnchor = attrs.get(tableStyleMarker);
-        if (tableAnchor) {
+        if (attrs.has(controlStyleMarker)) {
+          controlStyles = readControlStyles(source, { startOffset: loc.startTag.endOffset, endOffset: loc.endTag.startOffset });
+        } else if (tableAnchor) {
           const rules = new Map<string, ProjectedStyles>();
           const ast = parseCss(text) as CssNode;
           ast.children?.forEach(rule => {
@@ -404,7 +433,7 @@ export function createPilotSource(source: string, stylesheets: readonly PilotSty
   }
   const themes = tokenThemes(tokens);
   const editable = new Map(themes.flatMap(theme => theme.tokens.map(token => [token.id, token] as const)));
-  return { source, nodes, tokens: [...editable.values()], themes, stylesheetRefs: [...stylesheetRefs], stylesheets, tableStyles, headEnd };
+  return { source, nodes, tokens: [...editable.values()], themes, stylesheetRefs: [...stylesheetRefs], stylesheets, tableStyles, controlStyles, headEnd };
 }
 
 export function addPilotVueSources(fileName: string, html: PilotSource, vue?: PagePilotVuePreview | null) {
@@ -418,9 +447,17 @@ export function addPilotVueSources(fileName: string, html: PilotSource, vue?: Pa
       attrs: new Map(attrs.map(({ name, value }) => [name, value])),
       location: { ...range, startTag, ...(endTag ? { endTag } : {}), attrs: Object.fromEntries(attrs.map(({ name, range }) => [name, range])) },
     }]));
-    const componentTokens = globalStyles.flatMap(({ sheet, range: { startOffset, endOffset } }) =>
-      findTokens(source.slice(startOffset, endOffset), startOffset).map(token => ({ ...token, sheet, id: `${filePath}:${token.id}` })));
-    files.set(filePath, { source, nodes: componentNodes, tokens: componentTokens, stylesheets: [], stylesheetRefs: [], themes: [] });
+    let controlStyles: ControlStyles | undefined;
+    const componentTokens = globalStyles.flatMap(({ sheet, range }) => {
+      const { startOffset, endOffset } = range;
+      const opening = source.slice(source.lastIndexOf('<style', startOffset), startOffset);
+      if (opening.startsWith('<style') && opening.includes(controlStyleMarker)) {
+        controlStyles = readControlStyles(source, range);
+        return [];
+      }
+      return findTokens(source.slice(startOffset, endOffset), startOffset).map(token => ({ ...token, sheet, id: `${filePath}:${token.id}` }));
+    });
+    files.set(filePath, { source, nodes: componentNodes, tokens: componentTokens, stylesheets: [], stylesheetRefs: [], themes: [], controlStyles });
     for (const [id, node] of componentNodes) combined.set(id, node);
     tokens.push(...componentTokens.map(token => ({ ...token, filePath })));
   }
@@ -498,6 +535,8 @@ function applyRange(source: string, edits: Replacement[], start = 0, end = sourc
 export function renderPilotSource(model: PilotSource, draft: PilotDraft, annotate = false): string {
   const { source, nodes, tokens } = model;
   let edits: Replacement[] = [];
+  let controlRules: Map<string, string> | undefined;
+  const controlAnchors = new Set([...nodes.values()].map(node => node.attrs.get(controlStyleAnchor)).filter(Boolean));
   const activeTables = new Map<string, PilotTableProjection>();
   const tableEdits = new Map<string, TableStyle['rules']>();
   for (const node of nodes.values()) {
@@ -544,6 +583,32 @@ export function renderPilotSource(model: PilotSource, draft: PilotDraft, annotat
       }
     }
     if (change) {
+      if (change.stateStyles) for (const state of editableInteractionStates(node) ?? []) {
+        const styles = change.stateStyles[state];
+        if (!styles) continue;
+        const updates = styleKeys.flatMap(key => {
+          const input = styles[key];
+          const value = input === undefined ? undefined : normalizeStyleValue(key, input);
+          return value === undefined ? [] : [[key, key + ':' + value + '!important'] as const];
+        });
+        if (!updates.length) continue;
+        let anchor = attributes[controlStyleAnchor] ?? node.attrs.get(controlStyleAnchor);
+        if (!anchor || !/^[a-z\d-]+$/.test(anchor)) {
+          anchor = node.id;
+          while (controlAnchors.has(anchor)) anchor += 'x';
+          controlAnchors.add(anchor);
+          attributes[controlStyleAnchor] = anchor;
+        }
+        const selector = controlStateSelector(`[${controlStyleAnchor}="${anchor}"]`, state);
+        controlRules ??= new Map(model.controlStyles?.rules);
+        const declarations = new Map<string, string>();
+        const previous = controlRules.get(selector);
+        if (previous) (parseCss(previous, { context: 'declarationList' }) as CssNode).children?.forEach(declaration => {
+          if (declaration.property) declarations.set(declaration.property, generateCss(declaration));
+        });
+        for (const [key, value] of updates) declarations.set(key, value);
+        controlRules.set(selector, [...declarations.values()].join(';'));
+      }
       if (!node.projection && !node.boundStyle && (change.styles || (change.hidden && !node.conditional))) {
         const style = document.createElement('div').style;
         style.cssText = node.attrs.get('style') ?? '';
@@ -579,6 +644,15 @@ export function renderPilotSource(model: PilotSource, draft: PilotDraft, annotat
     }
   }
   edits.push(...tokenReplacements(tokens, draft.tokens));
+  if (controlRules) {
+    const order = (selector: string) => pilotInteractionStates.findIndex(state => selector.endsWith(controlStateSelector('', state)));
+    const code = [...controlRules].sort(([a], [b]) => order(a) - order(b))
+      .map(([selector, declarations]) => `${selector} {${declarations}}`).join('\n');
+    const at = model.headEnd ?? source.length;
+    const existing = model.controlStyles;
+    edits.push({ ...(existing?.range ?? { startOffset: at, endOffset: at }),
+      value: existing ? `\n${code}\n` : `\n<style ${controlStyleMarker}>\n${code}\n</style>\n` });
+  }
 
   // Inner groups are resolved first so swapping outer cards carries their edits with them.
   const orders = Object.values(draft.orders).sort((a, b) =>

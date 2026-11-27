@@ -14,7 +14,7 @@ interface FileViewerCommentButtonProps extends ButtonHTMLAttributes<HTMLButtonEl
 export const FileViewerCommentButton = forwardRef<HTMLButtonElement, FileViewerCommentButtonProps>(
   function FileViewerCommentButton({ count, active = false, tooltip, className = '', onClick, ...props }, ref) {
     const t = useT();
-    const label = t('chat.tabComments');
+    const label = props['aria-label'] ?? t('chat.tabComments');
     const actionLabel = tooltip ?? t(active ? 'fileViewer.closeComments' : 'fileViewer.openComments');
     return (
       <button

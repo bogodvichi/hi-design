@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
 import { RemixIcon } from '../components/RemixIcon';
 import { variableBinding } from './source';
+import type { PilotInteractionState, PilotStyleState } from './protocol';
 import styles from './PageEditPilot.module.css';
 
 type Mode = 'direct' | 'variable' | 'auto' | 'fit' | 'fill';
@@ -111,11 +112,13 @@ function hexColor(value: string) {
   return rgb ? '#' + rgb.slice(1, 4).map(channel => Number(channel).toString(16).padStart(2, '0')).join('') : '#000000';
 }
 
-export function ValueField({ label, value, originalValue, resolved, choices, excludeVariable, size, fill, color, changed, onChange, onReset, resolveVariableLink }: {
+export function ValueField({ label, value, originalValue, resolved, choices, excludeVariable, size, fill, color, changed, onChange, onReset, resolveVariableLink, interaction, readOnly }: {
   label: string; value: string; originalValue: string; resolved?: string; choices: Choice[]; size?: boolean; fill?: string; color?: boolean;
   excludeVariable?: string;
   changed: boolean; onChange: (value: string) => boolean; onReset: () => void;
   resolveVariableLink: (name: string) => (() => void) | undefined;
+  interaction?: { state: PilotStyleState; available: readonly PilotInteractionState[]; select: (state: PilotStyleState) => void };
+  readOnly?: boolean;
 }) {
   const t = useT();
   const binding = variableBinding(value);
@@ -143,14 +146,24 @@ export function ValueField({ label, value, originalValue, resolved, choices, exc
     setInput(directValue);
     setRequested(null);
     setInvalid(false);
-  }, [value, directValue]);
+  }, [value, directValue, interaction?.state]);
 
   function assign(next: string) {
     setInvalid(!onChange(next));
   }
   return <div className={styles.field}>
     <div className={styles.fieldHeading}>
-      <span>{label}</span>
+      <div className={styles.fieldLabel}>
+        <span>{label}</span>
+        {interaction && <Select className={styles.interactionState} aria-label={t('pagePilot.styleState', { label })}
+          value={interaction.state} onChange={event => {
+            const state = event.target.value as PilotStyleState;
+            if (state === 'normal' || interaction.available.includes(state)) interaction.select(state);
+          }}>
+          <option value="normal">normal</option>
+          {interaction.available.map(state => <option key={state} value={state}>{state}</option>)}
+        </Select>}
+      </div>
       <div className={styles.fieldActions}>
         {currentName && openCurrent && <FieldAction icon="external-link-line"
           label={t('pagePilot.goToVariable', { name: currentName })} onClick={openCurrent} />}
@@ -160,7 +173,7 @@ export function ValueField({ label, value, originalValue, resolved, choices, exc
           onClick={() => { if (changed) onReset(); setRequested(null); setInput(directValue); setInvalid(false); }} />}
       </div>
     </div>
-    <div className={styles.valueRow} data-mode={mode}>
+    <fieldset className={styles.valueRow} data-mode={mode} disabled={readOnly}>
       <Select aria-label={t('pagePilot.valueMode', { label })} value={mode} onChange={event => {
         const selected = event.target.value as Mode;
         setInvalid(false);
@@ -185,7 +198,7 @@ export function ValueField({ label, value, originalValue, resolved, choices, exc
           }}
           onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); }} />
       </div> : <output className={styles.computed} aria-label={label}>{resolved}</output>}
-    </div>
+    </fieldset>
     {mode === 'direct' && /^(?:clamp|calc|min|max)\(/i.test(value) && resolved && resolved !== value
       && <span className={styles.hint}>{t('pagePilot.resolvedValue', { value: resolved })}</span>}
     {invalid && <span role="alert" className={styles.error}>{t('feedback.styleInvalid')}</span>}

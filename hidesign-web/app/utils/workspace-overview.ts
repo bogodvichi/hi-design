@@ -6,6 +6,9 @@ import { posix } from 'node:path';
 import type { Application, Context } from 'egg';
 import type { Knex } from 'knex';
 import {
+  isWorkspaceOverviewReviewType,
+  overviewReviewMatchesFile,
+  overviewReviewUsesSingleFile,
   validOverviewPath,
   workspaceOverviewPreparedHtmlPath,
   type WorkspaceOverviewFileKind,
@@ -18,7 +21,8 @@ import {
 import { validWorkspaceLibraryName } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { injectOverviewReviewBridge, overviewAssetKey, overviewPreviewData, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
-import { buildOverviewReviewArchive, ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
+import { ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
+import { buildOverviewReviewManuscript } from './workspace-overview-review-manuscript.ts';
 
 const require = createRequire(import.meta.url);
 const { createKnex } = require('./knex.js');
@@ -392,6 +396,12 @@ export function registerWorkspaceOverviewRoutes(
       ctx.status = 204;
       return;
     }
+    const reviewType = ctx.query?.reviewType ?? '12';
+    const referenceId = ctx.query?.referenceId;
+    if (!isWorkspaceOverviewReviewType(reviewType)
+      || (referenceId !== undefined && (!overviewReviewUsesSingleFile(reviewType) || !isId(referenceId)))) {
+      fail(400, 'INVALID_REQUEST');
+    }
     const snapshot = await db.transaction(async trx => {
       const { revision, items } = await overviewStore(trx, workspaceId).load();
       const catalog = overviewCatalog(trx, workspaceId);
@@ -404,7 +414,7 @@ export function registerWorkspaceOverviewRoutes(
         const task = tasks.find(row => row.resource_id === binding.resourceId);
         const version = heads.get(binding.resourceId);
         const result = task && version && await catalog.resolve(task, binding, version).catch(() => undefined);
-        if (!result && /\.html?$/i.test(binding.path)) {
+        if (!result && (!referenceId || item.id === referenceId) && overviewReviewMatchesFile(reviewType, binding.path)) {
           fail(409, `缺少评审文件：${task?.project_id ?? binding.resourceId}/${binding.path}`);
         }
         if (task && result) {
@@ -420,8 +430,11 @@ export function registerWorkspaceOverviewRoutes(
       })) };
     }, { isolationLevel: 'repeatable read', readOnly: true });
     try {
-      ctx.body = await buildOverviewReviewArchive({ workspaceId, ...snapshot, readBlob: blobs.readBlob });
-      ctx.type = 'application/zip';
+      const file = await buildOverviewReviewManuscript({ workspaceId, ...snapshot, readBlob: blobs.readBlob }, reviewType, referenceId);
+      ctx.body = file.bytes;
+      ctx.type = file.contentType;
+      ctx.set('x-od-review-type', reviewType);
+      ctx.set('x-od-review-filename', file.filename);
     } catch (error) {
       if (error instanceof ReviewArchiveError) fail(422, error.message);
       throw error;

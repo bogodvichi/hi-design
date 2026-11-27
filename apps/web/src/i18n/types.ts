@@ -272,6 +272,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designBrowser.addImageToChatButton': string;
   'designBrowser.status.imageAddedToChat': string;
   'designBrowser.status.screenshotFailed': string;
+  'designBrowser.status.loadFailed': string;
   'designBrowser.status.openBeforeBrief': string;
   'designBrowser.status.briefSaveFailed': string;
   'designBrowser.status.openBeforeDownload': string;
@@ -4617,6 +4618,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.title': string;
   'pagePilot.exit': string;
   'pagePilot.interact': string;
+  'pagePilot.hold': string;
+  'pagePilot.pageBack': string;
+  'pagePilot.pageForward': string;
+  'pagePilot.backToProperties': string;
   'pagePilot.interactiveFrame': string;
   'pagePilot.direct': string;
   'pagePilot.variable': string;
@@ -4634,6 +4639,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.tableRows': string;
   'pagePilot.sharedTemplate': string;
   'pagePilot.valueMode': string;
+  'pagePilot.styleState': string;
   'pagePilot.resolvedValue': string;
   'pagePilot.colorPicker': string;
   'pagePilot.chooseVariable': string;
@@ -5804,8 +5810,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.ungroupFolder': string;
   'workspaceOverview.removeFolder': string;
   'workspaceOverview.removeReference': string;
-  'workspaceOverview.folderTitle': string;
-  'workspaceOverview.folderHint': string;
   'workspaceOverview.emptyTitle': string;
   'workspaceOverview.emptyHint': string;
   'workspaceOverview.action.reference': string;

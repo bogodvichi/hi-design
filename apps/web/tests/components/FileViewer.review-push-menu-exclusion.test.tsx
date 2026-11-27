@@ -119,14 +119,14 @@ describe('HTML viewer review and push menus', () => {
     const { container } = render(<Wrap><FileViewer projectId="proj-toolbar-order" projectKind="prototype"
       file={pageFile()} liveHtml="<html><body><main>preview</main></body></html>" /></Wrap>);
     const toolbar = container.querySelector('.viewer-toolbar')!;
-    const buttons = toolbar.querySelectorAll<HTMLButtonElement>('.viewer-toolbar-actions > button');
-    expect(Array.from(buttons).map(button => button.getAttribute('aria-label')))
-      .toEqual(['当前标签页演示', '页面就地编辑', '编辑', '评论', '更多']);
+    const [present, ...buttons] = toolbar.querySelectorAll<HTMLButtonElement>('.viewer-toolbar-actions > button');
+    expect(present).toHaveAttribute('data-testid', 'present-in-tab-button');
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual(['页面就地编辑', '编辑', '评论', '更多']);
     expect(toolbar.querySelector('button[aria-label="分享"]')).not.toBeNull();
     expect(toolbar.querySelector('button[aria-label*="刷新"]')).toBeNull();
     fireEvent.click(toolbar.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!);
     expect(Array.from(document.querySelectorAll('[data-action-menu-id]')).map(item => item.getAttribute('data-action-menu-id')))
-      .toEqual(['review', 'pixso', 'export', 'open-with', 'new-tab', 'present', 'device', 'screen-tools', 'versions']);
+      .toEqual(['review', 'pixso', 'export', 'open-with', 'present', 'browser-preview', 'device', 'screen-tools', 'versions']);
     fireEvent.click(document.querySelector('[data-action-menu-id="device"]')!);
     const devices = document.querySelector('[role="menu"][aria-label="设备预览"]')!;
     expect(devices.querySelector('[aria-label="返回"]')).toBeNull();
