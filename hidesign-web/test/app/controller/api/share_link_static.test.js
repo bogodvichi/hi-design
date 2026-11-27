@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const blobStore = require('../../../../app/utils/blob-store.js');
 const ShareLinkController = require('../../../../app/controller/api/share_link');
+const { workspaceOverviewPreparedHtmlPath } = require('../../../../../packages/contracts/src/api/workspace-overview.ts');
 
 describe('test/app/controller/api/share_link_static.test.js', () => {
   function digest(content) {
@@ -32,7 +33,7 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
     };
   }
 
-  it('materializes manifest artifacts and makes shell pages load static URLs', async () => {
+  it('materializes static pages and uses the published runtime bundle at the original page URL', async () => {
     const baseDir = await fs.mkdtemp(path.join(os.tmpdir(), 'share-link-static-'));
     try {
       await fs.mkdir(path.join(baseDir, 'app/data'), { recursive: true });
@@ -46,10 +47,15 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const png = Buffer.from('png');
       const font = Buffer.from('font');
       const imageDigest = digest(png);
+      const runtimePagePath = 'pages/runtime.html';
+      const preparedPath = workspaceOverviewPreparedHtmlPath(runtimePagePath);
+      const preparedHtml = '<script>document.body.textContent = "runtime ready";</script>';
       const assets = new Map([
         [ 'pages/index.html', '<link rel="stylesheet" href="/assets/style.css">'
           + `<img src="/hdw/api/workspaces/ws/blobs/${imageDigest}">`
           + '<script src="app.js"></script>' ],
+        [ runtimePagePath, '<script src="../.od-resources/fixture/app.js"></script>' ],
+        [ preparedPath, preparedHtml ],
         [ 'assets/style.css', '@import url("/fonts/font.woff2");' ],
         [ 'assets/app.js', 'export const data = "./data.json";' ],
         [ 'assets/data.json', '{"asset":"./image.png"}' ],
@@ -93,6 +99,8 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       const projectRoot = path.join(
         baseDir, 'app/public/webresources/projects/project-1'
       );
+      assert.strictEqual(await fs.readFile(path.join(projectRoot, runtimePagePath), 'utf8'), preparedHtml);
+      await assert.rejects(fs.access(path.join(projectRoot, preparedPath)), { code: 'ENOENT' });
       const index = await fs.readFile(path.join(projectRoot, 'pages/index.html'), 'utf8');
       const css = await fs.readFile(path.join(projectRoot, 'assets/style.css'), 'utf8');
       assert.strictEqual(index.includes('../assets/style.css'), true);
@@ -102,8 +110,10 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
 
       const shell = await readShareShell(insertedRows);
       const files = ShareLinkController.readPreviewData(shell).files;
-      assert.strictEqual(files.length, 1);
-      assert.strictEqual(files[0].url, '../../public/webresources/projects/project-1/pages/index.html');
+      assert.deepStrictEqual(files.map(file => [ file.filePath, file.url ]), [
+        [ 'pages/index.html', '../../public/webresources/projects/project-1/pages/index.html' ],
+        [ runtimePagePath, '../../public/webresources/projects/project-1/' + runtimePagePath ],
+      ]);
     } finally {
       await fs.rm(baseDir, { recursive: true, force: true });
     }
