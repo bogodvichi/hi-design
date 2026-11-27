@@ -18,10 +18,10 @@ export const ENTRY_RAIL_TOGGLE_EVENT = 'od:entry-rail-toggle';
 export const ENTRY_RAIL_STATE_EVENT = 'od:entry-rail-state';
 
 export function readStoredRailOpen(): boolean {
-  if (typeof window === 'undefined') return false;
+  if (typeof window === 'undefined') return true;
   try {
-    return window.localStorage.getItem(RAIL_OPEN_STORAGE_KEY) === 'true';
+    return window.localStorage.getItem(RAIL_OPEN_STORAGE_KEY) !== 'false';
   } catch {
-    return false;
+    return true;
   }
 }
