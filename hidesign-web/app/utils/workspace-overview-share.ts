@@ -8,7 +8,16 @@ const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]!));
 
-export function overviewPreviewData(title: string, base: string, items: WorkspaceOverviewItem[], sources: WorkspaceOverviewSource[]) {
+type OverviewPreviewSource = Pick<WorkspaceOverviewSource, 'id' | 'preview' | 'name' | 'path' | 'updated'>;
+
+export function overviewPreviewData(
+  title: string,
+  base: string,
+  items: WorkspaceOverviewItem[],
+  sources: OverviewPreviewSource[],
+  fileUrl: (item: WorkspaceOverviewItem, source: OverviewPreviewSource) => string =
+    (item, source) => `${base}references/${encodeURIComponent(item.id)}/content/${overviewSharePath(source.path)}`,
+) {
   const bySourceId = new Map(sources.map(source => [source.id, source]));
   const files = items.flatMap(item => {
     if (item.kind === 'folder') return [];
@@ -18,7 +27,7 @@ export function overviewPreviewData(title: string, base: string, items: Workspac
       referenceId: item.id,
       name: item.name,
       filePath: source?.path ?? '',
-      url: previewable ? `${base}references/${encodeURIComponent(item.id)}/content/${overviewSharePath(source.path)}` : undefined,
+      url: previewable ? fileUrl(item, source) : undefined,
       interactive: source?.preview === 'html',
       home: source?.preview === 'html' && /^(index|home|main|default)\.html?$/i.test(source.name),
       updated: source?.updated,

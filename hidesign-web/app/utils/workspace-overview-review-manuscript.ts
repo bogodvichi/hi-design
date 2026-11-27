@@ -4,6 +4,7 @@ import { load } from 'cheerio';
 import JSZip from 'jszip';
 import { overviewReviewMatchesFile, type WorkspaceOverviewReviewType } from '../../../packages/contracts/src/api/workspace-overview.ts';
 import { buildOverviewReviewArchive, ReviewArchiveError } from './workspace-overview-review-archive.ts';
+import type { OverviewReviewNavigation } from './workspace-overview-review-navigation.ts';
 import { overviewSharePath } from './workspace-overview-share.ts';
 
 const axureAssets = new URL('../../../apps/web/public/axure-prototype/', import.meta.url);
@@ -23,7 +24,7 @@ export async function buildOverviewReviewManuscript(
   referenceId?: string,
 ) {
   if (type === '12' || type === '1') {
-    const bytes = await buildOverviewReviewArchive(input, type === '1' ? zip => addAxureRuntime(zip, input) : undefined);
+    const bytes = await buildOverviewReviewArchive(input, type === '1' ? (zip, nav) => addAxureRuntime(zip, input, nav) : undefined);
     return { bytes, filename: type === '1' ? 'overview-interaction.zip' : 'overview-review.zip', contentType: zipType };
   }
 
@@ -62,11 +63,22 @@ export async function buildOverviewReviewManuscript(
   return { bytes, filename: 'overview-visual.zip', contentType: zipType };
 }
 
-async function addAxureRuntime(zip: JSZip, { items, references }: Parameters<typeof buildOverviewReviewArchive>[0]) {
+async function addAxureRuntime(
+  zip: JSZip,
+  { items, references }: Parameters<typeof buildOverviewReviewArchive>[0],
+  navigation: OverviewReviewNavigation,
+) {
   const asset = (path: string) => readFile(new URL(path, axureAssets));
   const manifest = JSON.parse((await asset('skeleton-manifest.json')).toString()) as string[];
-  const prototypeFiles = manifest.filter(path => /^(?:resources|plugins|data)\//.test(path) || path === 'start.html' || path === 'index.html');
+  const prototypeFiles = manifest.filter(path => /^(?:resources|plugins|data)\//.test(path));
   for (const path of prototypeFiles) zip.file(path, await asset(path));
+  for (const path of ['index.html', 'start.html']) {
+    const $ = load((await asset(path)).toString());
+    $('head').append(navigation.axureStyle);
+    $('#outerContainer').prepend(navigation.axureControls);
+    $('body').append(navigation.axureScript);
+    zip.file(path, $.html());
+  }
 
   const referencesByItem = new Map(references.map(ref => [ref.itemId, ref]));
   const nodesByParent = new Map<string | null, typeof items>();

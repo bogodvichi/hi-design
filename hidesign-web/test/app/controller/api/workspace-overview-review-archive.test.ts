@@ -44,7 +44,19 @@ test('packages the overview tree and transitive dependencies from distinct publi
   const { input } = fixture();
   const zip = await JSZip.loadAsync(await buildOverviewReviewArchive({ ...input, items: [...input.items] }));
   const read = (path: string) => zip.file(path)!.async('string');
-  assert.match(await read('index.html'), /&lt;方案&gt;.*tasks\/a\/pages\/main\.html.*tasks\/b\/pages\/result\.html/);
+  const index = await read('index.html');
+  assert.match(index, /id="sidebarList"/);
+  assert.match(index, /id="mainFrame"/);
+  const navigation = JSON.parse(index.match(/var data = (\{[^\n]+\});/)![1]!);
+  assert.deepEqual(navigation.overview.directory, [
+    { id: 'folder', parentId: null, name: '<方案>', kind: 'folder' },
+    { id: 'first', parentId: 'folder', kind: 'reference' },
+    { id: 'second', parentId: null, kind: 'reference' },
+  ]);
+  assert.deepEqual(navigation.files.map((file: { url: string }) => file.url), [
+    'tasks/a/pages/main.html', 'tasks/b/pages/result.html',
+  ]);
+  assert.match(index, /\\u003c方案>/);
   assert.match(await read('tasks/a/pages/main.html'), /\.\.\/\.\.\/b\/pages\/result\.html#details/);
   assert.match(await read('tasks/a/main.js'), /"\.\/nested\/helper\.js"/);
   assert.match(await read('tasks/a/nested/helper.js'), /\.\.\/images\/hero\.svg/);
@@ -63,7 +75,13 @@ test('generates an Axure interaction manuscript with the overview tree and origi
   const zip = await JSZip.loadAsync(manuscript.bytes);
   const get = (path: string) => zip.file(path)!.async('string');
   assert.equal(manuscript.filename, 'overview-interaction.zip');
-  assert.ok(zip.file('start.html'));
+  for (const path of ['index.html', 'start.html']) {
+    const player = await get(path);
+    assert.match(player, /id="sidebarList"/);
+    assert.match(player, /id="mainFrame"/);
+    assert.match(player, /window\.\$axure\.page\.navigate\(file\.url, true\)/);
+    assert.match(player, /resources\/scripts\/player\/init\.js/);
+  }
   assert.match(await get('data/document.js'), /方案.*首页.*tasks\/a\/pages\/main\.html.*结果页/);
   assert.match(await get('files/first/data.js'), /\$axure\.loadCurrentPage\(.*tasks\/a\/pages\/main\.html/);
   const page = await get('tasks/a/pages/main.html');
