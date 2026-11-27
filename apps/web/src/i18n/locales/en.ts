@@ -3,6 +3,14 @@ import type { Dict } from '../types';
 
 export const en: Dict = {
   'developerTools.label': 'Developer tools',
+  'developerTools.disconnect': 'Disconnect preview',
+  'developerTools.reconnect': 'Reconnect preview',
+  'developerTools.instructions': 'View execution instructions',
+  'developerTools.results': 'Preview and compiled results from this turn',
+  'developerTools.previewResult': 'Preview service',
+  'developerTools.external': 'Started externally',
+  'developerTools.checking': 'Checking',
+  'developerTools.resultUnavailable': 'Result unavailable. Check the service status.',
   'developerTools.start': 'Start preview service',
   'developerTools.open': 'Open preview',
   'developerTools.stop': 'Stop preview service',
@@ -19,6 +27,8 @@ export const en: Dict = {
   'developerTools.preparationTimeout': 'Preparation has not completed. Check the conversation before trying again.',
   'pagePilot.title': 'In-place editing',
   'pagePilot.exit': 'Exit in-place editing',
+  'pagePilot.unavailableForSlides': 'In-place editing is unavailable for slides',
+  'pagePilot.unavailableForPoweredPreview': 'In-place editing is unavailable for powered previews',
   'pagePilot.interact': 'to interact',
   'pagePilot.hold': 'Hold',
   'pagePilot.pageBack': 'Go back in prototype',

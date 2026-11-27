@@ -4264,6 +4264,10 @@ export function ProjectView({
     persistTabsState({ tabs: [primaryFile.name], active: primaryFile.name });
   }, [openTabsState.active, openTabsState.tabs.length, persistTabsState, projectFiles, routeFileName]);
 
+  const requestOpenDevelopmentPreview = useCallback((url: string) => {
+    setCollapsedDesignFilesProjectId(null);
+    setBrowserOpenRequest({ tabId: '__browser__:dev-preview', url, nonce: Date.now() });
+  }, []);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
     setCollapsedDesignFilesProjectId(current => current === project.id ? null : current);
@@ -7670,6 +7674,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         id: meta?.userMessageId ?? randomUUID(),
         role: 'user',
         content: prompt,
+        ...(meta?.developmentAction ? { developmentAction: meta.developmentAction } : {}),
         createdAt: startedAt,
         sessionMode: runSessionMode,
         taskAnalytics,
@@ -8796,6 +8801,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           projectId: project.id,
           conversationId: runConversationId,
           userMessageId: userMsg.id,
+          developmentAction: userMsg.developmentAction,
           assistantMessageId: assistantId,
           clientRequestId,
           skillId: project.skillId ?? null,
@@ -11857,6 +11863,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               onReorderQueuedSends={reorderCurrentConversationQueuedChatSends}
               onSendQueuedNow={sendQueuedChatSendNow}
               onRequestOpenFile={requestOpenFile}
+              onRequestOpenPreview={requestOpenDevelopmentPreview}
               onRequestPluginDetails={handleOpenContextPluginDetails}
               onRequestPluginFolderAgentAction={handlePluginFolderAgentAction}
               activePluginActionPaths={activePluginActionPaths}
@@ -12014,11 +12021,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 disabled={projectMutationReadOnly}
                 aiDisabled={currentConversationSendDisabled}
                 streaming={currentConversationControlStreaming}
-                onPrompt={prompt => { setWorkspaceFocused(false); return handleComposerSend(prompt, [], []); }}
-                onOpenPreview={url => {
-                  setCollapsedDesignFilesProjectId(null);
-                  setBrowserOpenRequest({ tabId: '__browser__:dev-preview', url, nonce: Date.now() });
-                }}
+                onPrompt={(prompt, developmentAction) => { setWorkspaceFocused(false); return handleComposerSend(prompt, [], [], { developmentAction }); }}
+                onOpenPreview={requestOpenDevelopmentPreview}
                 onOpenBuild={async file => {
                   await refreshProjectFiles({ fresh: true });
                   setCollapsedDesignFilesProjectId(null);

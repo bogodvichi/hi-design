@@ -96,6 +96,7 @@ import { agentDisplayName, exactAgentDisplayName } from "../utils/agentLabels";
 import { isApiProtocolAgentId } from "../utils/apiProtocol";
 import styles from "./AssistantMessage.module.css";
 import { filterImplicitProducedFiles } from "../produced-files";
+import { DevelopmentResults } from './DevelopmentResults';
 import type {
   AgentEvent,
   ChatAttachment,
@@ -367,6 +368,7 @@ interface Props {
   // `resolveChatFileLink`.
   projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
+  onRequestOpenPreview?: (url: string) => void;
   // Client-side action for a <od-card type="brand-browser-assist"> button: open
   // or focus the Browser tab so the user can clear verification. Excluded from
   // the memo comparison (routed through ChatPane's stable callbacks ref).
@@ -448,6 +450,7 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'projectFileNames',
   'projectResolvedDir',
   'onRequestOpenFile',
+  'onRequestOpenPreview',
   'onRequestPluginFolderAgentAction',
   'activePluginActionPaths',
   'hiddenPluginActionPaths',
@@ -516,6 +519,7 @@ function AssistantMessageImpl({
   projectFileNames,
   projectResolvedDir,
   onRequestOpenFile,
+  onRequestOpenPreview,
   onBrandBrowserAssistConfirm,
   onRequestPluginFolderAgentAction,
   activePluginActionPaths = new Set(),
@@ -1067,6 +1071,10 @@ function AssistantMessageImpl({
             projectId={projectId}
             onRequestOpenFile={onRequestOpenFile}
           />
+        ) : null}
+        {projectId && conversationId && message.runId && message.developmentResults?.length ? (
+          <DevelopmentResults message={message} taskId={projectId} conversationId={conversationId} streaming={streaming} active={isLast}
+            onOpenFile={onRequestOpenFile} onOpenPreview={onRequestOpenPreview} />
         ) : null}
         {!streaming && projectId && pluginActionFolders.length > 0 ? (
           <PluginActionPanel

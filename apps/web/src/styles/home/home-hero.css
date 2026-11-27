@@ -1112,24 +1112,55 @@
   background: var(--border);
   opacity: 0.7;
 }
-.home-hero__working-dir-picker [data-testid='working-dir-trigger'] {
+/* This row owns the shared directory/Git/developer-tools trigger appearance
+   in HomeHero and ChatComposer. WorkingDirPicker is the visual reference. */
+.home-hero__workdir-row button[data-composer-directory-trigger] {
+  appearance: none;
   box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
   height: var(--home-hero__folder-chip-height);
   min-height: var(--home-hero__folder-chip-height);
   gap: var(--home-hero__folder-chip-gap);
   padding: 0 var(--home-hero__folder-chip-padding-inline-end) 0
     var(--home-hero__folder-chip-padding-inline-start);
+  border: 0;
   border-radius: 999px;
+  background: transparent;
   color: var(--text-muted);
+  font: inherit;
   font-size: var(--home-hero__folder-chip-font-size);
+  font-weight: 400;
   line-height: 1;
+  white-space: nowrap;
+  box-shadow: none;
+  transform: none;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    color 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
-.home-hero__working-dir-picker [data-testid='working-dir-trigger']:hover,
-.home-hero__working-dir-picker [data-testid='working-dir-trigger']:focus-visible {
+.home-hero__workdir-row button[data-composer-directory-trigger] > svg:first-child {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  opacity: 0.75;
+}
+.home-hero__workdir-row button[data-composer-directory-trigger] > svg:last-child {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  opacity: 0.55;
+}
+.home-hero__workdir-row button[data-composer-directory-trigger]:hover,
+.home-hero__workdir-row button[data-composer-directory-trigger]:focus-visible {
   /* Solid fill (matches the design-system picker beside it) — the previous
      translucent mix read as a see-through smudge over the frosted footer. */
   background: var(--bg-subtle);
   color: var(--text-strong);
+  outline: none;
+  box-shadow: none;
+  transform: none;
 }
 /* The working-directory dropdown must float below its trigger and never
    participate in the row's flow. If it were laid out in-flow, opening it would
@@ -1162,23 +1193,6 @@
 .home-hero__git-branch-picker {
   position: relative;
   align-self: center;
-}
-.home-hero__git-branch-picker [data-testid='git-branch-trigger'] {
-  box-sizing: border-box;
-  height: var(--home-hero__folder-chip-height);
-  min-height: var(--home-hero__folder-chip-height);
-  gap: var(--home-hero__folder-chip-gap);
-  padding: 0 var(--home-hero__folder-chip-padding-inline-end) 0
-    var(--home-hero__folder-chip-padding-inline-start);
-  border-radius: 999px;
-  color: var(--text-muted);
-  font-size: var(--home-hero__folder-chip-font-size);
-  line-height: 1;
-}
-.home-hero__git-branch-picker [data-testid='git-branch-trigger']:hover,
-.home-hero__git-branch-picker [data-testid='git-branch-trigger']:focus-visible {
-  background: var(--bg-subtle);
-  color: var(--text-strong);
 }
 .home-hero__composer-card:has(.home-hero__git-branch-picker [data-testid='git-branch-panel']) {
   z-index: 40;

@@ -3391,12 +3391,12 @@ function fileVersionSourceToTracking(version: ProjectFileVersion): TrackingFileV
   return 'ai';
 }
 
+function sourceHasSlideClass(source: string | null | undefined): boolean {
+  return !!source && /class\s*=\s*['"](?:[^'"]*\s)?slide(?:\s|['"])/i.test(source);
+}
+
 function sourceLooksLikeDeckPreview(source: string | null | undefined): boolean {
-  if (!source) return false;
-  return (
-    /class\s*=\s*['"](?:[^'"]*\s)?slide(?:\s|['"])/i.test(source) ||
-    sourceLooksLikeNavigableDeck(source)
-  );
+  return sourceHasSlideClass(source) || sourceLooksLikeNavigableDeck(source);
 }
 
 export function fileVersionPreviewOptions(
@@ -10492,9 +10492,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // `mode: deck`. Freeform projects often produce a deck because the user
   // asked for one in plain prose; without this, prev/next and Present
   // never surface and the deck becomes a static, unnavigable preview.
-  const looksLikeDeck = useMemo(() => {
-    const s = routingHtmlSource;
-    return sourceLooksLikeDeckPreview(s);
+  const { navigableDeckSource, looksLikeDeck } = useMemo(() => {
+    const navigable = sourceLooksLikeNavigableDeck(routingHtmlSource);
+    return { navigableDeckSource: navigable, looksLikeDeck: navigable || sourceHasSlideClass(routingHtmlSource) };
   }, [routingHtmlSource]);
   const effectiveDeck = isDeck || (!passiveLargeHtmlPreview && looksLikeDeck);
   const showDeckNavigation = effectiveDeck && (slideState === null || slideState.count > 0);
@@ -16955,11 +16955,13 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
-  // Source detection can rule out the pilot after the toolbar is already visible.
-  const reservePagePilotSlot = showPreviewToolbarControls && workspaceHtmlToolbar && !isDeck;
-  const pagePilotEntryVisible = showPreviewToolbarControls && !effectiveDeck && !needsPowered;
-  const pagePilotCanOpen = pagePilotEntryVisible && artifactActionAvailable && manualEditEntryAllowed && !viewerOnly && !isTeamGuest
-    && !streaming && !manualEditMode && workspaceActive;
+  // A bare .slide class is also common in carousels. Keep the legacy deck
+  // preview fallback without treating it as proof that the editor is unsupported.
+  const pagePilotEntryVisible = showPreviewToolbarControls && (!isDeck || pagePilotOpen);
+  const pagePilotUnavailable = navigableDeckSource ? t('pagePilot.unavailableForSlides')
+    : needsPowered ? t('pagePilot.unavailableForPoweredPreview') : undefined;
+  const pagePilotCanOpen = pagePilotEntryVisible && !navigableDeckSource && !needsPowered && artifactActionAvailable
+    && manualEditEntryAllowed && !viewerOnly && !isTeamGuest && !streaming && !manualEditMode && workspaceActive;
   const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
   const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
   const pilotStylesheetPaths = useRef(new Set<string>());
@@ -17633,10 +17635,9 @@ async function openReviewListModal() {
             if (id === 'review') fireArtifactHeaderClick('review_dropdown');
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
-          inPlaceEdit={reservePagePilotSlot || pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
-            hidden: !pagePilotEntryVisible,
+          inPlaceEdit={pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
             disabled: pagePilotLoading || (!pagePilotOpen && !pagePilotCanOpen),
-            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined } : undefined}
+            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : pagePilotUnavailable } : undefined}
           moreDisabled={pagePilotOpen || pagePilotLoading}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
             disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading

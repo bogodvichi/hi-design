@@ -516,6 +516,7 @@ export function WorkingDirPicker({
           type="button"
           className={`working-dir-picker-trigger ${styles.trigger}${invalid ? ` ${styles.triggerInvalid}` : ''}`}
           data-testid="working-dir-trigger"
+          data-composer-directory-trigger
           aria-expanded={open}
           title={
             invalid

@@ -1,7 +1,7 @@
 import { ActionMenu, Button, type ActionMenuEntry } from '@open-design/components';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { DeveloperToolsAction, DeveloperToolsStatus, WorkspaceCollabContext } from '@open-design/contracts';
+import type { DevelopmentAction, DeveloperToolsAction, DeveloperToolsStatus, WorkspaceCollabContext } from '@open-design/contracts';
 import { useT } from '../i18n';
 import { requestDeveloperTools } from '../providers/developer-tools';
 import { Icon } from './Icon';
@@ -14,7 +14,7 @@ export interface DeveloperToolsMenuProps {
   disabled?: boolean;
   aiDisabled?: boolean;
   streaming: boolean;
-  onPrompt: (prompt: string) => Promise<unknown> | unknown;
+  onPrompt: (prompt: string, action: DevelopmentAction) => Promise<unknown> | unknown;
   onOpenPreview: (url: string) => void;
   onOpenBuild: (file: string) => Promise<void> | void;
   onError: (message: string) => void;
@@ -40,6 +40,8 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       pending.current = null; callbacks.current.onOpenPreview(next.preview.url);
     } else if (request.action === 'preview' && next.preview.generation > request.generation && next.preview.state === 'failed') {
       pending.current = null; callbacks.current.onError(next.preview.error || t('developerTools.failed'));
+    } else if (request.action === 'build' && next.build?.status === 'building' && next.build.startedAt >= request.since) {
+      request.buildId = next.build.id;
     } else if (request.action === 'build' && next.build?.id === request.buildId && next.build?.status === 'ready') {
       pending.current = null;
       void Promise.resolve(callbacks.current.onOpenBuild(next.build.outputFile)).catch(error => callbacks.current.onError(String(error)));
@@ -70,6 +72,9 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
     const controller = lifecycle.current;
     if (!controller || busy || props.disabled) return;
     setBusy(true);
+    if ((action.action === 'stop' || action.action === 'restart') && status?.preview.instanceId) {
+      action = { ...action, instanceId: status.preview.instanceId };
+    }
     try {
       const result = await requestDeveloperTools(props.taskId, props.conversationId, props.workspaceContext, action, controller.signal);
       if (controller.signal.aborted) return;
@@ -77,7 +82,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       if (result.prompt) {
         pending.current = { action: action.action === 'prompt-build' ? 'build' : 'preview', since: Date.now(),
           generation: result.status.preview.generation, buildId: result.status.build?.id };
-        const outcome = await props.onPrompt(result.prompt);
+        const outcome = await props.onPrompt(result.prompt, action.action === 'prompt-build' ? 'build' : 'preview');
         if (outcome === 'restore-draft') pending.current = null;
       } else if (action.action === 'restart') {
         if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
@@ -98,10 +103,10 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
   const previewEntries: ActionMenuEntry[] = active ? [
     { id: 'open', label: t('developerTools.open'), icon: <Icon name="eye" size={15} />,
       disabled: !preview?.url, onSelect: () => { if (preview?.url) props.onOpenPreview(preview.url); } },
-    { id: 'stop', label: t('developerTools.stop'), icon: <Icon name="stop" size={15} />,
+    { id: 'stop', label: t(preview?.ownership === 'external' ? 'developerTools.disconnect' : 'developerTools.stop'), icon: <Icon name="stop" size={15} />,
       disabled: writesDisabled, onSelect: () => { pending.current = null; void run({ action: 'stop' }); } },
-    { id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={15} />,
-      disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) },
+    ...(preview?.canRestart ? [{ id: 'restart', label: t('developerTools.restart'), icon: <Icon name="refresh" size={15} />,
+      disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
   ] : [
     { id: 'start', label: t('developerTools.start'), icon: <Icon name="play" size={15} />,
       disabled: writesDisabled || props.streaming || props.aiDisabled, onSelect: () => void run({ action: 'prompt-preview' }) },
@@ -109,7 +114,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
       disabled: writesDisabled, onSelect: () => void run({ action: 'restart' }) }] : []),
   ];
   return <span className={styles.root}>
-    <Button ref={anchor} variant="ghost" className={styles.trigger} aria-haspopup="menu" aria-expanded={open}
+    <Button ref={anchor} variant="ghost" data-composer-directory-trigger aria-haspopup="menu" aria-expanded={open}
       aria-label={t('developerTools.label')} title={unavailable ? t('developerTools.unavailable') : preview?.error ?? t('developerTools.label')}
       onClick={() => setOpen(value => !value)}>
       <Icon name="terminal" size={14} /><span>{t('developerTools.label')}</span><Icon name="chevron-down" size={12} />

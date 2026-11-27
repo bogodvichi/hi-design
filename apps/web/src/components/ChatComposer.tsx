@@ -421,6 +421,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatSendMeta {
+  developmentAction?: import('@open-design/contracts').DevelopmentAction;
   /** Stable identity for one confirmed user submission. Queueing and the
    *  eventual daemon run reuse it so retries of the same UI action are
    *  idempotent without collapsing separate sends that share the same text. */

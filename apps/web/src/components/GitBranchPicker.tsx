@@ -410,6 +410,7 @@ export function GitBranchPicker({
         type="button"
         className={`git-branch-picker-trigger ${styles.trigger}`}
         data-testid="git-branch-trigger"
+        data-composer-directory-trigger
         aria-expanded={panelOpen}
         aria-label={t('homeGitBranch.trigger')}
         title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}

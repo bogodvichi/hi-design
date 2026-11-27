@@ -17,7 +17,7 @@ interface ToolbarAction {
 }
 
 export interface FileViewerActionBarProps {
-  inPlaceEdit?: ToolbarAction & { hidden?: boolean };
+  inPlaceEdit?: ToolbarAction;
   edit?: ToolbarAction;
   present?: ToolbarAction;
   comments?: ToolbarAction & { count: number; reserveCountSpace?: boolean; ref?: RefObject<HTMLButtonElement> };
@@ -67,7 +67,6 @@ export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, shar
       onClick={event => { close(); present.onClick(event.currentTarget); }}><RemixIcon name="slideshow-3-line" size={16} /></button> : null}
     {inPlaceEdit ? <button type="button" data-testid="page-pilot-mode-toggle"
       className={`viewer-action viewer-action-icon od-tooltip${inPlaceEdit.active ? ' active' : ''}`}
-      aria-hidden={inPlaceEdit.hidden || undefined} style={inPlaceEdit.hidden ? { visibility: 'hidden' } : undefined}
       aria-label={t('pagePilot.title')} aria-pressed={Boolean(inPlaceEdit.active)} disabled={inPlaceEdit.disabled}
       data-tooltip={inPlaceEdit.active ? t('pagePilot.exit') : inPlaceEdit.title ?? t('pagePilot.title')} data-tooltip-placement="bottom"
       onClick={event => { close(); inPlaceEdit.onClick(event.currentTarget); }}><RemixIcon name="layout-line" size={16} /></button> : null}

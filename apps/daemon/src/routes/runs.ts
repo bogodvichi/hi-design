@@ -310,12 +310,14 @@ function seededUserMessageTurnMetadataFields(
   sessionMode?: string;
   runContext?: Record<string, unknown>;
   appliedPluginSnapshot?: AppliedPluginSnapshot;
+  developmentAction?: 'preview' | 'build';
 } {
   const runContext =
     meta.context && typeof meta.context === 'object' && !Array.isArray(meta.context)
       ? (meta.context as Record<string, unknown>)
       : undefined;
   return {
+    ...(meta.developmentAction === 'preview' || meta.developmentAction === 'build' ? { developmentAction: meta.developmentAction } : {}),
     ...(typeof meta.sessionMode === 'string' && meta.sessionMode
       ? { sessionMode: meta.sessionMode }
       : {}),
@@ -993,8 +995,16 @@ function withoutSensitiveRunInput(body: JsonRecord): JsonRecord {
   delete sanitized.rechargeResumeCapability;
   // Workspace scope is a server-issued authorization fact, not a request option.
   delete sanitized.workspaceScope;
+  delete sanitized.developmentWorkspaceContext;
   delete sanitized.odNextTaskInputSnapshot;
   return sanitized;
+}
+
+function developmentWorkspaceContext(req: ApiRequest) {
+  const scope = workspaceResourceContextFromRequest(req);
+  return scope && typeof scope === 'object'
+    ? { workspace: scope.workspaceId, member: scope.workspaceMemberId, workspaceType: scope.workspaceTypeAsserted }
+    : null;
 }
 
 function canonicalJsonValue(value: unknown): unknown {
@@ -2238,6 +2248,7 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       // Always replace any untrusted request field, including with null for an
       // unbound project.
       workspaceScope: preparedWorkspaceScope,
+      developmentWorkspaceContext: developmentWorkspaceContext(req),
       ...(strategyRolloutDecision ? { strategyRolloutDecision } : {}),
       ...(strategyRolloutDecision?.effectiveMode === 'active' && rolloutCapabilitySnapshot
         ? { runtimeCapabilitySnapshot: rolloutCapabilitySnapshot }
@@ -4542,6 +4553,7 @@ export function registerRunRoutes(app: Express, ctx: RegisterRunRoutesDeps) {
       toolBundle: toolBundle.bundle,
       ...(chatProject?.metadata ? { projectMetadata: chatProject.metadata } : {}),
       workspaceScope: null,
+      developmentWorkspaceContext: developmentWorkspaceContext(req),
     };
     if (clarificationContinuation) {
       applyClarificationContinuationMeta(meta, clarificationContinuation);
