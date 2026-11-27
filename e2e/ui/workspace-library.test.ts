@@ -1,10 +1,12 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { WORKSPACE_LIBRARY_MAX_BYTES, workspaceLibraryKind, type WorkspaceLibraryBatchResponse, type WorkspaceLibraryMaterial, type WorkspaceLibraryOperation } from '@open-design/contracts';
 import type { Locator } from '@playwright/test';
 import { expect, test } from '@/playwright/suite';
 import { applyStandardMocks } from '@/playwright/mock-factory';
 import { T } from '@/timeouts';
 
-test('[P1] project library uploads, searches and manages materials across reloads', async ({ page }, testInfo) => {
+test('[P1] project library uploads, searches and manages materials across reloads', async ({ page, toolsDev }, testInfo) => {
   test.setTimeout(T.xlong);
   await applyStandardMocks(page);
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -16,6 +18,7 @@ test('[P1] project library uploads, searches and manages materials across reload
     permissions: { canInviteMembers: true, canManageBilling: true, canViewWorkspaceSettings: true, canManageSharedResources: true, canShareProjects: true, canWriteSyncedFiles: true },
   };
   await page.addInitScript(({ workspaceId, workspaceMemberId }) => {
+    if (window !== window.top) return;
     sessionStorage.setItem('od.workspaceSelection.v1', JSON.stringify({ workspaceId, workspaceMemberId }));
     localStorage.setItem('open-design:locale', 'zh-CN');
     localStorage.setItem('open-design:locale-source', 'manual');
@@ -47,6 +50,26 @@ test('[P1] project library uploads, searches and manages materials across reload
     permissions: { download: true, reference: true, rename: true, move: true, delete: true },
   };
   const revisionText = '# 修改记录\n\n| 时间 | 人员 | 具体事项 |\n| --- | --- | --- |\n| 2026-11-23 08:00:00 | 设计成员 | 创建项目 |\n';
+  const taskId = 'library-html-runtime';
+  const task = await page.request.post('/api/projects', { data: { id: taskId, name: 'Library HTML runtime' } });
+  expect(task.ok()).toBe(true);
+  const runtime = '.od-resources/fixture';
+  const staged = join(toolsDev.dataDir, 'projects', taskId, runtime);
+  await mkdir(staged, { recursive: true });
+  await Promise.all([
+    writeFile(join(staged, 'runtime.js'), `document.querySelector('h1').textContent = '告警查询';`),
+    writeFile(join(staged, 'theme.css'), 'h1 { color: rgb(24, 65, 38); }'),
+  ]);
+  const bound = await page.request.post(`/api/projects/${taskId}/dependencies`, { data: { root: runtime, files: ['runtime.js', 'theme.css'] } });
+  expect(bound.ok()).toBe(true);
+  const entry = await page.request.post(`/api/projects/${taskId}/files`, { data: {
+    name: 'index.html',
+    content: `<!doctype html><link rel="stylesheet" href="${runtime}/theme.css"><h1>{{ title }}</h1><script src="${runtime}/runtime.js"></script>`,
+  } });
+  expect(entry.ok()).toBe(true);
+  const exported = await page.request.post(`/api/projects/${taskId}/export/html`, { data: { fileName: 'index.html' } });
+  expect(exported.ok(), await exported.text()).toBe(true);
+  const html = await exported.text();
   const materials = new Map<string, { item: WorkspaceLibraryMaterial; content?: string }>([
     ['revision', {
       item: { ...materialDefaults, id: 'revision', name: '修改记录.md', kind: 'document', pinned: true,
@@ -55,6 +78,7 @@ test('[P1] project library uploads, searches and manages materials across reload
       content: revisionText,
     }],
     ['review', { item: { ...materialDefaults, id: 'review', name: '项目评审', kind: 'folder' } }],
+    ['html', { item: { ...materialDefaults, id: 'html', name: 'index.html', kind: workspaceLibraryKind('index.html'), mime: 'text/html', size: Buffer.byteLength(html) }, content: html }],
   ]);
   await page.route(`**${libraryPath}**`, async route => {
     const request = route.request();
@@ -140,6 +164,12 @@ test('[P1] project library uploads, searches and manages materials across reload
   expect((await opened).ok()).toBe(true);
   const panel = page.getByTestId('workspace-library-panel');
   await expect(panel).toBeVisible();
+  await panel.getByRole('button', { name: 'index.html', exact: true }).click();
+  await expect(dialog.locator('iframe[title="index.html"]')).toHaveAttribute('sandbox', 'allow-scripts');
+  const htmlPreview = dialog.frameLocator('iframe[title="index.html"]');
+  await expect(htmlPreview.getByRole('heading')).toHaveText('告警查询');
+  await expect(htmlPreview.getByRole('heading')).toHaveCSS('color', 'rgb(24, 65, 38)');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).last().click();
   const header = page.locator('section[aria-labelledby="team-space-title"] header');
   await expect(header.getByRole('button', { name: '新建文件夹', exact: true })).toHaveCount(0);
   await expect(panel.getByRole('navigation', { name: '当前位置' })).toHaveCount(0);
