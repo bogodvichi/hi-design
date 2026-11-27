@@ -51,7 +51,7 @@ export interface NewTabCommentLabels {
   sortAndFilter: string;
   sortNewest: string;
   sortOldest: string;
-  filterOpen: string;
+  showCurrentPage: string;
   filterResolved: string;
   filterMentioned: string;
   nComments: string;

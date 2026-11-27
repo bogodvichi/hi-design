@@ -51,9 +51,10 @@ function oaSessionCookieFromRequest(ctx) {
   return serializeOASessionCookies(body.oa_cookies) || ctx.headers.cookie || '';
 }
 
-async function validateOASession(cookie, requestedUsername) {
+async function validateOASession(cookie, requestedUsername, { httpsOnly = false } = {}) {
   if (!cookie) throw new Error('OA session cookie is required');
-  const url = `${HICOO_USERINFO_URL}?_=${Date.now()}`;
+  const endpoint = httpsOnly ? HICOO_USERINFO_URL.replace(/^http:/, 'https:') : HICOO_USERINFO_URL;
+  const url = `${endpoint}?_=${Date.now()}`;
   const response = await fetch(url, {
     headers: {
       Cookie: cookie,
@@ -65,6 +66,7 @@ async function validateOASession(cookie, requestedUsername) {
       username: requestedUsername,
     },
     timeout: 10000,
+    redirect: httpsOnly ? 'error' : 'follow',
   });
   if (!response.ok) throw new Error(`OA user info returned HTTP ${response.status}`);
   const body = await response.json();

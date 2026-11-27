@@ -3624,11 +3624,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.reply': string;
   'chat.comments.nReplies': string;
   'chat.comments.unresolved': string;
+  'chat.comments.currentPage': string;
+  'chat.comments.multiplePages': string;
+  'chat.comments.showCurrentPage': string;
+  'chat.comments.scopeSummary': string;
   'chat.comments.searchPlaceholder': string;
   'chat.comments.resizePanel': string;
   'chat.comments.sortAndFilter': string;
   'chat.comments.notificationSettings': string;
-  'chat.comments.hint': string;
   'chat.comments.nComments': string;
   'chat.comments.resolved': string;
   'chat.comments.markResolved': string;
@@ -3638,7 +3641,6 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.sortNewest': string;
   'chat.comments.sortOldest': string;
   'chat.comments.filterAll': string;
-  'chat.comments.filterOpen': string;
   'chat.comments.filterResolved': string;
   'chat.comments.filterMentioned': string;
   'chat.annotationNotePlaceholder': string;

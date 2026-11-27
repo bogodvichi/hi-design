@@ -1,6 +1,8 @@
 // Pure core of the desktop invite hand-off — no electron import, so it is unit
 // testable. The electron scheme registration lives in `invite-deeplink.ts`.
 
+import type { ShareReviewDesktopRequest, ShareReviewDesktopResponse } from "@open-design/contracts";
+
 export const INVITE_DEEPLINK_SCHEME = "opendesign";
 const INVITE_DEEPLINK_HOST = "workspace";
 const INVITE_DEEPLINK_PATH = "/invite/continue";
@@ -68,6 +70,7 @@ export interface InviteDeeplinkDeps {
   resolveDaemonBaseUrl: () => Promise<string>;
   /** Injectable for tests. */
   fetch?: typeof fetch;
+  openReviewReturnUrl?: (url: string) => Promise<void>;
   /** Bring the app to the foreground after a successful hand-off. */
   focus?: () => void;
   /** Fired with the resolved workspace context on success (e.g. to nudge the web). */
@@ -134,6 +137,31 @@ export async function continueInviteFromUrl(
   url: string,
   deps: InviteDeeplinkDeps,
 ): Promise<{ ok: boolean; reason?: string; status?: number }> {
+  const review = parseShareReviewDeeplink(url);
+  if (review) {
+    try {
+      const base = await deps.resolveDaemonBaseUrl();
+      const response = await (deps.fetch ?? fetch)(new URL("/api/auth/share-review/desktop", base), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(review),
+      });
+      if (!response.ok) {
+        return completeInvite(deps, { ok: false, reason: "share_review_handoff_failed", status: response.status });
+      }
+      const { returnUrl } = await response.json() as ShareReviewDesktopResponse;
+      const target = new URL(returnUrl);
+      if (target.protocol !== "https:" || target.username || target.password
+        || !target.pathname.endsWith("/hdw/share/" + review.token)
+        || !deps.openReviewReturnUrl) {
+        return completeInvite(deps, { ok: false, reason: "share_review_invalid_return" });
+      }
+      await deps.openReviewReturnUrl(target.href);
+      return completeInvite(deps, { ok: true, reason: "share_review_handoff" });
+    } catch {
+      return completeInvite(deps, { ok: false, reason: "share_review_unavailable" });
+    }
+  }
   if (isWorkspaceOpenDeeplink(url)) {
     // The focus dep touches runtime/window state that may be mid-teardown; a
     // throw here must not escape into the OS url handler (this function's
@@ -172,6 +200,21 @@ export async function continueInviteFromUrl(
     // The web success page keeps a retry-open affordance, so a transient failure
     // here is recoverable — never throw into the app's url handlers.
     return completeInvite(deps, { ok: false, reason: "unreachable" });
+  }
+}
+
+function parseShareReviewDeeplink(url: string): ShareReviewDesktopRequest | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== `${INVITE_DEEPLINK_SCHEME}:` || parsed.host !== "share"
+      || parsed.pathname !== "/review" || parsed.username || parsed.password) return null;
+    const token = parsed.searchParams.get("token") ?? "";
+    const challenge = parsed.searchParams.get("challenge") ?? "";
+    const page = Number(parsed.searchParams.get("page"));
+    return /^[a-z0-9]{20}$/i.test(token) && /^[\w-]{43}$/.test(challenge)
+      && Number.isSafeInteger(page) && page >= 1 ? { token, challenge, page } : null;
+  } catch {
+    return null;
   }
 }
 

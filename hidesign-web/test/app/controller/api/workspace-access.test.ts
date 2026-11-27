@@ -94,15 +94,16 @@ test('share review binds the task to the link and checks the browser OA member',
   assert.equal(missing.ctx.status, 404);
 });
 
-function reviewController() {
+function reviewController(verifyReviewPassword = async (_username: string, _password: string) => false) {
   const controllerModule = { exports: {} as any };
   runInNewContext(readFileSync(new URL('app/controller/api/comment.js', root), 'utf8'), {
     module: controllerModule, Buffer,
-    process: { env: { HDW_SHARE_REVIEW_SECRET: 'test-secret'.repeat(4) } },
+    process: { env: { HDW_SHARE_REVIEW_SECRET: 'test-secret'.repeat(4), HDW_SHARE_ACCOUNT_LOGIN_ENABLED: 'true' } },
     require(id: string) {
       if (id === 'egg') return { Controller: class {} };
       if (id === 'node:crypto') return require(id);
       if (id === '../../utils/knex.js') return {};
+      if (id === '../../utils/share-review-oa') return { verifyReviewPassword };
       if (id === '../../utils/blob-store.js') return { readBlob: async () => Buffer.from('published preview') };
       if (id === './share_link') return { readPreviewData: () => ({
         files: [{ filePath: 'index.html' }], comments: [{ id: 'removed' }],
@@ -112,6 +113,116 @@ function reviewController() {
   });
   return new controllerModule.exports();
 }
+
+test('in-page account login exchanges verified credentials for a scoped review cookie', async () => {
+  const controller = reviewController(async (username, password) => {
+    assert.equal(username, 'alice');
+    assert.equal(password, 'test-password');
+    return true;
+  });
+  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+  let cookie = '';
+  controller.ctx = {
+    method: 'POST', params: {}, ip: '127.0.0.1',
+    state: { reviewLink: link, findReviewActor: async (username: string) => username === 'alice' },
+    request: { body: { action: 'login', username: ' Alice ', password: 'test-password' } },
+    get: () => 'https://share.test',
+    cookies: { get: (name: string) => cookie.startsWith(name + '=') ? cookie.split(';')[0].slice(name.length + 1) : undefined },
+    append: (_name: string, value: string) => { cookie = value; },
+  };
+  await controller.review();
+  assert.equal(controller.ctx.body.ok, true);
+  assert.equal(controller.ctx.request.body.password, undefined);
+  assert.match(cookie, /HttpOnly; SameSite=Strict; Secure/);
+  assert.equal(controller.reviewAccount(link), 'alice');
+  assert.equal(controller.reviewAccount({ id: 'link-2' }), null);
+});
+
+test('desktop handoff must return to the browser that requested it', async () => {
+  const controller = reviewController();
+  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+  const cookies = new Map<string, string>();
+  const ctx = {
+    method: 'POST', params: {}, request: { body: {} as Record<string, string> },
+    state: {
+      reviewLink: link, reviewActor: { username: 'alice' },
+      findReviewActor: async (username: string) => username === 'alice',
+    },
+    get: () => 'https://share.test',
+    cookies: { get: (name: string) => cookies.get(name) },
+    append: (_name: string, value: string) => {
+      const [name, data] = value.split(';')[0].split('=');
+      if (data) cookies.set(name, data);
+      else cookies.delete(name);
+    },
+    throw(status: number) { throw new Error(String(status)); },
+    body: {} as Record<string, string>,
+  };
+  controller.ctx = ctx;
+  ctx.request.body = { action: 'desktopStart' };
+  await controller.review();
+  ctx.request.body = { challenge: ctx.body.challenge };
+  await controller.reviewDesktop();
+  ctx.request.body = { action: 'desktopFinish', ticket: ctx.body.ticket };
+  const verifier = cookies.get('hdw_review_challenge')!;
+  cookies.delete('hdw_review_challenge');
+  await assert.rejects(controller.review(), /401/);
+  cookies.set('hdw_review_challenge', verifier);
+  await controller.review();
+  assert.equal(controller.reviewAccount(link), 'alice');
+  assert.equal(cookies.has('hdw_review_challenge'), false);
+  await assert.rejects(controller.review(), /401/);
+});
+
+test('signing in preserves same-browser guest edit rights and the original author', async () => {
+  const controller = reviewController();
+  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+  const cookies = new Map<string, string>();
+  const ctx = {
+    method: 'GET', params: {},
+    state: { reviewLink: link, reviewActor: { id: 'alice', displayName: 'Alice', username: 'alice' } },
+    request: { body: {} as Record<string, string> },
+    get: () => 'https://share.test',
+    cookies: { get: (name: string) => cookies.get(name) },
+    append: (_name: string, value: string) => {
+      const [name, data] = value.split(';')[0].split('=');
+      cookies.set(name, data);
+    },
+    remove() {},
+    throw(status: number) { throw new Error(String(status)); },
+    body: {} as any,
+  };
+  controller.ctx = ctx;
+  const guest = controller.reviewGuest(link, 'Original guest');
+  const remote = { id: 'guest-note', filePath: 'index.html', memberId: guest.id, displayName: guest.displayName };
+  controller.pullComments = async () => { ctx.body = { comments: [remote] }; };
+  await controller.review();
+  assert.equal(ctx.body.actor.id, 'alice');
+  assert.equal(ctx.body.actor.isGuest, false);
+  assert.equal(ctx.body.comments[0].authoredByViewer, true);
+  assert.equal(ctx.body.comments[0].canChangeStatus, false);
+  assert.equal(ctx.body.comments[0].displayName, 'Original guest');
+
+  const changes: Array<Record<string, unknown>> = [];
+  const knex = Object.assign(() => ({
+    where() { return this; },
+    first: async () => ({ id: remote.id, member_id: guest.id, file_path: remote.filePath }),
+    update(change: Record<string, unknown>) {
+      changes.push(change);
+      return { returning: async () => [{ seq: 4 }] };
+    },
+  }), { raw: (sql: string) => sql });
+  controller.getKnex = () => knex;
+  ctx.method = 'POST';
+  ctx.request.body = { action: 'edit', id: remote.id, note: 'Updated guest note' };
+  await controller.review();
+  assert.deepEqual(Object.keys(changes[0]).sort(), ['note', 'seq', 'updated_at']);
+  ctx.request.body = { action: 'delete', id: remote.id };
+  await controller.review();
+  assert.equal(changes[1].deleted, true);
+  cookies.delete('hdw_review');
+  await assert.rejects(controller.review(), /403/);
+});
 
 test('a guest cookie is reusable for the original share and rejected for another share', () => {
   const controller = reviewController();

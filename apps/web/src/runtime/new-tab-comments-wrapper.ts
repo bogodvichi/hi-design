@@ -69,6 +69,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       --accent: #353535;
       --accent-contrast: #fafafa;
       --comment-accent: #d96a46;
+      --green: #00aa54;
       --danger: #f04142;
       --danger-bg: #fff0f0;
       --radius-xs: 2px;
@@ -92,16 +93,15 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .panel:not([hidden]) { display:flex; flex-direction:column; }
     .panel[data-moved] { height:min(100%,540px); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow-lg); }
     .panel-head { cursor:grab; touch-action:none; user-select:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 12px; border-bottom:1px solid var(--content-divider); }
-    .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:12px; font-weight:700; }
+    .panel-heading { display:flex; flex-direction:column; gap:2px; min-width:0; }
+    .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:14px; font-weight:600; line-height:125%; }
     .panel-title svg { width:15px; height:15px; flex:0 0 auto; }
     .panel-title span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .panel-head-actions { display:inline-flex; flex:0 0 auto; align-items:center; gap:6px; }
-    .panel-unresolved { color:var(--text-muted); font-size:11px; font-weight:650; white-space:nowrap; }
-    .panel-unresolved[hidden] { display:none; }
+    .panel-unresolved { padding-inline-start:22px; color:var(--text-muted); font-size:11px; line-height:16px; overflow-wrap:anywhere; }
     .panel-close { display:inline-flex; width:26px; height:26px; flex:0 0 auto; align-items:center; justify-content:center; padding:0; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-muted); cursor:pointer; }
     .panel-close:hover { border-color:var(--border); background:var(--bg-subtle); color:var(--text); }
     .panel-close svg { width:14px; height:14px; }
-    .panel-controls { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:7px 10px; border-bottom:1px solid var(--content-divider); }
+    .panel-controls { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:7px 10px; }
     .panel-search { display:inline-flex; min-width:0; min-height:30px; flex:1 1 auto; align-items:center; gap:6px; padding:0 8px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg); }
     .panel-search-icon { display:inline-flex; flex:0 0 auto; align-items:center; color:var(--text-muted); }
     .panel-search-icon svg { width:15px; height:15px; }
@@ -113,10 +113,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .panel-menu-toggle svg { width:16px; height:16px; }
     .panel-menu { position:absolute; z-index:30; top:calc(100% + 4px); right:0; display:flex; min-width:210px; flex-direction:column; gap:1px; padding:4px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg-panel); box-shadow:0 8px 24px rgb(0 0 0 / 12%); }
     .panel-menu[hidden] { display:none; }
-    .panel-menu button { display:flex; align-items:center; gap:6px; padding:6px 8px; border:0; border-radius:var(--radius-xs); background:transparent; color:var(--text); font-size:12px; text-align:left; cursor:pointer; }
-    .panel-menu button:hover { background:var(--bg-subtle); }
+    .panel-menu button { display:grid; grid-template-columns:14px minmax(0,1fr); align-items:center; column-gap:6px; width:100%; padding:6px 8px; border:0; border-radius:var(--radius-xs); background:transparent; color:var(--text); font-size:12px; text-align:start; cursor:pointer; }
+    .panel-menu button:hover:not(:disabled) { background:var(--bg-subtle); }
+    .panel-menu button:disabled { opacity:.45; cursor:default; }
     .panel-menu button[aria-current="true"] { color:var(--comment-accent); font-weight:700; }
-    .panel-menu button svg { width:14px; height:14px; flex:0 0 auto; visibility:hidden; }
+    .panel-menu button svg { width:14px; height:14px; visibility:hidden; }
     .panel-menu button[aria-current="true"] svg { visibility:visible; }
     .panel-menu-sep { display:block; height:1px; margin:4px 0; background:var(--border); }
     .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; min-height:30px; padding:6px 12px; border-bottom:1px solid var(--content-divider); color:var(--text-muted); font-size:11px; }
@@ -125,14 +126,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .list { flex:1 1 auto; min-height:0; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:8px; }
     .empty { padding:28px 8px; text-align:center; color:var(--text-muted); font-size:13px; }
     .comment-card { position:relative; border:1px solid var(--border-soft); border-radius:var(--radius); color:var(--text); cursor:pointer; }
-    .comment-card.resolved .comment-card-copy { color:var(--text-muted); }
     .comment-card-header { display:flex; min-width:0; align-items:center; gap:8px; }
     .comment-card-avatar { position:relative; display:inline-flex; width:24px; height:24px; flex:0 0 auto; align-items:center; justify-content:center; overflow:hidden; border-radius:50%; color:#fff; font-size:11px; font-weight:650; }
     .comment-card-meta { display:flex; min-width:0; flex:1 1 auto; align-items:baseline; gap:6px; }
     .comment-card-author { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:1.25; }
     .comment-card-time { flex:0 0 auto; color:var(--text-muted); font-size:11px; white-space:nowrap; }
-    .comment-status { display:inline-flex; flex:0 0 auto; align-items:center; gap:3px; color:var(--text-muted); font-size:10px; font-weight:650; }
-    .comment-status svg { width:12px; height:12px; }
     .comment-card-copy { color:var(--text); font-size:13px; line-height:1.45; }
     .comment-card-footer { display:flex; min-width:0; min-height:24px; align-items:center; gap:8px; }
     .comment-card-anchor { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); font-size:11px; }
@@ -258,14 +256,14 @@ export function buildNewTabCommentsPreviewDocumentV2(
     </section>
     <aside class="panel" id="panel" hidden>
       <header class="panel-head">
-        <div class="panel-title">
-          <span id="panel-title-icon" aria-hidden="true"></span>
-          <span id="panel-title"></span>
-        </div>
-        <div class="panel-head-actions">
+        <div class="panel-heading">
+          <div class="panel-title">
+            <span id="panel-title-icon" aria-hidden="true"></span>
+            <span id="panel-title"></span>
+          </div>
           <span class="panel-unresolved" id="panel-unresolved-count"></span>
-          <button class="panel-close" id="panel-close" type="button" data-comment-action=""></button>
         </div>
+        <button class="panel-close" id="panel-close" type="button" data-comment-action=""></button>
       </header>
       <div class="panel-controls">
         <label class="panel-search">
@@ -321,7 +319,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
     var commentMode = false;
     var searchQuery = "";
     var sortMode = "newest";
-    var filterCurrentPage = true;
     var filterShowResolved = false;
     var filterRelatedToMe = false;
     var sortMenuOpen = false;
@@ -526,7 +523,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       return topLevel().filter(function(comment) {
         if (!commentMatchesSearch(comment, query)) return false;
         if (!filterShowResolved && comment.status === "resolved") return false;
-        if (filterCurrentPage && comment.filePath !== CONFIG.filePath) return false;
+        if (comment.filePath !== CONFIG.filePath) return false;
         if (filterRelatedToMe && currentMemberId && !commentIsRelatedToCurrentMember(comment, currentMemberId)) return false;
         return true;
       }).sort(function(a, b) {
@@ -539,7 +536,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       return comments.filter(function(comment) {
         return !comment.parentId
           && isUnresolved(comment)
-          && (!filterCurrentPage || comment.filePath === CONFIG.filePath);
+          && comment.filePath === CONFIG.filePath;
       }).length;
     }
     function findComment(id) {
@@ -824,7 +821,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       button.innerHTML = iconSvg(icon);
       button.setAttribute("aria-label", label);
       button.title = label;
-      button.addEventListener("click", onClick);
+      if (onClick) button.addEventListener("click", onClick);
       return button;
     }
     function schedulePopoverPosition() {
@@ -1114,9 +1111,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       visible.forEach(function(comment) {
         var thread = el(
           "article",
-          "comment-card"
-            + (activeCommentId === comment.id ? " active" : "")
-            + (comment.status === "resolved" ? " resolved" : "")
+          "comment-card" + (activeCommentId === comment.id ? " active" : "")
         );
         thread.setAttribute("role", "button");
         thread.setAttribute("tabIndex", "0");
@@ -1133,12 +1128,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
         meta.appendChild(el("strong", "comment-card-author", commentAuthorName(comment)));
         appendTime(meta, "comment-card-time", comment.createdAt || comment.updatedAt);
         header.appendChild(meta);
-        if (comment.status === "resolved") {
-          var status = el("span", "comment-status");
-          status.innerHTML = iconSvg("resolved");
-          status.appendChild(document.createTextNode(CONFIG.labels.resolved));
-          header.appendChild(status);
-        }
         var actions = el("span", "comment-card-actions");
         actions.setAttribute("data-comment-card-actions", "");
         actions.setAttribute("data-comment-hover-actions", "");
@@ -1146,11 +1135,18 @@ export function buildNewTabCommentsPreviewDocumentV2(
           actions.appendChild(createHeaderAction("trash", CONFIG.labels.deleteComment,
             function() { removeComment(comment); }));
         }
-        if (capabilities.canChangeStatus && comment.canChangeStatus) {
-          var resolved = comment.status === "resolved";
-          actions.appendChild(createHeaderAction(resolved ? "reopen" : "resolved",
-            resolved ? CONFIG.labels.reopen : CONFIG.labels.markResolved,
-            function() { changeStatus(comment, resolved ? "open" : "resolved"); }));
+        var resolved = comment.status === "resolved";
+        var canChangeStatus = capabilities.canChangeStatus && comment.canChangeStatus;
+        if (canChangeStatus || resolved) {
+          var statusLabel = canChangeStatus
+            ? (resolved ? CONFIG.labels.reopen : CONFIG.labels.markResolved)
+            : CONFIG.labels.resolved;
+          var statusButton = createHeaderAction("resolved", statusLabel, canChangeStatus
+            ? function() { changeStatus(comment, resolved ? "open" : "resolved"); }
+            : null);
+          if (resolved) statusButton.setAttribute("data-comment-resolved", "");
+          statusButton.disabled = !canChangeStatus;
+          actions.appendChild(statusButton);
         }
         if (capabilities.canSend && comment.canSend && CONFIG.labels.select) {
           if (actions.childElementCount) {
@@ -1336,11 +1332,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       var separator = el("i", "panel-menu-sep");
       separator.setAttribute("role", "separator");
       sortMenu.appendChild(separator);
-      addSortMenuItem(CONFIG.labels.filterOpen, "menuitemcheckbox", filterCurrentPage, function() {
-        filterCurrentPage = !filterCurrentPage;
-        sortMenuOpen = false;
-        render();
-      }, true);
+      addSortMenuItem(CONFIG.labels.showCurrentPage, "menuitemcheckbox", true, null, true);
       addSortMenuItem(CONFIG.labels.filterResolved, "menuitemcheckbox", filterShowResolved, function() {
         filterShowResolved = !filterShowResolved;
         sortMenuOpen = false;
@@ -1365,7 +1357,6 @@ export function buildNewTabCommentsPreviewDocumentV2(
       panelClose.setAttribute("aria-label", CONFIG.labels.close);
       panelClose.title = CONFIG.labels.close;
       panelUnresolvedCount.textContent = String(CONFIG.labels.unresolved || "{n}").replace("{n}", String(unresolved));
-      panelUnresolvedCount.hidden = unresolved === 0;
       searchIcon.innerHTML = iconSvg("search");
       searchInput.placeholder = CONFIG.labels.searchPlaceholder;
       searchInput.setAttribute("aria-label", CONFIG.labels.searchPlaceholder);

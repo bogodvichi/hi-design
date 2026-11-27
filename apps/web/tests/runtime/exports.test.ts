@@ -1295,7 +1295,7 @@ describe('sandboxed preview Blob exports', () => {
           sortAndFilter: 'Sort and filter',
           sortNewest: 'Newest first',
           sortOldest: 'Oldest first',
-          filterOpen: 'Current page only',
+          showCurrentPage: 'Show current page only',
           filterResolved: 'Show resolved',
           filterMentioned: 'Related to me',
           nComments: '{n} comments',
