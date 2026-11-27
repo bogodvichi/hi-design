@@ -311,6 +311,25 @@ describe('ProjectView tab URL hydration', () => {
     expect(screen.queryByTestId('workspace-restoring-toolbar')).toBeNull();
   });
 
+  it.each([false, true])('reconciles the first watcher ready against the loaded files (asset changed: %s)', async (assetChanged) => {
+    const files = [
+      { name: 'index.html', size: 100, mtime: 1, kind: 'html' as const, mime: 'text/html' },
+      { name: 'layout.css', size: 100, mtime: 1, kind: 'text' as const, mime: 'text/css' },
+    ];
+    mockedFetchProjectFiles.mockResolvedValue(files);
+    renderProjectView();
+
+    const workspace = await screen.findByTestId('file-workspace');
+    const previewRevision = Number(workspace.dataset.filesRefreshKey);
+    const events = vi.mocked(useProjectFileEvents).mock.calls.at(-1)?.[3];
+    mockedFetchProjectFiles.mockClear();
+    mockedFetchProjectFiles.mockResolvedValue([files[0]!, { ...files[1]!, mtime: assetChanged ? 2 : 1 }]);
+    await act(async () => events?.onReady?.());
+
+    expect(mockedFetchProjectFiles).toHaveBeenCalledWith(project.id, expect.objectContaining({ fresh: true }));
+    expect(Number(workspace.dataset.filesRefreshKey)).toBe(previewRevision + Number(assetChanged));
+  });
+
   it('restores the file and conversation on the first render while fresh reads are pending', async () => {
     const workspaceContext = {
       workspaceId: 'team-restore', workspaceType: 'team', workspaceMemberId: 'member-restore',

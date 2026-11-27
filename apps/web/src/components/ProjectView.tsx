@@ -4064,7 +4064,7 @@ export function ProjectView({
   }, []);
 
   const refreshProjectFiles = useCallback(async (
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; reconcilePreview?: boolean },
     onAcceptedGeneration?: (generation: number) => void,
   ): Promise<ProjectFile[]> => {
     const requestSeq = ++projectFilesRequestSeqRef.current;
@@ -4091,7 +4091,7 @@ export function ProjectView({
       projectFilesGenerationRef.current = acceptedGeneration;
       let refreshKey = requestedRefreshKey;
       if (
-        initialTaskWorkspace?.authorityKey === projectRunAuthorityKey
+        (options?.reconcilePreview || initialTaskWorkspace?.authorityKey === projectRunAuthorityKey)
         && requestedRefreshKey === committedFilesRefreshKeyRef.current
         && requestedRefreshKey === filesRefreshRequestKeyRef.current
       ) {
@@ -4757,6 +4757,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const projectEventsEnabled =
     daemonLive
     && projectWorkspaceScopeReady(projectWorkspaceScopeState.scope);
+  const readyFileWatcherRef = useRef<{ projectId: string; authorityKey: string } | null>(null);
   useProjectFileEvents(project.id, projectEventsEnabled, handleProjectEvent, {
     onConnectedChange: setProjectEventsSseConnected,
     // Files or comments can change after their initial snapshots but before
@@ -4764,7 +4765,19 @@ const coalescedCoverRefresh = useCoalescedCallback(
     // for comments this also redeems a daemon-side dirty mark left by a hub
     // event that arrived in the pre-handshake gap.
     onReady: () => {
-      if (initialTaskWorkspace?.authorityKey === projectRunAuthorityKey) {
+      const previousReady = readyFileWatcherRef.current;
+      if (previousReady?.projectId !== project.id || previousReady.authorityKey !== projectRunAuthorityKey) {
+        readyFileWatcherRef.current = { projectId: project.id, authorityKey: projectRunAuthorityKey };
+        // The first handshake can race the initial file read. Reconcile
+        // against the current directory without treating the handshake as a write.
+        invalidateProjectFilesCache(project.id, projectRunWorkspaceContextRef.current);
+        void refreshProjectFiles({
+          fresh: true,
+          reconcilePreview: committedFilesGeneration > 0 && projectFilesSnapshot.authorityKey === projectRunAuthorityKey,
+        }).catch(() => {});
+        void refreshLiveArtifacts().catch(() => {});
+        setDesignMdRefreshKey(value => value + 1);
+      } else if (initialTaskWorkspace?.authorityKey === projectRunAuthorityKey) {
         // Reconnecting the watcher does not itself change the restored files.
         // Only an accepted change in the file list advances the preview key.
         void refreshWorkspaceItems({ freshProjectFiles: true }).catch(() => {});
