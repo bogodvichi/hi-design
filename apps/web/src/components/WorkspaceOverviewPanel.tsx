@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
-import { validOverviewPath, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
+import { validOverviewPath, WORKSPACE_LIBRARY_NAME_MAX_LENGTH, type CollabMemberRole, type WorkspaceCollabContext, type WorkspaceKind, type WorkspaceOverviewResponse } from '@open-design/contracts';
 import { previewHtmlNeedsDocumentUrl } from '@open-design/contracts/runtime/preview-guards';
 import { getStoredUsername } from '../auth/auth';
 import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
@@ -388,7 +388,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
                 onDragEnd: () => { setDraggingId(null); setDropTarget(null); },
               };
             }}
-            renderLabel={node => editing?.id === node.id ? <Input ref={renameInput} className={styles.renameInput} aria-label={t('workspaceOverview.rename')} aria-invalid={Boolean(editing.error)} aria-describedby={editing.error ? 'overview-rename-error' : undefined} value={editing.name} maxLength={200}
+            renderLabel={node => editing?.id === node.id ? <Input ref={renameInput} className={styles.renameInput} aria-label={t('workspaceOverview.rename')} aria-invalid={Boolean(editing.error)} aria-describedby={editing.error ? 'overview-rename-error' : undefined} value={editing.name} maxLength={WORKSPACE_LIBRARY_NAME_MAX_LENGTH}
               onClick={event => event.stopPropagation()} onChange={event => setEditing({ ...editing, name: event.target.value, error: '' })} onBlur={() => finishRename()}
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); finishRename(); }

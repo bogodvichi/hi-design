@@ -77,6 +77,4 @@ export function overviewSourceToView(source: WorkspaceOverviewSource): OverviewS
   return { ...source, kind: 'hidesign', conversationId: source.taskId, conversation: source.conversation ?? source.taskId };
 }
 
-export function overviewContentUrl(workspaceId: string, itemId: string, file: string) {
-  return `${workspaceOverviewApiPath(workspaceId)}/references/${encodeURIComponent(itemId)}/content/${file.split('/').map(encodeURIComponent).join('/')}`;
-}
+export { workspaceOverviewContentApiPath as overviewContentUrl } from '@open-design/contracts';

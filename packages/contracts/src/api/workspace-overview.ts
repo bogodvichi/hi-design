@@ -56,6 +56,11 @@ export interface WorkspaceOverviewSaveRequest {
 export const workspaceOverviewApiPath = (workspaceId: string) =>
   `/api/hdw/api/workspaces/${encodeURIComponent(workspaceId)}/overview`;
 
+export function workspaceOverviewContentApiPath(workspaceId: string, referenceId: string, filePath: string): string {
+  const assetPath = filePath.split('/').map(encodeURIComponent).join('/');
+  return `${workspaceOverviewApiPath(workspaceId)}/references/${encodeURIComponent(referenceId)}/content/${assetPath}`;
+}
+
 export const workspaceOverviewReviewApiPath = (workspaceId: string) =>
   `/api/hik/uedro/workspaces/${encodeURIComponent(workspaceId)}/overview-review`;
 

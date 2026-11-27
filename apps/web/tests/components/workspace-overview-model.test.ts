@@ -30,6 +30,33 @@ describe('project overview directory rules', () => {
     expect(items.some(item => item.name === 'valid.html')).toBe(false);
   });
 
+  it('keeps the extension and stays within the name limit as duplicate numbers grow', () => {
+    const name = `${'a'.repeat(195)}.html`;
+    const selected = Array.from({ length: 10 }, (_, index) => ({ ...sources[0]!, id: `source-${index}`, name }));
+    const next = addOverviewReferences([], selected, null, 42) as OverviewItem[];
+    expect(next[0]?.name).toBe(name);
+    expect(next[1]?.name).toBe(`${'a'.repeat(191)} (2).html`);
+    expect(next[9]?.name).toBe(`${'a'.repeat(190)} (10).html`);
+    expect(next.map(item => item.sourceId)).toEqual(selected.map(source => source.id));
+    expect(next.every(item => item.name.length <= 200)).toBe(true);
+  });
+
+  it('shortens a duplicate name without splitting an emoji at the limit', () => {
+    const name = `${'a'.repeat(190)}😀xyz.html`;
+    const source = { ...sources[0]!, name };
+    const next = addOverviewReferences([], [source, source], null, 42) as OverviewItem[];
+    expect(next[1]?.name).toBe(`${'a'.repeat(190)} (2).html`);
+  });
+
+  it('fits a numbered alias when the extension alone leaves no room for the suffix', () => {
+    const name = `a.${'b'.repeat(198)}`;
+    const source = { ...sources[0]!, name };
+    const next = addOverviewReferences([], [source, source], null, 42) as OverviewItem[];
+    expect(next[0]?.name).toBe(name);
+    expect(next[1]?.name).toBe(`${name.slice(0, 196)} (2)`);
+    expect(next[1]?.sourceId).toBe(source.id);
+  });
+
   it('scopes source files through nested project folders and task IDs independently of overview aliases', () => {
     const session: OverviewSession = { items, sourceNodes: [
       { id: 'folder', parentId: null, kind: 'folder', name: 'Product' },
@@ -72,7 +99,7 @@ describe('project overview directory rules', () => {
     expect(overviewNameIssue(items, 'one', '  MOBILE  ')).toBe('duplicate');
     expect(overviewNameIssue(items, null, 'Mobile')).toBeNull();
     expect(overviewNameIssue(items, 'one', 'Mobile', 'nested')).toBeNull();
-    for (const name of [' ', '..', 'one/two', 'one\\two']) expect(overviewNameIssue(items, null, name)).toBe('invalidName');
+    for (const name of [' ', '..', 'one/two', 'one\\two', 'bad\x7f', 'a'.repeat(201)]) expect(overviewNameIssue(items, null, name)).toBe('invalidName');
   });
 
   it('inserts before or after the indicated sibling and keeps folder descendants attached', () => {

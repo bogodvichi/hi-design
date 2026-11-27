@@ -5,6 +5,7 @@ import {
   WORKSPACE_OVERVIEW_SHARE_API_PATH,
   WORKSPACE_OVERVIEW_SHARE_TARGET,
   workspaceOverviewApiPath,
+  workspaceOverviewContentApiPath,
   workspaceOverviewReviewApiPath,
   type HdwRuntimeConfigResponse,
   type WorkspaceOverviewResponse,
@@ -28,7 +29,10 @@ export async function runWorkspaceOverviewCli(
   if (!command || values.help) {
     console.log('od project-overview <list|sources [taskId]|save|preview <referenceId>|review|share <create|get|revoke>> --workspace <id> [--json]\n'
       + '  save --prompt-file <path|->    Save {revision,items,folderSequence} from list\n'
-      + '  review --prompt-file <path|->  Submit an HTML review using a stable requestId across retries\n'
+      + '  review --prompt-file <path|->  Submit a review from a JSON file. Set "reviewType" to one of these string values:\n'
+      + '      "1" Interaction (default if omitted), "2" Visual, "3" Document, "4" Spreadsheet,\n'
+      + '      "11" Pixso-Handoff, "12" HTML. Keep the same requestId and reviewType across retries.\n'
+      + '      To retry an HTML review started with an older CLI, set "reviewType": "12".\n'
       + '  preview <referenceId>         Resolve the access-checked content URL');
     return;
   }
@@ -58,12 +62,12 @@ export async function runWorkspaceOverviewCli(
     const item = overview.items.find(item => item.id === value && item.kind === 'reference');
     const source = overview.sources.find(source => source.id === item?.sourceId);
     if (!source) throw new Error('Source file unavailable');
-    result = { ...source, url: `${url}/references/${encodeURIComponent(value)}/content/${source.path.split('/').map(encodeURIComponent).join('/')}` };
+    result = { ...source, url: `${base}${workspaceOverviewContentApiPath(values.workspace, value, source.path)}` };
   } else if (command === 'review' && values['prompt-file']) {
     const body = JSON.parse(readFileSync(values['prompt-file'] === '-' ? 0 : values['prompt-file'], 'utf8')) as WorkspaceOverviewReviewRequest;
     if (!body.requestId) throw new Error('review requires a stable requestId in --prompt-file');
     const response = await request<{ data: WorkspaceOverviewReviewResult }>(`${base}${workspaceOverviewReviewApiPath(values.workspace)}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, reviewType: body.reviewType ?? '1' }),
     });
     result = response.data;
   } else if (command === 'share' && (value === 'create' || value === 'get' || value === 'revoke')) {

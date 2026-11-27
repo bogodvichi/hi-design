@@ -1,4 +1,4 @@
-import type { WorkspaceOverviewFileKind, WorkspaceOverviewItem, WorkspaceOverviewSource } from '@open-design/contracts';
+import { validWorkspaceLibraryName, WORKSPACE_LIBRARY_NAME_MAX_LENGTH, workspaceLibraryNameKey, type WorkspaceOverviewFileKind, type WorkspaceOverviewItem, type WorkspaceOverviewSource } from '@open-design/contracts';
 import { randomUUID } from '../utils/uuid';
 
 export type OverviewSourceKind = 'hidesign' | 'pixso' | 'ai';
@@ -33,14 +33,22 @@ export interface OverviewPlacement { id: string; position: 'before' | 'after' }
 export function addOverviewReferences(items: OverviewItem[], sources: OverviewSource[], parentId: string | null, linkedAt: number): OverviewItem[] | 'invalidName' {
   const next = [...items];
   for (const source of sources) {
+    let issue = overviewNameIssue(next, parentId, source.name);
     const original = source.name.trim();
-    if (overviewNameIssue(next, parentId, original) === 'invalidName') return 'invalidName';
     const dot = original.lastIndexOf('.');
     const stem = dot > 0 ? original.slice(0, dot) : original;
     const extension = dot > 0 ? original.slice(dot) : '';
     let name = original;
-    let n = 2;
-    while (overviewNameIssue(next, parentId, name) === 'duplicate') name = `${stem} (${n++})${extension}`;
+    for (let n = 2; issue === 'duplicate'; n++) {
+      const suffix = ` (${n})`;
+      const limit = WORKSPACE_LIBRARY_NAME_MAX_LENGTH - suffix.length;
+      const keptExtension = extension.length < limit ? extension : '';
+      const base = keptExtension ? stem : original;
+      const prefix = base.slice(0, limit - keptExtension.length).replace(/[\uD800-\uDBFF]$/u, '');
+      name = `${prefix}${suffix}${keptExtension}`.trim();
+      issue = overviewNameIssue(next, parentId, name);
+    }
+    if (issue === 'invalidName') return 'invalidName';
     next.push({ id: randomUUID(), parentId, name, kind: 'reference', sourceId: source.id, linkedAt });
   }
   return next;
@@ -70,8 +78,9 @@ export function overviewDescendants(items: OverviewItem[], id: string): Set<stri
 }
 
 export function overviewNameIssue(items: OverviewItem[], parentId: string | null, name: string, exceptId?: string): 'invalidName' | 'duplicate' | null {
-  if (!name.trim() || name.trim() === '.' || name.trim() === '..' || /[/\\\x00-\x1f]/.test(name)) return 'invalidName';
-  return items.some(item => item.parentId === parentId && item.id !== exceptId && item.name.toLocaleLowerCase() === name.trim().toLocaleLowerCase()) ? 'duplicate' : null;
+  if (!validWorkspaceLibraryName(name)) return 'invalidName';
+  const key = workspaceLibraryNameKey(name);
+  return items.some(item => item.parentId === parentId && item.id !== exceptId && workspaceLibraryNameKey(item.name) === key) ? 'duplicate' : null;
 }
 
 export function moveOverviewItem(items: OverviewItem[], id: string, parentId: string | null, placement?: OverviewPlacement): OverviewItem[] | 'invalidMove' | 'duplicate' {

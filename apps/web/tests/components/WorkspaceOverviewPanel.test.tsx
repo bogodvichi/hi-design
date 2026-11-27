@@ -705,20 +705,6 @@ describe('project overview frontend', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('keeps edits when reopening a project and isolates other projects and accounts', () => {
-    const { rerender } = render(view());
-    menu('Project workspace', 'Rename');
-    fireEvent.change(screen.getByRole('textbox', { name: 'Rename' }), { target: { value: 'Only in this project' } });
-    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Rename' }), { key: 'Enter' });
-    rerender(view(`${workspaceId}-other`));
-    expect(screen.queryByRole('treeitem', { name: 'Only in this project' })).toBeNull();
-    rerender(view());
-    expect(screen.getByRole('treeitem', { name: 'Only in this project' })).toBeTruthy();
-    identity.account = 'another-account';
-    rerender(view());
-    expect(screen.queryByRole('treeitem', { name: 'Only in this project' })).toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
-  });
 });
 
 
@@ -866,6 +852,46 @@ describe('connected project overview', () => {
     first.unmount();
     render(connected());
     await screen.findByRole('treeitem', { name: 'Renamed reference' });
+  });
+
+  it('reloads the directory and preview when switching projects or accounts', async () => {
+    const otherUrl = '/api/hdw/api/workspaces/overview-other/overview';
+    const contentPath = '/references/ref/content/pages/index.html';
+    const overview = { items: [item], revision: 2, role: 'admin', canEdit: true, folderSequence: 0, sources: [source] };
+    const fetcher = vi.mocked(fetch).mockImplementation(async input => {
+      const scope = String(input).startsWith(otherUrl) ? 'other project'
+        : identity.account === 'another-account' ? 'other account' : 'original project';
+      if (input === url || input === otherUrl) return Response.json({
+        ...overview, revision: scope === 'original project' ? 2 : 1, items: [{ ...item, name: scope }],
+      });
+      if (input === url + contentPath || input === otherUrl + contentPath) return new Response(`<main>${scope} preview</main>`);
+      throw new Error(String(input));
+    });
+    const panel = (id = 'overview-live') => <I18nProvider initial="en"><WorkspaceOverviewPanel workspaceId={id} /></I18nProvider>;
+    const { rerender } = render(panel());
+
+    async function expectOverview(scope: string, endpoint: string) {
+      expect(await screen.findByRole('treeitem', { name: scope })).toBeTruthy();
+      await waitFor(() => expect(screen.getByTitle('index.html').getAttribute('srcdoc')).toContain(`<main>${scope} preview</main>`));
+      expect(fetcher).toHaveBeenCalledWith(endpoint, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(fetcher).toHaveBeenCalledWith(endpoint + contentPath, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    }
+
+    await expectOverview('original project', url);
+    fetcher.mockClear();
+    rerender(panel('overview-other'));
+    expect(screen.queryByRole('treeitem', { name: 'original project' })).toBeNull();
+    expect(screen.queryByTitle('index.html')).toBeNull();
+    await expectOverview('other project', otherUrl);
+
+    rerender(panel());
+    await expectOverview('original project', url);
+    fetcher.mockClear();
+    identity.account = 'another-account';
+    rerender(panel());
+    expect(screen.queryByRole('treeitem', { name: 'original project' })).toBeNull();
+    expect(screen.queryByTitle('index.html')).toBeNull();
+    await expectOverview('other account', url);
   });
 
   it('previews a newly linked HTML file after the reference is saved', async () => {

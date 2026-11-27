@@ -18,7 +18,7 @@ import {
   type WorkspaceOverviewSource,
   type WorkspaceOverviewSourceNode,
 } from '../../../packages/contracts/src/api/workspace-overview.ts';
-import { validWorkspaceLibraryName } from '../../../packages/contracts/src/api/workspace-library.ts';
+import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
 import { injectOverviewReviewBridge, overviewAssetKey, overviewPreviewData, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
 import { ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
@@ -63,7 +63,7 @@ export function validateOverviewTree(input: unknown): WorkspaceOverviewItem[] {
     if (!item || !isId(item.id) || nodes.has(item.id) || (item.parentId !== null && !isId(item.parentId))) fail(400, 'INVALID_REQUEST');
     if (!validWorkspaceLibraryName(item.name)) fail(400, 'INVALID_NAME');
     const name = item.name.trim();
-    const key = name.toLowerCase();
+    const key = workspaceLibraryNameKey(name);
     const siblings = names.get(item.parentId) ?? new Set();
     if (siblings.has(key)) fail(409, 'DUPLICATE_NAME');
     siblings.add(key);
