@@ -1,0 +1,189 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer } from 'node:net';
+import { stat } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, stopProcesses } from '@open-design/platform';
+import type { DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
+import { beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, failCompiledArtifact, readCompiledArtifact } from '../artifacts/compiled-artifact.js';
+
+type Entry = {
+  root: string; config?: PreviewLaunchConfig; child?: ChildProcess; controller?: AbortController;
+  childClosed?: Promise<void>;
+  status: DeveloperToolsStatus; queue: Promise<unknown>;
+};
+const emptyStatus = (): DeveloperToolsStatus => ({
+  preview: { state: 'stopped', url: null, pid: null, error: null, output: '', canRestart: false, generation: 0 }, build: null,
+});
+
+/** Realpath containment also rejects task-relative symlinks escaping an imported workspace. */
+export const developerToolsFile = compiledArtifactPath;
+
+function launchConfig(value: PreviewLaunchConfig): PreviewLaunchConfig {
+  if (!value || typeof value.command !== 'string' || !value.command.trim() || value.command.includes('\0')
+    || !Array.isArray(value.args) || value.args.length > 128
+    || !value.args.every(arg => typeof arg === 'string' && arg.length <= 32_768 && !arg.includes('\0'))
+    || !value.args.some(arg => arg.includes('{port}'))
+    || value.cwd !== undefined && typeof value.cwd !== 'string'
+    || value.path !== undefined && (typeof value.path !== 'string' || !value.path.startsWith('/') || value.path.startsWith('//'))) {
+    throw new Error('Expected {command,args,cwd?,path?}; args must contain {port}');
+  }
+  return { command: value.command, args: [...value.args], cwd: value.cwd ?? '.', path: value.path ?? '/' };
+}
+
+async function allocatePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Cannot allocate preview port');
+  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return address.port;
+}
+
+export function createDeveloperToolsService() {
+  const entries = new Map<string, Entry>();
+  let closed = false;
+  const entryFor = (key: string, root: string) => {
+    let entry = entries.get(key);
+    if (!entry) { entry = { root, status: emptyStatus(), queue: Promise.resolve() }; entries.set(key, entry); }
+    if (entry.root !== root) throw new Error('Task directory changed; stop its previous preview before starting another');
+    return entry;
+  };
+  const snapshot = (entry?: Entry): DeveloperToolsStatus => structuredClone(entry?.status ?? emptyStatus());
+  const serial = <T>(entry: Entry, operation: () => Promise<T>): Promise<T> => {
+    const next = entry.queue.catch(() => {}).then(operation);
+    entry.queue = next;
+    return next;
+  };
+  async function stopOwned(entry: Entry) {
+    entry.status.preview.state = 'stopping';
+    entry.controller?.abort();
+    const child = entry.child;
+    if (child?.pid) {
+      const alive = child.exitCode === null && child.signalCode === null;
+      const pids = collectProcessTreePids(await listProcessSnapshots(), [child.pid])
+        .filter(pid => alive || pid !== child.pid);
+      // Detached POSIX groups retain children even if the launcher has already exited.
+      if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already exited */ } }
+      const result = await stopProcesses(pids, { termGraceMs: 1500, killGraceMs: 1500 });
+      if (result.remainingPids.length) throw new Error('Preview processes did not stop');
+      if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already exited */ } }
+    }
+    await entry.childClosed;
+    delete entry.child;
+    delete entry.childClosed;
+    Object.assign(entry.status.preview, { state: 'stopped', pid: null, url: null, error: null });
+  }
+  async function startOwned(entry: Entry, raw: PreviewLaunchConfig) {
+    if (closed) throw new Error('Daemon is shutting down');
+    const config = launchConfig(raw), cwd = await developerToolsFile(entry.root, config.cwd!);
+    if (!(await stat(cwd)).isDirectory()) throw new Error('Preview cwd must be a directory');
+    if (entry.child) await stopOwned(entry);
+    const port = await allocatePort(), origin = `http://127.0.0.1:${port}`;
+    const url = new URL(config.path!, origin);
+    if (url.origin !== origin) throw new Error('Preview path must stay on its allocated local origin');
+    const controller = new AbortController();
+    entry.config = config; entry.controller = controller;
+    Object.assign(entry.status.preview, { state: 'starting', url: null, pid: null, error: null, output: '', canRestart: true,
+      generation: entry.status.preview.generation + 1 });
+    // Engineering tools receive normal OS/toolchain inputs, never daemon credentials.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      !/^(?:OD_|VELA_|AMR_|CODEX_|CLAUDE_|OPENAI_|ANTHROPIC_)/i.test(name)
+      && !/(?:TOKEN|SECRET|COOKIE|PASSWORD|API_KEY)/i.test(name)));
+    const args = config.args.map(arg => arg.replaceAll('{port}', String(port)));
+    const command = config.command === 'node' ? process.execPath : config.command;
+    const invocation = createCommandInvocation({ command, args, env });
+    const child = spawn(invocation.command, invocation.args, {
+      cwd, env, windowsHide: true, windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    entry.child = child; entry.status.preview.pid = child.pid ?? null;
+    entry.childClosed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    const append = (bytes: Buffer) => { entry.status.preview.output = (entry.status.preview.output + bytes.toString()).slice(-8192); };
+    child.stdout?.on('data', append); child.stderr?.on('data', append);
+    const failed = (message: string) => {
+      if (entry.child !== child || entry.status.preview.state === 'stopping') return;
+      Object.assign(entry.status.preview, { state: 'failed', url: null, pid: null, error: message });
+      controller.abort(new Error(message));
+    };
+    child.once('error', error => failed(error.message));
+    child.once('exit', (code, signal) => {
+      if (entry.child !== child || entry.status.preview.state === 'stopping') return;
+      const message = `Preview exited (${code ?? signal ?? 'unknown'})`;
+      failed(message);
+      // Reap mock-server descendants immediately if the supervising launcher crashes.
+      void serial(entry, async () => {
+        if (entry.child !== child) return;
+        await stopOwned(entry);
+        Object.assign(entry.status.preview, { state: 'failed', error: message });
+      }).catch(error => { entry.status.preview.error = String(error); });
+    });
+    try {
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        controller.signal.throwIfAborted();
+        try {
+          const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]) });
+          await response.body?.cancel();
+          // Redirects stay the browser's responsibility; 4xx/5xx do not mean ready.
+          if (response.status >= 200 && response.status < 400) {
+            controller.signal.throwIfAborted();
+            Object.assign(entry.status.preview, { state: 'running', url: url.href });
+            return snapshot(entry);
+          }
+        } catch { controller.signal.throwIfAborted(); }
+        await delay(250, undefined, { signal: controller.signal });
+      }
+      throw new Error('Preview did not become HTTP-ready within 60 seconds');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await stopOwned(entry);
+      Object.assign(entry.status.preview, { state: 'failed', error: message });
+      return snapshot(entry);
+    }
+  }
+  return {
+    async status(key: string, root: string) {
+      const entry = entryFor(key, root);
+      entry.status.build = await readCompiledArtifact(root, key);
+      return snapshot(entry);
+    },
+    async beginBuild(key: string, root: string) {
+      const entry = entryFor(key, root);
+      entry.status.build = await beginCompiledArtifact(root, key);
+      return snapshot(entry);
+    },
+    start(key: string, root: string, config: PreviewLaunchConfig) {
+      const entry = entryFor(key, root);
+      return serial(entry, () => entry.status.preview.state === 'running' ? Promise.resolve(snapshot(entry)) : startOwned(entry, config));
+    },
+    stop(key: string, root: string) {
+      const entry = entryFor(key, root); entry.controller?.abort(new Error('Preview stopped'));
+      return serial(entry, async () => { await stopOwned(entry); return snapshot(entry); });
+    },
+    restart(key: string, root: string) {
+      const entry = entryFor(key, root); entry.controller?.abort(new Error('Preview restarted'));
+      return serial(entry, async () => {
+        if (!entry.config) throw new Error('No managed preview configuration; ask AI to start preview first');
+        await stopOwned(entry); return startOwned(entry, entry.config);
+      });
+    },
+    async completeBuild(key: string, root: string, file: string, buildId: string, sourceFile?: string) {
+      const entry = entryFor(key, root);
+      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile);
+      return snapshot(entry);
+    },
+    async failBuild(key: string, root: string, buildId: string, error: string) {
+      const entry = entryFor(key, root);
+      entry.status.build = await failCompiledArtifact(root, key, buildId, error);
+      return snapshot(entry);
+    },
+    async shutdown() {
+      closed = true;
+      for (const entry of entries.values()) entry.controller?.abort(new Error('Daemon stopped'));
+      await Promise.allSettled([...entries.values()].map(entry => serial(entry, () => stopOwned(entry))));
+      entries.clear();
+    },
+  };
+}
+
+export type DeveloperToolsService = ReturnType<typeof createDeveloperToolsService>;

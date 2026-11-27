@@ -34,10 +34,6 @@ function clickManualTool(testId: string) {
   fireEvent.click(screen.getByTestId(testId));
 }
 
-function clickAgentTool(testId: string) {
-  fireEvent.click(screen.getByTestId(testId));
-}
-
 async function enterManualEditMode() {
   const initialFrame = await waitFor(() => {
     const node = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
@@ -162,7 +158,7 @@ describe('FileViewer manual edit history regressions', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    render(
+    const { container } = render(
       <FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()}
         liveHtml={initialSource}
       />,
@@ -174,13 +170,14 @@ describe('FileViewer manual edit history regressions', () => {
     act(() => {
       panelState.props?.onStyleChange?.('hero', { color: '#ef4444' }, 'Style: Hero');
     });
-    clickAgentTool('draw-overlay-toggle');
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Screen tools' }));
+    fireEvent.click(screen.getByTestId('draw-overlay-toggle'));
 
     await waitFor(() => expect(savedSources).toHaveLength(1));
     expect(savedSources[0]).toContain('rgb(239, 68, 68)');
-    openManualTools();
-    expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByTestId('draw-overlay-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelector('.preview-draw-overlay-active')).toBeNull();
 
     await act(async () => {
       saveResolve(new Response(JSON.stringify({ file: htmlPreviewFile() }), {
@@ -190,11 +187,8 @@ describe('FileViewer manual edit history regressions', () => {
       await saveResponse;
     });
 
-    await waitFor(() => {
-      openManualTools();
-      expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('false');
-    });
-    expect(screen.getByTestId('draw-overlay-toggle').getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(container.querySelector('.preview-draw-overlay-active')).not.toBeNull());
+    expect(screen.getByTestId('manual-edit-mode-toggle')).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('keeps the srcDoc iframe mounted when closing manual edit on a srcDoc-only preview', async () => {

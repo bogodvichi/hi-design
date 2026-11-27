@@ -14,6 +14,21 @@ export const LOCALE_LABEL: Record<Locale, string> = {
 // flat (not deeply nested) so missing-key TS errors point straight at the
 // offending string instead of a generic object mismatch.
 export interface Dict extends Record<keyof typeof feedbackEn, string> {
+  'developerTools.label': string;
+  'developerTools.start': string;
+  'developerTools.open': string;
+  'developerTools.stop': string;
+  'developerTools.restart': string;
+  'developerTools.build': string;
+  'developerTools.openBuild': string;
+  'developerTools.build.none': string;
+  'developerTools.build.building': string;
+  'developerTools.build.ready': string;
+  'developerTools.build.failed': string;
+  'developerTools.build.stale': string;
+  'developerTools.failed': string;
+  'developerTools.unavailable': string;
+  'developerTools.preparationTimeout': string;
   'modelConnections.defaultModel': string;
   'modelConnections.reorderModel': string;
   'modelConnections.modelLimits': string;
@@ -272,6 +287,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designBrowser.addImageToChatButton': string;
   'designBrowser.status.imageAddedToChat': string;
   'designBrowser.status.screenshotFailed': string;
+  'designBrowser.status.loadFailed': string;
   'designBrowser.status.openBeforeBrief': string;
   'designBrowser.status.briefSaveFailed': string;
   'designBrowser.status.openBeforeDownload': string;
@@ -4619,6 +4635,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.title': string;
   'pagePilot.exit': string;
   'pagePilot.interact': string;
+  'pagePilot.hold': string;
+  'pagePilot.pageBack': string;
+  'pagePilot.pageForward': string;
+  'pagePilot.backToProperties': string;
   'pagePilot.interactiveFrame': string;
   'pagePilot.direct': string;
   'pagePilot.variable': string;
@@ -4626,7 +4646,17 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.fit': string;
   'pagePilot.fill': string;
   'pagePilot.restore': string;
+  'pagePilot.goToVariable': string;
+  'pagePilot.goToOriginalVariable': string;
+  'pagePilot.placeholder': string;
+  'pagePilot.overlayTitle': string;
+  'pagePilot.columnLabel': string;
+  'pagePilot.controlLabel': string;
+  'pagePilot.emptyText': string;
+  'pagePilot.tableRows': string;
+  'pagePilot.sharedTemplate': string;
   'pagePilot.valueMode': string;
+  'pagePilot.styleState': string;
   'pagePilot.resolvedValue': string;
   'pagePilot.colorPicker': string;
   'pagePilot.chooseVariable': string;
@@ -4647,8 +4677,14 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'pagePilot.applyZoom': string;
   'pagePilot.noEditableVariables': string;
   'pagePilot.variables': string;
-  'pagePilot.variableScope': string;
-  'pagePilot.allScopes': string;
+  'pagePilot.variableTheme': string;
+  'pagePilot.defaultTheme': string;
+  'pagePilot.sharedVariables': string;
+  'pagePilot.blueLight': string;
+  'pagePilot.blueDark': string;
+  'pagePilot.lightTheme': string;
+  'pagePilot.darkTheme': string;
+  'pagePilot.moreVariables': string;
   'pagePilot.searchElements': string;
   'pagePilot.resizeLayers': string;
   'pagePilot.resizeInspector': string;

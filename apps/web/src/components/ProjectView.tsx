@@ -1,4 +1,5 @@
 import { notifyToast } from './toast-context';
+import { DeveloperToolsMenu } from './DeveloperToolsMenu';
 import { userFacingError } from '../utils/userFacingError';
 import {
   startTransition,
@@ -321,6 +322,7 @@ import {
 } from './design-files/pluginFolderActions';
 import { SHARE_TO_COMMUNITY_PROMPT } from './share-to-community/shareToCommunityPrompt';
 import { CenteredLoader } from './Loading';
+import viewerToolbarStyles from './FileViewerToolbar.module.css';
 import type { SettingsSection } from './SettingsDialog';
 import { Toast } from './Toast';
 import { FirstArtifactHint } from './FirstArtifactHint';
@@ -4063,7 +4065,7 @@ export function ProjectView({
   }, []);
 
   const refreshProjectFiles = useCallback(async (
-    options?: { fresh?: boolean },
+    options?: { fresh?: boolean; reconcilePreview?: boolean },
     onAcceptedGeneration?: (generation: number) => void,
   ): Promise<ProjectFile[]> => {
     const requestSeq = ++projectFilesRequestSeqRef.current;
@@ -4090,7 +4092,7 @@ export function ProjectView({
       projectFilesGenerationRef.current = acceptedGeneration;
       let refreshKey = requestedRefreshKey;
       if (
-        initialTaskWorkspace?.authorityKey === projectRunAuthorityKey
+        (options?.reconcilePreview || initialTaskWorkspace?.authorityKey === projectRunAuthorityKey)
         && requestedRefreshKey === committedFilesRefreshKeyRef.current
         && requestedRefreshKey === filesRefreshRequestKeyRef.current
       ) {
@@ -4756,6 +4758,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
   const projectEventsEnabled =
     daemonLive
     && projectWorkspaceScopeReady(projectWorkspaceScopeState.scope);
+  const readyFileWatcherRef = useRef<{ projectId: string; authorityKey: string } | null>(null);
   useProjectFileEvents(project.id, projectEventsEnabled, handleProjectEvent, {
     onConnectedChange: setProjectEventsSseConnected,
     // Files or comments can change after their initial snapshots but before
@@ -4763,7 +4766,19 @@ const coalescedCoverRefresh = useCoalescedCallback(
     // for comments this also redeems a daemon-side dirty mark left by a hub
     // event that arrived in the pre-handshake gap.
     onReady: () => {
-      if (initialTaskWorkspace?.authorityKey === projectRunAuthorityKey) {
+      const previousReady = readyFileWatcherRef.current;
+      if (previousReady?.projectId !== project.id || previousReady.authorityKey !== projectRunAuthorityKey) {
+        readyFileWatcherRef.current = { projectId: project.id, authorityKey: projectRunAuthorityKey };
+        // The first handshake can race the initial file read. Reconcile
+        // against the current directory without treating the handshake as a write.
+        invalidateProjectFilesCache(project.id, projectRunWorkspaceContextRef.current);
+        void refreshProjectFiles({
+          fresh: true,
+          reconcilePreview: committedFilesGeneration > 0 && projectFilesSnapshot.authorityKey === projectRunAuthorityKey,
+        }).catch(() => {});
+        void refreshLiveArtifacts().catch(() => {});
+        setDesignMdRefreshKey(value => value + 1);
+      } else if (initialTaskWorkspace?.authorityKey === projectRunAuthorityKey) {
         // Reconnecting the watcher does not itself change the restored files.
         // Only an accepted change in the file list advances the preview key.
         void refreshWorkspaceItems({ freshProjectFiles: true }).catch(() => {});
@@ -11992,6 +12007,25 @@ const coalescedCoverRefresh = useCoalescedCallback(
               designFilesControl={designFilesCollapsed ? designFilesToggle : null}
               backLabel={t('project.backToProjects')}
               composerFooterAccessory={executionControls}
+              composerWorkingDirRowAccessory={activeConversationId ? <DeveloperToolsMenu
+                key={`${project.id}:${activeConversationId}:${projectRunAuthorityKey}`}
+                taskId={project.id} conversationId={activeConversationId}
+                workspaceContext={projectRunWorkspaceContext}
+                disabled={projectMutationReadOnly}
+                aiDisabled={currentConversationSendDisabled}
+                streaming={currentConversationControlStreaming}
+                onPrompt={prompt => { setWorkspaceFocused(false); return handleComposerSend(prompt, [], []); }}
+                onOpenPreview={url => {
+                  setCollapsedDesignFilesProjectId(null);
+                  setBrowserOpenRequest({ tabId: '__browser__:dev-preview', url, nonce: Date.now() });
+                }}
+                onOpenBuild={async file => {
+                  await refreshProjectFiles({ fresh: true });
+                  setCollapsedDesignFilesProjectId(null);
+                  requestOpenFile(file);
+                }}
+                onError={message => setProjectActionsToast({ message, details: null, tone: 'error', scope: 'chat-pane' })}
+              /> : null}
               projectHeader={(
                 <span className="chat-project-title-line has-project-location">
                   <span
@@ -12063,8 +12097,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
         {workspaceRestoring ? (
           !designFilesCollapsed && (
             <div className="workspace">
-              <div className="artifact-preview-first-load" aria-busy="true">
-                <CenteredLoader label={t('fileViewer.loading')} />
+              <div className="ws-tabs-shell" aria-hidden="true" />
+              <div className={`viewer-toolbar ${viewerToolbarStyles.restoring}`} aria-hidden="true" data-testid="workspace-restoring-toolbar" />
+              <div className="viewer-body">
+                <div className="artifact-preview-first-load" aria-busy="true">
+                  <CenteredLoader label={t('fileViewer.loading')} />
+                </div>
               </div>
             </div>
           )
@@ -12090,6 +12128,11 @@ const coalescedCoverRefresh = useCoalescedCallback(
           reloading={false}
           resolvedDir={projectDetail.resolvedDir}
           files={projectFiles}
+          previewProjectFiles={
+            committedFilesGeneration > 0 && projectFilesSnapshot.authorityKey === projectRunAuthorityKey
+              ? projectFiles
+              : undefined
+          }
           liveArtifacts={liveArtifacts}
           filesRefreshKey={committedFilesRefreshKey}
           filesGeneration={committedFilesGeneration}

@@ -24,7 +24,9 @@ export async function buildOverviewReviewManuscript(
   referenceId?: string,
 ) {
   if (type === '12' || type === '1') {
-    const bytes = await buildOverviewReviewArchive(input, type === '1' ? (zip, nav) => addAxureRuntime(zip, input, nav) : undefined);
+    const bytes = await buildOverviewReviewArchive(input, type === '1'
+      ? (zip, nav, archivePath) => addAxureRuntime(zip, input, nav, archivePath)
+      : undefined);
     return { bytes, filename: type === '1' ? 'overview-interaction.zip' : 'overview-review.zip', contentType: zipType };
   }
 
@@ -67,6 +69,7 @@ async function addAxureRuntime(
   zip: JSZip,
   { items, references }: Parameters<typeof buildOverviewReviewArchive>[0],
   navigation: OverviewReviewNavigation,
+  archivePath: (taskId: string, path: string) => string,
 ) {
   const asset = (path: string) => readFile(new URL(path, axureAssets));
   const manifest = JSON.parse((await asset('skeleton-manifest.json')).toString()) as string[];
@@ -99,7 +102,7 @@ async function addAxureRuntime(
       }
       const ref = referencesByItem.get(item.id);
       if (!ref || !overviewReviewMatchesFile('1', ref.path)) continue;
-      const path = `tasks/${ref.taskId}/${ref.path}`;
+      const path = archivePath(ref.taskId, ref.path);
       const existing = prepared.get(path);
       if (existing) {
         result.push({ ...existing, pageName: item.name });

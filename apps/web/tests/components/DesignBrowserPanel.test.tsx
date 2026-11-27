@@ -74,6 +74,15 @@ describe('normalizeBrowserAddress', () => {
     expect(normalizeBrowserAddress('0.0.0.0:8000')).toBe('http://0.0.0.0:8000');
   });
 
+  it.each([
+    ['localhost:5173?preview=1', 'http://localhost:5173?preview=1'],
+    ['127.0.0.1:5173#app', 'http://127.0.0.1:5173#app'],
+    ['[::1]:5173/', 'http://[::1]:5173/'],
+    ['192.168.1.20:5173/dashboard', 'http://192.168.1.20:5173/dashboard'],
+  ])('opens dev-server address %s directly', (address, url) => {
+    expect(normalizeBrowserAddress(address)).toBe(url);
+  });
+
   it('resolves /api, /artifacts, /frames paths against the page origin', () => {
     const origin = window.location.origin;
     expect(normalizeBrowserAddress('/api/runs')).toBe(`${origin}/api/runs`);

@@ -7,6 +7,7 @@ import { navigate } from '../router';
 import { appendWorkspaceLibraryRevision, generateWorkspaceLibraryRevision, libraryContentUrl, materializeLibraryReferences } from './workspace-library-api';
 import { queueLibraryAttachments } from './workspace-library-handoff';
 import { triggerDownload } from '../runtime/exports';
+import { buildSrcdoc } from '../runtime/srcdoc';
 import { notifyToast } from './toast-context';
 import { useI18n, useT } from '../i18n';
 import { randomUUID } from '../utils/uuid';
@@ -130,7 +131,7 @@ function MaterialPreview({ item }: { item: WorkspaceLibraryItem }) {
   if (item.url) return <div className={styles.linkPreview}><Icon name="link" size={40} /><h3>{t('workspaceLibrary.linkPreview')}</h3><p>{item.url}</p><a href={item.url} target="_blank" rel="noopener noreferrer">{t('workspaceLibrary.openLink')} <Icon name="external-link" size={14} /></a></div>;
   if (preview.error) return <p role="alert">{t('workspaceLibrary.issue.read')}</p>;
   if (item.kind === 'image' && preview.url) return <img className={styles.imagePreview} src={preview.url} alt={item.name} />;
-  if (['html', 'htm'].includes(ext ?? '') && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="" referrerPolicy="no-referrer" srcDoc={preview.text} />;
+  if (['html', 'htm'].includes(ext ?? '') && preview.text !== undefined) return <iframe className={styles.framePreview} title={item.name} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={buildSrcdoc(preview.text)} />;
   if (textual || office) return <pre className={styles.textPreview}>{preview.text ?? '…'}</pre>;
   if (ext === 'pdf' && preview.url) return <iframe className={styles.framePreview} title={item.name} sandbox="" src={preview.url} />;
   return <div className={styles.linkPreview}><Icon name="file" size={40} /><p>{t('workspaceLibrary.previewUnsupported')}</p>{item.permissions?.download !== false && <Button onClick={() => void downloadLibraryItem(item, t)}><Icon name="download" size={16} />{t('workspaceLibrary.download')}</Button>}</div>;

@@ -91,6 +91,37 @@ test('generates an Axure interaction manuscript with the overview tree and origi
   assert.equal(await get('tasks/a/fonts/font.woff2'), 'font');
 });
 
+test('reserves the Axure player entry names when task pages use index or start filenames', async () => {
+  const { input, content } = fixture();
+  const files = {
+    'a/pages/index.html': '<link rel="stylesheet" href="../styles/theme.css"><a href="./start.html#details">Next</a>',
+    'a/pages/start.html': '<a href="./index.html">Home</a><iframe src="./index-review.html"></iframe>',
+    'a/pages/index-review.html': '<p>Unrelated to the player</p>',
+  };
+  Object.assign(content, files);
+  for (const [digest, html] of Object.entries(files)) {
+    input.tasks[0]!.files.push({ path: digest.slice(2), digest, size: Buffer.byteLength(html) });
+  }
+  input.references[0]!.path = 'pages/index.html';
+  const snapshot = { ...input, items: [...input.items] };
+  const zip = await JSZip.loadAsync((await buildOverviewReviewManuscript(snapshot, '1')).bytes);
+  const read = (path: string) => zip.file(path)!.async('string');
+
+  assert.deepEqual(Object.keys(zip.files).filter(path => /(?:^|\/)(?:index|start)\.html?$/i.test(path)),
+    ['index.html', 'start.html']);
+  assert.match(await read('index.html'), /"url":"tasks\/a\/pages\/index-review-review\.html","interactive":true,"home":true/);
+  assert.match(await read('data/document.js'), /tasks\/a\/pages\/index-review-review\.html/);
+  assert.match(await read('files/first/data.js'), /tasks\/a\/pages\/index-review-review\.html/);
+  assert.match(await read('tasks/a/pages/index-review-review.html'), /href="\.\/start-review\.html#details"/);
+  assert.match(await read('tasks/a/pages/index-review-review.html'), /href="\.\.\/styles\/theme\.css"/);
+  assert.match(await read('tasks/a/pages/start-review.html'), /href="\.\/index-review-review\.html"/);
+  assert.match(await read('tasks/a/pages/start-review.html'), /src="\.\/index-review\.html"/);
+
+  const html = await JSZip.loadAsync((await buildOverviewReviewManuscript(snapshot, '12')).bytes);
+  assert.ok(html.file('tasks/a/pages/index.html'));
+  assert.ok(html.file('tasks/a/pages/start.html'));
+});
+
 test('packages only referenced visual assets and uses original file formats for single-file reviews', async () => {
   const { input, content } = fixture();
   const variants = ['cover.PNG', 'summary.pdf', 'notes.docx', 'schedule.xlsx', 'handoff.zip'];

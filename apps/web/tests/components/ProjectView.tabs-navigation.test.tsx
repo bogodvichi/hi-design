@@ -287,6 +287,7 @@ describe('ProjectView tab URL hydration', () => {
     renderProjectView();
 
     expect(screen.queryByTestId('file-workspace')).toBeNull();
+    expect(screen.getByTestId('workspace-restoring-toolbar')).toBeInTheDocument();
     await waitFor(() => {
       expect(mockedNavigate).toHaveBeenCalledWith(
         // The active conversation id is threaded into the URL alongside
@@ -307,6 +308,26 @@ describe('ProjectView tab URL hydration', () => {
       { name: 'index.html', size: 100, mtime: 1, kind: 'html', mime: 'text/html' },
     ]));
     expect(screen.getByTestId('workspace-active-tab').textContent).toBe('index.html');
+    expect(screen.queryByTestId('workspace-restoring-toolbar')).toBeNull();
+  });
+
+  it.each([false, true])('reconciles the first watcher ready against the loaded files (asset changed: %s)', async (assetChanged) => {
+    const files = [
+      { name: 'index.html', size: 100, mtime: 1, kind: 'html' as const, mime: 'text/html' },
+      { name: 'layout.css', size: 100, mtime: 1, kind: 'text' as const, mime: 'text/css' },
+    ];
+    mockedFetchProjectFiles.mockResolvedValue(files);
+    renderProjectView();
+
+    const workspace = await screen.findByTestId('file-workspace');
+    const previewRevision = Number(workspace.dataset.filesRefreshKey);
+    const events = vi.mocked(useProjectFileEvents).mock.calls.at(-1)?.[3];
+    mockedFetchProjectFiles.mockClear();
+    mockedFetchProjectFiles.mockResolvedValue([files[0]!, { ...files[1]!, mtime: assetChanged ? 2 : 1 }]);
+    await act(async () => events?.onReady?.());
+
+    expect(mockedFetchProjectFiles).toHaveBeenCalledWith(project.id, expect.objectContaining({ fresh: true }));
+    expect(Number(workspace.dataset.filesRefreshKey)).toBe(previewRevision + Number(assetChanged));
   });
 
   it('restores the file and conversation on the first render while fresh reads are pending', async () => {
@@ -346,7 +367,7 @@ describe('ProjectView tab URL hydration', () => {
     expect(Number(workspace.dataset.filesRefreshKey)).toBe(Number(restoredRefreshKey) + 1);
   });
 
-  it('passes brand-extracted backing systems to the in-project Design System tab', async () => {
+  it('keeps the retired Design System tab disabled for legacy brand-extraction projects', async () => {
     const extractedSystem: DesignSystemSummary = {
       id: 'user:baidu',
       title: '百度一下，你就知道',
@@ -372,9 +393,7 @@ describe('ProjectView tab URL hydration', () => {
       designSystems: [extractedSystem],
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId('workspace-design-system-id').textContent).toBe('user:baidu');
-    });
+    expect(await screen.findByTestId('workspace-design-system-id')).toBeEmptyDOMElement();
   });
 
   it('does not auto-open the brand design system over a routed file', async () => {

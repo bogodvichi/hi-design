@@ -148,6 +148,7 @@ import {
   fetchProjectFiles,
   fetchProjectFilePublicPublication,
   fetchProjectFileText,
+  fetchPagePilotVue,
   fetchProjectFileTextPreview,
   uploadProjectFiles,
   liveArtifactPreviewUrl,
@@ -1835,6 +1836,7 @@ interface Props {
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck?: boolean;
   streaming?: boolean;
@@ -1918,6 +1920,7 @@ function FileViewerContent({
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
@@ -2015,6 +2018,7 @@ function FileViewerContent({
         projectKind={projectKind}
         file={file}
         liveHtml={liveHtml}
+        previewProjectFiles={previewProjectFiles}
         filesRefreshKey={filesRefreshKey}
         isDeck={rendererMatch.renderer.id === 'deck-html'}
         streaming={Boolean(streaming)}
@@ -7949,6 +7953,7 @@ function HtmlViewer({
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
@@ -7992,6 +7997,7 @@ function HtmlViewer({
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck: boolean;
   streaming: boolean;
@@ -8935,7 +8941,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
-  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; width?: number; height?: number } | null>(null);
+  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; vue?: import('@open-design/contracts').PagePilotVuePreview | null; width?: number; height?: number } | null>(null);
   const [pagePilotLoading, setPagePilotLoading] = useState(false);
   const [pagePilotDiscardOpen, setPagePilotDiscardOpen] = useState(false);
   const pagePilotDirtyRef = useRef(false);
@@ -10740,7 +10746,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // The workspace registers the editor lifecycle. Start its ordinary HTML
   // preview with the dormant tool bridges so opening a panel keeps the live
   // document. Large HTML stays on the bounded passive-preview path.
-  const taskToolbarBridges = onManualEditExitHandlerChange !== undefined
+  const workspaceHtmlToolbar = onManualEditExitHandlerChange !== undefined;
+  const taskToolbarBridges = workspaceHtmlToolbar
     && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered
     && (source !== null || routingSourceFailureIdentity !== currentSourceIdentity);
   const verifiedPublished = usePublishedReadonlyPreview({
@@ -10924,6 +10931,28 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     // while a file-watch token accumulated during inactivity changes
     // filesRefreshKey and therefore still runs this effect on activation.
     if (!workspaceActiveRef.current) return;
+    const applyFiles = (files: readonly ProjectFile[]) => {
+      const paths = new Set(files.map((entry) => entry.name));
+      setProjectFilePathSet(current => (
+        current?.size === paths.size && [...paths].every(path => current.has(path))
+          ? current
+          : paths
+      ));
+      if (applicationCandidate) {
+        setApplicationAssetVersion(files.map(entry => `${entry.name}\0${entry.size}\0${entry.mtime}`).sort().join('\n'));
+      }
+    };
+    if (projectResourceReadBlocked) {
+      setProjectFilePathSet(null);
+      setApplicationAssetVersion(null);
+      return;
+    }
+    // The workspace has already read this revision's directory. An explicit
+    // preview reload still checks the list independently for newly added assets.
+    if (previewProjectFiles && reloadKey === 0) {
+      applyFiles(previewProjectFiles);
+      return;
+    }
     // This viewer's pending file-list read must die with the viewer. Without
     // an AbortSignal, `fetchProjectFiles` PINS the shared single-flight entry
     // (`sharedCancellableGet`): a read that stalls (a request queued behind
@@ -10937,10 +10966,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setProjectFilePathSet(null);
     void fetchProjectFiles(projectId, { workspaceContext, signal: controller.signal })
       .then((files) => {
-        if (!controller.signal.aborted) {
-          setProjectFilePathSet(new Set(files.map((entry) => entry.name)));
-          if (applicationCandidate) setApplicationAssetVersion(files.map(entry => `${entry.name}\0${entry.size}\0${entry.mtime}`).sort().join('\n'));
-        }
+        if (!controller.signal.aborted) applyFiles(files);
       })
       .catch(() => {
         // Keep the conservative `null` state: a failed read is not proof that
@@ -10949,7 +10975,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     return () => {
       controller.abort();
     };
-  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate]);
+  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate, previewProjectFiles, projectResourceReadBlocked]);
   const projectRootAssetRefs = useMemo(
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
@@ -12518,13 +12544,18 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // instead of parking it at about:blank. Draw is a quick "mark → screenshot →
   // close" round-trip; parking forces a full artifact re-fetch the moment the
   // overlay closes, which users see as a jarring black → loading → reload right
-  // after every screenshot. Sticky srcDoc modes (inspect / edit / palette /
-  // tweaks / comment / deck / focus-guard / sandbox-shim) keep parking, so two
-  // live copies never linger beyond the brief annotation pass.
+  // after every screenshot. Keep parking when another mode also requires
+  // srcDoc, so an unrelated activation does not start a second document.
   const srcDocForcedOnlyByDraw =
     drawOverlayOpen &&
     !manualEditRequiresSrcDoc &&
     shouldUrlLoadHtmlPreview({ ...urlLoadDecision, drawMode: false });
+  // Comments may need the full bridge, especially for large raw documents.
+  // Retain the already-loaded URL document so closing comments restores it.
+  const keepUrlTransportWarmForComments =
+    boardMode && urlPreviewLoadedKeys.has(activeUrlPreviewKeepAliveKey) &&
+    !manualEditRequiresSrcDoc &&
+    shouldUrlLoadHtmlPreview({ ...urlLoadDecision, commentMode: false });
   // Source mode visually hides the artifact, but it must not destroy a URL
   // document that is otherwise eligible for passive preview. Replacing the
   // URL with about:blank on every Preview -> Code transition creates a fresh
@@ -12535,7 +12566,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const keepUrlTransportWarmInSourceMode = mode === 'source' && urlLoadPreviewSupported;
   const urlTransportSrc = projectResourceReadBlocked
     ? 'about:blank'
-    : useUrlLoadPreview || srcDocForcedOnlyByDraw || keepUrlTransportWarmInSourceMode
+    : useUrlLoadPreview || srcDocForcedOnlyByDraw || keepUrlTransportWarmForComments || keepUrlTransportWarmInSourceMode
       ? activePreviewSrcUrl
       : 'about:blank';
   const activePoweredPreviewSrcOverride = poweredPreviewSrcOverride
@@ -16924,24 +16955,31 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
-  const pagePilotEntryVisible = showPreviewToolbarControls && !!onManualEditExitHandlerChange && !effectiveDeck && !needsPowered;
-  const pagePilotCanOpen = pagePilotEntryVisible && manualEditEntryAllowed && !viewerOnly && !isTeamGuest
+  // Source detection can rule out the pilot after the toolbar is already visible.
+  const reservePagePilotSlot = showPreviewToolbarControls && workspaceHtmlToolbar && !isDeck;
+  const pagePilotEntryVisible = showPreviewToolbarControls && !effectiveDeck && !needsPowered;
+  const pagePilotCanOpen = pagePilotEntryVisible && artifactActionAvailable && manualEditEntryAllowed && !viewerOnly && !isTeamGuest
     && !streaming && !manualEditMode && workspaceActive;
   const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
   const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
   const pilotStylesheetPaths = useRef(new Set<string>());
   const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
-    const paths = new Set<string>();
+    const paths = new Map<string, string[]>();
     for (const href of refs) {
       const rootRelative = href.startsWith('/') && !href.startsWith('//');
       const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(file.name, href);
-      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) paths.add(path);
+      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) {
+        const hrefs = paths.get(path);
+        if (hrefs) hrefs.push(href); else paths.set(path, [href]);
+      }
     }
-    const results = await Promise.all([...paths].map(async filePath => ({
-      filePath, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
+    const results = await Promise.all([...paths].map(async ([filePath, hrefs]) => ({
+      filePath, hrefs, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
     })));
-    const stylesheets = results.flatMap(({ filePath, text }) => text === null ? [] : [{ filePath, text }]);
-    if (!signal.aborted) pilotStylesheetPaths.current = new Set(stylesheets.map(sheet => sheet.filePath));
+    const stylesheets = results.flatMap(({ filePath, hrefs, text }) => text === null ? [] : [{ filePath, hrefs, text }]);
+    if (!signal.aborted) {
+      for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
+    }
     return stylesheets;
   }, [projectId, file.name, projectFilePathSet, workspaceContext]);
   const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
@@ -16997,6 +17035,14 @@ async function openReviewListModal() {
         setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
         return;
       }
+      const hasVueEntry = /<script\b(?=[^>]*\btype\s*=\s*["']module["'])(?=[^>]*\bsrc\s*=\s*["'][^"']+\.(?:ts|js)["'])[^>]*>/i.test(baseline)
+        && (projectFilePathSet === null || [...projectFilePathSet].some(path => /\.vue$/i.test(path)));
+      const vue = hasVueEntry ? await fetchPagePilotVue(projectId, file.name, workspaceContext) : null;
+      if (currentSourceIdentityRef.current !== identity) return;
+      pilotStylesheetPaths.current = new Set([
+        ...vue?.stylesheets.map(sheet => sheet.filePath) ?? [],
+        ...vue?.components.map(component => component.filePath) ?? [],
+      ]);
       closeCommentMode();
       setInspectMode(false);
       setDrawOverlayOpen(false);
@@ -17005,10 +17051,12 @@ async function openReviewListModal() {
       const desktopWidth = iframeRef.current?.clientWidth || (previewBodyRef.current?.clientWidth ?? 0) / previewScale;
       const desktopHeight = iframeRef.current?.clientHeight || (previewBodyRef.current?.clientHeight ?? 0) / previewScale;
       setPagePilot({
-        identity, source: baseline,
+        identity, source: vue?.entrySource ?? baseline, vue,
         width: previewViewport === 'desktop' ? desktopWidth || undefined : preset?.width ?? undefined,
         height: preset?.height ?? (desktopHeight || undefined),
       });
+    } catch {
+      setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
     } finally {
       setPagePilotLoading(false);
     }
@@ -17585,21 +17633,24 @@ async function openReviewListModal() {
             if (id === 'review') fireArtifactHeaderClick('review_dropdown');
             if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
           }}
-          pagePilot={pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
+          inPlaceEdit={reservePagePilotSlot || pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
+            hidden: !pagePilotEntryVisible,
             disabled: pagePilotLoading || (!pagePilotOpen && !pagePilotCanOpen),
             title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined } : undefined}
           moreDisabled={pagePilotOpen || pagePilotLoading}
           edit={showPreviewToolbarControls ? { active: manualEditMode,
-            disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed),
+            disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading
+              || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading))),
             title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
-          present={showPreviewToolbarControls && showPresent ? {
-            disabled: pagePilotOpen || pagePilotLoading,
+          present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
+            disabled: !showPresent || pagePilotOpen || pagePilotLoading,
             onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
           } : undefined}
           comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
-            disabled: pagePilotOpen || pagePilotLoading,
+            disabled: pagePilotOpen || pagePilotLoading, reserveCountSpace: workspaceHtmlToolbar,
             ref: commentPanelToggleRef, onClick: toggleCommentMode } : undefined}
-          share={rawCanShare ? { label: shareMenuLabel, disabled: !canOpenShareDialog || pagePilotOpen || pagePilotLoading,
+          share={rawCanShare || (workspaceHtmlToolbar && isShareableArtifact) ? { label: shareMenuLabel,
+            disabled: !rawCanShare || !canOpenShareDialog || pagePilotOpen || pagePilotLoading,
             title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
           openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete}
             projectId={projectId} projectName={projectName} projectDir={projectDir} agents={agents} artifactId={artifactId}
@@ -17839,7 +17890,7 @@ async function openReviewListModal() {
       <div className="viewer-body" ref={previewBodyRef}>
         {pagePilot?.identity === currentSourceIdentity ? (
           <Suspense fallback={<FileViewerLoading />}>
-            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} fileName={file.name}
+            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} vue={pagePilot.vue} fileName={file.name}
               active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
               viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
               preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}
@@ -19228,7 +19279,7 @@ async function inlineRelativeAssets(
           : {
               from: tag,
               to:
-                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
+                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${options?.stylesheets ? ` data-od-page-pilot-style="${escapeHtmlAttr(asset.filePath)}"` : ''}${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
                 `${rewriteInlinedCssAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
                   .replace(/<\/style/gi, '<\\/style')}\n</style>`,
             },

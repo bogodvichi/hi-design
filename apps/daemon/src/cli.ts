@@ -5,6 +5,7 @@ import { openAsBlob, readFileSync } from 'node:fs';
 import { runModelConnectionCommand } from './services/model-connections-cli.js';
 import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
 import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
+import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -390,6 +391,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 ]);
 
 const SUBCOMMAND_MAP = {
+  'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
   auth: runAuth,
   agent: runAgent,
   artifacts: runArtifacts,
@@ -1090,6 +1092,7 @@ function printRootHelp() {
       Start the local daemon and open the web UI.
 
   od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
+  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|build-complete|build-failed> --task <id> --conversation <id> [--json]
   od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
       Manage project materials and copy references into an existing or new conversation.
 
@@ -8744,6 +8747,8 @@ async function runFiles(args) {
   od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
   od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
+  od files preview-vue <projectId> <entry.html>
+                                               Compile a Vue preview. Use --json to include source mappings.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8879,6 +8884,22 @@ Common options:
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       const files = Array.isArray(data?.files) ? data.files : [];
       for (const f of files) console.log(`${f.size}\t${f.name ?? f.path}`);
+      return;
+    }
+    case 'preview-vue': {
+      const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!id || !entry) {
+        console.error('Usage: od files preview-vue <projectId> <entry.html> [--json]');
+        process.exit(2);
+      }
+      const query = new URLSearchParams({ file: entry });
+      const resp = await fetch(`${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue?${query}`, { headers: workspaceHeaders });
+      if (!resp.ok) return structuredHttpFailure(resp);
+      const data = await resp.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      if (data?.html) return process.stdout.write(data.html);
+      console.error('The entry does not contain a Vue project.');
+      process.exitCode = 1;
       return;
     }
     case 'read': {

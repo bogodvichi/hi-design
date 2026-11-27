@@ -759,6 +759,7 @@ interface Props {
   byokSpeechVoice?: string;
   onChangeByokSpeechVoice?: (voice: string) => void;
   composerFooterAccessory?: ReactNode;
+  composerWorkingDirRowAccessory?: ReactNode;
   // Slot rendered next to the composer's "+" menu (e.g. the working-dir pill).
   composerLeadingAccessory?: ReactNode;
   // Forwarded straight to the chat composer's mid-chat design-system
@@ -1068,6 +1069,7 @@ export function ChatPane({
   onChangeByokSpeechVoice,
   composerLeadingAccessory,
   composerFooterAccessory,
+  composerWorkingDirRowAccessory,
   currentDesignSystemId,
   onActiveDesignSystemChange,
   onShowToast,
@@ -2578,6 +2580,7 @@ export function ChatPane({
       onProjectSkillChange={onProjectSkillChange}
       pinnedPluginId={activePluginSnapshot?.pluginId ?? null}
       footerAccessory={composerFooterAccessory}
+      workingDirRowAccessory={composerWorkingDirRowAccessory}
       leadingAccessory={composerLeadingAccessory}
       onShowToast={onShowToast}
     />

@@ -1510,6 +1510,48 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(event.defaultPrevented).toBe(false);
   });
 
+  it('renders a team HTML preview using the confirmed workspace list without waiting for another file list', async () => {
+    const projectId = 'preview-with-confirmed-files';
+    const file = workspaceFile('pages/index.html');
+    const assetPath = 'images/hero.png';
+    const files = [file, { ...workspaceFile(assetPath), kind: 'image' as const, mime: 'image/png' }];
+    mockedFetchProjectFileText.mockResolvedValue(
+      '<html><body><h1>Workspace preview</h1><img src="/images/hero.png"></body></html>',
+    );
+    let resolveFileList!: (response: Response) => void;
+    const fileListResponse = new Promise<Response>(resolve => { resolveFileList = resolve; });
+    const readFiles = vi.fn(() => fileListResponse);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === `/api/projects/${projectId}/files`) return readFiles();
+      return Response.json({ deployments: [] });
+    }));
+
+    try {
+      render(
+        <CollabProvider value={collabValue(teamContext('workspace-a', 'member-a'))}>
+          <FileWorkspace
+            projectId={projectId}
+            projectKind="prototype"
+            files={files}
+            previewProjectFiles={files}
+            liveArtifacts={[]}
+            isDeck={false}
+            onRefreshFiles={vi.fn()}
+            tabsState={{ tabs: [file.name], active: file.name }}
+            onTabsStateChange={vi.fn()}
+          />
+        </CollabProvider>,
+      );
+      await waitFor(() => {
+        const frame = screen.getByTestId('artifact-preview-frame');
+        expect(frame.getAttribute('srcdoc')).toContain(`/api/projects/${projectId}/raw/${assetPath}`);
+      });
+      expect(readFiles).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => resolveFileList(Response.json({ files })));
+    }
+  });
+
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
     const file = workspaceFile('artifact.html');
     mockedFetchProjectFileText

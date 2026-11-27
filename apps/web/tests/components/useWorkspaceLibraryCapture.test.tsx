@@ -184,6 +184,45 @@ describe('project library capture shortcuts', () => {
     expect((await screen.findByRole('button', { name: 'design.png' })).closest('tr')?.dataset.depth).toBe('1');
   });
 
+  it('saves a standalone HTML snapshot with the task runtime assets', async () => {
+    const context = workspace();
+    const libraryUrl = workspaceLibraryUrl(context.workspaceId);
+    const entry = 'screens/index.html';
+    const snapshot = '<style>h1{color:green}</style><h1>{{ title }}</h1><script>window.Vue = {};</script>';
+    let uploaded: File | undefined;
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (url === `${libraryUrl}?q=`) return Response.json({ items: [] });
+      if (url === `${libraryUrl}/batch?q=`) {
+        const form = options?.body as FormData;
+        const [operation] = batchOperations(form);
+        if (operation?.action !== 'create') throw new Error('Expected a create operation');
+        uploaded = form.get(operation.fileKey!) as File;
+        return Response.json({ items: [], results: [{ id: operation.id, ok: true }] });
+      }
+      const html = String(url).endsWith('/export/html') ? snapshot : '<script src="../.od-resources/hui/vue.min.js"></script>';
+      return new Response(html, { headers: { 'content-type': 'text/html' } });
+    });
+
+    render(view(context, [entry]));
+    fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
+    const dialog = within(await screen.findByRole('dialog'));
+    fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(uploaded?.name).toBe('index.html');
+    const content = await new Promise<string | ArrayBuffer | null>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(uploaded!);
+    });
+    expect(content).toBe(snapshot);
+    expect(fetch).toHaveBeenCalledWith('/api/projects/task-1/export/html', expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({ 'x-od-workspace-id': context.workspaceId }),
+      body: JSON.stringify({ fileName: entry }),
+    }));
+  });
+
   it('keeps files after a failed request and retries only the failed items after a partial save', async () => {
     const context = workspace();
     const libraryUrl = workspaceLibraryUrl(context.workspaceId);

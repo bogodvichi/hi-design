@@ -1,0 +1,36 @@
+export function developerToolsPrompt(input: {
+  action: 'prompt-preview' | 'prompt-build'; taskId: string; conversationId: string; cwd: string;
+  daemonUrl: string; workspaceId?: string | undefined; memberId?: string | undefined; workspaceType?: string | undefined;
+  buildId?: string | undefined;
+}): string {
+  // JSON-quoted arguments are examples for the agent to adapt to its actual shell.
+  const cli = ['od dev-tools', '--task', JSON.stringify(input.taskId), '--conversation', JSON.stringify(input.conversationId),
+    '--daemon-url', JSON.stringify(input.daemonUrl),
+    ...(input.workspaceId ? ['--workspace', JSON.stringify(input.workspaceId)] : []),
+    ...(input.memberId ? ['--workspace-member', JSON.stringify(input.memberId)] : []),
+    ...(input.workspaceType ? ['--workspace-type', JSON.stringify(input.workspaceType)] : []), '--json'].join(' ');
+  const shared = [
+    `在当前会话的任务目录 ${JSON.stringify(input.cwd)} 中执行以下开发工具任务。实际检查文件后完成工作，不要只提供操作建议。`,
+    '遵守工程已有约定，先检查 package.json、锁文件、入口、路由、环境变量和 API 调用；使用工程匹配的包管理器。保留源工程，避免改写生产配置。',
+    '先检查并优先复用工程已有的 mock、演示数据、离线模式或开发环境配置；已有能力满足预览时不要另外模拟。只有确认缺少必要能力时才补充 mock。',
+    '新增 mock 必须便于关闭和后期剥离：集中在独立目录，通过接口边界拦截、可替换适配层、独立入口或单独的启动/导出配置显式启用；不改造原有业务逻辑、不将模拟数据和条件分支散落到业务组件、不覆盖生产配置。优先从外部配置接入。确有最小接入点时保持默认行为不变并记录该接入点。覆盖主要页面、空态和必要交互；不得调用生产写接口或复制真实凭据。',
+    '交付时列出复用/新增的模拟能力、独立文件目录、启停开关，以及移除 mock 的具体步骤；停用模拟后应能直接恢复原有真实接口链路。',
+    '检查控制台和网络错误，验证主要页面及至少一个交互。遇到问题应修复并重试；无法完成时在会话中明确报告原因，不要声称成功。',
+    `下面的 od CLI 与界面使用同一 daemon；保留 task、conversation 和 workspace 参数，按当前 shell 正确引用路径。命令前缀：${cli}`,
+  ];
+  if (input.action === 'prompt-preview') return [...shared,
+    '目标：启动可交互的工程预览，优先使用工程自带的开发服务（例如 Vue + Vite），保留热更新。',
+    '安装缺失的必要依赖并准备 mock 模式。不要自行后台启动或使用 nohup/start 等脱离托管的方式；由 daemon 托管整个服务进程树。若 mock 服务也需常驻，用一个前台入口统一启动、监督并清理这些子进程。',
+    '在任务目录写入启动配置 JSON，例如 {"command":"node","args":["node_modules/vite/bin/vite.js","--host","127.0.0.1","--port","{port}","--strictPort"],"cwd":".","path":"/"}。cwd 必须是任务目录内的相对路径，args 必须包含 {port} 占位符。不要把 shell 命令拼成 command；使用真正的可执行文件，Windows 包管理器可用明确的 .cmd 路径或 node + CLI 脚本。',
+    `执行 ${cli} start --config-file <配置文件>，然后执行 ${cli} status 检查 starting/running/failed 状态与日志。只有 HTTP 已就绪且页面可正常显示才报告完成。失败时修复配置或工程后重新 start。`,
+    '预览就绪后界面会自动在预览区域的浏览器页签打开；后续打开、停止和重启由界面直接管理。',
+  ].join('\n\n');
+  return [...shared,
+    '目标：将当前 Vue/前端工程编译成可直接双击、通过 file:// 打开的本地 HTML 成果物。默认输出到任务目录 preview-dist/index.html，保留源代码。',
+    '普通 vite build 的 ES module/chunk 目录不足以满足此要求。使用独立的导出构建配置或合适的单文件打包方式，将运行所需 JS、CSS、字体和图片内联；脚本使用浏览器可直接执行的 IIFE/普通内联脚本，不保留 type=module、外链脚本、import()、远程 CDN 或必须通过 HTTP 读取的资源。多页面导航使用兼容 file:// 的 hash/内存路由，避免依赖 history 服务端回退。',
+    '后端/API/登录/数据库依赖优先复用工程已有的离线 mock 数据和交互能力，不足时通过独立导出入口/适配层补充，并只在导出构建中启用；不改造业务组件或生产逻辑。导出页面不得依赖正在运行的预览或 mock 服务。不要仅保存某一时刻的 DOM 截图或丢失 Vue 的交互。',
+    '实际通过 file:// 打开最终 HTML，验证页面、交互以及无必需网络请求；修复资源路径、CORS 和路由问题。',
+    '先完成 mock 使用/移除说明、导出配置和临时文件清理，最后再登记编译成果物。登记后不得继续修改源码、配置或输出 HTML；如需修改，重新编译和登记，确保分享与评审调用的是匹配当前源码的成果物。',
+    `本次编译标识为 ${input.buildId ?? '请先通过 prompt-build 获取编译标识'}。验证通过后执行 ${cli} build-complete --build-id ${JSON.stringify(input.buildId ?? '')} --file preview-dist/index.html --source-file index.html（输出路径和源码入口必须替换为任务内实际相对路径），登记成果物。失败时执行 ${cli} build-failed --build-id ${JSON.stringify(input.buildId ?? '')} --error "失败原因"。不要登记未经验证的成果物。界面会记录编译状态、输出位置和源码/成果物版本，并打开已就绪的 HTML。最后说明构建命令、mock 范围和验证结果。`,
+  ].join('\n\n');
+}

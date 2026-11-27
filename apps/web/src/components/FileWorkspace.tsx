@@ -238,6 +238,8 @@ interface Props {
    * the Design Files panel's "copy absolute path" action. */
   resolvedDir?: string | null;
   files: ProjectFile[];
+  /** File list accepted for the current workspace authority, including unlisted preview assets. */
+  previewProjectFiles?: readonly ProjectFile[];
   liveArtifacts: LiveArtifactSummary[];
   filesRefreshKey?: number;
   filesGeneration?: number;
@@ -1328,6 +1330,7 @@ export function FileWorkspace({
   reloading,
   resolvedDir,
   files,
+  previewProjectFiles,
   liveArtifacts,
   filesRefreshKey = 0,
   filesGeneration,
@@ -3497,6 +3500,7 @@ export function FileWorkspace({
       projectId={projectId}
       projectKind={projectKind}
       file={file}
+      previewProjectFiles={previewProjectFiles}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
       streaming={streaming}

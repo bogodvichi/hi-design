@@ -8,7 +8,7 @@ export type OverviewReviewNavigation = Awaited<ReturnType<typeof loadOverviewRev
 
 export async function loadOverviewReviewNavigation(
   items: WorkspaceOverviewItem[],
-  pages: ReadonlyArray<{ itemId: string; taskId: string; path: string }>,
+  pages: ReadonlyArray<{ itemId: string; path: string; archivePath: string }>,
 ) {
   const template = await readFile(previewTemplate, 'utf8');
   function fragment(name: string): string {
@@ -19,7 +19,7 @@ export async function loadOverviewReviewNavigation(
   }
 
   const sources = pages.map(page => ({
-    id: page.itemId, name: posix.basename(page.path), path: `tasks/${page.taskId}/${page.path}`,
+    id: page.itemId, name: posix.basename(page.path), path: page.archivePath,
     preview: 'html' as const, updated: false,
   }));
   const pageIds = new Set(pages.map(page => page.itemId));

@@ -18,6 +18,7 @@ import {
 import { createPortal } from 'react-dom';
 import { FilterChip, FilterChipCount, Button } from '@open-design/components';
 import slashStyles from './SlashPopover.module.css';
+import controlsStyles from './ChatComposerControls.module.css';
 import { useI18n } from '../i18n';
 import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
 import type { Dict, Locale } from '../i18n/types';
@@ -348,6 +349,7 @@ interface Props {
   // ChatPane). Pass `null` (or omit) to render the full rail.
   pinnedPluginId?: string | null;
   footerAccessory?: ReactNode;
+  workingDirRowAccessory?: ReactNode;
   // Slot rendered in the composer's bottom toolbar, immediately right of the
   // "+" menu. Hosts the working-directory pill so the folder selector sits by
   // the composer (mirroring the home input) instead of the file-panel header.
@@ -575,6 +577,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onProjectSkillChange,
       pinnedPluginId = null,
       footerAccessory,
+      workingDirRowAccessory,
       leadingAccessory,
       onShowToast,
     },
@@ -3713,7 +3716,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
             ) : null}
           </ComposerSurfaceFooter>
           </ComposerSurfaceInput>
-          <div className="home-hero__workdir-row composer-working-dir-row">
+          <div className={`home-hero__workdir-row composer-working-dir-row${workingDirRowAccessory ? ` ${controlsStyles.directoryRow}` : ''}`}>
             <WorkingDirPicker
               className="home-hero__working-dir-picker"
               workingDir={workingDir}
@@ -3755,6 +3758,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               onOpenMergeRequest={() => void handleOpenProjectGitMergeRequest()}
               onChange={(value) => void setDefaultGitBranch(value)}
             />
+            {workingDirRowAccessory}
           </div>
         </ComposerSurface>
         {uploadError ? <span className="composer-hint">{uploadError}</span> : null}
