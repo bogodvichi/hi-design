@@ -1393,6 +1393,69 @@ describe('FileViewer toolbar layout', () => {
     expect(viewerOnly ? preview : code).toHaveAttribute('aria-selected', 'true');
   });
 
+  it('keeps workspace HTML actions in place while the file and its comment count arrive', async () => {
+    const context = teamWorkspaceContext();
+    const file = baseFile({ name: 'loading-toolbar.html', path: 'loading-toolbar.html', mime: 'text/html', kind: 'html' });
+    let resolveSource!: (response: Response) => void;
+    const pendingSource = new Promise<Response>(resolve => { resolveSource = resolve; });
+    const readSource = vi.fn(() => pendingSource);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes(`/raw/${file.name}`)) return readSource();
+      return Response.json({ files: [], deployments: [] });
+    }));
+    const comment: PreviewComment = {
+      id: 'comment-loading-toolbar',
+      projectId: 'loading-toolbar',
+      conversationId: 'conversation-1',
+      filePath: file.name,
+      elementId: 'hero',
+      selector: '#hero',
+      label: 'Hero',
+      text: '',
+      htmlHint: '',
+      position: { x: 0, y: 0, width: 12, height: 12 },
+      note: 'Open comment',
+      status: 'open',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const viewer = (previewComments: PreviewComment[] = []) => (
+      <FileViewer projectId="loading-toolbar" projectKind="prototype" file={file}
+        onManualEditExitHandlerChange={() => {}} previewComments={previewComments} />
+    );
+    const collab = projectWorkspaceCollabValue(context);
+    const { container, rerender } = render(<CollabProvider value={collab}>{viewer()}</CollabProvider>);
+    const actions = () => [...container.querySelectorAll('.viewer-toolbar-actions button')];
+    await waitFor(() => expect(readSource).toHaveBeenCalledTimes(1));
+
+    const present = screen.getByTestId('present-in-tab-button');
+    const pilot = screen.getByTestId('page-pilot-mode-toggle');
+    const edit = screen.getByTestId('manual-edit-mode-toggle');
+    const comments = screen.getByTestId('chrome-comment-panel-toggle');
+    const more = screen.getByRole('button', { name: 'More' });
+    const share = screen.getByRole('button', { name: 'Share' });
+    const buttons = [present, pilot, edit, comments, more, share];
+    expect(actions()).toEqual(buttons);
+    for (const button of [present, pilot, edit, share]) expect(button).toBeDisabled();
+    expect(comments).toBeEnabled();
+    expect(comments).toHaveAccessibleName('Comments');
+
+    await act(async () => resolveSource(new Response('<!doctype html><html><body><main id="hero">Preview</main></body></html>')));
+    for (const button of buttons) expect(button).toBeEnabled();
+    expect(actions()).toEqual(buttons);
+
+    const commentButtonClass = comments.className;
+    rerender(<CollabProvider value={collab}>{viewer([comment])}</CollabProvider>);
+    expect(comments).toHaveAccessibleName('Comments (1)');
+    expect(comments.className).toBe(commentButtonClass);
+    expect(actions()).toEqual(buttons);
+
+    const manyComments = Array.from({ length: 100 }, (_, index) => ({ ...comment, id: `comment-${index}` }));
+    rerender(<CollabProvider value={collab}>{viewer(manyComments)}</CollabProvider>);
+    expect(comments).toHaveAccessibleName('Comments (100)');
+    expect(comments).toHaveTextContent('99+');
+  });
+
   it('keeps read-only Markdown modes disabled while allowing preview navigation', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('# Notes')));
     const file = baseFile({ name: 'notes.md', path: 'notes.md', kind: 'text', mime: 'text/markdown' });

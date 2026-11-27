@@ -321,6 +321,7 @@ import {
 } from './design-files/pluginFolderActions';
 import { SHARE_TO_COMMUNITY_PROMPT } from './share-to-community/shareToCommunityPrompt';
 import { CenteredLoader } from './Loading';
+import viewerToolbarStyles from './FileViewerToolbar.module.css';
 import type { SettingsSection } from './SettingsDialog';
 import { Toast } from './Toast';
 import { FirstArtifactHint } from './FirstArtifactHint';
@@ -12063,8 +12064,12 @@ const coalescedCoverRefresh = useCoalescedCallback(
         {workspaceRestoring ? (
           !designFilesCollapsed && (
             <div className="workspace">
-              <div className="artifact-preview-first-load" aria-busy="true">
-                <CenteredLoader label={t('fileViewer.loading')} />
+              <div className="ws-tabs-shell" aria-hidden="true" />
+              <div className={`viewer-toolbar ${viewerToolbarStyles.restoring}`} aria-hidden="true" data-testid="workspace-restoring-toolbar" />
+              <div className="viewer-body">
+                <div className="artifact-preview-first-load" aria-busy="true">
+                  <CenteredLoader label={t('fileViewer.loading')} />
+                </div>
               </div>
             </div>
           )

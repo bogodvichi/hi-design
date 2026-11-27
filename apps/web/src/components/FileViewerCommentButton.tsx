@@ -5,6 +5,7 @@ import styles from './FileViewerToolbar.module.css';
 
 interface FileViewerCommentButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   count: number;
+  compactCount?: boolean;
   active?: boolean;
   tooltip?: string;
   'data-preview-overlay-button'?: '';
@@ -12,7 +13,7 @@ interface FileViewerCommentButtonProps extends ButtonHTMLAttributes<HTMLButtonEl
 
 /** Shared comment icon, count and toggle semantics for viewer and presentation. */
 export const FileViewerCommentButton = forwardRef<HTMLButtonElement, FileViewerCommentButtonProps>(
-  function FileViewerCommentButton({ count, active = false, tooltip, className = '', onClick, ...props }, ref) {
+  function FileViewerCommentButton({ count, compactCount, active = false, tooltip, className = '', onClick, ...props }, ref) {
     const t = useT();
     const label = props['aria-label'] ?? t('chat.tabComments');
     const actionLabel = tooltip ?? t(active ? 'fileViewer.closeComments' : 'fileViewer.openComments');
@@ -34,7 +35,7 @@ export const FileViewerCommentButton = forwardRef<HTMLButtonElement, FileViewerC
         }}
       >
         <RemixIcon name="question-answer-line" size={16} />
-        {count > 0 ? <span className={styles.commentCount} aria-hidden="true">{count}</span> : null}
+        {count > 0 ? <span className={styles.commentCount} aria-hidden="true">{compactCount && count > 99 ? '99+' : count}</span> : null}
       </button>
     );
   },

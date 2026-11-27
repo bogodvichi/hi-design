@@ -287,6 +287,7 @@ describe('ProjectView tab URL hydration', () => {
     renderProjectView();
 
     expect(screen.queryByTestId('file-workspace')).toBeNull();
+    expect(screen.getByTestId('workspace-restoring-toolbar')).toBeInTheDocument();
     await waitFor(() => {
       expect(mockedNavigate).toHaveBeenCalledWith(
         // The active conversation id is threaded into the URL alongside
@@ -307,6 +308,7 @@ describe('ProjectView tab URL hydration', () => {
       { name: 'index.html', size: 100, mtime: 1, kind: 'html', mime: 'text/html' },
     ]));
     expect(screen.getByTestId('workspace-active-tab').textContent).toBe('index.html');
+    expect(screen.queryByTestId('workspace-restoring-toolbar')).toBeNull();
   });
 
   it('restores the file and conversation on the first render while fresh reads are pending', async () => {
@@ -346,7 +348,7 @@ describe('ProjectView tab URL hydration', () => {
     expect(Number(workspace.dataset.filesRefreshKey)).toBe(Number(restoredRefreshKey) + 1);
   });
 
-  it('passes brand-extracted backing systems to the in-project Design System tab', async () => {
+  it('keeps the retired Design System tab disabled for legacy brand-extraction projects', async () => {
     const extractedSystem: DesignSystemSummary = {
       id: 'user:baidu',
       title: '百度一下，你就知道',
@@ -372,9 +374,7 @@ describe('ProjectView tab URL hydration', () => {
       designSystems: [extractedSystem],
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId('workspace-design-system-id').textContent).toBe('user:baidu');
-    });
+    expect(await screen.findByTestId('workspace-design-system-id')).toBeEmptyDOMElement();
   });
 
   it('does not auto-open the brand design system over a routed file', async () => {

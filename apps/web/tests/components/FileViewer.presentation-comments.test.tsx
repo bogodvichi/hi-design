@@ -63,18 +63,22 @@ function pageFile(): ProjectFile {
 
 const PAGE_HTML = '<html><body><main data-od-id="hero">Hero</main></body></html>';
 
-function installFetchMock(projectId: string) {
+function installFetchMock(projectId: string, file = pageFile(), html = PAGE_HTML) {
   const filesUrl = `/api/projects/${encodeURIComponent(projectId)}/files`;
-  const rawUrl = `/api/projects/${encodeURIComponent(projectId)}/raw/page.html`;
+  const rawUrl = `/api/projects/${encodeURIComponent(projectId)}/raw/${file.name}`;
+  const textPreviewUrl = `/api/projects/${encodeURIComponent(projectId)}/text-preview/${file.name}`;
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
     if (url.split('?')[0] === filesUrl) {
       return new Response(
-        JSON.stringify({ files: [pageFile()] }),
+        JSON.stringify({ files: [file] }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
-    if (url.startsWith(rawUrl)) return new Response(PAGE_HTML, { status: 200 });
+    if (url.startsWith(rawUrl)) return new Response(html, { status: 200 });
+    if (url.startsWith(textPreviewUrl)) {
+      return Response.json({ text: html, poweredPreview: { required: false, reasons: [] } });
+    }
     return new Response('', { status: 404 });
   }));
 }
@@ -202,29 +206,32 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
-  it('opens a saved thread after its anchor is revealed when comments started in the URL preview', async () => {
+  it('returns to the same large HTML URL document after focusing a saved comment', async () => {
     const projectId = 'project-url-preview-comment-focus';
-    installFetchMock(projectId);
     const comment = savedComment();
+    const file = { ...pageFile(), size: 3 * 1024 * 1024 };
+    installFetchMock(projectId, file, `<html><body>${comment.htmlHint}</body></html>`);
     render(
       <Wrap>
-        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
-          liveHtml={PAGE_HTML} previewComments={[comment]} />
+        <FileViewer projectId={projectId} projectKind="prototype" file={file}
+          onManualEditExitHandlerChange={() => {}} previewComments={[comment]} />
       </Wrap>,
     );
 
-    const urlFrame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
-    expect(urlFrame).toHaveAttribute('data-od-render-mode', 'url-load');
-    act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        source: urlFrame.contentWindow,
-        data: { type: 'od:url-selection-bridge-ready', href: urlFrame.src },
-      }));
+    const urlFrame = await waitFor(() => {
+      const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+      expect(frame).toHaveAttribute('data-od-render-mode', 'url-load');
+      expect(frame.src).toContain('odPreviewBridge=selection');
+      return frame;
     });
+    const url = urlFrame.src;
+    const urlWindow = urlFrame.contentWindow;
+    // Large raw documents skip bridge injection at the daemon.
+    fireEvent.load(urlFrame);
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
-    expect(screen.getByTestId('artifact-preview-frame')).toBe(urlFrame);
 
-    const fullBridgeFrame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame-srcdoc');
+    const fullBridgeFrame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(fullBridgeFrame).toHaveAttribute('data-od-render-mode', 'srcdoc');
     const card = await screen.findByTestId('comment-side-item');
     const popover = await openAnchoredComment(card, fullBridgeFrame, comment);
 
@@ -239,6 +246,8 @@ describe('FileViewer presentation comments', () => {
 
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
     expect(screen.getByTestId('artifact-preview-frame')).toBe(urlFrame);
+    expect(urlFrame.src).toBe(url);
+    expect(urlFrame.contentWindow).toBe(urlWindow);
   });
 
   it('uses the signed-in account avatar in the reply field when the workspace has no avatar', async () => {
