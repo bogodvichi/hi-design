@@ -74,8 +74,12 @@ export async function buildOverviewReviewArchive(input: {
     const outputPath = external ? file.path : archivePath(taskId, file.path);
     let remote = external && externalContent.get(external.href);
     if (external && !remote) {
-      remote = await readExternal(external, deadline).catch(() => {
-        throw new ReviewArchiveError(`无法读取评审依赖：${external.origin}${external.pathname}`);
+      remote = await readExternal(external, deadline).catch((error: unknown) => {
+        const resource = `${external.origin}${external.pathname}`;
+        if (error instanceof DOMException && error.name === 'TimeoutError') {
+          throw new ReviewArchiveError(`下载评审稿所需资源超时，请重试：${resource}`);
+        }
+        throw new ReviewArchiveError(`无法读取评审依赖：${resource}`);
       });
       externalContent.set(external.href, remote);
     }

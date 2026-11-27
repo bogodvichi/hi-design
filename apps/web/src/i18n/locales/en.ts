@@ -5618,6 +5618,8 @@ export const en: Dict = {
   "workspaceOverview.previewUnavailable": "Preview unavailable for this file.",
   "workspaceOverview.runtimePreviewUnavailable": "Could not load the dependencies for this page.",
   "workspaceOverview.reviewArchive": "Generate manuscript from the overview",
+  'workspaceOverview.reviewPreparing': 'Preparing and submitting the review…',
+  'workspaceOverview.reviewDownloadHint': 'Downloading external resources may take a moment.',
   "workspaceOverview.adminRequired": "This action requires administrator permissions or higher.",
   "workspaceOverview.memberRequired": "This action requires member permissions or higher.",
   "workspaceOverview.shareTitle": "Share “{name}” deliverables overview",

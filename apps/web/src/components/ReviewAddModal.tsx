@@ -1246,6 +1246,13 @@ export function ReviewAddModal({
 
   if (!open || typeof document === 'undefined') return null;
 
+  const preparingOverviewReview = submitting && mode === 'create' && Boolean(overviewReviewType);
+  const loadingLabel = exporting ? '生成评审稿中…' : submitting
+    ? (preparingOverviewReview ? t('workspaceOverview.reviewPreparing') : '提交中…')
+    : '正在校验评审单…';
+  const showReviewDownloadHint = preparingOverviewReview
+    && (overviewReviewType === '1' || overviewReviewType === HTML_REVIEW_TYPE);
+
   return createPortal(
     <div data-dialog-backdrop=""
       className={styles.backdrop}
@@ -1833,16 +1840,17 @@ export function ReviewAddModal({
              onClick={() => void handleSubmit()}
              disabled={submitting || uploading || (needsOverviewFile && loadingOverviewFiles)}
            >
-             {exporting ? '生成评审稿中…' : submitting ? '提交中…' : '确定'}
+             {exporting || submitting ? loadingLabel : '确定'}
            </button>
          </div>
        </div>
        {(submitting || exporting || probing) && (
-         <div className={styles.loadingOverlay}>
+         <div className={styles.loadingOverlay} role="status">
            <span className={styles.loadingSpinner} />
-           <span className={styles.loadingText}>
-             {exporting ? '生成评审稿中…' : submitting ? '提交中…' : '正在校验评审单…'}
-           </span>
+           <div className={styles.loadingText}>
+             {loadingLabel}
+             {showReviewDownloadHint && <span className={styles.loadingHint}>{t('workspaceOverview.reviewDownloadHint')}</span>}
+           </div>
          </div>
        )}
      </div>

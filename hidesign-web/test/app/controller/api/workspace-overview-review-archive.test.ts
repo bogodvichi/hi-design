@@ -144,3 +144,17 @@ test('freezes a public stylesheet, follows its redirected base and includes the 
   assert.equal(zip.file(/external\/[a-f0-9]{64}\.woff2/).length, 1);
   assert.deepEqual(requests, ['https://cdn.example.test/style?v=1', 'https://cdn.example.test/redirected/main.woff2']);
 });
+
+test('identifies a timed-out review asset separately from other download failures', async () => {
+  const { input, content } = fixture();
+  content['a/pages/main.html'] = '<img src="https://cdn.example.test/cover.png?v=1">';
+  const build = (error: Error) => buildOverviewReviewArchive({
+    ...input, items: [...input.items], readExternal: async () => { throw error; },
+  });
+  await assert.rejects(build(new DOMException('Timed out', 'TimeoutError')), {
+    message: '下载评审稿所需资源超时，请重试：https://cdn.example.test/cover.png',
+  });
+  await assert.rejects(build(new Error('External asset HTTP 404')), {
+    message: '无法读取评审依赖：https://cdn.example.test/cover.png',
+  });
+});

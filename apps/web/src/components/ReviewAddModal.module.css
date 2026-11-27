@@ -830,8 +830,15 @@
   animation: rlmSpin 700ms linear infinite;
 }
 .loadingText {
+  padding-inline: 16px;
   font-size: 13px;
   color: var(--text-muted);
+  text-align: center;
+}
+.loadingHint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 /* ── 自定义日期时间选择器（替代原生 datetime-local）── */

@@ -26,7 +26,7 @@ export async function readOverviewReviewExternal(url: URL, deadline: AbortSignal
 
   const idle = new AbortController();
   const signal = AbortSignal.any([deadline, idle.signal]);
-  const onIdle = () => idle.abort(new Error('External asset download stalled'));
+  const onIdle = () => idle.abort(new DOMException('External asset download stalled', 'TimeoutError'));
   let timer = setTimeout(onIdle, ASSET_IDLE_TIMEOUT_MS);
   function resetIdleTimer() {
     clearTimeout(timer);
@@ -59,6 +59,10 @@ export async function readOverviewReviewExternal(url: URL, deadline: AbortSignal
       resetIdleTimer();
     }
     return { bytes: Buffer.concat(chunks, size), url, contentType: response.headers['content-type'] ?? '' };
+  } catch (error) {
+    // An aborted response stream may report ECONNRESET without the timeout reason.
+    signal.throwIfAborted();
+    throw error;
   } finally {
     clearTimeout(timer);
   }

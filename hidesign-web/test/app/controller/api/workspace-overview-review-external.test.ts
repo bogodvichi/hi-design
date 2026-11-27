@@ -22,7 +22,7 @@ test('keeps downloading while bytes arrive and aborts on inactivity or the archi
       end() {
         const stream = Object.assign(new PassThrough(), { statusCode: 200, headers: {} });
         body = stream;
-        signal.addEventListener('abort', () => stream.destroy(signal.reason), { once: true });
+        signal.addEventListener('abort', () => stream.destroy(new Error('aborted')), { once: true });
         respond(stream);
       },
     }));
@@ -44,7 +44,7 @@ test('keeps downloading while bytes arrive and aborts on inactivity or the archi
   body!.end('bytes');
   assert.equal((await downloaded).bytes.toString(), 'font bytes');
 
-  const stalled = assert.rejects(readOverviewReviewExternal(url, archive.signal));
+  const stalled = assert.rejects(readOverviewReviewExternal(url, archive.signal), { name: 'TimeoutError' });
   await setImmediate();
   t.mock.timers.tick(15_000);
   await stalled;
