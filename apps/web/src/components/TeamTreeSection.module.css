@@ -48,6 +48,12 @@
   flex-shrink: 0;
 }
 
+.projectList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--entry-rail-row-gap, 8px);
+}
+
 .sectionTitle {
   margin: 12px 0 4px;
   padding: 0 8px;

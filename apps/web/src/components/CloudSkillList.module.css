@@ -96,6 +96,10 @@
   transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), transform 140ms var(--ease-out);
 }
 
+.teamAssetCard.withPublicationStatus {
+  position: relative;
+}
+
 .teamAssetCard:hover {
   border-color: var(--border-strong, var(--border));
   box-shadow: 0 8px 24px -20px rgba(0, 0, 0, 0.34);

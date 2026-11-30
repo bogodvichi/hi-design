@@ -373,6 +373,24 @@ test('legacy public resource reads authorize the persisted scope and published r
     assert.equal((await f.call('resource', 'show', { params: { workspaceId: personal, resourceId: 'public' }, headers: {} })).ctx.status, 401);
   }
 });
+test('a withdrawn community snapshot is only readable by its author', async () => {
+  const params = { workspaceId: 'team', resourceId: 'withdrawn', ref: 'published' };
+  const row = { id: 'withdrawn', workspace_id: 'team', owner_member_id: 'bob', kind: 'skill', scope: 'community-unpublished' };
+  const f = fixture({
+    resources: [row],
+    workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'alice', role: 'admin' }],
+  });
+  assert.equal((await f.call('resource', 'show', { params, headers: {} })).ctx.status, 401);
+  assert.equal((await f.call('resource', 'show', { params })).ctx.status, 403);
+  assert.equal((await f.call('resource', 'materialize', { params, method: 'POST' })).ctx.status, 403);
+  assert.equal((await f.call('resource', 'list', { params, query: { scope: row.scope } })).ctx.status, 403);
+  assert.equal((await f.call('resource', 'setCommunityPublication', { params, method: 'PUT' })).ctx.status, 403);
+  const owner = fixture({
+    resources: [row],
+    workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'bob', role: 'member' }],
+  });
+  assert.equal((await owner.call('resource', 'show', { params })).invoked, true);
+});
 test('anonymous blob reads are limited to live published public Skill or MCP bytes', async () => {
   const row = { 'vb.digest': 'allowed', 'rr.ref': 'published', 'r.workspace_id': personal, 'r.scope': 'public', 'r.kind': 'skill', 'r.deleted_at': null };
   for (const patch of [{}, { 'r.kind': 'mcp' }, { 'rr.ref': 'draft' }, { 'r.scope': null }, { 'r.deleted_at': '2026-10-23' }, { 'r.kind': 'project' }, { 'r.workspace_id': 'other' }, { 'vb.digest': 'private' }]) {

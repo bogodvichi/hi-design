@@ -261,7 +261,7 @@ function toPublishDialogMessage(
   if (uploadMessage) return uploadMessage;
 
   if (/resource_already_published|already published/.test(lower)) {
-    return localeText(locale, '该资源已发布，请前往「我的发布」管理。', 'This resource is already published. Manage it in My publications.');
+    return localeText(locale, '该资源已有发布记录，请前往「我的发布」管理。', 'This resource already has a publication. Manage it in My publications.');
   }
   if (/expected a .zip file|select a project folder or .zip file/.test(lower)) {
     return localeText(locale, '文件格式不支持，请选择模板文件夹或 ZIP 压缩包。', 'Unsupported file type. Choose a template folder or ZIP archive.');

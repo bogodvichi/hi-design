@@ -1270,6 +1270,7 @@ export const en: Dict = {
   'squareScope.publishConfirmDesc': 'Publish "{title}" to the community?',
   'squareScope.unpublishConfirmTitle': 'Unpublish',
   'squareScope.unpublishConfirmDesc': 'Unpublish "{title}"?',
+  'squareScope.unpublishResourceConfirmDesc': '"{title}" will be hidden from the Community. You can publish it again from My publications.',
   'squareScope.deleteConfirmTitle': 'Delete publish',
   'squareScope.deleteConfirmDesc': 'Delete "{title}"? This cannot be undone.',
   'publishDialog.title': 'New Publish',

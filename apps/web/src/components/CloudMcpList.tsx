@@ -1,4 +1,4 @@
-import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort } from '@open-design/contracts';
+import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort, type CommunityPublicationStatus } from '@open-design/contracts';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
@@ -84,6 +84,7 @@ export function CloudMcpList({
  workspaceMemberId,
  workspaceType,
  ownerMemberId,
+  publicationFilter,
  mode = 'personal',
  memberRole,
  scope,
@@ -97,6 +98,7 @@ export function CloudMcpList({
  workspaceMemberId: string | null;
  workspaceType: string | null;
  ownerMemberId?: string | null;
+  publicationFilter?: 'all' | CommunityPublicationStatus;
  mode?: 'personal' | 'shared' | 'square' | 'team';
  memberRole?: 'owner' | 'admin' | 'member' | 'guest';
  scope?: string;
@@ -119,7 +121,7 @@ export function CloudMcpList({
   const [error, setError] = useState<string | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [uninstallingId, setUninstallingId] = useState<string | null>(null);
-  const [unpublishingId, setUnpublishingId] = useState<string | null>(null);
+  const [publicationBusyId, setPublicationBusyId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
  const [confirmAction, setConfirmAction] = useState<{ type: 'unpublish' | 'delete'; item: CloudMcpItem } | null>(null);
@@ -283,6 +285,7 @@ export function CloudMcpList({
    // still sent in the workspace headers for auth and delete checks.
    const ownerFilter = ownerMemberId ?? (mode === 'personal' ? workspaceMemberId : null);
    if (ownerFilter) params.set('owner_member_id', ownerFilter);
+    if (mode === 'square' && ownerMemberId) params.set('include_unpublished', 'true');
    if (scope) params.set('scope', scope);
    if (scope === 'community') params.set('range', communityRange);
     const headers = workspaceHeaders(workspaceId, workspaceMemberId, workspaceType);
@@ -457,11 +460,11 @@ export function CloudMcpList({
     }
   }
 
-  async function handleUnpublish(tpl: CloudMcpItem) {
-    setUnpublishingId(tpl.resourceId);
+  async function handlePublication(tpl: CloudMcpItem, action: 'unpublish' | 'republish') {
+    setPublicationBusyId(tpl.resourceId);
     try {
       const res = await fetch(
-        '/api/workspace/mcp/cloud/' + encodeURIComponent(tpl.resourceId) + '/unpublish',
+        '/api/workspace/mcp/cloud/' + encodeURIComponent(tpl.resourceId) + '/' + action,
         {
           method: 'POST',
           headers: workspaceHeaders(tpl.homeWorkspaceId ?? workspaceId, tpl.homeWorkspaceMemberId ?? workspaceMemberId, tpl.homeWorkspaceType ?? workspaceType),
@@ -474,11 +477,11 @@ export function CloudMcpList({
       window.dispatchEvent(new CustomEvent('personal:mcp-refresh', {
         detail: { source: 'cloud-mcp-list', instanceId: titleId },
       }));
-      notifyToast({ message: t('feedback.unpublished'), tone: 'success' });
+      notifyToast({ message: t(action === 'republish' ? 'feedback.published' : 'feedback.unpublished'), tone: 'success' });
     } catch (err: any) {
-      notifyToast({ message: userFacingError(err, t, 'feedback.unpublishFailed', t('feedback.objectMcp')), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, action === 'republish' ? 'feedback.publishFailed' : 'feedback.unpublishFailed', t('feedback.objectMcp')), tone: 'error' });
     } finally {
-      setUnpublishingId(null);
+      setPublicationBusyId(null);
       setConfirmAction(null);
     }
   }
@@ -497,7 +500,10 @@ export function CloudMcpList({
         tpl.publisherName,
       ], searchQuery))
     : templates;
-  const visibleTemplates = sort ? sortCommunityResources(searchedTemplates, sort) : searchedTemplates;
+  const statusFilteredItems = publicationFilter && publicationFilter !== 'all'
+    ? searchedTemplates.filter((tpl) => (tpl.publicationStatus ?? 'published') === publicationFilter)
+    : searchedTemplates;
+  const visibleTemplates = sort ? sortCommunityResources(statusFilteredItems, sort) : statusFilteredItems;
 
   if (loading) {
     return (
@@ -541,9 +547,7 @@ export function CloudMcpList({
       <DialogBody>
         <DialogDescription>
           {confirmAction.type === 'unpublish'
-            ? locale.startsWith('zh')
-              ? `取消发布后，「${confirmAction.item.label}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' || confirmAction.item.communitySourceResourceId ? '个人或项目中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
-              : `Unpublishing removes "${confirmAction.item.label}" from Community and My Publications. Existing local connections remain. To publish again, choose the source again.`
+            ? t('squareScope.unpublishResourceConfirmDesc', { title: confirmAction.item.label })
             : mode === 'square'
               ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.label })
               : mode === 'team'
@@ -557,20 +561,20 @@ export function CloudMcpList({
         <button
           type="button"
           onClick={() => setConfirmAction(null)}
-          disabled={!!uninstallingId || !!unpublishingId || !!deletingId}
+          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
         >
           {t('common.cancel' as any)}
         </button>
         <button
           type="button"
           className={confirmAction.type === 'delete' ? undefined : 'primary'}
-          disabled={!!uninstallingId || !!unpublishingId || !!deletingId}
+          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
           onClick={() => {
-            if (confirmAction.type === 'unpublish') void handleUnpublish(confirmAction.item);
+            if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
             else void handleDelete(confirmAction.item);
           }}
         >
-          {unpublishingId || deletingId ? <Icon name="spinner" size={14} /> : null}
+          {publicationBusyId || deletingId ? <Icon name="spinner" size={14} /> : null}
           {confirmAction.type === 'unpublish'
             ? t('squareScope.unpublish' as any)
             : mode === 'square'
@@ -598,7 +602,9 @@ export function CloudMcpList({
           // Public cards are discoverable by everyone, but only the cloud
           // owner may share them. Preserve the existing shared-with-me
           // forwarding entry; the server remains authoritative for grants.
-          const canShare = hasCloudRecord && (isResourceOwner || mode === 'shared' || (mode === 'team' && memberRole != null && memberRole !== 'guest'));
+          const publicationStatus = mode === 'square' && ownerMemberId ? tpl.publicationStatus ?? 'published' : undefined;
+          const isUnpublished = publicationStatus === 'unpublished';
+          const canShare = !isUnpublished && hasCloudRecord && (isResourceOwner || mode === 'shared' || (mode === 'team' && memberRole != null && memberRole !== 'guest'));
           const logoKey = resolveMcpLogoKey(tpl.logoKey, tpl.id || tpl.label);
           const meta = mode === 'square'
             ? `${tpl.publisherName?.trim() || 'HiDesign'}${tpl.updatedAt ? ' · ' + formatRelativeDate(tpl.updatedAt, t) : ''}`
@@ -608,16 +614,19 @@ export function CloudMcpList({
               tpl.updatedAt ? formatRelativeDate(tpl.updatedAt, t) : '',
             ].filter(Boolean).join(' · ');
           return <ResourceCard key={tpl.resourceId} kind="mcp" title={tpl.label}
+            publicationStatus={publicationStatus}
             icon={<McpLogo logoKey={logoKey} size={40} />} meta={meta} description={tpl.description}
             installed={!!isInstalled} installing={installingId === tpl.resourceId} uninstalling={uninstallingId === tpl.resourceId}
-            busy={!!installingId || !!uninstallingId || !!unpublishingId || !!updatingId || !!deletingId}
+            busy={!!installingId || !!uninstallingId || !!publicationBusyId || !!updatingId || !!deletingId}
             onInstall={() => void handleInstall(tpl)}
              canConnect={mode !== 'team' || (memberRole != null && memberRole !== 'guest')}
             actions={picker ? {} : {
               ...(canShare ? { share: () => setShareItem(tpl) } : {}),
               ...(isInstalled && !tpl.teamLocal ? { uninstall: () => void handleUninstall(tpl) } : {}),
-              ...(canDelete && mode === 'square' ? { unpublish: () => setConfirmAction({ type: 'unpublish', item: tpl }) } : {}),
-              ...(canDelete && mode === 'square' && (tpl.publicationSourceType === 'reference' || !!tpl.communitySourceResourceId) ? { updatePublication: () => void handleUpdatePublication(tpl) } : {}),
+              ...(canDelete && mode === 'square' ? isUnpublished
+                ? { publish: () => void handlePublication(tpl, 'republish') }
+                : { unpublish: () => setConfirmAction({ type: 'unpublish', item: tpl }) } : {}),
+              ...(canDelete && !isUnpublished && mode === 'square' && (tpl.publicationSourceType === 'reference' || !!tpl.communitySourceResourceId) ? { updatePublication: () => void handleUpdatePublication(tpl) } : {}),
               ...(canDelete && mode !== 'square' ? { delete: () => setConfirmAction({ type: 'delete', item: tpl }) } : {}),
               ...(mode === 'shared' && tpl.shareId ? { removeShare: () => setRemoveShareId(tpl.shareId!) } : {}),
             }}

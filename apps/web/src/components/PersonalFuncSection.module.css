@@ -1,7 +1,7 @@
 .section {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--entry-rail-row-gap, 8px);
 }
 
 .projectDropTarget {
