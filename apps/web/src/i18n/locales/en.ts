@@ -2910,6 +2910,7 @@ export const en: Dict = {
   'chat.comments.sendToChat': 'Send to chat',
   'chat.comments.viewAll': 'View all comments',
   'chat.comments.sending': 'Sending…',
+  'chat.comments.sentToast': 'Sent successfully',
   'chat.comments.edit': 'Edit',
   'chat.comments.select': 'Select',
   'chat.comments.selectAll': 'Select all',

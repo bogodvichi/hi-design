@@ -207,9 +207,9 @@ function baseFile(overrides: Partial<ProjectFile>): ProjectFile {
   };
 }
 
-function deferredResponse() {
-  let resolve!: (value: Response) => void;
-  const promise = new Promise<Response>((next) => {
+function deferredResponse<T = Response>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((next) => {
     resolve = next;
   });
   return { promise, resolve };
@@ -11308,7 +11308,9 @@ describe('FileViewer tweaks toolbar', () => {
     expect(screen.queryByTestId('annotation-style-summary')).toBeNull();
   });
 
-  it('keeps the comment panel open and shows the saved annotation', async () => {
+  it.each(['click', 'Enter'])('saves a comment with %s without changing the send button while saving', async (submit) => {
+    const saveResponse = deferredResponse<void>();
+    const sendToChat = vi.fn();
     function Harness() {
       const [comments, setComments] = useState<PreviewComment[]>([]);
       return (
@@ -11318,7 +11320,9 @@ describe('FileViewer tweaks toolbar', () => {
           file={htmlPreviewFile()}
           liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
           previewComments={comments}
+          onSendBoardCommentAttachments={sendToChat}
           onSavePreviewComment={async (target, note) => {
+            await saveResponse.promise;
             const saved: PreviewComment = {
               id: 'comment-saved',
               projectId: 'project-1',
@@ -11348,28 +11352,39 @@ describe('FileViewer tweaks toolbar', () => {
 
     render(<Harness />);
 
-    const frame = screen.getByTestId('artifact-preview-frame') as HTMLIFrameElement;
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
 
-    window.dispatchEvent(new MessageEvent('message', {
-      source: frame.contentWindow,
-      data: {
-        type: 'od:comment-target',
-        elementId: 'hero',
-        selector: '[data-od-id="hero"]',
-        label: 'Hero',
-        text: 'Hero',
-        position: { x: 8, y: 12, width: 120, height: 48 },
-        htmlHint: '<main data-od-id="hero">Hero</main>',
-      },
-    }));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: {
+          type: 'od:comment-target',
+          elementId: 'hero',
+          selector: '[data-od-id="hero"]',
+          label: 'Hero',
+          text: 'Hero',
+          position: { x: 8, y: 12, width: 120, height: 48 },
+          htmlHint: '<main data-od-id="hero">Hero</main>',
+        },
+      }));
+    });
 
     const input = await screen.findByTestId('comment-popover-input');
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     fireEvent.change(input, { target: { value: '加大字号' } });
-    fireEvent.click(screen.getByTestId('comment-popover-save'));
+    const save = screen.getByTestId('comment-popover-save');
+    const send = screen.getByTestId('comment-add-send');
+    if (submit === 'Enter') fireEvent.keyDown(input, { key: 'Enter' });
+    else fireEvent.click(save);
 
+    expect(save).toBeDisabled();
+    expect(send).toBeEnabled();
+    expect(send).toHaveTextContent('Send to chat');
+
+    await act(async () => saveResponse.resolve(undefined));
     await waitFor(() => expect(screen.queryByTestId('comment-popover')).toBeNull());
+    expect(sendToChat).not.toHaveBeenCalled();
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     expect(within(screen.getByTestId('comment-side-panel')).getByText('加大字号')).toBeTruthy();
     expect(screen.getByText('Comment saved')).toBeTruthy();

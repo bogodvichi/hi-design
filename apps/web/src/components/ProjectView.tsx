@@ -9567,9 +9567,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
         }
         queuedCommentIds.push(commentAttachment.id);
       }
+      notifyToast({ message: t('chat.comments.sentToast'), tone: 'success' });
       return { status: 'queued', commentIds: queuedCommentIds };
     },
-    [handleSend, currentConversationQueueDisabled],
+    [handleSend, currentConversationQueueDisabled, t],
   );
   useEffect(() => {
     if (!activeConversationId || !messagesInitialized || !projectRunWorkspaceContext || projectWorkspaceScopeState.loading) return;

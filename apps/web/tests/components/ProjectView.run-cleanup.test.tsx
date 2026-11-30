@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import type { ComponentProps } from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ProjectView,
@@ -17,6 +17,7 @@ import {
   shouldClearActiveRunRefs,
   shouldReplayTerminalRunMessage,
 } from '../../src/components/ProjectView';
+import { ToastProvider } from '../../src/components/ToastProvider';
 import {
   BRAND_BROWSER_TAB_ID,
   registerBrandBrowser,
@@ -1370,7 +1371,7 @@ describe('ProjectView daemon cleanup', () => {
     }
   });
 
-  it('queues board comment attachments while the current daemon run is still busy', async () => {
+  it('confirms board comment sends after the queue accepts them while the daemon run is busy', async () => {
     listConversations.mockResolvedValue([{ id: 'conv-1', title: 'Conversation' }]);
     listMessages.mockResolvedValue([]);
     fetchPreviewComments.mockResolvedValue([]);
@@ -1391,6 +1392,7 @@ describe('ProjectView daemon cleanup', () => {
           skillId: null,
           designSystemId: null,
         } as never}
+        initialWorkspaceScope={{ kind: 'unbound', projectId: 'project-comments', workspaceId: null, context: null }}
         routeFileName={null}
         config={{ mode: 'daemon', agentId: 'agent-1', notifications: undefined, agentModels: {} } as never}
         agents={[{ id: 'agent-1', name: 'OpenCode', models: [] } as never]}
@@ -1409,6 +1411,7 @@ describe('ProjectView daemon cleanup', () => {
         onProjectChange={() => {}}
         onProjectsRefresh={() => {}}
       />,
+      { wrapper: ToastProvider },
     );
 
     const chatProps = await waitForReadyChatPaneProps();
@@ -1422,8 +1425,9 @@ describe('ProjectView daemon cleanup', () => {
       onSendBoardCommentAttachments?: (attachments: unknown[]) => Promise<boolean | void>;
     };
     expect(workspaceProps.onSendBoardCommentAttachments).toBeTruthy();
+    expect(screen.queryByText('chat.comments.sentToast')).toBeNull();
 
-    await workspaceProps.onSendBoardCommentAttachments!([
+    await act(() => workspaceProps.onSendBoardCommentAttachments!([
       {
         id: 'hero-board-1',
         order: 1,
@@ -1437,8 +1441,9 @@ describe('ProjectView daemon cleanup', () => {
         htmlHint: '<main data-od-id="hero">',
         source: 'board-batch',
       },
-    ]);
+    ]));
 
+    expect(screen.getByText('chat.comments.sentToast')).toBeVisible();
     await waitFor(() => {
       const latest = chatPaneSpy.mock.calls.at(-1)?.[0] as {
         queuedItems?: Array<{

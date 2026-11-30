@@ -9724,6 +9724,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [queuedBoardNotes, setQueuedBoardNotes] = useState<string[]>([]);
   const [activeCommentExistingAttachments, setActiveCommentExistingAttachments] =
     useState<PreviewCommentAttachment[]>([]);
+  const [savingComment, setSavingComment] = useState(false);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
@@ -15689,7 +15690,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!activeCommentTarget || !onSavePreviewComment) return;
     if (!commentDraft.trim()) return;
     const isFreePin = activeCommentTarget.elementId.startsWith('pin-');
-    setSendingBoardBatch(true);
+    setSavingComment(true);
     try {
       const target = withDeckSlideIndex(targetFromSnapshot(activeCommentTarget));
       const saved = await onSavePreviewComment(
@@ -15710,7 +15711,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setCommentSavedToast(isFreePin ? t('chat.comments.pinSavedToast') : t('chat.comments.savedToast'));
       }
     } finally {
-      setSendingBoardBatch(false);
+      setSavingComment(false);
     }
   }
 
@@ -15731,7 +15732,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           htmlHint: '',
           selectionKind: 'element',
         };
-    setSendingBoardBatch(true);
+    setSavingComment(true);
     try {
       const saved = await onSavePreviewComment(target, cleanNote, false);
       if (saved) {
@@ -15740,7 +15741,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       return Boolean(saved);
     } finally {
-      setSendingBoardBatch(false);
+      setSavingComment(false);
     }
   }
 
@@ -17205,6 +17206,7 @@ async function openReviewListModal() {
         setCommentSidePanelCollapsed(false);
       }}
       onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
+      saving={savingComment}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
       sendDisabled={commentSendDisabled}

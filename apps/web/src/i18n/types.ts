@@ -3626,6 +3626,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.comments.sendToChat': string;
   'chat.comments.viewAll': string;
   'chat.comments.sending': string;
+  'chat.comments.sentToast': string;
   'chat.comments.edit': string;
   'chat.comments.select': string;
   'chat.comments.selectAll': string;

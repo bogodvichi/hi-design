@@ -2999,6 +2999,7 @@ export const zhCN: Dict = {
   "chat.comments.sendToChat": "发送到聊天",
   "chat.comments.viewAll": "查看全部评论",
   "chat.comments.sending": "发送中…",
+  "chat.comments.sentToast": "发送成功",
   "chat.comments.edit": "编辑评论",
   "chat.comments.select": "选择",
   "chat.comments.selectAll": "全选",
