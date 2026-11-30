@@ -18,6 +18,9 @@ import {
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
+import presentHeaderStyles from './FileViewerPresentHeader.module.css';
+import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
+import { PreviewPageSidebar } from './PreviewPageSidebar';
 import { CommentDockResizeHandle } from './CommentDockResizeHandle';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
@@ -193,6 +196,7 @@ import {
   imageDataUrlToBlob,
   isOpenDesignHostAvailable,
   openSandboxedPreviewInNewTab,
+  openUrlPreviewInNewTab,
   prepareImageExportTarget,
   planDeckImageCapture,
   requestPreviewSnapshot,
@@ -261,7 +265,7 @@ import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
 import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
-import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
+import { artifactPreviewHref, liveArtifactBrowserPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { saveTemplate } from '../state/projects';
 import type {
   LiveArtifactEventItem,
@@ -439,6 +443,16 @@ const MAX_BRIDGE_COORDINATE = 1_000_000;
 // SharedArrayBuffer.
 const POWERED_PREVIEW_SANDBOX =
   'allow-scripts allow-same-origin allow-downloads allow-popups allow-forms allow-modals allow-pointer-lock';
+type WorkspacePresentation = {
+  host: HTMLElement;
+  active: boolean;
+  files: readonly ProjectFile[];
+  pageMenuOpen: boolean;
+  onTogglePageMenu: () => void;
+  onChange: (open: boolean) => void;
+  onNavigate: (name: string) => void;
+};
+
 const POWERED_PREVIEW_ALLOW =
   'accelerometer; autoplay; camera; cross-origin-isolated; fullscreen; gamepad; gyroscope; microphone; xr-spatial-tracking';
 const BASE_PREVIEW_BRIDGE_QUERY = 'odPreviewBridge=scroll&odPreviewBridge=selection&odPreviewBridge=snapshot&odPreviewBridge=observability&odPreviewBridge=scrollbars';
@@ -1251,7 +1265,7 @@ function PreviewViewportControls({
                   <RemixIcon name={previewViewportIcon(preset.id)} size={14} />
                   <span>{t(preset.labelKey)}</span>
                 </span>
-                {selected ? <Icon name="check" size={13} /> : null}
+                {selected ? <Icon name="check" size={14} /> : null}
               </button>
             );
           })}
@@ -1864,6 +1878,8 @@ interface Props {
   // atomic tab-state update. The React module pointer uses this to jump to the
   // HTML entry that renders a module and drop the dead-end module tab.
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
+  presentation?: WorkspacePresentation;
+  previewConversationId?: string | null;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
@@ -1939,6 +1955,8 @@ function FileViewerContent({
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
+  presentation,
+  previewConversationId,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -2037,6 +2055,8 @@ function FileViewerContent({
         onBrandExtractionStopRequest={onBrandExtractionStopRequest}
         onOpenFile={onOpenFile}
         onOpenFileReplacing={onOpenFileReplacing}
+        presentation={presentation}
+        previewConversationId={previewConversationId}
         commentActivationRequest={commentActivationRequest}
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
@@ -2165,6 +2185,8 @@ export function LiveArtifactViewer({
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const zoomMenuRef = useRef<HTMLDivElement | null>(null);
   const [inTabPresent, setInTabPresent] = useState(false);
+  const [liveFullscreen, setLiveFullscreen] = useState(false);
+  const browserPreviewHref = liveArtifactBrowserPreviewHref(projectId, liveArtifact.artifactId, liveArtifact.title, workspaceContext?.workspaceId);
   const presentWrapRef = useRef<HTMLDivElement | null>(null);
   const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(null);
   useEffect(() => {
@@ -2393,6 +2415,11 @@ export function LiveArtifactViewer({
     setMode('preview');
     setInTabPresent(true);
   };
+  useEffect(() => {
+    const update = () => setLiveFullscreen(document.fullscreenElement === previewBodyRef.current && Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, [previewBodyRef]);
   const presentFullscreen = () => {
     setPresentMenuOpen(false);
     setMode('preview');
@@ -2405,7 +2432,7 @@ export function LiveArtifactViewer({
     setPresentMenuOpen(false);
     if (typeof window === 'undefined') return;
     window.open(
-      liveArtifactPreviewUrl(projectId, liveArtifact.artifactId, 'rendered', workspaceContext),
+      browserPreviewHref,
       '_blank',
       'noopener,noreferrer',
     );
@@ -2452,7 +2479,7 @@ export function LiveArtifactViewer({
             title={t('fileViewer.present')}
             onClick={() => setPresentMenuOpen((v) => !v)}
           >
-            <RemixIcon name="slideshow-3-line" size={15} />
+            <RemixIcon name="slideshow-3-line" size={16} />
           </button>
           {presentMenuOpen ? (
             <div className="present-menu" role="menu">
@@ -2472,20 +2499,6 @@ export function LiveArtifactViewer({
           ) : null}
         </div>
       )}
-      {inTabPresent ? (
-        <div data-preview-overlay-toolbar="">
-          <button
-            type="button"
-            className="present-exit-btn"
-            data-preview-overlay-button=""
-            onClick={() => setInTabPresent(false)}
-            title={t('common.exitFullscreen')}
-            aria-label={t('common.exitFullscreen')}
-          >
-            <Icon name="close" size={14} />
-          </button>
-        </div>
-      ) : null}
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode} onChange={setMode}
@@ -2546,7 +2559,7 @@ export function LiveArtifactViewer({
                     >
                       <span style={{ fontVariantNumeric: 'tabular-nums' }}>{level}%</span>
                       {zoom === level ? (
-                        <Icon name="check" size={13} />
+                        <Icon name="check" size={14} />
                       ) : null}
                     </button>
                   ))}
@@ -2556,12 +2569,7 @@ export function LiveArtifactViewer({
             <span className="viewer-divider" aria-hidden />
             <a
               className="ghost-link"
-              href={liveArtifactPreviewUrl(
-                projectId,
-                liveArtifact.artifactId,
-                'rendered',
-                workspaceContext,
-              )}
+              href={browserPreviewHref}
               target="_blank"
               rel="noreferrer noopener"
               tabIndex={mode === 'preview' ? 0 : -1}
@@ -2584,12 +2592,18 @@ export function LiveArtifactViewer({
                 : t('liveArtifact.refresh.buttonTitle')
             }
           >
-            <Icon name={isRunning ? 'spinner' : 'reload'} size={13} />
+            <Icon name={isRunning ? 'spinner' : 'reload'} size={14} />
             <span>{isRunning ? t('liveArtifact.refresh.running') : t('liveArtifact.refresh.button')}</span>
           </button>
         </div>
       </div>
       <div className="viewer-body" ref={previewBodyRef}>
+        {inTabPresent || liveFullscreen ? <PreviewHeader title={liveArtifact.title}>
+          <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} onClick={() => {
+            if (liveFullscreen) void document.exitFullscreen().catch(() => {});
+            else setInTabPresent(false);
+          }} />
+        </PreviewHeader> : null}
         {refreshError ? (
           <LiveArtifactRefreshNotice
             tone="error"
@@ -2618,7 +2632,7 @@ export function LiveArtifactViewer({
           />
         ) : null}
         <div
-          className={`live-artifact-preview-layer preview-viewport preview-viewport-${previewViewport}`}
+          className={`live-artifact-preview-layer preview-viewport preview-viewport-${previewViewport}${inTabPresent || liveFullscreen ? ' live-artifact-preview-layer--present' : ''}`}
           data-active={mode === 'preview' ? 'true' : 'false'}
           aria-hidden={mode === 'preview' ? undefined : true}
           style={previewViewportStyle(previewViewport, previewScale, previewBodySize)}
@@ -4075,7 +4089,7 @@ function FileVersionManagerModal({
               disabled={!selectedContentMatchesVersion || loadingContent}
               onClick={openVersionInNewTab}
             >
-              <RemixIcon name="external-link-line" size={15} />
+              <RemixIcon name="external-link-line" size={16} />
             </button>
             <button
               type="button"
@@ -4084,7 +4098,7 @@ function FileVersionManagerModal({
               title={t('common.close')}
               onClick={onClose}
             >
-              <RemixIcon name="close-line" size={17} />
+              <RemixIcon name="close-line" size={18} />
             </button>
           </div>
         </header>
@@ -4236,7 +4250,7 @@ function FileVersionManagerModal({
               setConfirmRestore((value) => !value);
             }}
           >
-            <RemixIcon name={restoring ? 'loader-4-line' : 'arrow-go-back-line'} size={15} />
+            <RemixIcon name={restoring ? 'loader-4-line' : 'arrow-go-back-line'} size={16} />
             {restoring ? t('fileViewer.versions.restoring') : t('fileViewer.versions.restore')}
           </button>
           <button
@@ -4254,7 +4268,7 @@ function FileVersionManagerModal({
               setDownloadMenuVersionId((current) => current === selectedVersion.id ? null : selectedVersion.id);
             }}
           >
-            <RemixIcon name="download-line" size={15} />
+            <RemixIcon name="download-line" size={16} />
             {t('fileViewer.download')}
           </button>
         </footer>
@@ -4310,7 +4324,7 @@ function FileVersionManagerModal({
                 void exportVersionPdf(selectedVersion);
               }}
             >
-              <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+              <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
               <span>{t('fileViewer.exportPdf')}</span>
             </button>
             <button
@@ -4321,7 +4335,7 @@ function FileVersionManagerModal({
                 openVersionImageExport(selectedVersion);
               }}
             >
-              <span className="share-menu-icon"><RemixIcon name="image-line" size={15} /></span>
+              <span className="share-menu-icon"><RemixIcon name="image-line" size={16} /></span>
               <span>{t('fileViewer.exportImage')}</span>
             </button>
             <button
@@ -4332,7 +4346,7 @@ function FileVersionManagerModal({
                 exportVersionZip(selectedVersion);
               }}
             >
-              <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+              <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
               <span>{t('fileViewer.exportZip')}</span>
             </button>
             {selectedVersion.current ? (
@@ -4344,7 +4358,7 @@ function FileVersionManagerModal({
                   exportVersionHtml(selectedVersion);
                 }}
               >
-                <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                <span className="share-menu-icon"><RemixIcon name="file-code-line" size={16} /></span>
                 <span>{t('fileViewer.exportHtml')}</span>
               </button>
             ) : null}
@@ -4994,7 +5008,7 @@ export function CommentSidePanel({
         title={t('preview.showSidebar', { label: commentsLabel })}
         onClick={() => handleCollapsedChange(false, 'expanded')}
       >
-        <RemixIcon name="question-answer-line" size={15} />
+        <RemixIcon name="question-answer-line" size={16} />
         <span>{commentsLabel}</span>
         {comments.length > 0 ? <strong>{comments.length}</strong> : null}
       </button>
@@ -5019,7 +5033,7 @@ export function CommentSidePanel({
       <div className="comment-side-header" {...headerEvents}>
         <div className="comment-side-heading">
           <div className="comment-side-title">
-            <RemixIcon name="question-answer-line" size={15} />
+            <RemixIcon name="question-answer-line" size={16} />
             <span>{commentsLabel}</span>
           </div>
           <span className="comment-side-unresolved-count" aria-live="polite">{scopeSummary}</span>
@@ -5064,7 +5078,7 @@ export function CommentSidePanel({
             aria-expanded={sortMenuOpen}
             onClick={() => setSortMenuOpen((v) => !v)}
           >
-            <Icon name="arrow-down-up" size={17} />
+            <Icon name="arrow-down-up" size={18} />
           </button>
           {sortMenuOpen ? (
             <div className="comment-tool-menu" role="menu">
@@ -7536,7 +7550,7 @@ function ReactComponentViewer({
             ]} />
         </div>
         <FileViewerActionBar groups={source !== null ? [[{ id: 'export', label: t('fileViewer.unifiedExportTab'),
-          icon: <RemixIcon name="download-line" size={15} />, disabled: viewerOnly,
+          icon: <RemixIcon name="download-line" size={16} />, disabled: viewerOnly,
           title: viewerOnly ? viewerOnlyDisabledTitle : undefined, submenu: <div className={toolbarStyles.submenuList}>
                         <button
                           type="button"
@@ -7550,7 +7564,7 @@ function ReactComponentViewer({
                             exportAsJsx(source, exportTitle, sourceExtension);
                           }}
                         >
-                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={16} /></span>
                           <span>{t('fileViewer.exportJsx')}</span>
                         </button>
                         <button
@@ -7565,7 +7579,7 @@ function ReactComponentViewer({
                             exportReactComponentAsHtml(source, exportTitle);
                           }}
                         >
-                          <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                          <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
                           <span>{t('fileViewer.exportReactHtml')}</span>
                         </button>
                         <div className="share-menu-divider" />
@@ -7581,7 +7595,7 @@ function ReactComponentViewer({
                             exportReactComponentAsZip(source, exportTitle, sourceExtension);
                           }}
                         >
-                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
                           <span>{t('fileViewer.exportZip')}</span>
                         </button>
                       </div> }]] : []}
@@ -7670,7 +7684,7 @@ function ReactComponentViewer({
                                   >
                                     <span className="share-menu-icon"><RemixIcon name={icon} size={16} /></span>
                                     <span>{label}</span>
-                                    {shareAccess === value ? <RemixIcon name="check-line" size={15} /> : null}
+                                    {shareAccess === value ? <RemixIcon name="check-line" size={16} /> : null}
                                   </button>
                                 ))}
                               </div>
@@ -7745,7 +7759,7 @@ function ReactComponentViewer({
                             <span className="share-menu-icon">
                               <RemixIcon
                                 name={publishingPublicFile ? 'loader-4-line' : 'upload-cloud-2-line'}
-                                size={15}
+                                size={16}
                                 className={publishingPublicFile ? 'icon-spin' : undefined}
                               />
                             </span>
@@ -7953,6 +7967,8 @@ function HtmlViewer({
   onBrandExtractionStopRequest,
   onOpenFile,
   onOpenFileReplacing,
+  presentation,
+  previewConversationId,
   commentActivationRequest,
   onCommentActivationConsumed,
   commentPortalId,
@@ -7997,6 +8013,8 @@ function HtmlViewer({
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string) => void;
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
+  presentation?: WorkspacePresentation;
+  previewConversationId?: string | null;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
@@ -8875,7 +8893,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
      setShareAccessBusy(false);
    }
  }
- const [inTabPresent, setInTabPresent] = useState(false);
+ const [localPresentationOpen, setInTabPresent] = useState(false);
+  const inTabPresent = presentation?.active ?? localPresentationOpen;
+  const presentPageSidebarId = useId();
   const [reloadKey, setReloadKey] = useState(0);
   const nextPreviewContentWidthCacheKey = `${previewContentWidthCacheBaseKey}:${reloadKey}`;
   // Set to true permanently once `source` has been populated for the first
@@ -9020,6 +9040,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const lastAutoFitCanvasWidthRef = useRef<number | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const presentIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const [presentNavigationExpanded, setPresentNavigationExpanded] = useState<boolean | null>(null);
   const urlPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const srcDocPreviewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const viewerRootRef = useRef<HTMLDivElement | null>(null);
@@ -10148,6 +10169,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     setTemplateModalOpen(false);
     setDeployModalOpen(false);
     setInTabPresent(false);
+    setPresentNavigationExpanded(null);
     setPresentEscHint(false);
     setBoardMode(false);
     setCommentPanelOpen(false);
@@ -12968,7 +12990,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!workspaceActive) return;
     function onMessage(ev: MessageEvent) {
-      if (!isActivePreviewIframeSource(ev.source)) return;
+      if (inTabPresent) {
+        if (!ev.source || ev.source !== presentIframeRef.current?.contentWindow) return;
+      } else if (!isActivePreviewIframeSource(ev.source)) {
+        return;
+      }
       const data = ev.data as { type?: unknown; fileName?: unknown } | null;
       if (
         data?.type !== 'od:preview-open-file' ||
@@ -12979,11 +13005,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       ) {
         return;
       }
-      onOpenFileReplacing?.(data.fileName, file.name);
+      if (inTabPresent && presentation) {
+        presentation.onNavigate(data.fileName);
+      } else {
+        onOpenFileReplacing?.(data.fileName, file.name);
+      }
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [file.name, isActivePreviewIframeSource, onOpenFileReplacing, workspaceActive]);
+  }, [file.name, inTabPresent, isActivePreviewIframeSource, onOpenFileReplacing, presentation, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -14898,6 +14928,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (presentOverlayRef.current?.querySelector('[data-present-share-dialog]')) return;
       const target = e.target as HTMLElement | null;
       if (target?.isContentEditable) return;
       const tag = target?.tagName;
@@ -14905,15 +14936,20 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       closeInTabPresentation();
     };
     const onMessage = (ev: MessageEvent) => {
-      const data = ev.data as { type?: string } | null;
-      if (!data || data.type !== 'od:present-escape') return;
+      const data = ev.data as { type?: string; expanded?: boolean } | null;
+      if (!data) return;
       const frame = presentIframeRef.current;
-      if (frame?.contentWindow && ev.source !== frame.contentWindow) return;
-      closeInTabPresentation();
+      if (!frame?.contentWindow || ev.source !== frame.contentWindow) return;
+      if (data.type === 'od:preview-navigation-state' && typeof data.expanded === 'boolean') {
+        setPresentNavigationExpanded(data.expanded);
+      } else if (data.type === 'od:present-escape') {
+        closeInTabPresentation();
+      }
     };
-    let overlayWasFullscreen = false;
+    const fullscreenTarget = presentation?.host ?? presentOverlayRef.current;
+    let overlayWasFullscreen = !!fullscreenTarget && document.fullscreenElement === fullscreenTarget;
     const onFullscreenChange = () => {
-      if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
+      if (fullscreenTarget && document.fullscreenElement === fullscreenTarget) {
         overlayWasFullscreen = true;
       } else if (overlayWasFullscreen && !document.fullscreenElement) {
         closeInTabPresentation();
@@ -14939,13 +14975,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         bodyStyle.removeProperty('--workspace-tabs-chrome-height');
       }
     };
-  }, [inTabPresent, workspaceActive]);
+  }, [inTabPresent, presentation?.host, workspaceActive]);
 
   function closeInTabPresentation() {
     if (presentationCommentActivatedRef.current) {
       closeCommentMode();
     }
-    setInTabPresent(false);
+    if (presentation) presentation.onChange(false);
+    else setInTabPresent(false);
+    setPresentNavigationExpanded(null);
     setPresentEscHint(false);
     // Tear the presenter popup down together with the fullscreen stage so one
     // Esc dismisses the whole "presenting" state, not just the main window.
@@ -14954,7 +14992,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       try { popup.close(); } catch { /* already gone */ }
     }
     presenterWindowRef.current = null;
-    if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
+    const fullscreenTarget = presentation?.host ?? presentOverlayRef.current;
+    if (fullscreenTarget && document.fullscreenElement === fullscreenTarget) {
       document.exitFullscreen().catch(() => undefined);
     }
   }
@@ -14963,6 +15002,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const frame = presentIframeRef.current;
     const win = frame?.contentWindow;
     if (!frame || !win) return;
+    setPresentNavigationExpanded(null);
+    win.postMessage({ type: 'od:preview-navigation-connect' }, '*');
     if (liveSrcDocBaseHref) postPreviewBaseUpdate(liveSrcDocBaseHref, frame);
     win.postMessage({
       type: 'od:comment-mode',
@@ -15377,10 +15418,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     flushSync(() => {
       setPresentMenuOpen(false);
       setMode('preview');
-      setInTabPresent(true);
+      if (presentation) presentation.onChange(true);
+      else setInTabPresent(true);
       setPresentEscHint(true);
     });
-    const overlay = presentOverlayRef.current;
+    const overlay = presentation?.host ?? presentOverlayRef.current;
     void overlay?.requestFullscreen?.().catch(() => {
       // The presentation layer remains available when fullscreen is denied.
     });
@@ -15390,9 +15432,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   async function openBrowserPreview() {
     setPresentMenuOpen(false);
     const route = parseRoute(window.location.pathname);
-    const conversationId = route.kind === 'project' && route.projectId === projectId
+    const conversationId = previewConversationId ?? (route.kind === 'project' && route.projectId === projectId
       ? route.conversationId
-      : null;
+      : null);
     // The desktop shell and external browser have separate BroadcastChannel partitions.
     const session = !isOpenDesignHostAvailable() && typeof BroadcastChannel === 'function'
       ? startBrowserCommentSession()
@@ -15401,6 +15443,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       conversationId,
       workspaceId: workspaceContext?.workspaceId,
       commentToken: session?.token,
+      title: projectName,
     });
     const opened = await openArtifactPreview(href).catch(() => false);
     if (!opened) {
@@ -17078,6 +17121,9 @@ async function openReviewListModal() {
     }
     return null;
   }
+  const workspacePageSidebar = presentNavigationExpanded === null && presentation && presentation.files.length > 1
+    ? presentation
+    : null;
   const showDeckFloatingNav = effectiveDeck && deckSlideTotal > 0 && !manualEditMode && !inTabPresent;
   const deckNavTotal = Math.max(deckSlideTotal, activeDeckSlideIndex + 1, 1);
   const versioningAvailable = isProjectHtmlFile(file);
@@ -17176,7 +17222,7 @@ async function openReviewListModal() {
           void selectManualEditTarget(target);
         }}
       >
-        <Icon name="sliders" size={15} />
+        <Icon name="sliders" size={16} />
       </button>
     ) : null;
   const activeComposerComment = activePreviewCommentId
@@ -17593,7 +17639,9 @@ async function openReviewListModal() {
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
       {workspaceActive && overviewComments?.actionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
-          className="viewer-action viewer-comment-toggle od-tooltip"
+          className={overviewComments.actionsTarget.closest('[data-preview-header]')
+            ? `${presentHeaderStyles.icon} ${presentHeaderStyles.comment} od-tooltip`
+            : 'viewer-action viewer-comment-toggle od-tooltip'}
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
@@ -17640,16 +17688,16 @@ async function openReviewListModal() {
           groups={[
             [
               ...(rawCanShare || rawCanDownload ? [{ id: 'review', label: t('fileViewer.review'),
-                icon: <RemixIcon name="draft-line" size={15} />, disabled: Boolean(exportToast), submenu: <>
+                icon: <RemixIcon name="draft-line" size={16} />, disabled: Boolean(exportToast), submenu: <>
                   {!viewerOnly && !isTeamGuest ? <button type="button" role="menuitem" className="share-menu-item" onClick={openReviewAddModal}>
-                    <RemixIcon name="draft-line" size={15} /><span>{t('fileViewer.startReview')}</span></button> : null}
+                    <RemixIcon name="draft-line" size={16} /><span>{t('fileViewer.startReview')}</span></button> : null}
                   <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewListModal()}>
-                    <RemixIcon name="history-line" size={15} /><span>{t('fileViewer.reviewHistory')}</span></button>
+                    <RemixIcon name="history-line" size={16} /><span>{t('fileViewer.reviewHistory')}</span></button>
                 </> }] : []),
-              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={16} />,
                 disabled: viewerOnly || isTeamGuest || !artifactActionAvailable, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
                 onSelect: () => { fireArtifactHeaderClick('download_dropdown_pixso'); void triggerPixsoExport(); } }] : []),
-              ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+              ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={16} />,
                 disabled: viewerOnly || isTeamGuest, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
                 submenu: <div className={toolbarStyles.submenuList}>
                   <button
@@ -17708,7 +17756,7 @@ async function openReviewListModal() {
                       });
                     }}
                   >
-                    <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                    <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
                     <span>{t('fileViewer.exportPdf')}</span>
                   </button>
                   {showPptxExport ? (
@@ -17728,7 +17776,7 @@ async function openReviewListModal() {
                         setPptxExportModalOpen(true);
                       }}
                     >
-                      <span className="share-menu-icon"><RemixIcon name="file-ppt-line" size={15} /></span>
+                      <span className="share-menu-icon"><RemixIcon name="file-ppt-line" size={16} /></span>
                       <span>{t('fileViewer.exportPptx')}</span>
                     </button>
                   ) : null}
@@ -17741,7 +17789,7 @@ async function openReviewListModal() {
                         void openImageExportModal();
                       }}
                     >
-                      <span className="share-menu-icon"><RemixIcon name="image-line" size={15} /></span>
+                      <span className="share-menu-icon"><RemixIcon name="image-line" size={16} /></span>
                       <span>{t('fileViewer.exportImage')}</span>
                     </button>
                   ) : null}
@@ -17764,7 +17812,7 @@ async function openReviewListModal() {
                       }));
                     }}
                   >
-                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
                    <span>{t('fileViewer.exportZip')}</span>
                  </button>
                  <button
@@ -17778,7 +17826,7 @@ async function openReviewListModal() {
                      void triggerAxureExport();
                    }}
                  >
-                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                   <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={16} /></span>
                    <span>{t('fileViewer.exportAxure')}</span>
                  </button>
                  <button
@@ -17797,7 +17845,7 @@ async function openReviewListModal() {
                       }));
                     }}
                   >
-                    <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                    <span className="share-menu-icon"><RemixIcon name="file-code-line" size={16} /></span>
                     <span>{t('fileViewer.exportHtml')}</span>
                   </button>
                   {showMarkdownExport ? (
@@ -17814,28 +17862,28 @@ async function openReviewListModal() {
                         });
                       }}
                     >
-                      <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                      <span className="share-menu-icon"><RemixIcon name="file-line" size={16} /></span>
                       <span>{t('fileViewer.exportMd')}</span>
                     </button>
                   ) : null}
                       </div> }] : []),
             ],
             showPresent ? [
-              { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={15} />,
+              { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={16} />,
                 onSelect: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); } },
               ...(/\.html?$/i.test(file.name) ? [{
                 id: 'browser-preview', label: t('fileViewer.openBrowserPreview'),
-                icon: <RemixIcon name="external-link-line" size={15} />,
+                icon: <RemixIcon name="external-link-line" size={16} />,
                 onSelect: () => { void openBrowserPreview(); },
               }] : []),
             ] : [],
             showPreviewToolbarControls ? [
-              { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={15} />,
+              { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={16} />,
                 value: t(PREVIEW_VIEWPORT_PRESETS.find(preset => preset.id === previewViewport)!.labelKey), submenu: <>
                   {PREVIEW_VIEWPORT_PRESETS.map(preset => <button key={preset.id} type="button" role="menuitem" className="share-menu-item"
                     aria-current={previewViewport === preset.id ? 'true' : undefined} onClick={() => setPreviewViewport(preset.id)}>
-                    <RemixIcon name={previewViewportIcon(preset.id)} size={15} /><span style={{ flex: 1 }}>{t(preset.labelKey)}</span>
-                    {previewViewport === preset.id ? <Icon name="check" size={13} /> : null}</button>)}
+                    <RemixIcon name={previewViewportIcon(preset.id)} size={16} /><span style={{ flex: 1 }}>{t(preset.labelKey)}</span>
+                    {previewViewport === preset.id ? <Icon name="check" size={14} /> : null}</button>)}
                 </> },
               ...(artifactActionAvailable ? [{ id: 'zoom', label: t('fileViewer.zoom'), content: <FileViewerZoomControls
                 value={previewZoomPercent} label={previewZoomText} onChange={value => {
@@ -17843,19 +17891,19 @@ async function openReviewListModal() {
                 }} /> }] : []),
             ] : [],
             [
-              ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={15} />, submenu: <>
+              ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={16} />, submenu: <>
                 <button type="button" role="menuitem" className="share-menu-item" data-testid="draw-overlay-toggle" disabled={viewerOnly || isTeamGuest}
-                  aria-pressed={drawOverlayOpen} onClick={activateDrawTool}><RemixIcon name="mark-pen-line" size={15} /><span>{t('fileViewer.mark')}</span></button>
+                  aria-pressed={drawOverlayOpen} onClick={activateDrawTool}><RemixIcon name="mark-pen-line" size={16} /><span>{t('fileViewer.mark')}</span></button>
                 <button type="button" role="menuitem" className="share-menu-item" data-testid="edit-screenshot-to-chat-button" disabled={viewerOnly || isTeamGuest}
-                  onClick={() => void handleScreenshotToChat()}><RemixIcon name="camera-line" size={15} /><span>{t('fileViewer.screenshot')}</span></button>
+                  onClick={() => void handleScreenshotToChat()}><RemixIcon name="camera-line" size={16} /><span>{t('fileViewer.screenshot')}</span></button>
               </> }] : []),
-              ...(versioningAvailable && (rawCanShare || rawCanDownload) ? [{ id: 'versions', label: t('fileViewer.versions.entryFull'), icon: <RemixIcon name="history-line" size={15} />,
+              ...(versioningAvailable && (rawCanShare || rawCanDownload) ? [{ id: 'versions', label: t('fileViewer.versions.entryFull'), icon: <RemixIcon name="history-line" size={16} />,
                 disabled: viewerOnly || !artifactActionAvailable, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
                 onSelect: () => { fireArtifactToolbarClick('versions', 'more_menu'); setVersionModalOpen('more_menu'); } }] : []),
             ],
             ...(showPreviewToolbarControls && showDeckNavigation ? [[
               ...(showDeckThumbnailRail ? [{ id: 'thumbnails', label: deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup'),
-                icon: <Icon name="panel-left" size={15} />, onSelect: () => {
+                icon: <Icon name="panel-left" size={16} />, onSelect: () => {
                   fireDeckViewerClick('thumbnail_rail_toggle', { action: deckThumbnailsCollapsed ? 'expand' : 'collapse',
                     slide_index: activeDeckSlideIndex, slide_count: deckSlideTotal });
                   setDeckThumbnailsCollapsed(value => !value);
@@ -18373,37 +18421,84 @@ async function openReviewListModal() {
         )}
       </div>
       {speakerNotesPanel}
-      {workspaceActive && inTabPresent && artifactActionAvailable && typeof document !== 'undefined' ? createPortal(
+      {workspaceActive && inTabPresent && typeof document !== 'undefined' ? createPortal(
         <div
           ref={presentOverlayRef}
           className="present-overlay"
           role="dialog"
           aria-label={t('fileViewer.present')}
         >
-          <div className="present-toolbar-reveal">
-            <div className="present-toolbar" data-preview-overlay-toolbar="">
-              <button
-                type="button"
-                className="present-exit-btn"
-                data-preview-overlay-button=""
-                onClick={() => closeInTabPresentation()}
-                title={t('fileViewer.exitPresentation')}
-                aria-label={t('fileViewer.exitPresentation')}
-              >
-                <Icon name="close" size={14} />
-              </button>
+          <PreviewHeader
+            title={projectName || file.name}
+            className={presentHeaderStyles.overlay}
+            showAvatar={!projectResourceReadBlocked}
+            navigation={presentNavigationExpanded !== null ? (
+                <PreviewHeaderButton
+                  aria-expanded={presentNavigationExpanded}
+                  label={t(presentNavigationExpanded ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
+                  icon={presentNavigationExpanded ? 'chevron-left' : 'panel-left'}
+                  onClick={() => presentIframeRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-toggle' }, '*')}
+                />
+              ) : workspacePageSidebar ? (
+                <PreviewHeaderButton
+                  aria-controls={presentPageSidebarId}
+                  aria-expanded={workspacePageSidebar.pageMenuOpen}
+                  label={t(workspacePageSidebar.pageMenuOpen ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
+                  icon={workspacePageSidebar.pageMenuOpen ? 'chevron-left' : 'panel-left'}
+                  onClick={workspacePageSidebar.onTogglePageMenu}
+                />
+              ) : null}
+          >
               <FileViewerCommentButton
-                className="present-comment-toggle"
+                className={`${presentHeaderStyles.icon} ${presentHeaderStyles.comment} od-tooltip`}
                 data-testid="present-comment-toggle"
-                data-preview-overlay-button=""
                 count={commentButtonCount}
                 active={commentPanelOpen}
+                title={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
                 onClick={(event) => toggleCommentMode(event.currentTarget)}
               />
-            </div>
-          </div>
+              <PreviewHeaderButton
+                icon="share"
+                disabled={!rawCanShare || !canOpenShareDialog}
+                label={t('common.share')}
+                onClick={() => setUnifiedShareOpen(true)}
+              />
+              <PreviewHeaderButton
+                icon="minimize"
+                data-testid="present-exit"
+                onClick={() => closeInTabPresentation()}
+                label={t('common.exitFullscreen')}
+              />
+          </PreviewHeader>
+          {workspacePageSidebar ? (
+            <PreviewPageSidebar
+              id={presentPageSidebarId}
+              files={workspacePageSidebar.files}
+              activeName={file.name}
+              expanded={workspacePageSidebar.pageMenuOpen}
+              comments={previewComments}
+              onNavigate={workspacePageSidebar.onNavigate}
+            />
+          ) : null}
           <div ref={presentStageRef} className="present-stage">
-            {effectiveDeck || !useUrlLoadPreview || boardMode ? (
+            {!artifactActionAvailable ? null : applicationPreview?.transport === 'document-url' ? (
+              <iframe
+                ref={presentIframeRef}
+                title="present"
+                sandbox={POWERED_PREVIEW_SANDBOX}
+                allow={POWERED_PREVIEW_ALLOW}
+                data-od-render-mode="url-load"
+                src={applicationPreview.url}
+                onLoad={(event) => {
+                  event.currentTarget.contentWindow?.postMessage({
+                    type: 'od:srcdoc-transport-activate',
+                    html: srcDoc,
+                    generation: srcDocTransportGeneration,
+                  }, new URL(applicationPreview.url).origin);
+                  replayPresentCommentBridge();
+                }}
+              />
+            ) : effectiveDeck || !useUrlLoadPreview || boardMode ? (
               <iframe
                 ref={presentIframeRef}
                 title="present"
@@ -18451,7 +18546,7 @@ async function openReviewListModal() {
           ) : null}
           {inTabPresent && !manualEditMode ? commentSidePanel : null}
         </div>,
-        document.body,
+        presentation?.host ?? document.body,
       ) : null}
       {/* No `!viewerOnly` here: the modal already fails closed on the one
           write action it hosts — `restoreDisabled` includes `viewerOnly` —
@@ -18919,7 +19014,7 @@ async function openReviewListModal() {
                             void loadCloudflareZones();
                           }}
                         >
-                          <RemixIcon name="refresh-line" size={13} />
+                          <RemixIcon name="refresh-line" size={14} />
                           {cloudflareZonesLoading
                             ? t('fileViewer.cloudflareZonesLoading')
                             : t('fileViewer.cloudflareZonesRefresh')}
@@ -19165,6 +19260,7 @@ async function openReviewListModal() {
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
     {unifiedShareOpen ? (
       <UnifiedShareDialog
+        portalHost={inTabPresent ? presentOverlayRef.current : null}
         projectId={projectId}
         workspaceId={workspaceContext?.workspaceId || ''}
         projectName={projectName || ''}
@@ -19485,19 +19581,19 @@ function ImageViewer({
         <FileViewerActionBar share={{ label: t('fileViewer.unifiedShareTab'), ref: shareMenuRef,
           onClick: () => setShareMenuOpen(value => !value), panel: shareMenuOpen ? <div className="share-menu-popover" role="menu">
             <button type="button" className="share-menu-item" role="menuitem" onClick={() => void copyLocalShareLink()}>
-              <RemixIcon name="file-copy-line" size={15} /><span>{t('fileViewer.copyShareLink')}</span>
+              <RemixIcon name="file-copy-line" size={16} /><span>{t('fileViewer.copyShareLink')}</span>
             </button></div> : null }} groups={[[
-            { id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+            { id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={16} />,
               onSelect: () => void triggerPixsoPush() },
-            { id: 'download', label: t('fileViewer.download'), icon: <RemixIcon name="download-line" size={15} />,
+            { id: 'download', label: t('fileViewer.download'), icon: <RemixIcon name="download-line" size={16} />,
               onSelect: () => {
                 const link = document.createElement('a');
                 link.href = fileUrl;
                 link.download = file.name;
                 link.click();
               } },
-          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={15} />,
-            onSelect: () => window.open(fileUrl, '_blank', 'noreferrer,noopener') }]]} />
+          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={16} />,
+            onSelect: () => openUrlPreviewInNewTab(fileUrl, file.name) }]]} />
       </div>
       <div className="viewer-body image-body">
         <img alt={file.name} src={url} />
@@ -20489,7 +20585,7 @@ function MarkdownViewer({
               }}
               title={t('fileViewer.save')}
             >
-              <Icon name="alert-triangle" size={13} />
+              <Icon name="alert-triangle" size={14} />
               <span>{autoSaveLabel}</span>
             </button>
           ) : (
@@ -20497,19 +20593,19 @@ function MarkdownViewer({
               className={`viewer-meta markdown-autosave markdown-autosave-${autoSaveStatus}`}
             >
               {autoSaveStatus === 'saving' ? (
-                <Icon name="spinner" size={13} className="icon-spin" />
+                <Icon name="spinner" size={14} className="icon-spin" />
               ) : autoSaveStatus === 'saved' ? (
-                <Icon name="check" size={13} />
+                <Icon name="check" size={14} />
               ) : null}
               <span>{autoSaveLabel}</span>
             </span>
           )}
           <FileViewerActionBar groups={[[
-            ...(text !== null ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+            ...(text !== null ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={16} />,
               disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
               submenu: <button type="button" role="menuitem" className="share-menu-item" disabled={viewerOnly}
                 onClick={() => { if (!viewerOnly) exportAsMd(text, exportTitle); }}>
-                <RemixIcon name="file-line" size={15} />{t('fileViewer.exportMd')}</button> }] : []),
+                <RemixIcon name="file-line" size={16} />{t('fileViewer.exportMd')}</button> }] : []),
             { id: 'copy', label: copied ? t('fileViewer.copied') : t('fileViewer.copy'),
               icon: <Icon name={copied ? 'check' : 'copy'} size={14} />, onSelect: () => void copy() },
           ]]} />

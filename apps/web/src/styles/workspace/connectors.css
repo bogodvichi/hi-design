@@ -685,7 +685,7 @@
   top: 50%;
   transform: translateY(-50%);
   color: var(--text-faint);
-  font-size: 13px;
+  font-size: 14px;
   pointer-events: none;
 }
 .tab-empty {

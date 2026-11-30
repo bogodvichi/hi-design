@@ -525,7 +525,7 @@ export const SearchableModelSelect = forwardRef<
                   onDisabledOptionUpgrade?.(option);
                 }}
               >
-                <Icon name="lock" size={13} />
+                <Icon name="lock" size={14} />
               </button>
             ) : null}
             {tagLabel ? (

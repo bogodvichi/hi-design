@@ -3518,7 +3518,7 @@ export function SettingsDialog({
           aria-pressed={settingsFullscreen}
           title={settingsFullscreenLabel}
         >
-          <Icon name={settingsFullscreen ? 'minimize' : 'maximize'} size={15} strokeWidth={2} />
+          <Icon name={settingsFullscreen ? 'minimize' : 'maximize'} size={16} strokeWidth={2} />
         </button>
       )}
       <button
@@ -3615,7 +3615,7 @@ export function SettingsDialog({
           >
             <Icon
               name={settingsSidebarCollapsed ? 'chevron-right' : 'chevron-left'}
-              size={15}
+              size={16}
               strokeWidth={2}
             />
           </button>
@@ -4218,7 +4218,7 @@ export function SettingsDialog({
                                       <>
                                         <Icon
                                           name="spinner"
-                                          size={13}
+                                          size={14}
                                           className="icon-spin"
                                         />
                                         <span>{t('settings.test')}</span>
@@ -4410,7 +4410,7 @@ export function SettingsDialog({
                                     title={t('settings.agentInstall.docs')}
                                     aria-label={t('settings.agentInstall.docs')}
                                   >
-                                    <Icon name="file" size={15} />
+                                    <Icon name="file" size={16} />
                                   </a>
                                 ) : null}
                                 <button
@@ -4420,7 +4420,7 @@ export function SettingsDialog({
                                   title={t('settings.rescan')}
                                   aria-label={t('settings.rescan')}
                                 >
-                                  <Icon name="reload" size={15} />
+                                  <Icon name="reload" size={16} />
                                 </button>
                                 {installUrl ? (
                                   <a
@@ -5105,7 +5105,7 @@ export function ConnectorSection({
             onClick={() => onConnectorsTabClick?.('get_api_key')}
           >
             {t('settings.connectorsGetApiKey')}
-            <Icon name="external-link" size={11} />
+            <Icon name="external-link" size={12} />
           </a>
         </span>
         <div className="field-row">
@@ -5284,7 +5284,7 @@ export function ConnectorSection({
         >
           {composioConfigLoading ? (
             <>
-              <Icon name="spinner" size={11} className="icon-spin" />
+              <Icon name="spinner" size={12} className="icon-spin" />
               <span>{t('settings.connectorsLoadingSavedKey')}</span>
             </>
           ) : keySaveStatus === 'error'
@@ -5797,7 +5797,7 @@ function OrbitSection({
               data-testid="orbit-config-gate-action"
             >
               <span>{t(gateActionKey)}</span>
-              <Icon name="chevron-right" size={13} />
+              <Icon name="chevron-right" size={14} />
             </button>
           </div>
         </div>
@@ -5931,7 +5931,7 @@ function OrbitSection({
                 className="orbit-automation-sub orbit-automation-sub-warning"
                 role="status"
               >
-                <Icon name="history" size={11} />
+                <Icon name="history" size={12} />
                 <span>
                   {t('settings.orbit.templateMissing', { id: effectiveTemplateSkillId })}{' '}
                   {orbitTemplates.length === 0
@@ -6169,12 +6169,12 @@ function OrbitSection({
               >
                 {copied ? (
                   <>
-                    <Icon name="check" size={13} />
+                    <Icon name="check" size={14} />
                     <span>{t('settings.orbit.copied')}</span>
                   </>
                 ) : (
                   <>
-                    <Icon name="copy" size={13} />
+                    <Icon name="copy" size={14} />
                     <span>{t('settings.orbit.copy')}</span>
                   </>
                 )}
@@ -6188,7 +6188,7 @@ function OrbitSection({
                 rel="noreferrer"
               >
                 <span>{t('settings.orbit.openArtifact')}</span>
-                <Icon name="external-link" size={13} />
+                <Icon name="external-link" size={14} />
               </a>
             ) : null}
           </div>
@@ -6423,12 +6423,12 @@ function MediaProvidersSection({
               t('common.loading')
             ) : reloadNotice?.kind === 'success' ? (
               <>
-                <Icon name="check" size={13} />
+                <Icon name="check" size={14} />
                 <span style={{ marginLeft: 4 }}>{t('settings.mediaProviderReload')}</span>
               </>
             ) : (
               <>
-                <Icon name="refresh" size={13} />
+                <Icon name="refresh" size={14} />
                 <span style={{ marginLeft: 4 }}>{t('settings.mediaProviderReload')}</span>
               </>
             )}
@@ -6534,7 +6534,7 @@ function MediaProvidersSection({
                     aria-pressed={activeApiKeyVisible}
                     onClick={() => toggleApiKeyVisibility(activeProvider.id)}
                   >
-                    <Icon name={activeApiKeyVisible ? 'eye' : 'eye-off'} size={15} />
+                    <Icon name={activeApiKeyVisible ? 'eye' : 'eye-off'} size={16} />
                   </button>
                 </div>
               </label>
@@ -6568,7 +6568,7 @@ function MediaProvidersSection({
             </div>
           ) : (
             <div className="media-provider-no-key">
-              <Icon name="check" size={15} />
+              <Icon name="check" size={16} />
               <div>
                 <strong>{t('settings.mediaProviderNoKeyRequired')}</strong>
                 <span>{t('settings.mediaProviderNoKeyHint')}</span>
@@ -6682,7 +6682,7 @@ function MediaProvidersSection({
                       className="ghost-link"
                     >
                       {t('settings.agentInstall.docs')}
-                      <Icon name="external-link" size={11} />
+                      <Icon name="external-link" size={12} />
                     </a>
                   ) : null}
                 </li>

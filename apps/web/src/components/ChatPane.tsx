@@ -2678,7 +2678,7 @@ export function ChatPane({
                       setShowConvList(false);
                     }}
                   >
-                    <Icon name="plus" size={11} />
+                    <Icon name="plus" size={12} />
                     <span>{t('chat.new')}</span>
                   </button>
                 ) : null}
@@ -2826,7 +2826,7 @@ export function ChatPane({
                             disabled={githubConnected === undefined}
                             onClick={() => onConnectRepo?.()}
                           >
-                            <Icon name="github" size={13} />
+                            <Icon name="github" size={14} />
                             {repoConnectCopy(t, githubConnected).buttonLabel}
                           </button>
                         </div>
@@ -2928,7 +2928,7 @@ export function ChatPane({
                               aria-label={copiedErrorDiagnostic ? t('chat.copyDone') : t('chat.copyErrorDiagnostic')}
                               title={copiedErrorDiagnostic ? t('chat.copyDone') : t('chat.copyErrorDiagnostic')}
                             >
-                              <Icon name={copiedErrorDiagnostic ? 'check' : 'copy'} size={13} />
+                              <Icon name={copiedErrorDiagnostic ? 'check' : 'copy'} size={14} />
                             </button>
                           </div>
                           <pre>{errorDiagnosticText}</pre>
@@ -4396,7 +4396,7 @@ function QueuedSendStrip({
                     aria-label={t('chat.queuedEdit')}
                     onClick={() => onEdit(item)}
                   >
-                    <Icon name="pencil" size={13} />
+                    <Icon name="pencil" size={14} />
                   </button>
                 ) : null}
                 <button
@@ -4410,7 +4410,7 @@ function QueuedSendStrip({
                   onClick={() => onSendNow?.(item.id)}
                   disabled={!onSendNow}
                 >
-                  <Icon name="arrow-up" size={13} />
+                  <Icon name="arrow-up" size={14} />
                 </button>
                 {onRemove ? (
                   <button
@@ -4422,7 +4422,7 @@ function QueuedSendStrip({
                     data-tooltip-placement="top"
                     aria-label={t('chat.comments.remove')}
                   >
-                    <Icon name="trash" size={13} />
+                    <Icon name="trash" size={14} />
                   </button>
                 ) : null}
               </div>
@@ -4923,7 +4923,7 @@ function UserMessageImpl({
         <div className="user-text-wrap user-status-wrap">
           <div className="user-status-card design-system-generation-status">
             <span className="user-status-card__icon">
-              <Icon name="blocks" size={15} />
+              <Icon name="blocks" size={16} />
             </span>
             <span className="user-status-card__copy">
               <strong>{DESIGN_SYSTEM_WORKSPACE_DISPLAY_TITLE}</strong>
@@ -4970,11 +4970,11 @@ function AppliedContextDisclosure({
         title={summary}
       >
         <span className="msg-applied-context__icon" aria-hidden>
-          <Icon name="blocks" size={11} />
+          <Icon name="blocks" size={12} />
         </span>
         <span className="msg-applied-context__summary">{summary}</span>
         <span className={`msg-applied-context__chevron${open ? ' is-open' : ''}`} aria-hidden>
-          <Icon name="chevron-down" size={11} />
+          <Icon name="chevron-down" size={12} />
         </span>
       </button>
       <div className={`accordion-collapsible${open ? ' open' : ''}`}>

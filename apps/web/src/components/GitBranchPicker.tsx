@@ -651,7 +651,7 @@ export function GitBranchPicker({
                               <Icon name="fork" size={14} className={styles.itemIcon} />
                               <span className={styles.itemLabel}>{branch}</span>
                               {isSelected ? (
-                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                                <Icon name="check" size={14} className={styles.itemActiveIcon} />
                               ) : null}
                             </button>
                           );

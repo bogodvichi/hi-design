@@ -5,7 +5,9 @@ import type {
   SaveModelConnectionRequest,
   ModelConnectionHealthResponse,
 } from '@open-design/contracts';
-import type { AppConfig } from '../types';
+import { defaultAgentModelId } from '../components/agentModelSelection';
+import type { AgentInfo, AppConfig } from '../types';
+import { isVisibleLocalCliAgent } from '../utils/visibleAgents';
 import { KNOWN_PROVIDERS } from './config';
 import { byokProviderRequiresApiKey } from '../utils/byokProvider';
 
@@ -213,15 +215,40 @@ function legacyConnectionId(protocol: string, baseUrl: string) {
     hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   return `legacy-${(hash >>> 0).toString(16)}`;
 }
+export function isSelectableCliConnection(agent: AgentInfo): boolean {
+  return agent.available && agent.authStatus !== 'missing' && isVisibleLocalCliAgent(agent);
+}
+
+export function configWithDefaultCli(config: AppConfig, agents: AgentInfo[]): AppConfig {
+  if (config.executionSelection || config.mode !== 'daemon') return config;
+  const current = agents.find((agent) => agent.id === config.agentId);
+  if (config.agentId && !isVisibleLocalCliAgent({ id: config.agentId })) return config;
+  if (current && isSelectableCliConnection(current)) return config;
+
+  const agent = agents.find(isSelectableCliConnection);
+  if (!agent) return config.agentId ? { ...config, agentId: null } : config;
+
+  const choice = config.agentModels?.[agent.id];
+  const model = choice?.model ?? defaultAgentModelId(agent);
+  return {
+    ...config,
+    agentId: agent.id,
+    agentModels: model
+      ? { ...config.agentModels, [agent.id]: { ...choice, model } }
+      : config.agentModels,
+  };
+}
+
 export function selectionForConfig(
   config: AppConfig,
-): ConversationExecutionSelection {
+): ConversationExecutionSelection | undefined {
   if (config.executionSelection) return config.executionSelection;
   if (config.mode === 'daemon') {
+    if (!config.agentId) return undefined;
     return {
       kind: 'cli',
-      agentId: config.agentId ?? 'codex',
-      ...config.agentModels?.[config.agentId ?? ''],
+      agentId: config.agentId,
+      ...config.agentModels?.[config.agentId],
     };
   }
   const protocol = config.apiProtocol ?? 'openai';

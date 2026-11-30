@@ -1,21 +1,25 @@
-import type { CloudResourceWorkspaceContext, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { CloudResourceWorkspaceContext, CommunityResourceKind, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type { HdwCloudClient, HdwResourceRecord } from '../integrations/hdw-cloud.js';
 import { isCommunityPublicationScope } from '@open-design/contracts';
 import { isCommunityPublicationCopy } from './community-resource-copy.js';
 
 export async function listCloudResourceRecords(input: {
-  kind: 'skill' | 'mcp';
+  kind: CommunityResourceKind;
   client: Pick<HdwCloudClient, 'listResources'> & Partial<Pick<HdwCloudClient, 'request'>>;
   workspace: Pick<WorkspaceCollabContext, 'workspaceId' | 'workspaceMemberId' | 'workspaceType'>;
   ownerMemberId?: string;
   scope?: string;
   range?: 'all' | 'department';
+  includeUnpublished?: boolean;
   readDirectory: () => Promise<{ ok: boolean; items: WorkspaceDirectoryItem[] }>;
 }): Promise<Array<HdwResourceRecord & CloudResourceWorkspaceContext>> {
   if (input.scope === 'community') {
     if (!input.client.request) throw new Error('community catalog unavailable');
     const params = new URLSearchParams({ kind: input.kind, range: input.range ?? 'all' });
-    if (input.ownerMemberId) params.set('mine', 'true');
+    if (input.ownerMemberId) {
+      params.set('mine', 'true');
+      if (input.includeUnpublished) params.set('include_unpublished', 'true');
+    }
     const { payload } = await input.client.request<{ code: number; error?: string; data?: { resources: Array<HdwResourceRecord & CloudResourceWorkspaceContext> } }>(
       'GET', '/api/community/resources?' + params,
     );

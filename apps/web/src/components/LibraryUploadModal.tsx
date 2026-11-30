@@ -239,11 +239,11 @@ export function LibraryUploadModal({ seedFiles, onClose, onUploaded }: Props) {
                 <li key={it.id} className={styles.item} data-status={it.status}>
                   <span className={styles.itemIcon} aria-hidden>
                     {it.status === 'uploading' ? (
-                      <Icon name="spinner" size={15} className={styles.spin} />
+                      <Icon name="spinner" size={16} className={styles.spin} />
                     ) : it.status === 'error' ? (
-                      <Icon name="alert-triangle" size={15} />
+                      <Icon name="alert-triangle" size={16} />
                     ) : (
-                      <Icon name="check" size={15} />
+                      <Icon name="check" size={16} />
                     )}
                   </span>
                   <span className={styles.itemName} title={it.name}>

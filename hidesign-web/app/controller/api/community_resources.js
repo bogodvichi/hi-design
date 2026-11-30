@@ -24,8 +24,9 @@ class CommunityResourcesController extends Controller {
     return this.run(async k => {
       const { ctx } = this;
       const { username } = ctx.state.user;
-      const { kind, range = 'all', mine } = ctx.query;
-      if (!['skill', 'mcp'].includes(kind) || !['all', 'department'].includes(range)) {
+      const { kind, range = 'all', mine, include_unpublished: includeUnpublished } = ctx.query;
+      const showUnpublished = mine === 'true' && includeUnpublished === 'true';
+      if (!['skill', 'mcp', 'tool'].includes(kind) || !['all', 'department'].includes(range)) {
         throw Object.assign(new Error('INVALID_COMMUNITY_FILTER'), { status: 400 });
       }
       await migration.saveVerifiedOrganization(k, username, ctx.state.oaUserInfo);
@@ -43,6 +44,13 @@ class CommunityResourcesController extends Controller {
             if (range === 'all') this.where('r.scope', 'public');
             if (profile) this.orWhere('r.scope', `department:${profile.department_id}`);
           }
+          if (showUnpublished) {
+            this.orWhere(function () {
+              this.where(function () { this.whereNull('r.scope').orWhere('r.scope', 'community-unpublished'); });
+              if (range === 'department') this.whereRaw("r.metadata ->> 'communityUnpublishedScope' = ?", [`department:${profile.department_id}`]);
+              else this.whereRaw("r.metadata ->> 'communityUnpublishedScope' IS NOT NULL");
+            });
+          }
         });
       if (mine === 'true') query = query.where('owner.username', username);
       const rows = await query.select('r.*', 'owner.username as owner_username', 'owner.displayname as owner_displayname', 'm.source_workspace_id', 'rv.version', 'rv.id as version_id').orderBy('r.updated_at', 'desc');
@@ -53,6 +61,9 @@ class CommunityResourcesController extends Controller {
         metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata || {},
         version: row.version || null, versionId: row.version_id || null,
         scope: row.scope, createdAt: row.created_at, updatedAt: row.updated_at,
+        ...(showUnpublished ? {
+          publicationStatus: !row.scope || row.scope === 'community-unpublished' ? 'unpublished' : 'published',
+        } : {}),
         homeWorkspaceId: row.workspace_id,
         homeWorkspaceMemberId: members.find(member => member.workspace_id === row.workspace_id)?.workspace_member_id || getSharedSpaceMemberId(username),
         homeWorkspaceType: 'team', canManage: row.owner_username === username,

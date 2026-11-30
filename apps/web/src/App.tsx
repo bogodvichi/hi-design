@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
-import { configForExecution, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
+import { configForExecution, configWithDefaultCli, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
 import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
@@ -2506,40 +2506,10 @@ function AppInner() {
     workspaceContext,
   ]);
 
-  // Auto-pick the first available agent once both the daemon-stored config
-  // and the agents listing have landed. Splitting this out of bootstrap
-  // avoids racing the local-config initial value against a slow agents
-  // probe — by the time this runs, daemonConfig has already overlaid the
-  // user's previous choice, so we only fill an empty slot.
-  //
-  // First-run onboarding is the one time we must NOT do this: the onboarding
-  // flow is the sole authority for the initial agent pick (AMR is the
-  // recommended default there), and AMR (vela) detection is asynchronous. If
-  // this fallback fires during onboarding while AMR is still being detected it
-  // snaps the slot to the registry-first *detected* agent (Claude) and
-  // persists it to the daemon, which then races and clobbers the user's AMR
-  // selection on the next launch. Gate on onboardingCompleted so this only
-  // backfills an empty slot for returning users.
-  useEffect(() => {
-    if (!daemonConfigLoaded || agentsLoading) return;
-    if (config.onboardingCompleted !== true) return;
-    if (config.agentId) return;
-    const firstAvailable = agents.find((a) => a.available);
-    if (!firstAvailable) return;
-    setConfig((prev) => {
-      if (prev.agentId) return prev;
-      const next: AppConfig = { ...prev, agentId: firstAvailable.id };
-      saveConfig(next);
-      void syncConfigToDaemon(next);
-      return next;
-    });
-  }, [
-    daemonConfigLoaded,
-    agentsLoading,
-    agents,
-    config.agentId,
-    config.onboardingCompleted,
- ]);
+  const composerConfig = useMemo(
+    () => daemonConfigLoaded && !agentsLoading ? configWithDefaultCli(config, agents) : config,
+    [config, agents, agentsLoading, daemonConfigLoaded],
+  );
 
   const refreshProjects = useCallback(async () => {
     const request = beginProjectListRequest(workspaceProjectView);
@@ -5530,7 +5500,7 @@ if (fetchedProject) {
       onDeleteTemplate={handleDeleteTemplate}
       promptTemplates={promptTemplates}
       agents={agents}
-      agentsLoading={agentsLoading}
+      agentsLoading={agentsLoading || !daemonConfigLoaded}
       amrLoggedIn={amrLoginStatus?.loggedIn ?? null}
       amrSessionState={amrLoginStatus?.sessionState}
       amrAccountPlan={
@@ -5538,7 +5508,7 @@ if (fetchedProject) {
         || amrLoginStatus?.user?.plan?.trim()
         || null
       }
-      config={config}
+      config={composerConfig}
       providerModelsCache={providerModelsCache}
       onProviderModelsCacheChange={setProviderModelsCache}
       integrationInitialTab={integrationInitialTab}
@@ -5868,8 +5838,9 @@ if (fetchedProject) {
           resolveAuthoritativeProjectName={resolveAuthoritativeProjectName}
           routeFileName={route.fileName}
           routeConversationId={route.conversationId ?? null}
-          config={config}
+          config={composerConfig}
           agents={agents}
+          agentsLoading={agentsLoading || !daemonConfigLoaded}
          skills={enabledFunctionalSkills}
           onSkillsRefresh={refreshSkills}
          designTemplates={designTemplates}

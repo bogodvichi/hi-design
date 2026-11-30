@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SquareView } from '../../src/components/SquareView';
 import { I18nProvider } from '../../src/i18n';
@@ -38,4 +38,47 @@ describe('community MCP publication request', () => {
     })));
     expect(fetchMock.mock.calls.some(([url]) => String(url) === '/api/workspace/mcp/cloud')).toBe(false);
   });
+});
+
+it.each([
+  ['skill', 'skills', 'skills'],
+  ['mcp', 'mcp', 'templates'],
+  ['tool', 'tool', 'tools'],
+] as const)('retains the same %s card through unpublish, filtering and republish', async (tab, routeKind, resultKey) => {
+  let publicationStatus = 'published';
+  const path = `/api/workspace/${routeKind}/cloud`;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/workspace/directory') return Response.json({ items: [{
+      workspaceId: 'personal', workspaceMemberId: 'personal-member', workspaceType: 'team',
+      isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active',
+    }] });
+    if (url === '/api/community/resource-migrations') return Response.json({ items: [], readyCount: 0, blockedCount: 0 });
+    if (url === '/api/skills' || url === '/api/mcp/servers') return Response.json({ skills: [], servers: [] });
+    if (url.startsWith(path + '?')) return Response.json({ [resultKey]: [{
+      id: 'entry', resourceId: 'entry', localId: 'entry', title: 'My resource', label: 'My resource',
+      canManage: true, ownerMemberId: 'other-member', homeWorkspaceId: 'source', homeWorkspaceMemberId: 'other-member',
+      homeWorkspaceType: 'team', transport: 'http', url: 'https://example.test', publicationStatus,
+    }] });
+    if (url === path + '/entry/unpublish') publicationStatus = 'unpublished';
+    if (url === path + '/entry/republish') publicationStatus = 'published';
+    return Response.json({ ok: true, publicationStatus });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  render(<I18nProvider initial="zh-CN"><SquareView tab={tab} mode="my-publishes" /></I18nProvider>);
+  const card = async () => within((await screen.findByText('My resource')).closest('article')!);
+  expect((await card()).getByText('已发布')).toBeTruthy();
+  fireEvent.click((await card()).getByRole('button', { name: '更多' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '取消发布' }));
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '取消发布' }));
+  expect(await screen.findByText('未发布')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /发布情况/ }));
+  fireEvent.click(screen.getByRole('menuitemradio', { name: '未发布' }));
+  fireEvent.click((await card()).getByRole('button', { name: '更多' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: '发布' }));
+  await waitFor(() => expect(screen.queryByText('My resource')).toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: /发布情况/ }));
+  fireEvent.click(screen.getByRole('menuitemradio', { name: '全部' }));
+  expect((await card()).getByText('已发布')).toBeTruthy();
+  expect(fetchMock.mock.calls.some(([url]) => String(url).includes('include_unpublished=true'))).toBe(true);
 });

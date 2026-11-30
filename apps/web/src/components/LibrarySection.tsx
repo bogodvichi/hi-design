@@ -1006,7 +1006,7 @@ export function LibrarySection({ active, onOpenProject }: Props) {
             target="_blank"
             rel="noreferrer"
           >
-            <Icon name="download" size={15} />
+            <Icon name="download" size={16} />
             {t('library.getClipper')}
           </a>
         </div>
@@ -1014,7 +1014,7 @@ export function LibrarySection({ active, onOpenProject }: Props) {
 
       <div className={styles.toolbar}>
         <div className={styles.searchWrap}>
-          <Icon name="search" size={15} className={styles.searchIcon} />
+          <Icon name="search" size={16} className={styles.searchIcon} />
           <input
             className={styles.search}
             type="search"
@@ -1070,7 +1070,7 @@ export function LibrarySection({ active, onOpenProject }: Props) {
           data-tooltip={t('library.syncTooltip')}
           data-tooltip-placement="bottom"
         >
-          <Icon name="refresh" size={15} className={syncing ? styles.spin : undefined} />
+          <Icon name="refresh" size={16} className={syncing ? styles.spin : undefined} />
           {syncing ? t('library.syncing') : t('library.sync')}
         </Button>
         <Button
@@ -1079,7 +1079,7 @@ export function LibrarySection({ active, onOpenProject }: Props) {
           data-tooltip={t('library.uploadTooltip')}
           data-tooltip-placement="bottom"
         >
-          <Icon name="upload" size={15} />
+          <Icon name="upload" size={16} />
           {t('library.upload')}
         </Button>
       </div>

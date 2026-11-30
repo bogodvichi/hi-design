@@ -14,6 +14,7 @@ import {
 } from '../runtime/exports';
 import { buildSrcdoc } from '../runtime/srcdoc';
 import { Icon } from './Icon';
+import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 import styles from './PreviewModal.module.css';
 
 export interface PreviewView {
@@ -286,7 +287,7 @@ export function PreviewModal({
   );
   const templateShareRef = useRef<HTMLDivElement | null>(null);
   const primaryMenuRef = useRef<HTMLDivElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
   const stageFrameRef = useRef<HTMLDivElement | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({
@@ -515,7 +516,7 @@ export function PreviewModal({
   }
 
   function enterFullscreen() {
-    const el = stageRef.current;
+    const el = modalRef.current;
     if (el && typeof el.requestFullscreen === 'function') {
       el.requestFullscreen()
         .then(() => setFullscreen(true))
@@ -556,6 +557,260 @@ export function PreviewModal({
   const showTabs = views.length > 1;
   const showTemplateShareMenu = !isCustomView || Boolean(shareTarget?.url);
   const canOpenTemplateShareMenu = canExportFiles || Boolean(previewShareUrl);
+  const shareControl = showTemplateShareMenu ? (
+    <div className="share-menu template-share-menu" ref={templateShareRef}>
+      <PreviewHeaderButton
+        icon="share"
+        label={t('preview.shareMenu')}
+        aria-haspopup="menu"
+        aria-expanded={templateShareOpen}
+        onClick={() => {
+          onShareClick?.();
+          setTemplateShareOpen((value) => !value);
+        }}
+        disabled={!canOpenTemplateShareMenu}
+      />
+      {templateShareOpen ? (
+        <div className="share-menu-popover template-share-popover" role="menu">
+          <div className="template-share-summary">
+            <span className="template-share-summary__eyebrow">
+              {t('preview.shareTemplateBadge')}
+            </span>
+            <strong>{previewShareTitle}</strong>
+            {previewShareUrlDisplay ? <span>{previewShareUrlDisplay}</span> : null}
+          </div>
+          {previewShareUrl ? (
+            <>
+              <section className="template-share-section">
+                <div className="template-share-section__label">
+                  {t('preview.shareSocialGroup')}
+                </div>
+                <div className="template-share-platform-grid">
+                  {socialShareTargets.map((item) => (
+                    <a
+                      key={item.platform}
+                      className={`template-share-platform template-share-platform--${item.platform}`}
+                      role="menuitem"
+                      href={item.href || undefined}
+                      target={item.href ? '_blank' : undefined}
+                      rel={item.href ? 'noreferrer noopener' : undefined}
+                      aria-disabled={item.href ? undefined : 'true'}
+                      tabIndex={item.href ? undefined : -1}
+                      onClick={(event) => {
+                        if (!item.href) {
+                          event.preventDefault();
+                          return;
+                        }
+                        onSharePopoverItemClick?.(item.platform);
+                        if (item.mode === 'copy-open') {
+                          event.preventDefault();
+                          const shareWindow = window.open('about:blank', '_blank');
+                          const feedbackKey = `social-${item.platform}`;
+                          void copyPreviewShare(previewShareCopy, feedbackKey).then(
+                            (ok) => {
+                              if (!ok || !item.href) {
+                                shareWindow?.close();
+                                return;
+                              }
+                              setTemplateShareOpen(false);
+                              openShareDestination(item.href, shareWindow);
+                            },
+                          );
+                          return;
+                        }
+                        setTemplateShareOpen(false);
+                      }}
+                    >
+                      <span className="template-share-platform__mark">{item.mark}</span>
+                      <span>
+                        {copyShareFeedback?.key === `social-${item.platform}`
+                          ? copyShareFeedback.ok
+                            ? t('preview.shareCopied')
+                            : t('preview.shareCopyFailed')
+                          : t(item.labelKey)}
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              </section>
+              <section className="template-share-section">
+                <div className="template-share-section__label">
+                  {t('preview.shareCopyGroup')}
+                </div>
+                <button
+                  type="button"
+                  className="share-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    onSharePopoverItemClick?.('copy_link');
+                    void copyPreviewShare(previewShareUrl, 'link');
+                  }}
+                >
+                  <span className="share-menu-icon">
+                    <Icon
+                      name={
+                        copyShareFeedback?.key === 'link'
+                          ? copyShareFeedback.ok
+                            ? 'check'
+                            : 'close'
+                          : 'link'
+                      }
+                      size={14}
+                    />
+                  </span>
+                  <span>
+                    {copyShareFeedback?.key === 'link'
+                      ? copyShareFeedback.ok
+                        ? t('preview.shareCopied')
+                        : t('preview.shareCopyFailed')
+                      : t('preview.copyTemplateLink')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="share-menu-item"
+                  role="menuitem"
+                  onClick={() => {
+                    onSharePopoverItemClick?.('copy_share_text');
+                    void copyPreviewShare(previewShareCopy, 'text');
+                  }}
+                >
+                  <span className="share-menu-icon">
+                    <Icon
+                      name={
+                        copyShareFeedback?.key === 'text'
+                          ? copyShareFeedback.ok
+                            ? 'check'
+                            : 'close'
+                          : 'copy'
+                      }
+                      size={14}
+                    />
+                  </span>
+                  <span>
+                    {copyShareFeedback?.key === 'text'
+                      ? copyShareFeedback.ok
+                        ? t('preview.shareCopied')
+                        : t('preview.shareCopyFailed')
+                      : t('preview.copyShareText')}
+                  </span>
+                </button>
+              </section>
+            </>
+          ) : null}
+          {canExportFiles ? (
+            <section className="template-share-section">
+              <div className="template-share-section__label">
+                {t('preview.shareExportGroup')}
+              </div>
+              <button
+                type="button"
+                className="share-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  onSharePopoverItemClick?.('pdf');
+                  setTemplateShareOpen(false);
+                  if (activeHtml) {
+                    void Promise.resolve(
+                      exportAsPdf(activeHtml, exportTitle, { deck: activeDeck }),
+                    ).catch((err) => {
+                      notifyToast({
+                        message: userFacingError(err, t, 'feedback.pdfExportFailed'),
+                        tone: 'error',
+                      });
+                    });
+                  }
+                }}
+              >
+                <span className="share-menu-icon">
+                  <Icon name="file" size={14} />
+                </span>
+                <span>{t('common.exportPdf')}</span>
+              </button>
+              <button
+                type="button"
+                className="share-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  onSharePopoverItemClick?.('zip');
+                  setTemplateShareOpen(false);
+                  if (activeHtml) exportAsZip(activeHtml, exportTitle);
+                }}
+              >
+                <span className="share-menu-icon">
+                  <Icon name="download" size={14} />
+                </span>
+                <span>{t('common.exportZip')}</span>
+              </button>
+              <button
+                type="button"
+                className="share-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  onSharePopoverItemClick?.('html');
+                  setTemplateShareOpen(false);
+                  if (activeHtml) exportAsHtml(activeHtml, exportTitle);
+                }}
+              >
+                <span className="share-menu-icon">
+                  <Icon name="file-code" size={14} />
+                </span>
+                <span>{t('common.exportHtml')}</span>
+              </button>
+              <button
+                type="button"
+                className="share-menu-item"
+                role="menuitem"
+                onClick={async () => {
+                  onSharePopoverItemClick?.('image');
+                  setTemplateShareOpen(false);
+                  const iframe = previewIframeRef.current;
+                  if (!iframe) return;
+                  try {
+                    const snap =
+                      (await captureHostIframeSnapshot(iframe)) ??
+                      (await requestPreviewSnapshot(iframe));
+                    if (snap) {
+                      exportAsImage(snap.dataUrl, exportTitle);
+                    } else {
+                      console.warn('[PreviewModal] snapshot capture returned null');
+                      notifyToast({
+                        message: t('common.exportImageFailed'),
+                        tone: 'error',
+                      });
+                    }
+                  } catch (err) {
+                    console.warn('[PreviewModal] failed to convert snapshot:', err);
+                    notifyToast({ message: t('common.exportImageFailed'), tone: 'error' });
+                  }
+                }}
+              >
+                <span className="share-menu-icon">
+                  <Icon name="image" size={14} />
+                </span>
+                <span>{t('common.exportImage')}</span>
+              </button>
+              <button
+                type="button"
+                className="share-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  onSharePopoverItemClick?.('open_in_new_tab');
+                  setTemplateShareOpen(false);
+                  openInNewTab();
+                }}
+              >
+                <span className="share-menu-icon">
+                  <Icon name="external-link" size={14} />
+                </span>
+                <span>{t('preview.openInNewTab')}</span>
+              </button>
+            </section>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  ) : null;
 
   return (
     <div data-dialog-backdrop=""
@@ -565,15 +820,34 @@ export function PreviewModal({
       aria-label={`${title} preview`}
     >
       <div
+        ref={modalRef}
         data-dialog-surface={fullscreen ? 'fullscreen' : 'workspace'}
         className={`ds-modal${compact ? ' ds-modal--compact' : ''}${fullscreen ? ' ds-modal-fullscreen' : ''}`}
       >
-        <header data-dialog-part="header" className="ds-modal-header">
+        <PreviewHeader title={title} navigation={sidebar ? <PreviewHeaderButton
+          icon={sidebarOpen ? 'chevron-left' : 'panel-left'}
+          label={t(sidebarOpen ? 'preview.hideSidebar' : 'preview.showSidebar', { label: sidebar.label })}
+          aria-expanded={sidebarOpen}
+          onClick={() => {
+            onSidebarToggleClick?.(!sidebarOpen);
+            setSidebarOpen(!sidebarOpen);
+          }}
+        /> : null}>
+          {shareControl}
+          {!activeUnavailable && !activeError ? <PreviewHeaderButton
+            icon={fullscreen ? 'minimize' : 'maximize'}
+            label={t(fullscreen ? 'common.exitFullscreen' : 'common.fullscreen')}
+            onClick={() => {
+              onFullscreenClick?.();
+              if (fullscreen) exitFullscreen();
+              else enterFullscreen();
+            }}
+          /> : null}
+          <PreviewHeaderButton icon="close" label={t('common.close')} onClick={onClose} />
+        </PreviewHeader>
+        {subtitle || showTabs || primaryAction || headerExtras ? <div data-dialog-part="header" className="ds-modal-header">
           <div className={`ds-modal-header-top ${styles.headerRow}`}>
             <div className="ds-modal-title-block">
-              <div data-dialog-part="title" className="ds-modal-title">
-                {title}
-              </div>
               {subtitle ? (
                 <div data-dialog-part="description" className="ds-modal-subtitle">
                   {subtitle}
@@ -671,321 +945,16 @@ export function PreviewModal({
                   </button>
                 )
               ) : null}
-              {showTemplateShareMenu ? (
-                <div className="share-menu template-share-menu" ref={templateShareRef}>
-                  <button
-                    className="ghost template-share-trigger"
-                    aria-haspopup="menu"
-                    aria-expanded={templateShareOpen}
-                    onClick={() => {
-                      onShareClick?.();
-                      setTemplateShareOpen((v) => !v);
-                    }}
-                    disabled={!canOpenTemplateShareMenu}
-                  >
-                    <Icon name="share" size={14} />
-                    <span>{t('preview.shareMenu')}</span>
-                    <Icon name="chevron-down" size={14} />
-                  </button>
-                  {templateShareOpen ? (
-                    <div className="share-menu-popover template-share-popover" role="menu">
-                      <div className="template-share-summary">
-                        <span className="template-share-summary__eyebrow">
-                          {t('preview.shareTemplateBadge')}
-                        </span>
-                        <strong>{previewShareTitle}</strong>
-                        {previewShareUrlDisplay ? <span>{previewShareUrlDisplay}</span> : null}
-                      </div>
-                      {previewShareUrl ? (
-                        <>
-                          <section className="template-share-section">
-                            <div className="template-share-section__label">
-                              {t('preview.shareSocialGroup')}
-                            </div>
-                            <div className="template-share-platform-grid">
-                              {socialShareTargets.map((item) => (
-                                <a
-                                  key={item.platform}
-                                  className={`template-share-platform template-share-platform--${item.platform}`}
-                                  role="menuitem"
-                                  href={item.href || undefined}
-                                  target={item.href ? '_blank' : undefined}
-                                  rel={item.href ? 'noreferrer noopener' : undefined}
-                                  aria-disabled={item.href ? undefined : 'true'}
-                                  tabIndex={item.href ? undefined : -1}
-                                  onClick={(event) => {
-                                    if (!item.href) {
-                                      event.preventDefault();
-                                      return;
-                                    }
-                                    onSharePopoverItemClick?.(item.platform);
-                                    if (item.mode === 'copy-open') {
-                                      event.preventDefault();
-                                      const shareWindow = window.open('about:blank', '_blank');
-                                      const feedbackKey = `social-${item.platform}`;
-                                      void copyPreviewShare(previewShareCopy, feedbackKey).then(
-                                        (ok) => {
-                                          if (!ok || !item.href) {
-                                            shareWindow?.close();
-                                            return;
-                                          }
-                                          setTemplateShareOpen(false);
-                                          openShareDestination(item.href, shareWindow);
-                                        },
-                                      );
-                                      return;
-                                    }
-                                    setTemplateShareOpen(false);
-                                  }}
-                                >
-                                  <span className="template-share-platform__mark">{item.mark}</span>
-                                  <span>
-                                    {copyShareFeedback?.key === `social-${item.platform}`
-                                      ? copyShareFeedback.ok
-                                        ? t('preview.shareCopied')
-                                        : t('preview.shareCopyFailed')
-                                      : t(item.labelKey)}
-                                  </span>
-                                </a>
-                              ))}
-                            </div>
-                          </section>
-                          <section className="template-share-section">
-                            <div className="template-share-section__label">
-                              {t('preview.shareCopyGroup')}
-                            </div>
-                            <button
-                              type="button"
-                              className="share-menu-item"
-                              role="menuitem"
-                              onClick={() => {
-                                onSharePopoverItemClick?.('copy_link');
-                                void copyPreviewShare(previewShareUrl, 'link');
-                              }}
-                            >
-                              <span className="share-menu-icon">
-                                <Icon
-                                  name={
-                                    copyShareFeedback?.key === 'link'
-                                      ? copyShareFeedback.ok
-                                        ? 'check'
-                                        : 'close'
-                                      : 'link'
-                                  }
-                                  size={14}
-                                />
-                              </span>
-                              <span>
-                                {copyShareFeedback?.key === 'link'
-                                  ? copyShareFeedback.ok
-                                    ? t('preview.shareCopied')
-                                    : t('preview.shareCopyFailed')
-                                  : t('preview.copyTemplateLink')}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              className="share-menu-item"
-                              role="menuitem"
-                              onClick={() => {
-                                onSharePopoverItemClick?.('copy_share_text');
-                                void copyPreviewShare(previewShareCopy, 'text');
-                              }}
-                            >
-                              <span className="share-menu-icon">
-                                <Icon
-                                  name={
-                                    copyShareFeedback?.key === 'text'
-                                      ? copyShareFeedback.ok
-                                        ? 'check'
-                                        : 'close'
-                                      : 'copy'
-                                  }
-                                  size={14}
-                                />
-                              </span>
-                              <span>
-                                {copyShareFeedback?.key === 'text'
-                                  ? copyShareFeedback.ok
-                                    ? t('preview.shareCopied')
-                                    : t('preview.shareCopyFailed')
-                                  : t('preview.copyShareText')}
-                              </span>
-                            </button>
-                          </section>
-                        </>
-                      ) : null}
-                      {canExportFiles ? (
-                        <section className="template-share-section">
-                          <div className="template-share-section__label">
-                            {t('preview.shareExportGroup')}
-                          </div>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            onClick={() => {
-                              onSharePopoverItemClick?.('pdf');
-                              setTemplateShareOpen(false);
-                              if (activeHtml) {
-                                void Promise.resolve(
-                                  exportAsPdf(activeHtml, exportTitle, { deck: activeDeck }),
-                                ).catch((err) => {
-                                  notifyToast({
-                                    message: userFacingError(err, t, 'feedback.pdfExportFailed'),
-                                    tone: 'error',
-                                  });
-                                });
-                              }
-                            }}
-                          >
-                            <span className="share-menu-icon">
-                              <Icon name="file" size={14} />
-                            </span>
-                            <span>{t('common.exportPdf')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            onClick={() => {
-                              onSharePopoverItemClick?.('zip');
-                              setTemplateShareOpen(false);
-                              if (activeHtml) exportAsZip(activeHtml, exportTitle);
-                            }}
-                          >
-                            <span className="share-menu-icon">
-                              <Icon name="download" size={14} />
-                            </span>
-                            <span>{t('common.exportZip')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            onClick={() => {
-                              onSharePopoverItemClick?.('html');
-                              setTemplateShareOpen(false);
-                              if (activeHtml) exportAsHtml(activeHtml, exportTitle);
-                            }}
-                          >
-                            <span className="share-menu-icon">
-                              <Icon name="file-code" size={14} />
-                            </span>
-                            <span>{t('common.exportHtml')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            onClick={async () => {
-                              onSharePopoverItemClick?.('image');
-                              setTemplateShareOpen(false);
-                              const iframe = previewIframeRef.current;
-                              if (!iframe) return;
-                              try {
-                                const snap =
-                                  (await captureHostIframeSnapshot(iframe)) ??
-                                  (await requestPreviewSnapshot(iframe));
-                                if (snap) {
-                                  exportAsImage(snap.dataUrl, exportTitle);
-                                } else {
-                                  console.warn('[PreviewModal] snapshot capture returned null');
-                                  notifyToast({
-                                    message: t('common.exportImageFailed'),
-                                    tone: 'error',
-                                  });
-                                }
-                              } catch (err) {
-                                console.warn('[PreviewModal] failed to convert snapshot:', err);
-                                notifyToast({ message: t('common.exportImageFailed'), tone: 'error' });
-                              }
-                            }}
-                          >
-                            <span className="share-menu-icon">
-                              <Icon name="image" size={14} />
-                            </span>
-                            <span>{t('common.exportImage')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            onClick={() => {
-                              onSharePopoverItemClick?.('open_in_new_tab');
-                              setTemplateShareOpen(false);
-                              openInNewTab();
-                            }}
-                          >
-                            <span className="share-menu-icon">
-                              <Icon name="external-link" size={14} />
-                            </span>
-                            <span>{t('preview.openInNewTab')}</span>
-                          </button>
-                        </section>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
               {headerExtras}
             </div>
-            <button
-              data-dialog-part="close"
-              type="button"
-              className="ds-modal-close"
-              onClick={onClose}
-              title={t('preview.closeTitle')}
-              aria-label={t('common.close')}
-            >
-              <Icon name="close" size={14} />
-            </button>
+
           </div>
-        </header>
+        </div> : null}
         <div
           data-dialog-part="body"
           className={`ds-modal-stage ${sidebar && sidebarOpen ? 'has-sidebar' : ''}`}
-          ref={stageRef}
         >
           <div data-dialog-part="body" className="ds-modal-stage-iframe" ref={stageFrameRef}>
-            {/* Also render for custom-stage views (media players: image /
-                        video / audio) — the header no longer carries fullscreen, so
-                        this hover icon is their only fullscreen affordance. */}
-            {!activeUnavailable && !activeError ? (
-              <div data-preview-overlay-toolbar="">
-                <button
-                  data-dialog-part="body"
-                  type="button"
-                  className="ds-modal-stage-fullscreen"
-                  data-preview-overlay-button=""
-                  onClick={() => {
-                    onFullscreenClick?.();
-                    if (fullscreen) exitFullscreen();
-                    else enterFullscreen();
-                  }}
-                  title={fullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}
-                  aria-label={fullscreen ? t('common.exitFullscreen') : t('common.fullscreen')}
-                >
-                  <svg
-                    width="15"
-                    height="15"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    {fullscreen ? (
-                      <path d="M9 3v6H3M3 9l6-6M15 21v-6h6M21 15l-6 6" />
-                    ) : (
-                      <path d="M3 9V3h6M3 3l6 6M21 15v6h-6M21 21l-6-6" />
-                    )}
-                  </svg>
-                </button>
-              </div>
-            ) : null}
             {isCustomView ? (
               // Caller-rendered ReactNode (e.g. plugin media player).
               // The modal still owns chrome (header, sidebar handles,
@@ -1071,37 +1040,9 @@ export function PreviewModal({
                 />
               </div>
             )}
-            {sidebar && !sidebarOpen ? (
-              <button
-                data-dialog-part="body"
-                type="button"
-                className="ds-modal-stage-handle is-expand"
-                onClick={() => {
-                  onSidebarToggleClick?.(true);
-                  setSidebarOpen(true);
-                }}
-                title={t('preview.showSidebar', { label: sidebar.label })}
-                aria-label={t('preview.showSidebar', { label: sidebar.label })}
-              >
-                <span aria-hidden="true">‹</span>
-              </button>
-            ) : null}
           </div>
           {sidebar && sidebarOpen ? (
             <aside className="ds-modal-sidebar" aria-label={sidebar.label}>
-              <button
-                data-dialog-part="body"
-                type="button"
-                className="ds-modal-stage-handle is-collapse"
-                onClick={() => {
-                  onSidebarToggleClick?.(false);
-                  setSidebarOpen(false);
-                }}
-                title={t('preview.hideSidebar', { label: sidebar.label })}
-                aria-label={t('preview.hideSidebar', { label: sidebar.label })}
-              >
-                <span aria-hidden="true">›</span>
-              </button>
               <div className="ds-modal-sidebar-body">{sidebar.content}</div>
             </aside>
           ) : null}

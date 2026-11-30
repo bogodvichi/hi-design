@@ -32,3 +32,4 @@
 @import './styles/entrance.css';
 @import './styles/home/plugin-marketplace-demo.css';
 @import './styles/dialogs.css';
+@import '../../../packages/components/src/preview-page-sidebar.css';

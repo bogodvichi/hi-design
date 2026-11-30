@@ -262,10 +262,10 @@ function InlineFolderCreator({ depth, icon = 'folder', onCreate, onCancel }: {
         onBlur={() => { if (!busy && !value.trim()) onCancel(); }}
       />
       <button type="button" aria-label={t('designs.renameSave')} onMouseDown={(event) => event.preventDefault()} onClick={() => void commit()} disabled={!value.trim() || busy}>
-        <Icon name="check" size={13} />
+        <Icon name="check" size={14} />
       </button>
       <button type="button" aria-label={t('common.cancel')} onMouseDown={(event) => event.preventDefault()} onClick={onCancel} disabled={busy}>
-        <Icon name="close" size={13} />
+        <Icon name="close" size={14} />
       </button>
     </div>
   );
@@ -358,7 +358,7 @@ function FolderTreeItem({ folder, depth, workspace, selectedKey, onSelect, disab
             aria-label={t('settings.projectLocationsAddFolder')}
             onClick={(event) => { event.stopPropagation(); setExpanded(true); setCreating(true); }}
           >
-            <Icon name="plus" size={13} />
+            <Icon name="plus" size={14} />
           </button>
         ) : null}
       </div>
@@ -576,7 +576,7 @@ function UnifiedLocationPane({ workspaces, selectedKey, activeBranch, currentWor
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => { setQuery(''); setSearchResults([]); setExpandedSearchKinds(new Set()); searchInputRef.current?.focus(); }}
             >
-              <Icon name="close" size={11} />
+              <Icon name="close" size={12} />
             </button>
           ) : null}
         </label>
@@ -631,7 +631,7 @@ function UnifiedLocationPane({ workspaces, selectedKey, activeBranch, currentWor
               <span className={styles.rootLabelGroup}>
                 <span className={styles.rowLabel}>{label}</span>
                 <span className={`${styles.rootTypeBadge} recent-projects__card-badge recent-projects__card-badge--${workspace.isDefaultTeam ? 'personal' : 'team'} recent-projects__card-badge--inline`}>
-                  <Icon name={workspace.isDefaultTeam ? 'lock' : 'users'} size={11} />
+                  <Icon name={workspace.isDefaultTeam ? 'lock' : 'users'} size={12} />
                   {workspace.isDefaultTeam ? t('recentProjects.personalBadge') : t('recentProjects.teamBadge')}
                 </span>
               </span>
@@ -642,7 +642,7 @@ function UnifiedLocationPane({ workspaces, selectedKey, activeBranch, currentWor
                   aria-label={t('settings.projectLocationsAddFolder')}
                   onClick={(event) => { event.stopPropagation(); setExpandedKeys((current) => new Set(current).add(workspace.workspaceId)); setCreatingRootId(workspace.workspaceId); }}
                 >
-                  <Icon name="plus" size={13} />
+                  <Icon name="plus" size={14} />
                 </button>
               ) : null}
             </div>

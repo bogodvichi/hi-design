@@ -28,6 +28,7 @@ import {
 import { sourceHasLegacyDeckScreenSlides } from './deck-slide-structure';
 import type { NewTabCommentWrapperOptions } from './new-tab-comments';
 import { buildNewTabCommentsPreviewDocumentV2 } from './new-tab-comments-wrapper';
+import { PREVIEW_DOCUMENT_FULLSCREEN_SCRIPT, previewDocumentHeader, previewDocumentHeaderStyles } from './preview-document-header';
 
 // Re-exported so app components can gate desktop-only export paths without
 // importing the host package directly.
@@ -1353,20 +1354,27 @@ function escapeHtmlAttribute(value: string): string {
 export function buildSandboxedPreviewDocument(
   doc: string,
   title: string,
-  opts?: { allowModals?: boolean },
+  opts?: { allowModals?: boolean; header?: boolean; url?: string },
 ): string {
   const safeTitle = escapeHtmlAttribute(title || 'Preview');
   const sandbox = opts?.allowModals ? 'allow-scripts allow-modals' : 'allow-scripts';
+  const source = opts?.url ? `src="${escapeHtmlAttribute(opts.url)}"` : `srcdoc="${escapeHtmlAttribute(doc)}"`;
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${safeTitle}</title>
-  <style>html,body,iframe{margin:0;width:100%;height:100%;border:0}body{overflow:hidden;background:#fff}</style>
+  <style>
+    html,body,iframe{margin:0;width:100%;height:100%;border:0}body{overflow:hidden;background:#fff}
+    ${opts?.header ? `body{display:flex;flex-direction:column}iframe{flex:1;min-height:0}
+      ${previewDocumentHeaderStyles(currentOriginBaseHref() ?? '/')}` : ''}
+  </style>
 </head>
 <body>
-  <iframe title="${safeTitle}" sandbox="${sandbox}" srcdoc="${escapeHtmlAttribute(doc)}"></iframe>
+  ${opts?.header ? previewDocumentHeader(safeTitle) : ''}
+  <iframe title="${safeTitle}" sandbox="${sandbox}" ${source}></iframe>
+  ${opts?.header ? PREVIEW_DOCUMENT_FULLSCREEN_SCRIPT : ''}
 </body>
 </html>`;
 }
@@ -1407,7 +1415,16 @@ export function openSandboxedPreviewInNewTab(
   const srcdoc = buildBlobSafeSrcdoc(html, { previewScrollbars: true, ...srcdocOptions });
   const doc = commentOptions
     ? buildNewTabCommentsPreviewDocumentV2(srcdoc, title, commentOptions)
-    : buildSandboxedPreviewDocument(srcdoc, title);
+    : buildSandboxedPreviewDocument(srcdoc, title, { header: true });
+  openPreviewDocumentInNewTab(doc);
+}
+
+export function openUrlPreviewInNewTab(url: string, title: string): void {
+  const absoluteUrl = new URL(url, window.location.href).href;
+  openPreviewDocumentInNewTab(buildSandboxedPreviewDocument('', title, { header: true, url: absoluteUrl }));
+}
+
+function openPreviewDocumentInNewTab(doc: string): void {
   const blob = new Blob([doc], { type: 'text/html;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   window.open(url, '_blank', 'noopener,noreferrer');

@@ -164,6 +164,7 @@ export interface NewTabCommentWrapperOptions {
   currentAuthor?: NewTabCommentAuthor;
   allowModals?: boolean;
   allowDownloads?: boolean;
+  parentToolbar?: boolean;
 }
 
 interface ChannelMessage {

@@ -110,6 +110,14 @@ class CommentController extends Controller {
     return guest.link === link.id && guest.expires > Date.now() ? guest : null;
   }
 
+  async reviewAvatar(username) {
+    if (!username) return null;
+    const profile = await this.getKnex()('community_publisher_profiles')
+      .whereRaw('LOWER(??) = LOWER(?)', [ 'username', username ])
+      .first('avatar_digest');
+    return profile?.avatar_digest ? this._avatarUrl(profile.avatar_digest) : null;
+  }
+
   async review() {
     const { ctx } = this;
     const link = ctx.state.reviewLink;
@@ -137,6 +145,7 @@ class CommentController extends Controller {
       if (!ctx.body?.comments) return;
       const comments = ctx.body.comments.filter(comment => filePaths.has(comment.filePath)
         || (comment.deleted && snapshotIds.has(comment.id)));
+      const avatarUrl = await this.reviewAvatar(actor?.username);
       ctx.body = {
         comments: comments.map(comment => ({
           id: comment.id, memberId: comment.memberId, displayName: comment.displayName,
@@ -149,6 +158,7 @@ class CommentController extends Controller {
             || authoredByActor(comment.memberId, comment.username)),
         })),
         actor: actor ? { id: actor.id, displayName: actor.displayName, isGuest: !actor.username,
+          avatarUrl,
           canModerate: Boolean(actor.canModerate) } : null,
         guestAvailable: Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
         accountLoginAvailable: process.env.HDW_SHARE_ACCOUNT_LOGIN_ENABLED === 'true'

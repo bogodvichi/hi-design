@@ -3481,6 +3481,8 @@ async function runMarketplace(args) {
   od marketplace plugins <id> <plugin> --publish             Republish an owned HDW community plugin after unpublish.
   od marketplace plugins <id> <plugin> --unpublish            Soft-unpublish owned HDW community plugin.
   od marketplace plugins <id> <plugin> --delete               Hard-delete owned HDW community plugin.
+  od marketplace resource <skill|mcp|tool> <list|publish|unpublish> [resource-id]
+                                                              Manage your community publications with --workspace and --workspace-member.
   od marketplace search  <query> [--json]                     Search cached marketplace entries.
   od marketplace doctor  [id] [--strict] [--json]             Validate cached marketplace entries.
   od marketplace login   <id|url> [--host github.com]         Authenticate gh for private GitHub catalogs.
@@ -3496,6 +3498,31 @@ Common options:
   }
   const sub = args[0];
   const rest = args.slice(1);
+  if (sub === 'resource') {
+    const [kind, action, ...resourceArgs] = rest;
+    if (!['skill', 'mcp', 'tool'].includes(kind) || !['list', 'publish', 'unpublish'].includes(action)) {
+      console.error('Usage: od marketplace resource <skill|mcp|tool> <list|publish|unpublish> [resource-id]');
+      process.exit(2);
+    }
+    const routeKind = kind === 'skill' ? 'skills' : kind;
+    if (action !== 'list') {
+      return runCloudPublicationAction(routeKind, action === 'publish' ? 'republish' : action, resourceArgs);
+    }
+    const flags = parseFlags(resourceArgs, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+    const headers = workspaceHeadersFromExplicitFlags(flags, true);
+    const params = new URLSearchParams({
+      scope: 'community', include_unpublished: 'true', owner_member_id: headers['x-od-workspace-member-id'],
+    });
+    const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+    const response = await fetch(`${base}/api/workspace/${routeKind}/cloud?${params}`, { headers });
+    if (!response.ok) return structuredHttpFailure(response);
+    const result = await response.json();
+    if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    for (const resource of result.skills ?? result.templates ?? result.tools ?? []) {
+      console.log(`${resource.resourceId}\t${resource.publicationStatus ?? 'published'}\t${resource.title ?? resource.label ?? resource.name}`);
+    }
+    return;
+  }
   const flags = parseFlags(rest, { string: PLUGIN_STRING_FLAGS, boolean: PLUGIN_BOOLEAN_FLAGS });
   const base = (await pluginDaemonUrl(flags)).replace(/\/$/, '');
   switch (sub) {

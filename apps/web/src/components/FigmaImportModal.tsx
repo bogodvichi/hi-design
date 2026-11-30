@@ -323,7 +323,7 @@ function FigmaImportSummary({ result }: { result: FigmaImportResult }) {
   return (
     <div className={styles.summaryPane}>
       <p className={styles.summaryLead}>
-        <Icon name="check" size={15} /> Imported <strong>{result.label}</strong>
+        <Icon name="check" size={16} /> Imported <strong>{result.label}</strong>
         {inv.decoded ? '' : ' (assets only — the node tree could not be decoded)'}
       </p>
       <ul className={styles.summaryStats}>

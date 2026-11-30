@@ -134,7 +134,7 @@ export function SkillDetailView({
           onClick={onBack}
           data-testid="skill-detail-back"
         >
-          <Icon name="arrow-left" size={15} />
+          <Icon name="arrow-left" size={16} />
           {t('pluginDetail.backToList')}
         </Button>
         <Button

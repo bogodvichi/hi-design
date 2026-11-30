@@ -1028,14 +1028,9 @@ function shouldRehomeAuthorizedProjectAfterSignIn({
 }
 
 
-/** Corner home glyph (per product: the brand tile gave way to a plain home
- *  icon). `currentColor` so it follows the button's muted/hover ink. */
+/** Reuse the sidebar Home icon across the workspace chrome. */
 function ChromeHomeGlyph() {
-  return (
-    <svg className="workspace-chrome-logo" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
-      <path d="M19 21H5C4.44772 21 4 20.5523 4 20V11L1 11L11.3273 1.6115C11.7087 1.26475 12.2913 1.26475 12.6727 1.6115L23 11L20 11V20C20 20.5523 19.5523 21 19 21ZM6 19H18V9.15745L12 3.7029L6 9.15745V19ZM8 15H16V17H8V15Z" />
-    </svg>
-  );
+  return <Icon name="home" size={16} className="workspace-chrome-logo" />;
 }
 
 export function WorkspaceTabsBar({
@@ -1047,6 +1042,7 @@ export function WorkspaceTabsBar({
   onActivateProjectTab,
 }: Props) {
   const t = useT();
+  const homeLabel = t('entry.navRecents');
   const [persistedTabsStore] = useState(readPersistedTabsStore);
   const [state, setState] = useState<WorkspaceTabsState>(
     () => initialTabsState(route, persistedTabsStore, identityScopeKey),
@@ -2369,9 +2365,9 @@ export function WorkspaceTabsBar({
         <button
           type="button"
           className="workspace-tabs-home-chrome od-tooltip"
-          aria-label={t('entry.navHome')}
-          title={t('entry.navHome')}
-          data-tooltip={t('entry.navHome')}
+          aria-label={homeLabel}
+          title={homeLabel}
+          data-tooltip={homeLabel}
           data-tooltip-placement="bottom"
           data-testid="workspace-home-chrome"
           onClick={() => openTab(state.tabs[0]!)}
@@ -2411,6 +2407,7 @@ export function WorkspaceTabsBar({
           // closed or dragged out of the first slot, whatever section it shows.
           const isPinned = tab.kind === 'entry';
           const hasProjectNameTooltip = tab.kind === 'project';
+          const tabTooltip = isPinned ? homeLabel : hasProjectNameTooltip ? display.title : undefined;
           const overflowHidden = !visibleChromeTabIds.has(tab.id);
           const dragOverClass =
             dragOverTarget?.tabId === tab.id && draggingTabId !== tab.id
@@ -2435,11 +2432,12 @@ export function WorkspaceTabsBar({
                 <button
                   type="button"
                   className={`workspace-tab__rail-toggle od-tooltip${entryRailOpen ? ' is-inert' : ''}`}
-                  aria-label={entryRailOpen ? t('entry.navHome') : t('entry.navExpand')}
+                  aria-label={entryRailOpen ? homeLabel : t('entry.navExpand')}
                   aria-expanded={entryRailOpen}
-                  title={entryRailOpen ? undefined : t('entry.navExpand')}
-                  data-tooltip={entryRailOpen ? undefined : t('entry.navExpand')}
+                  title={entryRailOpen ? homeLabel : t('entry.navExpand')}
+                  data-tooltip={entryRailOpen ? homeLabel : t('entry.navExpand')}
                   data-tooltip-placement="bottom"
+                  data-tooltip-when-expanded="true"
                   data-testid="workspace-home-rail-toggle"
                   onClick={(event) => {
                     event.stopPropagation();
@@ -2468,9 +2466,9 @@ export function WorkspaceTabsBar({
                 <button
                   type="button"
                   className="workspace-tab__rail-toggle od-tooltip"
-                  aria-label={t('entry.navHome')}
-                  title={t('entry.navHome')}
-                  data-tooltip={t('entry.navHome')}
+                  aria-label={homeLabel}
+                  title={homeLabel}
+                  data-tooltip={homeLabel}
                   data-tooltip-placement="bottom"
                   data-testid="workspace-home-nav"
                   onClick={(event) => {
@@ -2484,10 +2482,10 @@ export function WorkspaceTabsBar({
                 <>
                   <button
                     type="button"
-                    className={`workspace-tab__main${hasProjectNameTooltip ? ' od-tooltip' : ''}`}
-                    title={hasProjectNameTooltip ? display.title : undefined}
-                    data-tooltip={hasProjectNameTooltip ? display.title : undefined}
-                    data-tooltip-placement={hasProjectNameTooltip ? 'bottom' : undefined}
+                    className={`workspace-tab__main${tabTooltip ? ' od-tooltip' : ''}`}
+                    title={tabTooltip}
+                    data-tooltip={tabTooltip}
+                    data-tooltip-placement={tabTooltip ? 'bottom' : undefined}
                     data-tooltip-align={hasProjectNameTooltip ? 'start' : undefined}
                     onClick={() => openTab(tab)}
                   >
@@ -2610,7 +2608,7 @@ export function WorkspaceTabsBar({
                   style={{ left: ix, top: iy }}
                   title={homeHeroChipLabel(slot.chip.id, t)}
                 >
-                  <Icon name={slot.chip.icon} size={17} />
+                  <Icon name={slot.chip.icon} size={18} />
                 </span>
               );
             })}

@@ -1757,6 +1757,83 @@ describe('FileWorkspace launcher tab creation', () => {
     }
   });
 
+  it('keeps fullscreen and preserves the page sidebar while switching HTML files', async () => {
+    const files = ['alpha.html', 'beta.html'].map(workspaceFile);
+    let resolveBetaSource!: (source: string) => void;
+    const betaSource = new Promise<string>(resolve => { resolveBetaSource = resolve; });
+    mockedFetchProjectFileText.mockImplementation(async (_projectId, name) => (
+      name === 'beta.html' ? betaSource : '<html><body>alpha.html</body></html>'
+    ));
+
+    function Harness() {
+      const [tabsState, setTabsState] = useState<OpenTabsState>({ tabs: ['alpha.html'], active: 'alpha.html' });
+      return (
+        <CollabProvider value={collabValue(teamContext('workspace-a', 'member-a'))}>
+          <FileWorkspace projectId="project-1" projectKind="prototype" files={files}
+            liveArtifacts={[]} onRefreshFiles={vi.fn()} isDeck={false}
+            tabsState={tabsState} onTabsStateChange={setTabsState} />
+        </CollabProvider>
+      );
+    }
+
+    let fullscreenElement: HTMLElement | null = null;
+    const requestFullscreen = vi.fn(function (this: HTMLElement) {
+      fullscreenElement = this;
+      return Promise.resolve();
+    });
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => fullscreenElement });
+    Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { configurable: true, value: requestFullscreen });
+    try {
+      render(<Harness />);
+      fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Fullscreen preview/i }));
+      const currentFrame = () => document.querySelector<HTMLIFrameElement>('.present-overlay iframe');
+      await waitFor(() => expect(currentFrame()).not.toBeNull());
+      const fullscreenHost = fullscreenElement;
+      expect(fullscreenHost).toContainElement(currentFrame());
+      const alphaFrame = currentFrame();
+      fireEvent(window, new MessageEvent('message', {
+        source: alphaFrame?.contentWindow,
+        data: { type: 'od:preview-open-file', fileName: 'beta.html' },
+      }));
+
+      await waitFor(() => expect(screen.getByRole('tab', { name: /beta\.html/i })).toHaveAttribute('aria-selected', 'true'));
+      const expand = await screen.findByRole('button', { name: 'Expand menu' });
+      expect(fullscreenHost).toContainElement(document.querySelector('.present-stage'));
+      expect(currentFrame()).toBeNull();
+      expect(screen.getByRole('button', { name: 'Exit fullscreen' })).toBeVisible();
+      resolveBetaSource('<html><body>beta.html</body></html>');
+      await waitFor(() => expect(currentFrame()).not.toBeNull());
+      expect(screen.queryByRole('complementary', { name: 'Pages' })).toBeNull();
+      fireEvent.click(expand);
+      const sidebar = () => screen.getByRole('complementary', { name: 'Pages' });
+      expect(sidebar()).toHaveAttribute('data-preview-page-sidebar');
+      expect(sidebar().nextElementSibling).toHaveClass('present-stage');
+      expect(within(sidebar()).getByRole('button', { name: 'beta.html' })).toHaveAttribute('aria-current', 'page');
+      fireEvent.click(within(sidebar()).getByRole('button', { name: 'alpha.html' }));
+      await waitFor(() => expect(screen.getByRole('tab', { name: /alpha\.html/i })).toHaveAttribute('aria-selected', 'true'));
+      await waitFor(() => expect(currentFrame()).not.toBeNull());
+      expect(fullscreenElement).toBe(fullscreenHost);
+      expect(fullscreenHost).toContainElement(currentFrame());
+      expect(requestFullscreen).toHaveBeenCalledTimes(1);
+      const selected = within(sidebar()).getByRole('button', { name: 'alpha.html', current: 'page' });
+      expect(selected).toHaveFocus();
+      fireEvent.keyDown(selected, { key: 'ArrowDown' });
+      const nextPage = await screen.findByRole('button', { name: 'beta.html', current: 'page' });
+      expect(nextPage).toHaveFocus();
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse menu' }));
+      expect(screen.queryByRole('complementary', { name: 'Pages' })).toBeNull();
+      expect(fullscreenElement).toBe(fullscreenHost);
+
+      fullscreenElement = null;
+      fireEvent(document, new Event('fullscreenchange'));
+      expect(currentFrame()).toBeNull();
+    } finally {
+      Reflect.deleteProperty(document, 'fullscreenElement');
+      Reflect.deleteProperty(HTMLElement.prototype, 'requestFullscreen');
+    }
+  });
+
   it('evicts the fourth HTML tab without reattaching the three surviving preview frames', async () => {
     const files = ['alpha.html', 'beta.html', 'gamma.html', 'delta.html'].map(workspaceFile);
     mockedFetchProjectFileText.mockImplementation(async (_projectId, fileName) => (

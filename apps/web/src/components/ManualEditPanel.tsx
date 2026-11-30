@@ -230,7 +230,7 @@ export function ManualEditPanel({
                     );
                   }}
                 >
-                  <Icon name="trash" size={15} />
+                  <Icon name="trash" size={16} />
                 </button>
               ) : null}
             </div>

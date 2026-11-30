@@ -2102,7 +2102,7 @@ function requestDelete(project: Project) {
                   onClick={() => setOpenHeaderMenu((current) => current === 'owner' ? null : 'owner')}
                 >
                   {t(OWNER_FILTER_OPTIONS.find((option) => option.id === ownerFilter)?.labelKey ?? 'recentProjects.ownerAll')}
-                  <Icon name="chevron-down" size={13} />
+                  <Icon name="chevron-down" size={14} />
                 </button>
                 {openHeaderMenu === 'owner' ? (
                   <div
@@ -2139,7 +2139,7 @@ function requestDelete(project: Project) {
                 aria-expanded={openHeaderMenu === 'sort'}
                 onClick={() => setOpenHeaderMenu((current) => current === 'sort' ? null : 'sort')}
               >
-                <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
                   <path d="M3 7h6M3 12h10M3 17h14M17 4v8m0 0 3-3m-3 3-3-3" />
                 </svg>
               </button>
@@ -2188,7 +2188,7 @@ function requestDelete(project: Project) {
                   }
                 }}
               >
-                <Icon name="grid" size={15} />
+                <Icon name="grid" size={16} />
               </button>
               <button
                 type="button"
@@ -2202,7 +2202,7 @@ function requestDelete(project: Project) {
                   }
                 }}
               >
-                <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+                <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
                   <path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
                 </svg>
              </button>
@@ -2444,7 +2444,7 @@ function requestDelete(project: Project) {
                  : 'team' as const;
          const badge = projectType === 'team' ? null : (
            <span className={`recent-projects__card-badge recent-projects__card-badge--${projectType}${view === 'list' ? ' recent-projects__card-badge--inline' : ''}`}>
-             <Icon name={projectType === 'personal' ? 'lock' : 'share'} size={11} />
+             <Icon name={projectType === 'personal' ? 'lock' : 'share'} size={12} />
              {t(projectType === 'personal' ? 'recentProjects.personalBadge' : 'recentProjects.sharedBadge')}
            </span>
          );

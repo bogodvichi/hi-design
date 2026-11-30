@@ -47,7 +47,7 @@ export function CommunitySortFilter({ value, onChange }: {
         aria-label={t('communitySkills.sortAria')} title={label} aria-haspopup="menu" aria-expanded={open}
         onClick={() => setOpen((current) => !current)}>
         <span className={styles.filterLabel}>{label}</span>
-        <Icon name="chevron-down" size={13} aria-hidden />
+        <Icon name="chevron-down" size={14} aria-hidden />
       </Button>
       {open ? (
         <div className={`recent-projects__filter-menu ${styles.filterMenu}`} role="menu" aria-label={t('communitySkills.sortAria')}>

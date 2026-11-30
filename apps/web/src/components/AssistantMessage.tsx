@@ -316,7 +316,7 @@ function SkillPluginCandidateCard({
             disabled={disabled}
             onClick={() => void share("contribute-open-design")}
           >
-            <Icon name={busy === "contribute" ? "spinner" : "share"} size={13} />
+            <Icon name={busy === "contribute" ? "spinner" : "share"} size={14} />
             <span>{busy === "contribute" ? "Starting..." : t("skillPluginCandidate.contributeToMain")}</span>
           </button>
         }
@@ -329,7 +329,7 @@ function SkillPluginCandidateCard({
               disabled={disabled}
               onClick={() => void createDraft()}
             >
-              <Icon name={busy === "draft" ? "spinner" : "plus"} size={13} />
+              <Icon name={busy === "draft" ? "spinner" : "plus"} size={14} />
               <span>{busy === "draft" ? "Creating..." : t("skillPluginCandidate.createForMe")}</span>
             </button>
           </div>
@@ -1685,7 +1685,7 @@ function AssistantForkButton({
       aria-label={label}
       title={label}
     >
-      <Icon name={disabled ? "spinner" : "fork"} size={13} />
+      <Icon name={disabled ? "spinner" : "fork"} size={14} />
     </button>
   );
 }
@@ -1985,7 +1985,7 @@ function AssistantFeedback({
         title={t("assistant.feedbackPositive")}
         onClick={() => toggleFeedback("positive")}
       >
-        <Icon name="thumbs-up" size={13} />
+        <Icon name="thumbs-up" size={14} />
         {burstKey > 0 ? (
           <span
             key={burstKey}
@@ -2013,7 +2013,7 @@ function AssistantFeedback({
         title={t("assistant.feedbackNegative")}
         onClick={() => toggleFeedback("negative")}
       >
-        <Icon name="thumbs-down" size={13} />
+        <Icon name="thumbs-down" size={14} />
       </button>
     </span>
   );
@@ -2249,7 +2249,7 @@ function PluginActionPanel({
     <div className="plugin-action-panel" aria-label="Plugin next actions">
       <div className="plugin-action-panel__head">
         <span className="plugin-action-panel__icon" aria-hidden>
-          <Icon name="sparkles" size={15} />
+          <Icon name="sparkles" size={16} />
         </span>
         <div>
           <div className="plugin-action-panel__title">{t('feedback.pluginReady')}</div>
@@ -2286,7 +2286,7 @@ function PluginActionPanel({
                 >
                   <Icon
                     name={actionBusy && busyKey === `install:${folder.path}` ? "spinner" : "plus"}
-                    size={13}
+                    size={14}
                   />
                   <span>
                     {actionBusy && busyKey === `install:${folder.path}` ? "Sending..." : "Add to My plugins"}
@@ -2301,7 +2301,7 @@ function PluginActionPanel({
                 >
                   <Icon
                     name={actionBusy && busyKey === `publish:${folder.path}` ? "spinner" : "github"}
-                    size={13}
+                    size={14}
                   />
                   <span>
                     {actionBusy && busyKey === `publish:${folder.path}` ? "Sending..." : "Publish repo"}
@@ -2316,7 +2316,7 @@ function PluginActionPanel({
                 >
                   <Icon
                     name={actionBusy && busyKey === `contribute:${folder.path}` ? "spinner" : "share"}
-                    size={13}
+                    size={14}
                   />
                   <span>
                     {actionBusy && busyKey === `contribute:${folder.path}`
@@ -2331,7 +2331,7 @@ function PluginActionPanel({
                     data-testid={`assistant-plugin-open-manifest-${folder.path}`}
                     onClick={() => onRequestOpenFile(folder.manifestPath)}
                   >
-                    <Icon name="file-code" size={13} />
+                    <Icon name="file-code" size={14} />
                     <span>{t('feedback.openManifest')}</span>
                   </button>
                 ) : null}
@@ -3236,7 +3236,7 @@ function SystemReminderBlock({
           {!open && trimmed.length > preview.length ? "…" : ""}
         </span>
         <span className="system-reminder-chev">
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
       {open ? <pre className="system-reminder-body">{trimmed}</pre> : null}
@@ -3289,7 +3289,7 @@ function ThinkingBlock({
           {label}
         </span>
         <span className="thinking-chev">
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
       <ChatDisclosure open={open}>
@@ -3671,7 +3671,7 @@ function ToolGroupCard({
           {summary.label}
         </span>
         <span className="chev" aria-hidden>
-          <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
+          <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
         </span>
       </button>
       <ChatDisclosure open={open}>
@@ -3841,7 +3841,7 @@ function TaskActivityCard({
           <TaskActivityElapsed streaming={runStreaming} startedAt={startedAt} endedAt={endedAt} durationMs={durationMs} />
           {hasActivity ? (
             <span className="chev" aria-hidden>
-              <Icon name="chevron-down" size={13} />
+              <Icon name="chevron-down" size={14} />
             </span>
           ) : null}
         </button>

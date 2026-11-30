@@ -191,7 +191,7 @@ export function CloudSignInTip() {
   const headBadge = (
     <div className="entry-local-mode-tip__head">
       <span className="entry-local-mode-tip__login-badge">
-        <Icon name="log-in" size={14} />
+        <Icon name="log-in" size={16} />
         {t('settings.amrLogin')}
       </span>
     </div>

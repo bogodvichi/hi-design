@@ -366,7 +366,7 @@ export function PluginLoopHome({ onSubmit }: Props) {
                       >
                         <Icon
                           name={p.sourceKind === 'github' ? 'github' : 'external-link'}
-                          size={11}
+                          size={12}
                         />
                         <span>{links.sourceLabel}</span>
                       </a>
