@@ -45,6 +45,46 @@
     }
     .preview-header-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
     .preview-header-avatar svg { width: 16px; height: 16px; }
+    .preview-account { position: relative; }
+    .preview-account-panel {
+      position: absolute; z-index: 1002; top: calc(100% + 6px); inset-inline-end: 0;
+      min-width: 168px; max-width: calc(100vw - 32px); padding: 4px;
+      border: 1px solid #e5e5e5; border-radius: 8px; background: #fff; color: #252525;
+      box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+    }
+    .preview-header .preview-account-panel button {
+      width: 100%; justify-content: flex-start; padding: 0 8px; font: inherit; font-size: 13px;
+    }
+    .preview-header .preview-account-panel button:not(:disabled):hover { background: #f2f2f2; }
+    /*PREVIEW_DIALOG_STYLES*/
+    #reviewIdentity {
+      --color-text: #252525; --color-text-secondary: #5c5c5c; --color-border: #e5e5e5;
+      position: fixed; inset: 0; width: min(400px, calc(100% - 48px)); margin: auto;
+      border: 0; color: var(--color-text); background: #fff; box-shadow: 0 16px 48px rgb(0 0 0 / 20%);
+    }
+    #reviewIdentity:not([open]), #reviewIdentity [hidden] { display: none; }
+    #reviewIdentity::backdrop { background: rgb(0 0 0 / 38%); }
+    .review-identity-fields { display: grid; gap: 14px; }
+    .review-identity-fields label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
+    .review-identity-fields input {
+      width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid #d6d6d6;
+      border-radius: 6px; background: #fff; color: inherit; font: inherit; font-size: 14px;
+    }
+    #reviewIdentity button { cursor: pointer; }
+    #reviewIdentity button:disabled { cursor: default; opacity: .56; }
+    #reviewDesktop:not([hidden]) { display: block; margin: 12px auto 0; }
+    #reviewIdentity .review-identity-primary {
+      min-height: 36px; padding: 0 18px; border: 0; border-radius: 6px;
+      background: #222; color: #fff; font: inherit; font-size: 13px; font-weight: 500;
+    }
+    #reviewIdentity .review-identity-link {
+      padding: 0; border: 0; background: transparent; color: #333; font: inherit;
+      font-size: 13px; text-decoration: underline; text-underline-offset: 3px;
+    }
+    #reviewIdentity [data-dialog-part="footer"] { justify-content: center; }
+    #reviewIdentityStatus { margin-block-start: 12px; color: #5c5c5c; font-size: 13px; }
+    #reviewIdentityStatus[data-error] { color: #b42318; }
+    #reviewIdentityStatus:empty { display: none; }
     .preview-header .fab-btn[aria-expanded="true"] .nav-open,
     .preview-header .fab-btn[aria-expanded="false"] .nav-close,
     html:fullscreen .fullscreen-enter,
@@ -116,6 +156,10 @@
     .comment-fab-badge:empty, .comment-fab[hidden], .comment-popup[hidden] { display: none; }
     .preview-copy-status { position: absolute; inset: 48px 16px auto auto; z-index: 1003; padding: 6px 10px; border-radius: 6px; background: #202020; color: #f5f5f5; font-size: 12px; }
     .preview-copy-status:empty { display: none; }
+    .preview-review-status {
+      background: #f5f5f5; color: #454545; padding: 8px 16px;
+      font-size: 13px; line-height: 1.5; border-bottom: 1px solid #e5e5e5;
+    }
     .comment-popup {
       z-index: 1002; flex: 0 0 min(320px, 34vw); min-width: 0;
       background: #fff; border-inline-start: 1px solid #e5e5e5;
@@ -148,13 +192,8 @@
       .comment-popup { position: absolute; inset: 0 0 0 auto; width: min(320px, calc(100vw - 24px)); }
     }
     .comment-popup-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
-    /* REVIEW_IDENTITY_CSS_START */
-    #reviewHint { margin: 0; padding: 8px var(--comment-panel-inset, 12px) 0; color: var(--text-muted, #5c5c5c); font-size: 12px; }
     #reviewControls { flex: 0 1 auto; overflow: auto; max-height: 55%; padding: 12px; border-top: 1px solid var(--content-divider, rgb(219 219 219 / 45%)); color: #252525; }
-    #reviewIdentity { margin: 0 0 10px; padding: 0; border: 0; }
-    #reviewIdentity legend { margin-bottom: 8px; font-size: 13px; font-weight: 600; }
-    #reviewIdentity label { display: block; margin-bottom: 8px; font-size: 13px; }
-    #reviewIdentity input, #reviewNote {
+    #reviewNote {
       box-sizing: border-box; width: 100%; margin-top: 4px; padding: 7px 9px;
       border: 1px solid #d6d6d6; border-radius: 6px; background: #fff; font: inherit;
     }
@@ -162,13 +201,8 @@
       margin: 3px 4px 3px 0; padding: 5px 9px; border: 1px solid #dedede;
       border-radius: 6px; background: #fff; color: #252525; font: inherit; cursor: pointer;
     }
-    #reviewControls #reviewLogin, #reviewControls #reviewSave { background: #222; color: #fff; border-color: #222; }
-    #reviewGuestFields { margin-bottom: 8px; }
+    #reviewControls #reviewSave { background: #222; color: #fff; border-color: #222; }
     #reviewStatus { font-size: 12px; }
-    [data-comment-panel] #reviewControls:has(#reviewIdentity:not([hidden])) {
-      position: absolute; inset: 0; z-index: 31; overflow: auto; background: var(--bg);
-    }
-    /* REVIEW_IDENTITY_CSS_END */
     .comment-popup-list { scrollbar-width: thin; scrollbar-color: rgb(0 0 0 / 8%) transparent; }
     .comment-empty {
       display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -219,11 +253,16 @@
       <span class="preview-header-title" id="previewTitle">预览</span>
     </div>
     <div class="preview-header-actions">
-      <button id="previewAccount" type="button" title="未登录" aria-label="未登录" disabled>
-        <span class="preview-header-avatar" id="previewAvatar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
-        </span>
-      </button>
+      <div class="preview-account" id="previewAccountArea">
+        <button id="previewAccount" type="button" title="未登录" aria-label="未登录" aria-controls="previewAccountPanel" disabled>
+          <span class="preview-header-avatar" id="previewAvatar">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+          </span>
+        </button>
+        <div class="preview-account-panel" id="previewAccountPanel" hidden>
+          <button id="previewAccountAction" type="button"></button>
+        </div>
+      </div>
       <button class="comment-fab" id="commentFab" type="button" title="打开评论" aria-label="打开评论" aria-expanded="false" aria-pressed="false" aria-controls="commentPopup">
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M5.45455 15L1 18.5V3C1 2.44772 1.44772 2 2 2H17C17.5523 2 18 2.44772 18 3V15H5.45455ZM4.76282 13H16V4H3V14.3851L4.76282 13ZM8 17H18.2372L20 18.3851V8H21C21.5523 8 22 8.44772 22 9V22.5L17.5455 19H9C8.44772 19 8 18.5523 8 18V17Z"/></svg>
         <span class="comment-fab-badge" id="commentBadge"></span>
@@ -238,6 +277,7 @@
     </div>
   </header>
   <div class="preview-copy-status" id="previewCopyStatus" role="status"></div>
+  <p class="preview-review-status" id="previewReviewStatus" role="status" hidden>此分享链接仅供查看。请使用当前项目生成的分享链接参与评论。</p>
   <div class="preview-content">
   <!-- PREVIEW_NAV_SIDEBAR_START -->
   <div class="sidebar" id="sidebar" data-preview-page-sidebar>
@@ -278,23 +318,8 @@
         </select>
       </div>
       <div class="comment-popup-list" id="commentList"></div>
-      <p id="reviewHint" hidden>点击预览中的位置添加批注</p>
       <form id="reviewControls" hidden>
-        <fieldset id="reviewIdentity" hidden>
-          <legend id="reviewIdentityTitle">选择评审身份</legend>
-          <div id="reviewGuestFields" hidden>
-            <label>游客昵称 <input id="reviewNickname" maxlength="60"></label>
-            <button id="reviewGuest" type="button">以游客身份继续</button>
-          </div>
-          <div id="reviewAccountFields" hidden>
-            <label>HiDesign 账号 <input id="reviewUsername" autocomplete="username" maxlength="100"></label>
-            <label>密码 <input id="reviewPassword" type="password" autocomplete="current-password" maxlength="117"></label>
-            <button id="reviewLogin" type="button">登录</button>
-          </div>
-          <button id="reviewDesktop" type="button" hidden>使用已登录的 HiDesign</button>
-        </fieldset>
         <button id="reviewAnchor" type="button" hidden>添加批注</button>
-        <button id="reviewUpgrade" type="button" hidden>登录 HiDesign</button>
         <textarea id="reviewNote" aria-label="评论内容" maxlength="4000" required hidden></textarea>
         <button id="reviewSave" type="submit" hidden>发送</button>
         <button id="reviewCancel" type="button" hidden>取消</button>
@@ -302,6 +327,31 @@
       </form>
     </aside>
   </div>
+  <dialog id="reviewIdentity" data-dialog-surface="standard" aria-labelledby="reviewIdentityTitle">
+    <header data-dialog-part="header">
+      <h2 id="reviewIdentityTitle" data-dialog-part="title">HiDesign 登录</h2>
+      <button id="reviewIdentityClose" type="button" data-dialog-part="close" aria-label="关闭登录弹窗">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </header>
+    <div data-dialog-part="body">
+      <form id="reviewAccountFields" class="review-identity-fields">
+        <label>HiDesign 账号 <input id="reviewUsername" autocomplete="username" maxlength="100"></label>
+        <label>密码 <input id="reviewPassword" type="password" autocomplete="current-password" maxlength="117"></label>
+        <button class="review-identity-primary" id="reviewLogin" type="submit">登录</button>
+      </form>
+      <button class="review-identity-link" id="reviewDesktop" type="button" hidden>使用已登录的 HiDesign 客户端</button>
+      <form id="reviewGuestFields" class="review-identity-fields" hidden>
+        <label>用户名 <input id="reviewNickname" autocomplete="nickname" maxlength="60"></label>
+        <button class="review-identity-primary" id="reviewGuest" type="submit">登录</button>
+      </form>
+      <p id="reviewIdentityStatus" role="status"></p>
+    </div>
+    <footer id="reviewIdentityFooter" data-dialog-part="footer">
+      <button class="review-identity-link" id="reviewGuestOption" type="button">游客登录</button>
+      <button class="review-identity-link" id="reviewAccountOption" type="button" hidden>返回 HiDesign 登录</button>
+    </footer>
+  </dialog>
   <script>
     var HTML_FILES = /*HTML_FILES_DATA*/[];
     var PROJECT_ID = /*PROJECT_ID*/'';
@@ -309,6 +359,7 @@
     var COMMENTS_DATA = /*COMMENTS_DATA*/[];
     var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/{};
     var LIVE_REVIEW = /*LIVE_REVIEW*/false;
+    var DESKTOP_REVIEW_BRIDGE = /*DESKTOP_REVIEW_BRIDGE*/'';
     var OVERVIEW = /*OVERVIEW_DATA*/null;
     var SHARED_COMMENTS = /*SHARED_COMMENTS*/null;
     var createShareCommentPointer = /*SHARE_COMMENT_POINTER*/null;
@@ -337,29 +388,43 @@
       var commentPopup = document.getElementById('commentPopup');
       var closeCommentPopup = document.getElementById('closeCommentPopup');
      var commentList = document.getElementById('commentList');
-      var reviewHint = document.getElementById('reviewHint');
+      var previewReviewStatus = document.getElementById('previewReviewStatus');
       var reviewControls = document.getElementById('reviewControls');
       var reviewLogin = document.getElementById('reviewLogin');
       var reviewIdentity = document.getElementById('reviewIdentity');
       var reviewIdentityTitle = document.getElementById('reviewIdentityTitle');
+      var reviewIdentityStatus = document.getElementById('reviewIdentityStatus');
+      var reviewIdentityClose = document.getElementById('reviewIdentityClose');
+      var reviewIdentityFooter = document.getElementById('reviewIdentityFooter');
       var reviewAccountFields = document.getElementById('reviewAccountFields');
       var reviewGuestFields = document.getElementById('reviewGuestFields');
+      var reviewGuestOption = document.getElementById('reviewGuestOption');
+      var reviewAccountOption = document.getElementById('reviewAccountOption');
       var reviewUsername = document.getElementById('reviewUsername');
       var reviewPassword = document.getElementById('reviewPassword');
       var reviewDesktop = document.getElementById('reviewDesktop');
       var reviewNickname = document.getElementById('reviewNickname');
       var reviewGuest = document.getElementById('reviewGuest');
       var reviewAnchor = document.getElementById('reviewAnchor');
-      var reviewUpgrade = document.getElementById('reviewUpgrade');
       var reviewNote = document.getElementById('reviewNote');
       var reviewSave = document.getElementById('reviewSave');
       var reviewCancel = document.getElementById('reviewCancel');
       var reviewStatus = document.getElementById('reviewStatus');
       var reviewUrl = location.pathname.replace(/\/$/, '') + '/review';
-      var reviewIntentKey = 'hdw-review-intent:' + location.pathname;
+      var desktopTicket;
+      function captureDesktopTicket() {
+        var ticket = new URLSearchParams(location.hash.slice(1)).get('review_ticket');
+        if (!ticket) return;
+        desktopTicket = ticket;
+        var cleanReviewUrl = new URL(location.href);
+        cleanReviewUrl.hash = '';
+        history.replaceState(null, '', cleanReviewUrl);
+      }
+      if (LIVE_REVIEW) captureDesktopTicket();
       var reviewActor, reviewDraft, reviewPicking, reviewPending, reviewIntent, reviewRevision;
       var reviewUpgrading = false;
-      var reviewGuestAvailable = false;
+      var reviewIdentityFocus = null;
+      var automaticReviewEndpoint = null;
       var reviewRequest = 0;
       var currentOverviewFile = null;
       var overviewScroll = null;
@@ -372,7 +437,6 @@
       var sharedPickReady = false;
       var sharedRevision = '';
       var openSharedOnReady = false;
-      var showReviewIdentityOnOpen = false;
       var sharedReviewSettings = null;
       var sharedReviewOperation = null;
       var sharedReady = false;
@@ -760,7 +824,7 @@
         setExpanded(Boolean(overview));
         document.addEventListener('keydown', function(event) {
           if (event.defaultPrevented || (event.target instanceof Element
-            && event.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
+            && event.target.closest('dialog[open], input, textarea, select, [contenteditable="true"]'))) return;
           var items = Array.from(sidebarList.querySelectorAll('.sidebar-item:not([aria-disabled="true"])'));
           var current = items.findIndex(function(item) { return item.classList.contains('active'); });
           if (current < 0) return;
@@ -847,12 +911,9 @@
         var loadId = ++previewLoadId;
         fallbackCommentPointer?.setEnabled(false);
         fallbackCommentPointer = null;
-        var switchingOverviewFile = OVERVIEW && currentOverviewFile;
         if (LIVE_REVIEW) {
-          if (sharedReviewOperation) {
-            postShared('operation-result', { requestId: sharedReviewOperation.requestId, ok: false });
-            sharedReviewOperation = null;
-          }
+          cancelReviewIdentity();
+          setPreviewAccountPanel(false);
           setReviewDraft(null);
           var url = new URL(location.href);
           if (OVERVIEW) url.searchParams.set('reference', file.referenceId);
@@ -867,6 +928,7 @@
           reviewRevision = '';
           reviewActor = null;
           sharedReviewSettings = null;
+          updatePreviewAvatar();
           allComments = [];
           overviewCommentLayer.hidden = true;
           overviewCommentLayer.replaceChildren();
@@ -1026,7 +1088,7 @@
           iframe.srcdoc = file.content || file.path || '';
         }
         if (!sharedPreview) iframeContainer.appendChild(iframe);
-        if (switchingOverviewFile && file.interactive) refreshReview().catch(function() {});
+        if (LIVE_REVIEW) void syncReview();
       }
 
       function showLoading() {
@@ -1109,35 +1171,40 @@
         if (currentIframe) { renderPageComments(currentIframe); }
       }
 
-      function reviewEndpoint() {
+      function reviewEndpoint(forIdentity) {
         if (!OVERVIEW) return reviewUrl;
-        if (!currentOverviewFile || !currentOverviewFile.interactive) return null;
-        return reviewUrl + '?reference=' + encodeURIComponent(currentOverviewFile.referenceId);
+        if (!currentOverviewFile) return null;
+        var file = currentOverviewFile;
+        if (forIdentity && !file.interactive) {
+          file = HTML_FILES.find(function(candidate) { return candidate.interactive && candidate.url; });
+        }
+        return file?.interactive ? reviewUrl + '?reference=' + encodeURIComponent(file.referenceId) : null;
       }
 
       async function refreshReview() {
-        var endpoint = reviewEndpoint();
+        var endpoint = reviewEndpoint(true);
         if (!endpoint) return;
         var request = ++reviewRequest;
         var response = await fetch(endpoint, { cache: 'no-store' });
         if (!response.ok) throw new Error('无法同步评论');
         var data = await response.json();
-        if (request !== reviewRequest || reviewEndpoint() !== endpoint) return;
+        if (request !== reviewRequest || reviewEndpoint(true) !== endpoint) return;
         reviewActor = data.actor;
         sharedReviewSettings = data;
-        reviewAccountFields.hidden = !data.accountLoginAvailable;
-        reviewDesktop.hidden = !data.desktopLoginAvailable;
-        reviewGuestAvailable = data.guestAvailable;
+        previewReviewStatus.hidden = !data.reviewReadOnly;
+        if (data.reviewReadOnly) cancelReviewIdentity();
         updatePreviewAvatar();
-        reviewGuestFields.hidden = reviewUpgrading || !reviewGuestAvailable;
-        reviewUpgrade.hidden = !reviewActor?.isGuest || (!data.accountLoginAvailable && !data.desktopLoginAvailable);
-        if (reviewUpgrading && reviewActor && !reviewActor.isGuest) dismissReviewUpgrade();
-        reviewAnchor.hidden = Boolean(OVERVIEW && !overviewScroll);
-        var revision = JSON.stringify([data.actor, data.comments]);
+        if (data.autoDesktopLoginAvailable) void useCurrentDesktopAccount(endpoint);
+        reviewAnchor.hidden = Boolean(data.reviewReadOnly || (OVERVIEW && !overviewScroll));
+        if (!reviewPending && reviewIdentity.open && reviewActor && (!reviewUpgrading || !reviewActor.isGuest)) {
+          resumeReview();
+        }
+        var comments = reviewEndpoint() ? data.comments : [];
+        var revision = JSON.stringify([data.actor, comments]);
         if (revision === reviewRevision) return;
         reviewRevision = revision;
         var merged = new Map(COMMENTS_DATA.map(function(comment) { return [comment.id, comment]; }));
-        data.comments.forEach(function(comment) {
+        comments.forEach(function(comment) {
           merged.set(comment.id, Object.assign(comment, { live: true }));
         });
         allComments = Array.from(merged.values()).filter(function(comment) { return !comment.deleted; });
@@ -1146,12 +1213,70 @@
         if (currentIframe) renderPageComments(currentIframe);
       }
 
+      async function exchangeDesktopReview(endpoint, automatic, stillCurrent) {
+        if (!DESKTOP_REVIEW_BRIDGE || !window.isSecureContext || window.top !== window) {
+          throw new Error('无法连接本机 HiDesign 客户端');
+        }
+        var token = location.pathname.split('/').filter(Boolean).pop();
+        var page = Number(new URL(location.href).searchParams.get('page') || 1);
+        var reference = new URL(endpoint, location.origin).searchParams.get('reference') || undefined;
+        var challengeResponse = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'desktopStart', automatic: automatic }),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!stillCurrent()) return false;
+        if (!challengeResponse.ok) {
+          if (challengeResponse.status === 403 && (await challengeResponse.json().catch(function() {}))?.error === 'SHARE_REVIEW_READ_ONLY') {
+            await refreshReview();
+            return false;
+          }
+          throw new Error('分享服务暂时无法开始客户端登录，请重试');
+        }
+        var challenge = (await challengeResponse.json()).challenge;
+        var handoff;
+        try {
+          handoff = await fetch(DESKTOP_REVIEW_BRIDGE, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ token: token, challenge: challenge, page: page, reference: reference }),
+            credentials: 'omit', redirect: 'error', targetAddressSpace: 'loopback', signal: AbortSignal.timeout(15000)
+          });
+        } catch (_) {
+          throw new Error('无法连接本机 HiDesign，请确认客户端已打开，并允许浏览器访问本机');
+        }
+        if (!stillCurrent()) return false;
+        if (handoff.status === 401) throw new Error('请先在 HiDesign 客户端登录');
+        if (handoff.status === 403) throw new Error('当前客户端账号无权评审此分享');
+        if (!handoff.ok) throw new Error('客户端登录暂不可用，请重试');
+        var ticket = (await handoff.json()).ticket;
+        if (!stillCurrent()) return false;
+        if (typeof ticket !== 'string') throw new Error('未收到客户端登录票据，请重试');
+        var finished = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'desktopFinish', automatic: automatic, ticket: ticket }),
+          signal: AbortSignal.timeout(5000)
+        });
+        if (!finished.ok) throw new Error('未能验证客户端登录，请重试');
+        return stillCurrent();
+      }
+
+      async function useCurrentDesktopAccount(endpoint) {
+        if (reviewPending || reviewIdentity.open || automaticReviewEndpoint === endpoint) return;
+        automaticReviewEndpoint = endpoint;
+        try {
+          var signedIn = await exchangeDesktopReview(endpoint, true, function() {
+            return reviewEndpoint(true) === endpoint && !reviewIdentity.open && !reviewPending
+              && sharedReviewSettings?.autoDesktopLoginAvailable;
+          });
+          if (signedIn) await refreshReview();
+        } catch (_) {
+          // Visitors can still review the share when automatic login is unavailable.
+        }
+      }
+
       function setReviewDraft(draft, note) {
         reviewPicking = false;
         reviewIntent = null;
-        reviewUpgrading = false;
-        reviewIdentity.hidden = true;
-        reviewPassword.value = '';
         overviewCommentLayer.classList.remove('picking');
         reviewDraft = draft;
         reviewNote.hidden = reviewSave.hidden = reviewCancel.hidden = !draft;
@@ -1159,27 +1284,79 @@
         reviewStatus.textContent = '';
       }
 
-      function showReviewIdentity() {
-        var action = sharedReviewOperation?.body.action;
-        var actionTitle = { create: '发送批注', reply: '发送回复' }[action];
-        reviewIdentityTitle.textContent = reviewUpgrading ? '登录 HiDesign' : actionTitle || '选择评审身份';
-        reviewGuest.textContent = actionTitle ? '以游客身份发送' : '以游客身份继续';
-        reviewControls.hidden = false;
-        reviewIdentity.hidden = false;
-        reviewGuestFields.hidden = reviewUpgrading || !reviewGuestAvailable;
-        reviewCancel.hidden = false;
-        if (!reviewGuestFields.hidden) reviewNickname.focus();
-        else if (!reviewAccountFields.hidden) reviewUsername.focus();
-        else if (!reviewDesktop.hidden) reviewDesktop.focus();
+      function setReviewIdentityStatus(message, isError) {
+        reviewIdentityStatus.textContent = message;
+        reviewIdentityStatus.toggleAttribute('data-error', Boolean(isError));
       }
 
-      function dismissReviewUpgrade() {
-        reviewUpgrading = false;
-        reviewIdentity.hidden = true;
+      function setReviewIdentityStep(guest) {
+        var account = sharedReviewSettings;
+        reviewIdentityTitle.textContent = guest ? '游客登录' : 'HiDesign 登录';
+        reviewAccountFields.hidden = guest || !account?.accountLoginAvailable;
+        reviewDesktop.hidden = guest || !account?.desktopLoginAvailable;
+        reviewGuestFields.hidden = !guest;
+        reviewGuestOption.hidden = guest || reviewUpgrading || !account?.guestAvailable;
+        reviewAccountOption.hidden = !guest;
+        reviewIdentityFooter.hidden = reviewGuestOption.hidden && reviewAccountOption.hidden;
         reviewPassword.value = '';
-        reviewCancel.hidden = !reviewDraft && !reviewPicking;
-        reviewStatus.textContent = '';
-        if (reviewDraft) reviewNote.focus();
+        var unavailable = !guest && !account?.accountLoginAvailable && !account?.desktopLoginAvailable;
+        setReviewIdentityStatus(unavailable ? 'HiDesign 登录暂不可用' : '', unavailable);
+        (guest ? reviewNickname : !reviewAccountFields.hidden ? reviewUsername
+          : !reviewDesktop.hidden ? reviewDesktop : reviewIdentityClose).focus();
+      }
+
+      function showReviewIdentity(upgrading) {
+        if (reviewIdentity.open) return;
+        reviewUpgrading = Boolean(upgrading);
+        reviewIdentityFocus = document.activeElement === sharedFrame
+          ? sharedFrame.contentDocument.activeElement : document.activeElement;
+        reviewNickname.value = '';
+        reviewIdentity.showModal();
+        setReviewIdentityStep(false);
+      }
+
+      function closeReviewIdentity() {
+        if (!reviewIdentity.open) return;
+        reviewUpgrading = false;
+        reviewIdentity.close();
+        reviewPassword.value = '';
+        if (reviewIdentityFocus?.isConnected && reviewIdentityFocus !== reviewIdentityFocus.ownerDocument.body) {
+          reviewIdentityFocus.focus();
+        }
+        reviewIdentityFocus = null;
+      }
+
+      function cancelReviewIdentity() {
+        if (sharedReviewOperation) {
+          postShared('operation-result', { requestId: sharedReviewOperation.requestId, ok: false, cancelled: true });
+          sharedReviewOperation = null;
+        }
+        reviewIntent = null;
+        closeReviewIdentity();
+      }
+
+      function resumeReview() {
+        var intent = reviewIntent;
+        var operation = sharedReviewOperation;
+        reviewIntent = null;
+        closeReviewIdentity();
+        if (operation) {
+          void submitSharedReview(operation);
+        } else if (intent?.resumeDraft) {
+          setReviewDraft(intent.body, intent.note);
+          reviewNote.focus();
+        } else if (intent && ['resolve', 'reopen'].includes(intent.body.action)) {
+          void sendReview(intent.body);
+        } else if (intent) {
+          beginReview(intent.body, intent.note);
+        }
+      }
+
+      function setReviewIdentityBusy(busy) {
+        [reviewIdentityClose, reviewGuestOption, reviewAccountOption, reviewUsername, reviewPassword,
+          reviewLogin, reviewDesktop, reviewNickname, reviewGuest].forEach(function(control) {
+          control.disabled = busy;
+        });
       }
 
       function beginReview(body, note) {
@@ -1202,14 +1379,17 @@
 
       async function sendReview(body) {
         if (reviewPending) return;
-        var endpoint = reviewEndpoint();
+        var identityAction = ['login', 'guest', 'desktopFinish', 'logout'].includes(body.action);
+        var endpoint = reviewEndpoint(identityAction);
         if (!endpoint) return;
+        var signedIn = false;
         reviewPending = true;
+        if (identityAction) setReviewIdentityBusy(true);
         try {
           var response = await fetch(endpoint, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
           });
-          if (reviewEndpoint() !== endpoint) return;
+          if (reviewEndpoint(identityAction) !== endpoint) return;
           if (body.action === 'login' && !response.ok) {
             if (response.status === 401 || response.status === 400) throw new Error('请检查 HiDesign 账号和密码');
             if (response.status === 403) throw new Error('当前账号无权评审此分享');
@@ -1217,45 +1397,46 @@
             throw new Error('账号登录暂不可用，可稍后重试或以游客身份继续');
           }
           if (body.action === 'desktopFinish' && !response.ok) {
-            reviewIdentity.hidden = false;
-            reviewCancel.hidden = false;
-            throw new Error('HiDesign 登录未能在当前浏览器验证，请在此登录或使用游客模式');
+            await refreshReview().catch(function() {});
+            showReviewIdentity();
+            throw new Error('无法验证客户端登录，请在当前页登录');
           }
-          if (response.status === 401 && ['create', 'reply', 'edit'].includes(body.action)) {
+          if (body.action === 'guest' && !response.ok) throw new Error('暂时无法以游客身份登录，请稍后重试');
+          if (body.action === 'logout' && !response.ok) throw new Error('退出登录失败，请重试');
+          if (!identityAction && response.status === 401) {
             reviewActor = null;
             updatePreviewAvatar();
-            beginReview(body, body.note);
-            reviewIntent.resumeDraft = true;
-            reviewStatus.textContent = '登录已失效，登录后可继续编辑';
+            reviewIntent = { body: body, note: body.note, resumeDraft: ['create', 'reply', 'edit'].includes(body.action) };
+            showReviewIdentity();
             return;
           }
           if (!response.ok) throw new Error('评论操作未完成');
-          if (reviewUpgrading && body.action === 'login') {
-            await refreshReview();
-            return;
+          if (!identityAction) setReviewDraft(null);
+          if (body.action === 'logout') {
+            reviewActor = null;
+            updatePreviewAvatar();
+            postSharedCommentState();
           }
-          var intent = reviewIntent;
-          setReviewDraft(null);
           await refreshReview();
-          if (sharedReviewOperation && reviewActor && ['guest', 'login', 'desktopFinish'].includes(body.action)) {
-            submitSharedReview(sharedReviewOperation);
+          if (identityAction && body.action !== 'logout' && reviewEndpoint(true) === endpoint && !reviewActor) {
+            throw new Error('浏览器未能保存登录状态，请重试');
           }
-          if (reviewEndpoint() !== endpoint) return;
-          if (intent && intent.resumeDraft && reviewActor) {
-            setReviewDraft(intent.body, intent.note);
-            reviewNote.focus();
-          } else if (intent) {
-            beginReview(intent.body, intent.note);
-          }
+          signedIn = identityAction && body.action !== 'logout' && reviewEndpoint(true) === endpoint
+            && reviewActor && (!reviewUpgrading || !reviewActor.isGuest);
         } catch (error) {
-          if (reviewEndpoint() === endpoint) reviewStatus.textContent = error.message;
+          if (reviewEndpoint(identityAction) === endpoint) {
+            if (reviewIdentity.open) setReviewIdentityStatus(error.message, true);
+            else (identityAction ? copyStatus : reviewStatus).textContent = error.message;
+          }
         } finally {
           reviewPending = false;
+          if (identityAction) setReviewIdentityBusy(false);
+          if (signedIn) resumeReview();
         }
       }
 
       function reviewActions(container, comment) {
-        if (!comment.live) return;
+        if (!comment.live || !canReviewHere()) return;
         var actions = document.createElement('div');
         actions.className = 'review-comment-actions';
         function action(label, name, draft) {
@@ -1267,6 +1448,8 @@
             var body = { action: name, id: comment.id };
             if (draft) {
               beginReview(body, name === 'edit' ? comment.note : '');
+            } else if (!reviewActor) {
+              beginReview(body);
             } else if (name !== 'delete' || window.confirm('删除这条评论？')) {
               sendReview(body);
             }
@@ -1277,10 +1460,10 @@
         if (comment.authoredByViewer) action('编辑', 'edit', true);
         if (reviewActor && (comment.authoredByViewer || reviewActor.canModerate)) {
           action('删除', 'delete');
-          if (isTopLevelComment(comment) && (comment.canChangeStatus ?? comment.authoredByViewer)) {
-            if (comment.status === 'resolved') action('重新打开', 'reopen');
-            else action('解决', 'resolve');
-          }
+        }
+        if (isTopLevelComment(comment) && (reviewActor ? comment.canChangeStatus : canReviewHere())) {
+          if (comment.status === 'resolved') action('重新打开', 'reopen');
+          else action('解决', 'resolve');
         }
         container.appendChild(actions);
       }
@@ -1308,19 +1491,21 @@
           taskPinNumber: taskPinNumbers.get(comment.id),
           canEdit: Boolean(comment.live && comment.authoredByViewer),
           canDelete: Boolean(comment.live && reviewActor && (comment.authoredByViewer || reviewActor.canModerate)),
-          canChangeStatus: Boolean(comment.live && comment.canChangeStatus)
+          canChangeStatus: Boolean(comment.live && isTopLevelComment(comment)
+            && (!reviewActor || comment.canChangeStatus))
         });
+      }
+
+      function canReviewHere() {
+        var account = sharedReviewSettings;
+        return Boolean(reviewEndpoint() && account
+          && (reviewActor || account.guestAvailable || account.accountLoginAvailable || account.desktopLoginAvailable));
       }
 
       function postSharedCommentState(reset) {
         if (!sharedReady) return;
-        var account = sharedReviewSettings;
-        var canReview = Boolean(reviewEndpoint() && account &&
-          (reviewActor || account.guestAvailable || account.accountLoginAvailable || account.desktopLoginAvailable));
+        var canReview = canReviewHere();
         var canCreate = canReview && sharedPickReady;
-        reviewHint.hidden = !canCreate || !sharedAnchorBridge;
-        reviewControls.hidden = !reviewActor?.isGuest || (!account?.accountLoginAvailable && !account?.desktopLoginAvailable);
-        if (!reviewIdentity.hidden) reviewControls.hidden = false;
         postShared('share-preview', {
           filePath: normalizePath(currentFilePath), reset: reset, keepFocus: Boolean(sharedFocus),
           open: openSharedOnReady, multipleFiles: !OVERVIEW && HTML_FILES.length > 1,
@@ -1336,7 +1521,7 @@
             canCreate: canCreate,
             canReply: canReview,
             canDelete: Boolean(reviewActor),
-            canChangeStatus: Boolean(reviewActor),
+            canChangeStatus: canReview,
             canSend: false
           }
         };
@@ -1456,10 +1641,8 @@
           return;
         }
         var body = operation.body;
-        if (!reviewActor && (body.action === 'create' || body.action === 'reply')) {
-          sharedReviewOperation = operation;
-          reviewControls.hidden = false;
-          showReviewIdentity();
+        if (!reviewActor) {
+          queueSharedReview(operation);
           return;
         }
         sharedReviewOperation = null;
@@ -1467,14 +1650,18 @@
           var response = await fetch(operation.endpoint, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
           });
-          if (response.status === 401 && (body.action === 'create' || body.action === 'reply')) {
+          if (response.status === 401) {
             reviewActor = null;
+            updatePreviewAvatar();
+            postSharedCommentState();
             if (operation.endpoint === reviewEndpoint()) {
-              sharedReviewOperation = operation;
-              reviewControls.hidden = false;
-              showReviewIdentity();
+              queueSharedReview(operation);
               return;
             }
+          }
+          if (response.status === 403 && ['resolve', 'reopen'].includes(body.action)) {
+            postShared('operation-result', { requestId: operation.requestId, ok: false, message: '当前身份无权更改这条评论的状态' });
+            return;
           }
           if (!response.ok) throw new Error('评论操作未完成');
           var result = await response.json();
@@ -1492,6 +1679,15 @@
         }
       }
 
+      function queueSharedReview(operation) {
+        if (sharedReviewOperation) {
+          postShared('operation-result', { requestId: operation.requestId, ok: false, cancelled: true });
+          return;
+        }
+        sharedReviewOperation = operation;
+        showReviewIdentity();
+      }
+
       function mountSharedComments() {
         sharedFrame = document.createElement('iframe');
         sharedFrame.title = '分享预览';
@@ -1505,7 +1701,6 @@
           if (message.type === 'ready') {
             if (!sharedReady) {
               sharedPreview = sharedFrame.contentDocument.getElementById('preview');
-              sharedFrame.contentDocument.getElementById('review-identity-slot').append(reviewHint, reviewControls);
               commentFab.removeAttribute('aria-controls');
               commentPopup.hidden = true;
               sharedReady = true;
@@ -1517,10 +1712,6 @@
           if (message.type === 'share-comments-state') {
             updateCommentToggle(message.open === true);
             updateCommentFabBadge(message.count);
-            if (message.open && showReviewIdentityOnOpen) {
-              showReviewIdentityOnOpen = false;
-              showReviewIdentity();
-            }
           }
           if (message.type === 'share-pick' && OVERVIEW) pickSharedComment(message.x, message.y);
           if (message.type === 'share-overview-scroll' && OVERVIEW) updateOverviewScroll(message);
@@ -2039,20 +2230,52 @@
         });
       });
       var previewAccount = document.getElementById('previewAccount');
+      var previewAccountArea = document.getElementById('previewAccountArea');
+      var previewAccountPanel = document.getElementById('previewAccountPanel');
+      var previewAccountAction = document.getElementById('previewAccountAction');
       var accountAvatar = document.getElementById('previewAvatar');
       var anonymousAvatar = accountAvatar.firstElementChild.cloneNode(true);
       previewAccount.addEventListener('click', function() {
-        reviewUpgrading = Boolean(reviewActor?.isGuest);
-        if (SHARED_COMMENTS) showReviewIdentityOnOpen = true;
-        setCommentPanelOpen(true);
-        if (!SHARED_COMMENTS) showReviewIdentity();
+        if (!reviewActor) showReviewIdentity();
+        else setPreviewAccountPanel(previewAccountPanel.hidden);
       });
+      previewAccountAction.addEventListener('click', function() {
+        setPreviewAccountPanel(false);
+        previewAccount.focus();
+        if (reviewActor?.isGuest) showReviewIdentity(true);
+        else if (reviewActor) void sendReview({ action: 'logout' });
+      });
+      document.addEventListener('pointerdown', function(event) {
+        if (!previewAccountArea.contains(event.target)) setPreviewAccountPanel(false);
+      });
+      previewAccountArea.addEventListener('focusout', function(event) {
+        if (!previewAccountArea.contains(event.relatedTarget)) setPreviewAccountPanel(false);
+      });
+      previewAccountArea.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape' && !previewAccountPanel.hidden) {
+          setPreviewAccountPanel(false);
+          previewAccount.focus();
+        }
+      });
+      function setPreviewAccountPanel(open) {
+        previewAccountPanel.hidden = !open;
+        if (reviewActor) previewAccount.setAttribute('aria-expanded', String(open));
+        else previewAccount.removeAttribute('aria-expanded');
+        if (open) previewAccountAction.focus();
+      }
       function updatePreviewAvatar() {
         var name = reviewActor && reviewActor.displayName;
         var url = reviewActor && reviewActor.avatarUrl;
-        var canLogin = !reviewAccountFields.hidden || !reviewDesktop.hidden;
-        previewAccount.disabled = reviewActor ? !reviewActor.isGuest || !canLogin : !canLogin && !reviewGuestAvailable;
-        var label = name || (previewAccount.disabled ? '未登录' : '登录或使用游客身份');
+        var canLogin = sharedReviewSettings?.accountLoginAvailable || sharedReviewSettings?.desktopLoginAvailable;
+        previewAccount.disabled = reviewActor ? reviewActor.isGuest && !canLogin : !canLogin && !sharedReviewSettings?.guestAvailable;
+        previewAccountAction.textContent = reviewActor?.isGuest ? '切换为 HiDesign 登录' : '退出登录';
+        previewAccount.setAttribute('aria-controls', reviewActor ? 'previewAccountPanel' : 'reviewIdentity');
+        if (reviewActor) previewAccount.removeAttribute('aria-haspopup');
+        else previewAccount.setAttribute('aria-haspopup', 'dialog');
+        if (!reviewActor || previewAccount.disabled) setPreviewAccountPanel(false);
+        else previewAccount.setAttribute('aria-expanded', String(!previewAccountPanel.hidden));
+        var label = name || (sharedReviewSettings?.reviewReadOnly ? '此分享链接仅供查看'
+          : previewAccount.disabled ? '未登录' : '登录');
         previewAccount.title = label;
         previewAccount.setAttribute('aria-label', label);
         if (accountAvatar.dataset.name === (name || '') && accountAvatar.dataset.url === (url || '')) return;
@@ -2116,114 +2339,93 @@
           reviewNote.focus();
         });
       }
+      async function syncReview() {
+        if (reviewPending || !reviewEndpoint(true)) return;
+        if (desktopTicket) {
+          var ticket = desktopTicket;
+          desktopTicket = null;
+          await sendReview({ action: 'desktopFinish', ticket: ticket });
+          return;
+        }
+        try {
+          if (!document.hidden) await refreshReview();
+        } catch (error) {
+          if (!reviewRevision) copyStatus.textContent = error.message;
+        }
+      }
+
       if (LIVE_REVIEW) {
         if (!OVERVIEW && !SHARED_COMMENTS) reviewControls.hidden = false;
-        function submitReviewLogin() {
+        reviewAccountFields.addEventListener('submit', function(event) {
+          event.preventDefault();
           var password = reviewPassword.value;
           reviewPassword.value = '';
           if (reviewUsername.value.trim() && password) {
-            sendReview({ action: 'login', username: reviewUsername.value, password: password });
+            void sendReview({ action: 'login', username: reviewUsername.value, password: password });
           } else {
-            reviewStatus.textContent = '请输入 HiDesign 账号和密码';
+            setReviewIdentityStatus('请输入 HiDesign 账号和密码', true);
+            (reviewUsername.value.trim() ? reviewPassword : reviewUsername).focus();
           }
-        }
-        reviewLogin.addEventListener('click', submitReviewLogin);
+        });
         reviewDesktop.addEventListener('click', async function() {
-          if (reviewPending) return;
+          var endpoint = reviewEndpoint(true);
+          if (reviewPending || !endpoint) return;
+          var signedIn = false;
           reviewPending = true;
+          setReviewIdentityBusy(true);
+          setReviewIdentityStatus('正在验证 HiDesign 客户端账号');
           try {
-            var response = await fetch(reviewUrl, {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action: 'desktopStart' })
-            });
-            if (!response.ok) throw new Error();
-            var data = await response.json();
-            var token = location.pathname.split('/').filter(Boolean).pop();
-            var page = new URL(location.href).searchParams.get('page') || '1';
-            try {
-              var intentBody = reviewIntent && reviewIntent.body;
-              localStorage.setItem(reviewIntentKey, JSON.stringify({
-                body: intentBody && { action: intentBody.action, id: intentBody.id },
-                expires: Date.now() + 180000
-              }));
-            } catch (_) {}
-            reviewStatus.textContent = '正在通过 HiDesign 验证登录。也可以在这里输入账号或使用游客模式。';
-            location.href = 'opendesign://share/review?' + new URLSearchParams({
-              token: token, challenge: data.challenge, page: page
-            });
-          } catch (_) {
-            reviewStatus.textContent = '暂时无法打开 HiDesign，请在当前页登录或使用游客模式';
+            if (!await exchangeDesktopReview(endpoint, false, function() {
+              return reviewEndpoint(true) === endpoint && reviewIdentity.open;
+            })) return;
+            await refreshReview();
+            signedIn = reviewEndpoint(true) === endpoint && Boolean(reviewActor && !reviewActor.isGuest);
+            if (!signedIn) throw new Error('浏览器未能保存登录状态，请重试');
+          } catch (error) {
+            if (reviewIdentity.open && reviewEndpoint(true) === endpoint) setReviewIdentityStatus(error.message, true);
           } finally {
             reviewPending = false;
+            setReviewIdentityBusy(false);
+            if (signedIn) resumeReview();
           }
         });
-        reviewPassword.addEventListener('keydown', function(event) {
-          if (event.key !== 'Enter') return;
+        reviewGuestOption.addEventListener('click', function() { setReviewIdentityStep(true); });
+        reviewAccountOption.addEventListener('click', function() { setReviewIdentityStep(false); });
+        reviewGuestFields.addEventListener('submit', function(event) {
           event.preventDefault();
-          submitReviewLogin();
-        });
-        function submitReviewGuest() {
           var nickname = reviewNickname.value.trim();
           if (!nickname) {
-            reviewStatus.textContent = '请输入游客昵称';
+            setReviewIdentityStatus('请输入用户名', true);
             reviewNickname.focus();
             return;
           }
-          sendReview({ action: 'guest', nickname: nickname });
-        }
-        reviewGuest.addEventListener('click', submitReviewGuest);
-        reviewNickname.addEventListener('keydown', function(event) {
-          if (event.key !== 'Enter' || event.isComposing) return;
+          void sendReview({ action: 'guest', nickname: nickname });
+        });
+        reviewIdentityClose.addEventListener('click', cancelReviewIdentity);
+        reviewIdentity.addEventListener('cancel', function(event) {
           event.preventDefault();
-          submitReviewGuest();
+          if (!reviewPending) cancelReviewIdentity();
         });
-        reviewAnchor.addEventListener('click', function() {
-          beginReview({ action: 'create' });
-        });
-        reviewUpgrade.addEventListener('click', function() {
-          reviewUpgrading = true;
-          showReviewIdentity();
-        });
-        reviewCancel.addEventListener('click', function() {
-          if (sharedReviewOperation) {
-            postShared('operation-result', {requestId: sharedReviewOperation.requestId, ok: false});
-            sharedReviewOperation = null;
-          }
-          if (!reviewUpgrading) {
-            setReviewDraft(null);
-            return;
-          }
-          dismissReviewUpgrade();
-        });
+        reviewAnchor.addEventListener('click', function() { beginReview({ action: 'create' }); });
+        reviewCancel.addEventListener('click', function() { setReviewDraft(null); });
         reviewControls.addEventListener('submit', function(event) {
           event.preventDefault();
           if (reviewDraft && reviewNote.value.trim()) {
-            sendReview(Object.assign({}, reviewDraft, { note: reviewNote.value }));
+            void sendReview(Object.assign({}, reviewDraft, { note: reviewNote.value }));
           }
         });
         async function pollReview() {
-          try {
-            if (!reviewPending && !document.hidden) await refreshReview();
-          } catch (error) {
-            if (!reviewRevision) reviewStatus.textContent = error.message;
-          }
+          await syncReview();
           setTimeout(pollReview, 5000);
         }
-        var desktopTicket = new URLSearchParams(location.hash.slice(1)).get('review_ticket');
-        if (desktopTicket) {
-          var cleanUrl = new URL(location.href);
-          cleanUrl.hash = '';
-          history.replaceState(null, '', cleanUrl);
-          setCommentPanelOpen(true);
-          try {
-            var saved = JSON.parse(localStorage.getItem(reviewIntentKey) || 'null');
-            localStorage.removeItem(reviewIntentKey);
-            if (saved && saved.body && saved.expires > Date.now()) reviewIntent = saved;
-          } catch (_) {}
-          sendReview({ action: 'desktopFinish', ticket: desktopTicket }).then(pollReview);
-        } else {
-          pollReview();
-        }
+        document.addEventListener('visibilitychange', function() {
+          if (!document.hidden) void syncReview();
+        });
+        window.addEventListener('hashchange', function() {
+          captureDesktopTicket();
+          if (desktopTicket) void syncReview();
+        });
+        setTimeout(pollReview, 5000);
       }
     })();
   </script>

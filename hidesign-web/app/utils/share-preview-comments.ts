@@ -13,7 +13,7 @@ export function buildShareCommentSelection() {
   return style + script;
 }
 
-export function makeShareCommentDocument(identityCss: string) {
+export function makeShareCommentDocument() {
   const token = randomUUID();
   const html = buildPreviewCommentDocument('', '分享预览', {
     token, channelName: 'share-preview-comments', filePath: '', sharePreview: true, parentToolbar: true,
@@ -59,7 +59,6 @@ export function makeShareCommentDocument(identityCss: string) {
   }, {
     overlayButtonCss: PREVIEW_OVERLAY_BUTTON_CSS,
     icons: PREVIEW_COMMENT_ICONS,
-    identityCss,
     scrollbarsScript: buildNativeScrollbarsScript(),
   });
   return { token, html, selectionBridge: buildShareCommentSelection() };

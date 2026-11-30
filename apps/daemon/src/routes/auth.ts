@@ -233,11 +233,18 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
     }
   });
 
+  app.get('/api/auth/share-review/desktop', requireLocalDaemonRequest, (_req, res) => {
+    const { baseUrl } = resolveHdwAddress(env);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ origin: new URL(baseUrl).origin });
+  });
+
   app.post('/api/auth/share-review/desktop', requireLocalDaemonRequest, async (req, res) => {
-    const { token, challenge, page } = (req.body ?? {}) as Partial<ShareReviewDesktopRequest>;
+    const { token, challenge, page, reference } = (req.body ?? {}) as Partial<ShareReviewDesktopRequest>;
     if (typeof token !== 'string' || !/^[a-z0-9]{20}$/i.test(token)
       || typeof challenge !== 'string' || !/^[\w-]{43}$/.test(challenge)
-      || typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) {
+      || typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1
+      || (reference !== undefined && (typeof reference !== 'string' || !/^[\w-]{1,200}$/.test(reference)))) {
       return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid share review handoff');
     }
     const session = getSsoCookie();
@@ -246,11 +253,14 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
     }
     const { baseUrl, pathPrefix } = resolveHdwAddress(env);
     const share = new URL(pathPrefix.replace(/\/$/, '') + '/share/' + token, baseUrl);
-    if (share.protocol !== 'https:' || share.origin !== new URL(baseUrl).origin) {
+    if ((share.protocol !== 'https:' && share.hostname !== '127.0.0.1')
+      || share.origin !== new URL(baseUrl).origin) {
       return sendApiError(res, 503, 'UPSTREAM_UNAVAILABLE', 'Share review is unavailable');
     }
     try {
-      const response = await fetch(share.href + '/review/desktop', {
+      const desktopReview = new URL(share.href + '/review/desktop');
+      if (reference !== undefined) desktopReview.searchParams.set('reference', reference);
+      const response = await fetch(desktopReview, {
         method: 'POST',
         headers: { ...hdwSessionHeaders(session), 'content-type': 'application/json' },
         body: JSON.stringify({ challenge }),
@@ -265,7 +275,8 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
       if (typeof ticket !== 'string' || !/^[\w-]{1,1024}\.[\w-]{43}$/.test(ticket)) {
         throw new Error('Invalid share review response');
       }
-      share.searchParams.set('page', String(page));
+      if (reference === undefined) share.searchParams.set('page', String(page));
+      else share.searchParams.set('reference', reference);
       share.hash = new URLSearchParams({ review_ticket: ticket }).toString();
       const payload: ShareReviewDesktopResponse = { returnUrl: share.href };
       res.setHeader('Cache-Control', 'no-store');

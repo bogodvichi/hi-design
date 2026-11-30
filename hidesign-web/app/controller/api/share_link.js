@@ -328,8 +328,7 @@ class ShareLinkController extends Controller {
     let html = await readPreviewTemplate(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'));
     html = this._replaceTemplateMarker(html, /\/\*LIVE_REVIEW\*\/false/, 'true');
     const { makeShareCommentDocument, COMMENT_POINTER_FACTORY } = require('../../utils/share-preview-comments.ts');
-    const identityCss = html.match(/\/\* REVIEW_IDENTITY_CSS_START \*\/([\s\S]*?)\/\* REVIEW_IDENTITY_CSS_END \*\//)?.[1] || '';
-    html = this._replaceTemplateMarker(html, /\/\*SHARED_COMMENTS\*\/null/, scriptJson(makeShareCommentDocument(identityCss)));
+    html = this._replaceTemplateMarker(html, /\/\*SHARED_COMMENTS\*\/null/, scriptJson(makeShareCommentDocument()));
     html = this._replaceTemplateMarker(html, /\/\*SHARE_COMMENT_POINTER\*\/null/, COMMENT_POINTER_FACTORY);
     const sharedFiles = new Set(files.map(file => file.filePath));
     const sharedComments = comments.filter(comment => comment && sharedFiles.has(comment.filePath));
@@ -529,10 +528,12 @@ class ShareLinkController extends Controller {
         entryMap.set(entry.path, entry);
       }
 
-      // 4. Rebuild the public tree with prepared HTML at the original page paths.
+      // 4. Keep the published version separate from trees used by earlier shares.
+      const bundle = 'share-' + crypto.createHash('sha256')
+        .update(JSON.stringify([ workspaceId, projectId, versionRow.id ])).digest('hex');
       const preparedPrefix = workspaceOverviewPreparedHtmlPath('');
       const staticEntries = entries.filter(entry => !entry.path.startsWith(preparedPrefix));
-      await this._rebuildStaticProject(projectId, staticEntries, entryMap);
+      await this._rebuildStaticProject(bundle, staticEntries, entryMap);
 
       const htmlEntries = staticEntries.filter(e => /\.html?$/i.test(e.path));
       if (htmlEntries.length === 0) {
@@ -547,7 +548,7 @@ class ShareLinkController extends Controller {
         htmlFiles.push({
           name,
           filePath: entry.path,
-          url: this._staticProjectUrl(projectId, entry.path),
+          url: this._staticProjectUrl(bundle, entry.path),
           home,
         });
       }
@@ -713,9 +714,10 @@ class ShareLinkController extends Controller {
     try {
       const k = this.getKnex();
       if (isOverview) ctx.set('Cache-Control', 'no-store');
-      const row = await k('share_links').where(isOverview
-        ? { workspace_id: ctx.query.workspace_id, project_id: null }
-        : { project_id: projectId }).first();
+      const row = await k('share_links').where({
+        workspace_id: ctx.query.workspace_id,
+        project_id: isOverview ? null : projectId,
+      }).first();
 
       if (!row) {
         ctx.body = ok(null);

@@ -18,11 +18,15 @@ export interface ShareReviewDesktopRequest {
   token: string;
   challenge: string;
   page: number;
+  reference?: string;
 }
 
 export interface ShareReviewDesktopResponse {
   returnUrl: string;
 }
+
+// The browser discovers the running desktop through this loopback endpoint.
+export const SHARE_REVIEW_LOOPBACK = 'http://127.0.0.1:47658/hdw-share-review';
 
 /** Successful response from `POST /api/auth/login`. */
 export interface LoginResponse {

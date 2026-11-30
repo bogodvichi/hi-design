@@ -5,7 +5,7 @@ const Controller = require('egg').Controller;
 const crypto = require('node:crypto');
 const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
-const { verifyReviewPassword } = require('../../utils/share-review-oa');
+const { ReviewOaError, verifyReviewPassword } = require('../../utils/share-review-oa');
 const { normalizePreviewCommentPageAnchor, normalizePreviewCommentInteractionSteps } =
   require('../../../../packages/contracts/src/api/comments.ts');
 
@@ -14,6 +14,21 @@ const VALID_STATUSES = new Set(['open', 'resolved', 'archived']);
 const reviewScopes = new Map();
 const loginAttempts = new Map();
 const HANDOFF_CODE = /^[A-Za-z0-9_-]{43}$/;
+const LOCAL_REVIEW_ORIGIN = 'http://127.0.0.1:7002';
+
+function isShareReviewOrigin(origin) {
+  return /^https:\/\//i.test(origin) || origin === LOCAL_REVIEW_ORIGIN;
+}
+
+function isReviewPasswordLoginAvailable(ctx, env) {
+  const configured = process.env.HDW_SHARE_ACCOUNT_LOGIN_ENABLED;
+  if (configured === 'false') return false;
+  const origin = ctx.method === 'GET' ? ctx.origin : ctx.get('origin');
+  const remoteAddress = ctx.req?.socket?.remoteAddress;
+  if (env === 'local' && origin === LOCAL_REVIEW_ORIGIN && ctx.origin === LOCAL_REVIEW_ORIGIN
+    && ['127.0.0.1', '::ffff:127.0.0.1', '::1'].includes(remoteAddress)) return true;
+  return configured === 'true' && (ctx.method === 'GET' || /^https:\/\//i.test(origin));
+}
 
 function reviewHandoffHash(value) {
   return crypto.createHash('sha256').update(value).digest('base64url');
@@ -67,7 +82,8 @@ class CommentController extends Controller {
     const { challenge } = ctx.request.body || {};
     if (!HANDOFF_CODE.test(typeof challenge === 'string' ? challenge : '')) ctx.throw(400, 'INVALID_CHALLENGE');
     const payload = Buffer.from(JSON.stringify({
-      link: ctx.state.reviewLink.id, username: ctx.state.reviewActor.username,
+      link: ctx.state.reviewLink.id, reference: ctx.state.overviewReview && ctx.query.reference,
+      username: ctx.state.reviewActor.username,
       challenge, expires: Date.now() + 90 * 1000,
     })).toString('base64url');
     const signature = handoffSignature(payload);
@@ -124,17 +140,30 @@ class CommentController extends Controller {
     const { ctx } = this;
     const link = ctx.state.reviewLink;
     const overview = ctx.state.overviewReview;
+    const reviewReadOnly = ctx.state.reviewReadOnly === true;
+    const { action, nickname, id, filePath, note, position, selector, elementId, label, htmlHint } = ctx.request.body || {};
+    if (ctx.method === 'POST' && action === 'logout') {
+      ctx.append('Set-Cookie', 'hdw_review_account=; Max-Age=0; HttpOnly; SameSite=Strict; Secure');
+      this.setReviewChallenge('', 0);
+      this.setReviewPreference('signed-out');
+      ctx.body = { ok: true };
+      return;
+    }
     ctx.params.teamId = link.workspace_id;
     ctx.params.projectId = overview?.projectId ?? link.project_id;
-    const account = this.reviewAccount(link);
-    const guest = this.reviewGuest(link);
-    const actor = ctx.state.reviewActor
-      || (account && await ctx.state.findReviewActor(account))
-      || guest;
+    const preference = ctx.cookies?.get('hdw_review_preference', { signed: false });
+    const account = reviewReadOnly ? null : this.reviewAccount(link);
+    const guest = reviewReadOnly ? null : this.reviewGuest(link);
+    const actor = (account && await ctx.state.findReviewActor(account))
+      || (preference !== 'signed-out' && preference !== 'guest' && ctx.state.reviewActor)
+      || (preference !== 'signed-out' && guest);
+    const mayUseDesktopAutomatically = preference !== 'signed-out' && preference !== 'guest'
+      && !(preference === 'account' && account)
+      && !(guest && !account && !ctx.state.reviewActor);
     const authoredByActor = (memberId, username) => Boolean(actor && (
       memberId === actor.id || (actor.username && username === actor.username)
     ));
-    const authoredByGuest = memberId => Boolean(guest && memberId === guest.id);
+    const authoredByGuest = memberId => Boolean(actor && guest && memberId === guest.id);
     const scope = { team_id: ctx.params.teamId, project_id: ctx.params.projectId };
     const published = overview ? { filePaths: new Set([overview.filePath]), snapshotIds: new Set() } : await reviewScope(link.html_digest);
     if (!published) ctx.throw(404, 'SHARE_CONTENT_NOT_FOUND');
@@ -161,6 +190,7 @@ class CommentController extends Controller {
         }
       }
       const avatarUrl = await this.reviewAvatar(actor?.username);
+      const reviewLoginAvailable = !reviewReadOnly && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32;
       ctx.body = {
         comments: comments.map(comment => ({
           id: comment.id, memberId: comment.memberId, displayName: comment.displayName,
@@ -186,38 +216,43 @@ class CommentController extends Controller {
         actor: actor ? { id: actor.id, displayName: actor.displayName, isGuest: !actor.username,
           avatarUrl,
           canModerate: Boolean(actor.canModerate) } : null,
-        guestAvailable: Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
-        accountLoginAvailable: process.env.HDW_SHARE_ACCOUNT_LOGIN_ENABLED === 'true'
-          && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
-        desktopLoginAvailable: !overview && Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') >= 32,
+        reviewReadOnly,
+        guestAvailable: reviewLoginAvailable,
+        accountLoginAvailable: reviewLoginAvailable && isReviewPasswordLoginAvailable(ctx, this.app?.config?.env),
+        desktopLoginAvailable: reviewLoginAvailable,
+        autoDesktopLoginAvailable: reviewLoginAvailable && mayUseDesktopAutomatically,
       };
       return;
     }
 
-    const { action, nickname, id, filePath, note, position, selector, elementId, label, htmlHint } = ctx.request.body || {};
     if (action === 'desktopStart' || action === 'desktopFinish') {
-      if (overview) ctx.throw(403, 'REVIEW_HANDOFF_UNAVAILABLE');
-      if (!/^https:\/\//i.test(ctx.get('origin')) || !handoffSignature('')) ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
+      const automatic = ctx.request.body.automatic === true;
+      if (!isShareReviewOrigin(ctx.get('origin')) || !handoffSignature('')) ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
+      if (automatic && !mayUseDesktopAutomatically) ctx.throw(409, 'REVIEW_IDENTITY_ALREADY_SELECTED');
       if (action === 'desktopStart') {
         const verifier = crypto.randomBytes(32).toString('base64url');
-        this.setReviewChallenge(verifier, 180);
-        ctx.body = { challenge: reviewHandoffHash(verifier) };
+        const challenge = reviewHandoffHash(verifier);
+        this.setReviewChallenge(verifier, 180, automatic ? challenge : undefined);
+        ctx.body = { challenge };
         return;
       }
-      const verifier = ctx.cookies.get('hdw_review_challenge', { signed: false }) || '';
       const ticket = ctx.request.body.ticket;
       const match = /^([\w-]{1,1024})\.([\w-]{43})$/.exec(typeof ticket === 'string' ? ticket : '');
-      if (!HANDOFF_CODE.test(verifier) || !match
-        || !crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(handoffSignature(match[1])))) {
+      if (!match || !crypto.timingSafeEqual(Buffer.from(match[2]), Buffer.from(handoffSignature(match[1])))) {
         ctx.throw(401, 'INVALID_HANDOFF');
       }
       const handoff = JSON.parse(Buffer.from(match[1], 'base64url').toString());
-      if (handoff.link !== link.id || handoff.expires <= Date.now() || handoff.challenge !== reviewHandoffHash(verifier)) {
+      if (!HANDOFF_CODE.test(handoff.challenge)) ctx.throw(401, 'INVALID_HANDOFF');
+      const challengeKey = automatic ? handoff.challenge : undefined;
+      const verifier = ctx.cookies.get(this.reviewChallengeCookie(challengeKey), { signed: false }) || '';
+      if (handoff.link !== link.id || handoff.reference !== (overview && ctx.query.reference)
+        || !HANDOFF_CODE.test(verifier) || handoff.expires <= Date.now() || handoff.challenge !== reviewHandoffHash(verifier)) {
         ctx.throw(401, 'INVALID_HANDOFF');
       }
-      this.setReviewChallenge('', 0);
+      this.setReviewChallenge('', 0, challengeKey);
       if (!await ctx.state.findReviewActor(handoff.username)) ctx.throw(403, 'SHARE_ACCESS_DENIED');
       this.reviewAccount(link, handoff.username);
+      this.setReviewPreference('');
       ctx.body = { ok: true };
       return;
     }
@@ -226,8 +261,8 @@ class CommentController extends Controller {
       const username = typeof credentials.username === 'string' ? credentials.username.trim().toLowerCase() : '';
       const password = credentials.password;
       delete credentials.password;
-      if (process.env.HDW_SHARE_ACCOUNT_LOGIN_ENABLED !== 'true'
-        || !/^https:\/\//i.test(ctx.get('origin')) || Buffer.byteLength(process.env.HDW_SHARE_REVIEW_SECRET || '') < 32) {
+      if (!isReviewPasswordLoginAvailable(ctx, this.app?.config?.env)
+        || !handoffSignature('')) {
         ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
       }
       if (!/^[a-z0-9._-]{2,100}$/.test(username) || typeof password !== 'string' || !password || password.length > 117) {
@@ -239,19 +274,25 @@ class CommentController extends Controller {
       let verified;
       try {
         verified = await verifyReviewPassword(username, password);
-      } catch {
+      } catch (error) {
+        ctx.logger.warn('[share-review] OA account login failed (%s)',
+          error instanceof ReviewOaError ? error.stage : 'oa-request');
         ctx.throw(503, 'OA_LOGIN_UNAVAILABLE');
       }
       if (!verified) ctx.throw(401, 'INVALID_CREDENTIALS');
       if (!await ctx.state.findReviewActor(username)) ctx.throw(403, 'SHARE_ACCESS_DENIED');
       this.reviewAccount(link, username);
+      this.setReviewPreference('account');
       ctx.body = { ok: true };
       return;
     }
     if (action === 'guest') {
       const name = typeof nickname === 'string' ? nickname.trim() : '';
       if (!name || name.length > 60) ctx.throw(400, 'INVALID_NICKNAME');
-      if (!actor && !this.reviewGuest(link, name)) ctx.throw(503, 'GUEST_REVIEW_UNAVAILABLE');
+      if (!actor) {
+        if (guest?.displayName !== name && !this.reviewGuest(link, name)) ctx.throw(503, 'GUEST_REVIEW_UNAVAILABLE');
+        this.setReviewPreference('guest');
+      }
       ctx.body = { ok: true };
       return;
     }
@@ -321,8 +362,18 @@ class CommentController extends Controller {
     return this._knex;
   }
 
-  setReviewChallenge(value, age) {
-    this.ctx.append('Set-Cookie', `hdw_review_challenge=${value}; Max-Age=${age}; HttpOnly; SameSite=Strict; Secure`);
+  reviewChallengeCookie(challenge) {
+    return challenge ? 'hdw_review_challenge_' + challenge : 'hdw_review_challenge';
+  }
+
+  setReviewChallenge(value, age, challenge) {
+    this.ctx.append('Set-Cookie', `${this.reviewChallengeCookie(challenge)}=${value}; Max-Age=${age}; HttpOnly; SameSite=Strict; Secure`);
+  }
+
+  setReviewPreference(value) {
+    const secure = this.ctx.secure || this.ctx.get('origin').startsWith('https://') ? '; Secure' : '';
+    const expiry = value ? '' : '; Max-Age=0';
+    this.ctx.append('Set-Cookie', `hdw_review_preference=${value}${expiry}; HttpOnly; SameSite=Strict${secure}`);
   }
 
   _avatarUrl(digest) {

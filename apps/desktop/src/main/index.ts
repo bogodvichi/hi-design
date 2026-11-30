@@ -45,6 +45,7 @@ import { createDesktopRuntime, resolveDesktopIconPath, type DesktopRuntime } fro
 import { installWindowsDevTaskbar } from "./windows-dev-taskbar.js";
 import { dispatchInviteDeeplink, registerInviteDeeplink } from "./invite-deeplink.js";
 import { focusDesktopForDeeplink } from "./deeplink-focus.js";
+import { startShareReviewBridge } from "./share-review-bridge.js";
 import { setUpDesktopCrashReporter, writeDesktopGpuInfo } from "./crash-diagnostics.js";
 import { beginDesktopSession, clearReportedCrash, endDesktopSessionCleanly, markDesktopSessionRunning } from "./session-lifecycle.js";
 import {
@@ -845,6 +846,7 @@ export async function runDesktopMain(
   let disposeMenu: () => void = () => undefined;
   let updateScheduler: DesktopUpdaterScheduler | null = null;
   let removeDiagnosticsIpc: () => void = () => undefined;
+  let shareReviewBridge: ReturnType<typeof startShareReviewBridge> | undefined;
   let ipcServer: JsonIpcServerHandle | null = null;
   let shuttingDown = false;
   let pendingUpdateDialogRequest = false;
@@ -899,6 +901,7 @@ export async function runDesktopMain(
     updateScheduler?.stop("shutdown");
     disposeMenu();
     removeDiagnosticsIpc();
+    shareReviewBridge?.close();
     await ipcServer?.close().catch(() => undefined);
     await desktop?.close().catch(() => undefined);
     // Mark the session clean only AFTER teardown actually completed, right
@@ -1029,6 +1032,10 @@ export async function runDesktopMain(
   });
 
   const discoverDaemonBaseUrl = resolveDaemonBaseUrl(runtime, options);
+  shareReviewBridge = startShareReviewBridge({
+    resolveDaemonBaseUrl: discoverDaemonBaseUrl,
+    onError: (error) => console.warn("[open-design desktop] share review bridge unavailable", error.message),
+  });
   // Report each abnormal exit of a prior run now that the daemon is up to relay
   // it (best-effort; the events carry no user content). Each is dropped from the
   // queue only once the daemon acks it, so a failed report is retried next launch.

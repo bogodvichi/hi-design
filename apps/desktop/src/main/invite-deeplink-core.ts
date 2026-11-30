@@ -211,8 +211,11 @@ function parseShareReviewDeeplink(url: string): ShareReviewDesktopRequest | null
     const token = parsed.searchParams.get("token") ?? "";
     const challenge = parsed.searchParams.get("challenge") ?? "";
     const page = Number(parsed.searchParams.get("page"));
-    return /^[a-z0-9]{20}$/i.test(token) && /^[\w-]{43}$/.test(challenge)
-      && Number.isSafeInteger(page) && page >= 1 ? { token, challenge, page } : null;
+    const reference = parsed.searchParams.get("reference");
+    if (!/^[a-z0-9]{20}$/i.test(token) || !/^[\w-]{43}$/.test(challenge)
+      || !Number.isSafeInteger(page) || page < 1
+      || (reference !== null && !/^[\w-]{1,200}$/.test(reference))) return null;
+    return reference === null ? { token, challenge, page } : { token, challenge, page, reference };
   } catch {
     return null;
   }
