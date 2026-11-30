@@ -1551,6 +1551,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'squareScope.publishConfirmTitle': string;
   'squareScope.publishConfirmDesc': string;
   'squareScope.unpublishConfirmTitle': string;
+  'squareScope.unpublishConfirmAction': string;
+  'squareScope.unpublishConfirmBack': string;
   'squareScope.unpublishConfirmDesc': string;
   'squareScope.unpublishResourceConfirmDesc': string;
   'squareScope.deleteConfirmTitle': string;

@@ -11,7 +11,6 @@ import { AddSkillDialog } from './AddSkillDialog';
 import { AddMcpDialog } from './AddMcpDialog';
 import { CloudSkillList } from './CloudSkillList';
 import { CloudMcpList } from './CloudMcpList';
-import { createPortal } from 'react-dom';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import {
   DialogHeader,
@@ -20,6 +19,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@open-design/components';
+import { Modal } from './Modal';
 import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
 import { FolderCardMenu } from './FolderCardMenu';
@@ -573,61 +573,40 @@ function handleFolderClick(folder: PersonalFolderItem) {
        />
       </div>
       {showCreateGroup ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => onShowCreateGroupChange(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newSubFolder')}</h3>
-              <label className={styles.createLabel}>
-                {t('teamSpace.newFolderNameLabel')}
-                <input
-                  className={styles.createInput}
-                  value={newGroupName}
-                  disabled={creating}
-                  placeholder={t('teamSpace.newFolderNamePlaceholder')}
-                  onChange={(e) => { setNewGroupName(e.target.value); setCreateError(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleCreateGroup(); } }}
-                  autoFocus
-                />
-              </label>
-              {createError ? <p className={styles.roleError}>{createError}</p> : null}
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => onShowCreateGroupChange(false)} disabled={creating}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={handleCreateGroup} disabled={creating}>
-                  {t('teamSpace.createFolderBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          title={t('teamSpace.newSubFolder')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.createFolderBtn')}
+          busy={creating}
+          confirmDisabled={!newGroupName.trim()}
+          onCancel={() => onShowCreateGroupChange(false)}
+          onConfirm={handleCreateGroup}
+        >
+          <label className={styles.createLabel}>
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              className={styles.createInput}
+              value={newGroupName}
+              disabled={creating}
+              placeholder={t('teamSpace.newFolderNamePlaceholder')}
+              onChange={(event) => { setNewGroupName(event.target.value); setCreateError(null); }}
+            />
+          </label>
+          {createError ? <p className={styles.roleError}>{createError}</p> : null}
+        </Modal>
       ) : null}
       {removeTarget ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{t('personalFolders.deleteRootConfirmMsg', { name: removeTarget.folderName })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemoveGroup} disabled={removing}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-         </div>,
-         document.body,
-       )
-     ) : null}
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={t('personalFolders.deleteRootConfirmMsg', { name: removeTarget.folderName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={removing}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemoveGroup}
+        />
+      ) : null}
       {renameFolderTarget ? (
         <Dialog
           as="form"

@@ -1,0 +1,90 @@
+.modal {
+  box-sizing: border-box;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100dvh - 48px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text-strong);
+  box-shadow: var(--shadow-lg);
+  -webkit-app-region: no-drag;
+}
+
+.modal::backdrop {
+  background: color-mix(in srgb, #202020 42%, transparent);
+  -webkit-app-region: no-drag;
+}
+
+.small { width: 360px; }
+.medium { width: 480px; }
+.large { width: 560px; }
+
+.modal[open] {
+  display: flex;
+}
+
+.form {
+  box-sizing: border-box;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 24px;
+}
+
+.title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.body {
+  min-height: 0;
+  overflow-y: auto;
+  /* Keep keyboard focus outlines inside the scrollport. */
+  margin: -4px;
+  padding: 4px;
+}
+
+.description {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  align-self: flex-end;
+  display: grid;
+  flex-shrink: 0;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(80px, 1fr);
+  gap: 8px;
+  max-width: 100%;
+}
+
+.actions > button {
+  height: 36px;
+  border-radius: var(--radius-pill, 999px);
+  font-size: var(--font-size-14, 14px);
+}
+
+.actions > :global(.primary) {
+  --text-strong: #202020;
+  --text: #1b1b1b;
+  --bg: #fff;
+}
+
+@media (max-width: 559px) {
+  .form {
+    padding: 20px 18px;
+  }
+}
