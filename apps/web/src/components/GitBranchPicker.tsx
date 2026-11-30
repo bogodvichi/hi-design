@@ -398,6 +398,8 @@ export function GitBranchPicker({
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
   const panelOpen = open && !createOpen && !readOnly;
   const actionsPanelOpen = actionsOpen && showGitActions && Boolean(value);
+  const triggerControlsActions = readOnly && gitWorkspaceReady
+    && showGitActions && Boolean(value);
   const gitActionsBusy = actionsBusy;
 
   return (
@@ -411,10 +413,15 @@ export function GitBranchPicker({
         className={`git-branch-picker-trigger ${styles.trigger}`}
         data-testid="git-branch-trigger"
         data-composer-directory-trigger
-        aria-expanded={panelOpen}
+        aria-expanded={triggerControlsActions ? actionsPanelOpen : panelOpen}
         aria-label={t('homeGitBranch.trigger')}
         title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}
         onClick={() => {
+          if (triggerControlsActions) {
+            setOpen(false);
+            setActionsOpen(current => !current);
+            return;
+          }
           if (readOnly) return;
           setOpen((v) => !v);
         }}
@@ -439,7 +446,7 @@ export function GitBranchPicker({
         />
       </button>
 
-      {showGitActions && value ? (
+      {showGitActions && value && !triggerControlsActions ? (
         <button
           type="button"
           className={styles.more}

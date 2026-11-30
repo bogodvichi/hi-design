@@ -59,7 +59,7 @@ describe('GitBranchPicker', () => {
     expect(screen.getByTestId('git-branch-configure')).toBeTruthy();
   });
 
-  it('shows prompt actions for a locked active workspace from the more menu', async () => {
+  it('shows prompt actions for a locked active workspace from the trigger', async () => {
     const onPull = vi.fn();
     const onOpenCommit = vi.fn();
     const onPush = vi.fn();
@@ -95,8 +95,8 @@ describe('GitBranchPicker', () => {
       </I18nProvider>,
     );
 
-    expect(screen.getByTestId('git-branch-more')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    expect(screen.queryByTestId('git-branch-more')).toBeNull();
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
 
     const actionsPanel = screen.getByTestId('git-branch-actions-panel');
     expect(actionsPanel).toBeTruthy();
@@ -130,15 +130,15 @@ describe('GitBranchPicker', () => {
     fireEvent.click(screen.getByTestId('git-branch-commit'));
     expect(onOpenCommit).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-push'));
     expect(onPush).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-merge-request'));
     expect(onOpenMergeRequest).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-pull'));
     expect(onPull).toHaveBeenCalledTimes(1);
     expect(onChange).not.toHaveBeenCalled();
@@ -208,7 +208,7 @@ describe('GitBranchPicker', () => {
     );
 
     const { rerender } = render(renderPicker(false));
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     rerender(renderPicker(true));
 
     const actionIds = [

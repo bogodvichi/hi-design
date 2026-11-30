@@ -599,12 +599,14 @@ import {
   createBatchArchiveStream,
   createProjectFolder,
   decodeMultipartFilename,
+  activatePendingProjectGitWorktree,
   deleteProjectFile,
   assertSandboxProjectRootAvailable,
   deleteProjectFolder,
   detectEntryFile,
   ensureProject,
   ensureProjectSubdir,
+  hasGitWorktreeMetadata,
   isRunTouchedProjectFile,
   isSafeId,
   listFiles,
@@ -754,7 +756,10 @@ import { registerHikHikkeRoutes } from './routes/hik/_routes/hikke.js';
 import { registerHikIrdmsRoutes } from './routes/hik/_routes/irdms.js';
 import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
 import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
-import { registerSharedGitRepositoryRoutes } from './routes/git-repository-options.js';
+import {
+  ensurePulledProjectGitRepositoryOption,
+  registerSharedGitRepositoryRoutes,
+} from './routes/git-repository-options.js';
 import { registerGenuiRoutes } from './routes/genui.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
@@ -5053,12 +5058,32 @@ export async function startServer({
     resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
     settlePulledProjectGitWorktree: async (projectId) => {
       const project = getProject(db, projectId);
-      if (!project || !usesProjectGitWorktree(project.metadata)) return;
+      if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
+      // A pull must rebuild `.git` even while a fresh branch selection is
+      // still pending. Persist the activated state only after preparation
+      // succeeds so a failed attachment keeps the pull marked failed.
+      const settledMetadata = activatePendingProjectGitWorktree(
+        project.metadata,
+      );
       await settlePulledProjectGitWorktree({
-        metadata: project.metadata,
+        metadata: settledMetadata,
         projectId,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
+      });
+      if (settledMetadata !== project.metadata) {
+        // Activation is part of the pull sync, not a user content change.
+        updateProject(db, projectId, {
+          metadata: settledMetadata,
+          updatedAt: SYNC_KEEPS_UPDATED_AT,
+        });
+      }
+    },
+    ensurePulledGitRepositoryOption: async (projectId) => {
+      await ensurePulledProjectGitRepositoryOption({
+        db,
+        paths: { RUNTIME_DATA_DIR },
+        projectId,
       });
     },
     readMaterializedVersion: (projectId, scope) => {

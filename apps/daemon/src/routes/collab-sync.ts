@@ -228,6 +228,11 @@ export interface RegisterCollabSyncRoutesDeps {
    * committed: attach the task repository root as its Git workspace.
    */
   settlePulledProjectGitWorktree?: (projectId: string) => Promise<void>;
+  /**
+   * Best-effort registration of a bound Git branch when local repository
+   * options do not contain it. This runs only after Git-backed pull settlement.
+   */
+  ensurePulledGitRepositoryOption?: (projectId: string) => Promise<void>;
   /** Durable publication metadata used to restore public links after restart. */
   publicFilePublicationStore?: PublicFilePublicationStore;
   resolvePullDir?: (projectId: string) => string;
@@ -1030,7 +1035,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
  }
 
   interface PreparedPulledProjectRegistration {
-    existing: { name?: string | null } | null;
+    existing: { name?: string | null; metadata?: unknown } | null;
     fallbackName: string;
     manifest: PulledProjectManifest | null;
     runtime: ReturnType<typeof validateTaskRuntimeArchiveDeclaration> | null;
@@ -1073,6 +1078,35 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     };
   }
 
+  function pulledGitBranchSelection(
+    metadata?: ProjectMetadata | null,
+  ): { repositoryUrl: string; branch: string } | null {
+    const selection = metadata?.defaultGitBranch;
+    const repositoryUrl = selection?.repositoryUrl?.trim() ?? '';
+    const branch = selection?.branch?.trim() ?? '';
+    return repositoryUrl && branch ? { repositoryUrl, branch } : null;
+  }
+
+  function preservePulledProjectGitBranch(
+    previousMetadata: ProjectMetadata | undefined,
+    pulledMetadata: ProjectMetadata,
+  ): ProjectMetadata {
+    const previousSelection = pulledGitBranchSelection(previousMetadata);
+    if (!previousSelection) return pulledMetadata;
+    // The bound task branch is immutable after Git workspace activation. A
+    // catalog payload can lag that local binding, especially after a fresh
+    // daemon has no matching repository option yet.
+    return { ...pulledMetadata, defaultGitBranch: previousSelection };
+  }
+
+  function preserveGitBranchOnly(
+    metadata: ProjectMetadata | undefined,
+  ): ProjectMetadata | undefined {
+    const selection = pulledGitBranchSelection(metadata);
+    if (!selection) return undefined;
+    return { defaultGitBranch: selection } as ProjectMetadata;
+  }
+
   /**
    * Register/refresh the local project record for a just-pulled shared
    * project. This function is deliberately synchronous: a scoped caller does
@@ -1088,19 +1122,23 @@ const readManifest = deps.readManifest ?? readProjectManifest;
   ): boolean {
     if (!prepared || !projectStore) return false;
     const { existing, fallbackName, manifest, runtime, now, projectId } = prepared;
+    const previousMetadata = existing?.metadata as ProjectMetadata | undefined;
     const metadata = runtime ? {
       ...teamProject?.metadata,
       kind: teamProject?.metadata?.kind ?? 'prototype',
       runtimeDependencies: runtime.dependencies,
       ...(runtime.applicationPreviewVersion === 1 ? { applicationPreviewVersion: 1 as const } : {}),
     } : teamProject?.metadata;
+    const preservedMetadata = metadata
+      ? preservePulledProjectGitBranch(previousMetadata, metadata)
+      : preserveGitBranchOnly(previousMetadata);
    const input = {
      id: projectId,
      ...(teamProject?.resourceId ? { resourceHubResourceId: teamProject.resourceId } : {}),
      name: cleanPulledProjectName(teamProject?.name) ?? fallbackName,
      skillId: teamProject?.skillId ?? manifest?.skillId ?? null,
      designSystemId: teamProject?.designSystemId ?? manifest?.designSystemId ?? null,
-     ...(metadata ? { metadata } : {}),
+     ...(preservedMetadata ? { metadata: preservedMetadata } : {}),
      createdAt: typeof teamProject?.createdAt === 'number'
        ? teamProject.createdAt
        : typeof manifest?.createdAt === 'number'
@@ -1165,6 +1203,15 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     // pull lands real hub content (the recvqzaDvUU6B3 fresh-install wipe
     // guard — see collab/shared-project-placeholder.ts).
     markSharedProjectPlaceholder?.(projectId, true);
+  }
+
+  async function settlePulledProjectGit(projectId: string): Promise<void> {
+    await deps.settlePulledProjectGitWorktree?.(projectId);
+    try {
+      await deps.ensurePulledGitRepositoryOption?.(projectId);
+    } catch (error) {
+      console.warn('[od] failed to ensure pulled Git repository option:', error);
+    }
   }
 
   function ensureTeamBoundSharedProjectPlaceholder(
@@ -1878,7 +1925,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             });
             reportAuthorizedPullTiming('promotion-done', 'pulled');
             localRecordChanged = result.localRecordChanged;
-            await deps.settlePulledProjectGitWorktree?.(projectId);
+            await settlePulledProjectGit(projectId);
           } catch (error) {
             if (promotionStarted) {
               reportAuthorizedPullTiming('promotion-done', 'failed');
@@ -2156,9 +2203,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         }
       }
       try {
-        await deps.settlePulledProjectGitWorktree?.(projectId);
+        await settlePulledProjectGit(projectId);
       } catch (error) {
         console.warn('[od] failed to settle pulled project git worktree:', error);
+        return complete({ status: 'register_failed' });
       }
       // The pull already materialized new bytes on disk at this point —
       // notify now rather than relying on the project's chokidar watcher,

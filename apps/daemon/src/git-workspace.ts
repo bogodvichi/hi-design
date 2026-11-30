@@ -12,6 +12,8 @@ import type {
 } from '@open-design/contracts';
 
 import {
+  activatePendingProjectGitWorktree,
+  hasGitWorktreeMetadata,
   isSafeId,
   resolveProjectDir,
   resolveProjectWorktreeRoot,
@@ -53,6 +55,10 @@ export interface PrepareProjectGitWorktreeInput {
   projectId: string;
   projectsRoot: string;
   dataDir: string;
+  /** Set only by cloud-pull settlement, after deliverables have materialized. */
+  allowExistingPulledFiles?: boolean;
+  /** Prefer the remote feature/hd_* branch when rebuilding a pulled task. */
+  preferRemoteTaskBranch?: boolean;
 }
 
 export interface PrepareProjectGitWorktreeResult {
@@ -169,6 +175,7 @@ export function renderProjectGitWorktreeHint(
     `Your current working directory is the task repository root for project ${JSON.stringify(projectId)}.`,
     'When this is a repository task, the repository\'s existing directory structure is the baseline to continue and extend. Inspect the selected-branch reference checkout first, identify its language/framework/layout conventions, and place new or modified deliverables in the directory the repository already uses for that kind of file.',
     'Do not impose a parallel output structure or dump generated outputs into the task root merely because it is the writable root. Augment the existing source, app, pages, components, assets, docs, scripts, tests, and generated-output directories. Create a new directory only when it follows an established repository pattern or no suitable existing location exists. Use the task root only for a standalone preview, a repository-root file, or when no suitable existing convention exists.',
+    'When a new deliverable references an existing repository resource such as an image, font, icon, stylesheet, script, or data/config file, copy that resource into the task worktree at the relative path required by the deliverable. Preserve or consistently update relative references so they resolve inside the task output for platform preview; do not point only to the read-only reference checkout or another path outside the task directory.',
     'Write every user-facing deliverable in this directory or one of its subdirectories.',
     'This includes assets, generated media, reports, source files, and intermediate outputs. Never write deliverables to a parent directory or a sibling task.',
     'The only reserved paths are daemon-owned Git metadata in .git and local snapshots in .file-versions; neither is a deliverable location.',
@@ -309,6 +316,40 @@ async function fetchObjectCacheBranch(
   }
 }
 
+/**
+ * A feature/hd_* branch is generated per task and may not have been pushed
+ * yet. Its absence is expected; network or permission failures still fail the
+ * explicit Git operation.
+ */
+async function fetchOptionalObjectCacheBranch(
+  cachePath: string,
+  branch: string,
+): Promise<boolean> {
+  try {
+    await runGit(
+      [
+        'fetch',
+        '--no-tags',
+        'origin',
+        `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+      ],
+      cachePath,
+      GIT_CLONE_TIMEOUT_MS,
+    );
+    return gitSucceeds(
+      ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`],
+      cachePath,
+    );
+  } catch (error) {
+    if (/couldn't find remote ref refs\/heads\/|selected git branch does not exist/iu.test(
+      (error as Error).message,
+    )) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 async function worktreeGitDir(worktreeRoot: string): Promise<string> {
   const adminPath = path.join(worktreeRoot, '.git');
   const adminStat = await stat(adminPath);
@@ -343,7 +384,8 @@ async function ensureGitObjectCache(
   repositoryUrl: string,
   branch: string,
   dataDir: string,
-): Promise<string> {
+  taskBranch?: string,
+): Promise<{ cachePath: string; taskBranchExists: boolean }> {
   const cachePath = repositoryObjectCachePath(dataDir, repositoryUrl);
   return await withGitObjectCacheOperation(cachePath, async () => {
     const cacheRoot = path.join(dataDir, GIT_OBJECT_CACHE_DIR_NAME);
@@ -366,7 +408,10 @@ async function ensureGitObjectCache(
         if (!await hasBranch(cachePath, branch)) {
           throw new Error(`selected git branch does not exist: ${branch}`);
         }
-        return cachePath;
+        const taskBranchExists = taskBranch
+          ? await fetchOptionalObjectCacheBranch(cachePath, taskBranch)
+          : false;
+        return { cachePath, taskBranchExists };
       }
     }
 
@@ -395,8 +440,11 @@ async function ensureGitObjectCache(
       if (!await hasBranch(temporaryCachePath, branch)) {
         throw new Error(`selected git branch does not exist: ${branch}`);
       }
+      const taskBranchExists = taskBranch
+        ? await fetchOptionalObjectCacheBranch(temporaryCachePath, taskBranch)
+        : false;
       await rename(temporaryCachePath, cachePath);
-      return cachePath;
+      return { cachePath, taskBranchExists };
     } catch (error) {
       await rm(temporaryCachePath, { recursive: true, force: true })
         .catch(() => undefined);
@@ -413,6 +461,26 @@ async function hasOwnGitAdminPath(worktreeRoot: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
+}
+
+async function isUnmanagedProjectGitAdminPath(
+  worktreeRoot: string,
+  repositoryUrl: string,
+  branch: string,
+): Promise<boolean> {
+  if (!await hasOwnGitAdminPath(worktreeRoot)) return false;
+  if (!await gitSucceeds(['rev-parse', '--git-dir'], worktreeRoot)) return true;
+  const selectedBranch = await configuredValue(worktreeRoot, 'od.selectedBranch');
+  const configuredRepositoryUrl = await configuredValue(worktreeRoot, 'od.repositoryUrl');
+  // A valid repository with both markers is either exact or is rejected by
+  // the lock check in prepareProjectGitWorktree. An incomplete repository is
+  // a partially-created managed worktree and must be rebuilt on cloud pull.
+  return selectedBranch == null || configuredRepositoryUrl == null;
+}
+
+async function removeProjectGitAdminPath(worktreeRoot: string): Promise<void> {
+  await rm(path.join(worktreeRoot, '.git'), { recursive: true, force: true });
+  await rm(path.join(worktreeRoot, GIT_EMPTY_SPARSE_PATH), { force: true });
 }
 
 async function ensureProjectGitExcludeRules(worktreeRoot: string): Promise<void> {
@@ -830,7 +898,7 @@ export async function getSharedProjectGitContextCheckout(input: {
   const repositoryUrl = input.repositoryUrl.trim();
   const branch = input.branch.trim();
   if (!repositoryUrl || !branch) throw new Error('git context checkout requires repository and branch');
-  const cachePath = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir);
+  const { cachePath } = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir);
   const contextPath = contextCheckoutPath(input.dataDir, repositoryUrl, branch);
   return await withGitObjectCacheOperation(cachePath, async () => {
     if (await usableSharedContextCheckout(contextPath, repositoryUrl, branch)) {
@@ -877,7 +945,32 @@ async function createSparseTaskWorktree(
   rootExisted: boolean,
 ): Promise<PrepareProjectGitWorktreeResult> {
   const taskBranch = taskBranchFor(input.projectId);
-  const cachePath = await ensureGitObjectCache(repositoryUrl, branch, input.dataDir);
+  const {
+    cachePath,
+    taskBranchExists,
+  } = await ensureGitObjectCache(
+    repositoryUrl,
+    branch,
+    input.dataDir,
+    input.preferRemoteTaskBranch ? taskBranch : undefined,
+  );
+
+  let sourceRef = taskBranchExists
+    ? `origin/${taskBranch}`
+    : `origin/${branch}`;
+  const taskBranchCacheExists = await hasBranch(cachePath, taskBranch);
+  if (taskBranchCacheExists && taskBranchExists) {
+    // The cache branch can survive a removed or damaged task `.git`. Align it
+    // with the remote before the rebuilt worktree checks it out.
+    await runGit(
+      ['branch', '-f', taskBranch, `origin/${taskBranch}`],
+      cachePath,
+      GIT_CLONE_TIMEOUT_MS,
+    );
+  }
+  if (taskBranchCacheExists) {
+    sourceRef = `refs/heads/${taskBranch}`;
+  }
 
   await withGitObjectCacheOperation(cachePath, async () => {
     await runGit(
@@ -886,11 +979,11 @@ async function createSparseTaskWorktree(
         'add',
         '--no-checkout',
         ...(rootExisted ? ['--force'] : []),
-        '--track',
-        '-b',
-        taskBranch,
+        ...(taskBranchCacheExists
+          ? []
+          : ['--track', '-b', taskBranch]),
         worktreeRoot,
-        `origin/${branch}`,
+        sourceRef,
       ],
       cachePath,
       GIT_CLONE_TIMEOUT_MS,
@@ -906,7 +999,12 @@ async function createSparseTaskWorktree(
     );
     await runGit(['checkout', taskBranch], worktreeRoot);
     await runGit(
-      ['branch', '--set-upstream-to', `origin/${branch}`, taskBranch],
+      [
+        'branch',
+        '--set-upstream-to',
+        taskBranchExists ? `origin/${taskBranch}` : `origin/${branch}`,
+        taskBranch,
+      ],
       worktreeRoot,
     );
     await runGit(['config', '--worktree', 'od.repositoryUrl', repositoryUrl], worktreeRoot);
@@ -984,6 +1082,8 @@ export async function prepareProjectGitWorktree(
   );
 
   const rootStat = await stat(worktreeRoot).catch(() => null);
+  const hadGitAdminPath = rootStat?.isDirectory() === true
+    && await hasOwnGitAdminPath(worktreeRoot);
   if (rootStat?.isDirectory() && await hasOwnGitAdminPath(worktreeRoot)) {
     if (!await gitSucceeds(['rev-parse', '--git-dir'], worktreeRoot)) {
       throw new Error('task directory contains invalid git metadata');
@@ -1016,7 +1116,7 @@ export async function prepareProjectGitWorktree(
 
   const entries = rootStat?.isDirectory() ? await readdir(worktreeRoot) : [];
   const unmanaged = entries.filter((entry) => entry !== '.git' && entry !== '.file-versions');
-  if (unmanaged.length > 0) {
+  if (unmanaged.length > 0 && !input.allowExistingPulledFiles) {
     throw new Error(
       `task directory already contains files outside Git metadata: ${
         unmanaged.slice(0, 5).join(', ')
@@ -1024,14 +1124,85 @@ export async function prepareProjectGitWorktree(
     );
   }
   await mkdir(worktreeRoot, { recursive: true });
-  return createSparseTaskWorktree(
-    input,
-    worktreeRoot,
-    targetDir,
-    repositoryUrl,
-    branch,
-    rootStat?.isDirectory() === true,
-  );
+  const stagedEntries = new Map<string, string>();
+  let stageRoot: string | null = null;
+  if (unmanaged.length > 0) {
+    // A cloud pull materializes deliverables before the daemon can attach
+    // Git. Move only this pulled tree aside for the sparse worktree creation,
+    // then restore it as the task's initial output.
+    stageRoot = path.join(
+      path.dirname(worktreeRoot),
+      `.${input.projectId}.git-prepare-${randomUUID()}`,
+    );
+    await mkdir(stageRoot, { recursive: true });
+    try {
+      for (const entry of unmanaged) {
+        const stagedPath = path.join(stageRoot, entry);
+        await mkdir(path.dirname(stagedPath), { recursive: true });
+        await rename(path.join(worktreeRoot, entry), stagedPath);
+        stagedEntries.set(entry, stagedPath);
+      }
+    } catch (error) {
+      await rm(stageRoot, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  let restored = false;
+  try {
+    const result = await createSparseTaskWorktree(
+      input,
+      worktreeRoot,
+      targetDir,
+      repositoryUrl,
+      branch,
+      rootStat?.isDirectory() === true,
+    );
+    try {
+      for (const [entry, stagedPath] of stagedEntries) {
+        const restoredPath = path.join(worktreeRoot, entry);
+        await mkdir(path.dirname(restoredPath), { recursive: true });
+        await rename(stagedPath, restoredPath);
+      }
+      restored = true;
+      return result;
+    } finally {
+      if (!restored && stageRoot) {
+        // Keep unrecovered pull data in the sibling stage instead of deleting
+        // it. A later manual recovery can complete the attachment.
+        console.error(`Preserved staged pulled files at ${stageRoot}`);
+      }
+    }
+  } catch (error) {
+    if (!hadGitAdminPath) {
+      await removeProjectGitAdminPath(worktreeRoot).catch(() => undefined);
+      const onlyWorktreeCreatedRoot = !rootStat?.isDirectory();
+      if (onlyWorktreeCreatedRoot
+        && (await readdir(worktreeRoot)).length === 0) {
+        await rm(worktreeRoot, { force: true }).catch(() => undefined);
+      }
+    }
+    if (stagedEntries.size > 0) {
+      try {
+        for (const [entry, stagedPath] of stagedEntries) {
+          const restoredPath = path.join(worktreeRoot, entry);
+          await mkdir(path.dirname(restoredPath), { recursive: true });
+          await rename(stagedPath, restoredPath);
+        }
+        stagedEntries.clear();
+        await rm(stageRoot!, { recursive: true, force: true });
+      } catch (restoreError) {
+        console.error(`Preserved staged pulled files at ${stageRoot}`);
+        console.error('Failed to restore staged pulled files after git setup:', restoreError);
+      }
+    }
+    throw error;
+  } finally {
+    if (stageRoot && restored) {
+      await rm(stageRoot, { recursive: true, force: true });
+    }
+  }
+
 }
 
 /**
@@ -1505,15 +1676,15 @@ export async function activateProjectGitWorktreeSelection(
 }
 
 /**
- * Attach the Git-backed task root after cloud synchronization. Existing root
- * content is never migrated; managed preparation fails closed if it cannot
- * safely attach without touching unrelated files.
+ * Attach the Git-backed task root after cloud synchronization. Pulled
+ * deliverables stay in the task root and become the new worktree's first
+ * uncommitted output.
  */
 export async function settlePulledProjectGitWorktree(
   input: ProjectGitWorktreeInput,
 ): Promise<PrepareProjectGitWorktreeResult | null> {
-  if (!usesProjectGitWorktree(input.metadata)) return null;
-  const metadata = input.metadata!;
+  if (!hasGitWorktreeMetadata(input.metadata)) return null;
+  const metadata = activatePendingProjectGitWorktree(input.metadata)!;
   const worktreeRoot = resolveProjectWorktreeRoot(
     input.projectsRoot,
     input.projectId,
@@ -1521,11 +1692,24 @@ export async function settlePulledProjectGitWorktree(
   );
   const rootStat = await stat(worktreeRoot).catch(() => null);
   if (rootStat?.isDirectory()) {
-    if (await hasOwnGitAdminPath(worktreeRoot)) {
-      return prepareProjectGitWorktree(input);
+    if (
+      await hasOwnGitAdminPath(worktreeRoot)
+      && !await isUnmanagedProjectGitAdminPath(
+        worktreeRoot,
+        metadata.defaultGitBranch!.repositoryUrl.trim(),
+        metadata.defaultGitBranch!.branch.trim(),
+      )
+    ) {
+      return prepareProjectGitWorktree({ ...input, metadata });
     }
+    await removeProjectGitAdminPath(worktreeRoot).catch(() => undefined);
   }
-  return prepareProjectGitWorktree(input);
+  return prepareProjectGitWorktree({
+    ...input,
+    metadata,
+    allowExistingPulledFiles: true,
+    preferRemoteTaskBranch: true,
+  });
 }
 
 /**

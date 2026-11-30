@@ -2704,6 +2704,48 @@ describe('collab sync routes', () => {
     expect(notifyFilesChanged).not.toHaveBeenCalled();
   });
 
+  it('does not complete a Git-backed pull when its worktree settlement fails', async () => {
+    const store = fakeProjectStore();
+    const notifyFilesChanged = vi.fn();
+    const settlePulledProjectGitWorktree = vi.fn()
+      .mockRejectedValue(new Error('git worktree unavailable'));
+    const ensurePulledGitRepositoryOption = vi.fn();
+    const api = await startSyncServer(undefined, {
+      projectStore: store,
+      resolvePullDir: (projectId) => `/does/not/exist/${projectId}`,
+      notifyFilesChanged,
+      settlePulledProjectGitWorktree,
+      ensurePulledGitRepositoryOption,
+      resolveSharedProject: async (projectId) => ({
+        projectId,
+        ownerMemberId: 'wm-owner',
+        sharedAt: '2026-07-30T00:00:00.000Z',
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: {
+            repositoryUrl: 'https://gitlab.example.com/team/server.git',
+            branch: 'feature/pulled',
+            worktreeState: 'active',
+          },
+        },
+      }),
+    });
+
+    await runtime!.requestTeamShare('git-settle-failed', {
+      teamId: 'team-1',
+      memberId: 'wm-owner',
+      role: 'owner',
+      lifecycleState: 'active',
+      workspaceType: 'team',
+    });
+    const pull = await api.json('/api/projects/git-settle-failed/collab/pull', { method: 'POST' });
+    expect(pull.status).toBe(502);
+    expect(pull.body.error).toBe('TEAM_PROJECT_PULL_REGISTER_UNAVAILABLE');
+    expect(settlePulledProjectGitWorktree).toHaveBeenCalledWith('git-settle-failed');
+    expect(ensurePulledGitRepositoryOption).not.toHaveBeenCalled();
+    expect(notifyFilesChanged).not.toHaveBeenCalled();
+  });
+
   // recvqhwv6RPU1j: replacing the "共享项目" placeholder record with the real
   // project name happens only in the daemon DB (registerPulledProject). The
   // only post-pull signal used to be `file-changed`, which makes the web
