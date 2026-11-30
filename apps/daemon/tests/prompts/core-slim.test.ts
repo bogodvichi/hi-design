@@ -370,6 +370,8 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
       expect(prompt).toContain('data-od-page-id="detail"');
       expect(prompt).toContain('od:preview-page-change');
       expect(prompt).toContain('window.odShowPage(pageId)');
+      expect(prompt).toContain('framework applications such as Vue and React');
+      expect(prompt).toContain('aria-controls pointing to the stable ID of its role="tabpanel"');
     }
   });
 
