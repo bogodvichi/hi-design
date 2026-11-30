@@ -3718,6 +3718,7 @@ const handleMcpOpen = useCallback(() => {
       {isActive && !taskDraft ? <AppWashKineticGrid clipBottomTo=".home-hero" /> : null}
       <HomeHero
         taskDraft={taskDraft}
+        taskDraftWorkspaceId={taskDraftWorkspaceId}
         getResourceOrder={resourceOrder.get}
         workspaceContext={workspaceContext}
         defaultSelectedProject={defaultSelectedProject}

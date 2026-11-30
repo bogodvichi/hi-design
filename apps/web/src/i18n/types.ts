@@ -1954,6 +1954,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.recentEmpty': string;
   'homeWorkingDir.clear': string;
   'homeWorkingDir.stopProject': string;
+  'homeWorkingDir.switchProjectTitle': string;
+  'homeWorkingDir.switchProjectDescription': string;
+  'homeWorkingDir.switchProjectConfirm': string;
   'homeWorkingDir.searchProjects': string;
   'homeWorkingDir.newProject': string;
   'homeWorkingDir.spacesLoading': string;

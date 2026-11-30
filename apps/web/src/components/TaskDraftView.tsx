@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
@@ -16,6 +16,25 @@ interface Props {
 /** A task conversation frame with no persisted task or project-owned reads. */
 export function TaskDraftView({ workspaceName, onBack, children }: Props) {
   const t = useT();
+  const [destinationName, setDestinationName] = useState<string | null>(null);
+  useEffect(() => {
+    function syncDestinationName() {
+      try {
+        const raw = localStorage.getItem('od:home-folder-context');
+        const destination = raw ? JSON.parse(raw) as { workspaceName?: string } : null;
+        setDestinationName(destination?.workspaceName?.trim() || null);
+      } catch {
+        setDestinationName(null);
+      }
+    }
+    syncDestinationName();
+    window.addEventListener('od:folder-context-changed', syncDestinationName);
+    window.addEventListener('storage', syncDestinationName);
+    return () => {
+      window.removeEventListener('od:folder-context-changed', syncDestinationName);
+      window.removeEventListener('storage', syncDestinationName);
+    };
+  }, []);
   const [beforeName, afterName] = t('chat.workspaceWelcome').split('{name}');
   return (
     <div className="app" data-testid="task-draft-view">
@@ -41,7 +60,7 @@ export function TaskDraftView({ workspaceName, onBack, children }: Props) {
                 <div className={chatStyles.emptyWelcomeContent}>
                   <img className={chatStyles.emptyWelcomeMark} src="/hidesign-task-welcome.svg" width={56} height={56} alt="HiDesign" draggable={false} />
                   <p className={chatStyles.emptyWelcomeText}>
-                    {beforeName}<span className={chatStyles.emptyWelcomeProjectName}>{workspaceName}</span>{afterName}
+                    {beforeName}<span className={chatStyles.emptyWelcomeProjectName}>{destinationName ?? workspaceName}</span>{afterName}
                   </p>
                 </div>
               </div>
