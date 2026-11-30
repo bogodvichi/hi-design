@@ -59,7 +59,44 @@ describe('GitBranchPicker', () => {
     expect(screen.getByTestId('git-branch-configure')).toBeTruthy();
   });
 
-  it('shows prompt actions for a locked active workspace from the more menu', async () => {
+  it('shows the bound branch as a selected option without persisting it', async () => {
+    const onChange = vi.fn();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/git/repository-options') {
+        return Response.json({ ok: true, options: [] });
+      }
+      if (url === '/api/hdw/api/team/team-1/git-refs') {
+        return Response.json({ code: 0, data: { git_refs: [] } });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <I18nProvider initial="zh-CN">
+        <GitBranchPicker
+          value={{
+            repositoryUrl: 'https://example.com/team/repo.git',
+            branch: 'feature/hd_task-bound',
+            gitRefId: '11d8be5b-88b3-4b41-9077-e294ccf3f1b2',
+          }}
+          teamId="team-1"
+          isTeamProject
+          onChange={onChange}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(await screen.findByTestId('git-branch-trigger'));
+    const selectedOption = await screen.findByTestId('git-branch-item');
+    expect(selectedOption.textContent).toContain('feature/hd_task-bound');
+    expect(selectedOption.getAttribute('aria-current')).toBe('true');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledWith('/api/git/repository-options', expect.anything());
+  });
+
+  it('shows prompt actions for a locked active workspace from the trigger', async () => {
     const onPull = vi.fn();
     const onOpenCommit = vi.fn();
     const onPush = vi.fn();
@@ -95,8 +132,8 @@ describe('GitBranchPicker', () => {
       </I18nProvider>,
     );
 
-    expect(screen.getByTestId('git-branch-more')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    expect(screen.queryByTestId('git-branch-more')).toBeNull();
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
 
     const actionsPanel = screen.getByTestId('git-branch-actions-panel');
     expect(actionsPanel).toBeTruthy();
@@ -130,15 +167,15 @@ describe('GitBranchPicker', () => {
     fireEvent.click(screen.getByTestId('git-branch-commit'));
     expect(onOpenCommit).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-push'));
     expect(onPush).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-merge-request'));
     expect(onOpenMergeRequest).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-pull'));
     expect(onPull).toHaveBeenCalledTimes(1);
     expect(onChange).not.toHaveBeenCalled();
@@ -208,7 +245,7 @@ describe('GitBranchPicker', () => {
     );
 
     const { rerender } = render(renderPicker(false));
-    fireEvent.click(screen.getByTestId('git-branch-more'));
+    fireEvent.click(screen.getByTestId('git-branch-trigger'));
     rerender(renderPicker(true));
 
     const actionIds = [

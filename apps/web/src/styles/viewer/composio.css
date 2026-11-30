@@ -313,7 +313,7 @@
 
 .present-overlay {
   --present-header-height: calc(40px + env(safe-area-inset-top, 0px));
-  --comment-side-dock-width: min(320px, 34vw);
+  --comment-side-dock-width: 320px;
   --comment-side-dock-rail-width: 42px;
   --comment-side-dock-stacked-height: 220px;
   --comment-side-dock-stacked-rail-height: 48px;
@@ -360,7 +360,7 @@
 }
 /* The 40px presentation controls share 20px icons. */
 .present-overlay .present-exit-btn > svg,
-.present-overlay .present-comment-toggle > svg {
+.present-comment-toggle > svg {
   width: 20px;
   height: 20px;
 }
@@ -369,7 +369,7 @@
   outline-offset: 2px;
 }
 /* Comment controls follow the exit control in the presentation toolbar. */
-.present-overlay .present-comment-toggle {
+.present-comment-toggle {
   min-width: 40px;
   height: 40px;
   padding: 0 8px;
@@ -382,30 +382,25 @@
   justify-content: center;
   cursor: pointer;
 }
-.present-overlay .present-comment-toggle:focus-visible {
+.present-comment-toggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .present-overlay .comment-side-dock {
   flex: 0 0 auto;
   z-index: 1002;
+  /* The translucent divider shares the panel surface behind it. */
+  background-color: var(--comment-panel-bg);
 }
 .present-overlay .comment-side-dock > .comment-side-panel {
   box-shadow: none;
 }
-@media (max-width: 720px) {
-  .present-overlay .comment-side-dock {
-    position: absolute;
-    top: var(--present-header-height);
-    right: 0;
-    bottom: 0;
-    height: auto;
-    width: min(var(--comment-side-dock-width), calc(100vw - 24px));
-    border-block-start: 1px solid var(--content-divider);
-  }
-  .present-overlay .comment-side-dock.collapsed {
-    width: var(--comment-side-dock-rail-width);
-  }
+.present-overlay.comment-preview-layer-side-dock-stacked {
+  flex-direction: column;
+}
+.present-overlay.comment-preview-layer-side-dock-stacked .comment-side-dock {
+  border-left: 0;
+  border-top: 1px solid var(--content-divider);
 }
 /* Momentary "Press Esc to exit" confirmation, centered near the top of the
    presented stage. Timed to unmount at ~3.6s from the host, so the keyframe

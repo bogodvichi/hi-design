@@ -651,11 +651,12 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} onClick={toggleDeliverablesFullscreen} />
             </PreviewHeader> : null}
             {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
+              fullscreen={deliverablesFullscreen}
               commentActionsTarget={deliverablesFullscreen ? fullscreenCommentActionsEl : overviewCommentActionsEl}
               onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
               onOpenSource={(taskId, name, file) => {
                 if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
-                void onOpenProject?.(taskId, file, {
+                return onOpenProject?.(taskId, file, {
                   name, workspaceId: teamId, workspaceMemberId: teamWorkspaceContext.workspaceMemberId,
                   authoritative: true, workspaceContext: teamWorkspaceContext,
                 });

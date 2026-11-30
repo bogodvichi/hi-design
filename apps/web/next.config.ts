@@ -177,7 +177,7 @@ const nextConfig: NextConfig = {
   // before packaging so source never ships inside an installer.
   productionBrowserSourceMaps: true,
   // Workspace development exports must track source edits without a dist rebuild.
-  transpilePackages: ['@open-design/components', '@open-design/host'],
+  transpilePackages: ['@open-design/components', '@open-design/host', '@open-design/preview-comments'],
   turbopack: {
     root: WORKSPACE_ROOT,
   },

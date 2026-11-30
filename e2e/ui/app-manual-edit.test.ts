@@ -1058,6 +1058,75 @@ test('[P1] powered WebGL HTML artifacts open through the isolated preview route'
   await expect(frame.getByTestId('powered-status')).toContainText(/isolated|not-isolated/);
 });
 
+test('[P1] design files and fullscreen preserve ordinary clicks and use the platform key to comment', async ({ page }) => {
+  await routeMockAgents(page);
+  const projectId = await createProjectViaApi(page, 'Preview comment shortcuts');
+  const fileName = 'comment-shortcuts.html';
+  await seedHtmlArtifact(page, projectId, fileName, `<!doctype html><html><body>
+    <main style="padding:100px 40px">
+      <button data-od-id="design-control" onclick="this.nextElementSibling.value++"><span>Design action</span></button>
+      <output id="design-result">0</output>
+      <button data-od-id="fullscreen-control" onclick="this.nextElementSibling.value++"><span>Fullscreen action</span></button>
+      <output id="fullscreen-result">0</output>
+    </main></body></html>`);
+  const conversationId = await latestConversationId(page, projectId);
+  const commentsPath = `/api/projects/${projectId}/conversations/${conversationId}/comments`;
+  await page.goto(`/projects/${projectId}/conversations/${conversationId}/files/${fileName}`);
+  await openDesignFile(page, fileName);
+
+  async function checkControl(frame: ReturnType<Page['frameLocator']>, label: string, surface: string) {
+    const control = frame.getByRole('button', { name: label }).locator('span');
+    const result = frame.locator(`#${surface}-result`);
+    const hint = frame.getByRole('tooltip');
+    const documentRoot = frame.locator('html');
+    await expect(documentRoot).toHaveAttribute('data-od-comment-picker', '');
+    const platform = await documentRoot.evaluate(() => {
+      const client = navigator as Navigator & { userAgentData?: { platform: string } };
+      return client.userAgentData?.platform || client.platform;
+    });
+    const key = platform.toLowerCase().startsWith('mac') ? '⌥ Option' : 'Alt';
+    await control.hover();
+    await expect(control).toHaveCSS('cursor', 'pointer');
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveText(`Hold ${key} to comment`);
+    await control.click();
+    await expect(result).toHaveText('1');
+    const composer = page.getByTestId('comment-popover');
+    await expect(composer).toBeHidden();
+
+    await page.keyboard.down('Alt');
+    try {
+      await expect(control).toHaveCSS('cursor', 'crosshair');
+      await expect(hint).toBeHidden();
+      await control.click({ modifiers: ['Alt'] });
+    } finally {
+      await page.keyboard.up('Alt');
+    }
+    await expect(result).toHaveText('1');
+    const note = `Comment on ${label}`;
+    await page.getByTestId('comment-popover-input').fill(note);
+    const saved = page.waitForResponse(response =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === commentsPath);
+    await composer.getByRole('button', { name: /^Comment$/ }).click();
+    const response = await saved;
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toMatchObject({ comment: { elementId: `${surface}-control`, note } });
+  }
+
+  const designToggle = page.getByTestId('chrome-comment-panel-toggle');
+  await designToggle.click();
+  await checkControl(artifactPreviewFrame(page), 'Design action', 'design');
+  await designToggle.click();
+
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Fullscreen preview', exact: true }).click();
+  const fullscreen = page.locator('.present-overlay:fullscreen');
+  await expect(fullscreen).toBeVisible();
+  await fullscreen.locator('.present-toolbar-reveal').hover();
+  await fullscreen.getByTestId('present-comment-toggle').click();
+  await checkControl(fullscreen.frameLocator('iframe[title="present"]'), 'Fullscreen action', 'fullscreen');
+});
+
 test('[P1] prototype comments stay on their page and reopen after reload', async ({ page }) => {
   await routeMockAgents(page);
   const projectId = await createEmptyProject(page, 'Prototype page comments');

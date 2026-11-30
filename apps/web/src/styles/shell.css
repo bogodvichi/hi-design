@@ -2533,7 +2533,7 @@ a.avatar-item:visited {
 .comment-side-composer {
   flex: 0 0 auto;
   padding: 12px var(--comment-panel-inset, 12px);
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--content-divider);
   background: var(--comment-panel-bg);
 }
 .pane {
