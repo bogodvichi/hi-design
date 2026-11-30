@@ -78,6 +78,7 @@ export type IconName =
   | 'orbit'
   | 'paint-bucket'
   | 'panel-left'
+  | 'sidebar-fold'
   | 'palette'
   | 'palette-filled'
   | 'pencil'
@@ -204,6 +205,7 @@ const REMIX_ICON: Partial<Record<IconName, string>> = {
   palette: 'palette-line',
   'palette-filled': 'palette-fill',
   'panel-left': 'side-bar-line',
+  'sidebar-fold': 'sidebar-fold-line',
   pencil: 'pencil-line',
   play: 'play-line',
   plus: 'add-line',

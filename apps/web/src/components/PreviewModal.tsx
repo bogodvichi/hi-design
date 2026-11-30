@@ -825,7 +825,7 @@ export function PreviewModal({
         className={`ds-modal${compact ? ' ds-modal--compact' : ''}${fullscreen ? ' ds-modal-fullscreen' : ''}`}
       >
         <PreviewHeader title={title} navigation={sidebar ? <PreviewHeaderButton
-          icon={sidebarOpen ? 'chevron-left' : 'panel-left'}
+          icon={sidebarOpen ? 'sidebar-fold' : 'panel-left'}
           label={t(sidebarOpen ? 'preview.hideSidebar' : 'preview.showSidebar', { label: sidebar.label })}
           aria-expanded={sidebarOpen}
           onClick={() => {

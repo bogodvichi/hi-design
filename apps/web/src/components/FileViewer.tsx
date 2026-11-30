@@ -17640,7 +17640,7 @@ async function openReviewListModal() {
       {workspaceActive && overviewComments?.actionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
           className={overviewComments.actionsTarget.closest('[data-preview-header]')
-            ? `${presentHeaderStyles.icon} ${presentHeaderStyles.comment} od-tooltip`
+            ? `${presentHeaderStyles.icon} od-tooltip`
             : 'viewer-action viewer-comment-toggle od-tooltip'}
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
@@ -18436,7 +18436,7 @@ async function openReviewListModal() {
                 <PreviewHeaderButton
                   aria-expanded={presentNavigationExpanded}
                   label={t(presentNavigationExpanded ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
-                  icon={presentNavigationExpanded ? 'chevron-left' : 'panel-left'}
+                  icon={presentNavigationExpanded ? 'sidebar-fold' : 'panel-left'}
                   onClick={() => presentIframeRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-toggle' }, '*')}
                 />
               ) : workspacePageSidebar ? (
@@ -18444,13 +18444,13 @@ async function openReviewListModal() {
                   aria-controls={presentPageSidebarId}
                   aria-expanded={workspacePageSidebar.pageMenuOpen}
                   label={t(workspacePageSidebar.pageMenuOpen ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
-                  icon={workspacePageSidebar.pageMenuOpen ? 'chevron-left' : 'panel-left'}
+                  icon={workspacePageSidebar.pageMenuOpen ? 'sidebar-fold' : 'panel-left'}
                   onClick={workspacePageSidebar.onTogglePageMenu}
                 />
               ) : null}
           >
               <FileViewerCommentButton
-                className={`${presentHeaderStyles.icon} ${presentHeaderStyles.comment} od-tooltip`}
+                className={`${presentHeaderStyles.icon} od-tooltip`}
                 data-testid="present-comment-toggle"
                 count={commentButtonCount}
                 active={commentPanelOpen}
