@@ -24,22 +24,21 @@
 
 .publicationBadge {
   position: absolute;
-  top: 12px;
-  left: 12px;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill, 999px);
-  background: var(--bg, #fff);
-  color: var(--text-muted);
+  top: 8px;
+  left: 0;
+  padding: 0 10px;
+  border-radius: 0 var(--radius-pill, 999px) var(--radius-pill, 999px) 0;
+  background: var(--bg-subtle);
+  color: var(--text);
   font-size: 12px;
-  line-height: 20px;
+  line-height: 24px;
+  white-space: nowrap;
   pointer-events: none;
 }
 
 .publicationBadge--published {
-  border-color: var(--green-border);
-  background: var(--green-bg);
-  color: var(--green);
+  background: rgb(0 0 0 / 80%);
+  color: var(--brand, #87ea5c);
 }
 
 .communityProjectCard {
