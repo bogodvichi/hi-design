@@ -1325,7 +1325,7 @@ export function DesignFilesPanel({
           onClick={onSelectFromLibrary}
           title={t('designFiles.library.title')}
         >
-          <Icon name="layers-filled" size={13} />
+          <Icon name="layers-filled" size={14} />
           <span>{t('designFiles.library.label')}</span>
         </button>
       ) : null}
@@ -1336,7 +1336,7 @@ export function DesignFilesPanel({
               id: 'create-design-system',
               label: t('designFiles.createDesignSystemFromProject'),
               disabled: createDesignSystemFromProjectBusy,
-              icon: <Icon name={createDesignSystemFromProjectBusy ? 'spinner' : 'blocks'} size={15} />,
+              icon: <Icon name={createDesignSystemFromProjectBusy ? 'spinner' : 'blocks'} size={16} />,
               onSelect: () => {
                 trackFileManagerClick(analytics.track, {
                   page_name: 'file_manager',
@@ -1350,7 +1350,7 @@ export function DesignFilesPanel({
               id: 'duplicate-project',
               label: t('designFiles.duplicateProject'),
               disabled: duplicateProjectBusy,
-              icon: <Icon name={duplicateProjectBusy ? 'spinner' : 'copy'} size={15} />,
+              icon: <Icon name={duplicateProjectBusy ? 'spinner' : 'copy'} size={16} />,
               onSelect: () => {
                 trackFileManagerClick(analytics.track, {
                   page_name: 'file_manager',
@@ -1470,7 +1470,7 @@ export function DesignFilesPanel({
               <div className="df-batch-actions">
                 {libraryCapture.available ? (
                   <button type="button" disabled={libraryCapture.importing} onClick={() => void libraryCapture.importTaskFiles(projectId, [...selected])}>
-                    <Icon name="import" size={13} />
+                    <Icon name="import" size={14} />
                     <span>{t('workspaceLibrary.saveToLibrary')}</span>
                   </button>
                 ) : null}
@@ -1486,7 +1486,7 @@ export function DesignFilesPanel({
                   }}
                   title={t('designFiles.downloadSelected', { n: selected.size })}
                 >
-                  <Icon name="download" size={13} />
+                  <Icon name="download" size={14} />
                   <span>{t('designFiles.download')}</span>
                 </button>
                 {viewerOnly ? null : (
@@ -1543,7 +1543,7 @@ export function DesignFilesPanel({
                         ? t('fileViewer.readonlySharedNoExport')
                         : t('designFiles.newSketch')}
                     >
-                      <Icon name="pencil" size={13} />
+                      <Icon name="pencil" size={14} />
                       <span>{t('designFiles.newSketch')}</span>
                     </button>
                     {/* `onPaste` is a historical prop name — the action creates
@@ -1558,7 +1558,7 @@ export function DesignFilesPanel({
                         ? t('fileViewer.readonlySharedNoExport')
                         : t('designFiles.newDocumentTitle')}
                     >
-                      <Icon name="file" size={13} />
+                      <Icon name="file" size={14} />
                       <span>{t('designFiles.newDocument')}</span>
                     </button>
                     <button
@@ -1571,7 +1571,7 @@ export function DesignFilesPanel({
                         ? t('fileViewer.readonlySharedNoExport')
                         : t('designFiles.upload.title')}
                     >
-                      <Icon name="upload" size={13} />
+                      <Icon name="upload" size={14} />
                       <span>{t('designFiles.upload.label')}</span>
                     </button>
                     {onOpenBrowser ? (
@@ -1583,7 +1583,7 @@ export function DesignFilesPanel({
                         aria-label={t('workspace.newBrowserDescription')}
                         title={t('workspace.newBrowserDescription')}
                       >
-                        <Icon name="globe" size={13} />
+                        <Icon name="globe" size={14} />
                         <span>{t('workspace.newBrowser')}</span>
                       </button>
                     ) : null}

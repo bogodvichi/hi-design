@@ -98,11 +98,19 @@ for (const overview of [false, true]) {
     const panel = surface.locator('[data-comment-panel]');
     const popover = surface.locator('#comment-popover');
     const card = panel.locator('[data-comment-card][data-comment-id="thread"]');
-    await surface.locator('#comments-toggle').click();
+    await page.getByRole('button', { name: '打开评论' }).click();
+    await expect(page.getByRole('button', { name: '关闭评论' })).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.locator('[data-comment-list]')).toHaveCSS('scrollbar-width', 'thin');
     await expect(panel.locator('.panel-head')).toHaveCSS('cursor', 'auto');
     await expect(panel.getByRole('separator')).toHaveCount(0);
     await expect(panel.getByText('点击预览中的位置添加批注', { exact: true })).toBeVisible();
+    if (!overview) {
+      await page.getByRole('button', { name: '登录或使用游客身份' }).click();
+      const identity = panel.getByRole('group', { name: '选择评审身份' });
+      await expect(identity.getByRole('textbox', { name: '游客昵称' })).toBeFocused();
+      await panel.getByRole('button', { name: '取消', exact: true }).click();
+      await expect(identity).toBeHidden();
+    }
     await card.click();
     const artifact = surface.frameLocator('iframe#preview');
     await expect(surface.locator('iframe#preview')).toHaveAttribute('sandbox', 'allow-scripts');

@@ -48,6 +48,12 @@
   flex-shrink: 0;
 }
 
+.projectList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--entry-rail-row-gap, 8px);
+}
+
 .sectionTitle {
   margin: 12px 0 4px;
   padding: 0 8px;
@@ -86,7 +92,7 @@
   height: 33px;
   padding-left: 14px;
   border-radius: 8px;
-  transition: background-color 120ms var(--ease-out);
+  transition: background-color 120ms var(--ease-out), transform 100ms var(--ease-out);
 }
 
 .teamRow:hover {
@@ -217,7 +223,12 @@
   font: inherit;
   text-align: left;
   color: var(--text);
-  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), transform 100ms var(--ease-out);
+}
+
+.teamRow:has(> .teamLabel[role='button']:active):not(:has(.expandBtn:active)),
+.folderRow[role='button']:active:not(:has(.deleteBtn:active)) {
+  transform: scale(0.97);
 }
 
 .folderRow:hover {
@@ -458,11 +469,7 @@
   font-size: 12px;
 }
 
-/* Neutralize the global `button:active { transform: translateY(1px) }` from
-   primitives.css so tree buttons don't drift on click. */
-.teamLabel:active,
-.folderRow:active,
-.createTeamBtn:active,
+/* Keep the disclosure button steady when pressed. */
 .expandBtn:active {
   transform: none !important;
 }

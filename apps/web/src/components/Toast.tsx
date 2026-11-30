@@ -173,7 +173,7 @@ export function ToastContent({
           onClick={onDismiss}
           aria-label={t('common.dismiss')}
         >
-          <Icon name="close" size={13} />
+          <Icon name="close" size={14} />
         </button>
       ) : null}
       {code && onDismiss ? (

@@ -10,10 +10,16 @@ describe('git remote branch route helpers', () => {
       'abc123\trefs/heads/main',
       'def456\trefs/tags/v1.0.0',
       'abc789\trefs/heads/feature/search',
+      'bcd123\trefs/heads/feature/hd_task-123',
+      'bcd456\trefs/heads/feature/hdfoo',
       '',
     ].join('\n');
 
-    expect(parseGitLsRemoteBranches(stdout)).toEqual(['main', 'feature/search']);
+    expect(parseGitLsRemoteBranches(stdout)).toEqual([
+      'main',
+      'feature/search',
+      'feature/hdfoo',
+    ]);
   });
 
   it('accepts supported remote URL forms only', () => {

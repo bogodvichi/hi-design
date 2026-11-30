@@ -672,12 +672,13 @@ describe('FileViewer preview scale', () => {
     expect(css).toContain('.viewer-action');
   });
 
-  it('uses the shared circular loader for the initial preview loading state', () => {
+  it('keeps the initial preview background opaque while delaying the shared circular loader', () => {
     const css = readExpandedIndexCss();
+    const loadingSurface = css.match(/\.viewer-loading\s*\{[^}]+\}/)?.[0];
 
-    expect(css).toContain('.viewer-loading');
-    expect(css).toContain('.centered-loader');
-    expect(css).not.toContain('.viewer-loading-stage');
+    expect(loadingSurface).toContain('background: var(--bg)');
+    expect(loadingSurface).not.toContain('animation:');
+    expect(css).toMatch(/\.viewer-loading > \.centered-loader\s*\{[^}]*animation: od-fade-in/);
   });
 
   it('waits for exact Team authority before loading initial raw source', async () => {
@@ -13449,7 +13450,7 @@ describe('LiveArtifactViewer', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /new tab/i }));
 
     expect(openMock).toHaveBeenCalledWith(
-      '/api/live-artifacts/la_1/preview?projectId=proj_1',
+      expect.stringMatching(/^\/artifact-preview\?task=proj_1&live=la_1&title=/),
       '_blank',
       'noopener,noreferrer',
     );
@@ -13477,7 +13478,7 @@ describe('LiveArtifactViewer', () => {
     );
 
     const openLink = await screen.findByRole('link', { name: /^open$/i });
-    expect(openLink.getAttribute('href')).toBe('/api/live-artifacts/la_1/preview?projectId=proj_1');
+    expect(openLink.getAttribute('href')).toMatch(/^\/artifact-preview\?task=proj_1&live=la_1&title=/);
     expect(openLink.getAttribute('target')).toBe('_blank');
     expect(openLink.getAttribute('rel')).toContain('noreferrer');
     expect(openLink.getAttribute('rel')).toContain('noopener');

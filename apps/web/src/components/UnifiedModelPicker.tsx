@@ -4,10 +4,10 @@ import type {
   ProviderModelOption,
 } from '@open-design/contracts';
 import type { AgentInfo, AppConfig } from '../types';
-import { isVisibleLocalCliAgent } from '../utils/visibleAgents';
 import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import {
+  isSelectableCliConnection,
   selectionForConfig,
   useModelConnections,
 } from '../state/model-connections';
@@ -20,21 +20,25 @@ import {
 } from './agentModelSelection';
 import styles from './UnifiedModelPicker.module.css';
 
+type PickerProps = {
+  config: AppConfig;
+  agents: AgentInfo[];
+  agentsLoading?: boolean;
+  onChange: (value: ConversationExecutionSelection) => void;
+  onOpenSettings: () => void;
+  showManage?: boolean;
+  showReasoning?: boolean;
+};
+
 export function UnifiedModelPicker({
   config,
   agents,
   onChange,
   onOpenSettings,
+  agentsLoading,
   showManage = true,
   showReasoning = true,
-}: {
-  config: AppConfig;
-  agents: AgentInfo[];
-  onChange: (value: ConversationExecutionSelection) => void;
-  onOpenSettings: () => void;
-  showManage?: boolean;
-  showReasoning?: boolean;
-}) {
+}: PickerProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const [up, setUp] = useState(false);
@@ -49,16 +53,16 @@ export function UnifiedModelPicker({
   }, [config.executionSelection]);
   const selection = pending ?? selectionForConfig(config);
   const key =
-    selection.kind === 'cli'
+    selection?.kind === 'cli'
       ? `cli:${selection.agentId}`
-      : `api:${selection.connectionId}`;
+      : selection ? `api:${selection.connectionId}` : '';
   const [models, setModels] = useState<ProviderModelOption[]>([]);
   const [error, setError] = useState('');
-  const catalogSignature = JSON.stringify(selection.kind === 'api' ? providers.find(p => p.id === selection.connectionId)?.models : null);
+  const catalogSignature = JSON.stringify(selection?.kind === 'api' ? providers.find(p => p.id === selection.connectionId)?.models : null);
   useEffect(() => {
     setModels([]);
     setError('');
-    if (!open || selection.kind !== 'api') return;
+    if (!open || selection?.kind !== 'api') return;
     const catalog = providers.find(p => p.id === selection.connectionId)?.models;
     if (catalog != null) { setModels(catalog.map(m => ({ ...m, label: m.label || m.id }))); return; }
     const controller = new AbortController();
@@ -116,22 +120,24 @@ export function UnifiedModelPicker({
     return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   const agent =
-    selection.kind === 'cli'
+    selection?.kind === 'cli'
       ? agents.find((a) => a.id === selection.agentId)
       : undefined;
   const provider =
-    selection.kind === 'api'
+    selection?.kind === 'api'
       ? providers.find((p) => p.id === selection.connectionId)
       : undefined;
   const model =
-    selection.model ?? (agent ? defaultAgentModelId(agent) : '') ?? '';
+    selection?.model ?? (agent ? defaultAgentModelId(agent) : '') ?? '';
   const modelLabel =
-    !model || model === 'default'
+    !selection
+      ? t(agentsLoading ? 'modelConnections.checking' : 'modelConnections.connection')
+      : !model || model === 'default'
       ? t('inlineSwitcher.modelDefault')
       : ((agent?.models ?? provider?.models ?? models).find((option) => option.id === model)
           ?.label || model);
   const availability =
-    selection.kind === 'cli'
+    selection?.kind === 'cli'
       ? agent?.available && agent.authStatus !== 'missing'
         ? 'available'
         : 'unavailable'
@@ -139,21 +145,16 @@ export function UnifiedModelPicker({
   const connected = availability === 'available';
   const connectionOptions = [
     ...agents
-      .filter(
-        (a) =>
-          a.available &&
-          a.authStatus !== 'missing' &&
-          isVisibleLocalCliAgent(a),
-      )
+      .filter(isSelectableCliConnection)
       .map((a) => ({ id: `cli:${a.id}`, label: a.name })),
     ...providers
       .filter((c) => c.apiKeyConfigured || !c.requiresApiKey)
       .map((c) => ({ id: `api:${c.id}`, label: c.name })),
   ];
-  if (!connectionOptions.some((c) => c.id === key))
+  if (selection && !connectionOptions.some((c) => c.id === key))
     connectionOptions.push({
       id: key,
-      label: t('modelConnections.unavailable'),
+      label: [agent?.name ?? provider?.name ?? key.slice(4), t('modelConnections.unavailable')].join(' · '),
     });
   return (
     <div
@@ -166,16 +167,17 @@ export function UnifiedModelPicker({
         className="inline-switcher__chip inline-switcher__chip--icon"
         aria-label={modelLabel}
         aria-expanded={open}
+        disabled={!selection && agentsLoading}
         onClick={() => {
           setPending(null);
           setOpen(!open);
         }}
       >
         <span className="inline-switcher__chip-icon" aria-hidden="true">
-          {selection.kind === 'cli' ? (
+          {selection?.kind === 'cli' ? (
             <AgentIcon id={selection.agentId} size={18} />
           ) : (
-            <ModelConnectionIcon connection={provider} size={18} />
+            selection ? <ModelConnectionIcon connection={provider} size={18} /> : null
           )}
         </span>
         <span className="inline-switcher__chip-divider" aria-hidden="true" />
@@ -201,6 +203,7 @@ export function UnifiedModelPicker({
               popoverWidthAnchor={pickerRef}
               models={connectionOptions}
               value={key}
+              emptyValueLabel={t('modelConnections.connection')}
               groupByCompany={false}
               renderOptionIcon={(option) =>
                 option.id.startsWith('cli:') ? (
@@ -242,7 +245,7 @@ export function UnifiedModelPicker({
               }}
             />
           </label>
-          <label className={styles.field}>
+          {selection && <label className={styles.field}>
             {t('inlineSwitcher.modelLabel')}
             <SearchableModelSelect
               className="inline-switcher__select"
@@ -250,13 +253,13 @@ export function UnifiedModelPicker({
               popoverWidthAnchor={pickerRef}
               models={agent?.models ?? models}
               emptyValueLabel={t('inlineSwitcher.modelDefault')}
-              allowCustomValue={selection.kind === 'api' || agent?.supportsCustomModel !== false}
+              allowCustomValue={selection?.kind === 'api' || agent?.supportsCustomModel !== false}
               value={model}
               aria-label={t('inlineSwitcher.modelLabel')}
               onChange={(value) => {
                 if (agent && !agentModelIsSelectable(agent, value)) return;
                 onChange(
-                  selection.kind === 'cli'
+                  selection?.kind === 'cli'
                     ? { ...selection, model: value, reasoning: undefined, serviceTier: undefined }
                     : { ...selection, model: value },
                 );
@@ -264,8 +267,8 @@ export function UnifiedModelPicker({
                 setOpen(false);
               }}
             />
-          </label>
-          {showReasoning && selection.kind === 'cli' && (agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions)?.length ? (
+          </label>}
+          {showReasoning && selection?.kind === 'cli' && (agent?.models?.find(m => m.id === model)?.reasoningOptions ?? agent?.reasoningOptions)?.length ? (
             <label className={styles.field}>
               {t('settings.reasoningPicker')}
               <SearchableModelSelect className="inline-switcher__select" aria-label={t('settings.reasoningPicker')}

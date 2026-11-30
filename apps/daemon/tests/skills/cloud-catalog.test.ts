@@ -89,4 +89,13 @@ describe('account-authorized department catalog', () => {
     await expect(listCloudResourceRecords({ ...f.input, client: { ...f.input.client, request: request as any }, scope: 'community', range: 'department' })).rejects.toThrow('ORGANIZATION_UNAVAILABLE');
     expect(f.listResources).not.toHaveBeenCalled();
   });
+  it('requests unpublished records only for the signed-in owner catalog', async () => {
+    const f = fixture();
+    const request = vi.fn(async () => ({ payload: { code: 0, data: { resources: [] } } }));
+    const input = { ...f.input, client: { ...f.input.client, request: request as any }, scope: 'community', includeUnpublished: true };
+    await listCloudResourceRecords(input);
+    await listCloudResourceRecords({ ...input, ownerMemberId: 'personal-member' });
+    expect(request).toHaveBeenNthCalledWith(1, 'GET', '/api/community/resources?kind=skill&range=all');
+    expect(request).toHaveBeenNthCalledWith(2, 'GET', '/api/community/resources?kind=skill&range=all&mine=true&include_unpublished=true');
+  });
 });

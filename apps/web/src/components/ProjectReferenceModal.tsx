@@ -306,7 +306,7 @@ export function ProjectReferenceModal({
             aria-label={t('common.close')}
             disabled={pending}
           >
-            <Icon name="close" size={17} />
+            <Icon name="close" size={18} />
           </button>
         </header>
         <div data-dialog-part="body" className={styles.body}>
@@ -349,7 +349,7 @@ export function ProjectReferenceModal({
                       >
                         <span className={styles.treeDisclosure} aria-hidden>
                           {rootFolders.length > 0 ? (
-                            <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={13} />
+                            <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} />
                           ) : null}
                         </span>
                         <span className={styles.treeLabel}>
@@ -446,7 +446,7 @@ export function ProjectReferenceModal({
                           data-testid={`project-reference-check-${project.id}`}
                           aria-hidden
                         >
-                          {selected ? <Icon name="check" size={13} /> : null}
+                          {selected ? <Icon name="check" size={14} /> : null}
                         </span>
                       </button>
                     );

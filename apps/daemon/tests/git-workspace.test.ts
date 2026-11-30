@@ -306,6 +306,7 @@ describe('prepareProjectGitWorktree', () => {
     const projectId = 'git-workspace-pulled';
     const worktreeRoot = path.join(projectsRoot, projectId);
     await mkdir(worktreeRoot, { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'pulled.md'), 'pulled\n', 'utf8');
 
     const result = await settlePulledProjectGitWorktree({
       metadata: branchMetadata('feature/pulled', remoteDir),
@@ -321,6 +322,7 @@ describe('prepareProjectGitWorktree', () => {
       selectedBranch: 'feature/pulled',
     });
     await expect(stat(path.join(result!.targetDir, 'README.md'))).rejects.toThrow();
+    expect((await stat(path.join(worktreeRoot, 'pulled.md'))).isFile()).toBe(true);
     const contextPath = await getSharedProjectGitContextCheckout({
       repositoryUrl: remoteDir,
       branch: 'feature/pulled',
@@ -328,6 +330,146 @@ describe('prepareProjectGitWorktree', () => {
     });
     expect((await stat(path.join(contextPath, 'README.md'))).isFile()).toBe(true);
     expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+  });
+
+  it('uses the remote task branch as the pull settlement source when present', { timeout: 180_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/base');
+    const projectId = 'git-workspace-remote-task';
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
+
+    // This branch was previously pushed from another machine.
+    await pushBranch(seedDir, taskBranch);
+
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    await mkdir(worktreeRoot, { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'hdw-latest.md'), 'hdw\n', 'utf8');
+
+    const result = await settlePulledProjectGitWorktree({
+      metadata: branchMetadata('feature/base', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    expect(result).toMatchObject({
+      branch: taskBranch,
+      selectedBranch: 'feature/base',
+    });
+    expect((await stat(path.join(worktreeRoot, 'hdw-latest.md'))).isFile()).toBe(true);
+    expect(await git(
+      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+      worktreeRoot,
+    )).toBe(`origin/${taskBranch}`);
+    expect(await git(
+      ['rev-parse', 'HEAD'],
+      worktreeRoot,
+    )).toBe(await git(['rev-parse', `refs/heads/${taskBranch}`], seedDir));
+  });
+
+  it('rebuilds .git when the task branch already exists in the shared cache', { timeout: 180_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/base');
+    const projectId = 'git-workspace-cache-rebuild';
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
+    const metadata = branchMetadata('feature/base', remoteDir);
+
+    await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    await pushBranch(seedDir, taskBranch);
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    await rm(path.join(worktreeRoot, '.git'), { recursive: true, force: true });
+    await writeFile(path.join(worktreeRoot, 'hdw-latest.md'), 'hdw\n', 'utf8');
+
+    await expect(settlePulledProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    })).resolves.toMatchObject({ branch: taskBranch, selectedBranch: 'feature/base' });
+
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect((await stat(path.join(worktreeRoot, 'hdw-latest.md'))).isFile()).toBe(true);
+    expect(await git(['rev-parse', 'HEAD'], worktreeRoot))
+      .toBe(await git(['rev-parse', `refs/heads/${taskBranch}`], seedDir));
+  });
+
+  it('syncs an existing managed worktree with the remote task branch while keeping HDW content', { timeout: 180_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/base');
+    const projectId = 'git-workspace-existing-task';
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
+    const baseMetadata = branchMetadata('feature/base', remoteDir);
+    const metadata = {
+      ...baseMetadata,
+      defaultGitBranch: {
+        ...baseMetadata.defaultGitBranch,
+        worktreeState: 'active',
+      },
+    } as ProjectMetadata;
+
+    await prepareProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    await pushBranch(seedDir, taskBranch, 'remote task\n');
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    await writeFile(path.join(worktreeRoot, 'README.md'), 'hdw\n', 'utf8');
+    await writeFile(path.join(worktreeRoot, 'hdw-latest.md'), 'hdw\n', 'utf8');
+
+    await expect(settlePulledProjectGitWorktree({
+      metadata,
+      projectId,
+      projectsRoot,
+      dataDir,
+    })).resolves.toMatchObject({ branch: taskBranch, selectedBranch: 'feature/base' });
+
+    expect((await stat(path.join(worktreeRoot, 'README.md'))).isFile()).toBe(true);
+    await expect(readFile(path.join(worktreeRoot, 'README.md'), 'utf8')).resolves.toBe('hdw\n');
+    expect(await git(
+      ['rev-parse', 'HEAD'],
+      worktreeRoot,
+    )).toBe(await git(['rev-parse', `refs/heads/${taskBranch}`], seedDir));
+  });
+
+  it('rebuilds .git for a still-pending branch selection during pull settlement', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/pending-pull');
+    const projectId = 'git-workspace-pending-pull';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    await mkdir(worktreeRoot, { recursive: true });
+    await writeFile(path.join(worktreeRoot, 'pulled.md'), 'pulled\n', 'utf8');
+
+    await expect(settlePulledProjectGitWorktree({
+      metadata: pendingMetadata('feature/pending-pull', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    })).resolves.toMatchObject({
+      worktreeRoot,
+      branch: `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`,
+      selectedBranch: 'feature/pending-pull',
+    });
+    expect((await stat(path.join(worktreeRoot, '.git'))).isFile()).toBe(true);
+    expect((await stat(path.join(worktreeRoot, 'pulled.md'))).isFile()).toBe(true);
   });
 
   it('locks repository and selected branch after workspace creation', { timeout: 120_000 }, async () => {
@@ -519,6 +661,8 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain(`feature/hd_${projectId}`);
     expect(hint).toContain('existing directory structure is the baseline to continue and extend');
     expect(hint).toContain('Do not impose a parallel output structure');
+    expect(hint).toContain('copy that resource into the task worktree');
+    expect(hint).toContain('resolve inside the task output for platform preview');
     expect(hint).toContain('Your current working directory is the task repository root');
     expect(hint).toContain('Write every user-facing deliverable in this directory');
     expect(hint).toContain('Do not create or use a .hidesign subdirectory');

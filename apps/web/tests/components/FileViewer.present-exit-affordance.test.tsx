@@ -171,6 +171,44 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull();
   });
 
+  it('opens browser preview with a comment session when running in a browser', async () => {
+    const projectId = 'proj-preview-comment-session';
+    installFetchMock(projectId);
+    const replace = vi.fn();
+    vi.spyOn(window, 'open').mockReturnValue({ opener: window, location: { replace } } as unknown as Window);
+    render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} /></Wrap>);
+
+    fireEvent.click(await screen.findByRole('button', { name: /^More$/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in browser' }));
+
+    expect(replace).toHaveBeenCalledOnce();
+    const url = new URL(replace.mock.calls[0]![0]);
+    expect(url.searchParams.get('task')).toBe(projectId);
+    expect(new URLSearchParams(url.hash.slice(1)).get('comments')).toBeTruthy();
+  });
+
+  it('opens linked HTML files from the fullscreen preview frame', async () => {
+    const projectId = 'proj-present-file-navigation';
+    installFetchMock(projectId);
+    const openFileReplacing = vi.fn();
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          onOpenFileReplacing={openFileReplacing} />
+      </Wrap>,
+    );
+    await enterPresentation();
+    const frame = overlay()?.querySelector('iframe');
+    expect(frame?.contentWindow).toBeTruthy();
+    const data = { type: 'od:preview-open-file', fileName: 'pages/next.html' };
+
+    fireEvent(window, new MessageEvent('message', { source: window, data }));
+    expect(openFileReplacing).not.toHaveBeenCalled();
+
+    fireEvent(window, new MessageEvent('message', { source: frame?.contentWindow, data }));
+    expect(openFileReplacing).toHaveBeenCalledExactlyOnceWith('pages/next.html', pageFile().name);
+  });
+
   it('requests fullscreen on the presentation layer and returns to the same preview on native exit', async () => {
     const projectId = 'proj-present-native-exit';
     installFetchMock(projectId);
@@ -238,7 +276,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
 
     // The overlay covers everything; without a control of its own the user is
     // left with the OS window button, which quits the app.
-    const exit = overlay()!.querySelector('.present-exit-btn');
+    const exit = overlay()!.querySelector('[data-testid="present-exit"]');
     expect(exit).not.toBeNull();
   });
 
@@ -262,7 +300,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     expect(frame).not.toBeNull();
     frame!.focus();
 
-    const exit = overlay()!.querySelector('.present-exit-btn');
+    const exit = overlay()!.querySelector('[data-testid="present-exit"]');
     expect(exit).not.toBeNull();
     fireEvent.click(exit!);
 
@@ -297,7 +335,7 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
 
-    const exit = overlay()!.querySelector('.present-exit-btn');
+    const exit = overlay()!.querySelector('[data-testid="present-exit"]');
     expect(exit).not.toBeNull();
     fireEvent.click(exit!);
 

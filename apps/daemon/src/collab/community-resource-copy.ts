@@ -1,5 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { isCommunityPublicationScope, type CommunityPublicationScope } from '@open-design/contracts';
+import {
+  isCommunityPublicationScope,
+  type CommunityPublicationScope,
+  type CommunityPublicationStatus,
+  type CommunityResourceKind,
+  type SetCommunityPublicationResponse,
+} from '@open-design/contracts';
 import { HdwCloudError, type HdwCloudClient, type HdwPullResult, type HdwResourceRecord } from '../integrations/hdw-cloud.js';
 import {
   TeamResourceShareForbiddenError,
@@ -68,7 +74,7 @@ export async function publishCommunityResourceCopy(input: {
   }
 
   const publications = await client.listResources(teamId, kind, memberId, 'public');
-  if (isCommunityPublicationScope(original.scope) || publications.some((resource) => resource.id === original.id
+  if (original.metadata?.communityUnpublishedScope || isCommunityPublicationScope(original.scope) || publications.some((resource) => resource.id === original.id
     || (resource.metadata?.[COMMUNITY_SOURCE_RESOURCE_ID] === original.id
       && (resource.metadata?.communitySourceWorkspaceId ?? teamId) === teamId))) {
     throw new HdwCloudError(409, 'RESOURCE_ALREADY_PUBLISHED', 'This resource is already published. Manage it in My publications.');
@@ -200,28 +206,20 @@ export async function updateCommunityPublication(
   if (payload.code !== 0) throw new Error(payload.msg || 'community MCP update failed');
   return { resourceId: publicationId, version: Number(metadata.publicationVersion) };
 }
-/** Community cancellation deletes only the publication. The owner's source
- * and every already installed local copy remain intact. Unknown legacy public
- * records are conservatively retracted rather than destroyed. */
-export async function unpublishCommunityResource(
+export async function setCommunityPublication(
   client: HdwCloudClient,
-  resource: HdwResourceRecord,
   workspaceId: string,
-  retractLegacy: (metadata: Record<string, unknown>) => Promise<void>,
-): Promise<'reference' | 'local_import' | 'legacy'> {
-  const type = communityPublicationSourceType(resource.metadata, resource.scope);
-  if (!type || (resource.scope !== 'public' && !resource.scope?.startsWith('department:'))) {
-    throw new Error('Resource is not an active community publication');
-  }
-  if (type === 'legacy') {
-    await retractLegacy({
-      ...(resource.metadata ?? {}),
-      legacyCommunityUnpublishedAt: new Date().toISOString(),
-    });
-  } else {
-    await client.removeResource(workspaceId, resource.id);
-  }
-  return type;
+  resourceId: string,
+  kind: CommunityResourceKind,
+  publicationStatus: CommunityPublicationStatus,
+): Promise<SetCommunityPublicationResponse> {
+  const { payload } = await client.request<SetCommunityPublicationResponse>(
+    'PUT',
+    `/api/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}/community-publication`,
+    { kind, publicationStatus },
+    { 'x-hdw-workspace-id': workspaceId },
+  );
+  return payload;
 }
 
 /** HDW has already authenticated and authorized getResource against

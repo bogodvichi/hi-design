@@ -32,11 +32,11 @@ export function CommunityResourceStats({
       aria-label={`${primaryLabel} ${formatMetric(primaryCount)}, ${secondaryLabel} ${formatMetric(secondaryCount)}`}
     >
       <span className={styles.item} title={primaryLabel}>
-        <Icon name={primaryIcon} size={13} aria-hidden />
+        <Icon name={primaryIcon} size={14} aria-hidden />
         <span>{formatMetric(primaryCount)}</span>
       </span>
       <span className={styles.item} title={secondaryLabel}>
-        <Icon name={secondaryIcon} size={13} aria-hidden />
+        <Icon name={secondaryIcon} size={14} aria-hidden />
         <span>{formatMetric(secondaryCount)}</span>
       </span>
     </div>

@@ -563,7 +563,7 @@ export function PluginsView({
             <span>{t('pluginsView.importPlugin')}</span>
           </button>
           <div className="plugins-view__badge" aria-hidden="true">
-            <Icon name="grid" size={15} />
+            <Icon name="grid" size={16} />
             <span>{t('pluginsView.agentContext')}</span>
           </div>
         </div>
@@ -2096,7 +2096,7 @@ export function ExtensionsMarketplace({
               className="primary plugin-marketplace__create"
               onClick={openCreateDialog}
             >
-              <Icon name="plus" size={15} />
+              <Icon name="plus" size={16} />
               {t('pluginsView.create')}
             </button>
           </div>
@@ -2254,7 +2254,7 @@ export function ExtensionsMarketplace({
                         <strong>{card.title}</strong>
                         {scope === 'personal' && card.isShared ? (
                           <span className="plugin-marketplace__team-badge">
-                            <Icon name="users" size={11} />
+                            <Icon name="users" size={12} />
                             {t('pluginsView.teamSharedBadge')}
                           </span>
                         ) : null}
@@ -2499,7 +2499,7 @@ export function ExtensionsMarketplace({
                 </h2>
               </div>
               <button type="button" aria-label={t('pluginsView.createClose')} onClick={closeCreateDialog}>
-                <Icon name="close" size={15} />
+                <Icon name="close" size={16} />
               </button>
             </header>
             <div
@@ -2617,7 +2617,7 @@ export function ExtensionsMarketplace({
                       disabled={createBusy !== null}
                       onClick={() => createFolderInputRef.current?.click()}
                     >
-                      <Icon name="folder" size={15} />
+                      <Icon name="folder" size={16} />
                       {createFolderFiles.length > 0
                         ? t('pluginsView.filesSelected', { count: createFolderFiles.length })
                         : t('pluginsView.chooseFolder')}
@@ -4400,7 +4400,7 @@ function TeamPanel({
       <div className="plugins-view__row-actions">
         {shared ? (
           <span className="plugins-view__shared-badge">
-            <Icon name="check" size={13} /> {t('pluginsView.tab.team')}
+            <Icon name="check" size={14} /> {t('pluginsView.tab.team')}
           </span>
         ) : (
           <button

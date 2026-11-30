@@ -388,7 +388,7 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
             onClick={closeDialog}
             disabled={isBusy}
           >
-            <Icon name="close" size={17} aria-hidden />
+            <Icon name="close" size={18} aria-hidden />
           </button>
         </header>
         {!replacement && <div data-dialog-part="toolbar" data-dialog-tabs="" className={styles.tabBar} role="tablist">
@@ -476,7 +476,7 @@ export function AddSkillDialog({ open, onClose, onAdded, replacement, onReplaced
                   }}
                 >
                   <span className={styles.uploadZoneIcon} aria-hidden>
-                    <Icon name="upload" size={23} />
+                    <Icon name="upload" size={24} />
                   </span>
                   <strong className={styles.uploadZoneStrong}>
                     {canPickFilesAndFolders

@@ -107,7 +107,7 @@ function hasExternalProjectRoot(metadata?) {
   return path.isAbsolute(path.normalize(metadata.baseDir));
 }
 
-function hasGitWorktreeMetadata(metadata?) {
+export function hasGitWorktreeMetadata(metadata?) {
   const branch = metadata?.defaultGitBranch;
   if (!branch || typeof branch !== 'object') return false;
   const repositoryUrl = typeof branch.repositoryUrl === 'string' ? branch.repositoryUrl.trim() : '';
@@ -126,6 +126,19 @@ export function usesProjectGitWorktree(metadata?) {
     // A switching selection must keep resolving the existing managed output
     // directory while it waits for the next conversation to move `.git`.
     && metadata?.defaultGitBranch?.worktreeState !== 'pending';
+}
+
+/**
+ * Pull settlement may attach `.git` before the first conversation, so a
+ * still-pending selection becomes active only after the worktree exists.
+ */
+export function activatePendingProjectGitWorktree(metadata?) {
+  const branch = metadata?.defaultGitBranch;
+  if (!branch || branch.worktreeState !== 'pending') return metadata ?? null;
+  return {
+    ...metadata,
+    defaultGitBranch: { ...branch, worktreeState: 'active' },
+  };
 }
 
 // A Git-backed task owns its repository and deliverables in the same directory.

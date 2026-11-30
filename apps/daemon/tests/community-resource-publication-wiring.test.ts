@@ -26,16 +26,16 @@ describe('community Skill/MCP/tool publication actions', () => {
   ])('keeps %s unpublish separate from permanent delete', (kind, notFoundCode) => {
     const unpublish = between(
       mcpRoutes,
-      `app.post('/api/workspace/${kind}/cloud/:resourceId/unpublish'`,
+      `app.post(['/api/workspace/${kind}/cloud/:resourceId/unpublish'`,
       `app.delete('/api/workspace/${kind}/cloud/:resourceId'`,
     );
     expect(unpublish).toContain(notFoundCode);
     expect(unpublish).toContain(kind === 'mcp'
       ? 'record.ownerMemberId !== authority.scope.principal.memberId'
       : 'record.ownerMemberId !== getOwnerMemberId(req)');
-    expect(unpublish).toContain(kind === 'mcp'
-      ? 'unpublishCommunityResource(hdwClient, record'
-      : '{ metadata: record.metadata ?? {}, scope: null }');
+    expect(unpublish).toContain("setCommunityPublication(hdwClient, workspaceId, resourceId");
+    expect(unpublish).toContain("/republish");
+    expect(unpublish).not.toContain('removeResource(');
 
     const deletionStart = mcpRoutes.indexOf(`app.delete('/api/workspace/${kind}/cloud/:resourceId'`);
     const deletionEnd = kind === 'mcp'
@@ -47,27 +47,25 @@ describe('community Skill/MCP/tool publication actions', () => {
     expect(deletion).toContain(kind === 'mcp' ? 'hdwClient.removeResource(workspaceId, resourceId)' : 'hdwDelete(');
     if (kind === 'mcp') {
       expect(deletion).toContain("req.query.community === '1'");
-      expect(deletion).toContain('unpublishCommunityResource(hdwClient, record');
-      expect(deletion).toContain('scope: null');
+      expect(deletion).toContain("setCommunityPublication(hdwClient, workspaceId, resourceId, 'mcp', 'unpublished')");
     }
   });
 
   it('keeps Skill unpublish separate from permanent delete', () => {
     const unpublish = between(
       server,
-      "app.post('/api/workspace/skills/cloud/:resourceId/unpublish'",
+      "app.post(['/api/workspace/skills/cloud/:resourceId/unpublish'",
       "app.delete('/api/workspace/skills/cloud/:resourceId'",
     );
     expect(unpublish).toContain('cloudResource.ownerMemberId !== scope.principal.memberId');
-    expect(unpublish).toContain('unpublishCommunityResource(hdwCloudClient, cloudResource');
+    expect(unpublish).toContain('setCommunityPublication(hdwCloudClient, workspaceId, resourceId');
 
     const deletion = server.slice(server.indexOf(
       "app.delete('/api/workspace/skills/cloud/:resourceId'",
     ));
     expect(deletion).toContain('hdwCloudClient.removeResource(workspaceId, resourceId)');
     expect(deletion).toContain("req.query.community === '1'");
-    expect(deletion).toContain('unpublishCommunityResource(hdwCloudClient, cloudResource');
-    expect(deletion).toContain('scope: null');
+    expect(deletion).toContain("setCommunityPublication(hdwCloudClient, workspaceId, resourceId, 'skill', 'unpublished')");
   });
 
   it('lets HDW move a public resource back to its null personal scope', () => {

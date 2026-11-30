@@ -271,7 +271,7 @@ const PickerCard = memo(function PickerCard({ asset, selected, onToggle }: Picke
             className={styles.kindBadge}
             style={{ ['--kind-tint' as string]: kindTint(badgeKind(asset)) }}
           >
-            <KindIcon kind={badgeKind(asset)} size={11} />
+            <KindIcon kind={badgeKind(asset)} size={12} />
             {kindLabel(badgeKind(asset))}
           </span>
           {selected ? (

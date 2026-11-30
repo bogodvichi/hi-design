@@ -51,6 +51,13 @@ export type SkillCategory = (typeof SKILL_CATEGORIES)[number];
 
 /** Community visibility; department writes require server-verified organization membership. */
 export type CommunityPublicationScope = 'public' | `department:${string}`;
+export type CommunityResourceKind = 'skill' | 'mcp' | 'tool';
+export type CommunityPublicationStatus = 'published' | 'unpublished';
+
+export interface SetCommunityPublicationResponse {
+  ok: true;
+  publicationStatus: CommunityPublicationStatus;
+}
 
 export function isCommunityPublicationScope(value: unknown): value is CommunityPublicationScope {
   return value === 'public' || (typeof value === 'string' && value.startsWith('department:')
@@ -85,7 +92,7 @@ export interface CloudSkillInstallResponse {
   versionId?: string;
 }
 
-/** Source identity for a public resource collected from another accessible workspace. */
+/** Source identity and publication metadata for a resource from an accessible workspace. */
 export interface CloudResourceWorkspaceContext {
   homeWorkspaceId: string;
   homeWorkspaceMemberId: string;
@@ -93,6 +100,8 @@ export interface CloudResourceWorkspaceContext {
   canManage: boolean;
   /** Active community publication for an owned source; absent when unpublished. */
   communityPublicationResourceId?: string;
+  /** Included when listing the signed-in author's community publications. */
+  publicationStatus?: CommunityPublicationStatus;
 }
 
 /** Team directory metadata and this daemon's installation are independent. */

@@ -3,7 +3,7 @@ import type { HdwCloudClient, HdwResourceRecord } from '../../src/integrations/h
 import type { TeamResourceRequestScope } from '../../src/collab/team-resource-share.js';
 import {
   canInstallCloudResource, communityPublicationSourceType,
-  unpublishCommunityResource, updateCommunityPublication,
+  setCommunityPublication, updateCommunityPublication,
 } from '../../src/collab/community-resource-copy.js';
 
 const scope: TeamResourceRequestScope = {
@@ -19,33 +19,18 @@ const resource = (id: string, kind: 'skill' | 'mcp', options: Partial<HdwResourc
 });
 
 describe('community publication lifecycle semantics', () => {
-  it.each(['reference', 'local_import'] as const)('cancels %s publications without changing sources or installed MCPs', async (sourceType) => {
-    const source = resource('original', 'mcp', { scope: null });
-    const published = resource('pub-1', 'mcp', { metadata: {
-      label: 'Source', publicationSourceType: sourceType,
-      ...(sourceType === 'reference' ? { communitySourceResourceId: 'original' } : {}),
-    } });
-    const records = new Map([[source.id, source], [published.id, published]]);
-    const client = {
-      removeResource: vi.fn(async (_workspace: string, id: string) => { records.delete(id); }),
-    } as unknown as HdwCloudClient;
-    const legacy = vi.fn(async () => {});
-    const result = await unpublishCommunityResource(client, published, 'team-1', legacy);
-    expect(result).toBe(sourceType);
-    expect(client.removeResource).toHaveBeenCalledWith('team-1', 'pub-1');
-    expect(records.get('original')).toEqual(source);
-    expect(records.has('pub-1')).toBe(false);
-    expect(legacy).not.toHaveBeenCalled();
+  it.each(['published', 'unpublished'] as const)('uses the same publication identity for %s', async (publicationStatus) => {
+    const result = { ok: true, publicationStatus };
+    const request = vi.fn(async () => ({ payload: result }));
+    const client = { request } as unknown as HdwCloudClient;
+    expect(await setCommunityPublication(client, 'team-1', 'pub-1', 'mcp', publicationStatus)).toEqual(result);
+    expect(request).toHaveBeenCalledWith('PUT', '/api/workspaces/team-1/resources/pub-1/community-publication',
+      { kind: 'mcp', publicationStatus }, { 'x-hdw-workspace-id': 'team-1' });
   });
 
-  it('safely retracts an unknown legacy publication rather than deleting the original record', async () => {
+  it('recognizes a public record without provenance as a legacy publication', () => {
     const published = resource('legacy', 'mcp');
-    const client = { removeResource: vi.fn() } as unknown as HdwCloudClient;
-    const legacy = vi.fn(async (_metadata: Record<string, unknown>) => {});
     expect(communityPublicationSourceType(published.metadata, published.scope)).toBe('legacy');
-    expect(await unpublishCommunityResource(client, published, 'team-1', legacy)).toBe('legacy');
-    expect(legacy).toHaveBeenCalledWith(expect.objectContaining({ legacyCommunityUnpublishedAt: expect.any(String) }));
-    expect(client.removeResource).not.toHaveBeenCalled();
   });
 
   it('blocks new community installs after cancellation while preserving an existing owner source', () => {

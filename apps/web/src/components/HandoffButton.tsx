@@ -585,7 +585,7 @@ export function HandoffButton({
       {available.map(editor => <button key={editor.id} type="button" role="menuitem"
         className="share-menu-item" data-testid={`handoff-menu-item-${editor.id}`} disabled={busy !== null}
         onClick={event => { event.preventDefault(); void launch(editor); }}>
-        {busy === editor.id ? <Icon name="spinner" size={15} /> : <EditorIcon editorId={editor.id} size={15} />}
+        {busy === editor.id ? <Icon name="spinner" size={16} /> : <EditorIcon editorId={editor.id} size={16} />}
         <span>{editor.label}</span>
       </button>)}
       {!available.length ? <div className={menuStyles.status}>{t('handoff.noAvailableOpenTargets')}</div> : null}

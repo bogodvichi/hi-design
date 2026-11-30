@@ -123,7 +123,7 @@ export function AgentDiagnosticRow({ diagnostic, handlers = {}, className }: Pro
               title={action.label}
               aria-label={action.label}
             >
-              <Icon name={action.icon} size={15} strokeWidth={1.9} />
+              <Icon name={action.icon} size={16} strokeWidth={1.9} />
             </button>
           ))}
         </div>

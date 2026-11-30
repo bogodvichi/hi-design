@@ -4,6 +4,8 @@ import type { Express, RequestHandler } from 'express';
 
 const execFileAsync = promisify(execFile);
 
+const MANAGED_TASK_BRANCH_PATTERN = /^feature\/hd_/;
+
 export function isSupportedGitRemoteUrl(value: string): boolean {
   const input = value.trim();
   if (!input || input.length > 2048) return false;
@@ -14,7 +16,9 @@ export function isSupportedGitRemoteUrl(value: string): boolean {
 export function parseGitLsRemoteBranches(stdout: string): string[] {
   return stdout.split(/\r?\n/).flatMap((line) => {
     const match = /^[0-9a-f]+\s+refs\/heads\/(.+)$/i.exec(line.trim());
-    return match ? [match[1]!] : [];
+    const branch = match?.[1];
+    if (!branch || MANAGED_TASK_BRANCH_PATTERN.test(branch)) return [];
+    return [branch];
   });
 }
 

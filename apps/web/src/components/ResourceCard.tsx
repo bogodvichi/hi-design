@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from 'react';
+import type { CommunityPublicationStatus } from '@open-design/contracts';
 import { Button } from '@open-design/components';
 import { Icon } from './Icon';
 import { CardActionMenu, type CardActionMenuItem } from './CardActionMenu';
 import { useT } from '../i18n';
+import { PublicationStatusBadge } from './PublicationStatusBadge';
 import styles from './CloudSkillList.module.css';
 
 interface ResourceCardProps {
@@ -11,6 +13,7 @@ interface ResourceCardProps {
   icon: ReactNode;
   meta: ReactNode;
   source?: ReactNode;
+  publicationStatus?: CommunityPublicationStatus;
   description?: string | null | undefined;
   stats?: ReactNode;
   installed: boolean;
@@ -24,6 +27,7 @@ interface ResourceCardProps {
     share?: () => void;
     uninstall?: () => void;
     unpublish?: () => void;
+    publish?: () => void;
     updatePublication?: () => void;
     replaceContent?: () => void;
     updateInstallation?: () => void;
@@ -33,7 +37,7 @@ interface ResourceCardProps {
 }
 
 /** One visual contract for Skill/MCP cards; callers supply only permitted actions. */
-export function ResourceCard({ kind, title, icon, meta, source, description, stats, installed, installing, updating = false, uninstalling = false, busy, onInstall, canConnect = true, actions }: ResourceCardProps) {
+export function ResourceCard({ kind, title, icon, meta, source, publicationStatus, description, stats, installed, installing, updating = false, uninstalling = false, busy, onInstall, canConnect = true, actions }: ResourceCardProps) {
   const t = useT();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -46,6 +50,7 @@ export function ResourceCard({ kind, title, icon, meta, source, description, sta
   const menuItems: CardActionMenuItem[] = [
     ...(actions.share ? [{ id: 'share' as const, label: t(`${prefix}Share`), onClick: actions.share }] : []),
     ...(actions.unpublish ? [{ id: 'unpublish' as const, label: t('squareScope.unpublish'), onClick: actions.unpublish }] : []),
+    ...(actions.publish ? [{ id: 'publish' as const, label: t('pluginCard.publish'), onClick: actions.publish }] : []),
     ...(actions.updatePublication ? [{ id: 'update-publication' as const, label: t('squareScope.updatePublication'), onClick: actions.updatePublication }] : []),
     ...(actions.replaceContent ? [{ id: 'replace-content' as const, label: t('personalScope.skillReplace'), onClick: actions.replaceContent }] : []),
     ...(actions.updateInstallation ? [{ id: 'update-installation' as const, label: t('personalScope.skillUpdateInstallation'), onClick: actions.updateInstallation }] : []),
@@ -53,7 +58,7 @@ export function ResourceCard({ kind, title, icon, meta, source, description, sta
     ...(actions.removeShare ? [{ id: 'remove-share' as const, label: t('sharedSpace.removeFromSharedWithMe'), onClick: actions.removeShare }] : []),
   ];
 
-  return <article className={styles.teamAssetCard}>
+  return <article className={`${styles.teamAssetCard}${publicationStatus ? ` ${styles.withPublicationStatus}` : ''}`}>
       <div className={styles.cardHeader}>
         <span className={styles.cardIcon} aria-hidden>{icon}</span>
         <div className={`${styles.cardHeaderInfo}${menuItems.length ? ` ${styles.resourceCardHeaderInfo}` : ''}`}>
@@ -66,7 +71,7 @@ export function ResourceCard({ kind, title, icon, meta, source, description, sta
       {description ? <p title={description} className={`${styles.cardDesc} ${styles.squareCardDesc}`}>{description}</p> : null}
       <footer className={`community-template-card__foot ${styles.resourceCardFooter}`}>
         {stats}
-        <div className="community-template-card__actions">
+        {publicationStatus !== 'unpublished' || installed ? <div className="community-template-card__actions">
           <Button className={styles.resourceCardInstallButton} data-installed={installed}
             data-reversing={showUninstall} aria-label={showUninstall ? uninstallLabel : label}
             aria-busy={installing || updating || uninstalling}
@@ -87,7 +92,8 @@ export function ResourceCard({ kind, title, icon, meta, source, description, sta
               {uninstallLabel}
             </span> : null}
           </Button>
-        </div>
+        </div> : null}
       </footer>
+      {publicationStatus ? <PublicationStatusBadge status={publicationStatus} /> : null}
     </article>;
 }

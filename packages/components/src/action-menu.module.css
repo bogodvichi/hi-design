@@ -1,7 +1,7 @@
 .menu {
   --action-menu-row-height: 34px;
   --action-menu-font-size: 13px;
-  --action-menu-icon-size: 15px;
+  --action-menu-icon-size: 16px;
   box-sizing: border-box;
   position: fixed;
   z-index: var(--viewer-action-menu-z, 1000);

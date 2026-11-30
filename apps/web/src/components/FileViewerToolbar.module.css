@@ -74,7 +74,7 @@
   font-family: inherit; font-size: var(--action-menu-font-size, 13px); font-weight: 400; line-height: 20px;
 }
 .zoomLabel { display: inline-flex; align-items: center; gap: 10px; }
-.zoomLabel > svg { width: var(--action-menu-icon-size, 15px); height: var(--action-menu-icon-size, 15px); color: var(--text-muted); flex-shrink: 0; }
+.zoomLabel > svg { width: var(--action-menu-icon-size, 16px); height: var(--action-menu-icon-size, 16px); color: var(--text-muted); flex-shrink: 0; }
 .zoomControls { display: flex; align-items: center; gap: 6px; }
 .zoomStepper { display: flex; align-items: center; height: 28px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .zoomStepper button, .zoomReset {

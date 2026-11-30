@@ -16,7 +16,7 @@ export function buildShareCommentSelection() {
 export function makeShareCommentDocument(identityCss: string) {
   const token = randomUUID();
   const html = buildPreviewCommentDocument('', '分享预览', {
-    token, channelName: 'share-preview-comments', filePath: '', sharePreview: true,
+    token, channelName: 'share-preview-comments', filePath: '', sharePreview: true, parentToolbar: true,
     labels: {
       comments: '评论',
       openComments: '打开评论',

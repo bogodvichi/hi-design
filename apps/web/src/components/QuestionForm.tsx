@@ -1066,7 +1066,7 @@ function VisualStylePicker({
             title={t('designFiles.refresh')}
             aria-label={t('designFiles.refresh')}
           >
-            <Icon name="refresh" size={13} />
+            <Icon name="refresh" size={14} />
           </Button>
         </div>
         <div

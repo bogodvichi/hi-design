@@ -456,11 +456,34 @@ describe('FileViewer presentation comments', () => {
     await enterPresentation();
 
     const buttons = overlay().querySelectorAll('button');
-    expect(buttons[0]).toHaveClass('present-exit-btn');
-    expect(buttons[1]).toHaveClass('present-comment-toggle');
-    expect(buttons[0]).toHaveAttribute('data-preview-overlay-button');
-    expect(buttons[1]).toHaveAttribute('data-preview-overlay-button');
+    expect(buttons[0]).toHaveAttribute('data-testid', 'present-comment-toggle');
+    expect(buttons[1]).toHaveAccessibleName('Share');
+    expect(buttons[1]?.textContent).toBe('');
+    expect(buttons[2]).toHaveAccessibleName('Exit fullscreen');
     expect(presentationFrame()).toHaveAttribute('data-od-render-mode', 'url-load');
+    if (count === 0) {
+      const frame = presentationFrame();
+      const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+      fireEvent.load(frame);
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od:preview-navigation-connect' }, '*');
+      const navigationState = (source: Window, expanded: boolean) => {
+        act(() => window.dispatchEvent(new MessageEvent('message', {
+          source,
+          data: { type: 'od:preview-navigation-state', expanded },
+        })));
+      };
+      navigationState(window, false);
+      expect(within(overlay()).queryByRole('button', { name: 'Expand menu' })).toBeNull();
+      navigationState(frame.contentWindow!, false);
+      const navigationToggle = within(overlay()).getByRole('button', { name: 'Expand menu' });
+      expect(navigationToggle).toHaveAttribute('aria-expanded', 'false');
+      fireEvent.click(navigationToggle);
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od:preview-navigation-toggle' }, '*');
+      navigationState(frame.contentWindow!, true);
+      expect(navigationToggle).toHaveAccessibleName('Collapse menu');
+      expect(navigationToggle).toHaveAttribute('aria-expanded', 'true');
+      postMessage.mockRestore();
+    }
     const commentToggle = screen.getByTestId('present-comment-toggle');
     expect(commentToggle.querySelector('svg path')).toHaveAttribute(
       'd',
@@ -659,7 +682,7 @@ describe('FileViewer presentation comments', () => {
     fireEvent.click(screen.getByTestId('present-comment-toggle'));
     await waitFor(() => expect(screen.getByTestId('comment-side-dock')).toBeTruthy());
 
-    const exit = within(overlay()).getByRole('button', { name: 'Exit presentation' });
+    const exit = within(overlay()).getByRole('button', { name: 'Exit fullscreen' });
     fireEvent.click(exit);
 
     await waitFor(() => {

@@ -257,7 +257,7 @@ export function PluginCard({
           <TrustBadge trust={record.trust} variant="overlay" />
           {isFeatured ? (
             <span className="plugins-home__overlay-featured" aria-hidden>
-              <Icon name="star" size={11} />
+              <Icon name="star" size={12} />
             </span>
           ) : null}
         </div>
@@ -321,7 +321,7 @@ export function PluginCard({
                     aria-label={t('pluginCard.chooseUseAria', { title })}
                     data-testid={`plugins-home-use-menu-${record.id}`}
                   >
-                    <Icon name="chevron-down" size={13} />
+                    <Icon name="chevron-down" size={14} />
                   </button>
                   {useMenuOpen ? (
                     <div

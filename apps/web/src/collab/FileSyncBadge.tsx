@@ -26,7 +26,7 @@ export interface FileSyncBadgeProps {
  * colliding on a duplicate DOM id or a `url(#id)` clip-path reference
  * resolving to the wrong element.
  */
-export function FileSyncBadge({ state, size = 13, title }: FileSyncBadgeProps) {
+export function FileSyncBadge({ state, size = 14, title }: FileSyncBadgeProps) {
   return (
     <span className={styles.badge} style={{ width: size, height: size }} title={title}>
       {state === 'downloading' ? <DownloadingIcon size={size} /> : <UploadingIcon size={size} />}

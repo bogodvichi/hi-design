@@ -162,6 +162,24 @@ function mergeRepositoryGroups(
   return Array.from(merged.values());
 }
 
+/** Keep the task's bound branch selectable without persisting a user option. */
+function withSelectedBranchOption(
+  value: ProjectDefaultGitBranch | null,
+  groups: GitBranchRepositoryGroup[] | null,
+): GitBranchRepositoryGroup[] | null {
+  if (!value) return groups;
+  const repositoryUrl = value.repositoryUrl.trim();
+  const branch = value.branch.trim();
+  if (!repositoryUrl || !branch) return groups;
+  return mergeRepositoryGroups([{
+    repositoryUrl,
+    key: repositoryUrlKey(repositoryUrl),
+    ownerIds: [value.gitRefId ?? ''],
+    configuredBranches: [branch],
+    branchSources: [value.gitRefId ? 'team' : 'shared'],
+  }, ...(groups ?? [])]);
+}
+
 async function fetchSharedOptions(signal: AbortSignal): Promise<GitBranchRepositoryGroup[]> {
   const res = await fetch('/api/git/repository-options', { signal });
   const body = await res.json().catch(() => null) as SharedGitRepositoriesPayload | null;
@@ -396,8 +414,11 @@ export function GitBranchPicker({
 
   const triggerLabel = value?.branch ?? t('homeGitBranch.trigger');
   const selectedRepositoryKey = value ? repositoryUrlKey(value.repositoryUrl) : null;
+  const reposWithOptions = withSelectedBranchOption(value, repos);
   const panelOpen = open && !createOpen && !readOnly;
   const actionsPanelOpen = actionsOpen && showGitActions && Boolean(value);
+  const triggerControlsActions = readOnly && gitWorkspaceReady
+    && showGitActions && Boolean(value);
   const gitActionsBusy = actionsBusy;
 
   return (
@@ -411,10 +432,15 @@ export function GitBranchPicker({
         className={`git-branch-picker-trigger ${styles.trigger}`}
         data-testid="git-branch-trigger"
         data-composer-directory-trigger
-        aria-expanded={panelOpen}
+        aria-expanded={triggerControlsActions ? actionsPanelOpen : panelOpen}
         aria-label={t('homeGitBranch.trigger')}
         title={value?.repositoryUrl ?? t('homeGitBranch.trigger')}
         onClick={() => {
+          if (triggerControlsActions) {
+            setOpen(false);
+            setActionsOpen(current => !current);
+            return;
+          }
           if (readOnly) return;
           setOpen((v) => !v);
         }}
@@ -439,7 +465,7 @@ export function GitBranchPicker({
         />
       </button>
 
-      {showGitActions && value ? (
+      {showGitActions && value && !triggerControlsActions ? (
         <button
           type="button"
           className={styles.more}
@@ -578,10 +604,10 @@ export function GitBranchPicker({
             <div className={styles.repoList}>
               {reposLoading && repos === null ? (
                 <div className={styles.empty}>{t('homeGitBranch.reposLoading')}</div>
-              ) : repos?.length === 0 ? (
+              ) : reposWithOptions?.length === 0 ? (
                 <div className={styles.empty}>{t('homeGitBranch.reposEmpty')}</div>
               ) : (
-                repos?.map((repo) => {
+                reposWithOptions?.map((repo) => {
                   const options = repo.configuredBranches;
                   const host = repositoryHost(repo.repositoryUrl);
                   return (
@@ -625,7 +651,7 @@ export function GitBranchPicker({
                               <Icon name="fork" size={14} className={styles.itemIcon} />
                               <span className={styles.itemLabel}>{branch}</span>
                               {isSelected ? (
-                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                                <Icon name="check" size={14} className={styles.itemActiveIcon} />
                               ) : null}
                             </button>
                           );

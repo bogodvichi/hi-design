@@ -683,6 +683,7 @@ interface Props {
   routeConversationId?: string | null;
   config: AppConfig;
   agents: AgentInfo[];
+  agentsLoading?: boolean;
   // Mentionable functional skills — already filtered by config.disabledSkills
   // upstream, so this drives only the chat composer's @-picker scope. For
   // resolving an existing project's `skillId` (which can also point at a
@@ -2097,6 +2098,7 @@ export function ProjectView({
   routeConversationId = null,
   config: defaultConfig,
   agents,
+  agentsLoading,
  skills,
   onSkillsRefresh,
  designTemplates,
@@ -2330,6 +2332,7 @@ export function ProjectView({
     workspaceContext: projectRunWorkspaceContext,
     workspaceContextLoading: projectWorkspaceScopeState.loading,
     initialMaterializationPending,
+    repositoryProject: Boolean(project?.metadata?.defaultGitBranch),
     presenceFilePath: project?.metadata?.entryFile ?? null,
   });
   // A Team-bound placeholder is safe to render and comment around, but its
@@ -2588,7 +2591,7 @@ export function ProjectView({
     if (!activeConversation || activeConversation.executionSelection || initializedExecutionConversations.current.has(activeConversation.id)) return;
     if (!defaultConfig.executionSelection && !modelConnections.length) return;
     const selection = selectionForConfig(defaultConfig);
-    if (selection.kind === 'api' && !selection.model) return;
+    if (!selection || (selection.kind === 'api' && !selection.model)) return;
     initializedExecutionConversations.current.add(activeConversation.id);
     void saveConversationExecution(activeConversation.id, selection);
   }, [activeConversation, modelConnections, defaultConfig]);
@@ -11732,6 +11735,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       <InlineModelSwitcher
         compact
         onExecutionSelectionChange={changeConversationExecution}
+        agentsLoading={agentsLoading}
         config={config}
         agents={agents}
         providerModelsCache={providerModelsCache}

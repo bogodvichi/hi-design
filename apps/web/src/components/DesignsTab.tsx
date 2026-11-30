@@ -662,7 +662,7 @@ export function DesignsTab({
 								onNewProject();
 							}}
 						>
-							<Icon name="plus" size={13} />
+							<Icon name="plus" size={14} />
 							<span>{t("entry.navNewProject")}</span>
 						</button>
 					) : null}

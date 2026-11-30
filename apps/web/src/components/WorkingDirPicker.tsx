@@ -548,7 +548,7 @@ export function WorkingDirPicker({
           {enableProjectSelection ? (
             <>
               <div className={styles.searchWrap}>
-                <Icon name="search" size={13} className={styles.searchIcon} />
+                <Icon name="search" size={14} className={styles.searchIcon} />
                 <input
                   type="search"
                   className={styles.searchInput}
@@ -596,10 +596,10 @@ export function WorkingDirPicker({
                               style={{ paddingLeft: 22 + depth * 14 }}
                               onClick={() => selectFolder(item, folder)}
                             >
-                              <Icon name="folder" size={13} className={styles.itemIcon} />
+                              <Icon name="folder" size={14} className={styles.itemIcon} />
                               <span>{folder.name}</span>
                               {folderSelected ? (
-                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                                <Icon name="check" size={14} className={styles.itemActiveIcon} />
                               ) : null}
                             </button>
                             {descendantsOf(folderState?.folders ?? [], folder.id).map(
@@ -628,7 +628,7 @@ export function WorkingDirPicker({
                               <Icon name={personal ? 'users' : 'layers-filled'} size={14} className={styles.itemIcon} />
                               <span>{item.workspaceName}</span>
                               {rootSelected ? (
-                                <Icon name="check" size={13} className={styles.itemActiveIcon} />
+                                <Icon name="check" size={14} className={styles.itemActiveIcon} />
                               ) : null}
                             </button>
                             <button

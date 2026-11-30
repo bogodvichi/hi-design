@@ -410,7 +410,7 @@ export function UpdateDialog() {
             ref={closeRef}
             type="button"
           >
-            <Icon name="close" size={15} />
+            <Icon name="close" size={16} />
           </button>
         </div>
         <div data-dialog-part="body">
@@ -441,11 +441,11 @@ export function UpdateDialog() {
                   onClick={() => void openExternalUrl(reinstallUrl)}
                   type="button"
                 >
-                  {t('updater.reinstallLearnMore')} <Icon name="external-link" size={13} />
+                  {t('updater.reinstallLearnMore')} <Icon name="external-link" size={14} />
                 </button>
               ) : (
                 <button className={styles.releaseLink} onClick={openReleaseNotes} type="button">
-                  {t('updater.viewVersionFeatures')} <Icon name="external-link" size={13} />
+                  {t('updater.viewVersionFeatures')} <Icon name="external-link" size={14} />
                 </button>
               )}
             </div>
@@ -467,7 +467,7 @@ export function UpdateDialog() {
               ref={primaryRef}
               type="button"
             >
-              {t('updater.viewVersionFeatures')} <Icon name="external-link" size={13} />
+              {t('updater.viewVersionFeatures')} <Icon name="external-link" size={14} />
             </button>
           ) : showSafety ? (
             <button

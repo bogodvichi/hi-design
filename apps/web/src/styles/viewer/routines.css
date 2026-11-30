@@ -440,8 +440,8 @@
   /* flex-shrink:0 so the glyph can never be crushed to 0 width by the
      flex button even if the content box gets tight again. */
   flex: 0 0 auto;
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   stroke-width: 2.4;
 }
 .od-toast-close:hover {
@@ -886,8 +886,8 @@
   opacity: 0.85;
 }
 .newproj-aspect-icon-1-1   { width: 12px;  height: 12px;   }
-.newproj-aspect-icon-16-9  { width: 16px;  height: 9px;    }
-.newproj-aspect-icon-9-16  { width: 9px;   height: 16px;   }
+.newproj-aspect-icon-16-9  { width: 16px;  height: 10px;   }
+.newproj-aspect-icon-9-16  { width: 10px;  height: 16px;   }
 .newproj-aspect-icon-4-3   { width: 14px;  height: 10.5px; }
 .newproj-aspect-icon-3-4   { width: 10.5px; height: 14px;  }
 .newproj-aspect-ratio {
@@ -1861,7 +1861,7 @@
   justify-content: center;
   border-radius: 0;
   background: none;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-muted);
 }
 .app .produced-file-name {
@@ -3700,8 +3700,8 @@
 }
 .project-ds-picker-preview-expand svg {
   display: block;
-  width: 13px !important;
-  height: 13px !important;
+  width: 14px !important;
+  height: 14px !important;
 }
 .project-ds-picker-preview-expand:hover {
   color: var(--accent);

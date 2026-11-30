@@ -363,7 +363,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
           <Button variant="ghost" size="icon" className="od-tooltip" data-tooltip={t('workspaceOverview.newFolder')} data-tooltip-placement="bottom" title={t('workspaceOverview.newFolder')} aria-label={t('workspaceOverview.newFolder')} aria-disabled={!canEdit} onClick={() => createFolder(selectedId || null)}><Icon name="folder" size={16} /></Button>
           <Button variant="ghost" size="icon" className="od-tooltip" data-tooltip={t('workspaceOverview.newReference')} data-tooltip-placement="bottom" title={t('workspaceOverview.newReference')} aria-label={t('workspaceOverview.newReference')} aria-disabled={!canEdit} onClick={() => begin({ kind: 'reference', parentId })}><Icon name="plus" size={16} /></Button>
         </div></div>
-        <div className={styles.search}><Icon name="search" size={15} /><Input type="search" aria-label={t('workspaceOverview.search')} placeholder={t('workspaceOverview.search')} value={query} onChange={event => setQuery(event.target.value)} /></div>
+        <div className={styles.search}><Icon name="search" size={16} /><Input type="search" aria-label={t('workspaceOverview.search')} placeholder={t('workspaceOverview.search')} value={query} onChange={event => setQuery(event.target.value)} /></div>
         <div className={styles.tree}>
           <TreeView label={t('workspaceOverview.directory')} items={filtered.map(item => ({ ...item, label: item.name }))} value={selectedId} expanded={treeExpanded} onExpandedChange={setExpanded} onSelect={setSelectedId}
             expandLabel={name => t('workspaceOverview.expand', { name })} collapseLabel={name => t('workspaceOverview.collapse', { name })}
@@ -400,7 +400,7 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
                 else delete label.dataset.tooltip;
               }}>{node.label}</span>}
             renderIcon={node => { const item = items.find(candidate => candidate.id === node.id)!; return <Icon name={item.kind === 'folder' ? 'folder' : 'file'} size={16} />; }}
-            renderActions={node => { const item = items.find(candidate => candidate.id === node.id)!; return <>{status(item)}<Button variant="ghost" size="icon" className={styles.more} aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} aria-label={t('workspaceOverview.more', { name: item.name })} onClick={event => openMenu(item, event.currentTarget)}><Icon name="more-horizontal" size={15} /></Button></>; }} />
+            renderActions={node => { const item = items.find(candidate => candidate.id === node.id)!; return <>{status(item)}<Button variant="ghost" size="icon" className={styles.more} aria-haspopup="menu" aria-expanded={menu?.item.id === item.id} aria-label={t('workspaceOverview.more', { name: item.name })} onClick={event => openMenu(item, event.currentTarget)}><Icon name="more-horizontal" size={16} /></Button></>; }} />
           {filtered.length === 0 && <p className={styles.noResults}>{t(items.length === 0 ? 'workspaceOverview.directoryEmpty' : 'workspaceOverview.directoryNoMatches')}</p>}
         </div>
         {editing?.error && <p id="overview-rename-error" className={styles.error} role="alert">{editing.error}</p>}
@@ -456,11 +456,11 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
       if (event.key === 'Escape' || event.key === 'Tab') { setMenu(null); if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); const trigger = menuTrigger.current; (trigger?.matches('button') ? trigger : trigger?.closest<HTMLElement>('[role="treeitem"]'))?.focus(); } }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus(); }
     }}>
-      {menu.item.kind === 'reference' ? <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'associate', item: menu.item })}><Icon name="link" size={15} />{t('workspaceOverview.replace')}</button>
-        : <button role="menuitem" aria-disabled={!canEdit} onClick={() => createFolder(menu.item.id)}><Icon name="folder" size={15} />{t('workspaceOverview.newFolder')}</button>}
-      <button role="menuitem" aria-disabled={!canEdit} onClick={() => startRename(menu.item)}><Icon name="pencil" size={15} />{t('workspaceOverview.rename')}</button>
-      {menu.item.kind === 'folder' && <button role="menuitem" aria-disabled={!canEdit} onClick={() => ungroupFolder(menu.item)}><Icon name="minus-circle" size={15} />{t('workspaceOverview.ungroupFolder')}</button>}
-      <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'remove', item: menu.item })}><Icon name="trash" size={15} />{t(menu.item.kind === 'folder' ? 'workspaceOverview.removeFolder' : 'workspaceOverview.removeReference')}</button>
+      {menu.item.kind === 'reference' ? <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'associate', item: menu.item })}><Icon name="link" size={16} />{t('workspaceOverview.replace')}</button>
+        : <button role="menuitem" aria-disabled={!canEdit} onClick={() => createFolder(menu.item.id)}><Icon name="folder" size={16} />{t('workspaceOverview.newFolder')}</button>}
+      <button role="menuitem" aria-disabled={!canEdit} onClick={() => startRename(menu.item)}><Icon name="pencil" size={16} />{t('workspaceOverview.rename')}</button>
+      {menu.item.kind === 'folder' && <button role="menuitem" aria-disabled={!canEdit} onClick={() => ungroupFolder(menu.item)}><Icon name="minus-circle" size={16} />{t('workspaceOverview.ungroupFolder')}</button>}
+      <button role="menuitem" aria-disabled={!canEdit} onClick={() => begin({ kind: 'remove', item: menu.item })}><Icon name="trash" size={16} />{t(menu.item.kind === 'folder' ? 'workspaceOverview.removeFolder' : 'workspaceOverview.removeReference')}</button>
     </div>, portalTarget)}
     {action && portalTarget && createPortal(<OverviewActionDialog key={JSON.stringify(action)} action={action} session={session} loadCatalog={loadCatalog} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} onClose={() => setAction(null)} onSave={(next, id) => {
       if (!allowEdit()) return;
@@ -754,7 +754,7 @@ function OverviewSourcePicker({ session, workspaceId, workspaceName, workspaceKi
       </div>
       <div className={pickerStyles.projectBrowserMain}>
         <div className={`${pickerStyles.projectSearchBox} ${styles.sourceSearchBox}`}><Icon name="search" size={16} aria-hidden /><Input ref={search} type="search" aria-label={t(task ? 'workspaceOverview.searchSource' : 'workspaceOverview.searchTasks')} value={query} onChange={event => setQuery(event.target.value)} placeholder={t(task ? 'workspaceOverview.searchSource' : 'workspaceOverview.searchTasks')} />
-          {query && <button type="button" aria-label={t('workspaceOverview.clearSearch')} onClick={() => { setQuery(''); search.current?.focus(); }}><Icon name="close" size={13} /></button>}
+          {query && <button type="button" aria-label={t('workspaceOverview.clearSearch')} onClick={() => { setQuery(''); search.current?.focus(); }}><Icon name="close" size={14} /></button>}
         </div>
         {task ? <><div className={styles.sourceFilters} role="group" aria-label={t('workspaceOverview.fileCategories')}>
           <FilterChip size="compact" selected={category === 'all'} aria-pressed={category === 'all'} onClick={() => setCategory('all')}>{t('workspaceOverview.allTypes')}{' '}<FilterChipCount>{matching.length}</FilterChipCount></FilterChip>

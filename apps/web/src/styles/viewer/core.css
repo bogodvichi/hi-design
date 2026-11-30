@@ -621,14 +621,14 @@
   height: 100%;
   min-height: 0;
   display: flex;
-  /* Anti-flash: hold the loader invisible for ~180ms so fast (local) file
-     loads never flash it — only genuinely slow fetches (shared-project pulls,
-     big files) fade it in. The sentinel that shows it per file switch is
-     deliberate (#4650); this only stops the sub-200ms blink. */
+  background: var(--bg);
+}
+/* Delay the spinner on fast loads without fading the preview background. */
+.viewer-loading > .centered-loader {
   animation: od-fade-in 220ms cubic-bezier(0.23, 1, 0.32, 1) 180ms both;
 }
 @media (prefers-reduced-motion: reduce) {
-  .viewer-loading {
+  .viewer-loading > .centered-loader {
     animation: none;
   }
 }
@@ -1300,6 +1300,9 @@
 .live-artifact-preview-layer.preview-viewport[data-active='false'] {
   display: none;
 }
+.live-artifact-preview-layer--present {
+  height: calc(100% - 40px - env(safe-area-inset-top, 0px));
+}
 .comment-preview-layer {
   --comment-side-dock-width: 320px;
   --comment-side-dock-rail-width: 42px;
@@ -1363,6 +1366,9 @@
     var(--bg-subtle);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.preview-viewport:not(.preview-viewport-desktop):has(.artifact-preview-first-load[aria-busy='true']) {
+  background: var(--bg);
 }
 .preview-viewport:not(.preview-viewport-desktop) .preview-frame-clip,
 .preview-viewport:not(.preview-viewport-desktop):not(.comment-preview-layer-with-side-dock) .comment-preview-canvas,

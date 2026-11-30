@@ -94,7 +94,7 @@ export function SocialShareGrid({ share, className, onShare, onAfterShare }: Pro
     <div className={`social-share-grid${className ? ` ${className}` : ''}`}>
       {platforms.map((target) => {
         const label = t(PLATFORM_LABEL_KEY[target.platform]);
-        const icon = <RemixIcon name={PLATFORM_ICON[target.platform]} size={15} />;
+        const icon = <RemixIcon name={PLATFORM_ICON[target.platform]} size={16} />;
         if (target.mode === 'intent' && target.shareUrl) {
           return (
             <a

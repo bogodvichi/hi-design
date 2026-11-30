@@ -1552,6 +1552,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'squareScope.publishConfirmDesc': string;
   'squareScope.unpublishConfirmTitle': string;
   'squareScope.unpublishConfirmDesc': string;
+  'squareScope.unpublishResourceConfirmDesc': string;
   'squareScope.deleteConfirmTitle': string;
   'squareScope.deleteConfirmDesc': string;
   'publishDialog.title': string;
@@ -4876,6 +4877,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.presentFromCurrentSlide': string;
   'fileViewer.presenterMode': string;
   'fileViewer.exitPresentation': string;
+  'fileViewer.pageList': string;
+  'fileViewer.expandPageMenu': string;
+  'fileViewer.collapsePageMenu': string;
   'fileViewer.shareLabel': string;
   'fileViewer.shareMenuShareLink': string;
   'fileViewer.shareMenuPublishOnline': string;

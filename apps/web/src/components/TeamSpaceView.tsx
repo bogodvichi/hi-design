@@ -33,6 +33,7 @@ import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDi
 import { RecentProjectsStrip } from './RecentProjectsStrip';
 import { WorkspaceOverviewPanel } from './WorkspaceOverviewPanel';
 import { WorkspaceOverviewShare } from './WorkspaceOverviewShare';
+import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 import { ReviewAddModal } from './ReviewAddModal';
 import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
@@ -143,6 +144,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const [libraryActionsEl, setLibraryActionsEl] = useState<HTMLDivElement | null>(null);
   const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
   const [overviewCommentActionsEl, setOverviewCommentActionsEl] = useState<HTMLDivElement | null>(null);
+  const [fullscreenCommentActionsEl, setFullscreenCommentActionsEl] = useState<HTMLDivElement | null>(null);
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
   const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
@@ -154,7 +156,6 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const [irdmsOpening, setIrdmsOpening] = useState(false);
   const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
   const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
-  const [fullscreenCommentActions, setFullscreenCommentActions] = useState<HTMLDivElement | null>(null);
   const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
 
   useEffect(() => {
@@ -519,7 +520,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                  aria-label={t('teamSpace.copyProjectNumber')}
                  title={t('teamSpace.copyProjectNumber')}
                >
-                 <Icon name="copy" size={13} aria-hidden />
+                 <Icon name="copy" size={14} aria-hidden />
                </button>
              </span>
            ) : null}
@@ -642,9 +643,15 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
               : styles.deliverablesSurface}
           >
+            {deliverablesFullscreen ? <PreviewHeader title={title}>
+              <div ref={setFullscreenCommentActionsEl} />
+              {teamId && active ? <WorkspaceOverviewShare workspaceId={teamId} workspaceName={title}
+                role={overviewRole} portalHost={deliverablesPanelRef.current} /> : null}
+              <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} onClick={toggleDeliverablesFullscreen} />
+            </PreviewHeader> : null}
             {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
               fullscreen={deliverablesFullscreen}
-              commentActionsTarget={deliverablesFullscreen ? fullscreenCommentActions : overviewCommentActionsEl}
+              commentActionsTarget={deliverablesFullscreen ? fullscreenCommentActionsEl : overviewCommentActionsEl}
               onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
               onOpenSource={(taskId, name, file) => {
                 if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
@@ -661,18 +668,6 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                     {t('teamSpace.fullscreenEscHint')}
                   </div>
                 ) : null}
-                <div data-preview-overlay-toolbar="">
-                  <button
-                    type="button"
-                    className={styles.fullscreenExitButton}
-                    data-preview-overlay-button=""
-                    onClick={toggleDeliverablesFullscreen}
-                    title={t('common.exitFullscreen')}
-                    aria-label={t('common.exitFullscreen')}
-                  >
-                    <Icon name="close" size={14} />
-                  </button>
-                </div>
               </>
             ) : null}
           </div>

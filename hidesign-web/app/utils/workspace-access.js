@@ -91,6 +91,9 @@ function createWorkspaceAccess(app, dependencies = {}) {
     if (['workspace_library', 'workspace_overview'].includes(row.kind)) throw denied(403, 'RESOURCE_ACCESS_DENIED');
     if (write && row.deleted_at) throw denied(410, 'RESOURCE_TRANSFERRED');
     const actor = await db()('workspace_members').where({ workspace_id: workspaceId, username }).first();
+    if (row.scope === 'community-unpublished' && row.owner_member_id !== actor?.workspace_member_id) {
+      throw denied(403, 'RESOURCE_ACCESS_DENIED');
+    }
     if (row.scope?.startsWith('department:') && typeof departmentId === 'function') departmentId = await departmentId();
     else if (typeof departmentId === 'function') departmentId = null;
     if (write) {
@@ -236,6 +239,12 @@ function createWorkspaceAccess(app, dependencies = {}) {
         const verifiedDepartmentId = await departmentId();
         if (!verifiedDepartmentId || body.scope !== `department:${verifiedDepartmentId}`) throw denied(403, 'DEPARTMENT_SCOPE_FORBIDDEN');
       }
+      if (action === 'setCommunityPublication' && body.publicationStatus === 'published') {
+        ctx.state.communityPublicationDepartment = await departmentId();
+      }
+      if (body.scope === 'community-unpublished' || (action === 'list' && query.scope === 'community-unpublished')) {
+        throw denied(403, 'RESOURCE_ACCESS_DENIED');
+      }
       if (p.resourceId) {
         const existing = await k('resources').where({ id: p.resourceId }).first();
         if (existing || action !== 'publish') {
@@ -253,6 +262,7 @@ function createWorkspaceAccess(app, dependencies = {}) {
       } else if (!(action === 'list' && query.scope === 'public')) await member(username, ws, write);
       if (['publish', 'create'].includes(action)) body.ownerMemberId = (await member(username, ws, true)).workspace_member_id;
       if (write && body.metadata) {
+        delete body.metadata.communityUnpublishedScope;
         const kind = body.kind || (p.resourceId && (await k('resources').where({ id: p.resourceId, workspace_id: ws }).first())?.kind);
         if (kind === 'mcp') {
           const clean = {};
