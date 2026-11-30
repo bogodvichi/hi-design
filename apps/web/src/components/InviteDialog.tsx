@@ -63,8 +63,8 @@ interface Props {
 
 const PERMISSION_TABS = [
   { id: 'admin', label: '管理员', desc: '可以邀请成员、管理成员角色、移除成员；拥有成员的所有权限。' },
-  { id: 'member', label: '成员', desc: '可以查看团队项目、发表评论、使用团队 Skills；不能邀请成员、管理成员或修改团队权限。' },
-  { id: 'guest', label: '访客', desc: '可以查看团队项目、发表评论；不能邀请成员、管理成员或修改团队权限。' },
+  { id: 'member', label: '成员', desc: '可以查看项目任务、发表评论、使用项目资料库；不能邀请成员、管理成员或修改项目权限。' },
+  { id: 'guest', label: '访客', desc: '可以查看项目任务、发表评论；不能邀请成员、管理成员或修改项目权限。' },
 ] as const;
 
 function PermissionSummary() {
@@ -274,9 +274,9 @@ export function InviteDialog({
         <div data-dialog-part="body" className="entry-invite__content">
           <div className="entry-invite__form">
             <p className="entry-invite__teamsize">
-              受邀成员将获得「
-              {teamName || workspaceContext?.teamName || workspaceContext?.workspaceName || ''}
-              」下项目与 Skills 的访问权限。
+              {t('workspaceInvite.scopeSubtitle', {
+                name: teamName || workspaceContext?.teamName || workspaceContext?.workspaceName || '',
+              })}
             </p>
             <label className="entry-invite__label">{t('workspaceInvite.personLabel')}</label>
             {toast ? (
@@ -348,7 +348,7 @@ export function InviteDialog({
         <div data-dialog-part="footer">
           <button
             type="button"
-            className="entry-invite__submit"
+            className="primary entry-invite__submit"
             onClick={handleConfirm}
             disabled={validCount === 0 || submitting || success}
           >

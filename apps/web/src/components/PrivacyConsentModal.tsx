@@ -78,7 +78,7 @@ export function PrivacyConsentModal({ onShare, onDecline }: Props): JSX.Element 
         </button>
         <button
           type="button"
-          className="privacy-consent-action privacy-consent-action--primary"
+          className="primary privacy-consent-action privacy-consent-action--primary"
           onClick={() => {
             trackPrivacyModalClick(analytics.track, {
               page_name: 'home',

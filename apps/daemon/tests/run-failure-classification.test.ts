@@ -1222,13 +1222,11 @@ describe('classifyRunFailure — signal and interrupt attribution', () => {
         'json-rpc id 4: opencode event stream: {"properties":{"error":{"data":{"message":"[code=request_too_large] request body exceeds configured limit"}}}}',
       ),
     ).toMatchObject({
-      failure_category: 'prompt_too_large',
-      // main 把带 [code=request_too_large] 的上游错误单独归到 request_too_large,
-      // 与「上下文放不下」的 prompt_too_large 区分开(分类仍是 prompt_too_large)。
+      failure_category: 'request_too_large',
       failure_detail: 'request_too_large',
       failure_stage: 'prompt_send',
       retryable: false,
-      user_action: 'reduce_context',
+      user_action: 'reduce_request',
     });
 
     expect(classify('AGENT_EXECUTION_FAILED', 'Codex CLI was not found. Please update or reinstall OpenAI Codex.')).toMatchObject({
@@ -1751,14 +1749,14 @@ describe('classifyRunFailure — batch A reclassification out of execution_faile
     expect(result?.user_action).toBe('reduce_context');
   });
 
-  it('classifies AMR request body limits as prompt_too_large', () => {
+  it('classifies AMR request body limits as request_too_large', () => {
     const result = classify(
       'AGENT_EXECUTION_FAILED',
       'json-rpc id 4: opencode event stream: {"properties":{"error":{"data":{"message":"[code=request_too_large] request body exceeds configured limit"}}}}',
     );
-    expect(result?.failure_category).toBe('prompt_too_large');
+    expect(result?.failure_category).toBe('request_too_large');
     expect(result?.failure_detail).toBe('request_too_large');
-    expect(result?.user_action).toBe('reduce_context');
+    expect(result?.user_action).toBe('reduce_request');
   });
 
   it('classifies an ACP "thread/start failed" as agent_protocol_error', () => {
@@ -2086,11 +2084,11 @@ describe('classifyRunFailure — sampled 0.15.1 provider request failures', () =
       agentId: 'claude',
       message: 'Payload Too Large: request entity too large',
       expected: {
-        failure_category: 'prompt_too_large',
+        failure_category: 'request_too_large',
         failure_detail: 'request_too_large',
         failure_stage: 'prompt_send',
         retryable: false,
-        user_action: 'reduce_context',
+        user_action: 'reduce_request',
       },
       resumable: false,
     },
@@ -2211,9 +2209,20 @@ describe('Claude gateway request size errors', () => {
   it('classifies the screenshot error as a request size failure', () => {
     expect(classifyForAgent('claude', 'AGENT_EXECUTION_FAILED',
       'API Error: 400 {"error":"request body so large (1000)"}')).toMatchObject({
-      failure_category: 'prompt_too_large',
+      failure_category: 'request_too_large',
       failure_detail: 'request_too_large',
       retryable: false,
     });
   });
+});
+
+it('classifies the OpenCode image pilot failure as a non-resumable request size rejection', () => {
+  const result = classifyForAgent('byok-opencode', 'AGENT_EXECUTION_FAILED', 'Request Entity Too Large');
+  expect(result).toMatchObject({
+    failure_category: 'request_too_large',
+    failure_detail: 'request_too_large',
+    retryable: false,
+    user_action: 'reduce_request',
+  });
+  expect(isResumableFailure(result)).toBe(false);
 });

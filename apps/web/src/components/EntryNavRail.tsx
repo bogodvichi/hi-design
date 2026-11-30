@@ -39,7 +39,6 @@ import { forceReloadHostWindow, getOpenDesignHost, openHostDeveloperTools } from
 import { WORKSPACE_ACCOUNT_CLUSTER_EVENT } from './workspaceTabsDock';
 import {
   workspaceSeatCapacityState,
-  type GetCurrentUserAvatarResponse,
   type WorkspaceActiveResponse,
   type WorkspaceBillingSummary,
   type WorkspaceCollabContext,
@@ -62,7 +61,7 @@ import { PlanWordmark, planBadgeTierForWorkspace } from './PlanWordmark';
 import { RemixIcon } from './RemixIcon';
 import { InviteDialog } from './InviteDialog';
 import { MessageCenter } from './MessageCenter';
-import { NewTeamModal } from './NewTeamModal';
+import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
 import { Toast } from './Toast';
 import type { EntrySettingsSection } from './EntrySettingsMenu';
 import { useI18n } from '../i18n';
@@ -81,6 +80,7 @@ import {
   workspaceContextFromDirectoryItem,
   workspaceBillingSummaryForContext,
   workspaceIdentityCacheKey,
+  activateDefaultWorkspace,
 } from '../collab/useWorkspaceContext';
 import { canUpgradeFromPlanTier, resolvePlanLabelTier } from '../collab/team-plan';
 import { shouldShowCreditsBalance } from './entry-rail-account-state';
@@ -90,8 +90,10 @@ import { resolveDeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4
 import { useDeepSeekV4FlashCampaignVisibility } from '../campaigns/use-deepseek-v4-flash-campaign';
 import { COMMUNITY_UI_VISIBLE } from '../features/communityUi';
 import { navigate, type EntryHomeView } from '../router';
+import { notifyWorkspaceDeleted } from '../lib/project-events';
 import { TeamTreeSection } from './TeamTreeSection';
 import { PersonalFuncSection } from './PersonalFuncSection';
+import { isMacPlatform } from '../utils/platform';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
 import type {
   AccountMenuClickProps,
@@ -596,7 +598,7 @@ export function EntryTopRightCluster({
   const workspaceDimensions = workspaceAnalyticsDimensions(context);
   const clusterRef = useRef<HTMLDivElement | null>(null);
   const tabsSafeAreaOwnerRef = useRef<symbol | null>(null);
-  const { username: oaUsername, userInfo: oaUserInfo } = useAuth();
+  const { username: oaUsername, userInfo: oaUserInfo, accountAvatarUrl: oaAvatarUrl } = useAuth();
   const hasAccount = Boolean(oaUsername || context);
   const clusterVisible = Boolean(leadingSlot || hasAccount);
 
@@ -654,34 +656,9 @@ export function EntryTopRightCluster({
    typeof storedUserInfo?.avatarUrl === 'string' && storedUserInfo.avatarUrl.trim()
      ? storedUserInfo.avatarUrl.trim()
      : null;
- const [accountAvatarUrl, setAccountAvatarUrl] = useState<string | null>(storedAvatarUrl);
- const [accountAvatarFailed, setAccountAvatarFailed] = useState(false);
- useEffect(() => {
-   let cancelled = false;
-   setAccountAvatarUrl(storedAvatarUrl);
-   setAccountAvatarFailed(false);
-   void fetch('/api/auth/avatar', { cache: 'no-store' })
-     .then(async (response) => {
-       if (!response.ok) return null;
-       return (await response.json()) as GetCurrentUserAvatarResponse;
-     })
-     .then((payload) => {
-       if (cancelled || !payload || !Object.prototype.hasOwnProperty.call(payload, 'avatarUrl')) return;
-       setAccountAvatarUrl(
-         typeof payload.avatarUrl === 'string' && payload.avatarUrl.trim()
-           ? payload.avatarUrl.trim()
-           : null,
-       );
-       setAccountAvatarFailed(false);
-     })
-     .catch(() => {
-       // UPlus is optional identity enrichment; keep the color fallback.
-     });
-   return () => {
-     cancelled = true;
-   };
- }, [displayName, storedAvatarUrl, oaUsername]);
- const showAccountAvatarImage = Boolean(accountAvatarUrl && !accountAvatarFailed);
+ const accountAvatarUrl = oaAvatarUrl || storedAvatarUrl;
+ const [failedAccountAvatar, setFailedAccountAvatar] = useState<string | null>(null);
+ const showAccountAvatarImage = Boolean(accountAvatarUrl && failedAccountAvatar !== accountAvatarUrl);
 
   // Billing chip: prefer the real summary metadata; fall back to the context
   // plan-tier hint when metadata has not loaded. Money is a separate,
@@ -985,7 +962,7 @@ export function EntryTopRightCluster({
                     <img
                       src={accountAvatarUrl!}
                       alt=""
-                      onError={() => setAccountAvatarFailed(true)}
+                      onError={() => setFailedAccountAvatar(accountAvatarUrl)}
                     />
                   ) : accountInitial}
                 </span>
@@ -1409,6 +1386,7 @@ export function EntryNavRail({
   const setInviteOpen = onInviteOpenChange ?? setInternalInviteOpen;
  const [newTeamOpen, setNewTeamOpen] = useState(false);
  const [teamCreatedToast, setTeamCreatedToast] = useState(false);
+  const [teamCreatedError, setTeamCreatedError] = useState(false);
  const inviteTarget = resolveWorkspaceInviteTarget(context);
   // The invite dialog's seat-gate upgrade entry uses the same public Pricing
   // destination as the credits chip's twin decision in EntryTopRightCluster.
@@ -1589,6 +1567,56 @@ export function EntryNavRail({
     }
   }
 
+  async function activateCreatedWorkspace(result: NewTeamCreatedResult) {
+    const workspaceId = result.workspace_id;
+    const workspaceMemberId = result.workspace_member_id;
+    if (!workspaceId || !workspaceMemberId) {
+      setTeamCreatedError(true);
+      return;
+    }
+
+    try {
+      const response = await fetch('/api/workspace/active', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId, workspaceMemberId }),
+      });
+      if (!response.ok) throw new Error(`workspace-active ${response.status}`);
+      const body = (await response.json()) as WorkspaceActiveResponse;
+
+      setWorkspaceItems((prev) => [
+        ...prev.filter((item) => item.workspaceId !== workspaceId),
+        {
+          workspaceId,
+          workspaceName: result.workspace_name,
+          workspaceType: 'team',
+          workspaceMemberId,
+          workspaceKind: result.workspace_kind ?? (
+            result.irdms_project_id ? 'irdms' : 'normal'
+          ),
+          role: 'owner',
+          memberStatus: 'active',
+          lifecycleState: 'active',
+        } satisfies WorkspaceDirectoryItem,
+      ]);
+      notifyWorkspaceContextRefresh(
+        body?.context ? { context: body.context } : null,
+      );
+      notifyWorkspaceBillingRefresh();
+      notifyTeamProjectsChanged();
+      invalidateWorkspaceDirectory();
+      await loadWorkspaceDirectory({ force: true });
+
+      setNewTeamOpen(false);
+      navigate({ kind: 'home', view: 'team-space', teamId: workspaceId });
+      setTeamCreatedToast(true);
+    } catch {
+      invalidateWorkspaceDirectory();
+      void loadWorkspaceDirectory({ force: true });
+      setTeamCreatedError(true);
+    }
+  }
+
   const selectView = (next: EntryView) => {
     trackEntryNavigationClick(analytics.track, {
       page_name: analyticsPage,
@@ -1618,6 +1646,64 @@ export function EntryNavRail({
     if (!teamOpen) return;
     void loadWorkspaceDirectory();
   }, [teamOpen, railIdentity]);
+
+  useEffect(() => {
+    function openNewTeam() {
+      setNewTeamOpen(true);
+    }
+
+    window.addEventListener('hdw:open-new-team', openNewTeam);
+    return () => window.removeEventListener('hdw:open-new-team', openNewTeam);
+  }, []);
+
+  // Project settings can rename a workspace without refetching the directory.
+  // Keep both the rendered list and the module cache in step so reopening the
+  // switcher does not flash the old name back into place.
+  useEffect(() => {
+    function applyWorkspaceRename(event: Event) {
+      const detail = (event as CustomEvent<{
+        teamId?: unknown;
+        newName?: unknown;
+        workspaceKind?: unknown;
+      }>).detail;
+      const teamId = typeof detail?.teamId === 'string' ? detail.teamId.trim() : '';
+      const newName = typeof detail?.newName === 'string' ? detail.newName.trim() : '';
+      const workspaceKind =
+        detail?.workspaceKind === 'irdms' || detail?.workspaceKind === 'normal'
+          ? detail.workspaceKind
+          : undefined;
+      if (!teamId || (!newName && !workspaceKind)) return;
+
+      setWorkspaceItems((prev) => {
+        if (!prev.some((item) => item.workspaceId === teamId)) return prev;
+        return prev.map((item) =>
+          item.workspaceId === teamId
+            ? {
+                ...item,
+                ...(newName ? { workspaceName: newName } : {}),
+                ...(workspaceKind ? { workspaceKind } : {}),
+              }
+            : item,
+        );
+      });
+
+      const context = contextRef.current;
+      if (cachedWorkspaceDirectory && workspaceDirectoryBelongsTo(cachedWorkspaceDirectory, context)) {
+        cachedWorkspaceDirectory = cachedWorkspaceDirectory.map((item) =>
+          item.workspaceId === teamId
+            ? {
+                ...item,
+                ...(newName ? { workspaceName: newName } : {}),
+                ...(workspaceKind ? { workspaceKind } : {}),
+              }
+            : item,
+        );
+      }
+    }
+
+    window.addEventListener('hdw:team-renamed', applyWorkspaceRename);
+    return () => window.removeEventListener('hdw:team-renamed', applyWorkspaceRename);
+  }, []);
 
   // The account-directory event is delivered through the already-shared local
   // Workspace EventSource. It stays mounted while the switcher is closed, so a
@@ -1691,7 +1777,7 @@ export function EntryNavRail({
           >
             <Icon name="search" size={14} />
             <span className="entry-nav-rail__search-placeholder">{t('common.search')}</span>
-            <span className="entry-nav-rail__search-kbd" aria-hidden>⌘K</span>
+            <span className="entry-nav-rail__search-kbd" aria-hidden>{isMacPlatform() ? '⌘K' : 'Ctrl+K'}</span>
           </button>
           <button
             type="button"
@@ -1999,11 +2085,13 @@ export function EntryNavRail({
             </NavButton>
           </>
         )}
-       <PersonalFuncSection
-         personalDropProps={personalDropProps}
-         personalDropActive={Boolean(personalDropId && activeProjectDropId === personalDropId)}
-       />
      <TeamTreeSection
+       taskNavigation={(
+         <PersonalFuncSection
+           personalDropProps={personalDropProps}
+           personalDropActive={Boolean(personalDropId && activeProjectDropId === personalDropId)}
+         />
+       )}
        workspaceItems={visibleWorkspaceItems}
        activeTeamId={activeTeamId}
        activeFolderId={activeFolderId}
@@ -2040,6 +2128,31 @@ export function EntryNavRail({
           setWorkspaceItems((prev) =>
             prev.filter((item) => item.workspaceId !== teamId),
           );
+          cachedWorkspaceDirectory = cachedWorkspaceDirectory?.filter(
+            (item) => item.workspaceId !== teamId,
+          ) ?? null;
+          notifyWorkspaceDeleted(teamId);
+          let clearedHomeTarget = false;
+          try {
+            const raw = localStorage.getItem('od:home-folder-context');
+            const parsed = raw
+              ? JSON.parse(raw) as { workspaceId?: string }
+              : null;
+            if (parsed?.workspaceId === teamId) {
+              localStorage.removeItem('od:home-folder-context');
+              clearedHomeTarget = true;
+            }
+          } catch { /* ignore */ }
+          if (clearedHomeTarget) {
+            window.dispatchEvent(new Event('od:folder-context-changed'));
+          }
+          invalidateWorkspaceDirectory();
+          void loadWorkspaceDirectory({ force: true }).then(() => (
+            activateDefaultWorkspace()
+          )).catch(() => {
+            // The deleted-selection cleanup still applies even if the ambient
+            // workspace cannot be reset here.
+          });
           if (activeTeamId === teamId) {
             navigate({ kind: 'home', view: 'home' }, { replace: true });
           }
@@ -2088,29 +2201,20 @@ export function EntryNavRail({
       <NewTeamModal
         open={newTeamOpen}
         onClose={() => setNewTeamOpen(false)}
-        onCreated={(result) => {
-          setWorkspaceItems((prev) => [
-            ...prev,
-            {
-              workspaceId: result.workspace_id,
-              workspaceName: result.workspace_name,
-              workspaceType: 'team',
-              workspaceMemberId: result.workspace_member_id,
-              role: 'owner',
-              memberStatus: 'active',
-              lifecycleState: 'active',
-            } satisfies WorkspaceDirectoryItem,
-          ]);
-          setNewTeamOpen(false);
-          navigate({ kind: 'home', view: 'team-space', teamId: result.workspace_id });
-          setTeamCreatedToast(true);
-        }}
+        onCreated={activateCreatedWorkspace}
       />
       {teamCreatedToast ? (
         <Toast
           message={t('newTeam.createSuccess')}
           tone="success"
           onDismiss={() => setTeamCreatedToast(false)}
+        />
+      ) : null}
+      {teamCreatedError ? (
+        <Toast
+          message={t('newTeam.createError')}
+          tone="error"
+          onDismiss={() => setTeamCreatedError(false)}
         />
       ) : null}
      {/* Top-right floating cluster: campaign badge (slot) + credits pill +

@@ -317,8 +317,6 @@
      collapsed back against the counter and the primary action jumped from the
      right edge to the left the moment the field opened. */
   margin-left: auto;
-  font-size: var(--font-size-12, 12px);
-  padding: 6px 14px;
   border-radius: 999px;
 }
 

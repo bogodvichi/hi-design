@@ -33,6 +33,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../../src/App';
 import { navigate } from '../../src/router';
+import { openWorkspaceTab } from '../../src/components/WorkspaceTabsBar';
 import type { AppConfig, Project } from '../../src/types';
 import {
   fetchComposioConfigFromDaemon,
@@ -135,6 +136,17 @@ vi.mock('../../src/components/ProjectView', async () => {
       return (
         <main data-testid="project-view">
           <span data-testid="project-title">{props.project.name}</span>
+          <span data-testid="project-working-dir">{props.project.metadata?.linkedDirs?.[0]}</span>
+          <button
+            data-testid="project-pick-working-dir"
+            onClick={() => props.onProjectChange({
+              ...props.project,
+              metadata: { ...(props.project.metadata ?? { kind: 'other' }), linkedDirs: ['/selected-directory'] },
+              updatedAt: props.project.updatedAt + 1,
+            })}
+          >
+            Choose directory
+          </button>
           <button
             type="button"
             data-testid="project-rename"
@@ -571,7 +583,7 @@ describe('App project list across a workspace switch', () => {
     );
   });
 
-  it('keeps an open A project mounted and scoped to A while the ambient shell switches to B', async () => {
+  it('keeps an open A project mounted, scoped and editable while the ambient shell switches to B', async () => {
     const boundProjectA: Project = {
       ...WORKSPACE_A_PROJECT,
       workspaceId: 'ws-a',
@@ -685,6 +697,16 @@ describe('App project list across a workspace switch', () => {
         request.headers.get('x-od-workspace-id') === 'ws-a'
         && request.headers.get('x-od-workspace-member-id') === 'member-ws-a',
     )).toBe(true);
+
+    fireEvent.click(screen.getByTestId('project-pick-working-dir'));
+    await waitFor(() => {
+      expect(screen.getByTestId('project-working-dir').textContent).toBe('/selected-directory');
+    });
+    fireEvent.click(screen.getByTestId('project-foreign-update'));
+    await act(async () => Promise.resolve());
+    expect(screen.getByTestId('project-working-dir').textContent).toBe('/selected-directory');
+    expect(screen.getByTestId('project-title').textContent).not.toBe('Foreign workspace title');
+    expect(projectViewLifecycle.mounts).toHaveBeenCalledTimes(1);
   });
 
   it('drops an open project after its own authoritative workspace list no longer contains it', async () => {
@@ -962,6 +984,67 @@ describe('App project list across a workspace switch', () => {
     await waitFor(() => expect(screen.getByTestId('entry-home-surface')).toBeTruthy());
     expect(screen.queryByTestId(`entry-project-${boundProjectA.id}`)).toBeNull();
     expect(screen.getByTestId(`entry-project-${boundProjectB.id}`)).toBeTruthy();
+  });
+
+  it('restores a previously opened task while its access is rechecked and removes it on denial', async () => {
+    const taskA = { ...WORKSPACE_A_PROJECT, workspaceId: 'ws-a' };
+    const taskB = { ...WORKSPACE_B_PROJECT, workspaceId: 'ws-b' };
+    const directoryMember = { ...workspaceContext('ws-a'), role: 'owner' as const };
+    const scopePath = `/api/projects/${taskA.id}/workspace-scope`;
+    const revalidation = deferred<Response>();
+    const returningScopeRequests: Headers[] = [];
+    let returning = false;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname === scopePath) {
+        if (returning) {
+          returningScopeRequests.push(new Headers(init?.headers));
+          return revalidation.promise;
+        }
+        return Response.json({ scope: {
+          kind: 'team',
+          projectId: taskA.id,
+          workspaceId: 'ws-a',
+          visibility: 'team',
+          context: workspaceContext('ws-a'),
+        } });
+      }
+      if (pathname === `/api/projects/${taskA.id}`) return Response.json({ project: taskA });
+      if (pathname.endsWith('/workspace/directory')) {
+        return Response.json(workspaceDirectoryFixture([
+          workspaceContext('ws-b'),
+          directoryMember,
+        ]));
+      }
+      if (pathname.endsWith('/workspace/context')) return Response.json(workspaceContextPayload('ws-b'));
+      return Response.json({});
+    }));
+    vi.mocked(listProjects).mockResolvedValue([taskB]);
+    window.history.replaceState(null, '', `/projects/${taskA.id}/conversations/conv-a/files/index.html`);
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByTestId('project-title').textContent).toBe(taskA.name));
+    act(() => openWorkspaceTab({ kind: 'project', projectId: taskB.id, conversationId: null, fileName: null }));
+    await waitFor(() => expect(screen.getByTestId('project-title').textContent).toBe(taskB.name));
+    const taskATab = screen.getAllByRole('tab').find((tab) =>
+      tab.dataset.workspaceTabId?.startsWith(`project:${taskA.id}:`),
+    );
+    const taskAButton = taskATab!.querySelector<HTMLButtonElement>('.workspace-tab__main')!;
+    resetCoalescedGet();
+    returning = true;
+    fireEvent.click(taskAButton);
+
+    expect(window.location.pathname).toBe(`/projects/${taskA.id}/conversations/conv-a/files/index.html`);
+    await waitFor(() => expect(returningScopeRequests).toHaveLength(1));
+    expect(screen.getByTestId('project-title').textContent).toBe(taskA.name);
+    expect(screen.queryByText('Loading workspace…')).toBeNull();
+    expect(returningScopeRequests[0]?.get('x-od-workspace-member-id')).toBe('member-ws-a');
+
+    await act(async () => revalidation.resolve(Response.json({}, { status: 403 })));
+    await waitFor(() => {
+      expect(screen.queryByTestId('project-view')).toBeNull();
+      expect(screen.getByRole('alert')).toBeTruthy();
+    });
   });
 
   it('starts and mounts an exact deep-link bootstrap while health, directory, and project list stay pending', async () => {

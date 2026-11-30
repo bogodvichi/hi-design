@@ -37,7 +37,7 @@
   flex-direction: column;
   width: 100%;
   max-width: 100%;
-  height: var(--cfl-max-h, 460px);
+  height: var(--mention-content-height, auto);
   max-height: var(--cfl-max-h, 460px);
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -55,7 +55,7 @@
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
-  gap: 2px;
+  gap: 4px;
   min-height: 0;
   padding: 6px;
   /* Divider separating the filter strip from the results below. */
@@ -63,59 +63,6 @@
 }
 .mention-tabs::-webkit-scrollbar {
   display: none;
-}
-/* Keep each pill at its natural width — shrinking would ellipsize the tab
-   labels instead of scrolling the strip. */
-.mention-tabs > .mention-tab {
-  flex: 0 0 auto;
-  background: var(--bg-subtle);
-  border-bottom: 1px solid var(--border-soft);
-  overflow: hidden;
-}
-.mention-tab {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-inline-size: max-content;
-  min-height: 26px;
-  padding: 3px 9px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
-    color 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-/* Scoped with the parent class so these outrank the global button primitives
-   (the bare `.mention-tab` tied with them and let a grey fill leak onto
-   unselected pills). Only the SELECTED tab is filled; the rest are bare. */
-.mention-tabs .mention-tab {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-.mention-tabs .mention-tab:hover {
-  color: var(--text);
-  background: var(--bg-panel);
-}
-.mention-tabs .mention-tab.active {
-  background: var(--bg-subtle);
-  color: var(--text-strong);
-  border-color: transparent;
-  box-shadow: none;
-}
-.mention-tab-count {
-  margin-inline-start: 5px;
-  color: var(--text-faint);
-  font-size: 12px;
 }
 .mention-results {
   flex: 1 1 auto;
@@ -163,7 +110,11 @@
   color: var(--text-soft);
   padding: 8px 9px 3px;
 }
-.mention-section-label:first-child { padding-top: 3px; }
+.mention-section > .mention-section-label { padding-top: 3px; }
+.mention-section:not([hidden]) ~ .mention-section:not([hidden]) > .mention-section-label {
+  padding-top: 8px;
+  margin-top: 2px;
+}
 .mention-section-label + .mention-section-label,
 .mention-item + .mention-section-label {
   margin-top: 2px;
@@ -259,13 +210,6 @@
   .mention-tabs {
     gap: 4px;
     padding: 6px;
-  }
-
-  .mention-tab {
-    min-height: 26px;
-    padding: 3px 9px;
-    font-size: 12px;
-    line-height: 16px;
   }
 }
 
@@ -600,11 +544,9 @@
   height: 100%;
   overflow: hidden;
   overflow-x: hidden;
-  /* Translucent over the app wash, matching the home ground (app-wash.css
-     veil token restores the solid page in degraded modes). */
-  background: var(--veil-page);
 }
 .settings-page-shell .modal-settings.settings-page-surface {
+  animation: none;
   width: 100%;
   /* Fill the shell edge-to-edge. Without this, the base `.modal`
      `max-width: calc(100vw - 32px)` leaks through and, because the surface is
@@ -614,7 +556,7 @@
   height: 100%;
   min-height: 0;
   display: grid;
-  grid-template-columns: 272px minmax(0, 1fr);
+  grid-template-columns: var(--entry-rail-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   border: 0;
   border-radius: 0;
@@ -667,17 +609,13 @@
   grid-column: 1 / -1;
   grid-row: 1;
   display: grid;
-  grid-template-columns: 272px minmax(0, 1fr);
+  grid-template-columns: var(--entry-rail-width) minmax(0, 1fr);
   gap: 0;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   overflow-x: hidden;
-  /* Same ground as the home board: the page-level veil token from
-     app-wash.css (currently fully transparent, so the wash shows straight
-     through, exactly like the home scroll surface). The reduced-transparency
-     and no-backdrop-filter fallbacks restore it to solid --bg. */
-  background: var(--veil-page, var(--bg));
+  background: transparent;
 }
 .modal-settings.settings-sidebar-collapsed .modal-body {
   grid-template-columns: minmax(0, 1fr);
@@ -1149,47 +1087,24 @@
 .settings-page-shell .settings-sidebar {
   grid-column: 1;
   grid-row: 1;
-  gap: 3px;
-  /* No right padding: nav items (and search) extend flush to the rail's right
-     edge, dropping the 10px gap on the content-facing side. Left keeps 10px so
-     the selected highlight doesn't touch the window edge. */
-  padding: 12px 0 18px 10px;
-  /* Share the page ground, including when the shell falls back to a solid
-     surface under reduced transparency. No separate sidebar fill. */
+  gap: var(--entry-rail-row-gap);
+  padding: calc(var(--entry-rail-panel-padding-top) + var(--entry-rail-panel-border))
+    calc(var(--entry-rail-panel-margin) + var(--entry-rail-panel-border) + var(--entry-rail-content-inset))
+    calc(var(--entry-rail-panel-margin) + var(--entry-rail-panel-padding-bottom) + var(--entry-rail-panel-border));
   background: transparent;
 }
 .settings-page-nav-head {
+  flex: none;
+}
+.settings-page-shell :is(.settings-nav-item, .settings-page-back) {
+  flex-shrink: 0;
+}
+.settings-page-shell :is(.settings-nav-item, .settings-page-back) > svg {
+  flex: 0 0 18px;
+}
+.settings-page-shell .settings-nav-item > span {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 0 0 12px;
-}
-.settings-page-back {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-.settings-page-back svg {
-  justify-self: center;
-}
-.settings-page-back span {
-  font-weight: 500;
-  line-height: 1.3;
-}
-.settings-page-nav-group {
-  padding: 8px 8px 2px 38px;
-  color: color-mix(in srgb, var(--text-muted) 82%, transparent);
-  font-size: 12px;
-  font-weight: 600;
+  min-width: 0;
 }
 .modal-settings.settings-sidebar-collapsed .settings-sidebar {
   display: none;
@@ -1269,7 +1184,7 @@
 .settings-nav-item[hidden] {
   display: none;
 }
-.settings-nav-item {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item {
   position: relative;
   width: 100%;
   border: 1px solid transparent;
@@ -1284,91 +1199,51 @@
   text-align: left;
   cursor: pointer;
 }
-.settings-nav-item:hover:not(:disabled) {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item:hover:not(:disabled) {
   /* Same fill as .active; the :not(:disabled) bumps specificity above the
      generic `button:hover:not(:disabled)` in primitives.css, which was
      leaking its bg-subtle fill and border ring onto these pills. */
   background: color-mix(in srgb, var(--text) 5%, transparent);
   border-color: transparent;
 }
-.settings-page-shell .settings-page-back,
-.settings-page-shell .settings-nav-item {
-  height: 44px;
-  min-height: 44px;
-  flex-shrink: 0;
-  border-radius: var(--radius-large, 8px);
-  /* Selected board breathes a uniform 10px on all four sides. */
-  padding: 10px;
-}
-/* Keep inactive navigation legible while reserving the strongest tone for
-   the selected item. Back navigation shares the same interaction feedback. */
-.settings-page-shell .settings-page-back,
-.settings-page-shell .settings-nav-item {
-  color: color-mix(in srgb, var(--text) 72%, transparent);
-}
-.settings-page-shell .settings-nav-item svg,
-.settings-page-shell .settings-nav-item .od-icon {
-  color: inherit;
-  opacity: 1;
-}
-.settings-page-shell .settings-page-back:is(:hover, :active):not(:disabled),
-.settings-page-shell .settings-nav-item:not(.active):is(:hover, :active):not(:disabled) {
-  background: color-mix(in srgb, var(--text) 5%, transparent);
-  color: var(--text);
-  border-color: transparent;
-  box-shadow: none;
-}
-.settings-page-shell .settings-nav-item.active,
-.settings-page-shell .settings-nav-item.active:hover {
-  background: var(--bg-subtle);
-  color: var(--selected);
-  border-color: transparent;
-}
-.settings-page-shell .settings-nav-item.active strong {
-  color: var(--selected);
-}
-.settings-page-shell .settings-nav-item.active svg,
-.settings-page-shell .settings-nav-item.active .od-icon {
-  color: var(--selected);
-  opacity: 1;
-}
-.settings-nav-item.active,
-.settings-nav-item.active:hover {
+
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item.active,
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item.active:hover {
   background: color-mix(in srgb, var(--text) 5%, transparent);
   border-color: transparent;
   color: var(--text);
   box-shadow: none;
 }
-.settings-nav-item svg {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item svg {
   justify-self: center;
   opacity: 0.75;
 }
 /* Custom inline-SVG nav glyphs carry .od-icon so they track the font icons:
    full opacity by default (not the 0.75 above), text-strong when active. */
-.settings-nav-item svg.od-icon {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item svg.od-icon {
   opacity: 1;
 }
 /* Selected item: the filled Remix glyph uses the spec's strongest
    text/icon tone (#202020 light / #fafafa dark via --text-strong) at full
    opacity. */
-.settings-nav-item.active .od-icon {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item.active .od-icon {
   opacity: 1;
   color: var(--text-strong);
 }
-.settings-nav-item span {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item span {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
-.settings-nav-item strong {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item strong {
   color: currentColor;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.3;
   overflow-wrap: anywhere;
 }
-.settings-nav-item.active strong {
+:where(.modal-settings:not(.settings-page-surface)) .settings-nav-item.active strong {
   font-weight: 600;
 }
 .settings-nav-item small {
@@ -1393,27 +1268,15 @@
 .settings-page-shell .settings-content {
   grid-column: 2;
   grid-row: 1;
-  /* Fixed 12px gutter on both sides that stays 12px at any window width —
-     no max-width cap, so stretching the window widens the card, not the gaps.
-     `justify-self: center` splits the 24px evenly into 12 + 12. */
-  width: calc(100% - 24px);
+  width: 100%;
   max-width: none;
-  justify-self: center;
-  align-self: start;
-  /* 12px top + 12px bottom outer margin; height leaves exactly that 24px
-     total so the card fills the shell without overflow. */
-  margin: 12px 0 12px;
-  height: calc(100% - 24px);
+  min-height: 0;
+  margin: 0;
   /* 32px top inset between the card edge and the first content row. */
   padding: 32px 24px 24px;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  /* Use the same light outline as the home and conversation sidebars. */
-  background: var(--bg);
-  border: 1px solid color-mix(in srgb, var(--border) 66%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-surface);
 }
 /* Stretching the window widens only the card — the content column stays a
    fixed, centered 992px (= the old 1040px card minus its 48px side padding,
@@ -1480,6 +1343,9 @@
     flex-direction: column;
     min-height: 0;
   }
+  .settings-page-shell .settings-content {
+    flex: 1;
+  }
   .settings-page-shell .modal-head,
   .settings-page-shell .settings-content {
     width: 100%;
@@ -1505,6 +1371,10 @@
   }
   .settings-nav-item {
     min-width: 150px;
+  }
+  .settings-page-shell .settings-nav-item {
+    width: auto;
+    min-width: 0;
   }
 }
 
@@ -1723,13 +1593,13 @@
   padding: 0;
 }
 .project-location-default-control span {
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--radius-pill);
   padding: 4px 10px;
   color: var(--text-muted);
   font-size: 12px;
-  font-weight: 600;
-  background: var(--bg-subtle);
+  font-weight: 400;
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
   white-space: nowrap;
 }
 .project-location-default-control {
@@ -1745,9 +1615,12 @@
   pointer-events: none;
 }
 .project-location-default-control input:checked + span {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--bg-subtle) 45%, transparent);
+  color: var(--text);
+}
+.project-location-default-control input:focus-visible + span {
+  outline: 1px solid var(--border-strong);
+  outline-offset: 2px;
 }
 .project-location-list {
   display: flex;
@@ -1773,22 +1646,7 @@
   color: var(--text-muted);
   font-size: 12px;
 }
-/* Text + icon button (not a bare icon): the shared .icon-btn base zeroes
-   padding and pins a 36px square min-width, which crams the label. Selector
-   carries .icon-btn too so it out-specifies `button.icon-btn` — restore proper
-   horizontal padding, size to content, and make it a full pill so the whole
-   "添加文件夹…" label shows without clipping. */
-.icon-btn.project-location-add {
-  align-self: flex-start;
-  width: auto;
-  min-width: 0;
-  padding: 0 var(--spacing-16);
-  gap: var(--spacing-6);
-  border-radius: var(--radius-pill);
-  white-space: nowrap;
-  overflow: visible;
-  text-overflow: clip;
-}
+/* SettingsConfiguration owns the shared text-and-icon action appearance. */
 /* When it rides the built-in row's right cell (in place of the old "默认位置"
    pill), center it vertically like the rest of the row. */
 .project-location-card .project-location-add { align-self: center; }

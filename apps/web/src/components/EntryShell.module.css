@@ -1,0 +1,83 @@
+/* EntryShell stays mounted behind task tabs. Only its active surface owns
+   the chrome color; hidden entry pages must not recolor other workspace tabs. */
+:global(.workspace-shell):has(> :global(.workspace-shell__body) > .activeShell) {
+  background: var(--content-frame-ground);
+}
+
+:global(.workspace-shell[data-client-type]):has(> :global(.workspace-shell__body) > .activeShell) > :global(.workspace-tabs-chrome) {
+  --workspace-tab-bar-bg: var(--content-frame-ground);
+}
+
+.shell:global(.entry-shell) {
+  --entry-shell-inline-inset: 4px;
+  --entry-rail-width: calc(248px - var(--entry-shell-inline-inset));
+  padding: 0 var(--entry-shell-inline-inset) 4px;
+  background: var(--content-frame-ground);
+}
+
+.shell > :global(.entry) {
+  background: var(--content-frame-ground);
+}
+
+/* The navigation and top tabs share one continuous ground. Retain the rail's
+   existing grid transition and staggered row animations in entry-layout.css. */
+.shell :global(.entry-nav-rail__panel) {
+  --entry-rail-panel-end-margin: 10px;
+  margin: 0 var(--entry-rail-panel-end-margin) 0 6px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.shell :global(.entry-nav-rail__group) {
+  align-self: flex-start;
+  /* Extend the directory scrollport to the content frame. */
+  width: calc(100% + var(--entry-rail-panel-end-margin));
+}
+
+.shell :global(.entry-nav-rail__group > .entry-nav-rail__btn) {
+  width: calc(100% - var(--entry-rail-panel-end-margin));
+}
+
+/* Keep the frame outside the scroll port so its fade remains at the top
+   throughout scrolling. The overlay occupies no space in the content flow. */
+.contentFrame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+  border: 0;
+  border-radius: var(--content-frame-radius);
+  box-shadow: var(--content-frame-stroke), var(--content-frame-shadow);
+}
+
+.contentFrame > :global(.entry-main) {
+  margin: 0;
+}
+
+.contentFrame::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 12px;
+  z-index: 20;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--bg),
+    color-mix(in srgb, var(--bg) 70%, transparent) 45%,
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 140ms var(--ease-out);
+}
+
+.contentFrame:has(> :global(.entry-main.is-scrolled))::before {
+  opacity: 1;
+}

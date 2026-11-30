@@ -1,4 +1,8 @@
-﻿/* ReviewAddModal — 发起评审 Modal 自包含样式。
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.btnPrimary { composes: primary from global; }
+.dtpFootBtnPrimary { composes: primary from global; }
+
+/* ReviewAddModal — 发起评审 Modal 自包含样式。
  *
  * 复用 ReviewListModal 的画框结构与全局 token / 关键帧。
  * 发起评审左侧为评审信息、稿件和备注，右侧为作者、评委和抄送；窄屏按列顺序堆叠。
@@ -350,6 +354,11 @@
   color: #d14343;
   min-height: 16px; /* 预留一行错误高度，避免显示/隐藏时表单跳动 */
   line-height: 16px;
+}
+.uploadError {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 控件在 itemControl 内铺满宽度 */
@@ -796,15 +805,6 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
-.btnPrimary {
-  background: var(--text);
-  color: var(--bg-elevated);
-  border-color: var(--text);
-}
-.btnPrimary:hover:not(:disabled) {
-  background: var(--text);
-  opacity: 0.9;
-}
 
 /* ── 提交中遮罩：覆在 .shell 之上，居中 spinner + 文案 ── */
 .loadingOverlay {
@@ -830,8 +830,15 @@
   animation: rlmSpin 700ms linear infinite;
 }
 .loadingText {
+  padding-inline: 16px;
   font-size: 13px;
   color: var(--text-muted);
+  text-align: center;
+}
+.loadingHint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
 }
 
 /* ── 自定义日期时间选择器（替代原生 datetime-local）── */
@@ -1075,12 +1082,4 @@
 }
 .dtpFootBtn:hover {
   background: var(--bg-subtle);
-}
-.dtpFootBtnPrimary {
-  background: var(--accent);
-  color: var(--bg-elevated);
-  border-color: var(--accent);
-}
-.dtpFootBtnPrimary:hover {
-  background: var(--accent-strong);
 }

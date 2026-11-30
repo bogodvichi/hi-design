@@ -45,7 +45,7 @@
 // — produces a record in `memory-extractions.ts` so the settings panel
 // can show running / skipped / success / failed states in real time.
 
-import { MEMORY_TYPES } from '@open-design/contracts';
+import { MEMORY_TYPES, memoryModelForConnection } from '@open-design/contracts';
 import {
   composeMemoryBody,
   listMemoryEntries,
@@ -431,13 +431,15 @@ async function hasUnsupportedMediaProviderConfig(projectRoot) {
 // persists BYOK creds, so this is the only signal we have for that
 // mode).
 async function pickProvider(projectRoot, dataDir, chatAgentId, chatProvider, chatModel) {
-  const chatProtocol = chatProtocolFromAgentId(chatAgentId);
+  const chatProtocol = chatProvider ? null : chatProtocolFromAgentId(chatAgentId);
   const normalizedChatAgentId =
     typeof chatAgentId === 'string' ? chatAgentId.trim().toLowerCase() : '';
   let override = null;
+  let connectionModels = {};
   if (dataDir) {
     try {
       const cfg = await readMemoryConfig(dataDir);
+      connectionModels = cfg.connectionModels ?? {};
       if (cfg?.extraction?.provider) override = cfg.extraction;
     } catch (err) {
       console.warn(
@@ -445,6 +447,32 @@ async function pickProvider(projectRoot, dataDir, chatAgentId, chatProvider, cha
         err?.message ?? err,
       );
     }
+  }
+  if (chatProvider?.connectionId) {
+    const scopedModel = memoryModelForConnection(connectionModels, override, {
+      kind: 'api', id: chatProvider.connectionId, provider: chatProvider.provider, baseUrl: chatProvider.baseUrl,
+    });
+    chatProvider = { ...chatProvider, model: scopedModel ?? chatProvider.model };
+    override = null;
+  } else if (normalizedChatAgentId && !chatProvider) {
+    const scopedModel = memoryModelForConnection(connectionModels, override, { kind: 'cli', id: normalizedChatAgentId });
+    chatModel = scopedModel ?? chatModel;
+    override = null;
+  }
+  if (override?.executionSelection) {
+    const selection = override.executionSelection;
+    if (selection.kind === 'cli') return localCliProviderFor(selection.agentId, chatProtocolFromAgentId(selection.agentId), selection.model);
+    try {
+      const { ModelConnectionStore } = await import('./storage/model-connections.js');
+      const connection = new ModelConnectionStore(dataDir).resolve(selection.connectionId);
+      const { LanzAccountService } = await import('./integrations/lanz-account.js');
+      const account = connection.id === 'lanz' && !connection.apiKey ? await new LanzAccountService(dataDir).load() : null;
+      const key = connection.apiKey || (account?.ok ? account.apiKey : '');
+      if (connection.requiresApiKey && !key) return null;
+      return { kind: connection.protocol, model: selection.model, baseUrl: connection.baseUrl,
+        apiKey: key, apiVersion: connection.apiVersion ?? '', requiresApiKey: connection.requiresApiKey,
+        credentialSource: 'memory-config' };
+    } catch { return null; }
   }
   if (override) {
     const defaults = PROVIDER_DEFAULTS[override.provider];

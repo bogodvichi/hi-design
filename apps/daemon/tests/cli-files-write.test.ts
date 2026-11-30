@@ -29,6 +29,7 @@ interface CapturedRequest {
   method: string;
   url: string;
   body: string;
+  authorization?: string;
 }
 
 interface StubServer {
@@ -45,10 +46,18 @@ async function startStubServer(): Promise<StubServer> {
       raw += chunk;
     });
     req.on('end', () => {
-      requests.push({ method: req.method ?? '', url: req.url ?? '', body: raw });
+      requests.push({ method: req.method ?? '', url: req.url ?? '', body: raw, ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) });
       res.statusCode = 200;
       res.setHeader('content-type', 'application/json');
-      res.end(JSON.stringify({ file: { name: 'stub-echo' } }));
+      if (req.url?.endsWith('/context')) {
+        res.end(JSON.stringify({ operation: 'read', content: '知识目录与规范内容。'.repeat(3000) }));
+        return;
+      }
+      if (req.url?.endsWith('/dependencies/acquire') && JSON.parse(raw).files.length > 10) {
+        res.end(JSON.stringify({ dependency: { root: '.od-resources/web-fixed', files: JSON.parse(raw).files.map((file: string) => ({ path: file, size: 1, sha256: 'a'.repeat(64) })) } }));
+        return;
+      }
+      res.end(JSON.stringify(req.url?.endsWith('/dependencies/acquire') ? { taskId: 'task-1', dependency: { root: '.od-resources/git-fixed' } } : req.url?.endsWith('/dependencies') ? { taskId: 'task-1', dependencies: [], stagedRoots: ['.od-skills/demo'] } : { file: { name: 'stub-echo' } }));
     });
   });
   await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
@@ -68,10 +77,10 @@ async function startStubServer(): Promise<StubServer> {
  *  reads synchronously via fd 0). */
 function runCli(
   args: string[],
-  options: { stdin?: string } = {},
+  options: { stdin?: string; env?: NodeJS.ProcessEnv } = {},
 ): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolveRun) => {
-    const env = { ...process.env };
+    const env = { ...process.env, ...options.env };
     delete env.NODE_OPTIONS;
     const child = spawn(process.execPath, [TSX_CLI, CLI_SRC, ...args], {
       cwd: DAEMON_ROOT,
@@ -81,6 +90,8 @@ function runCli(
     });
     let stdout = '';
     let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     child.stdout.on('data', (c) => {
       stdout += c;
     });
@@ -109,6 +120,74 @@ describe('od files write / upload (ESM require regression)', () => {
 
   beforeEach(() => {
     stub.requests.length = 0;
+  });
+
+  it('files preview resolves the same application preview contract as the web viewer', async () => {
+    const result = await runCli(['files', 'preview', 'task-1', 'app/index.html', '--json', '--daemon-url', stub.baseUrl]);
+    expect(result.code).toBe(0);
+    expect(stub.requests).toEqual([{ method: 'GET', url: '/api/projects/task-1/preview-url?file=app%2Findex.html&runtime=application', body: '' }]);
+    expect(JSON.parse(result.stdout)).toEqual({ file: { name: 'stub-echo' } });
+  });
+
+  it.each([
+    ['dependencies', undefined, 'GET', ''],
+    ['bind-dependency', '.od-skills/demo', 'POST', JSON.stringify({ root: '.od-skills/demo' })],
+    ['unbind-dependency', 'demo', 'DELETE', JSON.stringify({ id: 'demo' })],
+  ])('files %s uses the task dependency API with JSON output', async (verb, value, method, body) => {
+    const result = await runCli(['files', verb!, 'task-1', ...(value ? [value] : []), '--json', '--daemon-url', stub.baseUrl]);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout).taskId).toBe('task-1');
+    expect(stub.requests).toEqual([{ method, url: '/api/projects/task-1/dependencies', body }]);
+  });
+
+  it('registers a runtime file declaration from stdin using the existing dependency API', async () => {
+    const result = await runCli(['files', 'bind-dependency', 'task-1', '.od-resources/components', '--prompt-file', '-', '--json', '--daemon-url', stub.baseUrl], {
+      stdin: JSON.stringify({ files: ['runtime.js', 'fonts/demo.woff2'] }),
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(stub.requests).toEqual([{ method: 'POST', url: '/api/projects/task-1/dependencies', body: JSON.stringify({ root: '.od-resources/components', files: ['runtime.js', 'fonts/demo.woff2'] }) }]);
+  });
+
+  it('rejects an invalid runtime declaration before making a binding request', async () => {
+    const result = await runCli(['files', 'bind-dependency', 'task-1', '.od-resources/components', '--prompt-file', '-', '--daemon-url', stub.baseUrl], { stdin: '{invalid' });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('Expected --prompt-file JSON');
+    expect(stub.requests).toEqual([]);
+  });
+
+  it('acquires a fixed runtime set from stdin through the same API using the run grant', async () => {
+    const request = { source: { provider: 'enterprise-git', origin: 'https://iris.hikvision.com.cn', repository: 'team/runtime', revision: 'a'.repeat(40) }, files: ['assets/runtime.js'] };
+    const result = await runCli(['files', 'acquire-dependency', 'task-1', '--prompt-file', '-', '--json', '--daemon-url', stub.baseUrl], { stdin: JSON.stringify(request), env: { OD_TOOL_TOKEN: 'fixture-grant' } });
+    expect(result.code, result.stderr).toBe(0);
+    expect(stub.requests).toEqual([{ method: 'POST', url: '/api/projects/task-1/dependencies/acquire', body: JSON.stringify(request), authorization: 'Bearer fixture-grant' }]);
+    expect(JSON.parse(result.stdout).dependency.root).toBe('.od-resources/git-fixed');
+    expect(result.stdout).not.toContain('fixture-grant');
+  });
+
+  it('reads Skill knowledge through the platform context endpoint with the run grant', async () => {
+    const request = { operation: 'read', id: 'a'.repeat(64), path: 'docs/指南.md', startLine: 1, lineCount: 200 };
+    const result = await runCli(['files', 'context', 'task-1', '--prompt-file', '-', '--json', '--daemon-url', stub.baseUrl], {
+      stdin: JSON.stringify(request), env: { OD_TOOL_TOKEN: 'fixture-context-grant' },
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(stub.requests).toEqual([{ method: 'POST', url: '/api/projects/task-1/context', body: JSON.stringify(request), authorization: 'Bearer fixture-context-grant' }]);
+    expect(JSON.parse(result.stdout).content).toBe('知识目录与规范内容。'.repeat(3000));
+    expect(result.stdout).not.toContain('fixture-context-grant');
+  });
+
+  it('drains a large fixed dependency inventory before the CLI dispatcher exits', async () => {
+    const files = Array.from({ length: 1000 }, (_, index) => `fonts/resource-${index}.woff2`);
+    const result = await runCli(['files', 'acquire-dependency', 'task-1', '--prompt-file', '-', '--json', '--daemon-url', stub.baseUrl], {
+      stdin: JSON.stringify({ source: { provider: 'static-web', baseUrl: 'https://cdn.jsdelivr.net/npm/fixture@1.0.0' }, files }),
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).dependency.files.map((file: { path: string }) => file.path)).toEqual(files);
+  });
+
+  it('rejects malformed acquisition JSON before requesting resources', async () => {
+    const result = await runCli(['files', 'acquire-dependency', 'task-1', '--prompt-file', '-', '--daemon-url', stub.baseUrl], { stdin: '{"files":[]}' });
+    expect(result.code).toBe(2);
+    expect(stub.requests).toEqual([]);
   });
 
   it('`files version-create` rejects an invalid --source before sending a request', async () => {

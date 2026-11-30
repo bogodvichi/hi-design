@@ -1,3 +1,4 @@
+import { FilterChip } from '@open-design/components';
 import { Toast } from './Toast';
 import { userFacingError } from '../utils/userFacingError';
 import { useT } from '../i18n';
@@ -288,16 +289,16 @@ export function ReviewListModal({
         <div data-dialog-part="toolbar" className={styles.toolbar}>
           <div className={styles.tabs} role="tablist" aria-label="评审范围">
             {PROCESS_TYPES.map((pt) => (
-              <button
+              <FilterChip selected={processType === pt.value}
                 key={pt.value}
                 type="button"
                 role="tab"
                 aria-selected={processType === pt.value}
-                className={`${styles.tab} ${processType === pt.value ? styles.tabActive : ''}`}
+
                 onClick={() => setProcessType(pt.value)}
               >
                 {pt.label}
-              </button>
+              </FilterChip>
             ))}
           </div>
           <div className={styles.filters}>

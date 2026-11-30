@@ -1,9 +1,21 @@
 import { createPortal } from 'react-dom';
-import { forwardRef, useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  forwardRef,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { AgentModelOption } from '../types';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import { modelProviderIconSrc } from './modelProviderIcon';
+import styles from './modelOptions.module.css';
 import {
   getModelCostTier,
   getModelCapabilityTag,
@@ -140,6 +152,9 @@ interface SearchableModelSelectProps
   popoverTestId?: string;
   popoverClassName?: string;
   additionalOptions?: Array<{ value: string; label: string }>;
+  renderOptionIcon?: (option: AgentModelOption) => ReactNode;
+  allowCustomValue?: boolean;
+  emptyValueLabel?: string;
   disabledOptionHint?: (option: AgentModelOption) => string | null | undefined;
   /**
    * When provided together with a `disabledOptionHint`, a disabled option
@@ -162,6 +177,8 @@ interface SearchableModelSelectProps
   groupByCompany?: boolean;
   minSearchableOptions?: number;
   popoverMinWidth?: number;
+  /** Uses the containing panel's width and keeps the field as the positioning anchor. */
+  popoverWidthAnchor?: RefObject<HTMLElement>;
   getPopoverBoundary?: () => {
     top?: number;
     right?: number;
@@ -183,11 +200,15 @@ export const SearchableModelSelect = forwardRef<
     popoverTestId,
     popoverClassName,
     additionalOptions,
+    renderOptionIcon,
+    allowCustomValue = false,
+    emptyValueLabel,
     disabledOptionHint,
     onDisabledOptionUpgrade,
     groupByCompany = false,
     minSearchableOptions = 8,
     popoverMinWidth,
+    popoverWidthAnchor,
     getPopoverBoundary,
     className,
     ...buttonProps
@@ -225,7 +246,7 @@ export const SearchableModelSelect = forwardRef<
   }, [additionalOptions, models]);
   const selectedOption =
     allOptions.find((option) => option.id === value) ??
-    (value ? { id: value, label: value } : allOptions[0] ?? null);
+    (value ? { id: value, label: value } : emptyValueLabel ? null : allOptions[0] ?? null);
   const selectedTag = selectedOption
     ? getModelCapabilityTag(selectedOption)
     : null;
@@ -249,14 +270,16 @@ export const SearchableModelSelect = forwardRef<
         matchesModelSearch(option, normalizedQuery),
     );
   }, [allOptions, normalizedQuery, value]);
-  const shouldShowSearch = allOptions.length >= minSearchableOptions;
+  const shouldShowSearch = allowCustomValue || allOptions.length >= minSearchableOptions;
+  const customValue = allowCustomValue && query.trim() && !allOptions.some(option => option.id === query.trim())
+    ? query.trim() : null;
   // Two-level browse (companies left, models right) only pays off for a long
   // cross-company list — the case worth "distinguishing companies". Small
   // pickers (a couple of models, or a single provider) stay a flat list, and
   // callers that didn't opt in via `groupByCompany` always stay flat too.
   const allCompanyCount = useMemo(() => groupModelsByCompany(allOptions).length, [allOptions]);
   const useTwoLevel =
-    groupByCompany && allOptions.length >= minSearchableOptions && allCompanyCount >= 2;
+    groupByCompany && !(allowCustomValue && normalizedQuery) && allOptions.length >= minSearchableOptions && allCompanyCount >= 2;
   // Grouped from the (search-)filtered options.
   const companyGroups = useMemo(() => groupModelsByCompany(filteredOptions), [filteredOptions]);
   const selectedCompanyKey = value ? modelCompany(value).key : companyGroups[0]?.key ?? null;
@@ -302,6 +325,14 @@ export const SearchableModelSelect = forwardRef<
   }, [open]);
 
   const handlePopoverKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Enter' && allowCustomValue && query.trim() && event.target === searchRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (allOptions.find(option => option.id === query.trim())?.enabled === false) return;
+      onChange(query.trim());
+      setOpen(false);
+      return;
+    }
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
@@ -357,7 +388,8 @@ export const SearchableModelSelect = forwardRef<
       // the two-level company/model browse and the widest model rows; a
       // caller-provided popoverMinWidth beyond that still wins.
       const POPOVER_MAX_WIDTH = 560;
-      const desiredWidth = Math.min(
+      const widthAnchor = popoverWidthAnchor?.current?.getBoundingClientRect();
+      const desiredWidth = widthAnchor?.width ?? Math.min(
         Math.max(rect.width, popoverMinWidth ?? 0),
         Math.max(POPOVER_MAX_WIDTH, popoverMinWidth ?? 0),
       );
@@ -416,7 +448,7 @@ export const SearchableModelSelect = forwardRef<
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [getPopoverBoundary, open, popoverMinWidth, shouldShowSearch]);
+  }, [getPopoverBoundary, open, popoverMinWidth, popoverWidthAnchor, shouldShowSearch]);
 
   useEffect(() => {
     if (!open || !shouldShowSearch) return;
@@ -454,7 +486,9 @@ export const SearchableModelSelect = forwardRef<
     const optionLogoSrc = modelProviderIconSrc(option.id);
     const optionContent = (
       <span className="model-select-searchable__option-content">
-        {optionLogoSrc ? (
+        {renderOptionIcon ? (
+          <span className="model-select-searchable__option-logo" aria-hidden="true">{renderOptionIcon(option)}</span>
+        ) : optionLogoSrc ? (
           <span className="model-select-searchable__option-logo" aria-hidden="true">
             <img src={optionLogoSrc} alt="" width={16} height={16} />
           </span>
@@ -569,8 +603,11 @@ export const SearchableModelSelect = forwardRef<
         }}
       >
         <span className="model-select-searchable__value">
+          {renderOptionIcon && selectedOption ? (
+            <span className="model-select-searchable__option-logo" aria-hidden="true">{renderOptionIcon(selectedOption)}</span>
+          ) : null}
           <span className="model-select-searchable__value-label">
-            {selectedOption?.label ?? ''}
+            {selectedOption?.label ?? emptyValueLabel ?? ''}
           </span>
           {selectedTagLabel ? (
             <span
@@ -587,7 +624,7 @@ export const SearchableModelSelect = forwardRef<
         ? createPortal(
             <div
               ref={popoverRef}
-              className={`model-select-searchable__popover${popoverClassName ? ` ${popoverClassName}` : ''}`}
+              className={`model-select-searchable__popover ${styles.popover}${popoverClassName ? ` ${popoverClassName}` : ''}`}
               role="presentation"
               data-testid={popoverTestId}
               onMouseDown={(event) => event.stopPropagation()}
@@ -606,6 +643,7 @@ export const SearchableModelSelect = forwardRef<
                     : 'auto',
                 left: `${popoverStyle.left}px`,
                 width: `${popoverStyle.width}px`,
+                minWidth: popoverWidthAnchor ? 0 : undefined,
                 maxHeight: `${popoverStyle.maxHeight}px`,
               }}
             >
@@ -692,7 +730,8 @@ export const SearchableModelSelect = forwardRef<
                   }}
                 >
                   {filteredOptions.map((option, index) => renderModelOption(option, index))}
-                  {filteredOptions.length === 0 ? (
+                  {customValue ? renderModelOption({ id: customValue, label: t('modelConnections.useModel', { model: customValue }) }, filteredOptions.length) : null}
+                  {filteredOptions.length === 0 && !customValue ? (
                     <div className="model-select-searchable__empty">{t('feedback.noData')}</div>
                   ) : null}
                 </div>

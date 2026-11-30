@@ -255,7 +255,8 @@ describe('useProjectCollab member auto-pull retry', () => {
     });
 
     expect(pullCalls).toBe(1);
-    expect(result.current.downloadPending).toBe(true);
+    expect(result.current.downloadPending).toBe(false);
+    expect(result.current.downloadFailed).toBe(true);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
@@ -263,6 +264,36 @@ describe('useProjectCollab member auto-pull retry', () => {
 
     expect(pullCalls).toBe(2);
     expect(result.current.downloadPending).toBe(false);
+    expect(result.current.downloadFailed).toBe(false);
+  });
+
+  it('backs off repeated failures and lets the viewer retry immediately', async () => {
+    let pullCalls = 0;
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname.endsWith('/collab/status')) return response({
+        publishedVersion: 7, materializedVersion: 6,
+        syncState: 'synced', ownerMemberId: 'wm-owner',
+      });
+      if (pathname.endsWith('/collab/pull')) {
+        pullCalls += 1;
+        return response({ error: 'unavailable' }, false);
+      }
+      return response({ ok: true });
+    }) as typeof fetch;
+    const { result } = renderHook(() => useProjectCollab('p1', {
+      fetch: fetchImpl, statusPollMs: 1_000, workspaceContext: MEMBER_CONTEXT,
+    }));
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(pullCalls).toBe(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(pullCalls).toBe(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(pullCalls).toBe(2);
+    act(() => result.current.retryDownload?.());
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(pullCalls).toBe(3);
+    expect(result.current.downloadFailed).toBe(true);
   });
 
   it('pulls a newer published version that arrives while the prior pull is in flight', async () => {

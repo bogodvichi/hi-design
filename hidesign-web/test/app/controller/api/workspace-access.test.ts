@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { planIdentityRepairs, type IdentitySnapshot } from '../../../../scripts/identity-repair-plan.ts';
+import { WORKSPACE_OVERVIEW_SHARE_TARGET } from '../../../../../packages/contracts/src/api/workspace-overview.ts';
 const require = createRequire(import.meta.url);
 const root = new URL('../../../../', import.meta.url);
 const ids = require(fileURLToPath(new URL('app/utils/ids.js', root)));
@@ -14,6 +15,8 @@ runInNewContext(readFileSync(new URL('app/utils/workspace-access.js', root), 'ut
     if (id === 'node:crypto') return require(id);
     if (id === './knex.js') return { createKnex() { throw new Error('Real database forbidden'); } };
     if (id === './ids.js') return ids;
+    if (id === '../../../packages/contracts/src/api/workspace-overview.ts') return { WORKSPACE_OVERVIEW_SHARE_TARGET };
+    if (id === './community-resource-migration') return require(fileURLToPath(new URL('app/utils/community-resource-migration.js', root)));
     if (id === './oa-session-cookies') return require(fileURLToPath(new URL('app/utils/oa-session-cookies.js', root)));
     if (id === '../controller/api/himind_sso') return {
       validateOASession() { throw new Error('Real network forbidden'); },
@@ -60,6 +63,253 @@ function fixture(extra: Record<string, any[]> = {}, valid = true) {
 test('expired OA session never reaches a resource mutation', async () => {
   const { invoked, ctx } = await fixture({}, false).call('resource', 'create', { method: 'POST' });
   assert.equal(invoked, false); assert.equal(ctx.status, 401);
+});
+
+test('share review binds the task to the link and checks the browser OA member', async () => {
+  const f = fixture({
+    share_links: [
+      { token: 'first', id: 'link-1', workspace_id: 'team', project_id: 'task-1', resource_id: 'resource-1', html_digest: 'digest-1' },
+      { token: 'second', id: 'link-2', workspace_id: 'other', project_id: 'task-2', resource_id: 'resource-2', html_digest: 'digest-2' },
+    ],
+    team_projects: [{ workspace_id: 'team', project_id: 'task-1', resource_id: 'resource-1' }],
+    resources: [{ id: 'resource-1', workspace_id: 'team', owner_member_id: 'team-alice' }],
+    workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'team-alice', role: 'member' }],
+  });
+  const request = {
+    method: 'POST', headers: { cookie: 'session=fake; hdw_review=guest' },
+    get: () => 'same-origin', is: () => true, set() {},
+    request: { body: { workspace_id: 'other', project_id: 'task-2', username: 'someone-else' } },
+  };
+  const first = await f.call('shareReview', 'write', { ...request, params: { token: 'first' } });
+  assert.equal(first.invoked, true);
+  assert.equal(first.ctx.state.reviewLink.project_id, 'task-1');
+  assert.equal(first.ctx.state.reviewActor.id, 'team-alice');
+  const second = await f.call('shareReview', 'read', { ...request, method: 'GET', params: { token: 'second' } });
+  assert.equal(second.ctx.state.reviewActor, undefined);
+  const crossSite = await f.call('shareReview', 'write', { ...request, params: { token: 'first' }, get: () => 'cross-site' });
+  assert.equal(crossSite.invoked, false);
+  assert.equal(crossSite.ctx.status, 403);
+  const missing = await f.call('shareReview', 'read', { ...request, params: { token: 'missing' } });
+  assert.equal(missing.invoked, false);
+  assert.equal(missing.ctx.status, 404);
+});
+
+function reviewController(verifyReviewPassword = async (_username: string, _password: string) => false) {
+  const controllerModule = { exports: {} as any };
+  runInNewContext(readFileSync(new URL('app/controller/api/comment.js', root), 'utf8'), {
+    module: controllerModule, Buffer,
+    process: { env: { HDW_SHARE_REVIEW_SECRET: 'test-secret'.repeat(4), HDW_SHARE_ACCOUNT_LOGIN_ENABLED: 'true' } },
+    require(id: string) {
+      if (id === 'egg') return { Controller: class {} };
+      if (id === 'node:crypto') return require(id);
+      if (id === '../../utils/knex.js') return {};
+      if (id === '../../utils/share-review-oa') return { verifyReviewPassword };
+      if (id === '../../utils/blob-store.js') return { readBlob: async () => Buffer.from('published preview') };
+      if (id === './share_link') return { readPreviewData: () => ({
+        files: [{ filePath: 'index.html' }], comments: [{ id: 'removed' }],
+      }) };
+      throw new Error(id);
+    },
+  });
+  return new controllerModule.exports();
+}
+
+test('in-page account login exchanges verified credentials for a scoped review cookie', async () => {
+  const controller = reviewController(async (username, password) => {
+    assert.equal(username, 'alice');
+    assert.equal(password, 'test-password');
+    return true;
+  });
+  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+  let cookie = '';
+  controller.ctx = {
+    method: 'POST', params: {}, ip: '127.0.0.1',
+    state: { reviewLink: link, findReviewActor: async (username: string) => username === 'alice' },
+    request: { body: { action: 'login', username: ' Alice ', password: 'test-password' } },
+    get: () => 'https://share.test',
+    cookies: { get: (name: string) => cookie.startsWith(name + '=') ? cookie.split(';')[0].slice(name.length + 1) : undefined },
+    append: (_name: string, value: string) => { cookie = value; },
+  };
+  await controller.review();
+  assert.equal(controller.ctx.body.ok, true);
+  assert.equal(controller.ctx.request.body.password, undefined);
+  assert.match(cookie, /HttpOnly; SameSite=Strict; Secure/);
+  assert.equal(controller.reviewAccount(link), 'alice');
+  assert.equal(controller.reviewAccount({ id: 'link-2' }), null);
+});
+
+test('desktop handoff must return to the browser that requested it', async () => {
+  const controller = reviewController();
+  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+  const cookies = new Map<string, string>();
+  const ctx = {
+    method: 'POST', params: {}, request: { body: {} as Record<string, string> },
+    state: {
+      reviewLink: link, reviewActor: { username: 'alice' },
+      findReviewActor: async (username: string) => username === 'alice',
+    },
+    get: () => 'https://share.test',
+    cookies: { get: (name: string) => cookies.get(name) },
+    append: (_name: string, value: string) => {
+      const [name, data] = value.split(';')[0].split('=');
+      if (data) cookies.set(name, data);
+      else cookies.delete(name);
+    },
+    throw(status: number) { throw new Error(String(status)); },
+    body: {} as Record<string, string>,
+  };
+  controller.ctx = ctx;
+  ctx.request.body = { action: 'desktopStart' };
+  await controller.review();
+  ctx.request.body = { challenge: ctx.body.challenge };
+  await controller.reviewDesktop();
+  ctx.request.body = { action: 'desktopFinish', ticket: ctx.body.ticket };
+  const verifier = cookies.get('hdw_review_challenge')!;
+  cookies.delete('hdw_review_challenge');
+  await assert.rejects(controller.review(), /401/);
+  cookies.set('hdw_review_challenge', verifier);
+  await controller.review();
+  assert.equal(controller.reviewAccount(link), 'alice');
+  assert.equal(cookies.has('hdw_review_challenge'), false);
+  await assert.rejects(controller.review(), /401/);
+});
+
+test('signing in preserves same-browser guest edit rights and the original author', async () => {
+  const controller = reviewController();
+  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+  const cookies = new Map<string, string>();
+  const ctx = {
+    method: 'GET', params: {},
+    state: { reviewLink: link, reviewActor: { id: 'alice', displayName: 'Alice', username: 'alice' } },
+    request: { body: {} as Record<string, string> },
+    get: () => 'https://share.test',
+    cookies: { get: (name: string) => cookies.get(name) },
+    append: (_name: string, value: string) => {
+      const [name, data] = value.split(';')[0].split('=');
+      cookies.set(name, data);
+    },
+    remove() {},
+    throw(status: number) { throw new Error(String(status)); },
+    body: {} as any,
+  };
+  controller.ctx = ctx;
+  const guest = controller.reviewGuest(link, 'Original guest');
+  const remote = { id: 'guest-note', filePath: 'index.html', memberId: guest.id, displayName: guest.displayName };
+  controller.pullComments = async () => { ctx.body = { comments: [remote] }; };
+  await controller.review();
+  assert.equal(ctx.body.actor.id, 'alice');
+  assert.equal(ctx.body.actor.isGuest, false);
+  assert.equal(ctx.body.comments[0].authoredByViewer, true);
+  assert.equal(ctx.body.comments[0].canChangeStatus, false);
+  assert.equal(ctx.body.comments[0].displayName, 'Original guest');
+
+  const changes: Array<Record<string, unknown>> = [];
+  const knex = Object.assign(() => ({
+    where() { return this; },
+    first: async () => ({ id: remote.id, member_id: guest.id, file_path: remote.filePath }),
+    update(change: Record<string, unknown>) {
+      changes.push(change);
+      return { returning: async () => [{ seq: 4 }] };
+    },
+  }), { raw: (sql: string) => sql });
+  controller.getKnex = () => knex;
+  ctx.method = 'POST';
+  ctx.request.body = { action: 'edit', id: remote.id, note: 'Updated guest note' };
+  await controller.review();
+  assert.deepEqual(Object.keys(changes[0]).sort(), ['note', 'seq', 'updated_at']);
+  ctx.request.body = { action: 'delete', id: remote.id };
+  await controller.review();
+  assert.equal(changes[1].deleted, true);
+  cookies.delete('hdw_review');
+  await assert.rejects(controller.review(), /403/);
+});
+
+test('a guest cookie is reusable for the original share and rejected for another share', () => {
+  const controller = reviewController();
+  let cookie = '';
+  controller.ctx = {
+    secure: true, get: () => 'https://share.test',
+    cookies: { get: () => cookie.split(';')[0].slice('hdw_review='.length) },
+    append: (_name: string, value: string) => { cookie = value; },
+  };
+  const guest = controller.reviewGuest({ id: 'link-1' }, '访客');
+  assert.match(cookie, /HttpOnly; SameSite=Strict; Secure/);
+  assert.equal(controller.reviewGuest({ id: 'link-1' }).id, guest.id);
+  assert.equal(controller.reviewGuest({ id: 'link-2' }), null);
+  cookie = cookie.replace(/\.[a-f0-9]/, '.z');
+  assert.equal(controller.reviewGuest({ id: 'link-1' }), null);
+});
+
+test('share review delegates in both directions using the resolved task and published files', async () => {
+  const controller = reviewController();
+  const ctx = {
+    method: 'POST', params: { teamId: 'forged', projectId: 'forged' },
+    state: {
+      reviewLink: { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' },
+      reviewActor: { id: 'actor', displayName: 'Alice', username: 'alice' },
+    },
+    request: { body: { action: 'create', filePath: 'index.html', note: ' A note ', position: { x: 120, y: 320 },
+      memberId: 'forged', username: 'forged' } },
+    body: {} as any, remove() {},
+  };
+  controller.ctx = ctx;
+  controller.getKnex = () => { throw new Error('Unexpected database call'); };
+  controller.pushComment = async () => {
+    const comment = (ctx.request.body as any).comment;
+    assert.equal(comment.memberId, 'actor');
+    assert.equal(comment.username, 'alice');
+    assert.equal(comment.note, 'A note');
+    assert.equal(comment.position.y, 320);
+    ctx.body = { seq: 12 };
+  };
+  await controller.review();
+  assert.deepEqual(ctx.params, { teamId: 'team', projectId: 'task' });
+  assert.equal(ctx.body.seq, 12);
+
+  ctx.method = 'GET';
+  controller.pullComments = async () => {
+    ctx.body = { comments: [
+      { id: 'visible', filePath: 'index.html', username: 'alice' },
+      { id: 'private', filePath: 'unpublished.html', username: 'bob' },
+      { id: 'removed', filePath: '', deleted: true },
+    ] };
+  };
+  await controller.review();
+  assert.deepEqual(Array.from(ctx.body.comments, (comment: any) => comment.id), ['visible', 'removed']);
+  assert.equal(ctx.body.comments[0].authoredByViewer, true);
+  assert.equal(Object.hasOwn(ctx.body.comments[0], 'username'), false);
+});
+
+test('overview review uses the current reference task and rejects comments on other files', async () => {
+  const controller = reviewController();
+  const ctx = {
+    method: 'GET', params: { teamId: 'forged', projectId: 'forged' },
+    state: {
+      reviewLink: { id: 'overview', workspace_id: 'team', project_id: null },
+      overviewReview: { projectId: 'second-task', filePath: 'index.html' },
+      reviewActor: { id: 'actor', displayName: 'Alice', username: 'alice' },
+    },
+    request: { body: {} as any }, body: {} as any, remove() {},
+    throw(status: number, message: string) { throw Object.assign(new Error(message), { status }); },
+  };
+  controller.ctx = ctx;
+  controller.pullComments = async () => {
+    assert.deepEqual(ctx.params, { teamId: 'team', projectId: 'second-task' });
+    ctx.body = { comments: [{ id: 'visible', filePath: 'index.html' }, { id: 'private', filePath: 'unreferenced.html' }] };
+  };
+  await controller.review();
+  assert.deepEqual(Array.from(ctx.body.comments, (item: { id: string }) => item.id), ['visible']);
+  ctx.method = 'POST';
+  ctx.request.body = { action: 'create', filePath: 'unreferenced.html', note: 'test', position: { x: 20, y: 30 } };
+  controller.pushComment = () => assert.fail('unreferenced comment must never be saved');
+  await assert.rejects(controller.review(), { status: 400, message: 'INVALID_FILE' });
+  ctx.request.body.filePath = 'index.html';
+  controller.pushComment = () => {
+    assert.deepEqual(ctx.params, { teamId: 'team', projectId: 'second-task' });
+    assert.equal(ctx.request.body.comment.memberId, 'actor');
+    assert.equal(ctx.request.body.comment.filePath, 'index.html');
+  };
+  await controller.review();
 });
 test('0.21.3 Cookie-only project lists resolve the OA identity before checking team membership', async () => {
   const f = fixture({ workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'team-alice', role: 'member' }] });
@@ -547,4 +797,119 @@ test('project owner can moderate a recipient comment without taking its authorsh
     assert.equal(result.ctx.request.body.comment.memberId, undefined);
   }
   assert.equal((await call({ note: 'replace recipient text' })).ctx.status, 403);
+});
+
+test('department reads follow the verified organization, never a caller-supplied department', async () => {
+  const base = {
+    resources: [{ id: 'department-skill', workspace_id: personal, owner_member_id: 'bob', scope: 'department:platform', kind: 'skill' }],
+    community_user_organizations: [{ username: 'alice', department_id: 'platform' }],
+  };
+  const params = { workspaceId: personal, resourceId: 'department-skill' };
+  assert.equal((await fixture(base).call('resource', 'show', { params: { ...params } })).invoked, true);
+  assert.equal((await fixture(base).call('resource', 'update', { params: { ...params }, method: 'PUT' })).ctx.status, 403);
+  const forged = await fixture({ ...base, community_user_organizations: [{ username: 'alice', department_id: 'other' }] }).call('resource', 'show', { params: { ...params }, query: { department: 'platform' }, request: { body: { department: 'platform' } } });
+  assert.equal(forged.ctx.status, 403);
+  const publish = await fixture(base).call('resource', 'create', { method: 'POST', request: { body: { kind: 'skill', scope: 'department:other' } } });
+  assert.equal(publish.ctx.body.error, 'DEPARTMENT_SCOPE_FORBIDDEN');
+});
+test('department publication requires a verified organization even for the literal null scope', async () => {
+  for (const scope of ['department:null', 'department:platform']) {
+    const result = await fixture().call('resource', 'create', { method: 'POST', request: { body: { kind: 'skill', scope } } });
+    assert.equal(result.invoked, false);
+    assert.equal(result.ctx.status, 403);
+    assert.equal(result.ctx.body.error, 'DEPARTMENT_SCOPE_FORBIDDEN');
+  }
+});
+test('migrated resource aliases retain permission checks and never match arbitrary old workspace IDs', async () => {
+  const rows = {
+    workspace_members: [{ workspace_id: personal, username: 'alice', workspace_member_id: 'personal-alice', role: 'member' }],
+    resources: [{ id: 'moved', workspace_id: personal, owner_member_id: 'personal-alice', kind: 'skill', scope: 'department:platform' }],
+    community_resource_migrations: [{ resource_id: 'moved', source_workspace_id: 'old-team', target_workspace_id: personal }],
+  };
+  const own = await fixture(rows).call('resource', 'show', { params: { workspaceId: 'old-team', resourceId: 'moved' } });
+  assert.equal(own.invoked, true); assert.equal(own.ctx.params.workspaceId, personal);
+  const wrong = await fixture(rows).call('resource', 'show', { params: { workspaceId: 'unrelated', resourceId: 'moved' } });
+  assert.equal(wrong.ctx.status, 404);
+});
+
+
+test('project library allows guest previews but rejects writes and non-member project access', async () => {
+  const { call } = fixture({
+    workspaces: [{ workspace_id: 'project-one' }],
+    workspace_members: [{ workspace_id: 'project-one', username: 'alice', workspace_member_id: 'alice', role: 'guest' }],
+  });
+  assert.equal((await call('workspaceLibrary', 'preview', { params: { workspaceId: 'project-one' } })).invoked, true);
+  const write = await call('workspaceLibrary', 'write', { method: 'POST', params: { workspaceId: 'project-one' } });
+  assert.equal(write.invoked, false);
+  assert.equal(write.ctx.status, 403);
+  assert.equal((await call('workspaceLibrary', 'list', { params: { workspaceId: 'project-two' } })).invoked, false);
+});
+
+test('generic resource APIs cannot bypass project-library download and ownership rules', async () => {
+  const { call } = fixture({ resources: [{ id: 'library-file', workspace_id: personal, kind: 'workspace_library', owner_member_id: 'alice' }] });
+  const read = await call('resource', 'show', { params: { workspaceId: personal, resourceId: 'library-file' } });
+  assert.equal(read.invoked, false);
+  assert.equal(read.ctx.status, 403);
+  const create = await call('resource', 'create', { method: 'POST', request: { body: { kind: 'workspace_library' } } });
+  assert.equal(create.invoked, false);
+});
+
+test('library writes support the current workspace schema while honoring explicit frozen/deleted lifecycle states', async () => {
+  for (const state of [undefined, 'active', 'frozen', 'deleted']) {
+    const { call } = fixture({
+      workspaces: [{ workspace_id: 'project-one', lifecycle_state: state }],
+      workspace_members: [{ workspace_id: 'project-one', username: 'alice', workspace_member_id: 'alice', role: 'member' }],
+    });
+    const read = await call('workspaceLibrary', 'preview', { params: { workspaceId: 'project-one' } });
+    const write = await call('workspaceLibrary', 'write', { method: 'POST', params: { workspaceId: 'project-one' } });
+    assert.equal(read.invoked, state !== 'deleted');
+    assert.equal(write.invoked, !state || state === 'active');
+  }
+});
+
+test('overview permissions distinguish guests, members and managers and prevent direct resource writes', async () => {
+  for (const role of ['guest', 'member', 'admin', 'owner']) {
+    const f = fixture({
+      workspaces: [{ workspace_id: 'team', lifecycle_state: 'active' }],
+      workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'team-alice', role }],
+    });
+    const request = { params: { workspaceId: 'team' } };
+    assert.equal((await f.call('workspaceOverview', 'read', request)).invoked, true);
+    for (const action of ['manage', 'write']) {
+      const result = await f.call('workspaceOverview', action, request);
+      assert.equal(result.invoked, role === 'owner' || role === 'admin');
+      if (!result.invoked) assert.equal(result.ctx.body.error, 'ADMIN_REQUIRED');
+    }
+    const genericWrite = await f.call('resource', 'publish', {
+      ...request, method: 'PUT', request: { body: { kind: 'workspace_overview' } },
+    });
+    assert.equal(genericWrite.invoked, false);
+    assert.equal(genericWrite.ctx.status, 403);
+  }
+  assert.equal((await fixture().call('workspaceOverview', 'read', { params: { workspaceId: 'other' } })).ctx.status, 403);
+});
+
+test('overview link management checks workspace membership and reserves revocation for its owner', async () => {
+  const target = { target_type: 'workspace_overview', workspace_id: 'team' };
+  for (const role of ['guest', 'member', 'admin', 'owner']) {
+    const f = fixture({
+      workspaces: [{ workspace_id: 'team', lifecycle_state: 'active' }],
+      workspace_members: [{ workspace_id: 'team', username: 'alice', workspace_member_id: 'team-alice', role }],
+    });
+    const generate = await f.call('shareLink', 'generate', { method: 'POST', request: { body: target } });
+    assert.equal(generate.invoked, role !== 'guest');
+    if (role === 'guest') assert.equal(generate.ctx.body.error, 'MEMBER_REQUIRED');
+    assert.equal((await f.call('shareLink', 'get', { query: target })).invoked, true);
+    const revoke = await f.call('shareLink', 'revoke', { method: 'DELETE', query: target });
+    assert.equal(revoke.invoked, role === 'owner');
+    assert.equal((await f.call('shareLink', 'get', { query: { ...target, workspace_id: 'other' } })).ctx.status, 403);
+    assert.equal((await f.call('shareLink', 'get', { query: { ...target, project_id: 'task' } })).ctx.status, 400);
+    assert.equal((await f.call('shareLink', 'get', { query: target, headers: {} })).ctx.status, 401);
+  }
+  const publicLink = { token: 'overview', workspace_id: 'team', project_id: null, version_id: null, html_digest: null };
+  const f = fixture({ share_links: [publicLink] });
+  assert.equal((await f.call('blob', 'download', {
+    headers: {}, query: { share_token: publicLink.token }, params: { workspaceId: 'team', digest: 'asset' },
+  })).ctx.status, 403);
+  assert.equal((await f.call('shareReview', 'read', { headers: {}, params: { token: publicLink.token } })).ctx.status, 404);
 });

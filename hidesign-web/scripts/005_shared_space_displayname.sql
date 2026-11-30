@@ -15,5 +15,14 @@ WHERE m.workspace_member_id = s.created_by_member_id
   AND m.workspace_id = s.shared_space_id
   AND s.created_by_displayname IS NULL;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO yapovichi;
-GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO postgres;
+-- Grant DML privileges to the application database user when present.
+DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'yapovichi') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO yapovichi;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+    GRANT SELECT, INSERT, UPDATE, DELETE ON workspace_project_shares TO postgres;
+  END IF;
+END;
+$do$;

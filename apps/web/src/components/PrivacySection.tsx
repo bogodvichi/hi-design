@@ -1,9 +1,11 @@
 import type { Dispatch, SetStateAction } from 'react';
+import { Button, ConfigurationCard } from '@open-design/components';
 import { useAnalytics } from '../analytics/provider';
 import { trackSettingsPrivacyClick } from '../analytics/events';
 import { useT } from '../i18n';
 import { Icon } from './Icon';
 import type { AppConfig, TelemetryConfig } from '../types';
+import styles from './SettingsConfiguration.module.css';
 
 interface Props {
   cfg: AppConfig;
@@ -81,7 +83,7 @@ export function PrivacySection({ cfg, setCfg }: Props): JSX.Element {
         <ConsentCard onShare={shareUsage} onDecline={declineUsage} />
       ) : (
         <>
-          <div className="settings-privacy-toggles">
+          <div className={`settings-privacy-toggles ${styles.privacyCards}`}>
             <ToggleRow
               label={t('settings.privacyMetrics')}
               hint={t('settings.privacyMetricsHint')}
@@ -116,33 +118,35 @@ export function PrivacySection({ cfg, setCfg }: Props): JSX.Element {
             <div className="section-head">
               <div>
                 <h4>{t('settings.privacyInstallationId')}</h4>
-                <p className="hint">{t('settings.privacyDataDeletionHint')}</p>
               </div>
             </div>
-            <div className="settings-field">
-              <input
-                type="text"
-                readOnly
-                value={cfg.installationId ?? t('settings.privacyOptedOut')}
-                aria-label={t('settings.privacyInstallationId')}
-              />
-            </div>
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => {
-                trackSettingsPrivacyClick(analytics.track, {
-                  page_name: 'settings',
-                  area: 'privacy',
-                  element: 'delete_my_data',
-                });
-                deleteMyData();
-              }}
-              style={{ alignSelf: 'flex-start', marginTop: 12, paddingLeft: 0 }}
-            >
-              <Icon name="trash" size={14} />
-              <span style={{ marginLeft: 6 }}>{t('settings.privacyDataDeletion')}</span>
-            </button>
+            <ConfigurationCard className={styles.identityCard}>
+              <p className="hint">{t('settings.privacyDataDeletionHint')}</p>
+              <div className="settings-field">
+                <input
+                  className={styles.identityValue}
+                  type="text"
+                  readOnly
+                  value={cfg.installationId ?? t('settings.privacyOptedOut')}
+                  aria-label={t('settings.privacyInstallationId')}
+                />
+              </div>
+              <div className={styles.actionRow}>
+                <Button className={styles.actionButton}
+                  onClick={() => {
+                    trackSettingsPrivacyClick(analytics.track, {
+                      page_name: 'settings',
+                      area: 'privacy',
+                      element: 'delete_my_data',
+                    });
+                    deleteMyData();
+                  }}
+                >
+                  <Icon name="trash" size={14} />
+                  {t('settings.privacyDataDeletion')}
+                </Button>
+              </div>
+            </ConfigurationCard>
           </div>
         </>
       )}
@@ -162,18 +166,20 @@ interface ToggleRowProps {
 // Privacy panel reads as native to the rest of the app.
 function ToggleRow({ label, hint, checked, onChange }: ToggleRowProps): JSX.Element {
   return (
-    <button
-      type="button"
-      className={`toggle-row${checked ? ' on' : ''}`}
-      onClick={() => onChange(!checked)}
-      aria-pressed={checked}
-    >
-      <div className="toggle-row-text">
-        <span className="toggle-row-label">{label}</span>
-        <span className="toggle-row-hint">{hint}</span>
-      </div>
-      <span className="toggle-row-switch" aria-hidden />
-    </button>
+    <ConfigurationCard className={styles.toggleCard}>
+      <button
+        type="button"
+        className={`toggle-row${checked ? ' on' : ''}`}
+        onClick={() => onChange(!checked)}
+        aria-pressed={checked}
+      >
+        <div className="toggle-row-text">
+          <span className="toggle-row-label">{label}</span>
+          <span className="toggle-row-hint">{hint}</span>
+        </div>
+        <span className="toggle-row-switch" aria-hidden />
+      </button>
+    </ConfigurationCard>
   );
 }
 
@@ -224,7 +230,7 @@ function ConsentCard({ onShare, onDecline, sharingEnabled }: ConsentProps): JSX.
         </button>
         <button
           type="button"
-          className={`privacy-consent-action privacy-consent-action--primary${sharingEnabled === true ? ' is-active' : ''}`}
+          className={`primary privacy-consent-action privacy-consent-action--primary${sharingEnabled === true ? ' is-active' : ''}`}
           aria-pressed={sharingEnabled === true}
           onClick={onShare}
         >

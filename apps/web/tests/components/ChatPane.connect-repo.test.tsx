@@ -62,28 +62,28 @@ function renderPane(extra: Partial<React.ComponentProps<typeof ChatPane>>) {
   );
 }
 
-describe('ChatPane personal-project navigation', () => {
-  it('collapses the chat directly without returning to the project list', () => {
-    const onBack = vi.fn();
-    const onCollapse = vi.fn();
+describe('ChatPane design-files control', () => {
+  it('exposes the same hover tooltip contract on conversation history and back controls', () => {
+    renderPane({ onBack: vi.fn(), backLabel: 'Back to tasks' });
+    const history = screen.getByTestId('conversation-history-trigger');
+    expect(history.getAttribute('data-tooltip')).toBe(history.getAttribute('title'));
+    expect(history.getAttribute('data-tooltip')).toContain('chat.conversationsTitle');
+    expect(history.getAttribute('data-tooltip-placement')).toBe('bottom');
+    const back = screen.getByRole('button', { name: 'Back to tasks' });
+    expect(back.getAttribute('data-tooltip')).toBe('Back to tasks');
+    expect(back.getAttribute('data-tooltip-placement')).toBe('bottom');
+  });
+
+  it('places the restore control beside conversation history without a chat-collapse button', () => {
     renderPane({
-      onBack,
-      onCollapse,
-      personalProjectNavigation: true,
-      backLabel: 'Back to projects',
+      designFilesControl: <button type="button">Expand design files</button>,
       projectHeader: <span>文件路径/ 订单跟踪仪表盘原型</span>,
     });
-
-    const collapseButton = screen.getByRole('button', { name: 'chat.collapsePane' });
-    expect(collapseButton.getAttribute('title')).toBe('chat.collapsePane');
-    expect(collapseButton.getAttribute('data-tooltip')).toBe('chat.collapsePane');
-    expect(screen.queryByRole('button', { name: 'Back to projects' })).toBeNull();
-    expect(screen.queryByTestId('personal-project-back-popover')).toBeNull();
+    const control = screen.getByRole('button', { name: 'Expand design files' });
+    const header = control.closest('.chat-project-header');
+    expect(header?.querySelector('.chat-session-switcher')?.nextElementSibling).toBe(control);
+    expect(screen.queryByTestId('chat-collapse-toggle')).toBeNull();
     expect(screen.getByText('文件路径/ 订单跟踪仪表盘原型')).toBeTruthy();
-
-    fireEvent.click(collapseButton);
-    expect(onCollapse).toHaveBeenCalledTimes(1);
-    expect(onBack).not.toHaveBeenCalled();
   });
 });
 

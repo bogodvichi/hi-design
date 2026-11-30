@@ -68,7 +68,7 @@ export function planBadgeTierForWorkspace(sources: PlanBadgeSources): PlanBadgeT
 export function planBadgeTierForLabel(label: string): PlanBadgeTier | null {
   const normalized = label.trim().toLowerCase();
   const words = normalized.split(/[^a-z0-9]+/).filter(Boolean);
-  if (isTeamPlanTier(normalized) || words.includes('team') || label.includes('团队')) return 'team';
+  if (isTeamPlanTier(normalized) || words.includes('team') || words.includes('projects') || label.includes('团队') || label.includes('项目版')) return 'team';
   if (normalized.includes('plus')) return 'plus';
   if (normalized.includes('pro')) return 'pro';
   if (normalized.includes('max')) return 'max';

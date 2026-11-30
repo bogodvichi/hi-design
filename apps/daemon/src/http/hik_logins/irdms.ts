@@ -1,4 +1,4 @@
-import { rawRequest, UA, type Cookie } from '../http.js';
+import { rawRequest, UA, type Cookie, type RawRequestOptions, type RawResult } from '../http.js';
 import { readSsoConfigFile, writeSsoConfigFile, type SsoSession } from './hicoo.js';
 
 /** IRDMS 上游基址，可用环境变量覆盖。 */
@@ -14,6 +14,10 @@ const IRDMS_HOST = 'irdmspro.hikvision.com.cn';
  * 弹回 SSO 登录页；业务请求随后仍可继续使用 HTTPS。
  */
 const IRDMS_CAS_SERVICE_URL = IRDMS_CURRENT_USER_URL.replace(/^https:/i, 'http:');
+
+const IRDMS_PROJECT_PAGE_ORIGIN = IRDMS_BASE;
+const IRDMS_PROJECT_PAGE_PATH = '/singleProject/';
+const IRDMS_PROJECT_CAS_SERVICE_URL = `${IRDMS_PROJECT_PAGE_ORIGIN.replace(/^https:/i, 'http:')}${IRDMS_PROJECT_PAGE_PATH}`;
 
 /** hicoo SSO session 存在但无法建立 IRDMS 会话时抛出。 */
 export class IrdmsUnauthorizedError extends Error {
@@ -32,6 +36,74 @@ export interface IrdmsRawResult {
   body: string;
   finalUrl: string;
   contentType: string;
+}
+
+type IrdmsRequest = (
+  method: string,
+  urlStr: string,
+  cookies: Cookie[],
+  opts?: RawRequestOptions,
+) => Promise<RawResult>;
+
+function projectNumberFromInput(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const projectNumber = value.trim();
+  if (!projectNumber || projectNumber.length > 128 || /[\u0000-\u001f\u007f]/.test(projectNumber)) {
+    return null;
+  }
+  return projectNumber;
+}
+
+/** Build the exact browser route for an IRDMS project number. */
+export function buildIrdmsProjectUrl(value: unknown): string | null {
+  const projectNumber = projectNumberFromInput(value);
+  if (!projectNumber) return null;
+  return `${IRDMS_PROJECT_PAGE_ORIGIN}${IRDMS_PROJECT_PAGE_PATH}#/angle/angle_project?routeName=angle_project&projNum=${encodeURIComponent(projectNumber)}`;
+}
+
+/** True only for a CAS redirect back to the IRDMS single-project entry page. */
+export function isIrdmsProjectTicketUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const expectedOrigin = new URL(IRDMS_PROJECT_CAS_SERVICE_URL).origin;
+    return url.protocol === 'http:'
+      && url.origin === expectedOrigin
+      && url.pathname === IRDMS_PROJECT_PAGE_PATH
+      && !url.username
+      && !url.password
+      && !url.hash
+      && url.searchParams.getAll('ticket').length === 1
+      && Boolean(url.searchParams.get('ticket')?.startsWith('ST-'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mint a one-time IRDMS browser login URL without consuming its CAS ticket.
+ * The returned HTTP URL is intentional: IRDMS only accepts HTTP CAS service
+ * callbacks. The hash route is client-side and does not affect CAS validation.
+ */
+export async function createIrdmsLaunchUrl(
+  cookies: Cookie[],
+  projectNumber: string,
+  request: IrdmsRequest = rawRequest,
+): Promise<string> {
+  const projectUrl = buildIrdmsProjectUrl(projectNumber);
+  if (!projectUrl) throw new Error('invalid IRDMS project number');
+  if (!cookies?.length) throw new Error('hicoo login is required');
+
+  const casLoginUrl = `https://sso.hikvision.com/login?service=${encodeURIComponent(IRDMS_PROJECT_CAS_SERVICE_URL)}&anchor_32768=`;
+  const result = await request('GET', casLoginUrl, cookies, {
+    stopRedirect: (nextUrl) => isIrdmsProjectTicketUrl(nextUrl),
+  });
+  if (!isIrdmsProjectTicketUrl(result.finalUrl)) {
+    throw new Error('IRDMS login ticket could not be issued');
+  }
+
+  const ticketUrl = new URL(result.finalUrl);
+  ticketUrl.hash = new URL(projectUrl).hash;
+  return ticketUrl.toString();
 }
 
 const irdmsSessionLocks = new Map<string, Promise<unknown>>();
@@ -62,10 +134,10 @@ function hicooCookieHeader(cookies: Cookie[]): string {
 }
 
 /** IRDMS 上游统一请求头；cookies 已由会话守卫解析为业务域名有效 cookies。 */
-function irdmsHeaders(cookies: Cookie[]): Record<string, string> {
+function irdmsHeaders(cookies: Cookie[], contentType = 'application/json'): Record<string, string> {
   return {
     Cookie: hicooCookieHeader(cookies),
-    'Content-Type': 'application/json',
+    'Content-Type': contentType,
     Accept: 'application/json, text/plain, */*',
     'X-Requested-With': 'XMLHttpRequest',
     'User-Agent': UA,
@@ -174,23 +246,59 @@ export async function irdmsGet(dataDir: string, url: string): Promise<IrdmsRawRe
   }));
 }
 
-/** IRDMS 统一 POST（JSON body）：会话失效时自动重建并重试一次。 */
-export async function irdmsPost(
+async function irdmsPostWithBody(
   dataDir: string,
   url: string,
-  payload?: unknown,
+  body: string | undefined,
+  contentType: string,
+  cookies?: Cookie[],
 ): Promise<IrdmsRawResult> {
-  const { cookies } = await ensureIrdmsSession(dataDir);
+  const sessionCookies = cookies ?? (await ensureIrdmsSession(dataDir)).cookies;
   const result = toIrdmsResult(await rawRequest('POST', url, [], {
-    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-    extraHeaders: irdmsHeaders(cookies),
+    ...(body === undefined ? {} : { body }),
+    extraHeaders: irdmsHeaders(sessionCookies, contentType),
   }));
   if (!isIrdmsRedirect(result)) return result;
 
   invalidateIrdmsSession(dataDir);
   const refreshed = await refreshIrdmsSession(dataDir);
   return toIrdmsResult(await rawRequest('POST', url, [], {
-    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-    extraHeaders: irdmsHeaders(refreshed.cookies),
+    ...(body === undefined ? {} : { body }),
+    extraHeaders: irdmsHeaders(refreshed.cookies, contentType),
   }));
+}
+
+/** IRDMS 统一 POST（JSON body）：会话失效时自动重建并重试一次。 */
+export async function irdmsPost(
+  dataDir: string,
+  url: string,
+  payload?: unknown,
+  cookies?: Cookie[],
+): Promise<IrdmsRawResult> {
+  return irdmsPostWithBody(
+    dataDir,
+    url,
+    payload === undefined ? undefined : JSON.stringify(payload),
+    'application/json',
+    cookies,
+  );
+}
+
+/** IRDMS 统一 POST（表单 body）：上游 FormData 接口使用 application/x-www-form-urlencoded。 */
+export async function irdmsFormPost(
+  dataDir: string,
+  url: string,
+  payload: Record<string, string | number | undefined | null> = {},
+): Promise<IrdmsRawResult> {
+  const form = new URLSearchParams();
+  for (const [key, value] of Object.entries(payload)) {
+    if (value === undefined || value === null) continue;
+    form.set(key, String(value));
+  }
+  return irdmsPostWithBody(
+    dataDir,
+    url,
+    form.toString(),
+    'application/x-www-form-urlencoded',
+  );
 }

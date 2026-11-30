@@ -20,8 +20,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installMockOpenDesignHost } from '@open-design/host/testing';
 
 import * as workspaceContextReads from '../../src/collab/useWorkspaceContext';
+import * as auth from '../../src/auth/auth';
+import * as deterministicId from '../../src/utils/deterministicId';
 import { EntryShell } from '../../src/components/EntryShell';
 import { I18nProvider } from '../../src/i18n';
+import { setHomeHeroPrompt } from '../helpers/home-hero-lexical';
+import { navigate } from '../../src/router';
 import type { AgentInfo, AppConfig, Project } from '../../src/types';
 import {
   notifyWorkspaceContextRefresh,
@@ -207,6 +211,7 @@ afterEach(() => {
   resetWorkspaceContextCache();
   resetTeamProjectsCache();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it('resolves one bound identity per workspace cohort while filling recent owners', async () => {
@@ -818,34 +823,156 @@ describe('EntryShell team project content readiness', () => {
   });
 });
 
-describe('EntryShell blank-project creation tags nameSource', () => {
-  it('tags the Drafts empty-state "New project" CTA as generated', async () => {
-    const props = renderAt('/drafts');
+describe('EntryShell defers blank-task creation until the first message', () => {
+  beforeEach(() => {
+    localStorage.removeItem('od:home-folder-context');
+    vi.spyOn(workspaceContextReads, 'useWorkspaceContext').mockReturnValue({
+      context: teamContext(), loading: false,
+    });
+  });
+  it.each([
+    { path: '/drafts', button: 'New task', placement: {} },
+    { path: '/all-projects', button: 'New task', placement: {} },
+    { path: '/team/ws-1', button: 'New task', placement: { targetWorkspaceId: 'ws-1', targetFolderId: null } },
+    { path: '/team/ws-1/folder/folder-1', button: 'New task', placement: { targetWorkspaceId: 'ws-1', targetFolderId: 'folder-1' } },
+    { path: '/personal-all', button: 'New task', placement: {} },
+    { path: '/personal/folder/folder-1', button: 'New task', placement: { folderId: 'folder-1' } },
+  ])('opens an unsaved task and preserves placement on first send from $path', async ({ path, button, placement }) => {
+    vi.spyOn(auth, 'getStoredUsername').mockReturnValue('teammate');
+    vi.spyOn(deterministicId, 'getTeamMemberId').mockResolvedValue('wm-1');
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/workspace/directory')) {
+        const directory = workspaceDirectoryFixture([teamContext()]);
+        return jsonResponse({ ...directory, items: directory.items.map(item => ({ ...item, isDefaultTeam: true })) });
+      }
+      if (url.startsWith('/api/folders/folder-1?')) {
+        return jsonResponse({ data: { path: [{ folder_id: 'folder-1', folder_name: 'Drafts' }] } });
+      }
+      if (/\/api\/hdw\/api\/team\/ws-1\/member\//.test(url)) {
+        return jsonResponse({ code: 0, data: { workspace_member_id: 'wm-1', role: 'member' } });
+      }
+      if (url.startsWith('/api/hdw/api/folder/detail?')) {
+        return jsonResponse({ code: 0, data: { folder_id: 'folder-1', folder_name: 'Drafts', folder_pid: null } });
+      }
+      return baseFetch(input, init);
+    });
+    const props = renderAt(path);
 
-    const cta = await screen.findByRole('button', { name: 'New project' });
-    fireEvent.click(cta);
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+    await screen.findByTestId('blank-task-header');
 
-    expect(props.onCreateProject).toHaveBeenCalledTimes(1);
-    expect(props.onCreateProject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Untitled',
-        metadata: expect.objectContaining({ nameSource: 'generated' }),
-      }),
-    );
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+    expect(screen.getByTestId('blank-task-header')).toBeTruthy();
+    expect(screen.getByTestId('blank-task-header').closest('.app')).not.toBeNull();
+    expect(screen.getByTestId('blank-task-header').closest('.entry-shell')).toBeNull();
+    expect(window.location.pathname).toBe(`/new-task/${encodeURIComponent(path)}`);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId('blank-task-header')).toBeNull());
+    expect(window.location.pathname).toBe(path);
+
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+    await screen.findByTestId('blank-task-header');
+    await screen.findByTestId('home-hero-input');
+    const plus = screen.getByTestId('home-hero-plus-trigger');
+    fireEvent.click(plus);
+    const library = screen.queryByRole('menuitem', { name: 'Attach project materials' });
+    if ('targetWorkspaceId' in placement) expect(library).toBeInTheDocument();
+    else expect(library).toBeNull();
+    fireEvent.click(plus);
+    setHomeHeroPrompt('Build a launch dashboard');
+    const send = await screen.findByTestId('home-hero-submit');
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledTimes(1));
+    expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      name: 'Launch Dashboard',
+      skillId: null,
+      designSystemId: null,
+      metadata: expect.objectContaining({ nameSource: 'prompt' }),
+      pendingPrompt: 'Build a launch dashboard',
+      autoSendFirstMessage: true,
+      ...placement,
+    }));
+    expect(window.location.pathname).toBe(`/new-task/${encodeURIComponent(path)}`);
   });
 
-  it('tags the All-projects empty-state "New project" CTA as generated', async () => {
-    const props = renderAt('/all-projects');
+  it('does not carry an unsent personal message into a project task draft', async () => {
+    const props = renderAt('/new-task/%2Fpersonal-all');
+    await screen.findByTestId('blank-task-header');
+    setHomeHeroPrompt('Personal task draft');
+    await act(async () => { navigate({ kind: 'new-task', sourcePath: '/team/ws-1' }); });
+    await waitFor(() => expect(screen.getByTestId('home-hero-input').textContent).toBe(''));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+  });
 
-    const cta = await screen.findByRole('button', { name: 'New project' });
-    fireEvent.click(cta);
+  it('stages project library files before the first message of a new project task', async () => {
+    const baseFetch = globalThis.fetch;
+    const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    const libraryUrl = '/api/hdw/api/workspaces/ws-1/library?q=';
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === libraryUrl) return jsonResponse({ items: [material] });
+      return baseFetch(input, init);
+    });
+    globalThis.fetch = fetcher;
+    const props = renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
+    await screen.findByTestId('blank-task-header');
+    fireEvent.click(screen.getByTestId('home-hero-plus-trigger'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: material.name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByTestId('home-hero-outside-contexts').textContent).toContain(material.name);
+    expect(fetcher).toHaveBeenCalledWith(libraryUrl, expect.objectContaining({ cache: 'no-store' }));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
 
-    expect(props.onCreateProject).toHaveBeenCalledTimes(1);
-    expect(props.onCreateProject).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Untitled',
-        metadata: expect.objectContaining({ nameSource: 'generated' }),
-      }),
-    );
+    setHomeHeroPrompt('Use the project brief');
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetWorkspaceId: 'ws-1',
+      pendingLibraryFiles: { workspaceId: 'ws-1', items: [material] },
+      autoSendFirstMessage: true,
+    })));
+  });
+
+  it('stages attachments without creating a task until a message is sent', async () => {
+    const props = renderAt('/drafts');
+    fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+    await screen.findByTestId('blank-task-header');
+    const file = new File(['Design brief'], 'brief.txt', { type: 'text/plain' });
+    fireEvent.change(screen.getByTestId('home-hero-file-input'), { target: { files: [file] } });
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+    setHomeHeroPrompt('Review this brief');
+    const send = screen.getByTestId('home-hero-submit');
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(send);
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      pendingPrompt: 'Review this brief', pendingFiles: [file], autoSendFirstMessage: true,
+    })));
+  });
+
+  it('keeps the Home prompt separate from an abandoned blank task', async () => {
+    const key = 'open-design:home-composer:prompt';
+    const previous = localStorage.getItem(key);
+    const saved = JSON.stringify({ text: 'Existing Home draft', mentions: [] });
+    localStorage.setItem(key, saved);
+    try {
+      const props = renderAt('/drafts');
+      fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+      await screen.findByTestId('blank-task-header');
+      expect(screen.getByTestId('home-hero-input').textContent).toBe('');
+      setHomeHeroPrompt('Unsent task message');
+      expect(props.onCreateProject).not.toHaveBeenCalled();
+      expect(localStorage.getItem(key)).toBe(saved);
+      fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+      await waitFor(() => expect(screen.queryByTestId('blank-task-header')).toBeNull());
+      expect(localStorage.getItem(key)).toBe(saved);
+      expect(props.onCreateProject).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    }
   });
 });

@@ -103,6 +103,7 @@ describe('ToolCard secondary result disclosures', () => {
     const status = container.querySelector('[data-tool-category="search"]');
     expect(head?.getAttribute('aria-expanded')).toBe('false');
     expect(disclosure?.classList.contains('open')).toBe(false);
+    expect(disclosure?.querySelector('.op-output')).toBeNull();
     expect(status?.getAttribute('data-tool-state')).toBe('completed');
     expect(status?.classList.contains('op-status-done')).toBe(false);
 
@@ -153,10 +154,25 @@ describe('ToolCard secondary result disclosures', () => {
     const disclosure = container.querySelector('.op-bash .accordion-collapsible');
     expect(head?.getAttribute('aria-expanded')).toBe('false');
     expect(disclosure?.classList.contains('open')).toBe(false);
+    expect(head?.querySelector('.op-title')?.textContent).toBe('Check types');
 
     fireEvent.click(head as HTMLButtonElement);
     expect(disclosure?.classList.contains('open')).toBe(true);
     expect(container.textContent).toContain('pnpm typecheck');
     expect(container.textContent).toContain('Done');
+  });
+
+  it.each([
+    ['"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "Get-Content -LiteralPath \'src\\test file.ts\'"', 'Read file', 'test file.ts'],
+    ['C:\\Program Files\\PowerShell\\7\\pwsh.exe -Command "Get-ChildItem src"', 'List files', 'src'],
+    ['/bin/zsh -lc \'rg -n "private-search-term" src\'', 'Search code', 'src'],
+    ['/bin/bash -lc \'rg --files\'', 'List files', undefined],
+    ['pnpm --filter @open-design/web test', 'Run tests', '@open-design/web'],
+    ['some-program --key private-argument', 'Run command', undefined],
+  ])('summarizes persisted Bash command %s using only safe targets in the header', (command, title, detail) => {
+    const { container } = renderTool({ kind: 'tool_use', id: 'saved-command', name: 'Bash', input: { command } });
+    expect(container.querySelector('.op-card-head .op-title')?.textContent).toBe(title);
+    expect(container.querySelector('.op-card-head .op-meta')?.textContent).toBe(detail);
+    expect(container.querySelector('.op-card-head')?.textContent).not.toMatch(/private-search-term|private-argument|NoProfile/);
   });
 });

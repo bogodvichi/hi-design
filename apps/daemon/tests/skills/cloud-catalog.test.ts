@@ -38,12 +38,27 @@ describe('cloud Skill catalog workspace aggregation', () => {
     expect(f.listResources).toHaveBeenCalledWith('team-a', 'skill', 'team-member', 'public');
   });
 
-  it('does not broaden private listings', async () => {
+  it('aggregates only the current creator owned sources across legacy workspaces', async () => {
     const f = fixture();
     const readDirectory = vi.fn(f.input.readDirectory);
-    expect(await listCloudResourceRecords({ ...f.input, readDirectory, ownerMemberId: 'personal-member' })).toHaveLength(1);
-    expect(readDirectory).not.toHaveBeenCalled();
-    expect(f.listResources).toHaveBeenCalledOnce();
+    expect(await listCloudResourceRecords({ ...f.input, readDirectory, ownerMemberId: 'personal-member' })).toHaveLength(2);
+    expect(readDirectory).toHaveBeenCalledOnce();
+    expect(f.listResources).toHaveBeenCalledWith('team-a', 'skill', 'team-member', undefined);
+    expect(f.listResources).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['skill', 'mcp'] as const)('marks active %s publications without exposing copies as publishable sources', async (kind) => {
+    const source = (id: string, scope: string | null = null) => ({ id, kind, scope, ownerMemberId: 'personal-member', metadata: {}, version: null, versionId: null, createdAt: '', updatedAt: '' });
+    const client = { listResources: vi.fn(async (workspaceId: string) => workspaceId === 'personal' ? [
+      source('published-source'), source('unpublished-source'), source('legacy-direct', 'public'),
+      { ...source('published-copy', 'public'), metadata: { communitySourceResourceId: 'published-source', communitySourceWorkspaceId: 'personal' } },
+      { ...source('cancelled-copy'), metadata: { communitySourceResourceId: 'unpublished-source', communitySourceWorkspaceId: 'personal' } },
+    ] : []) };
+    const resources = await listCloudResourceRecords({ ...fixture().input, kind, client, ownerMemberId: 'personal-member' });
+    expect(resources.map((resource) => resource.id)).toEqual(['published-source', 'unpublished-source', 'legacy-direct']);
+    expect(resources[0]?.communityPublicationResourceId).toBe('published-copy');
+    expect(resources[1]?.communityPublicationResourceId).toBeUndefined();
+    expect(resources[2]?.communityPublicationResourceId).toBe('legacy-direct');
   });
 
   it('does not reinterpret another member filter as the current account', async () => {
@@ -56,5 +71,22 @@ describe('cloud Skill catalog workspace aggregation', () => {
   it('does not present a partial community catalog when account authority is unavailable', async () => {
     const f = fixture();
     await expect(listCloudResourceRecords({ ...f.input, scope: 'public', readDirectory: async () => ({ ok: false, items: [] }) })).rejects.toThrow();
+  });
+});
+
+describe('account-authorized department catalog', () => {
+  it('lets HDW resolve the logged-in department and mine filter instead of accepting a client organization ID', async () => {
+    const f = fixture();
+    const request = vi.fn(async () => ({ payload: { code: 0, data: { resources: [{ id: 'moved', homeWorkspaceId: 'personal', canManage: true }] } } }));
+    const result = await listCloudResourceRecords({ ...f.input, client: { ...f.input.client, request: request as any }, scope: 'community', range: 'department', ownerMemberId: 'personal-member' });
+    expect(request).toHaveBeenCalledWith('GET', '/api/community/resources?kind=skill&range=department&mine=true');
+    expect(f.listResources).not.toHaveBeenCalled();
+    expect(result[0]).toMatchObject({ id: 'moved', canManage: true });
+  });
+  it('does not substitute a public catalog when the department service is unavailable', async () => {
+    const f = fixture();
+    const request = vi.fn(async () => ({ payload: { code: -1, error: 'ORGANIZATION_UNAVAILABLE' } }));
+    await expect(listCloudResourceRecords({ ...f.input, client: { ...f.input.client, request: request as any }, scope: 'community', range: 'department' })).rejects.toThrow('ORGANIZATION_UNAVAILABLE');
+    expect(f.listResources).not.toHaveBeenCalled();
   });
 });

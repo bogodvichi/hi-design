@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { forwardRef, useImperativeHandle } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AppliedPluginSnapshot, SkillSummary } from '@open-design/contracts';
+import { CollabProvider } from '../../src/collab/collab-context';
+import { workspaceContextFixture } from '../helpers/workspace-context';
 import { ChatPane, buildRunErrorDiagnosticText, retryableAssistantMessage } from '../../src/components/ChatPane';
 import { DESIGN_SYSTEM_WORKSPACE_PROMPT_PREFIX } from '../../src/design-system-auto-prompt';
 import { readExpandedIndexCss } from '../helpers/read-expanded-css';
@@ -107,7 +109,8 @@ vi.mock('../../src/i18n', () => ({
   useT: () => translate,
 }));
 
-vi.mock('../../src/components/AssistantMessage', () => ({
+vi.mock('../../src/components/AssistantMessage', async (importOriginal) => ({
+  hasDeliveredProjectFiles: (await importOriginal<typeof import('../../src/components/AssistantMessage')>()).hasDeliveredProjectFiles,
   AssistantMessage: ({
     streaming,
     message,
@@ -224,13 +227,21 @@ class MockResizeObserver {
     this.observed.clear();
   };
 
-  trigger(target: Element) {
-    this.callback([{ target } as ResizeObserverEntry], this as unknown as ResizeObserver);
+  trigger(target: Element, height = 0) {
+    const size = [{ blockSize: height, inlineSize: 0 }];
+    const entry: ResizeObserverEntry = {
+      target,
+      contentRect: new DOMRect(0, 0, 0, height),
+      borderBoxSize: size,
+      contentBoxSize: size,
+      devicePixelContentBoxSize: size,
+    };
+    this.callback([entry], this as unknown as ResizeObserver);
   }
 
-  static triggerObserved(target: Element) {
+  static triggerObserved(target: Element, height = 0) {
     for (const instance of MockResizeObserver.instances) {
-      if (instance.observed.has(target)) instance.trigger(target);
+      if (instance.observed.has(target)) instance.trigger(target, height);
     }
   }
 }
@@ -273,11 +284,61 @@ afterEach(() => {
 });
 
 describe('ChatPane streaming state', () => {
+  it('shows a compact tool request with expandable full instructions while keeping ordinary user messages unchanged', () => {
+    const instructions = 'Prepare the project, reuse its mocks, compile and register the actual output.';
+    render(<ChatPane messages={[
+      { id: 'tool', role: 'user', content: instructions, developmentAction: 'build' },
+      { id: 'ordinary', role: 'user', content: 'Please adjust the heading' },
+    ]} streaming={false} error={null} projectId="project-1" projectFiles={[]}
+      onEnsureProject={async () => 'project-1'} onSend={vi.fn()} onStop={vi.fn()}
+      conversations={conversations} activeConversationId="conv-1" onSelectConversation={vi.fn()} onDeleteConversation={vi.fn()} />);
+    const details = screen.getByRole('button', { name: 'developerTools.instructions' });
+    expect(details.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByText('Please adjust the heading').closest('.user-bubble')).toBeTruthy();
+    expect(screen.getByText(instructions).closest('.user-bubble')).toBeTruthy();
+    fireEvent.click(details);
+    expect(details.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText(instructions)).toBeTruthy();
+  });
+  it('offers project revision capture after completion and keeps it out of personal tasks', () => {
+    sessionStorage.setItem('open-design:auth-session', JSON.stringify({ version: 1, username: 'revision-user', loginAt: 1 }));
+    const team = workspaceContextFixture({ workspaceId: 'revision-team', workspaceMemberId: 'revision-member' });
+    const props = {
+      messages: [{ id: 'assistant-revision', role: 'assistant' as const, content: 'Done', createdAt: 1 }],
+      error: null, projectId: 'project-1', projectFiles: [],
+      onEnsureProject: async () => 'project-1', onSend: vi.fn(), onStop: vi.fn(),
+      conversations, activeConversationId: 'conv-1', onSelectConversation: vi.fn(),
+      onDeleteConversation: vi.fn(), projectMetadata,
+    };
+    const collab = {
+      workspaceContext: team, workspaceContextLoading: false, enabled: true, member: null,
+      present: [], publishedVersion: null, syncState: null, viewerOnly: false,
+      writerAuthority: 'allowed' as const, isOwner: true, isEffectiveOwner: true,
+      isSharedNonOwner: false, ownerDisplayName: null, ownerRole: null, downloadPending: false,
+      reportChange: vi.fn(), requestPublish: vi.fn(), refreshPresence: vi.fn(), checkStatusNow: vi.fn(),
+    };
+    const view = render(<CollabProvider value={collab}><ChatPane {...props} streaming /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    view.rerender(<CollabProvider value={collab}><ChatPane {...props} streaming={false} /></CollabProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'workspaceLibrary.revision' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'workspaceLibrary.cancel' }));
+    for (const runStatus of ['queued', 'running', 'failed', 'canceled'] as const) {
+      view.rerender(<CollabProvider value={collab}><ChatPane {...props} messages={[{ ...props.messages[0]!, runStatus }]} streaming={false} /></CollabProvider>);
+      expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    }
+    view.rerender(<CollabProvider value={collab}><ChatPane {...props} messages={[...props.messages, { id: 'next-question', role: 'user', content: 'Continue', createdAt: 2 }]} streaming={false} /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    view.rerender(<CollabProvider value={{ ...collab, workspaceContext: { ...team, role: 'guest' } }}><ChatPane {...props} streaming={false} /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+    view.rerender(<CollabProvider value={{ ...collab, workspaceContext: { ...team, workspaceType: 'personal' } }}><ChatPane {...props} streaming={false} /></CollabProvider>);
+    expect(screen.queryByRole('button', { name: 'workspaceLibrary.revision' })).toBeNull();
+  });
+
   it('hides the portaled composer with the pane without remounting its draft', () => {
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('chat-composer-slot') || this.classList.contains('chat-composer-fixed-layer')
-        ? new DOMRect(8, 500, 480, 200)
-        : new DOMRect();
+      if (this.classList.contains('chat-composer-fixed-layer')) throw new Error('Composer height must come from ResizeObserver');
+      return this.classList.contains('chat-composer-slot') ? new DOMRect(8, 500, 480, 200) : new DOMRect();
     });
     try {
       const props = {
@@ -291,16 +352,71 @@ describe('ChatPane streaming state', () => {
       expect(layer).not.toBeNull();
       const composer = layer.firstElementChild;
       expect(layer.hidden).toBe(false);
+      const slot = view.container.querySelector<HTMLElement>('.chat-composer-slot')!;
+      act(() => MockResizeObserver.triggerObserved(layer, 200));
+      expect(slot.style.minHeight).toBe('200px');
       view.rerender(<ChatPane {...props} composerVisible={false} />);
+      act(() => MockResizeObserver.triggerObserved(layer, 0));
       expect(layer.hidden).toBe(true);
       expect(layer.firstElementChild).toBe(composer);
-      expect(view.container.querySelector<HTMLElement>('.chat-composer-slot')?.style.minHeight).toBe('200px');
+      expect(slot.style.minHeight).toBe('200px');
       view.rerender(<ChatPane {...props} composerVisible />);
       expect(layer.hidden).toBe(false);
       expect(layer.firstElementChild).toBe(composer);
+      act(() => MockResizeObserver.triggerObserved(layer, 240));
+      expect(slot.style.minHeight).toBe('240px');
     } finally {
       rect.mockRestore();
     }
+  });
+
+  it('finds the nearest mounted user message with one query per scroll frame', () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames.delete(id); });
+    const flushFrame = () => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      act(() => { callbacks.forEach((callback) => callback(0)); });
+    };
+    const view = render(<ChatPane
+      messages={['first', 'second', 'third'].map((id) => ({ id, role: 'user', content: id }))}
+      streaming={false}
+      error={null}
+      projectId="project-1"
+      projectFiles={[]}
+      onEnsureProject={async () => 'project-1'}
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      conversations={conversations}
+      activeConversationId="conv-1"
+      onSelectConversation={vi.fn()}
+      onDeleteConversation={vi.fn()}
+      projectMetadata={projectMetadata}
+    />);
+    flushFrame();
+    const log = view.container.querySelector<HTMLElement>('.chat-log')!;
+    const markers = within(screen.getByTestId('chat-message-rail')).getAllByRole('button');
+    const userRows = log.querySelectorAll<HTMLElement>('[data-chat-message-id]');
+    expect(userRows).toHaveLength(3);
+    const query = vi.spyOn(log, 'querySelectorAll');
+    const revealThird = vi.fn();
+    Object.defineProperty(userRows[2]!, 'scrollIntoView', { value: revealThird });
+    vi.spyOn(log, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 480, 300));
+    userRows.forEach((row, index) => {
+      vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -40 + 120 * index, 480, 120));
+    });
+    fireEvent.scroll(log);
+    fireEvent.scroll(log);
+    flushFrame();
+    expect(query.mock.calls.filter(([selector]) => selector.includes('data-chat-message-id'))).toHaveLength(1);
+    expect(markers[1]?.classList.contains('is-active')).toBe(true);
+    fireEvent.click(markers[2]!);
+    expect(revealThird).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
   });
 
   it('keeps queued-send strip styles compact above the composer', () => {
@@ -674,7 +790,7 @@ describe('ChatPane streaming state', () => {
     expect(copied).toContain('error_code: AGENT_EXECUTION_FAILED');
     expect(copied).toContain('project_id: project-1');
     expect(copied).toContain('conversation_id: conv-1');
-    expect(copied).toMatch(/^json-rpc id 4: Connection reset by server\n\nOpenDesign run error diagnostics/);
+    expect(copied).toMatch(/^json-rpc id 4: Connection reset by server\n\nHiDesign run error diagnostics/);
     expect(copied).not.toContain('raw_error:');
     expect(copied).not.toContain('\nerror:\n');
   });
@@ -691,7 +807,7 @@ describe('ChatPane streaming state', () => {
       agentId: 'amr',
     });
 
-    expect(text).toMatch(/^json-rpc id 4: Connection reset by server\n\nOpenDesign run error diagnostics/);
+    expect(text).toMatch(/^json-rpc id 4: Connection reset by server\n\nHiDesign run error diagnostics/);
     expect(text).not.toContain('raw_error:');
     expect(text).toContain('error_code: UPSTREAM_UNAVAILABLE');
     expect(text).not.toContain('\nerror:\n');
@@ -709,7 +825,7 @@ describe('ChatPane streaming state', () => {
       agentId: 'amr',
     });
 
-    expect(text).toMatch(/^Connection dropped\. Try again\.\n\nOpenDesign run error diagnostics/);
+    expect(text).toMatch(/^Connection dropped\. Try again\.\n\nHiDesign run error diagnostics/);
     expect(text).not.toContain('raw_error:');
     expect(text).toContain('error_code: AGENT_CONNECTION_DROPPED');
     expect(text).not.toContain('\nerror:\n');
@@ -1369,6 +1485,69 @@ Expected output:
     expect(spacer!.style.height).toBe('0px');
   });
 
+  it.each([
+    { contentHeight: 360, userTop: 280, scrollBack: false, gesture: 'scrolling down at the anchored limit' },
+    { contentHeight: 900, userTop: 780, scrollBack: true, gesture: 'scrolling back into history' },
+  ])('releases the tail spacer when $gesture', async ({ contentHeight, userTop, scrollBack }) => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
+    const flushFrames = async () => {
+      await act(async () => frames.splice(0).forEach((callback) => callback(0)));
+    };
+    const props = {
+      messages: [{ id: 'old', role: 'assistant' as const, content: 'Previous reply', createdAt: 1 }],
+      streaming: false, error: null, projectId: 'project-1', projectFiles: [],
+      onEnsureProject: async () => 'project-1', onSend: vi.fn(), onStop: vi.fn(),
+      conversations, activeConversationId: 'conv-1',
+      onSelectConversation: vi.fn(), onDeleteConversation: vi.fn(), projectMetadata,
+    };
+    const { container, rerender } = render(<ChatPane {...props} />);
+    const log = container.querySelector<HTMLDivElement>('.chat-log')!;
+    const spacer = log.querySelector<HTMLElement>('.chat-log-tail-spacer')!;
+    const jump = container.querySelector<HTMLButtonElement>('.chat-jump-btn')!;
+    const viewportHeight = 400;
+    let requestedScrollTop = 0;
+    Object.defineProperty(spacer, 'offsetHeight', { get: () => Number.parseFloat(spacer.style.height) || 0 });
+    Object.defineProperties(log, {
+      clientHeight: { value: viewportHeight },
+      scrollHeight: { get: () => Math.max(viewportHeight, contentHeight + spacer.offsetHeight) },
+      scrollTop: {
+        get: () => Math.min(requestedScrollTop, log.scrollHeight - viewportHeight),
+        set: (value: number) => { requestedScrollTop = value; },
+      },
+      scrollTo: { value: (options: ScrollToOptions) => { log.scrollTop = options.top ?? log.scrollTop; } },
+    });
+    spacer.getBoundingClientRect = () => new DOMRect(0, contentHeight - log.scrollTop, 0, spacer.offsetHeight);
+    await flushFrames();
+
+    fireEvent.click(screen.getByTestId('composer-submit'));
+    rerender(<ChatPane {...props} streaming messages={[
+      ...props.messages,
+      { id: 'new', role: 'user', content: 'A new turn', createdAt: 2 },
+    ]} />);
+    const user = log.querySelector<HTMLElement>('[data-chat-message-id="new"]')!;
+    user.getBoundingClientRect = () => new DOMRect(0, userTop - log.scrollTop, 0, 30);
+    await flushFrames();
+
+    expect(log.scrollTop).toBe(userTop - 12);
+    expect(spacer.offsetHeight).toBe(viewportHeight + userTop - 12 - contentHeight);
+    expect(jump.getAttribute('aria-hidden')).toBe('true');
+
+    if (scrollBack) {
+      log.scrollTop = 140;
+      fireEvent.scroll(log);
+      expect(log.scrollTop).toBe(140);
+      expect(spacer.offsetHeight).toBe(0);
+      expect(jump.getAttribute('aria-hidden')).toBe('false');
+      fireEvent.click(jump);
+    } else {
+      fireEvent.wheel(log, { deltaY: 100 });
+    }
+    expect(spacer.offsetHeight).toBe(0);
+    expect(log.scrollTop).toBe(Math.max(0, contentHeight - viewportHeight));
+    expect(jump.getAttribute('aria-hidden')).toBe('true');
+  });
+
   it('pins a stopped todo after a terminal run without a final TodoWrite', () => {
     const onContinueRemainingTasks = vi.fn();
     const messages: ChatMessage[] = [
@@ -1833,15 +2012,19 @@ const projectMetadata: ProjectMetadata = {
 
 
 describe('context size recovery shortcuts', () => {
-  function renderFailure(error = 'API Error: 400 {"error":"request body so large (1000)"}', agentId = 'claude') {
+  function renderFailure(error = 'maximum context length exceeded', agentId = 'claude', legacyRequestSize = false, fileMtime?: number) {
     const onNewConversation = vi.fn();
     const onNativeCommandComplete = vi.fn();
     const onSend = vi.fn();
     const props = {
       projectKindForTracking: 'prototype' as const,
-      messages: [{ id: 'failed', role: 'assistant' as const, content: error, agentId, createdAt: 1, runStatus: 'failed' as const,
-        events: [{ kind: 'status' as const, label: 'error', detail: error, code: 'AGENT_EXECUTION_FAILED' }] }],
-      streaming: false, error: null, projectId: 'project-1', projectFiles: [],
+      messages: [{ id: 'failed', role: 'assistant' as const, content: fileMtime ? 'Referenced [report.md](report.md).' : error,
+        agentId, createdAt: 1, startedAt: 1000, endedAt: 3000, runStatus: 'failed' as const,
+        events: [{ kind: 'status' as const, label: 'error', detail: error, code: 'AGENT_EXECUTION_FAILED',
+          ...(legacyRequestSize ? { failureCategory: 'prompt_too_large' as const, failureDetail: 'request_too_large' as const } : {}) }] }],
+      streaming: false, error: null, projectId: 'project-1', projectFiles: fileMtime
+        ? [{ name: 'report.md', path: 'report.md', size: 24, mtime: fileMtime, type: 'file' as const, kind: 'text' as const, mime: 'text/markdown' }]
+        : [],
       onEnsureProject: async () => 'project-1', onSend, onStop: vi.fn(), conversations,
       activeConversationId: 'conv-1', onSelectConversation: vi.fn(), onDeleteConversation: vi.fn(),
       onNewConversation, onNativeCommandComplete, projectMetadata,
@@ -1850,11 +2033,33 @@ describe('context size recovery shortcuts', () => {
     const view = render(<ChatPane {...props} />);
     return { ...view, onNewConversation, onNativeCommandComplete, onSend };
   }
+  it('shows the saved request-size failure inline without context actions or a dialog', () => {
+    const { container } = renderFailure('Request Entity Too Large', 'openai-api', true);
+    const card = container.querySelector('[data-user-action-card="run-recovery"]') as HTMLElement;
+    expect(within(card).getByText('chat.runError.title.requestTooLarge')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: 'brand.viewDetails' }));
+    expect(within(card).getByText('chat.runError.requestTooLargeMessage')).toBeTruthy();
+    expect(screen.queryByTestId('context-recovery-actions')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it('acknowledges a written report while preserving the terminal size failure in details', () => {
+    const { container } = renderFailure('Request Entity Too Large', 'byok-opencode', true, 2500);
+    const card = container.querySelector('[data-user-action-card="run-recovery"]') as HTMLElement;
+    expect(within(card).getByText('chat.runError.title.partialDelivery')).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: 'brand.viewDetails' }));
+    expect(within(card).getByText('chat.runError.requestTooLargeMessage')).toBeTruthy();
+  });
+  it('does not mistake a referenced input uploaded just before the run for a deliverable', () => {
+    const { container } = renderFailure('Request Entity Too Large', 'byok-opencode', true, 950);
+    const card = container.querySelector('[data-user-action-card="run-recovery"]') as HTMLElement;
+    expect(within(card).getByText('chat.runError.title.requestTooLarge')).toBeTruthy();
+  });
   it('places exactly two actions after the failure card and creates a blank conversation through the existing handler', () => {
     const { onNewConversation, container } = renderFailure();
     const actions = screen.getByTestId('context-recovery-actions');
     expect(within(actions).getAllByRole('button')).toHaveLength(2);
     const errorCard = container.querySelector('[data-user-action-card="run-recovery"]')!;
+    expect(errorCard.textContent).toContain('chat.runError.title.promptTooLarge');
     expect(errorCard.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(within(actions).getByRole('button', { name: 'chat.newConversation' }));
     expect(onNewConversation).toHaveBeenCalledOnce();

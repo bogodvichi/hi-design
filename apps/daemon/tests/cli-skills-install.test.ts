@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as pathResolve } from 'node:path';
@@ -42,7 +44,7 @@ describe('od skill install CLI', () => {
           res.end(JSON.stringify({ shared: true, version: 3 }));
           return;
         }
-        if (req.url === '/api/skills') {
+        if (req.url === '/api/skills' || req.url === '/api/skills?scope=all') {
           res.end(JSON.stringify({ skills: [
             { id: 'remote-skill', name: 'remote-skill', aggregatesExamples: true },
             { id: 'remote-skill:report', name: 'Report', parentSkillId: 'remote-skill' },
@@ -120,14 +122,14 @@ describe('od skill install CLI', () => {
       body: JSON.stringify({ category: 'data_analysis', logoKey: 'research' }) });
   });
 
-  it.each(['list', 'install', 'uninstall'])('uses the shared team Skill API for %s', async (action) => {
+  it.each(['list', 'install', 'uninstall'])('keeps legacy team %s on the acquisition API', async (action) => {
     const result = await runCli(['skill', 'team', action, ...(action === 'list' ? [] : ['skill-cloud-review']),
       '--workspace', 'team-a', '--workspace-member', 'member-a', '--daemon-url', baseUrl, '--json']);
     expect(result.code).toBe(0);
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
       method: action === 'list' ? 'GET' : action === 'install' ? 'POST' : 'DELETE',
-      url: action === 'list' ? '/api/workspace/skills/team' : `/api/workspace/skills/cloud/skill-cloud-review/${action}`,
+      url: action === 'list' ? '/api/skills?scope=all' : `/api/workspace/skills/cloud/skill-cloud-review/${action}`,
       headers: { 'x-od-workspace-id': 'team-a', 'x-od-workspace-member-id': 'member-a' },
     });
     expect(() => JSON.parse(result.stdout)).not.toThrow();
@@ -145,7 +147,8 @@ describe('od skill install CLI', () => {
       '--workspace', 'personal', '--workspace-member', 'personal-member', '--daemon-url', baseUrl, '--json']);
     expect(result.code).toBe(0);
     const query = new URL(requests[0]!.url, baseUrl).searchParams;
-    expect(query.get('scope')).toBe('public');
+    expect(query.get('scope')).toBe('community');
+    expect(query.get('range')).toBe('all');
     expect(query.get('source')).toBe('hdw');
     expect(query.get('owner_member_id')).toBe(mine ? 'personal-member' : null);
   });
@@ -155,6 +158,39 @@ describe('od skill install CLI', () => {
       '--workspace', 'personal', '--workspace-member', 'personal-member', '--daemon-url', baseUrl, '--json']);
     expect(result.code).toBe(0);
     expect(new URL(requests[0]!.url, baseUrl).searchParams.get('sort')).toBe(sort);
+    expect(() => JSON.parse(result.stdout)).not.toThrow();
+  });
+
+  it('uploads a replacement package for the specified cloud Skill', async () => {
+    const dir = await mkdtemp(pathResolve(tmpdir(), 'skill-update-'));
+    try {
+      const file = pathResolve(dir, 'SKILL.md');
+      await writeFile(file, '# Replacement instructions');
+      const result = await runCli(['skill', 'update', 'id/opaque', file,
+        '--workspace', 'team-a', '--workspace-member', 'member-a', '--daemon-url', baseUrl, '--json']);
+      expect(result.code).toBe(0);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        method: 'POST', url: '/api/workspace/skills/cloud/upload?resource_id=id%2Fopaque',
+        headers: { 'x-od-workspace-id': 'team-a', 'x-od-workspace-member-id': 'member-a' },
+      });
+      expect(requests[0]?.body).toContain('# Replacement instructions');
+      expect(() => JSON.parse(result.stdout)).not.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('updates a local Skillhub copy through the same upgrade request as the card', async () => {
+    const result = await runCli(['skill', 'hub', 'update', 'remote-id', '--source', 'maas-skillhub',
+      '--home-workspace', 'source-home', '--workspace', 'team-a', '--workspace-member', 'member-a',
+      '--daemon-url', baseUrl, '--json']);
+    expect(result.code).toBe(0);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/api/workspace/skills/cloud/remote-id/install?source=maas-skillhub&home_workspace_id=source-home&update=1',
+    });
     expect(() => JSON.parse(result.stdout)).not.toThrow();
   });
 
@@ -269,7 +305,7 @@ describe('od skill install CLI', () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
       method: 'GET',
-      url: '/api/workspace/skills/cloud?source=maas-skillhub&scope=public&q=design',
+      url: '/api/workspace/skills/cloud?source=maas-skillhub&scope=community&range=all&q=design',
     });
     expect(requests[0]?.headers).toMatchObject({
       'x-od-workspace-id': 'workspace-a',
@@ -299,4 +335,14 @@ describe('od skill install CLI', () => {
       url: '/api/workspace/skills/cloud/2086757671402340354/install?source=maas-skillhub',
     });
   });
+  it.each(['install', 'uninstall'])('preserves HDW source and home workspace through hub %s', async (action) => {
+    const result = await runCli(['skill', 'hub', action, 'hdw-resource', '--source', 'hdw', '--home-workspace', 'publisher-home',
+      '--workspace', 'personal', '--workspace-member', 'alice', '--daemon-url', baseUrl, '--json']);
+    expect(result.code).toBe(0);
+    const request = new URL(requests[0]!.url, baseUrl);
+    expect(request.searchParams.get('source')).toBe('hdw');
+    expect(request.searchParams.get('home_workspace_id')).toBe('publisher-home');
+    expect(requests[0]!.method).toBe(action === 'install' ? 'POST' : 'DELETE');
+  });
+
 });

@@ -84,3 +84,19 @@ describe('AssistantMessage error-pill suppression', () => {
     expect(screen.queryByText('boom-401')).toBeNull();
   });
 });
+
+it('does not show a completed run when its final read was automatically denied', () => {
+  const message = {
+    ...failedMessage(),
+    content: 'Now let me read the manifest and other key references in parallel.',
+    runStatus: 'succeeded',
+    events: [
+      { kind: 'tool_use', id: 'read-manifest', name: 'read', input: { filePath: '/knowledge/manifest.yaml' } },
+      { kind: 'tool_result', toolUseId: 'read-manifest', isError: true, content: 'The user rejected permission to use this specific tool call.' },
+      { kind: 'text', text: 'Now let me read the manifest and other key references in parallel.' },
+    ],
+  } as ChatMessage;
+  render(<AssistantMessage message={message} streaming={false} projectId="p1" onFeedback={vi.fn()} />);
+  expect(screen.getByText('Incomplete · Tool access blocked')).toBeTruthy();
+  expect(screen.getByTestId('task-activity-toggle').getAttribute('data-run-state')).toBe('incomplete');
+});

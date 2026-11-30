@@ -9,6 +9,14 @@ import {
 } from '../../src/integrations/vela-errors.js';
 
 describe('AMR account failure classification', () => {
+  it('does not combine quota advice with a Wallet Credits mention into a balance failure', () => {
+    expect(classifyAmrAccountFailure(
+      'Check the agent logs, then try checking quota. This request was not charged to Wallet Credits.',
+    )).toBeNull();
+    expect(classifyAmrAccountFailure('quota_exceeded: wallet allowance reached'))
+      .toMatchObject({ code: 'AMR_INSUFFICIENT_BALANCE', action: 'recharge' });
+  });
+
   // The recharge link the daemon hands to the client is a real destination a
   // user clicks. Product retired the console's wallet page — balance and manual
   // top-up report on its dashboard now (vela #1055) — so pin the literal here:

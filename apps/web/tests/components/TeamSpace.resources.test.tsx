@@ -58,7 +58,7 @@ describe('team resource lists', () => {
     );
 
     expect(await screen.findByText('Team Design Review')).toBeTruthy();
-    expect(screen.getByText('团队共享')).toBeTruthy();
+    expect(screen.getByText('项目共享')).toBeTruthy();
     expect(screen.getByText('已添加')).toBeTruthy();
     expect(screen.queryByText('暂无云端 Skill')).toBeNull();
   });
@@ -94,7 +94,7 @@ describe('team resource lists', () => {
 
     expect(await screen.findByText('Team MCP')).toBeTruthy();
     expect(screen.queryByText('Other MCP')).toBeNull();
-    expect(screen.getByText('团队共享')).toBeTruthy();
+    expect(screen.getByText('项目共享')).toBeTruthy();
     expect(screen.getByText('已连接')).toBeTruthy();
   });
 
@@ -233,7 +233,7 @@ describe('team resource lists', () => {
     );
 
     expect(await screen.findByText('暂无内容')).toBeTruthy();
-    expect(screen.queryByText('还没有共享到团队的内容')).toBeNull();
+    expect(screen.queryByText('还没有共享到项目的内容')).toBeNull();
     expect(screen.queryByText('暂无云端 Skill')).toBeNull();
   });
 });

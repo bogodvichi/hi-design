@@ -312,7 +312,7 @@ export function UseEverywhereGuidePanel({
           ) : null}
           <button
             type="button"
-            className="use-everywhere-modal__primary"
+            className="primary use-everywhere-modal__primary"
             onClick={() => {
               trackIntegrationsUseEverywhereTabClick(analytics.track, {
                 page_name: 'integrations',

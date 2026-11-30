@@ -83,10 +83,7 @@ test('[P0] @critical entry chrome exposes the primary home creation surface and 
 
   await gotoEntryHome(page);
   await expect(page.getByTestId('recent-projects-strip')).toHaveCount(0);
-  // The nav rail is collapsed by default — the pinned Home tab in the
-  // workspace tabs bar is the expand toggle (#5517: no entry topbar).
-  await expect(page.getByTestId('workspace-home-rail-toggle')).toBeVisible();
-  await page.getByTestId('workspace-home-rail-toggle').click();
+  await ensureRailOpen(page);
   await expect(page.locator('.entry-nav-rail')).toBeVisible();
   await expect(page.getByTestId('entry-nav-search')).toBeVisible();
   await expect(page.locator('.entry-brand')).toHaveCount(0);
@@ -132,6 +129,10 @@ test('[P1] Home glyph stays visible on navigation hover and swaps only for sideb
   await gotoEntryHome(page);
 
   const homeToggle = page.getByTestId('workspace-home-rail-toggle');
+  await page.getByTestId('entry-rail-collapse').click();
+  await expect(homeToggle).toHaveAttribute('aria-expanded', 'false');
+  await gotoEntryHome(page);
+  await expect(homeToggle).toHaveAttribute('aria-expanded', 'false');
   await homeToggle.hover();
   await expect(homeToggle.locator('.workspace-chrome-logo')).toBeHidden();
   await expect(homeToggle.locator('.workspace-chrome-logo-swap')).toBeVisible();
@@ -214,6 +215,24 @@ test('[P1] account controls reserve space after late loading and across tool tab
     await expectReservedSpace();
   }
   await page.screenshot({ path: testInfo.outputPath('tool-tabs-account.png') });
+
+  const strip = page.locator('.workspace-tabs-chrome .workspace-tabs-strip');
+  const readTabLayout = () => strip.evaluate((element) => {
+    return {
+      width: element.clientWidth,
+      tabs: Array.from(element.querySelectorAll<HTMLElement>('.workspace-tab'), (tab) => ({
+        left: tab.offsetLeft,
+        width: tab.offsetWidth,
+      })),
+    };
+  });
+  const toolTabLayout = await readTabLayout();
+  await page.getByTestId('entry-nav-account').click();
+  await page.getByRole('menuitem', { name: /^(Settings|设置)$/ }).click();
+  await expect(settingsSurface(page)).toBeVisible();
+  await expect(page.locator('.entry-top-right-cluster')).toHaveCount(0);
+  await expect.poll(readTabLayout).toEqual(toolTabLayout);
+  await page.screenshot({ path: testInfo.outputPath('settings-tabs.png') });
 });
 
 test('[P0] @critical workspace selection remains isolated across two browser tabs', async ({ page, context }) => {
@@ -1524,8 +1543,8 @@ test('[P0] @critical home hero attachment-only submit uploads the file and sends
 test('[P1] collapsed rail stays out of the keyboard tab order on the home view', async ({ page }) => {
   await gotoEntryHome(page);
 
-  // Collapsed by default: the rail must be inert so its still-mounted logo and
-  // nav buttons cannot receive keyboard focus before the visible toggle/hero.
+  await page.getByTestId('entry-rail-collapse').click();
+  // The collapsed rail must be inert so its nav buttons cannot receive focus.
   const rail = page.locator('.entry-nav-rail');
   await expect(rail).toHaveAttribute('inert', '');
 
@@ -1546,10 +1565,8 @@ test('[P1] collapsed rail stays out of the keyboard tab order on the home view',
 });
 
 test('[P1] rail can be collapsed again on coarse-pointer / non-hover devices', async ({ page }) => {
-  // Emulate a touch device where `(hover: none)` matches. The rail has no
-  // in-rail collapse control, so folding must work through the pinned Home
-  // tab's toggle — which must stay tappable without any hover affordance.
-  // emulateMedia() doesn't cover `hover`, so use CDP.
+  // Emulate a touch device where `(hover: none)` matches. The collapse button
+  // must stay tappable without hover. emulateMedia() requires CDP for `hover`.
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setEmulatedMedia', {
     features: [
@@ -1561,9 +1578,9 @@ test('[P1] rail can be collapsed again on coarse-pointer / non-hover devices', a
   await gotoEntryHome(page);
   await ensureRailOpen(page);
 
-  const toggle = page.getByTestId('workspace-home-rail-toggle');
-  await expect(toggle).toBeVisible();
-  await toggle.click();
+  const collapse = page.getByTestId('entry-rail-collapse');
+  await expect(collapse).toBeVisible();
+  await collapse.click();
   await expect(page.locator('.entry')).not.toHaveClass(/entry--rail-open/);
 });
 

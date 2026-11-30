@@ -407,7 +407,7 @@ test('codex model picker includes current OpenAI choices in priority order', asy
   }
 });
 
-test('codex derives service tiers from live speed tiers when service_tiers is absent', () => {
+test('codex preserves the live context window and derives service tiers from speed tiers', () => {
   assert.ok(codex.listModels, 'codex must define live model discovery');
   const parsed = codex.listModels.parse(JSON.stringify({
     models: [
@@ -415,6 +415,7 @@ test('codex derives service tiers from live speed tiers when service_tiers is ab
         slug: 'gpt-5.5',
         display_name: 'GPT 5.5',
         visibility: 'list',
+        context_window: 272_000,
         additional_speed_tiers: ['fast'],
       },
     ],
@@ -425,6 +426,7 @@ test('codex derives service tiers from live speed tiers when service_tiers is ab
     {
       id: 'gpt-5.5',
       label: 'GPT 5.5',
+      contextWindow: 272_000,
       additionalSpeedTiers: ['fast'],
       serviceTierOptions: [{ id: 'priority', label: 'Fast' }],
     },

@@ -9,15 +9,10 @@ import {
   Dialog,
   DialogBody,
   DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
   Textarea,
 } from '@open-design/components';
-import type {
-  HdwRuntimeConfigResponse,
-  WorkspaceCollabContext,
-} from '@open-design/contracts';
+import type { WorkspaceCollabContext } from '@open-design/contracts';
 
 import { useT } from '../i18n';
 import { RemixIcon } from './RemixIcon';
@@ -25,6 +20,8 @@ import { PersonPicker, type Person } from './PersonPicker';
 import { getStoredUserInfo } from '../auth/auth';
 import { shareProjectToSharedSpace } from '../collab/shared-space-catalog';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
+import { fetchHdwSharePublicBase } from '../lib/hdw-share';
+import { ShareDialogHeader, ShareLinkPanel } from './ShareDialogParts';
 import styles from './UnifiedShareDialog.module.css';
 
 type ShareTab = 'community' | 'file' | 'link';
@@ -76,22 +73,6 @@ function extractShareUrl(data: unknown, publicBase: string): string {
   return '';
 }
 
-async function fetchHdwSharePublicBase(signal?: AbortSignal): Promise<string> {
-  const response = await fetch('/api/hdw/runtime-config', {
-    cache: 'no-store',
-    signal,
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const data = await response.json() as Partial<HdwRuntimeConfigResponse>;
-  const publicBase = typeof data.sharePublicBase === 'string'
-    ? data.sharePublicBase.trim().replace(/\/+$/, '')
-    : '';
-  if (!/^https?:\/\//i.test(publicBase)) {
-    throw new Error('Invalid HDW share public base');
-  }
-  return publicBase;
-}
-
 export function UnifiedShareDialog({
   projectId,
   workspaceId,
@@ -130,8 +111,6 @@ export function UnifiedShareDialog({
   const [sharingToTeam, setSharingToTeam] = useState(false);
   const [sharePublicBase, setSharePublicBase] = useState('');
   const [runtimeConfigLoading, setRuntimeConfigLoading] = useState(false);
-
- const [copied, setCopied] = useState(false);
 
  // Share-to-person state (mirrors ShareToSharedSpaceDialog)
  const [shareRecipients, setShareRecipients] = useState<Person[]>([]);
@@ -216,23 +195,11 @@ export function UnifiedShareDialog({
       setPublishResult(data as CommunityPublishResult);
       notifyToast({ message: t('feedback.published'), tone: 'success' });
     } catch (err) {
-      notifyToast({ message: userFacingError(err, t, 'feedback.publishFailed', t('feedback.objectProject')), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, 'feedback.publishFailed', t('feedback.objectTemplate')), tone: 'error' });
     } finally {
       setPublishing(false);
     }
   }
-
-  async function handleCopyLink() {
-    if (!shareLink) return;
-    try {
-      await navigator.clipboard.writeText(shareLink);
-      setCopied(true);
-      notifyToast({ message: t('feedback.copied'), tone: 'success' });
-      setTimeout(() => setCopied(false), 2000);
-   } catch {
-     notifyToast({ message: t('feedback.copyFailed'), tone: 'error' });
-   }
- }
 
  // Current user's email — used to exclude self from the recipient picker.
  const selfEmail = typeof getStoredUserInfo()?.email === 'string'
@@ -411,20 +378,7 @@ const footerActionDisabled =
      className={styles.dialog}
      backdropClassName={styles.backdrop}
    >
-     <DialogHeader className={styles.header}>
-       <DialogTitle className={styles.title}>
-         {t('share.dialogTitle', { name: projectName })}
-       </DialogTitle>
-       <button
-         data-dialog-part="close"
-         type="button"
-         className={styles.closeBtn}
-         aria-label={t('share.close')}
-         onClick={onClose}
-       >
-         <RemixIcon name="close-line" size={18} />
-       </button>
-     </DialogHeader>
+     <ShareDialogHeader title={t('share.dialogTitle', { name: projectName })} onClose={onClose} />
 
      <DialogToolbar className={styles.tabs} role="tablist" aria-label={t('share.tabLabel')}>
        {tabs.map((tab) => (
@@ -508,40 +462,9 @@ const footerActionDisabled =
        )}
 
        {activeTab === 'link' && (
-         <div className={styles.linkPanel}>
-           <div className={styles.linkSymbol}>
-             <RemixIcon name="link" size={24} />
-           </div>
-           <p className={styles.linkHeading}>{t('share.linkLabel')}</p>
-           <p className={styles.linkHint}>{t('share.linkHint')}</p>
-           {linkLoading && <p className={styles.linkHint}>{t('share.querying')}</p>}
-           {sharingToTeam && <p className={styles.linkHint}>{t('share.sharingToTeam')}</p>}
-           {linkGenerating && <p className={styles.linkHint}>{t('share.generating')}</p>}
-           {shareLink && !linkLoading && !linkGenerating && !sharingToTeam && (
-             <>
-               <div className={styles.copyRow}>
-                 <Input readOnly value={shareLink} className={styles.linkInput} />
-                 <Button onClick={handleCopyLink} className={styles.copyBtn}>
-                   {copied ? t('share.copied') : t('share.copyLink')}
-                 </Button>
-               </div>
-               <a
-                 href={shareLink}
-                 target="_blank"
-                 rel="noopener noreferrer"
-                 className={styles.openPreview}
-               >
-                 {t('share.openPreview')}
-                 <RemixIcon name="external-link-line" size={14} />
-               </a>
-             </>
-           )}
-           {!shareLink && !linkLoading && !linkGenerating && !sharingToTeam && (
-             <p className={styles.linkHint}>
-               {canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系团队成员生成'}
-             </p>
-           )}
-         </div>
+         <ShareLinkPanel url={shareLink} hint={t('share.linkHint')}
+           emptyHint={canGenerateLink ? t('share.generateLinkHint') : '暂无分享链接，请联系项目成员生成'}
+           status={linkLoading ? 'querying' : sharingToTeam ? 'sharingToTeam' : linkGenerating ? 'generating' : undefined} />
        )}
      </DialogBody>
 

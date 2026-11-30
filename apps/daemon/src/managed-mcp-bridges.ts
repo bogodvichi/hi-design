@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { McpServerConfig } from './mcp-config.js';
+import { MCP_TEMPLATES, type McpServerConfig } from './mcp-config.js';
 
 // Daemon-managed MCP bridges rewrite a user's remote MCP server entry into a
 // local stdio subprocess (`od mcp <name>`) so the agent never receives the
@@ -96,10 +96,30 @@ export function resolveActiveManagedMcpBridges(
   servers: McpServerConfig[],
   env: NodeJS.ProcessEnv = process.env,
 ): ActiveManagedMcpBridge[] {
-  return resolveManagedMcpBridgesForServerIds(
-    servers.filter((server) => server.enabled).map((server) => server.id),
+  const enabledServers = servers.filter((server) => server.enabled);
+  const active = resolveManagedMcpBridgesForServerIds(
+    enabledServers.map((server) => server.id),
     env,
   );
+  // Community installations have their own stable ids. Recognize their
+  // template only at its maintained endpoint, preserving the installation id.
+  for (const server of enabledServers) {
+    if (active.some((bridge) => bridge.serverId === server.id)) continue;
+    if (server.transport !== 'http' && server.transport !== 'sse') continue;
+    const descriptor = MANAGED_MCP_BRIDGES.find((bridge) => (
+      server.templateId === bridge.defaultServerId
+      && MCP_TEMPLATES.some((template) => (
+        template.id === bridge.defaultServerId && template.url === server.url
+      ))
+    ));
+    if (!descriptor) continue;
+    active.push({
+      serverId: server.id,
+      cliArgs: [...descriptor.cliArgs],
+      ...(descriptor.env ? { env: { ...descriptor.env } } : {}),
+    });
+  }
+  return active;
 }
 
 export function resolveManagedMcpBridgesForServerIds(
@@ -141,7 +161,13 @@ export function resolveRunManagedMcpBridges(
   for (const id of projectConfiguredIds) {
     if (selectedIds.has(id)) activeIds.add(id);
   }
-  return resolveManagedMcpBridgesForServerIds(activeIds, env);
+  const active = resolveManagedMcpBridgesForServerIds(activeIds, env);
+  for (const bridge of resolveActiveManagedMcpBridges(servers, env)) {
+    if (!active.some((candidate) => candidate.serverId === bridge.serverId)) {
+      active.push(bridge);
+    }
+  }
+  return active;
 }
 
 /**

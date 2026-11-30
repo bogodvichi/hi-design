@@ -6,6 +6,9 @@ import type { CollabCloudComment } from '@open-design/contracts';
 import {
   closeDatabase,
   confirmPreviewCommentPinSeq,
+  deletePreviewComment,
+  getProjectPreviewComment,
+  listPreviewComments,
   getPreviewComment,
   insertConversation,
   insertProject,
@@ -59,6 +62,62 @@ function seededDb() {
   insertConversation(db, { id: 'conversation-1', projectId: 'project-1', title: 'Chat', createdAt: 1, updatedAt: 1 });
   return db;
 }
+
+describe('task comment pin numbers', () => {
+  it('counts roots across files, reserves deleted numbers, and starts again in another task', () => {
+    const db = seededDb();
+    const create = (filePath: string, conversationId = 'conversation-1', parentId?: string) =>
+      upsertPreviewComment(db, 'project-1', conversationId, {
+        target: target({ filePath }),
+        note: 'Review',
+        parentId,
+      })!;
+
+    const first = create('index.html');
+    expect(create('index.html', 'conversation-1', first.id).taskPinNumber).toBeUndefined();
+    const second = create('details.html');
+    expect([first.taskPinNumber, second.taskPinNumber]).toEqual([1, 2]);
+    expect(deletePreviewComment(db, 'project-1', 'conversation-1', second.id)).toBe(true);
+    expect(create('details.html').taskPinNumber).toBe(3);
+
+    insertConversation(db, {
+      id: 'conversation-2', projectId: 'project-1', title: 'Another task', createdAt: 1, updatedAt: 1,
+    });
+    const other = create('index.html', 'conversation-2');
+    expect(other.taskPinNumber).toBe(1);
+    expect(getProjectPreviewComment(db, 'project-1', other.id)?.taskPinNumber).toBe(4);
+  });
+
+  it('backfills saved roots in creation order without using their relay numbers', () => {
+    const db = seededDb();
+    const interactionSteps = [
+      { kind: 'tab', selector: '#details', trigger: '#details-button' },
+      { kind: 'dialog', selector: '#detail-dialog', contentKey: '19abc12' },
+    ];
+    const first = upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      target: target({ position: { ...target().position, interactionSteps } }),
+      note: 'First',
+    })!;
+    const second = upsertPreviewComment(db, 'project-1', 'conversation-1', {
+      target: target({ filePath: 'details.html' }),
+      note: 'Second',
+    })!;
+    db.exec(`
+      DROP TRIGGER assign_preview_comment_task_pin;
+      DROP TABLE preview_comment_task_pin_counters;
+      ALTER TABLE preview_comments DROP COLUMN task_pin_number;
+      ALTER TABLE preview_comments DROP COLUMN shared_task_pin_number;
+    `);
+    db.prepare('UPDATE preview_comments SET created_at = 1, pin_seq = 478 WHERE id = ?').run(first.id);
+    db.prepare('UPDATE preview_comments SET created_at = 2, pin_seq = 500 WHERE id = ?').run(second.id);
+    closeDatabase();
+
+    const reopened = openDatabase(tempDir!, { dataDir: tempDir! });
+    const comments = listPreviewComments(reopened, 'project-1', 'conversation-1');
+    expect(comments.map((comment) => [comment.pinSeq, comment.taskPinNumber])).toEqual([[478, 1], [500, 2]]);
+    expect(comments[0]?.position.interactionSteps).toEqual(interactionSteps);
+  });
+});
 
 describe('pin_seq assignment (recvq5BVsolIxi)', () => {
   it('assigns pin_seq starting at 1 and never rewrites it on a later edit', () => {

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '../../src/i18n';
+import * as auth from '../../src/auth/auth';
 import { PublishDialog } from '../../src/components/PublishDialog';
 import { buildZip } from '../../src/runtime/zip';
 
@@ -13,13 +14,17 @@ const {
   importProjectZipMock,
   getOpenDesignHostMock,
   fetchProjectFilesMock,
+  navigateMock,
 } = vi.hoisted(() => ({
   uploadSkillToCloudMock: vi.fn(),
   importProjectFilesMock: vi.fn(),
   importProjectZipMock: vi.fn(),
   getOpenDesignHostMock: vi.fn(),
   fetchProjectFilesMock: vi.fn(),
+  navigateMock: vi.fn(),
 }));
+
+vi.mock('../../src/router', () => ({ navigate: navigateMock }));
 
 vi.mock('../../src/providers/registry', () => ({
   fetchProjectFiles: fetchProjectFilesMock,
@@ -39,6 +44,7 @@ vi.mock('../../src/state/projects', () => ({
 }));
 
 vi.mock('../../src/collab/useWorkspaceContext', () => ({
+  currentWorkspaceAccountGeneration: () => 0,
   readWorkspaceDirectoryForCurrentGeneration: async () => {
     const response = await fetch('/api/workspace/directory');
     return response.json();
@@ -109,7 +115,7 @@ describe('PublishDialog Skill category', () => {
       ],
     }) } });
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
     await screen.findByText('wrapper');
     const summary = screen.getByRole('group', { name: '已选择的 Skill' });
@@ -118,6 +124,7 @@ describe('PublishDialog Skill category', () => {
     expect(summary).toHaveTextContent(/\d+ B/);
     expect(summary).toContainElement(screen.getByRole('button', { name: '删除已导入 Skill' }));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publish).not.toBeDisabled());
     fireEvent.click(publish);
@@ -135,9 +142,10 @@ describe('PublishDialog Skill category', () => {
     const onPublish = vi.fn();
     const file = await skillZipFile(entries);
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, { target: { files: [file] } });
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     if (error) {
       expect(await screen.findByRole('alert')).toHaveTextContent(error);
@@ -155,7 +163,7 @@ describe('PublishDialog Skill category', () => {
       ok: true, kind: 'folder', folderName: 'multiple', files: ['one/SKILL.md', 'two/three/skill.md'].map(path => ({ path, data: new TextEncoder().encode('---\nname: skill\n---').buffer })),
     }) } });
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={() => {}} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('无法上传多个skill，请单独上传');
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
@@ -165,7 +173,7 @@ describe('PublishDialog Skill category', () => {
     const file = new File(['bad'], 'broken.zip');
     Object.defineProperty(file, 'slice', { value: () => ({ arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }) });
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={() => {}} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, { target: { files: [file] } });
     expect(await screen.findByRole('alert')).toHaveTextContent('ZIP 包无法读取，请确认文件未损坏后重新选择。');
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
@@ -173,7 +181,7 @@ describe('PublishDialog Skill category', () => {
 
   it('reports a nested directory read failure instead of silently skipping it', async () => {
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={() => {}} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     const entry = { isFile: false, isDirectory: true, name: 'folder', createReader: () => ({
       readEntries: (_success: unknown, failure: (error: DOMException) => void) => failure(new DOMException('Denied', 'NotReadableError')),
     }) };
@@ -194,11 +202,12 @@ describe('PublishDialog Skill category', () => {
     const dispatch = vi.spyOn(window, 'dispatchEvent');
     const onPublish = vi.fn().mockRejectedValue(Object.assign(new Error('Upload failed'), { code, status }));
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     const file = new File(['---\nname: retry-skill\n---'], 'SKILL.md');
     Object.defineProperty(file, 'text', { value: async () => '---\nname: retry-skill\n---' });
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, { target: { files: [file] } });
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publish).not.toBeDisabled());
     fireEvent.click(publish);
@@ -209,13 +218,14 @@ describe('PublishDialog Skill category', () => {
   it('shows the 500 MB limit and blocks an oversized source before publishing', async () => {
     const onPublish = vi.fn();
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     expect(screen.getByText('支持文件夹/.zip包/.md文件，总大小不超过500MB')).toBeTruthy();
     const file = new File(['---\nname: oversized\n---'], 'SKILL.md');
     Object.defineProperty(file, 'size', { value: 501 * 1024 * 1024 });
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"][multiple]')!, { target: { files: [file] } });
     expect(await screen.findByRole('alert')).toHaveTextContent('文件太大（超过500MB）');
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
     expect(onPublish).not.toHaveBeenCalled();
   });
@@ -231,10 +241,11 @@ describe('PublishDialog Skill category', () => {
       ok: true, kind: 'files', files: [{ path: 'SKILL.md', data: new TextEncoder().encode(text).buffer }],
     }) } });
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={onClose} onPublish={onPublish} /></I18nProvider>);
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
     await screen.findByText('SKILL.md');
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     const publish = screen.getByRole('button', { name: '确认发布' });
     await waitFor(() => expect(publish).not.toBeDisabled());
     const remove = screen.getByRole('button', { name: '删除已导入 Skill' });
@@ -242,7 +253,7 @@ describe('PublishDialog Skill category', () => {
     fireEvent.click(publish);
     await screen.findByRole('button', { name: '发布中…' });
     expect(remove).toBeDisabled();
-    expect(screen.getByRole('tab', { name: '项目' })).toBeDisabled();
+    expect(screen.getByRole('tab', { name: '模板' })).toBeDisabled();
     remove.click();
     expect(screen.getByText('SKILL.md')).toBeTruthy();
     expect(onPublish).toHaveBeenCalledTimes(1);
@@ -257,46 +268,83 @@ describe('PublishDialog Skill category', () => {
     }
   });
 
-  it('selects an uninstalled owned team MCP and preserves its cloud identity for publication', async () => {
+  it.each(['skill', 'mcp'] as const)('marks published %s sources and routes updates to My publications', async (kind) => {
+    const onClose = vi.fn();
     const onPublish = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/workspace/directory') return jsonResponse({ items: [
-        { workspaceId: 'workspace-1', workspaceName: 'Personal', workspaceType: 'team', workspaceMemberId: 'member-1', role: 'owner', isDefaultTeam: true, memberStatus: 'active' },
+        { workspaceId: 'workspace-1', workspaceType: 'team', workspaceMemberId: 'member-1', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' },
+      ] });
+      const resources = [
+        { id: 'published', localId: 'published', resourceId: 'published-source', title: 'Published source', label: 'Published source', communityPublicationResourceId: 'publication' },
+        { id: 'ready', localId: 'ready', resourceId: 'ready-source', title: 'Ready source', label: 'Ready source', category: 'development_tools' },
+      ];
+      return jsonResponse(kind === 'skill' ? { skills: resources } : { templates: resources });
+    }));
+    render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory={kind} onClose={onClose} onPublish={onPublish} /></I18nProvider>);
+    expect(screen.getByRole('tab', { name: '个人所有' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: '我创建的' })).toBeNull();
+    expect(screen.queryByText(`仅显示你拥有、可发布的 ${kind === 'skill' ? 'Skill' : 'MCP'}。`)).toBeNull();
+    const published = await screen.findByRole('option', { name: /Published source.*已发布/ });
+    expect(published).toBeDisabled();
+    fireEvent.click(published);
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
+    expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
+    const search = screen.getByRole('searchbox');
+    fireEvent.change(search, { target: { value: 'ready' } });
+    expect(screen.queryByRole('option', { name: /Published source/ })).toBeNull();
+    expect(screen.getByRole('option', { name: /Ready source/ })).not.toBeDisabled();
+    fireEvent.change(search, { target: { value: 'unmatched' } });
+    expect(screen.getByText(kind === 'skill' ? '没有匹配的 Skill' : '没有匹配的 MCP')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '前往我的发布' }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(navigateMock).toHaveBeenCalledWith({ kind: 'home', view: 'my-publishes', tab: kind });
+    expect(onPublish).not.toHaveBeenCalled();
+  });
+
+  it('selects a creator-owned MCP without requiring installation or a Team category', async () => {
+    const onPublish = vi.fn();
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === '/api/workspace/directory') return jsonResponse({ items: [
+        { workspaceId: 'workspace-1', workspaceName: 'Personal', workspaceType: 'team', workspaceMemberId: 'member-1', role: 'owner', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' },
         { workspaceId: 'team', workspaceName: '技术平台部', workspaceType: 'team', workspaceMemberId: 'team-member', role: 'owner', memberStatus: 'active' },
       ] });
-      if (url.includes('/api/workspace/mcp/cloud?owner_member_id=team-member')) return jsonResponse({ templates: [
-        { id: 'team-mcp', resourceId: 'mcp-team', label: 'Team MCP', transport: 'http', url: 'https://mcp.example' },
+      if (url.includes('/api/workspace/mcp/cloud?owner_member_id=member-1')) return jsonResponse({ templates: [
+        { homeWorkspaceId: 'team', homeWorkspaceMemberId: 'team-member', homeWorkspaceType: 'team', id: 'team-mcp', resourceId: 'mcp-team', label: 'Team MCP', transport: 'http', url: 'https://mcp.example' },
       ] });
       return jsonResponse({ templates: [], servers: [] });
     }));
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="mcp" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: /技术平台部/ }));
+    expect(screen.queryByRole('button', { name: /技术平台部/ })).toBeNull();
     fireEvent.click(await screen.findByText('Team MCP'));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
     await waitFor(() => expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'mcp-team',
       workspaceContext: expect.objectContaining({ workspaceId: 'team', workspaceMemberId: 'team-member' }) })));
   });
 
-  it('publishes a team Skill using its cloud resource id and selected team identity', async () => {
+  it('publishes an owned community source without a Team selector and retains source provenance', async () => {
     const onPublish = vi.fn();
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === '/api/workspace/directory') return jsonResponse({ items: [
-        { workspaceId: 'workspace-1', workspaceName: 'Personal', workspaceType: 'team', workspaceMemberId: 'member-1', isDefaultTeam: true, memberStatus: 'active' },
+        { workspaceId: 'workspace-1', workspaceName: 'Personal', workspaceType: 'team', workspaceMemberId: 'member-1', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' },
         { workspaceId: 'team-a', workspaceName: '技术平台部', workspaceType: 'team', workspaceMemberId: 'member-a', memberStatus: 'active' },
       ] });
-      if (url === '/api/workspace/skills/cloud?owner_member_id=member-a') return jsonResponse({ skills: [
-        { localId: 'requirement-analysis', resourceId: 'skill-team-a-requirement-analysis', title: 'Requirement analysis' },
+      if (url === '/api/workspace/skills/cloud?owner_member_id=member-1') return jsonResponse({ skills: [
+        { localId: 'requirement-analysis', homeWorkspaceId: 'team-a', homeWorkspaceMemberId: 'member-a', homeWorkspaceType: 'team', resourceId: 'skill-team-a-requirement-analysis', title: 'Requirement analysis' },
       ] });
       if (url === '/api/workspace/skills/skill-team-a-requirement-analysis/share?scope=public') return jsonResponse({ shared: true, version: 3 });
       return jsonResponse({ skills: [] });
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: /技术平台部/ }));
+    expect(screen.queryByRole('button', { name: /技术平台部/ })).toBeNull();
     fireEvent.click(await screen.findByText('Requirement analysis'));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     fireEvent.click(screen.getByRole('button', { name: '确认发布' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/workspace/skills/skill-team-a-requirement-analysis/share?scope=public',
       expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ 'x-od-workspace-id': 'team-a', 'x-od-workspace-member-id': 'member-a' }) })));
@@ -304,6 +352,7 @@ describe('PublishDialog Skill category', () => {
   });
 
   beforeEach(() => {
+    navigateMock.mockReset();
     uploadSkillToCloudMock.mockReset();
     uploadSkillToCloudMock.mockResolvedValue({ ok: true, title: 'my-skill' });
     importProjectFilesMock.mockReset();
@@ -355,6 +404,37 @@ describe('PublishDialog Skill category', () => {
     vi.restoreAllMocks();
   });
 
+  it('publishes an owned Skill to the chosen department without using public scope', async () => {
+    vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue({
+      department: '技术平台部', departmentCode: 'gxrj.xt',
+      departmentPath: '软件产品研发中心/技术平台部/构架开发部/设计体系管理组',
+    });
+    const onPublish = vi.fn();
+    const fetchMock = vi.mocked(fetch);
+    const originalFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input, init) => String(input) === '/api/workspace/skills/cloud?owner_member_id=member-1'
+      ? Promise.resolve(jsonResponse({ skills: [{ resourceId: 'skill-owned', localId: 'owned-skill', title: 'Owned Skill', category: 'development_tools' }] }))
+      : String(input).includes('/skill-owned/share?scope=department%3Agxrj.xt') ? Promise.resolve(jsonResponse({ shared: true, version: 1 }))
+      : originalFetch(input, init));
+    render(<I18nProvider initial="zh-CN"><PublishDialog initialCategory="skill"
+      onClose={() => {}} onPublish={onPublish} /></I18nProvider>);
+    fireEvent.click(await screen.findByText('Owned Skill'));
+    fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    const confirm = screen.getByRole('button', { name: '确认发布' });
+    expect(confirm).toBeDisabled();
+    expect(screen.getByText('公开范围', { selector: 'legend' })).toHaveTextContent(/^公开范围$/);
+    expect(screen.getByRole('radiogroup', { name: '公开范围' })).toHaveAttribute('aria-required', 'true');
+    expect(Array.from(screen.getByRole('radiogroup', { name: '公开范围' }).querySelectorAll('input')).every((radio) => !radio.checked)).toBe(true);
+    expect(screen.queryByRole('radio', { name: /构架开发部|设计体系管理组/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: /^技术平台部/ }));
+    expect(screen.queryByText('仅向本部门成员展示；发布范围由服务端验证。')).not.toBeInTheDocument();
+    await waitFor(() => expect(confirm).not.toBeDisabled());
+    fireEvent.click(confirm);
+    await waitFor(() => expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ publicationScope: 'department:gxrj.xt' })));
+    expect(fetchMock).toHaveBeenCalledWith('/api/workspace/skills/skill-owned/share?scope=department%3Agxrj.xt', expect.objectContaining({ method: 'POST' }));
+
+  });
+
   it('requires a category and sends the canonical category with community publishing', async () => {
     const onPublish = vi.fn();
     render(
@@ -368,12 +448,11 @@ describe('PublishDialog Skill category', () => {
     );
 
     const publishButton = screen.getByRole('button', { name: '确认发布' });
-    await waitFor(() => expect(screen.getByRole('button', { name: /个人所有/ })).toBeTruthy());
     expect(screen.getByRole('searchbox', { name: '搜索 Skill' })).toBeTruthy();
     expect(publishButton).toBeDisabled();
     expect(screen.getByRole('radio', { name: '开发工具' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '构建' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     expect(screen.getByRole('radio', { name: '开发工具' })).toBeTruthy();
 
     const file = new File([
@@ -394,6 +473,7 @@ describe('PublishDialog Skill category', () => {
     expect(publishButton).toBeDisabled();
 
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     await waitFor(() => expect(publishButton).not.toBeDisabled());
     fireEvent.click(publishButton);
 
@@ -436,7 +516,7 @@ describe('PublishDialog Skill category', () => {
           <PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} />
         </I18nProvider>,
       );
-      fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+      fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
       const uploadButton = screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ });
       if (entryPoint === 'native picker') {
         fireEvent.click(uploadButton);
@@ -454,6 +534,7 @@ describe('PublishDialog Skill category', () => {
         fireEvent.drop(uploadButton, { dataTransfer: { files: [file], items } });
       }
       fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+      fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
       const publishButton = screen.getByRole('button', { name: '确认发布' });
       await waitFor(() => expect(publishButton).not.toBeDisabled());
       expect(screen.getByText(file.name)).toBeTruthy();
@@ -498,9 +579,10 @@ describe('PublishDialog Skill category', () => {
         <PublishDialog initialCategory="skill" onClose={() => {}} onPublish={onPublish} />
       </I18nProvider>,
     );
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent(error);
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
     expect(onPublish).not.toHaveBeenCalled();
@@ -514,10 +596,11 @@ describe('PublishDialog Skill category', () => {
         <PublishDialog initialCategory="skill" onClose={() => {}} onPublish={() => {}} />
       </I18nProvider>,
     );
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     const input = document.querySelector<HTMLInputElement>('input[type="file"][multiple]');
     fireEvent.change(input!, { target: { files: [file] } });
     fireEvent.click(screen.getByRole('radio', { name: '开发工具' }));
+    fireEvent.click(screen.getByRole('radio', { name: /^全部成员/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: '确认发布' })).not.toBeDisabled());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
@@ -576,7 +659,7 @@ describe('PublishDialog Skill category', () => {
         }),
       }),
     );
-    const search = screen.getByRole('searchbox', { name: '搜索项目' });
+    const search = screen.getByRole('searchbox', { name: '搜索模板' });
     fireEvent.change(search, { target: { value: 'Landing' } });
     expect(screen.getByRole('option', { name: /Landing page/ })).toBeTruthy();
     fireEvent.click(option);
@@ -640,7 +723,7 @@ describe('PublishDialog Skill category', () => {
     const option = await screen.findByRole('option', { name: /表格页 Copy/ });
     fireEvent.click(option);
 
-    expect(await screen.findByText('项目暂无可发布内容，请先完成项目内容后再发布。')).toBeTruthy();
+    expect(await screen.findByText('模板暂无可发布内容，请先完成模板内容后再发布。')).toBeTruthy();
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
   });
 
@@ -761,7 +844,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地项目' }));
+    fireEvent.click(screen.getByRole('tab', { name: '导入本地模板' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
 
     await waitFor(() => expect(screen.getByText('local-project')).toBeTruthy());
@@ -800,7 +883,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地项目' }));
+    fireEvent.click(screen.getByRole('tab', { name: '导入本地模板' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
 
     await waitFor(() => expect(screen.getByText('landing-assets')).toBeTruthy());
@@ -836,7 +919,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地项目' }));
+    fireEvent.click(screen.getByRole('tab', { name: '导入本地模板' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
 
     expect(await screen.findByText('暂不支持视频文件，请选择文本或图片文件。')).toBeTruthy();
@@ -863,14 +946,14 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地项目' }));
+    fireEvent.click(screen.getByRole('tab', { name: '导入本地模板' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP/ }));
 
     const error = await screen.findByRole('alert');
     expect(error.textContent).toBe('文件类型不支持，仅支持文本类型和图片类型文件。');
     expect(screen.getByRole('button', { name: '确认发布' })).toBeDisabled();
 
-    fireEvent.click(screen.getByRole('button', { name: '删除已导入项目' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除已导入模板' }));
     expect(screen.queryByText('文件类型不支持，仅支持文本类型和图片类型文件。')).toBeNull();
   });
 
@@ -881,7 +964,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     const file = new File(['hello'], 'README.md', { type: 'text/markdown' });
     if (typeof file.text !== 'function') {
       Object.defineProperty(file, 'text', { value: async () => 'hello' });
@@ -914,7 +997,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP \/ Markdown 文件/ }));
 
     await waitFor(() => expect(screen.getByText('SKILL.md')).toBeTruthy());
@@ -939,7 +1022,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '导入本地 Skill' }));
+    fireEvent.click(screen.getByRole('tab', { name: '上传本地 Skill' }));
     fireEvent.click(screen.getByRole('button', { name: /选择文件夹 \/ ZIP \/ Markdown 文件/ }));
 
     expect(await screen.findByText('无法上传多个skill，请单独上传')).toBeTruthy();
@@ -957,7 +1040,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '手动输入' }));
+    fireEvent.click(screen.getByRole('tab', { name: '填写 MCP 配置' }));
     const config = screen.getByRole('textbox', { name: /JSON/i });
     fireEvent.change(config, { target: { value: '{"type":"stdio"}' } });
 
@@ -976,7 +1059,7 @@ describe('PublishDialog Skill category', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('tab', { name: '手动输入' }));
+    fireEvent.click(screen.getByRole('tab', { name: '填写 MCP 配置' }));
     expect(screen.getByText('MCP 名称')).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'MCP 名称' })).toBeTruthy();
     expect(screen.getByText('简介')).toBeTruthy();

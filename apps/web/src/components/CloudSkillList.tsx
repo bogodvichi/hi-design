@@ -16,12 +16,17 @@ import { Icon } from './Icon';
 import { CenteredLoader } from './Loading';
 import { useI18n, useT } from '../i18n';
 import { ShareResourceDialog } from './ShareResourceDialog';
+import { AddSkillDialog } from './AddSkillDialog';
 import { ResourceCard } from './ResourceCard';
 import { RemoveSharedResourceDialog } from './RemoveSharedResourceDialog';
 import { CommunityResourceStats } from './CommunityResourceStats';
 import styles from './CloudSkillList.module.css';
+import communityStyles from './community/CommunityScope.module.css';
 import {
   type TeamSkillCatalogResponse,
+  type CloudSkillInstallResponse,
+  type SkillsResponse,
+  isCommunityPublicationScope,
   SKILL_CATEGORIES,
   sortCommunitySkills,
   type CommunitySkillSort,
@@ -42,6 +47,9 @@ import { currentWorkspaceContextRequestToken } from '../collab/useWorkspaceConte
 import { isSkillLogoKey, SkillLogo } from './SkillLogo';
 import { readCommunitySkillCatalog, invalidateCommunitySkillCatalog, type CloudSkill } from '../runtime/community-skill-catalog';
 import { communityTextMatchesQuery } from '../utils/community-search';
+import { buildPath, navigate } from '../router';
+
+const personalSkillRoute = { kind: 'home', view: 'personal-all', tab: 'skill' } as const;
 
 // Build workspace headers from the string props the parent passes.
 function workspaceHeaders(
@@ -117,6 +125,7 @@ export function CloudSkillList({
  scope,
  controlsPortalTarget,
  externalSearchQuery,
+ communityRange = 'all',
  picker = false,
  onBusyChange,
 }: {
@@ -130,6 +139,7 @@ export function CloudSkillList({
  scope?: string;
  controlsPortalTarget?: HTMLElement | null;
  externalSearchQuery?: string;
+ communityRange?: 'all' | 'department';
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
@@ -137,8 +147,8 @@ export function CloudSkillList({
   const { locale } = useI18n();
   const titleId = useId();
   const [skills, setSkills] = useState<CloudSkill[]>([]);
-  const [localSkillIds, setLocalSkillIds] = useState<Set<string>>(new Set());
-  const [localCloudIds, setLocalCloudIds] = useState<Set<string>>(new Set());
+  const [localCloudCopies, setLocalCloudCopies] = useState<Map<string, { versionId?: string; canUpdate: boolean }>>(new Map());
+  const [replacement, setReplacement] = useState<{ skill: CloudSkill; identity: string } | null>(null);
   const [localSkillsReady, setLocalSkillsReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -159,8 +169,8 @@ export function CloudSkillList({
  const [confirmAction, setConfirmAction] = useState<{ type: 'unpublish' | 'delete'; item: CloudSkill } | null>(null);
  const [shareItem, setShareItem] = useState<CloudSkill | null>(null);
  const [removeShareId, setRemoveShareId] = useState<string | null>(null);
- const showCommunityControls = mode === 'square' && sourceProvider === 'all';
- const useCommunityCatalog = mode === 'square' && scope === 'public' && !ownerMemberId
+ const showCommunityControls = mode === 'square' && (sourceProvider === 'all' || !!ownerMemberId);
+ const useCommunityCatalog = mode === 'square' && (scope === 'public' || scope === 'community') && !ownerMemberId
    && (sourceProvider === 'all' || sourceProvider === 'maas-skillhub' || sourceProvider === 'hdw');
  const catalogSearch = useCommunityCatalog ? '' : debouncedSearch;
  const catalogCategory = useCommunityCatalog ? 'all' : activeCategory;
@@ -190,8 +200,7 @@ export function CloudSkillList({
    const requestId = ++localRequestId.current;
    const token = currentWorkspaceContextRequestToken();
    const isCurrent = () => localRequestId.current === requestId && currentWorkspaceContextRequestToken() === token;
-   setLocalSkillIds(new Set());
-   setLocalCloudIds(new Set());
+   setLocalCloudCopies(new Map());
    setLocalSkillsReady(false);
    if (!workspaceId || mode === 'team') return;
    try {
@@ -202,12 +211,11 @@ export function CloudSkillList({
      if (!res.ok) return;
   const body = await res.json();
   if (!isCurrent()) return;
-  const installed = (body.skills ?? []) as Array<{ id: string; cloudResourceId?: string }>;
-  const ids = new Set<string>(
-    installed.map((s) => s.id.toLowerCase()),
-  );
-  setLocalSkillIds(ids);
-  setLocalCloudIds(new Set(installed.flatMap((skill) => skill.cloudResourceId ? [skill.cloudResourceId] : [])));
+  const installed = (body.skills ?? []) as SkillsResponse['skills'];
+  setLocalCloudCopies(new Map(installed.flatMap((skill) => skill.cloudResourceId && !skill.parentSkillId
+    ? [[skill.cloudResourceId, { versionId: skill.installedCloudVersionId,
+        canUpdate: skill.teamSynced === true || skill.cloudResourceId.startsWith('maas-skillhub:') }]]
+    : [])));
   setLocalSkillsReady(true);
     } catch {
       // Installation controls stay unavailable until a scoped read succeeds.
@@ -318,12 +326,13 @@ export function CloudSkillList({
       const ownerFilter = ownerMemberId ?? null;
       if (ownerFilter) params.set('owner_member_id', ownerFilter);
       if (scope) params.set('scope', scope);
+      if (scope === 'community') params.set('range', communityRange);
       if (sourceProvider) params.set('source', sourceProvider);
       if (catalogSearch) params.set('q', catalogSearch);
       if (showCommunityControls && catalogCategory !== 'all') params.set('category', catalogCategory);
       const headers = workspaceHeaders(workspaceId, workspaceMemberId, workspaceType);
       if (useCommunityCatalog) {
-        const sources = sourceProvider === 'all' ? ['maas-skillhub', 'hdw'] : [sourceProvider!];
+        const sources = sourceProvider === 'all' ? communityRange === 'department' ? ['hdw'] : ['hdw', 'maas-skillhub'] : [sourceProvider!];
         const reads = sources.map((source) => {
           const sourceParams = new URLSearchParams(params);
           sourceParams.set('source', source);
@@ -380,7 +389,7 @@ export function CloudSkillList({
    } finally {
      if (isCurrent()) setLoading(false);
    }
- }, [workspaceId, workspaceMemberId, workspaceType, ownerMemberId, mode, scope, sourceProvider, catalogSearch, showCommunityControls, catalogCategory, useCommunityCatalog, countCategories, t]);
+ }, [workspaceId, workspaceMemberId, workspaceType, ownerMemberId, mode, scope, sourceProvider, catalogSearch, showCommunityControls, catalogCategory, communityRange, useCommunityCatalog, countCategories, t]);
 
 useEffect(() => {
   const timer = window.setTimeout(() => setDebouncedSearch(effectiveSearchQuery.trim()), 250);
@@ -465,14 +474,16 @@ useEffect(() => {
     return () => window.removeEventListener('personal:skill-refresh', handler);
   }, [loadSkills, loadLocalSkills, titleId]);
 
-  async function handleInstall(skill: CloudSkill) {
+  async function handleInstall(skill: CloudSkill, update = false, sourceWasUpdated = false) {
     const issuedIdentity = currentIdentity.current;
-    setInstallingId(skill.resourceId);
+    const setBusyId = update ? setUpdatingId : setInstallingId;
+    setBusyId(skill.resourceId);
     setError(null);
    try {
      const params = new URLSearchParams();
      if (skill.homeWorkspaceId) params.set('home_workspace_id', skill.homeWorkspaceId);
      if (skill.provider) params.set('source', skill.provider);
+     if (update) params.set('update', '1');
      const installUrl = '/api/workspace/skills/cloud/' + encodeURIComponent(skill.resourceId) + '/install'
        + (params.size ? '?' + params : '');
      const res = await fetch(installUrl, {
@@ -482,18 +493,20 @@ useEffect(() => {
       if (!res.ok) {
         throw await responseError(res);
       }
-      const body = await res.json() as { localId?: string };
+      const body = await res.json() as CloudSkillInstallResponse;
+      if (update && body.installed !== true) throw new Error('Skill installation did not complete');
       if (currentIdentity.current !== issuedIdentity) return;
       const installedLocalId = body.localId || skill.localId;
       const cloudId = skill.provider === 'maas-skillhub' ? `maas-skillhub:${skill.resourceId}` : skill.resourceId;
-      setLocalCloudIds((current) => new Set(current).add(cloudId));
-     setLocalSkillIds((current) => new Set([...current].concat(installedLocalId.toLowerCase())));
+      localRequestId.current += 1;
+      setLocalSkillsReady(true);
+      setLocalCloudCopies((current) => new Map(current).set(cloudId, { versionId: body.versionId, canUpdate: true }));
       setSkills((current) => current.map((item) => (
         item.resourceId === skill.resourceId
-          ? { ...item, localId: installedLocalId, installed: true }
+          ? { ...item, localId: installedLocalId, installed: true, ...(update && body.versionId ? { versionId: body.versionId } : {}) }
           : item
       )));
-      if (mode === 'square' && scope === 'public') {
+      if (!update && mode === 'square' && (scope === 'public' || scope === 'community')) {
         const statResourceId = skill.provider === 'maas-skillhub'
           ? `maas-skillhub:${skill.resourceId}`
           : skill.resourceId;
@@ -516,11 +529,19 @@ useEffect(() => {
       window.dispatchEvent(new CustomEvent('personal:skill-refresh', {
         detail: { source: 'cloud-skill-list', instanceId: titleId },
       }));
-      notifyToast({ message: t('feedback.installed'), tone: 'success' });
+      if (currentIdentity.current === issuedIdentity) {
+        notifyToast({ message: t(update ? 'feedback.updated' : 'feedback.installed'), tone: 'success' });
+      }
     } catch (err: any) {
-      notifyToast({ message: userFacingError(err, t, 'feedback.installFailed', t('feedback.objectSkill')), tone: 'error' });
+      if (currentIdentity.current !== issuedIdentity) return;
+      const fallback = update ? 'personalScope.skillUpdateInstallationFailed' : 'feedback.installFailed';
+      notifyToast({
+        message: sourceWasUpdated ? t('personalScope.skillSourceUpdatedInstallFailed')
+          : userFacingError(err, t, fallback, t('feedback.objectSkill')),
+        tone: 'error',
+      });
     } finally {
-      setInstallingId(null);
+      setBusyId(null);
     }
   }
 
@@ -543,14 +564,11 @@ useEffect(() => {
       }
       if (currentIdentity.current !== issuedIdentity) return;
       const cloudId = skill.provider === 'maas-skillhub' ? `maas-skillhub:${skill.resourceId}` : skill.resourceId;
-      setLocalCloudIds((current) => {
-        const next = new Set(current);
+      localRequestId.current += 1;
+      setLocalSkillsReady(true);
+      setLocalCloudCopies((current) => {
+        const next = new Map(current);
         next.delete(cloudId);
-        return next;
-      });
-      setLocalSkillIds((current) => {
-        const next = new Set(current);
-        next.delete(skill.localId.toLowerCase());
         return next;
       });
       setSkills((current) => current.map((item) => (
@@ -651,6 +669,7 @@ useEffect(() => {
     : searchedSkills;
   const visibleSkills = showCommunityControls && sort ? sortCommunitySkills(filteredSkills, sort) : filteredSkills;
   const sortOptions = [
+    { value: null, label: t('communityScope.defaultSort') },
     { value: 'popular', label: t('communitySkills.sortPopular') },
     { value: 'updated', label: t('communitySkills.sortUpdated') },
   ] as const;
@@ -683,18 +702,19 @@ useEffect(() => {
     <div ref={categoryMenuRef} className="recent-projects__controls">
       <div className="recent-projects__filter-wrap">
         <Button
-          className={`${styles.filterToggle} recent-projects__select-toggle${activeCategory !== 'all' || openMenu === 'category' ? ' is-active' : ''}`}
+          className={`${styles.filterToggle} ${communityStyles.filterControl} recent-projects__select-toggle${activeCategory !== 'all' || openMenu === 'category' ? ' is-active' : ''}`}
+          aria-label={activeCategory === 'all' ? skillCategoryButtonLabel(locale) : skillCategoryLabel(activeCategory, locale)}
           aria-haspopup="menu"
           aria-expanded={openMenu === 'category'}
           onClick={() => setOpenMenu((open) => open === 'category' ? null : 'category')}
         >
-          {activeCategory === 'all' ? skillCategoryButtonLabel(locale) : skillCategoryLabel(activeCategory, locale)}
+          <span className={communityStyles.filterLabel} title={`${skillCategoryButtonLabel(locale)}${locale.startsWith('zh') ? '：' : ': '}${skillCategoryLabel(activeCategory, locale)}`}>{skillCategoryButtonLabel(locale)}{locale.startsWith('zh') ? '：' : ': '}{skillCategoryLabel(activeCategory, locale)}</span>
           <Icon name="chevron-down" size={13} />
         </Button>
         {openMenu === 'category' ? (
           <div
             ref={categoryMenuPanelRef}
-            className={`recent-projects__filter-menu is-align-${categoryMenuAlign}`}
+            className={`recent-projects__filter-menu is-align-${categoryMenuAlign} ${communityStyles.filterMenu}`}
             role="menu"
             aria-label={skillCategorySelectLabel(locale)}
           >
@@ -718,25 +738,25 @@ useEffect(() => {
       </div>
       <div className="recent-projects__filter-wrap">
         <Button
-          className={`${styles.filterToggle} recent-projects__select-toggle${sort || openMenu === 'sort' ? ' is-active' : ''}`}
+          className={`${styles.filterToggle} ${communityStyles.filterControl} recent-projects__select-toggle${sort || openMenu === 'sort' ? ' is-active' : ''}`}
           aria-label={t('communitySkills.sortAria')}
           aria-haspopup="menu"
           aria-expanded={openMenu === 'sort'}
           onClick={() => setOpenMenu((open) => open === 'sort' ? null : 'sort')}
         >
-          {sortOptions.find((option) => option.value === sort)?.label ?? t('communitySkills.sortAria')}
+          <span className={communityStyles.filterLabel} title={`${t('communitySkills.sortAria')}${locale.startsWith('zh') ? '：' : ': '}${sortOptions.find((option) => option.value === sort)?.label}`}>{t('communitySkills.sortAria')}{locale.startsWith('zh') ? '：' : ': '}{sortOptions.find((option) => option.value === sort)?.label}</span>
           <Icon name="chevron-down" size={13} />
         </Button>
         {openMenu === 'sort' ? (
           <div
             ref={categoryMenuPanelRef}
-            className={`recent-projects__filter-menu is-align-${categoryMenuAlign}`}
+            className={`recent-projects__filter-menu is-align-${categoryMenuAlign} ${communityStyles.filterMenu}`}
             role="menu"
             aria-label={t('communitySkills.sortAria')}
           >
             {sortOptions.map((option) => (
               <Button
-                key={option.value}
+                key={option.value ?? 'default'}
                 role="menuitemradio"
                 aria-checked={sort === option.value}
                 className={sort === option.value ? 'is-active' : undefined}
@@ -839,14 +859,14 @@ useEffect(() => {
         <DialogDescription>
           {confirmAction.type === 'unpublish'
             ? locale.startsWith('zh')
-              ? `取消发布后，「${confirmAction.item.title}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' ? '个人或团队中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
+              ? `取消发布后，「${confirmAction.item.title}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' ? '个人或项目中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
               : `Unpublishing removes "${confirmAction.item.title}" from Community and My Publications. The original source, if any, is preserved. To publish again, choose the source again.`
             : mode === 'square'
               ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.title })
               : mode === 'team'
                 ? locale.startsWith('zh')
-                  ? `确定删除团队 Skill「${confirmAction.item.title}」吗？团队成员已有的连接及项目引用可能受到影响。`
-                  : `Delete team Skill "${confirmAction.item.title}"? Existing connections and project references may stop working.`
+                  ? `确定删除项目 Skill「${confirmAction.item.title}」吗？项目成员已有的连接及任务引用可能受到影响。`
+                  : `Delete project Skill "${confirmAction.item.title}"? Existing connections and task references may stop working.`
                 : t('personalScope.cloudSkillDeleteConfirmDesc' as any)}
         </DialogDescription>
       </DialogBody>
@@ -878,8 +898,24 @@ useEffect(() => {
     </Dialog>
   ) : null;
 
+  const replacementSkill = replacement?.identity === identityKey ? replacement.skill : null;
+  const replacingPublication = mode === 'square' || isCommunityPublicationScope(replacementSkill?.scope)
+    || replacementSkill?.publicationSourceType === 'local_import';
   return (
     <>
+      {replacementSkill ? <AddSkillDialog open
+        key={replacementSkill.resourceId}
+        replacement={{
+          resourceId: replacementSkill.resourceId,
+          title: replacementSkill.title,
+          isPublication: replacingPublication,
+          headers: workspaceHeaders(replacementSkill.homeWorkspaceId ?? workspaceId,
+            replacementSkill.homeWorkspaceMemberId ?? workspaceMemberId, replacementSkill.homeWorkspaceType ?? workspaceType),
+        }}
+        onClose={() => setReplacement(null)}
+        onReplaced={!replacingPublication && localCloudCopies.get(replacementSkill.resourceId)?.canUpdate
+          ? () => handleInstall(replacementSkill, true, true) : undefined}
+      /> : null}
       {controlsPortal}
       {inlineControls}
       {error ? <div className={styles.cloudSkillError} role="alert">{error}</div> : null}
@@ -887,10 +923,13 @@ useEffect(() => {
         key={JSON.stringify([identityKey, effectiveSearchQuery, activeCategory])}
         skills={visibleSkills} renderSkill={(skill) => {
          const cloudId = skill.provider === 'maas-skillhub' ? `maas-skillhub:${skill.resourceId}` : skill.resourceId;
+         const localCopy = localCloudCopies.get(cloudId);
          const isInstalled = mode === 'team' ? skill.installed === true : (
-           localCloudIds.has(cloudId) || (!useCommunityCatalog && skill.installed === true)
-           || (skill.provider !== 'maas-skillhub' && localSkillIds.has(skill.localId.toLowerCase()))
+           localCopy !== undefined || (!useCommunityCatalog && skill.installed === true)
          );
+         const updateAvailable = !!localCopy?.versionId && !!skill.versionId && localCopy.versionId !== skill.versionId;
+         const canUpdateInstallation = (mode === 'personal' || mode === 'square')
+           && localCopy?.canUpdate && (updateAvailable || !localCopy.versionId || !skill.versionId);
           const canManageCloudRecord = skill.provider !== 'maas-skillhub' && !skill.resourceId.startsWith('team:');
           const isResourceOwner = skill.canManage ?? skill.ownerMemberId === workspaceMemberId;
           const isTeamManager = mode === 'team' && (memberRole === 'owner' || memberRole === 'admin');
@@ -913,16 +952,42 @@ useEffect(() => {
               skill.publisherName ? t('squareScope.publisher' as any, { name: skill.publisherName }) : '',
               skill.updatedAt ? formatRelativeDate(skill.updatedAt, t) : '',
             ].filter(Boolean).join(' · ');
-          return <ResourceCard key={skill.resourceId} kind="skill" title={skill.title}
+          const isReference = skill.publicationSourceType === 'reference' || !!skill.communitySourceResourceId;
+          const isDirectPublication = skill.publicationSourceType === 'local_import'
+            || (isCommunityPublicationScope(skill.scope) && !isReference);
+          let source: ReactNode = null;
+          if (mode === 'square') {
+            source = skill.sourceLabel || t('personalScope.cloudSkillSource');
+            if (skill.provider === 'maas-skillhub') {
+              source = t('communitySkills.source', { source: 'MaaS Skillhub' });
+            } else if (!isResourceOwner) {
+              source = t('communitySkills.source', { source: t('communitySkills.hiDesignCommunity') });
+            } else if (isReference) {
+              source = (
+                <a className={styles.cardSourceLink} href={buildPath(personalSkillRoute)} onClick={(event) => {
+                  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                  event.preventDefault();
+                  navigate(personalSkillRoute);
+                }}>
+                  {t('communitySkills.source', { source: t('personalFunc.all') })}
+                </a>
+              );
+            } else if (skill.publicationSourceType === 'local_import') {
+              source = t('communitySkills.source', { source: t('communitySkills.localUpload') });
+            }
+          }
+          const openReplacement = () => setReplacement({ skill, identity: identityKey });
+          return <ResourceCard key={cloudId} kind="skill" title={skill.title}
             icon={showOriginalIcon ? (
               <img className={styles.cardCover} src={skill.iconUrl!} alt="" loading="lazy"
                 onError={() => setFailedIconIds((current) => new Set(current).add(skill.resourceId))} />
             ) : isSkillLogoKey(skill.logoKey) ? (
               <SkillLogo logoKey={skill.logoKey} size={48} className={styles.cardCover} />
             ) : <img className={styles.cardCover} src="/community/default-skill-logo.svg" alt="" />}
-            meta={meta}
-            source={mode === 'square' ? skill.sourceLabel || t('personalScope.cloudSkillSource' as any) : null}
+            meta={[meta, updateAvailable && canUpdateInstallation ? t('personalScope.skillUpdateAvailable') : ''].filter(Boolean).join(' · ')}
+            source={source}
             description={skill.description} installed={isInstalled} installing={installingId === skill.resourceId} uninstalling={uninstallingId === skill.resourceId}
+            updating={updatingId === skill.resourceId}
             busy={!!installingId || !!uninstallingId || !!unpublishingId || !!updatingId || !!deletingId}
             onInstall={() => void handleInstall(skill)}
              canConnect={(!useCommunityCatalog || localSkillsReady) && (mode !== 'team' || (memberRole != null && memberRole !== 'guest'))}
@@ -930,7 +995,10 @@ useEffect(() => {
               ...(canShare ? { share: () => setShareItem(skill) } : {}),
               ...(isInstalled ? { uninstall: () => void handleUninstall(skill) } : {}),
               ...(canDelete && mode === 'square' ? { unpublish: () => setConfirmAction({ type: 'unpublish', item: skill }) } : {}),
-              ...(canDelete && mode === 'square' && skill.publicationSourceType === 'reference' ? { updatePublication: () => void handleUpdatePublication(skill) } : {}),
+              ...(canDelete && mode === 'personal' && !isReference && !isDirectPublication ? { replaceContent: openReplacement } : {}),
+              ...(canDelete && ((mode === 'square' && (isReference || isDirectPublication)) || (mode === 'personal' && isDirectPublication))
+                ? { updatePublication: isReference ? () => void handleUpdatePublication(skill) : openReplacement } : {}),
+              ...(canUpdateInstallation ? { updateInstallation: () => void handleInstall(skill, true) } : {}),
               ...(canDelete && mode !== 'square' ? { delete: () => setConfirmAction({ type: 'delete', item: skill }) } : {}),
               ...(mode === 'shared' && skill.shareId ? { removeShare: () => setRemoveShareId(skill.shareId!) } : {}),
             }}

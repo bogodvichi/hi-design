@@ -2,6 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { list } from 'postcss';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -20,13 +21,13 @@ import {
   FileWorkspace,
   projectFileDeletePath,
   settleManualEditFiles,
-  scrollWorkspaceTabsWithWheel,
   settleManualEditExit,
 } from '../../src/components/FileWorkspace';
 import { ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT } from '../../src/components/workspace/tab-launcher';
 import { I18nProvider } from '../../src/i18n';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import { DesignFilesPanel } from '../../src/components/DesignFilesPanel';
+import { ComposerOutsideContextList } from '../../src/components/composer/ComposerContextChips';
 import {
   projectFolderNameFromResponse,
   projectRootLocationLabel,
@@ -34,7 +35,6 @@ import {
   projectSplitClassName,
   projectSplitStyle,
   projectWorkspaceFocusIsForced,
-  projectChatCollapseControlVisible,
   stableWorkspacePanelMinWidthForSplit,
   stableProjectReadOnlyPresentation,
   stickyPersonalProjectPresentation,
@@ -47,12 +47,13 @@ import {
   writeProjectTextFile,
   fetchProjectFolders,
 } from '../../src/providers/registry';
-import type { ChatMessage, OpenTabsState, ProjectFile, ProjectFolder } from '../../src/types';
+import type { ChatMessage, OpenTabsState, PreviewComment, ProjectFile, ProjectFolder } from '../../src/types';
 import {
   CollabProvider,
   type CollabContextValue,
 } from '../../src/collab/collab-context';
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
+import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
 import { navigate } from '../../src/router';
 
 describe('settleManualEditExit', () => {
@@ -363,7 +364,7 @@ function cssDeclarations(css: string, selector: string): string {
   const cssWithoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   let match: RegExpExecArray | null;
   while ((match = rulePattern.exec(cssWithoutComments)) !== null) {
-    const selectors = (match[1] ?? '').split(',').map((item) => item.trim());
+    const selectors = list.comma(match[1] ?? '');
     if (selectors.includes(selector)) blocks.push(match[2] ?? '');
   }
   if (blocks.length === 0) throw new Error(`Missing CSS block for ${selector}`);
@@ -378,9 +379,9 @@ function installComposerIsolationCss() {
     ['.composer-input-wrap:focus-within', chatCss],
     ['.composer-input-editor .composer-editable', chatCss],
     ['.composer-input-placeholder', chatCss],
-    ['.chat-composer-fixed-layer .composer-shell', routinesCss],
-    ['.chat-composer-fixed-layer .composer.drag-active .composer-shell', routinesCss],
-    ['.chat-composer-fixed-layer .composer-input-wrap', routinesCss],
+    [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-shell', routinesCss],
+    [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.drag-active .composer-shell', routinesCss],
+    [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell', routinesCss],
@@ -401,7 +402,6 @@ function installComposerIsolationCss() {
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context .staged-icon', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-icon', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-remove', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-active-file', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .icon-btn', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .inline-switcher__chip', routinesCss],
     ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-send', routinesCss],
@@ -535,10 +535,14 @@ describe('FileWorkspace quick switcher visual isolation', () => {
               <button class="staged-remove" type="button">x</button>
             </div>
           </div>
-          <div class="composer-active-file">
-            <span class="composer-active-file__label">Current</span>
-            <span class="composer-active-file__name">manual-edit.html</span>
-          </div>
+          ${renderToStaticMarkup(<ComposerOutsideContextList viewingFile={{
+            key: 'viewing-manual-edit.html',
+            name: 'manual-edit.html',
+            kind: 'file',
+            onRemove: () => {},
+            removeLabel: 'Dismiss current file',
+            testId: 'composer-active-file',
+          }} />)}
           <div class="composer-input-wrap">
             <div class="composer-input-editor">
               <div class="composer-editable" contenteditable="true" tabindex="0">Mock focused composer control</div>
@@ -576,7 +580,7 @@ describe('FileWorkspace quick switcher visual isolation', () => {
     const stagedCommentButton = composerLayer.querySelector<HTMLElement>('.staged-comment button');
     const stagedCommentStrong = composerLayer.querySelector<HTMLElement>('.staged-comment .staged-name strong');
     const stagedCommentSpan = composerLayer.querySelector<HTMLElement>('.staged-comment .staged-name span');
-    const activeFileChip = composerLayer.querySelector<HTMLElement>('.composer-active-file');
+    const activeFileChip = composerLayer.querySelector<HTMLElement>('[data-testid="composer-active-file"]');
     const toolbarIcon = composerLayer.querySelector<HTMLElement>('.icon-btn');
     const toolbarModel = composerLayer.querySelector<HTMLElement>('.inline-switcher__chip');
     const toolbarSend = composerLayer.querySelector<HTMLElement>('.composer-send');
@@ -1108,7 +1112,7 @@ describe('FileWorkspace upload input', () => {
 
     // #5517: the breadcrumb root falls back to designFiles.crumbs ("Project")
     // instead of the removed workspace.allProjectFiles label.
-    expect(container.querySelector('.df-breadcrumb-current')?.textContent).toBe('Project');
+    expect(container.querySelector('.df-breadcrumb-current')?.textContent).toBe('Task');
     expect(screen.getByTestId('design-file-row-home.html')).toBeTruthy();
   });
 
@@ -1289,6 +1293,28 @@ describe('FileWorkspace upload input', () => {
     expect(onUploadFiles).not.toHaveBeenCalled();
   });
 
+  it('keeps the design-files control outside the scrolling tabs and preserves the workspace when hidden', () => {
+    const props = {
+      projectId: 'collapse-test', projectKind: 'prototype' as const,
+      files: [], liveArtifacts: [], onRefreshFiles: vi.fn(), isDeck: false,
+      tabsState: { tabs: [], active: null }, onTabsStateChange: vi.fn(),
+      designFilesControl: <button>Collapse design files</button>,
+    };
+    const { rerender } = render(<FileWorkspace {...props} />);
+    const workspace = screen.getByTestId('file-workspace');
+    const tabs = workspace.querySelector('.ws-tabs-bar');
+    const control = screen.getByRole('button', { name: 'Collapse design files' });
+    expect(workspace.querySelector('.ws-tabs-actions')?.lastElementChild).toBe(control);
+    expect(tabs?.contains(control)).toBe(false);
+    rerender(<FileWorkspace {...props} collapsed designFilesControl={null} />);
+    expect(screen.getByTestId('file-workspace')).toBe(workspace);
+    expect(workspace).toHaveAttribute('aria-hidden', 'true');
+    expect(workspace.querySelector('.ws-tabs-bar')).toBe(tabs);
+    rerender(<FileWorkspace {...props} />);
+    expect(workspace).not.toHaveAttribute('aria-hidden');
+    expect(workspace.querySelector('.ws-tabs-bar')).toBe(tabs);
+  });
+
   it('hides the workspace focus control while the chat pane is open', () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
@@ -1305,12 +1331,11 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    // While chat is visible the collapse trigger lives in ChatPane.
-    // FileWorkspace only renders an expand control once chat is hidden.
+    // Shared-task focus mode retains its chat restore control only while focused.
     expect(markup).not.toContain('data-testid="workspace-focus-toggle"');
   });
 
-  it('renders the expand control on the LEFT of the tab bar while focused', () => {
+  it('pins the exit control to the RIGHT of the tab bar while focused', () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -1326,15 +1351,16 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(markup).toContain('class="ws-tabs-shell"');
+    expect(markup).toContain('class="ws-tabs-shell ');
     expect(markup).toContain('data-testid="workspace-focus-toggle"');
-    // The expand control sits before the tabs bar (left side) so its
-    // direction matches where the chat pane re-emerges from. In focus mode
-    // the project tab strip's dock host sits between them (the strip portals
-    // into it — see workspaceTabsDock.ts), so allow it in the order check.
-    expect(markup).toMatch(
-      /<div class="ws-tabs-shell">\s*<button[^>]*data-testid="workspace-focus-toggle"[\s\S]*?<\/button>\s*(?:<div class="ws-tabs-project-dock"[^>]*><\/div>\s*)?<div class="ws-tabs-bar"/,
-    );
+    const document = new DOMParser().parseFromString(markup, 'text/html');
+    const expand = document.querySelector('[data-testid="workspace-focus-toggle"]')!;
+    const tabBar = document.querySelector('.ws-tabs-bar')!;
+    expect(expand.compareDocumentPosition(tabBar) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(document.querySelector('.ws-tabs-actions')?.contains(expand)).toBe(true);
+    expect(expand.textContent).toBe('Exit full view');
+    expect(expand.querySelector('svg')).not.toBeNull();
+    expect(document.querySelector('[data-testid="workspace-back-divider"]')).toBeNull();
   });
 
   it('keeps the pages switcher before opened file tabs', () => {
@@ -1351,13 +1377,13 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(markup).toContain('class="ws-tabs-bar"');
+    expect(new DOMParser().parseFromString(markup, 'text/html').querySelector('.ws-tabs-bar')).not.toBeNull();
     expect(markup).toMatch(
       /role="tablist"[\s\S]*data-testid="design-files-tab"[\s\S]*artifact\.html/,
     );
   });
 
-  it('labels the same workspace control as chat restore while focused', () => {
+  it('labels the workspace control as exit full view while focused', () => {
     const markup = renderToStaticMarkup(
       <FileWorkspace
         projectId="project-1"
@@ -1373,7 +1399,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(markup).toContain('Expand conversation panel');
+    expect(markup).toContain('Exit full view');
   });
 
   it('omits the back control and divider for a read-only viewer', () => {
@@ -1395,7 +1421,7 @@ describe('FileWorkspace upload input', () => {
       />,
     );
 
-    expect(screen.queryByRole('button', { name: 'Back to projects' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Back to tasks' })).toBeNull();
     expect(screen.queryByTestId('workspace-focus-toggle')).toBeNull();
     expect(screen.queryByTestId('workspace-back-divider')).toBeNull();
     expect(onFocusModeChange).not.toHaveBeenCalled();
@@ -1438,10 +1464,10 @@ describe('FileWorkspace upload input', () => {
     );
 
     const control = screen.getByTestId('workspace-focus-toggle');
-    expect(control.getAttribute('aria-label')).toBe('Expand conversation panel');
-    expect(control.getAttribute('title')).toBe('Expand conversation panel');
-    expect(control.getAttribute('data-tooltip')).toBe('Expand conversation panel');
-    expect(screen.queryByRole('button', { name: 'Back to projects' })).toBeNull();
+    expect(control.getAttribute('aria-label')).toBe('Exit full view');
+    expect(control.getAttribute('title')).toBe('Exit full view');
+    expect(control.getAttribute('data-tooltip')).toBe('Exit full view');
+    expect(screen.queryByRole('button', { name: 'Back to tasks' })).toBeNull();
     expect(screen.queryByTestId('workspace-back-popover')).toBeNull();
     fireEvent.click(control);
     expect(onFocusModeChange).toHaveBeenCalledTimes(1);
@@ -1451,9 +1477,86 @@ describe('FileWorkspace upload input', () => {
 });
 
 describe('FileWorkspace launcher tab creation', () => {
+  function TabInteractionHarness() {
+    const [state, setState] = useState<OpenTabsState>({ tabs: ['a.html', 'b.html', 'c.html'], active: 'b.html' });
+    return <FileWorkspace projectId="tab-interaction-test" projectKind="prototype"
+      files={['a.html', 'b.html', 'c.html'].map(name => workspaceFile(name))}
+      liveArtifacts={[]} isDeck={false} onRefreshFiles={vi.fn()}
+      tabsState={state} onTabsStateChange={setState} />;
+  }
+
+  it('closes toward the right, reopens at the former position, and returns to Design Files after the final close', async () => {
+    render(<TabInteractionHarness />);
+    fireEvent.click(within(screen.getByRole('tab', { name: /b\.html/ })).getByRole('button', { name: 'Close tab' }));
+    expect(screen.getByRole('tab', { name: /c\.html/ }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(window, { key: 't', ctrlKey: true, shiftKey: true });
+    expect(within(screen.getByRole('tablist', { name: 'Pages' })).getAllByRole('tab').map(tab => tab.dataset.fileTabId)).toEqual([DESIGN_FILES_TAB, 'a.html', 'b.html', 'c.html']);
+    expect(screen.getByRole('tab', { name: /b\.html/ }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.contextMenu(screen.getByRole('tab', { name: /b\.html/ }), { clientX: 100, clientY: 50 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close all tabs' }));
+    await waitFor(() => expect(within(screen.getByRole('tablist', { name: 'Pages' })).getAllByRole('tab')).toHaveLength(1));
+    expect(screen.getByTestId('design-files-tab').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps the active file when closing another tab and never converts a vertical wheel gesture', () => {
+    const { container } = render(<TabInteractionHarness />);
+    fireEvent.click(within(screen.getByRole('tab', { name: /a\.html/ })).getByRole('button', { name: 'Close tab' }));
+    expect(screen.getByRole('tab', { name: /b\.html/ }).getAttribute('aria-selected')).toBe('true');
+    const bar = container.querySelector<HTMLElement>('.ws-tabs-bar')!;
+    Object.defineProperties(bar, { clientWidth: { value: 200 }, scrollWidth: { value: 600 } });
+    const event = new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true });
+    bar.dispatchEvent(event);
+    expect(bar.scrollLeft).toBe(0);
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it('renders a team HTML preview using the confirmed workspace list without waiting for another file list', async () => {
+    const projectId = 'preview-with-confirmed-files';
+    const file = workspaceFile('pages/index.html');
+    const assetPath = 'images/hero.png';
+    const files = [file, { ...workspaceFile(assetPath), kind: 'image' as const, mime: 'image/png' }];
+    mockedFetchProjectFileText.mockResolvedValue(
+      '<html><body><h1>Workspace preview</h1><img src="/images/hero.png"></body></html>',
+    );
+    let resolveFileList!: (response: Response) => void;
+    const fileListResponse = new Promise<Response>(resolve => { resolveFileList = resolve; });
+    const readFiles = vi.fn(() => fileListResponse);
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === `/api/projects/${projectId}/files`) return readFiles();
+      return Response.json({ deployments: [] });
+    }));
+
+    try {
+      render(
+        <CollabProvider value={collabValue(teamContext('workspace-a', 'member-a'))}>
+          <FileWorkspace
+            projectId={projectId}
+            projectKind="prototype"
+            files={files}
+            previewProjectFiles={files}
+            liveArtifacts={[]}
+            isDeck={false}
+            onRefreshFiles={vi.fn()}
+            tabsState={{ tabs: [file.name], active: file.name }}
+            onTabsStateChange={vi.fn()}
+          />
+        </CollabProvider>,
+      );
+      await waitFor(() => {
+        const frame = screen.getByTestId('artifact-preview-frame');
+        expect(frame.getAttribute('srcdoc')).toContain(`/api/projects/${projectId}/raw/${assetPath}`);
+      });
+      expect(readFiles).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => resolveFileList(Response.json({ files })));
+    }
+  });
+
   it('keeps the active HTML preview full-sized and prewarms file revisions across Design Files round-trips', async () => {
     const file = workspaceFile('artifact.html');
-    mockedFetchProjectFileText.mockResolvedValue('<html><body>artifact</body></html>');
+    mockedFetchProjectFileText
+      .mockResolvedValueOnce('<html><body>First revision</body></html>')
+      .mockResolvedValue('<html><body>Second revision</body></html>');
 
     function Harness() {
       const [mtime, setMtime] = useState(file.mtime);
@@ -1485,11 +1588,11 @@ describe('FileWorkspace launcher tab creation', () => {
     }
 
     const { container } = render(<Harness />);
-    await waitFor(() => {
-      expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(1);
+    const firstFrame = await waitFor(() => {
+      const frame = screen.getByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('First revision');
+      return frame;
     });
-    const firstFrame = screen.getByTestId('artifact-preview-frame');
-    const initialSrc = firstFrame.getAttribute('src');
     const retainedViewer = screen.getByTestId('retained-file-viewer');
     expect(retainedViewer.style.display).toBe('flex');
 
@@ -1510,10 +1613,10 @@ describe('FileWorkspace launcher tab creation', () => {
 
       if (round === 0) {
         fireEvent.click(screen.getByTestId('advance-artifact-revision'));
-        await waitFor(() => expect(firstFrame.getAttribute('src')).toContain('v=2000000000'));
+        await waitFor(() => expect(firstFrame.getAttribute('srcdoc')).toContain('Second revision'));
       }
 
-      const prewarmedSrc = firstFrame.getAttribute('src');
+      const prewarmedSrcDoc = firstFrame.getAttribute('srcdoc');
 
       fireEvent.click(screen.getByRole('tab', { name: /artifact\.html/i }));
       expect(screen.getByTestId('artifact-preview-frame')).toBe(firstFrame);
@@ -1522,10 +1625,9 @@ describe('FileWorkspace launcher tab creation', () => {
       expect(retainedViewer.style.opacity).toBe('');
       expect(retainedViewer.style.visibility).toBe('');
       expect(retainedViewer.hasAttribute('inert')).toBe(false);
-      expect(firstFrame.getAttribute('src')).toBe(prewarmedSrc);
+      expect(firstFrame.getAttribute('srcdoc')).toBe(prewarmedSrcDoc);
     }
 
-    expect(firstFrame.getAttribute('src')).not.toBe(initialSrc);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
   });
 
@@ -1581,6 +1683,78 @@ describe('FileWorkspace launcher tab creation', () => {
     expect(document.body.contains(betaFrame)).toBe(true);
     expect(screen.getAllByTestId('retained-file-viewer')).toEqual(retainedAfterBeta);
     expect(mockedFetchProjectFileText).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens a loaded published preview from the iframe pool without probing raw assets', async () => {
+    const file = workspaceFile('index.html');
+    const source = '<html><body><script src="./app.js"></script>Published page</body></html>';
+    const cacheKey = `project-1\0${file.name}${publishedReadonlyPreview.PUBLISHED_READONLY_PREVIEW_KEY}scope:srcdoc`;
+    const preview = {
+      taskId: 'project-1',
+      url: '/api/projects/project-1/preview/scope/index.html',
+      version: 1,
+      expiresAt: Date.now() + 60_000,
+      entryRevision: file,
+      cacheKey,
+      document: { source, srcDoc: source },
+    };
+    vi.spyOn(publishedReadonlyPreview, 'usePublishedReadonlyPreview').mockReturnValue({
+      preview,
+      pending: false,
+    });
+    mockedFetchProjectFileText.mockResolvedValue(source);
+    const fetchMock = vi.fn(async (_url: RequestInfo | URL) => new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const workspaceContext = teamContext('workspace-a', 'member-a');
+
+    function Harness() {
+      const [tabsState, setTabsState] = useState<OpenTabsState>({
+        tabs: [file.name],
+        active: file.name,
+      });
+      return (
+        <IframeKeepAliveProvider>
+          <CollabProvider value={collabValue(workspaceContext)}>
+            <FileWorkspace
+              projectId="project-1"
+              projectKind="prototype"
+              files={[file]}
+              liveArtifacts={[]}
+              onRefreshFiles={vi.fn()}
+              isDeck={false}
+              tabsState={tabsState}
+              onTabsStateChange={setTabsState}
+            />
+          </CollabProvider>
+        </IframeKeepAliveProvider>
+      );
+    }
+
+    // jsdom lacks moveBefore. The live Electron check verifies that Chromium
+    // preserves the browsing context when the pooled element moves.
+    const moveBefore = vi.fn(function (this: HTMLElement, node: Node, before: Node | null) {
+      this.insertBefore(node, before);
+    });
+    Object.defineProperty(HTMLElement.prototype, 'moveBefore', { configurable: true, value: moveBefore });
+    try {
+      render(<Harness />);
+      const frame = await screen.findByTestId('artifact-preview-frame');
+      expect(frame.getAttribute('srcdoc')).toContain('Published page');
+      fireEvent.load(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      fireEvent.click(within(screen.getByRole('tab', { name: /index\.html/i })).getByRole('button', { name: /close tab/i }));
+      expect(screen.queryByRole('tab', { name: /index\.html/i })).toBeNull();
+      expect(frame.closest('.iframe-keep-alive-pool')).not.toBeNull();
+
+      const row = await screen.findByTestId('design-file-row-index.html');
+      fireEvent.click(within(row).getAllByRole('button')[0]!);
+
+      expect(await screen.findByTestId('artifact-preview-frame')).toBe(frame);
+      expect(screen.queryByTestId('artifact-preview-first-load')).toBeNull();
+      expect(fetchMock.mock.calls.some(args => String(args[0]).includes('previewAssetCheck'))).toBe(false);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'moveBefore');
+    }
   });
 
   it('evicts the fourth HTML tab without reattaching the three surviving preview frames', async () => {
@@ -1798,6 +1972,9 @@ describe('FileWorkspace launcher tab creation', () => {
   });
 
   it('evicts a deleted HTML viewer after a committed file refresh even when its tab persists', async () => {
+    mockedFetchProjectFileText.mockImplementation(async (_projectId, fileName) => (
+      `<html><body>${fileName}</body></html>`
+    ));
     const alphaName = 'alpha.html';
     const betaName = 'beta.html';
     const workspaceContext = teamContext('workspace-a', 'member-a');
@@ -2450,6 +2627,9 @@ describe('FileWorkspace launcher tab creation', () => {
   });
 
   it('evicts the previous project preview pool when the workspace changes', async () => {
+    mockedFetchProjectFileText.mockImplementation(async (_projectId, fileName) => (
+      `<html><body>${fileName}</body></html>`
+    ));
     const workspaceContext = teamContext('workspace-a', 'member-a');
     function Harness({ projectId, fileName }: { projectId: string; fileName: string }) {
       const file = workspaceFile(fileName);
@@ -2558,6 +2738,54 @@ describe('FileWorkspace launcher tab creation', () => {
       expect(onActiveContextChange).toHaveBeenCalled();
     });
     expect(onActiveContextChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('reports manual file tab activation even when that file is already active', () => {
+    const onFileContextActivate = vi.fn();
+    render(<FileWorkspace projectId="project-1" projectKind="prototype" files={[workspaceFile('cover.html')]}
+      liveArtifacts={[]} onRefreshFiles={vi.fn()} isDeck={false}
+      tabsState={{ tabs: ['cover.html'], active: 'cover.html' }} onTabsStateChange={vi.fn()}
+      onFileContextActivate={onFileContextActivate} />);
+    expect(onFileContextActivate).not.toHaveBeenCalled();
+    fireEvent.click(getTabByName(document.body, /cover\.html/));
+    expect(onFileContextActivate).toHaveBeenCalledExactlyOnceWith('cover.html');
+  });
+
+  it.each(['file list', 'tab launcher', 'reopen shortcut'])('restores file referencing on the first manual reopen through %s', async (entry) => {
+    const onFileContextActivate = vi.fn();
+    function ReopenHarness() {
+      const [tabsState, setTabsState] = useState<OpenTabsState>({ tabs: ['cover.html'], active: 'cover.html' });
+      return <FileWorkspace projectId="project-1" projectKind="prototype" files={[workspaceFile('cover.html')]}
+        liveArtifacts={[]} onRefreshFiles={vi.fn()} isDeck={false}
+        tabsState={tabsState} onTabsStateChange={setTabsState}
+        onFileContextActivate={onFileContextActivate} />;
+    }
+    render(<ReopenHarness />);
+    fireEvent.click(within(getTabByName(document.body, /cover\.html/)).getByRole('button', { name: 'Close tab' }));
+    const row = await screen.findByTestId('design-file-row-cover.html');
+    expect(onFileContextActivate).not.toHaveBeenCalled();
+    if (entry === 'file list') {
+      fireEvent.click(row.querySelector<HTMLButtonElement>('.df-card-thumb')!);
+    } else if (entry === 'tab launcher') {
+      fireEvent.click(screen.getByTestId('workspace-add-tab'));
+      fireEvent.click(screen.getByTestId('tab-launcher-result'));
+    } else {
+      fireEvent.keyDown(window, { key: 't', ctrlKey: true, shiftKey: true });
+    }
+    await waitFor(() => expect(getTabByName(document.body, /cover\.html/).getAttribute('aria-selected')).toBe('true'));
+    expect(onFileContextActivate).toHaveBeenCalledExactlyOnceWith('cover.html');
+  });
+
+  it('does not restore file referencing for a programmatic open request', async () => {
+    const onFileContextActivate = vi.fn();
+    const onTabsStateChange = vi.fn();
+    render(<FileWorkspace projectId="project-1" projectKind="prototype" files={[workspaceFile('cover.html')]}
+      liveArtifacts={[]} onRefreshFiles={vi.fn()} isDeck={false}
+      tabsState={{ tabs: [], active: null }} onTabsStateChange={onTabsStateChange}
+      openRequest={{ name: 'cover.html', nonce: 1 }}
+      onFileContextActivate={onFileContextActivate} />);
+    await waitFor(() => expect(onTabsStateChange).toHaveBeenCalledWith(expect.objectContaining({ active: 'cover.html' })));
+    expect(onFileContextActivate).not.toHaveBeenCalled();
   });
 
   it('reports the active Design Files tab as workspace context once files exist', async () => {
@@ -2692,8 +2920,8 @@ describe('FileWorkspace launcher tab creation', () => {
     );
 
     const rootTab = screen.getByTestId('design-files-tab');
-    expect(rootTab.title).toContain('Downloading from the team');
-    expect(rootTab.getAttribute('aria-label')).toContain('Downloading from the team');
+    expect(rootTab.title).toContain('Downloading from the project');
+    expect(rootTab.getAttribute('aria-label')).toContain('Downloading from the project');
     expect(rootTab.querySelector('svg')).toBeTruthy();
     expect(screen.getByText('notes.txt')).toBeTruthy();
     expect(screen.queryByTestId('design-files-syncing')).toBeNull();
@@ -3552,15 +3780,6 @@ describe('projectSplitClassName', () => {
     expect(projectFileDeletePath(files, 'missing.txt')).toBe('missing.txt');
   });
 
-  it('does not flash the project chat-collapse control while ownership is pending', () => {
-    expect(projectChatCollapseControlVisible(false, false, 'pending')).toBe(false);
-    expect(projectChatCollapseControlVisible(false, false, 'allowed')).toBe(true);
-    expect(projectChatCollapseControlVisible(false, false, 'denied')).toBe(true);
-    expect(projectChatCollapseControlVisible(false, true, 'pending')).toBe(false);
-    expect(projectChatCollapseControlVisible(false, true, 'allowed')).toBe(false);
-    expect(projectChatCollapseControlVisible(true, false, 'allowed')).toBe(false);
-  });
-
   it('disables the toolbar until initial writer authority is confirmed', () => {
     let state = stableProjectReadOnlyPresentation(null, 'shared-project', 'pending');
     expect(state.readOnly).toBe(true);
@@ -3629,6 +3848,27 @@ describe('projectSplitClassName', () => {
     });
   });
 
+  it('shows a retry action for a failed shared-project download', async () => {
+    const retry = vi.fn();
+    await act(async () => renderWorkspace(<FileWorkspace
+      projectId="project-1"
+      projectKind="prototype"
+      files={[]}
+      liveArtifacts={[]}
+      onRefreshFiles={vi.fn()}
+      isDeck={false}
+      tabsState={{ tabs: [], active: null }}
+      onTabsStateChange={vi.fn()}
+      viewerOnly
+      downloadFailed
+      onRetryDownload={retry}
+    />));
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('Shared task download failed.');
+    fireEvent.click(within(alert).getByRole('button'));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
   it('does not render the shared-project banner from a fail-closed viewerOnly state alone', () => {
     const baseProps: React.ComponentProps<typeof FileWorkspace> = {
       projectId: 'project-1',
@@ -3665,13 +3905,13 @@ describe('projectSplitClassName', () => {
   });
 
   it('keeps split-layout mode stable around the chat/workspace width threshold', () => {
-    // 753px is the raw switch point (345 chat + 8 handle + 400 workspace).
+    // 746px is the raw switch point (345 chat + 1 divider + 400 workspace).
     // Measurements near it can bounce by a pixel or two while Chromium settles.
     // Hysteresis keeps the previous layout mode until we move decisively away.
-    expect(stableWorkspacePanelMinWidthForSplit(752, 400)).toBe(400);
-    expect(stableWorkspacePanelMinWidthForSplit(752, 0)).toBe(0);
-    expect(stableWorkspacePanelMinWidthForSplit(736, 400)).toBe(0);
-    expect(stableWorkspacePanelMinWidthForSplit(770, 0)).toBe(400);
+    expect(stableWorkspacePanelMinWidthForSplit(745, 400)).toBe(400);
+    expect(stableWorkspacePanelMinWidthForSplit(745, 0)).toBe(0);
+    expect(stableWorkspacePanelMinWidthForSplit(730, 400)).toBe(0);
+    expect(stableWorkspacePanelMinWidthForSplit(762, 0)).toBe(400);
   });
 
   it('uses CSS variables for split widths so pointer resize can update layout without rerendering workspace content', () => {
@@ -3682,168 +3922,12 @@ describe('projectSplitClassName', () => {
     expect(projectSplitStyle(false, 512, 'minmax(420px, 1fr)')).toEqual({
       '--project-chat-content-width': '512px',
       '--project-chat-panel-width': '512px',
-      '--project-chat-handle-width': '8px',
+      '--project-chat-handle-width': '1px',
       '--project-workspace-panel-track': 'minmax(420px, 1fr)',
     });
     expect(projectSplitStyle(true, 512, 'minmax(420px, 1fr)')).toEqual({
       '--project-chat-content-width': '512px',
     });
-  });
-});
-
-describe('scrollWorkspaceTabsWithWheel', () => {
-  function makeTabBar(scrollLeft: number, scrollWidth = 400, clientWidth = 200) {
-    return { scrollLeft, scrollWidth, clientWidth } as HTMLDivElement;
-  }
-
-  function makeClampedTabBar(scrollLeft: number, scrollWidth = 400, clientWidth = 200) {
-    let value = scrollLeft;
-    return {
-      scrollWidth,
-      clientWidth,
-      get scrollLeft() {
-        return value;
-      },
-      set scrollLeft(next: number) {
-        value = Math.min(Math.max(next, 0), scrollWidth - clientWidth);
-      },
-    } as HTMLDivElement;
-  }
-
-  it('maps vertical mouse wheel movement to horizontal tab scrolling', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(52);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('supports reverse vertical wheel movement', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(52);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: -40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('normalizes line-based wheel deltas to useful pixel movement', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 1,
-      deltaX: 0,
-      deltaY: 3,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(60);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('normalizes page-based wheel deltas to useful pixel movement', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12, 600, 200);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 2,
-      deltaX: 0,
-      deltaY: 1,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(172);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
-  });
-
-  it('leaves native horizontal wheel gestures alone', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 50,
-      deltaY: 10,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it('leaves ctrl-wheel zoom gestures alone', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12);
-    const event = {
-      ctrlKey: true,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it('does not intercept vertical wheel movement when tabs do not overflow', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeTabBar(12, 200, 200);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(12);
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it('lets page scrolling continue when the tab bar is already at the wheel boundary', () => {
-    const preventDefault = vi.fn();
-    const currentTarget = makeClampedTabBar(200, 400, 200);
-    const event = {
-      ctrlKey: false,
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: 40,
-      preventDefault,
-    } as unknown as WheelEvent;
-
-    scrollWorkspaceTabsWithWheel(currentTarget, event);
-
-    expect(currentTarget.scrollLeft).toBe(200);
-    expect(preventDefault).not.toHaveBeenCalled();
   });
 });
 
@@ -4429,7 +4513,7 @@ describe('FileWorkspace add-module menu', () => {
     expect(addButton.closest('.ws-add-tab')).not.toBeNull();
   });
 
-  it('orders launcher sections as create new, files, then tabs in one scroll body', () => {
+  it('shows create new then files without a tab-switching section', () => {
     render(
       <FileWorkspace
         projectId="project-1"
@@ -4459,15 +4543,17 @@ describe('FileWorkspace add-module menu', () => {
     });
 
     const scrollBody = screen.getByTestId('tab-launcher-scroll-body');
-    const createHeader = screen.getByText('Create new');
-    const fileHeader = screen.getByText('Open a file');
-    const tabsHeader = screen.getByText('Open tabs');
+    const launcher = within(screen.getByTestId('tab-launcher-menu'));
+    const createHeader = launcher.getByText('Create new');
+    const fileHeader = launcher.getByText('Design Files');
 
     expect(scrollBody.contains(createHeader)).toBe(true);
     expect(scrollBody.contains(fileHeader)).toBe(true);
-    expect(scrollBody.contains(tabsHeader)).toBe(true);
     expect(createHeader.compareDocumentPosition(fileHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(fileHeader.compareDocumentPosition(tabsHeader) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(launcher.queryByText('Open tabs')).toBeNull();
+    expect(launcher.queryByTestId('tab-launcher-tab-result')).toBeNull();
+    expect(launcher.queryByText('Behance')).toBeNull();
+    expect(launcher.getAllByTestId('tab-launcher-result')).toHaveLength(1);
   });
 
   it('adds a new browser tab every time the Browser module is selected', () => {
@@ -4592,6 +4678,94 @@ describe('FileWorkspace add-module menu', () => {
       tabs: [],
       active: '__design_files__',
     });
+  });
+
+  it('remembers the comment page scope and counts only switchable HTML files', async () => {
+    const storageKey = 'od-comment-page-scope';
+    window.localStorage.removeItem(storageKey);
+    const comment = (id: string, filePath: string, overrides: Partial<PreviewComment> = {}): PreviewComment => ({
+      id,
+      projectId: 'project-1',
+      conversationId: 'conversation-1',
+      filePath,
+      elementId: id,
+      selector: `#${id}`,
+      label: id,
+      text: '',
+      htmlHint: '',
+      position: { x: 24, y: 32, width: 16, height: 16 },
+      note: id,
+      status: 'open',
+      createdAt: 1,
+      updatedAt: 1,
+      ...overrides,
+    });
+    const files = [
+      ...['home.html', 'settings.html', 'nested/detail.html', 'notes.md'].map(workspaceFile),
+      { ...workspaceFile('folder.html'), type: 'dir' as const },
+    ];
+    const previewComments = [
+      comment('home-comment', 'home.html'),
+      comment('detail-comment', 'nested/detail.html'),
+      comment('resolved-comment', 'settings.html', { status: 'resolved' }),
+      comment('detail-reply', 'nested/detail.html', { parentId: 'detail-comment' }),
+      comment('notes-comment', 'notes.md'),
+      comment('folder-comment', 'folder.html'),
+      comment('deleted-file-comment', 'deleted.html'),
+    ];
+    mockedFetchProjectFileText.mockResolvedValue('<html><body>Preview</body></html>');
+    const workspace = (active: string, visibleFiles = files) => (
+      <I18nProvider initial="zh-CN">
+        <FileWorkspace projectId="project-1" projectKind="prototype" files={visibleFiles} liveArtifacts={[]}
+          onRefreshFiles={vi.fn()} isDeck={false} tabsState={{ tabs: [active], active }} onTabsStateChange={vi.fn()}
+          previewComments={previewComments} />
+      </I18nProvider>
+    );
+    const openPanel = async () => {
+      fireEvent.click(await screen.findByTestId('chrome-comment-panel-toggle'));
+      return within(screen.getByTestId('comment-side-panel'));
+    };
+
+    try {
+      const initial = render(workspace('home.html'));
+      const panel = await openPanel();
+      expect(panel.getByText('当前页面 · 1 条未解决')).toBeVisible();
+      expect(panel.queryByText('点击左侧页面区域，添加一条评论')).toBeNull();
+      expect(panel.queryByText('detail-comment')).toBeNull();
+
+      fireEvent.click(panel.getByRole('button', { name: '排序与筛选' }));
+      const pageFilter = panel.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(pageFilter).toBeChecked();
+      fireEvent.click(pageFilter);
+      expect(panel.getByText('多页面 · 2 条未解决')).toBeVisible();
+      expect(panel.getByText('detail-comment')).toBeVisible();
+      expect(panel.queryByText('notes-comment')).toBeNull();
+
+      fireEvent.click(panel.getByRole('button', { name: '关闭评论' }));
+      expect(screen.queryByTestId('comment-side-panel')).toBeNull();
+      expect((await openPanel()).getByText('多页面 · 2 条未解决')).toBeVisible();
+      initial.unmount();
+
+      const settings = render(workspace('settings.html'));
+      const reopened = await openPanel();
+      expect(reopened.getByText('多页面 · 2 条未解决')).toBeVisible();
+
+      settings.rerender(workspace('settings.html', [files[1]!]));
+      expect(reopened.getByText('当前页面 · 0 条未解决')).toBeVisible();
+      fireEvent.click(reopened.getByRole('button', { name: '排序与筛选' }));
+      const singlePageFilter = reopened.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(singlePageFilter).toBeChecked();
+      expect(singlePageFilter).toBeDisabled();
+
+      settings.rerender(workspace('settings.html'));
+      expect(reopened.getByText('多页面 · 2 条未解决')).toBeVisible();
+      const restoredPageFilter = reopened.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+      expect(restoredPageFilter).not.toBeChecked();
+      fireEvent.click(restoredPageFilter);
+      expect(reopened.getByText('当前页面 · 0 条未解决')).toBeVisible();
+    } finally {
+      window.localStorage.removeItem(storageKey);
+    }
   });
 
   it('keeps the pinned brand browser tab mounted while another tab is active', () => {

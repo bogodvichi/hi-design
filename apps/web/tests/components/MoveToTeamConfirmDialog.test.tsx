@@ -18,7 +18,7 @@ describe('MoveToTeamConfirmDialog', () => {
     );
 
     const workspaceLayer = screen.getByTestId('workspace-stacking-context');
-    const dialog = screen.getByRole('alertdialog', { name: 'Move to team space' });
+    const dialog = screen.getByRole('alertdialog', { name: 'Move to project' });
     const backdrop = dialog.parentElement;
 
     expect(workspaceLayer).not.toContainElement(dialog);

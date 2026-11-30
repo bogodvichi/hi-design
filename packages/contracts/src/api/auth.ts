@@ -14,6 +14,16 @@ export interface LoginRequest {
   password: string;
 }
 
+export interface ShareReviewDesktopRequest {
+  token: string;
+  challenge: string;
+  page: number;
+}
+
+export interface ShareReviewDesktopResponse {
+  returnUrl: string;
+}
+
 /** Successful response from `POST /api/auth/login`. */
 export interface LoginResponse {
   ok: true | false;
@@ -60,6 +70,18 @@ export interface UedroLaunchRequest {
 
 /** Successful response from `POST /api/auth/uedro/launch`. */
 export interface UedroLaunchResponse {
+  ok: true;
+  launchUrl: string;
+  expiresIn: number;
+}
+
+/** Body for `POST /api/auth/irdms/launch`. */
+export interface IrdmsLaunchRequest {
+  projectNumber: string;
+}
+
+/** Successful response from `POST /api/auth/irdms/launch`. */
+export interface IrdmsLaunchResponse {
   ok: true;
   launchUrl: string;
   expiresIn: number;

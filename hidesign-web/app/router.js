@@ -6,6 +6,9 @@
 module.exports = app => {
   const { router, controller } = app;
   const access = require('./utils/workspace-access').createWorkspaceAccess(app);
+  // Egg's CommonJS router delegates new business code to Node 24 TypeScript.
+  require('./utils/workspace-library.ts').registerWorkspaceLibraryRoutes(app, access);
+  require('./utils/workspace-overview.ts').registerWorkspaceOverviewRoutes(app, access);
   router.get('/', controller.home.index);
   // api:test // 测试路由
   router.get('/hdw/api/test', controller.api.test.index);
@@ -18,11 +21,20 @@ module.exports = app => {
   router.all('/hdw/api/mcp/himind', controller.api.himindMcpProxy.forward);
   // api:team // 团队管理
   router.post('/hdw/api/team/add', access('team', 'add'), controller.api.team.add);
+  router.post('/hdw/api/team/change-irdms', access('team', 'changeIrdms'), controller.api.team.changeIrdms);
+  router.post('/hdw/api/team/link-irdms', access('team', 'linkIrdms'), controller.api.team.linkIrdms);
+  router.post('/hdw/api/team/unlink-irdms', access('team', 'unlinkIrdms'), controller.api.team.unlinkIrdms);
   router.del('/hdw/api/team/:workspace_id', access('team', 'del'), controller.api.team.del);
   router.post('/hdw/api/team/rename', access('team', 'rename'), controller.api.team.rename);
   router.post('/hdw/api/team/invite', access('team', 'invite'), controller.api.team.invite);
   router.get('/hdw/api/team/my', access('team', 'myTeams'), controller.api.team.myTeams);
   router.get('/hdw/api/team/:workspace_id', access('team', 'detail'), controller.api.team.detail);
+  router.get('/hdw/api/team/:workspace_id/git-refs', access('team', 'listGitRefs'), controller.api.team.listGitRefs);
+  router.get('/hdw/api/team/:workspace_id/git-refs/check', access('team', 'checkGitRef'), controller.api.team.checkGitRef);
+  router.post('/hdw/api/team/:workspace_id/git-refs', access('team', 'addGitRef'), controller.api.team.addGitRef);
+  router.post('/hdw/api/team/:workspace_id/git-refs/update', access('team', 'updateGitRef'), controller.api.team.updateGitRef);
+  router.del('/hdw/api/team/:workspace_id/git-refs', access('team', 'deleteGitRef'), controller.api.team.deleteGitRef);
+  router.get('/hdw/api/team/:workspace_id/git-branches', access('team', 'listGitBranches'), controller.api.team.listGitBranches);
   router.get('/hdw/api/team/:workspace_id/members', access('team', 'members'), controller.api.team.members);
   router.get('/hdw/api/team/:workspace_id/member/check', access('team', 'checkMember'), controller.api.team.checkMember);
   router.get('/hdw/api/team/:workspace_id/member/:workspace_member_id', access('team', 'memberDetail'), controller.api.team.memberDetail);
@@ -42,6 +54,9 @@ module.exports = app => {
   router.get('/hdw/api/shared-space/shared-by-me', access('sharedSpace', 'sharedByMe'), controller.api.sharedSpace.sharedByMe);
   router.del('/hdw/api/shared-space/:share_id', access('sharedSpace', 'unshare'), controller.api.sharedSpace.unshare);
   router.del('/hdw/api/shared-space/project/:project_id', access('sharedSpace', 'unshareProject'), controller.api.sharedSpace.unshareProject);
+  router.get('/hdw/api/community/resources', access('communityResources', 'list'), controller.api.communityResources.list);
+  router.get('/hdw/api/community/resource-migrations', access('communityResources', 'plan'), controller.api.communityResources.plan);
+  router.post('/hdw/api/community/resource-migrations', access('communityResources', 'migrate'), controller.api.communityResources.migrate);
   // api:resource_share // 资源分享（skill/mcp）
   router.post('/hdw/api/resource-share/share', access('resourceShare', 'share'), controller.api.resourceShare.share);
   router.get('/hdw/api/resource-share/shared-with-me', access('resourceShare', 'sharedWithMe'), controller.api.resourceShare.sharedWithMe);
@@ -101,6 +116,10 @@ module.exports = app => {
   router.get('/hdw/api/share-link', access('shareLink', 'get'), controller.api.shareLink.get);
   router.del('/hdw/api/share-link', access('shareLink', 'revoke'), controller.api.shareLink.revoke);
   router.get('/hdw/share/:token', controller.api.shareLink.view);
+  router.get('/hdw/share/:token/references/:itemId/content/:asset(.*)', controller.api.shareLink.overviewFile);
+  router.get('/hdw/share/:token/review', access('shareReview', 'read'), controller.api.comment.review);
+  router.post('/hdw/share/:token/review', access('shareReview', 'write'), controller.api.comment.review);
+  router.post('/hdw/share/:token/review/desktop', access('shareReview', 'desktop'), controller.api.comment.reviewDesktop);
 
   // api:collab // 评论同步 (Collab Cloud comment relay)
   router.put('/hdw/teams/:teamId/members/:memberId', access('comment', 'registerMember'), controller.api.comment.registerMember);

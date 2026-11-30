@@ -1,8 +1,32 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.solidBtn { composes: primary from global; }
+.inviteBtn { composes: primary from global; }
+.confirmOk { composes: primary from global; }
+.pluginCardActionPrimary { composes: primary from global; }
+
 .view {
   width: 100%;
   margin: 0;
   padding: 0 0 var(--module-content-bottom-padding, 72px);
   color: var(--text);
+}
+
+.overviewView {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding-bottom: 0;
+}
+
+.overviewView > .content {
+  flex: 1;
+  min-height: 0;
+}
+
+.overviewView .header,
+.overviewView .typeTabsRow {
+  flex-shrink: 0;
 }
 
 .header {
@@ -24,14 +48,23 @@
   padding-top: 2px;
 }
 
+.headerActionSlot {
+  display: contents;
+}
+
 .titleBlock {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-width: 0;
   gap: 8px;
 }
 
 .title {
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--serif);
   font-size: var(--module-title-size, 24px);
   font-weight: 600;
@@ -48,6 +81,66 @@
   color: var(--text-muted);
 }
 
+.projectNumberGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.projectNumberLink {
+  appearance: none;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent !important;
+  color: var(--blue, #1a74ff);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 500;
+}
+
+.projectNumberLink:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.projectNumberLink:is(:hover, :focus, :focus-visible, :active):not(:disabled) {
+  background: transparent !important;
+  border: 0;
+  box-shadow: none;
+  transform: none;
+}
+
+.projectNumberLink:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.projectNumberLink:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.projectNumberCopyButton {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent !important;
+  color: var(--blue, #1a74ff);
+  cursor: pointer;
+}
+
+.projectNumberCopyButton:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--blue, #1a74ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
 .dot {
   width: 4px;
   height: 4px;
@@ -56,13 +149,113 @@
   flex: 0 0 auto;
 }
 
+.typeTabsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
 .typeTabs {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   row-gap: 8px;
   column-gap: 0;
-  margin-bottom: 18px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.typeTabsActions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.overviewView .typeTabsActions [aria-disabled="true"] { opacity: 0.5; }
+
+.overviewActionDivider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+}
+
+.deliverablesSurface {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* Keep a usable overlay for environments where requestFullscreen is denied
+   or unavailable. The browser's fullscreen layer covers the normal path. */
+.deliverablesSurfaceFullscreen,
+.deliverablesSurface:fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  width: 100vw;
+  height: 100dvh;
+  padding: 24px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+/* These controls live inside the fullscreen element so they survive native
+   fullscreen, where the page-level toolbar is clipped out of view. */
+.deliverablesSurface > [data-preview-overlay-toolbar] {
+  z-index: 2;
+}
+
+.fullscreenExitButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--radius-pill, 999px);
+  cursor: pointer;
+}
+
+.fullscreenExitButton:focus-visible {
+  outline: 2px solid var(--accent, #87ea5c);
+  outline-offset: 2px;
+}
+
+.fullscreenEscHint {
+  position: absolute;
+  top: 22px;
+  left: 50%;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-pill, 999px);
+  background: rgba(20, 20, 22, 0.72);
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: deliverablesEscHintInOut 3600ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+@keyframes deliverablesEscHintInOut {
+  0% { opacity: 0; transform: translate(-50%, -8px); }
+  6% { opacity: 1; transform: translate(-50%, 0); }
+  86% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, -8px); }
 }
 
 .tab,
@@ -113,6 +306,25 @@
   gap: 16px;
 }
 
+.headerGroup {
+  display: contents;
+}
+
+.libraryHeader {
+  position: sticky;
+  top: 0;
+  /* Keep the pinned title above the entry page's scroll-blur band (20). */
+  z-index: 21;
+  display: flow-root;
+  margin-top: -24px;
+  padding: 24px 0 18px;
+  background: var(--bg);
+}
+
+.libraryHeader > .typeTabsRow {
+  margin-bottom: 0;
+}
+
 .panel {
   display: flex;
   flex-direction: column;
@@ -125,30 +337,10 @@
   background: transparent;
 }
 
-.panelIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 56px;
-  height: 56px;
-  border-radius: var(--radius);
-  background: var(--bg-subtle);
-  color: var(--text-muted);
-}
-
-.panelTitle {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.panelNote {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--text-muted);
-  max-width: 420px;
+@media (prefers-reduced-motion: reduce) {
+  .fullscreenEscHint {
+    animation: none;
+  }
 }
 
 .membersWrap {
@@ -161,32 +353,8 @@
 }
 
 .inviteBtn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
   min-height: 36px;
-  padding: 0 22px;
-  border: 0;
   border-radius: var(--radius-pill);
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--ease-out),
-    transform 140ms var(--ease-out);
-}
-
-.inviteBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
-}
-
-.inviteBtn:active:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 92%, #fff);
-  transform: translateY(1px);
 }
 
 .refreshBtn {
@@ -261,40 +429,10 @@
 
 /* Black-fill button — used for primary header actions like "新建发布". */
 .solidBtn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
   height: 36px;
   min-height: 36px;
   flex-shrink: 0;
-  padding: 0 18px;
-  border: 0;
   border-radius: var(--radius-pill);
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    background-color 140ms var(--ease-out),
-    transform 140ms var(--ease-out);
-}
-
-.solidBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
-}
-
-.solidBtn:active:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 92%, #fff);
-  transform: translateY(1px);
-}
-
-.solidBtn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 .tableScroll {
@@ -553,24 +691,7 @@
 }
 
 .confirmOk {
-  padding: 7px 18px;
-  border: 0;
   border-radius: var(--radius-pill, 999px);
-  background: var(--accent, var(--text-strong));
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.confirmOk:hover:not(:disabled) {
-  background: var(--accent-strong, #353535);
-}
-
-.confirmOk:active:not(:disabled) {
-  background: var(--text, #202020);
 }
 
 .confirmDanger,
@@ -1234,16 +1355,6 @@
 .pluginCardAction:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-.pluginCardActionPrimary {
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  border-color: var(--text-strong);
-}
-
-.pluginCardActionPrimary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
 }
 
 .pluginCardError {

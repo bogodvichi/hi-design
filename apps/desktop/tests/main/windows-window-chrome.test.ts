@@ -28,10 +28,11 @@ function fixture() {
 }
 
 describe("Windows integrated tab and title bar", () => {
-  test("hides native captions only in production on Windows and retains the resizable window frame", () => {
+  test("removes Electron frame insets so the native bridge can retain sizing and shadow without a border", () => {
     const options = windowsWindowChrome("win32", "production");
-    expect(options).toEqual({ titleBarStyle: "hidden", titleBarOverlay: false });
-    expect(options).not.toHaveProperty("frame");
+    expect(options).toEqual({ frame: false, thickFrame: false, hasShadow: true,
+      titleBarStyle: "hidden", titleBarOverlay: false });
+    expect(options).not.toHaveProperty("resizable");
     expect(windowsWindowChrome("win32", "development")).toEqual({});
     expect(windowsWindowChrome("darwin", "production")).toEqual({});
     expect(windowsWindowChrome("linux", "production")).toEqual({});

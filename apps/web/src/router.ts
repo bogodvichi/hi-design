@@ -63,11 +63,12 @@ export type Route =
       teamId?: string;
       /** Folder id for the team-folder view. */
       folderId?: string;
-      /** Optional tab for resource views; team-space also supports `members`. */
+      /** Optional tab for resource views; team-space supports its own tab ids. */
       tab?: string;
       /** Folder id for the shared-folder view. */
       sharedFolderId?: string;
     }
+  | { kind: 'new-task'; sourcePath: string }
   | { kind: 'design-system-create' }
   | { kind: 'design-system-detail'; designSystemId: string }
   | {
@@ -119,6 +120,9 @@ export function normalizeExternalToolUrl(value: string): string {
 
 export function parseRoute(pathname: string): Route {
   const parts = pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+  if (parts[0] === 'new-task') {
+    return { kind: 'new-task', sourcePath: parts[1] ? decodeURIComponent(parts[1]) : '/home' };
+  }
   if (parts.length === 0) return { kind: 'home', view: 'home' };
  if (parts[0] === 'home' && !parts[1]) {
    return { kind: 'home', view: 'home' };
@@ -236,7 +240,7 @@ if (parts[0] === 'drafts' && !parts[1]) {
    if (parts[2] === 'folder' && parts[3]) {
      return { kind: 'home', view: 'team-folder', teamId, folderId: decodeURIComponent(parts[3]) };
    }
-     if (parts[2] === 'members' || parts[2] === 'skill' || parts[2] === 'mcp') {
+     if (parts[2] === 'members' || parts[2] === 'library' || parts[2] === 'deliverables' || parts[2] === 'skill' || parts[2] === 'mcp') {
        return { kind: 'home', view: 'team-space', teamId, tab: parts[2] };
      }
      return { kind: 'home', view: 'team-space', teamId };
@@ -278,6 +282,7 @@ if (parts[0] === 'drafts' && !parts[1]) {
 }
 
 export function buildPath(route: Route): string {
+  if (route.kind === 'new-task') return `/new-task/${encodeURIComponent(route.sourcePath)}`;
   if (route.kind === 'home') {
     if (route.view === 'onboarding') return '/onboarding';
     if (route.view === 'projects') return '/projects';

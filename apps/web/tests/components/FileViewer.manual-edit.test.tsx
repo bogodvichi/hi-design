@@ -144,12 +144,14 @@ describe('FileViewer manual edit regressions', () => {
     });
   }
 
-  it('matches the comment dock spacing and card appearance', () => {
+  it('uses a flush canvas and inspector without card borders', () => {
     const css = readFileSync('src/components/ManualEditPanel.module.css', 'utf-8');
-    expect(css).toContain('padding: 8px;\n  gap: 12px;');
-    expect(css).toContain('border: 1px solid var(--border);\n  border-radius: var(--radius-lg);');
-    expect(css).toContain('box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);');
-    expect(css).toContain('border: 1px solid var(--border);\n  border-radius: var(--radius-md);');
+    expect(css).toMatch(/padding: 0;\s+gap: 0;/);
+    for (const selector of ['.canvas:global', '.panel:global']) {
+      const rule = css.split(selector)[1]?.split('}')[0];
+      expect(rule).toMatch(/border: 0;\s+border-radius: 0;/);
+      expect(rule).toContain('box-shadow: none;');
+    }
   });
 
   it('docks the inspector without covering the frozen-width HTML preview', async () => {
@@ -185,12 +187,8 @@ describe('FileViewer manual edit regressions', () => {
     expect(canvas.parentElement).toBe(workspace);
     expect(shell.style.width).toBe('1200px'); // no responsive reflow
     const visualScale = Number(shell.style.transform.slice('scale('.length, -1));
-    // Same layout as comments: 8px outer padding on each side,
-    // a 12px gutter, 320px inspector, and 1px preview border per side.
-    const availableWidth = 1200 - 8 * 2 - 12 - 320 - 2;
+    const availableWidth = 1200 - 320;
     expect(visualScale).toBeCloseTo(availableWidth / 1200);
-    // The painted HTML now fits fully inside the inset preview card.
-    expect(1200 * visualScale).toBeCloseTo(850);
   });
 
   it('previews text immediately and autosaves without closing or remounting the inspector', async () => {
@@ -877,84 +875,6 @@ describe('FileViewer manual edit regressions', () => {
     const payload = { content: projectFileWriteContent(savedBodies[0], source) };
     expect(payload.content).toContain('<main data-od-id="hero">Edited from panel</main>');
     expect(payload.content).not.toContain('<main data-od-id="hero">Hero</main>');
-  });
-
-  it('finishes the inline session before reloading so the refreshed preview can exit edit mode', async () => {
-    const source = '<!doctype html><html><body><main data-od-id="hero">Hero</main></body></html>';
-    const fetchMock = vi.fn(async () => new Response(source));
-    vi.stubGlobal('fetch', fetchMock);
-    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()} />);
-    await enterManualEditMode();
-    await selectManualEditTarget();
-    const frame = await previewFrame();
-    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
-    act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        data: { type: 'od-edit-text-session', id: 'hero', active: true },
-        source: frame.contentWindow,
-      }));
-    });
-
-    fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-    expect(post).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
-    expect(frame.srcdoc).toContain('data-od-reload-key="0"');
-    act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        data: { type: 'od-edit-text-session', id: 'hero', active: false, committed: true, changed: false },
-        source: frame.contentWindow,
-      }));
-    });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
-      expect.stringMatching(/\/files\/preview\.html\?cacheBust=[^&]*-1-/),
-      expect.anything(),
-    ));
-
-    post.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'Close edit panel' }));
-    await waitFor(() => expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('false'));
-    expect(post).not.toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
-  });
-
-  it.each([200, 403])('settles pending inspector edits before reloading (HTTP %i)', async (status) => {
-    const source = '<!doctype html><html><body><main data-od-id="hero">Hero</main></body></html>';
-    let resolveSave!: (response: Response) => void;
-    const pendingSave = new Promise<Response>((resolve) => { resolveSave = resolve; });
-    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      if (String(input).endsWith('/files') && init?.method === 'POST') return pendingSave;
-      return new Response(source);
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()} />);
-    await enterManualEditMode();
-    await selectManualEditTarget();
-    const fontSizeInput = await findStyleInput(FONT_SIZE_ROW);
-    vi.useFakeTimers();
-    try {
-      fireEvent.change(fontSizeInput, { target: { value: '18' } });
-      fireEvent.click(screen.getByRole('button', { name: /reload preview/i }));
-      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-      expect(fetchMock).toHaveBeenCalledWith(
-        expect.stringContaining('/files'), expect.objectContaining({ method: 'POST' }),
-      );
-      const reloaded = () => fetchMock.mock.calls.some(([input]) => /cacheBust=[^&]*-1-/.test(String(input)));
-      expect(reloaded()).toBe(false);
-      await act(async () => {
-        resolveSave(status === 200
-          ? Response.json({ file: htmlPreviewFile() })
-          : Response.json({ error: { code: 'FORBIDDEN', message: 'Save rejected.' } }, { status }));
-        await pendingSave;
-        await vi.advanceTimersByTimeAsync(0);
-      });
-      vi.useRealTimers();
-      if (status === 200) await waitFor(() => expect(reloaded()).toBe(true));
-      else expect(reloaded()).toBe(false);
-      if (status === 403) {
-        expect(screen.getByText('Could not save your changes. Try again.')).toBeTruthy();
-        expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('true');
-      }
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('keeps the preview mounted and does not save when deleting the only rendered root', async () => {

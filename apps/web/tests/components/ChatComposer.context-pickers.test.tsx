@@ -3,7 +3,8 @@
 import { $getRoot } from 'lexical';
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { createRef, useState, type ComponentProps } from 'react';
+import { createRef, useLayoutEffect, useState, type ComponentProps } from 'react';
+import { createPortal } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const trackChatPanelClickMock = vi.hoisted(() => vi.fn());
@@ -18,8 +19,10 @@ vi.mock('../../src/analytics/events', async (importOriginal) => {
 
 import { ChatComposer, STAGE_ATTACHMENT_EVENT, type ChatComposerHandle } from '../../src/components/ChatComposer';
 import { I18nProvider } from '../../src/i18n';
+import { queueLibraryAttachments } from '../../src/components/workspace-library-handoff';
+import { CollabProvider, useProjectCollabContext } from '../../src/collab/collab-context';
 import type { Locale } from '../../src/i18n/types';
-import type { AppliedPluginSnapshot, ProjectMetadata } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ProjectMetadata, WorkspaceCollabContext } from '@open-design/contracts';
 import { getComposerEditor, composerText, pressEnter, typeAndSettle, typeInComposer } from '../helpers/lexical-composer';
 
 const COMMUNITY_PLUGIN = {
@@ -126,7 +129,7 @@ const APPLY_RESULT = {
   projectMetadata: {},
 };
 
-let fetchMock: ReturnType<typeof vi.fn>;
+let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 let plugins = [COMMUNITY_PLUGIN, USER_PLUGIN];
 let skills = [SKILL];
 let servers = [MCP_SERVER];
@@ -172,6 +175,29 @@ function renderComposer(
   return options.locale
     ? render(<I18nProvider initial={options.locale}>{tree}</I18nProvider>)
     : render(tree);
+}
+
+function ScopedComposer({
+  workspaceType, isDefaultTeam, onSend, workspaceContextLoading = false, inputDisabled = false, writerAuthority = 'allowed',
+}: {
+  workspaceType: WorkspaceCollabContext['workspaceType'];
+  isDefaultTeam?: boolean;
+  onSend?: ComponentProps<typeof ChatComposer>['onSend'];
+  workspaceContextLoading?: boolean;
+  inputDisabled?: boolean;
+  writerAuthority?: ReturnType<typeof useProjectCollabContext>['writerAuthority'];
+}) {
+  const collab = useProjectCollabContext();
+  const workspaceContext = {
+    workspaceId: 'workspace-1', workspaceMemberId: 'member-1', workspaceType, isDefaultTeam,
+    role: 'owner', memberStatus: 'active', lifecycleState: 'active',
+    permissions: { canShareProjects: true, canWriteSyncedFiles: true },
+  } as WorkspaceCollabContext;
+  return (
+    <CollabProvider value={{ ...collab, workspaceContext, workspaceContextLoading, writerAuthority }}>
+      {composerElement({ inputDisabled, ...(onSend ? { onSend } : {}) })}
+    </CollabProvider>
+  );
 }
 
 // Flush the composer's lazy mount fetches (MCP servers, installed plugins,
@@ -314,6 +340,238 @@ afterEach(() => {
 });
 
 describe('ChatComposer context pickers', () => {
+  it.each([
+    { workspaceType: 'personal' },
+    { workspaceType: 'team', isDefaultTeam: true },
+  ] as const)('keeps local attachment and hides project materials in personal conversations (%j)', async (workspace) => {
+    render(<ScopedComposer {...workspace} />);
+    await flushMounts();
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    expect(screen.getByRole('menuitem', { name: 'Attach local files' })).toBeInTheDocument();
+    expect(screen.queryByTestId('composer-plus-library')).toBeNull();
+  });
+
+  it.each([
+    { workspaceContextLoading: true },
+    { inputDisabled: true, writerAuthority: 'pending' as const },
+  ])('shows project materials in the first menu render while authority settles (%j)', async (pending) => {
+    const view = render(<ScopedComposer workspaceType="team" {...pending} />);
+    await flushMounts();
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    const entry = screen.getByRole('menuitem', { name: 'Attach project materials' });
+    expect(entry).toBeDisabled();
+    fireEvent.click(entry);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/library?'))).toBe(false);
+
+    view.rerender(<ScopedComposer workspaceType="team" />);
+    expect(screen.getByRole('menuitem', { name: 'Attach project materials' })).toBe(entry);
+    expect(entry).toBeEnabled();
+  });
+
+  it('omits project materials when write access is denied', async () => {
+    render(<ScopedComposer workspaceType="team" inputDisabled writerAuthority="denied" />);
+    await flushMounts();
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    expect(screen.queryByRole('menuitem', { name: 'Attach project materials' })).toBeNull();
+  });
+
+  it('attaches files from the current project library and retries only unsuccessful selections', async () => {
+    const baseFetch = fetchMock.getMockImplementation()!;
+    const libraryUrl = '/api/hdw/api/workspaces/workspace-1/library?q=';
+    const referenceUrl = '/api/projects/project-1/library-references';
+    const first = { materialId: 'brief', path: 'Brief.md', name: 'Brief.md' };
+    const second = { materialId: 'photo', path: 'Photo.png', name: 'Photo.png' };
+    const onSend = vi.fn();
+    const requests: string[][] = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === libraryUrl) return Response.json({ items: [
+        { id: 'folder', name: 'Research', kind: 'folder', parentId: null, updatedAt: 1 },
+        { id: 'brief', name: first.name, parentId: 'reviews', kind: 'document', size: 12, updatedAt: 2, permissions: { reference: true } },
+        { id: 'photo', name: second.name, parentId: null, kind: 'image', size: 24, updatedAt: 3, permissions: { reference: true } },
+        { id: 'reviews', name: 'Reviews', kind: 'folder', parentId: 'folder', updatedAt: 1 },
+        { id: 'revision', name: 'Revision.md', parentId: null, kind: 'document', pinned: true, updatedAt: 1, permissions: { reference: true } },
+        { id: 'link', name: 'Link', kind: 'website', url: 'https://example.invalid', permissions: { reference: true } },
+        { id: 'restricted', name: 'Restricted.md', kind: 'document', permissions: { reference: false } },
+      ] });
+      if (url === referenceUrl) {
+        expect(init?.method).toBe('POST');
+        const body = JSON.parse(String(init?.body));
+        expect(body.workspaceId).toBe('workspace-1');
+        requests.push(body.itemIds);
+        return Response.json(requests.length === 1 ? {
+          references: [first], results: [{ id: 'brief', ok: true }, { id: 'photo', ok: false }],
+        } : { references: [second], results: [{ id: 'photo', ok: true }] });
+      }
+      return baseFetch(url, init);
+    });
+
+    render(<ScopedComposer workspaceType="team" onSend={onSend} />);
+    fireEvent.click(screen.getByTestId('chat-plus-trigger'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Attach project materials' }));
+    const briefName = 'Research / Reviews / Brief.md';
+    await dialog.findByRole('checkbox', { name: briefName });
+    expect(dialog.getAllByRole('checkbox').map(input => input.getAttribute('aria-label'))).toEqual([
+      'Revision.md', briefName, 'Photo.png',
+    ]);
+    const research = dialog.getByRole('button', { name: 'Collapse Research' });
+    const reviews = within(research.closest('li')!);
+    expect(reviews.getByRole('button', { name: 'Collapse Reviews' }).closest('li')).toContainElement(
+      reviews.getByRole('checkbox', { name: briefName }),
+    );
+
+    fireEvent.click(research);
+    expect(dialog.queryByRole('checkbox', { name: briefName })).toBeNull();
+    const search = dialog.getByRole('searchbox', { name: 'Search materials' });
+    fireEvent.change(search, { target: { value: 'Brief' } });
+    expect(dialog.getByRole('button', { name: 'Collapse Research' })).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Collapse Reviews' })).toBeInTheDocument();
+    expect(dialog.getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.change(search, { target: { value: '' } });
+
+    const brief = dialog.getByRole('checkbox', { name: briefName });
+    const photo = dialog.getByRole('checkbox', { name: 'Photo.png' });
+    fireEvent.click(brief);
+    fireEvent.click(photo);
+    fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('Photo.png');
+    expect(brief).not.toBeChecked();
+    expect(photo).toBeChecked();
+    fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(requests).toEqual([['brief', 'photo'], ['photo']]);
+    expect(fetchMock).toHaveBeenCalledWith(referenceUrl, expect.objectContaining({
+      headers: expect.objectContaining({
+        'x-od-workspace-id': 'workspace-1',
+        'x-od-workspace-member-id': 'member-1',
+      }),
+    }));
+    const staged = within(screen.getByTestId('staged-outside-contexts'));
+    expect(staged.getByLabelText('Remove Brief.md')).toBeInTheDocument();
+    expect(staged.getByLabelText('Remove Photo.png')).toBeInTheDocument();
+    await typeAndSettle('Use these materials');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0]?.[1]).toEqual([
+      expect.objectContaining({ path: first.path, kind: 'file' }),
+      expect.objectContaining({ path: second.path, kind: 'image' }),
+    ]);
+  });
+
+  it('keeps a removed library file excluded across sends and remounts until manually reopened', async () => {
+    const onSend = vi.fn();
+    const attachment = { path: 'Dismissed.md', name: 'Dismissed.md', kind: 'file' as const, size: 12 };
+    const props = {
+      draftStorageKey: 'od:chat-composer:draft:project-1:dismiss-library', onSend,
+      activeWorkspaceContext: { id: 'file:Dismissed.md', kind: 'file' as const, label: 'Dismissed.md', path: 'Dismissed.md' },
+    };
+    queueLibraryAttachments('project-1', 'dismiss-library', [attachment]);
+    let view = renderComposer(props);
+    fireEvent.click(await screen.findByLabelText('Remove Dismissed.md'));
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    await typeAndSettle('Hello');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[1]).toEqual([]);
+    expect(onSend.mock.calls[0]?.[3]?.context?.currentFile).toBeUndefined();
+    view.unmount();
+    view = renderComposer(props);
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    await typeAndSettle('Continue chatting');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
+    expect(onSend.mock.calls[1]?.[3]?.context?.currentFile).toBeUndefined();
+    view.rerender(composerElement({ ...props, activeWorkspaceContext: null }));
+    view.rerender(composerElement(props));
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    view.rerender(composerElement({ ...props, activeFileContextActivation: { path: 'Other.md', revision: 1 } }));
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    view.rerender(composerElement({ ...props, activeFileContextActivation: { path: 'Dismissed.md', revision: 2 } }));
+    expect(screen.getByTestId('composer-active-file').textContent).toContain('Dismissed.md');
+  });
+
+  it('preserves library attachments when the new conversation relocates its composer into a portal', async () => {
+    const attachment = { path: 'Portal brief.md', name: 'Portal brief.md', kind: 'file' as const, size: 12 };
+    const draftStorageKey = 'od:chat-composer:draft:project-1:portal-library';
+    queueLibraryAttachments('project-1', 'portal-library', [attachment]);
+    function RelocatingComposer() {
+      const [portal, setPortal] = useState(false);
+      useLayoutEffect(() => { setPortal(true); }, []);
+      const composer = composerElement({ draftStorageKey });
+      return portal ? createPortal(<div data-testid="relocated-composer">{composer}</div>, document.body) : composer;
+    }
+    render(<RelocatingComposer />);
+    await waitFor(() => expect(within(screen.getByTestId('relocated-composer')).getByTestId('staged-outside-contexts').textContent).toContain(attachment.name));
+  });
+
+  it.each(['design-files', 'file'] as const)('stages library files above the editor without duplicating the inferred %s context', async kind => {
+    const onSend = vi.fn();
+    const attachment = { path: 'Brief.md', name: 'Brief.md', kind: 'file' as const, size: 12 };
+    const draftStorageKey = 'od:chat-composer:draft:project-1:library-turn';
+    queueLibraryAttachments('project-1', 'library-turn', [attachment]);
+    renderComposer({ draftStorageKey, onSend, activeWorkspaceContext: kind === 'design-files' ? {
+      id: 'workspace:design-files', kind, label: 'Design files', tabId: '__design_files__', absolutePath: '/workspace/task',
+    } : { id: 'file:Brief.md', kind, label: 'Brief.md', path: 'Brief.md', tabId: 'Brief.md' } });
+    await waitFor(() => expect(screen.getByTestId('staged-outside-contexts').textContent).toContain('Brief.md'));
+    expect(screen.getByTestId('staged-outside-contexts').textContent).not.toContain('Design files');
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
+    await typeAndSettle('Hello');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[0]).toBe('Hello');
+    expect(onSend.mock.calls[0]?.[1]).toEqual([expect.objectContaining(attachment)]);
+    expect(onSend.mock.calls[0]?.[3]?.context?.workspaceItems ?? []).toEqual([]);
+    expect(onSend.mock.calls[0]?.[3]?.context?.currentFile).toBeUndefined();
+  });
+
+  it.each(['pointer', 'mouse'] as const)('closes the @ picker on an outside %s press without changing the draft', async (input) => {
+    const onSend = vi.fn();
+    renderComposer({ onSend });
+    await flushMounts();
+    await typeAndSettle('@deck');
+    expect(screen.getByTestId('mention-popover')).toBeInTheDocument();
+
+    // Even controls inside the composer are outside the mention surface.
+    const target = screen.getByTestId('chat-plus-trigger');
+    if (input === 'pointer') fireEvent.pointerDown(target);
+    else fireEvent.mouseDown(target);
+
+    expect(screen.queryByTestId('mention-popover')).toBeNull();
+    expect(screen.getByTestId('chat-composer-input')).toHaveAttribute('aria-expanded', 'false');
+    expect(composerText()).toBe('@deck');
+    expect(onSend).not.toHaveBeenCalled();
+
+    await typeAndSettle('@slack');
+    expect(screen.getByTestId('mention-popover')).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByTestId('mention-popover')).toBeNull();
+  });
+
+  it('keeps the @ picker interactive while editing, switching tabs and choosing a resource', async () => {
+    renderComposer();
+    await flushMounts();
+    await typeAndSettle('@');
+    const editor = screen.getByTestId('chat-composer-input');
+    fireEvent.pointerDown(editor);
+    fireEvent.mouseDown(editor);
+    const picker = screen.getByTestId('mention-popover');
+    const mcpTab = within(picker).getByRole('tab', { name: /MCP/ });
+    fireEvent.pointerDown(mcpTab);
+    fireEvent.mouseDown(mcpTab);
+    fireEvent.click(mcpTab);
+    expect(mcpTab).toHaveAttribute('aria-selected', 'true');
+    expect(picker).toBeInTheDocument();
+
+    const option = within(picker).getByRole('option', { name: /Slack MCP/ });
+    fireEvent.pointerDown(option);
+    fireEvent.mouseDown(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(composerText()).toBe('@Slack MCP '));
+    expect(screen.queryByTestId('mention-popover')).toBeNull();
+  });
+
   it.each(['+', '@'])('offers one parent Skill with three examples through project %s', async (entry) => {
     const parent = { ...SKILL, id: 'ued-requirement-analysis', name: 'ued-requirement-analysis', aggregatesExamples: true };
     const examples = ['Analysis Report', 'Dashboard Analysis Report', 'Single View Analysis Report']
@@ -505,7 +763,7 @@ describe('ChatComposer context pickers', () => {
 
     expect(screen.getByTestId('composer-active-file').textContent).toContain('index.html');
     expect(screen.getByTestId('composer-active-file').querySelector('.staged-order')).toBeNull();
-    fireEvent.click(screen.getByLabelText('Exclude current file from this message'));
+    fireEvent.click(screen.getByLabelText('Stop referencing current file'));
     await waitFor(() => expect(screen.queryByText('index.html')).toBeNull());
 
     view.rerender(composerElement({ activeWorkspaceContext: browserContext, onSend }));
@@ -649,7 +907,7 @@ describe('ChatComposer context pickers', () => {
     expect(within(picker).getByRole('tab', { name: 'MCP1' })).toBeTruthy();
     expect(within(picker).queryByRole('tab', { name: 'Connectors' })).toBeNull();
     expect(
-      within(picker).getByRole('tab', { name: 'All3' }).querySelector('.mention-tab-count')?.textContent,
+      within(picker).getByRole('tab', { name: 'All3' }).querySelector('[data-filter-count]')?.textContent,
     ).toBe('3');
     const labels = Array.from(
       picker.querySelectorAll('.mention-section-label'),
@@ -811,7 +1069,7 @@ describe('ChatComposer context pickers', () => {
 
     fireEvent.click(screen.getByTestId('working-dir-trigger'));
     expect(screen.getByTestId('working-dir-panel')).toHaveAttribute('data-placement', 'up');
-    expect(screen.getByRole('note').textContent).toMatch(/read|读取/i);
+    expect(screen.queryByRole('note')).toBeNull();
     fireEvent.click(screen.getByTestId('working-dir-clear'));
 
     await waitFor(() => {
@@ -891,7 +1149,7 @@ describe('ChatComposer context pickers', () => {
     fireEvent.click(await screen.findByTestId('composer-plus-reference-project'));
     await screen.findByText('Reference A');
     fireEvent.click(screen.getByText('Reference B'));
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(projectPatchBodies()).toHaveLength(1);
@@ -947,7 +1205,7 @@ describe('ChatComposer context pickers', () => {
     fireEvent.click(screen.getByTestId('chat-plus-trigger'));
     fireEvent.click(await screen.findByTestId('composer-plus-reference-project'));
     await screen.findByText('Reference A');
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(projectPatchBodies()).toHaveLength(1);

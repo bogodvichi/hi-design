@@ -9,6 +9,8 @@ import type {
   HdwTeamProjectRecord,
   HdwUpsertTeamProjectInput,
 } from '../../src/integrations/hdw-cloud.js';
+import { HdwCloudError } from '../../src/integrations/hdw-cloud.js';
+import type { HdwSharedWithMeProject } from '../../src/http/hdw.js';
 import type { ResourceHubPrincipal } from '../../src/collab/resource-principal.js';
 
 const PRINCIPAL: ResourceHubPrincipal = {
@@ -17,6 +19,45 @@ const PRINCIPAL: ResourceHubPrincipal = {
   role: 'member',
   lifecycleState: 'active',
 };
+
+describe('shared recipient project catalog reads', () => {
+  const share: HdwSharedWithMeProject = {
+    shareId: 'share-1', projectId: 'p1', homeWorkspaceId: 'team-1',
+    sharedByUsername: 'owner', sharedByDisplayname: 'Owner',
+    sharedAt: '2026-01-01T00:00:00.000Z',
+    resourceId: 'res-1', ownerMemberId: 'member-owner', displayName: 'Shared title',
+    syncState: 'synced', folderId: null, lastSyncedVersionId: 'v1',
+    metadata: { name: 'Shared title', updatedAt: 42, metadata: { kind: 'prototype' } },
+    access: { canView: true, canComment: true, canEdit: false, frozen: false },
+  };
+  const deniedClient = () => ({
+    getTeamProject: vi.fn(async () => { throw new HdwCloudError(403, 'RESOURCE_ACCESS_DENIED'); }),
+  }) as unknown as HdwCloudClient;
+
+  it('uses a fresh exact recipient grant when the home team catalog denies membership access', async () => {
+    const readShares = vi.fn().mockResolvedValueOnce([share]).mockResolvedValueOnce([]);
+    const catalog = createHdwHttpTeamProjectCatalog(deniedClient(), readShares);
+    expect(await catalog.get('p1', 'team-1')).toMatchObject({
+      projectId: 'p1', resourceId: 'res-1', ownerMemberId: 'member-owner',
+      name: 'Shared title', updatedAt: 42,
+    });
+    expect(await catalog.get('p1', 'team-1')).toBeNull();
+    expect(readShares).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { projectId: 'other-project' },
+    { homeWorkspaceId: 'other-team' },
+    { resourceId: null },
+    { ownerMemberId: null },
+    { access: { ...share.access, canView: false } },
+    { access: { ...share.access, frozen: true } },
+    { syncState: 'pending_upload' },
+  ])('rejects an absent or unusable exact grant: %j', async (patch) => {
+    const catalog = createHdwHttpTeamProjectCatalog(deniedClient(), async () => [{ ...share, ...patch }]);
+    expect(await catalog.get('p1', 'team-1')).toBeNull();
+  });
+});
 
 function record(overrides: Partial<HdwTeamProjectRecord> = {}): HdwTeamProjectRecord {
   return {

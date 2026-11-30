@@ -159,7 +159,7 @@ export function SkillDetailView({
               {title}
             </h1>
             {onUse ? (
-              <Button onClick={onUse} data-testid="skill-detail-use">
+              <Button variant="primary" onClick={onUse} data-testid="skill-detail-use">
                 {t('pluginCard.use')}
               </Button>
             ) : null}

@@ -4,6 +4,8 @@
 // DecompressionStream('deflate-raw'), which is available in all modern
 // browsers (Chrome 80+, Firefox 113+, Safari 16.4+).
 
+import { findSingleSkillEntry, SKILL_UPLOAD_MAX_BYTES } from '@open-design/contracts';
+
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_DIR_SIGNATURE = 0x02014b50;
 
@@ -103,15 +105,55 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
   return result;
 }
 
-/** Find and return the text content of SKILL.md inside a ZIP blob. */
+/** Find and return a Skill Markdown entry inside a ZIP blob. */
 export async function findSkillMdInZip(blob: Blob): Promise<string | null> {
-  const entries = await readZipEntries(blob);
-  for (const [name, data] of entries) {
-    if (/(^|\/)SKILL\.md$/i.test(name)) {
-      return new TextDecoder().decode(data);
-    }
+  // Read only ZIP metadata and Markdown candidates; large reference assets stay in the Blob.
+  const tail = new Uint8Array(await blob.slice(Math.max(0, blob.size - 65557)).arrayBuffer());
+  const tailView = new DataView(tail.buffer);
+  const eocd = findEocd(tail, tailView);
+  if (eocd < 0) throw new Error('Invalid ZIP: end-of-central-directory not found');
+  const count = tailView.getUint16(eocd + 10, true);
+  const size = tailView.getUint32(eocd + 12, true);
+  const start = tailView.getUint32(eocd + 16, true);
+  const directory = new Uint8Array(await blob.slice(start, start + size).arrayBuffer());
+  const view = new DataView(directory.buffer);
+  let offset = 0;
+  let totalBytes = 0;
+  const entries: { name: string; method: number; flags: number; compressedSize: number; localOffset: number }[] = [];
+  for (let i = 0; i < count; i++) {
+    if (view.getUint32(offset, true) !== CENTRAL_DIR_SIGNATURE) throw new Error('Invalid ZIP central directory');
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const name = new TextDecoder().decode(directory.subarray(offset + 46, offset + 46 + nameLength));
+    if (!name.endsWith('/')) totalBytes += view.getUint32(offset + 24, true);
+    if (totalBytes > SKILL_UPLOAD_MAX_BYTES) throw new Error('SKILL_UPLOAD_TOO_LARGE');
+    entries.push({ name, method, flags: view.getUint16(offset + 8, true), compressedSize, localOffset });
+    offset += 46 + nameLength + extraLength + commentLength;
   }
-  return null;
+  const texts = new Map<number, string>();
+  async function readMarkdown(index: number): Promise<string> {
+    const cached = texts.get(index);
+    if (cached !== undefined) return cached;
+    const entry = entries[index]!;
+    if (entry.flags & 1) throw new Error('encrypted zip entries are not supported');
+    if (entry.method !== 0 && entry.method !== 8) throw new Error('unsupported zip compression method');
+    const header = new DataView(await blob.slice(entry.localOffset, entry.localOffset + 30).arrayBuffer());
+    const dataStart = entry.localOffset + 30 + header.getUint16(26, true) + header.getUint16(28, true);
+    const data = new Uint8Array(await blob.slice(dataStart, dataStart + entry.compressedSize).arrayBuffer());
+    const text = new TextDecoder().decode(entry.method === 0 ? data : await inflateRaw(data));
+    texts.set(index, text);
+    return text;
+  }
+  const selection = await findSingleSkillEntry(entries.map(entry => entry.name), readMarkdown);
+  if (!selection.ok) {
+    if (selection.error === 'SKILL_MD_NOT_FOUND') return null;
+    throw new Error(selection.error);
+  }
+  return readMarkdown(selection.index);
 }
 
 /** Derive the skill folder name from a ZIP entry path like "my-skill/SKILL.md". */

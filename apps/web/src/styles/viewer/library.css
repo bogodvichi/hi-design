@@ -233,7 +233,7 @@
 .library-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
 }
 
 /*
@@ -701,7 +701,6 @@
 .memory-create-section {
   display: grid;
   gap: 10px;
-  padding: 14px 16px;
 }
 
 .memory-control-head {

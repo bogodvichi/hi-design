@@ -51,9 +51,10 @@ export async function exportArtifact(
     await window.webContents.executeJavaScript(
       'Promise.race([Promise.resolve(window.__odCoverReady), new Promise(resolve => setTimeout(resolve, 8000))])',
     );
-    await waitForPrintableContent(window);
-
-    if (input.format === "pdf") return await renderPdf(window, input);
+    if (input.format === "pdf") {
+      await waitForPrintableContent(window);
+      return await renderPdf(window, input);
+    }
     return await renderImage(window, input);
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error), ok: false };
@@ -85,7 +86,7 @@ async function renderImage(
   // or taking focus. A hidden viewport can otherwise retain the blank shell.
   window.setOpacity(0);
   window.showInactive();
-  await waitForPrintableContent(window);
+  await waitForPrintableContent(window, input.viewportOnly);
 
   // For a non-deck page, grow the window to the content height so capturePage
   // grabs the full scrollable page rather than just the first viewport.

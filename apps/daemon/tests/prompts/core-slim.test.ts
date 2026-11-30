@@ -343,6 +343,17 @@ describe('composeSystemPrompt — promptCoreVariant switch', () => {
 });
 
 describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
+  it('includes the comment page contract on HTML prototype runs', () => {
+    const native = composeSystemPrompt({ promptCoreVariant: 'native', htmlPrototypePages: true });
+    const slim = composeSystemPrompt({ promptCoreVariant: 'slim', executionProfile: 'filesystem' });
+    const classic = composeSystemPrompt({ promptCoreVariant: 'classic', executionProfile: 'filesystem' });
+    for (const prompt of [native, slim, classic]) {
+      expect(prompt).toContain('data-od-page-id="detail"');
+      expect(prompt).toContain('od:preview-page-change');
+      expect(prompt).toContain('window.odShowPage(pageId)');
+    }
+  });
+
   it('selects native by default while keeping legacy cores as explicit rollbacks', () => {
     expect(resolvePromptCoreVariant(undefined)).toBe('native');
     expect(resolvePromptCoreVariant('unknown')).toBe('native');
@@ -360,6 +371,51 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
       pluginBlock: 'Run the plugin pipeline.',
       activeStageBlocks: ['Run the critique stage.'],
     })).toBe('');
+  });
+
+  it('carries a reply-language preference in native mode even without a skill', () => {
+    const out = composeSystemPrompt({ promptCoreVariant: 'native', locale: 'zh-CN' });
+    expect(out).toContain("Honor the user's explicit language preference");
+    expect(out).toContain('language of the latest user message');
+    expect(out).toContain('continue in the language established by the user');
+    expect(out).toContain('interface locale (zh-CN, Simplified Chinese)');
+  });
+
+  it('asks native OpenCode runs to sync a used task list before the final reply', () => {
+    const out = composeSystemPrompt({
+      promptCoreVariant: 'native',
+      agentId: 'byok-opencode',
+      streamFormat: 'json-event-stream',
+    });
+    expect(out).toContain('If you used a task-list tool this turn');
+    expect(out).toContain('record any status changes with the same tool before your final reply');
+    expect(out).toContain('completed only when the available evidence supports it');
+    expect(out).toContain('Confirm the update succeeded');
+  });
+
+  it('keeps user-facing updates concise on native OpenCode runs', () => {
+    const out = composeSystemPrompt({
+      promptCoreVariant: 'native',
+      agentId: 'byok-opencode',
+      streamFormat: 'json-event-stream',
+      locale: 'zh-CN',
+      skillBody: '# Edit the existing prototype',
+    });
+    expect(out).toContain('Share a brief progress update only for a decision, milestone, or blocker that matters to the user.');
+    expect(out).toContain('Do not narrate routine reads, edits, commands, or checks step by step.');
+    expect(out).toContain('Keep the final reply focused on the result, relevant verification, and any remaining issues.');
+    expect(out).toContain('interface locale (zh-CN, Simplified Chinese)');
+    expect(out).toContain('# Edit the existing prototype');
+  });
+
+  it('omits tool activity instructions for plain native runs', () => {
+    const out = composeSystemPrompt({
+      promptCoreVariant: 'native',
+      locale: 'zh-CN',
+      streamFormat: 'plain',
+    });
+    expect(out).not.toContain('task-list tool');
+    expect(out).not.toContain('## User-facing updates');
   });
 
   it('injects only the selected skill body', () => {

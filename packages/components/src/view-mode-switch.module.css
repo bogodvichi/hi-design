@@ -56,13 +56,14 @@
 
 .icon {
   display: inline-flex;
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
 }
 
-.icon > svg { width: 14px; height: 14px; }
+.icon > svg { width: 16px; height: 16px; }
 .label { white-space: nowrap; }
+.switch[data-icon-only='true'] .option { padding-inline: 7px; }
 
 @container (max-width: 720px) {
   .switch[data-collapse-labels='true'] .option { padding-inline: 7px; }

@@ -8,21 +8,27 @@ import { CustomSelect } from './CustomSelect';
 import { exportProjectAsAxureZip } from '../runtime/axure-export';
 import { exportProjectAsHtmlReviewZip } from '../runtime/uedro-html-review-export';
 import { getProject } from '../state/projects';
-import { getStoredUserInfo } from '../auth/auth';
+import { getStoredUserInfo, getStoredUsername } from '../auth/auth';
+import { randomUUID } from '../utils/uuid';
 import { openExternalUrl } from '../providers/registry';
 import { HTML_REVIEW_TYPE, buildHtmlReviewUrl, buildManuscriptPreviewUrl } from './reviewMeta';
 import { resolveUedroLaunchUrl } from './uedroLaunch';
-import type { WorkspaceCollabContext } from '@open-design/contracts';
+import {
+  isWorkspaceOverviewReviewType, overviewReviewMatchesFile, overviewReviewUsesSingleFile, workspaceOverviewReviewApiPath,
+  type WorkspaceCollabContext, type WorkspaceOverviewResponse, type WorkspaceOverviewReviewRequest,
+} from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { projectWorkspaceContext } from '../collab/useProjectWorkspaceScope';
 import { PersonPicker, type Person } from './PersonPicker';
 import { DEFAULT_HTML_REVIEW_H5_SIZE, HTML_REVIEW_H5_SIZES, appendHtmlReviewUploadFields, type HtmlReviewCarrierType } from './uedroHtmlUpload';
+import { loadOverview } from './workspace-overview-api';
 
 /**
  * 发起评审 Modal：在羽点（uedro）上发起一条真实评审。
  *
  * 对齐羽点原站"发起评审"表单，支持两种评审类型：
  *   - 项目评审（reviewModel=1）：选项目 → 选评审名称模板 → 子类型 → 人员 → 上传稿件 → 提交
+ *   - IRDMS 项目总览评审：按关联编号选中项目，手动输入评审名称
  *   - 部门评审（reviewModel=2）：直接输入评审名称 → 子类型 → 人员 → 上传稿件 → 提交
  *
  * 数据流（全部走 daemon 透传路由，见 apps/daemon/src/routes/hik/_routes/uedro.ts）：
@@ -102,6 +108,17 @@ interface Project {
   [k: string]: any;
 }
 
+async function searchReviewProjects(query: string, signal?: AbortSignal): Promise<Project[]> {
+  const response = await fetch('/api/hik/uedro/projectList', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projNumOrName: query, processType: 1, pageNo: 1, pageSize: 10 }),
+    signal,
+  });
+  const result = await response.json().catch(() => null);
+  return Array.isArray(result?.data?.list) ? result.data.list : [];
+}
+
 /** 评审稿上传响应 data：{manuscriptId,url,compressUrl,staticTempFileDir,menInfo,reviewType}。 */
 interface UploadInfo {
   manuscriptId: string;
@@ -153,12 +170,14 @@ export function ReviewAddModal({
   projectId,
   entryFile,
   workspaceContext,
+  overviewWorkspaceId,
 }: {
   open: boolean;
   onClose: () => void;
   projectId?: string;
   entryFile?: string | null;
   workspaceContext?: WorkspaceCollabContext | null;
+  overviewWorkspaceId?: string;
 }) {
   // ── 表单状态 ──
   // 评审模式：新建评审 / 更新评审稿 / 更新评审信息。
@@ -189,14 +208,22 @@ export function ReviewAddModal({
   const rawEndtimeRef = useRef('');
   // 是否正在探测项目绑定的评审单（探测期间禁用模式切换）。
   const [probing, setProbing] = useState(false);
-  const [reviewModel, setReviewModel] = useState<1 | 2>(2); // 1 项目 / 2 部门，默认部门评审
-  // 项目模式：选中的项目 + 评审名称模板列表
-  const [project, setProject] = useState<Project | null>(null);
+  const isIrdmsOverview = overviewWorkspaceId !== undefined
+    && workspaceContext?.workspaceId === overviewWorkspaceId
+    && workspaceContext.workspaceKind === 'irdms';
+  const irdmsProjectNumber = isIrdmsOverview ? workspaceContext.irdmsProjectId?.trim() : undefined;
+  const defaultReviewModel = isIrdmsOverview ? 1 : 2;
+  const [reviewModel, setReviewModel] = useState<1 | 2>(defaultReviewModel);
+  const usesReviewTemplate = reviewModel === 1;
+  const [linkedProject, setLinkedProject] = useState<Project | null>(null);
+  // null 表示用户清空了项目，undefined 表示可使用关联项目。
+  const [chosenProject, setChosenProject] = useState<Project | null>();
+  const defaultProject = linkedProject?.projNum === irdmsProjectNumber ? linkedProject : null;
+  const project = chosenProject === undefined ? defaultProject : chosenProject;
   const [reviewTemplates, setReviewTemplates] = useState<any[]>([]);
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
-  // 部门模式：自由输入评审名称
-  const [deptReviewName, setDeptReviewName] = useState('');
-  const [subtype, setSubtype] = useState('1'); // select2，默认交互评审
+  const [reviewNameText, setReviewNameText] = useState('');
+  const [subtype, setSubtype] = useState('1');
   const [carrierType, setCarrierType] = useState<HtmlReviewCarrierType>('web');
   const [h5Size, setH5Size] = useState(DEFAULT_HTML_REVIEW_H5_SIZE);
   const [endtime, setEndtime] = useState(''); // datetime-local 值
@@ -212,6 +239,21 @@ export function ReviewAddModal({
   const [uploading, setUploading] = useState(false);
   // 评审稿来源：'project' 根据类型导出项目 ZIP（HTML 或 Axure） / 'upload' 手动上传
   const [manuscriptSource, setManuscriptSource] = useState<'project' | 'upload'>('project');
+  const overviewReviewType = overviewWorkspaceId && isWorkspaceOverviewReviewType(subtype) ? subtype : undefined;
+  const needsOverviewFile = Boolean(overviewReviewType && overviewReviewUsesSingleFile(overviewReviewType));
+  const [overviewFiles, setOverviewFiles] = useState<WorkspaceOverviewResponse | null>(null);
+  const [selectedOverviewFile, setSelectedOverviewFile] = useState('');
+  const [loadingOverviewFiles, setLoadingOverviewFiles] = useState(false);
+  const overviewFileOptions = useMemo(() => {
+    if (!needsOverviewFile || !overviewReviewType || !overviewFiles) return [];
+    const sources = new Map(overviewFiles.sources.map(source => [source.id, source]));
+    return overviewFiles.items.flatMap(item => {
+      const source = item.kind === 'reference' ? sources.get(item.sourceId) : undefined;
+      return source && overviewReviewMatchesFile(overviewReviewType, source.path)
+        ? [{ id: item.id, name: item.name, path: source.path }] : [];
+    });
+  }, [needsOverviewFile, overviewReviewType, overviewFiles]);
+  const overviewReferenceId = overviewFileOptions.length === 1 ? overviewFileOptions[0]?.id : selectedOverviewFile;
   // 当前 open-design 项目名称（用于"来自当前项目"时显示 zip 文件名）
   const [odProjectName, setOdProjectName] = useState('');
   // 从当前项目打包 ZIP 并上传中
@@ -249,6 +291,33 @@ export function ReviewAddModal({
   }
 
   const aliveRef = useRef(true);
+  const overviewSubmitting = useRef(false);
+
+  useEffect(() => {
+    if (!open || !overviewWorkspaceId || !needsOverviewFile) return;
+    const request = new AbortController();
+    setOverviewFiles(null);
+    setLoadingOverviewFiles(true);
+    void loadOverview(overviewWorkspaceId, request.signal)
+      .then(data => { if (!request.signal.aborted) setOverviewFiles(data); })
+      .catch(() => {})
+      .finally(() => { if (!request.signal.aborted) setLoadingOverviewFiles(false); });
+    return () => request.abort();
+  }, [open, overviewWorkspaceId, needsOverviewFile]);
+
+  useEffect(() => {
+    if (!open || !irdmsProjectNumber) return;
+    const request = new AbortController();
+    void searchReviewProjects(irdmsProjectNumber, request.signal)
+      .then((projects) => {
+        if (request.signal.aborted) return;
+        setLinkedProject(projects.find((item) => item?.projNum === irdmsProjectNumber && item.projName) ?? null);
+      })
+      .catch(() => {
+        // 查询失败时可手动选择羽点项目。
+      });
+    return () => request.abort();
+  }, [open, irdmsProjectNumber]);
 
   // 默认结束时间：今 + 2 天 23:59:59（对齐原站 getEndDate(2)）。
   // 用 datetime-local 的 `YYYY-MM-DDTHH:mm` 格式。
@@ -330,7 +399,7 @@ export function ReviewAddModal({
         setReviewClosed(false);
         setHasExistingReview(true);
         // 主数据能回填的基础字段：名称 / 类型 / 截止时间 / 备注。
-        if (typeof one.reviewName === 'string') setDeptReviewName(one.reviewName);
+        if (typeof one.reviewName === 'string') setReviewNameText(one.reviewName);
         if (one.reviewType != null && String(one.reviewType)) {
           setExistingReviewType(String(one.reviewType));
         }
@@ -376,7 +445,7 @@ export function ReviewAddModal({
             const d = repJson.data;
             infoLoaded = true;
             rawEndtimeRef.current = d.preReviewEndTime ?? rawEndtimeRef.current;
-            if (typeof d.reviewName === 'string' && d.reviewName) setDeptReviewName(d.reviewName);
+            if (typeof d.reviewName === 'string' && d.reviewName) setReviewNameText(d.reviewName);
             if (d.reviewType != null && String(d.reviewType)) {
               setExistingReviewType(String(d.reviewType));
             }
@@ -481,12 +550,14 @@ export function ReviewAddModal({
       setReUploadInfo(null);
       rawEndtimeRef.current = '';
       setProbing(false);
-      setReviewModel(2);
-      setProject(null);
+      setReviewModel(defaultReviewModel);
+      setChosenProject(undefined);
+      setLinkedProject(null);
       setReviewTemplates([]);
       setSelectedTemplate(null);
-      setDeptReviewName('');
+      setReviewNameText('');
       setSubtype('1');
+      setSelectedOverviewFile('');
       setCarrierType('web');
       setH5Size(DEFAULT_HTML_REVIEW_H5_SIZE);
       setEndtime('');
@@ -506,7 +577,7 @@ export function ReviewAddModal({
 
       setFieldErrors({});
     }
-  }, [open]);
+  }, [open, overviewWorkspaceId, defaultReviewModel]);
 
   // Esc 关闭。
   useEffect(() => {
@@ -514,21 +585,20 @@ export function ReviewAddModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        if (!overviewSubmitting.current) onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  /** 评审名称：项目模式取模板的 reviewname_cn，部门模式取自由输入。 */
   const reviewNameForSubmit = useMemo(() => {
-    if (reviewModel === 1) {
+    if (usesReviewTemplate) {
       // 原站提交的是 JSON.stringify(模板对象) —— 对齐原站 select3 的 value。
       return selectedTemplate ? JSON.stringify(selectedTemplate) : '';
     }
-    return deptReviewName;
-  }, [reviewModel, selectedTemplate, deptReviewName]);
+    return reviewNameText;
+  }, [usesReviewTemplate, selectedTemplate, reviewNameText]);
 
   /** 是否处于任一"更新"模式（更新模式下基础字段全部禁用）。 */
   const isUpdate = mode !== 'create';
@@ -555,45 +625,39 @@ export function ReviewAddModal({
     return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:59`;
   }, [endtime]);
 
-  /** 拉项目对应的评审名称模板（项目模式选中项目后触发）。 */
-  async function loadReviewTemplates(projNum: string) {
-    if (!projNum) {
-      setReviewTemplates([]);
-      setSelectedTemplate(null);
-      return;
-    }
-    try {
-      const resp = await fetch('/api/hik/uedro/reviewName', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId: projNum }),
-      });
-      const j = await resp.json().catch(() => null);
-      if (!aliveRef.current) return;
-      if (!resp.ok || !j?.ok) {
-        setReviewTemplates([]);
-        setSelectedTemplate(null);
-        notifyToast({ message: userFacingError(j?.error, t, 'feedback.reviewInfoFailed'), tone: 'error' });
-        return;
-      }
-      // 上游 data 是 JSON 串（"[{...}]" 或 "[null]"），解析成数组。
-      const raw = typeof j.data === 'string' ? j.data : JSON.stringify(j.data ?? []);
-      let arr: any[] = [];
+  const templateProjectNumber = open && !isUpdate && usesReviewTemplate ? project?.projNum : undefined;
+  useEffect(() => {
+    setReviewTemplates([]);
+    setSelectedTemplate(null);
+    if (!templateProjectNumber) return;
+    const request = new AbortController();
+    async function loadReviewTemplates() {
       try {
-        arr = JSON.parse(raw);
-      } catch {
-        arr = [];
+        const resp = await fetch('/api/hik/uedro/reviewName', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ projectId: templateProjectNumber }),
+          signal: request.signal,
+        });
+        const j = await resp.json().catch(() => null);
+        if (request.signal.aborted) return;
+        if (!resp.ok || !j?.ok) {
+          notifyToast({ message: userFacingError(j?.error, t, 'feedback.reviewInfoFailed'), tone: 'error' });
+          return;
+        }
+        const templates: unknown = typeof j.data === 'string' ? JSON.parse(j.data) : j.data;
+        const valid = Array.isArray(templates) ? templates.filter(x => x && typeof x === 'object') : [];
+        setReviewTemplates(valid);
+        if (!isIrdmsOverview) setSelectedTemplate(valid[0] ?? null);
+        if (!valid.length) setError('该项目没有可用的评审名称模板');
+      } catch (err: unknown) {
+        if (request.signal.aborted) return;
+        notifyToast({ message: userFacingError(err, t, 'feedback.loadReviewFailed'), tone: 'error' });
       }
-      const valid = arr.filter((x) => x && typeof x === 'object');
-      setReviewTemplates(valid);
-      setSelectedTemplate(valid[0] ?? null);
-      if (!valid.length) setError('该项目没有可用的评审名称模板');
-    } catch (err: any) {
-      if (!aliveRef.current) return;
-      notifyToast({ message: userFacingError(err, t, 'feedback.loadReviewFailed'), tone: 'error' });
-      setReviewTemplates([]);
     }
-  }
+    void loadReviewTemplates();
+    return () => request.abort();
+  }, [templateProjectNumber, isIrdmsOverview, t]);
 
   /** 上传评审稿：multipart/form-data，字段 file + excelJson（固定空串）。 */
   /** 当前项目 ZIP 文件名：按选中类型生成 HTML 资源包或 Axure 交互稿。 */
@@ -751,14 +815,14 @@ export function ReviewAddModal({
         remoteSaved,
         message: localSaved
           ? '评审单已绑定到本地，但云端同步失败，请重试'
-          : '评审单与项目的绑定保存失败，请重试',
+          : '评审单与任务的绑定保存失败，请重试',
       };
     } catch {
       return {
         ok: false,
         localSaved: false,
         remoteSaved: null,
-        message: '评审单与项目的绑定保存失败，请重试',
+        message: '评审单与任务的绑定保存失败，请重试',
       };
     }
   }
@@ -779,6 +843,7 @@ export function ReviewAddModal({
 
   /** 提交评审。 */
   async function handleSubmit() {
+    if (overviewSubmitting.current) return;
     setError(null);
 
     // ── 更新评审信息：走 reviewEdit，只改核心评委/团队评委/备注/抄送。──
@@ -850,7 +915,7 @@ export function ReviewAddModal({
         let finalManuscriptId = reUploadInfo?.manuscriptId || currentManuscriptId;
         if (manuscriptSource === 'project') {
           if (!projectId) {
-            setFieldErrors({ upload: '无法获取当前项目' });
+            setFieldErrors({ upload: '无法获取当前任务' });
             return;
           }
           setExporting(true);
@@ -931,7 +996,7 @@ export function ReviewAddModal({
       errs.project = '请选择项目';
     }
     if (!reviewNameForSubmit) {
-      errs.reviewName = reviewModel === 1 ? '请选择评审名称' : '请输入评审名称';
+      errs.reviewName = usesReviewTemplate ? '请选择评审名称' : '请输入评审名称';
     }
     if (!endtime) {
       errs.endtime = '请选择结束时间';
@@ -948,6 +1013,9 @@ export function ReviewAddModal({
     // "来自当前项目"时评审稿在提交时自动生成，无需校验；仅"上传"模式校验。
     if (manuscriptSource === 'upload' && !uploadInfo?.manuscriptId) {
       errs.upload = '请上传评审稿';
+    }
+    if (needsOverviewFile && overviewFileOptions.length > 1 && !overviewReferenceId) {
+      errs.upload = t('workspaceOverview.selectSource');
     }
     if (Object.keys(errs).length) {
       setFieldErrors(errs);
@@ -972,6 +1040,46 @@ export function ReviewAddModal({
       return;
     }
 
+    if (overviewWorkspaceId && overviewReviewType) {
+      overviewSubmitting.current = true;
+      setSubmitting(true);
+      setFieldErrors({});
+      try {
+        const scope = [getStoredUsername(), overviewWorkspaceId];
+        if (overviewReviewType !== HTML_REVIEW_TYPE) scope.push(overviewReviewType, overviewReferenceId || '');
+        const key = `overview-review:${JSON.stringify(scope)}`;
+        const requestId = localStorage.getItem(key) ?? randomUUID();
+        localStorage.setItem(key, requestId);
+        const body: WorkspaceOverviewReviewRequest = {
+          requestId, reviewType: overviewReviewType,
+          ...(overviewReferenceId ? { referenceId: overviewReferenceId } : {}),
+          reviewName: reviewNameForSubmit, description: content, preReviewEndTime: endtimeForSubmit,
+          reviewerMain: mainjudge, author, reviewers: judgelist, coreReviewers, copyPersons: addPersonList,
+          reviewModel, carrierType, h5Size,
+          ...(reviewModel === 1 && project ? {
+            projectId: project.projNum, projManager: project.projManager ?? '', projName: project.projName,
+          } : {}),
+        };
+        const response = await fetch(workspaceOverviewReviewApiPath(overviewWorkspaceId), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.ok || !result.data?.manuscriptId) {
+          if (aliveRef.current) setFieldErrors({ upload: typeof result?.msg === 'string'
+            ? result.msg : userFacingError(result?.error, t, 'feedback.saveFailed') });
+          return;
+        }
+        if (localStorage.getItem(key) === requestId) localStorage.removeItem(key);
+        if (aliveRef.current) await finishCreatedReview(result.data.manuscriptId, overviewReviewType);
+      } catch (error) {
+        if (aliveRef.current) setFieldErrors({ upload: userFacingError(error, t, 'feedback.saveFailed') });
+      } finally {
+        overviewSubmitting.current = false;
+        if (aliveRef.current) setSubmitting(false);
+      }
+      return;
+    }
+
     // 解析最终 manuscriptId：
     // - "上传"模式：直接用已有 uploadInfo。
     // - "来自当前项目"模式：HTML 评审导出 HTML 资源 ZIP，其它类型保留 Axure 导出。
@@ -979,7 +1087,7 @@ export function ReviewAddModal({
     let manuscriptId = uploadInfo?.manuscriptId ?? '';
     if (manuscriptSource === 'project') {
       if (!projectId) {
-        setFieldErrors({ upload: '无法获取当前项目' });
+        setFieldErrors({ upload: '无法获取当前任务' });
         setSubmitting(false);
         return;
       }
@@ -1086,7 +1194,7 @@ export function ReviewAddModal({
             : '';
       if (projectId && !createdReviewId) {
         notifyToast({
-          message: '评审已创建，但没取到评审 id，未能与项目绑定',
+          message: '评审已创建，但没取到评审 id，未能与任务绑定',
           tone: 'error',
         });
       }
@@ -1118,10 +1226,10 @@ export function ReviewAddModal({
   /** 切换评审类型时重置项目相关状态。 */
   function switchModel(m: 1 | 2) {
     setReviewModel(m);
-    setProject(null);
+    setChosenProject(undefined);
     setReviewTemplates([]);
     setSelectedTemplate(null);
-    setDeptReviewName('');
+    setReviewNameText('');
     setError(null);
   }
 
@@ -1137,6 +1245,13 @@ export function ReviewAddModal({
   }
 
   if (!open || typeof document === 'undefined') return null;
+
+  const preparingOverviewReview = submitting && mode === 'create' && Boolean(overviewReviewType);
+  const loadingLabel = exporting ? '生成评审稿中…' : submitting
+    ? (preparingOverviewReview ? t('workspaceOverview.reviewPreparing') : '提交中…')
+    : '正在校验评审单…';
+  const showReviewDownloadHint = preparingOverviewReview
+    && (overviewReviewType === '1' || overviewReviewType === HTML_REVIEW_TYPE);
 
   return createPortal(
     <div data-dialog-backdrop=""
@@ -1155,6 +1270,7 @@ export function ReviewAddModal({
            type="button"
            className={styles.closeBtn}
            onClick={onClose}
+           disabled={Boolean(overviewWorkspaceId && submitting)}
            aria-label="关闭"
          >
            ✕
@@ -1164,11 +1280,11 @@ export function ReviewAddModal({
        <div data-dialog-part="body" className={styles.body}>
          <div className={styles.formColumns}>
            <section className={styles.formColumn} aria-label="评审信息">
-             <div data-dialog-field="" className={styles.item}>
+             {!overviewWorkspaceId && <div data-dialog-field="" className={styles.item}>
                <label data-dialog-part="label" className={`${styles.itemLabel} ${styles.modeLabel}`}>
                  评审模式 <span className={styles.req}>*</span>
                  {!reviewClosed && !hasExistingReview ? (
-                   <span className={styles.itemHint}>当前项目还没有评审单，只能新建评审</span>
+                   <span className={styles.itemHint}>当前任务还没有评审单，只能新建评审</span>
                  ) : null}
                </label>
                <div className={styles.itemControl}>
@@ -1217,7 +1333,7 @@ export function ReviewAddModal({
                    </span>
                  ) : null}
                </div>
-             </div>
+             </div>}
              {isUpdate ? (
                <>
                  {/* 更新模式：评审类型（项目/部门）与项目名称只读，提交时原样保留。 */}
@@ -1276,7 +1392,7 @@ export function ReviewAddModal({
                        <input
                          data-dialog-control=""
                          className={styles.input}
-                         value={deptReviewName}
+                         value={reviewNameText}
                          disabled
                          readOnly
                        />
@@ -1325,104 +1441,83 @@ export function ReviewAddModal({
                  </div>
 
                  {reviewModel === 1 ? (
-                   <>
-                     <div data-dialog-field="" className={styles.item}>
-                       <label data-dialog-part="label" className={styles.itemLabel}>
-                         项目名称 <span className={styles.req}>*</span>
-                       </label>
-                       <div className={styles.itemControl}>
-                         <ProjectPicker
-                           value={project}
-                           onChange={(p) => {
-                             setProject(p);
-                             clearFieldError('project');
-                             setSelectedTemplate(null);
-                             setReviewTemplates([]);
-                             if (p?.projNum) void loadReviewTemplates(p.projNum);
-                           }}
-                         />
-                         <span className={styles.itemError}>{fieldErrors.project || ''}</span>
-                       </div>
-                     </div>
-                     <div data-dialog-field="" className={styles.item}>
-                       <label data-dialog-part="label" className={styles.itemLabel}>
-                         评审名称 <span className={styles.req}>*</span>
-                       </label>
-                       <div className={styles.itemControl}>
-                         <div className={styles.inlineRow}>
-                           <select
-                             className={`${styles.select} ${!selectedTemplate ? styles.emptySelect : ''}`}
-                             value={selectedTemplate ? JSON.stringify(selectedTemplate) : ''}
-                             onChange={(e) => {
-                               const v = e.target.value;
-                               setSelectedTemplate(v ? JSON.parse(v) : null);
-                               clearFieldError('reviewName');
-                             }}
-                             disabled={!reviewTemplates.length}
-                           >
-                             {!reviewTemplates.length ? (
-                               <option value="">{project ? '无可用评审名称' : '请先选择项目'}</option>
-                             ) : (
-                               <>
-                                 <option value="">请选择评审名称</option>
-                                 {reviewTemplates.map((t, i) => (
-                                   <option key={i} value={JSON.stringify(t)}>
-                                     {t.reviewname_cn ?? t.reviewname ?? `模板 ${i + 1}`}
-                                   </option>
-                                 ))}
-                               </>
-                             )}
-                           </select>
-                           <CustomSelect
-                             className={styles.subtypeInline}
-                             triggerClassName={styles.subtypeTrigger}
-                             value={subtype}
-                             options={REVIEW_SUBTYPES}
-                             ariaLabel="评审子类型"
-                             onChange={(value) => {
-                               switchSubtype(value);
-                               clearFieldError('upload');
-                             }}
-                           />
-                         </div>
-                         <span className={styles.itemError}>{fieldErrors.reviewName || ''}</span>
-                       </div>
-                     </div>
-                   </>
-                 ) : (
                    <div data-dialog-field="" className={styles.item}>
                      <label data-dialog-part="label" className={styles.itemLabel}>
-                       评审名称 <span className={styles.req}>*</span>
+                       项目名称 <span className={styles.req}>*</span>
                      </label>
                      <div className={styles.itemControl}>
-                       <div className={styles.inlineRow}>
+                       <ProjectPicker
+                         value={project}
+                         onChange={(p) => {
+                           setChosenProject(p);
+                           clearFieldError('project');
+                         }}
+                       />
+                       <span className={styles.itemError}>{fieldErrors.project || ''}</span>
+                     </div>
+                   </div>
+                 ) : null}
+                 <div data-dialog-field="" className={styles.item}>
+                   <label data-dialog-part="label" className={styles.itemLabel}>
+                     评审名称 <span className={styles.req}>*</span>
+                   </label>
+                   <div className={styles.itemControl}>
+                     <div className={styles.inlineRow}>
+                       {usesReviewTemplate ? (
+                         <select
+                           aria-label="评审名称"
+                           className={`${styles.select} ${!selectedTemplate ? styles.emptySelect : ''}`}
+                           value={selectedTemplate ? JSON.stringify(selectedTemplate) : ''}
+                           onChange={(e) => {
+                             const v = e.target.value;
+                             setSelectedTemplate(v ? JSON.parse(v) : null);
+                             clearFieldError('reviewName');
+                           }}
+                           disabled={!reviewTemplates.length}
+                         >
+                           {!reviewTemplates.length ? (
+                             <option value="">{project ? '无可用评审名称' : '请先选择项目'}</option>
+                           ) : (
+                             <>
+                               <option value="">请选择评审名称</option>
+                               {reviewTemplates.map((t, i) => (
+                                 <option key={i} value={JSON.stringify(t)}>
+                                   {t.reviewname_cn ?? t.reviewname ?? `模板 ${i + 1}`}
+                                 </option>
+                               ))}
+                             </>
+                           )}
+                         </select>
+                       ) : (
                          <input
                            data-dialog-control=""
                            className={styles.input}
                            placeholder="请输入评审名称"
-                           value={deptReviewName}
+                           value={reviewNameText}
                            onChange={(e) => {
-                             setDeptReviewName(e.target.value);
+                             setReviewNameText(e.target.value);
                              clearFieldError('reviewName');
                            }}
                            maxLength={32}
                          />
-                         <CustomSelect
-                           className={styles.subtypeInline}
-                           triggerClassName={styles.subtypeTrigger}
-                           value={subtype}
-                           options={REVIEW_SUBTYPES}
-                           ariaLabel="评审子类型"
-                           onChange={(value) => {
-                             switchSubtype(value);
-                             clearFieldError('upload');
-                           }}
-                         />
-                       </div>
-                       <span className={styles.itemError}>{fieldErrors.reviewName || ''}</span>
+                       )}
+                       <CustomSelect
+                         className={styles.subtypeInline}
+                         triggerClassName={styles.subtypeTrigger}
+                         value={subtype}
+                         options={REVIEW_SUBTYPES}
+                         disabled={submitting || uploading}
+                         ariaLabel="评审子类型"
+                         onChange={(value) => {
+                           switchSubtype(value);
+                           setSelectedOverviewFile('');
+                           clearFieldError('upload');
+                         }}
+                       />
                      </div>
+                     <span className={styles.itemError}>{fieldErrors.reviewName || ''}</span>
                    </div>
-                 )}
+                 </div>
                </>
              )}
 
@@ -1463,7 +1558,7 @@ export function ReviewAddModal({
                  <div className={styles.itemControl}>
                    <div className={styles.uploadArea}>
                      {/* 评审稿来源切换：来自当前项目 / 上传 */}
-                     <div className={styles.sourceToggle} role="group" aria-label="评审稿选择">
+                     {!overviewWorkspaceId && <div className={styles.sourceToggle} role="group" aria-label="评审稿选择">
                        <button
                          type="button"
                          aria-pressed={manuscriptSource === 'project'}
@@ -1473,7 +1568,7 @@ export function ReviewAddModal({
                            clearFieldError('upload');
                          }}
                        >
-                         来自当前项目
+                         来自当前任务
                        </button>
                        <button
                          type="button"
@@ -1486,10 +1581,30 @@ export function ReviewAddModal({
                        >
                          上传
                        </button>
-                     </div>
+                     </div>}
                      {manuscriptSource === 'project' ? (
                        <div className={styles.uploadFileRow}>
-                         <span className={styles.uploadFileName}>{projectZipName}</span>
+                         {overviewFileOptions.length > 1 ? (
+                           <select
+                             aria-label={t('workspaceOverview.selectSource')}
+                             className={styles.select}
+                             value={selectedOverviewFile}
+                             disabled={submitting}
+                             onChange={(event) => {
+                               setSelectedOverviewFile(event.target.value);
+                               clearFieldError('upload');
+                             }}
+                           >
+                             <option value="">{t('workspaceOverview.selectSource')}</option>
+                             {overviewFileOptions.map(file => (
+                               <option key={file.id} value={file.id}>{file.name} · {file.path}</option>
+                             ))}
+                           </select>
+                         ) : (
+                           <span className={styles.uploadFileName}>
+                             {overviewWorkspaceId ? overviewFileOptions[0]?.name ?? t('workspaceOverview.reviewArchive') : projectZipName}
+                           </span>
+                         )}
                          {exporting ? <span className={styles.acSpinner} /> : null}
                        </div>
                      ) : (
@@ -1504,7 +1619,19 @@ export function ReviewAddModal({
                        />
                      )}
                    </div>
-                   <span className={styles.itemError}>{fieldErrors.upload || ''}</span>
+                   <span
+                     className={`${styles.itemError} ${styles.uploadError}${fieldErrors.upload ? ' od-tooltip' : ''}`}
+                     role={fieldErrors.upload ? 'alert' : undefined}
+                     data-tooltip-align="start"
+                     onPointerOverCapture={event => {
+                       const label = event.currentTarget;
+                       if (fieldErrors.upload && label.scrollWidth > label.clientWidth) {
+                         label.dataset.tooltip = fieldErrors.upload;
+                       } else {
+                         delete label.dataset.tooltip;
+                       }
+                     }}
+                   >{fieldErrors.upload || ''}</span>
                  </div>
                </div>
              ) : null}
@@ -1711,18 +1838,19 @@ export function ReviewAddModal({
              type="button"
              className={`${styles.btn} ${styles.btnPrimary}`}
              onClick={() => void handleSubmit()}
-             disabled={submitting || uploading}
+             disabled={submitting || uploading || (needsOverviewFile && loadingOverviewFiles)}
            >
-             {exporting ? '生成评审稿中…' : submitting ? '提交中…' : '确定'}
+             {exporting || submitting ? loadingLabel : '确定'}
            </button>
          </div>
        </div>
        {(submitting || exporting || probing) && (
-         <div className={styles.loadingOverlay}>
+         <div className={styles.loadingOverlay} role="status">
            <span className={styles.loadingSpinner} />
-           <span className={styles.loadingText}>
-             {exporting ? '生成评审稿中…' : submitting ? '提交中…' : '正在校验评审单…'}
-           </span>
+           <div className={styles.loadingText}>
+             {loadingLabel}
+             {showReviewDownloadHint && <span className={styles.loadingHint}>{t('workspaceOverview.reviewDownloadHint')}</span>}
+           </div>
          </div>
        )}
      </div>
@@ -1770,15 +1898,9 @@ function ProjectPicker({
     }
     const reqId = ++reqIdRef.current;
     setLoading(true);
-    fetch('/api/hik/uedro/projectList', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projNumOrName: debounced, processType: 1, pageNo: 1, pageSize: 10 }),
-    })
-      .then((r) => r.json().catch(() => null))
-      .then((j) => {
+    searchReviewProjects(debounced)
+      .then((list) => {
         if (!aliveRef.current || reqId !== reqIdRef.current) return;
-        const list: Project[] = Array.isArray(j?.data?.list) ? j.data.list : [];
         setResults(list);
         setActiveIdx(0);
         setOpen(true);
@@ -1825,7 +1947,7 @@ function ProjectPicker({
         value={display}
         onChange={(e) => {
           setQuery(e.target.value);
-          if (value) onChange(null);
+          if (value || !query) onChange(null);
         }}
         onFocus={() => {
           setFocused(true);

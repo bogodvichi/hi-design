@@ -12,7 +12,7 @@ import { AddMcpDialog } from './AddMcpDialog';
 import { CloudSkillList } from './CloudSkillList';
 import { CloudMcpList } from './CloudMcpList';
 import { createPortal } from 'react-dom';
-import type { WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { WorkspaceCollabContext } from '@open-design/contracts';
 import {
   DialogHeader,
   DialogBody,
@@ -39,8 +39,6 @@ import { projectCollectionTitleHint } from './project-collection-context';
 import { useT } from '../i18n';
 import { localProjectCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import styles from './TeamSpaceView.module.css';
-
-const FOLDER_CONTEXT_KEY = 'od:home-folder-context';
 
 interface PersonalFolderItem {
   folderId: string;
@@ -710,6 +708,7 @@ function handleFolderClick(folder: PersonalFolderItem) {
 
 export function PersonalAllView({
   tab,
+  onCreateTask,
   designSystems = [],
   onOpenProject,
   onDeleteProject,
@@ -718,6 +717,7 @@ export function PersonalAllView({
   onCopyProject,
 }: {
   tab?: string;
+  onCreateTask?: () => void;
   designSystems?: DesignSystemSummary[];
   onOpenProject: (
     id: string,
@@ -732,9 +732,9 @@ export function PersonalAllView({
 const t = useT();
 type ScopeTab = 'projects' | 'skill' | 'mcp';
 const TABS: { id: ScopeTab; icon: string; labelKey: string }[] = [
-  { id: 'projects', icon: 'folder', labelKey: 'personalScope.tabProjects' },
+  { id: 'projects', icon: 'quill-pen-ai', labelKey: 'personalScope.tabProjects' },
   { id: 'skill', icon: 'sparkles', labelKey: 'personalScope.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'personalScope.tabMcp' },
+  { id: 'mcp', icon: 'link', labelKey: 'personalScope.tabMcp' },
 ];
 const routeTab = tab === 'skill' || tab === 'mcp' ? tab : 'projects';
 const [activeTab, setActiveTab] = useState<ScopeTab>(routeTab);
@@ -794,13 +794,11 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
                type="button"
                 className={styles.solidBtn}
                 onClick={() => {
-                  localStorage.removeItem(FOLDER_CONTEXT_KEY);
-                  window.dispatchEvent(new Event('od:folder-context-changed'));
-                  navigate({ kind: 'home', view: 'home' });
+                  onCreateTask?.();
                 }}
               >
                 <Icon name="plus" size={16} aria-hidden />
-                <span>{t('entry.navNewProject')}</span>
+                <span>{t('teamSpace.newTask')}</span>
               </button>
               <button
                 type="button"
@@ -838,6 +836,7 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
         </div>
       </header>
 
+     <div className={styles.typeTabsRow}>
      <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">
        {TABS.map((tab) => (
         <button
@@ -858,6 +857,7 @@ const [showCreateGroup, setShowCreateGroup] = useState(false);
            <span>{t(tab.labelKey as any)}</span>
          </button>
        ))}
+     </div>
      </div>
 
      <div className={styles.content} role="tabpanel">

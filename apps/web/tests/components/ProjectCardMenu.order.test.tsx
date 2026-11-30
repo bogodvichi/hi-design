@@ -75,7 +75,7 @@ describe('project card action order', () => {
   it.each(['grid', 'list'] as const)('orders personal actions and the separator in %s view', async (view) => {
     await recent();
     if (view === 'list') fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
-    expect(order(openMenu())).toEqual(['分享', '复制', 'separator', '重命名', '移动项目', '删除']);
+    expect(order(openMenu())).toEqual(['分享', '复制', 'separator', '重命名', '移动任务', '删除']);
   });
   it('uses the recent-projects-only actions and hides move/delete', async () => {
     await recent({
@@ -131,7 +131,7 @@ describe('project card action order', () => {
   it('gives a team project creator the same project actions as personal', async () => {
     await recent({ space: 'team', operator: { memberId: 'wm-1', role: 'member' } });
     const menu = openMenu();
-    expect(order(menu)).toEqual(['分享', '复制', 'separator', '重命名', '移动项目', '删除']);
+    expect(order(menu)).toEqual(['分享', '复制', 'separator', '重命名', '移动任务', '删除']);
     expect(within(menu).getByRole('menuitem', { name: '删除' }).querySelector('path')?.getAttribute('d'))
       .toBe(REMIX_ICON_PATHS['delete-bin-line']);
   });
@@ -212,7 +212,7 @@ describe('project card action order', () => {
   });
   it('omits the separator when there are no share/copy actions', async () => {
     await recent({ homeWorkspaceId: null, onDuplicate: undefined });
-    expect(order(openMenu())).toEqual(['重命名', '移动项目', '删除']);
+    expect(order(openMenu())).toEqual(['重命名', '移动任务', '删除']);
   });
   it('keeps recent-specific actions around copy when there are no management actions', async () => {
     await recent({
@@ -234,7 +234,7 @@ describe('project card action order', () => {
   });
   it.each(['owner', 'admin'] as const)('gives a non-creator team %s share, copy, then move', async (role) => {
     await recent({ space: 'team', operator: { memberId: 'another-member', role } });
-    expect(order(openMenu())).toEqual(['分享', '复制', 'separator', '移动项目']);
+    expect(order(openMenu())).toEqual(['分享', '复制', 'separator', '移动任务']);
   });
   it('does not reveal actions for a guest', async () => {
     await recent({ space: 'team', operator: { memberId: 'wm-1', role: 'guest' } });
@@ -292,7 +292,7 @@ describe('project card action order', () => {
   });
   it('still opens the existing move selector', async () => {
     await recent();
-    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: '移动项目' }));
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: '移动任务' }));
     expect(screen.getByRole('dialog', { name: 'move target' })).toBeTruthy();
   });
 });

@@ -61,7 +61,7 @@ describe('workspace-context chip helpers', () => {
   });
 
   it('labels project and local-code kinds', () => {
-    expect(workspaceContextKindLabel('project')).toBe('Referenced project');
+    expect(workspaceContextKindLabel('project')).toBe('Referenced task');
     expect(workspaceContextKindLabel('local-code')).toBe('Local code');
   });
 

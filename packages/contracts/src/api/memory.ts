@@ -107,6 +107,7 @@ export interface MemoryHookFlags {
 
 // GET /api/memory
 export interface MemoryListResponse {
+  connectionModels?: Record<string, string | null>;
   /** True when the daemon will inject memory into the next system prompt. */
   enabled: boolean;
   /** True when new chat turns may create memory suggestions/extractions. */
@@ -152,6 +153,7 @@ export type MemoryExtractionProvider =
  *  the api key field is replaced with a 4-char tail so the settings UI
  *  can render "•••• abcd" without echoing the secret back into the DOM. */
 export interface MemoryExtractionMaskedConfig {
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   provider: MemoryExtractionProvider;
   model: string;
   baseUrl: string;
@@ -219,6 +221,8 @@ export interface UpdateMemoryIndexRequest {
 // PATCH /api/memory/config — toggle whether memory is folded into prompts,
 // and/or override the LLM extraction provider.
 export interface UpdateMemoryConfigRequest {
+  /** Update only one connection. null follows that connection's chat model. */
+  connectionModel?: { kind: 'api' | 'cli'; id: string; model: string | null };
   enabled?: boolean;
   chatExtractionEnabled?: boolean;
   /** Per-hook toggles. Omit to leave unchanged; default-on when never set. */
@@ -231,6 +235,7 @@ export interface UpdateMemoryConfigRequest {
 }
 
 export interface MemoryConfigResponse {
+  connectionModels?: Record<string, string | null>;
   enabled: boolean;
   chatExtractionEnabled: boolean;
   profileEnabled: boolean;
@@ -249,6 +254,7 @@ export interface MemoryConfigResponse {
 // in (e.g., they pasted a model name but want to keep using the
 // ANTHROPIC_API_KEY in their env). Empty strings are treated as "not set".
 export interface MemoryExtractionConfig {
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   provider: MemoryExtractionProvider;
   /** Override model id. When empty, the daemon picks a provider default
    *  (`claude-haiku-4-5` for anthropic; `gpt-4o-mini` for openai/azure;
@@ -296,6 +302,8 @@ export interface ExtractMemoryRequest {
    *  BYOK config" and falls through to the legacy provider chain so
    *  a half-configured BYOK form doesn't silently break extraction. */
   chatProvider?: {
+    connectionId?: string;
+    requiresApiKey?: boolean;
     provider: MemoryExtractionProvider;
     apiKey?: string;
     baseUrl?: string;
@@ -574,6 +582,8 @@ export interface SuggestRulesFromAnnotationsRequest {
    *  run against the user's live provider in API mode (same semantics as the
    *  `chatProvider` field on `ExtractMemoryRequest`). */
   chatProvider?: {
+    connectionId?: string;
+    requiresApiKey?: boolean;
     provider: MemoryExtractionProvider;
     apiKey?: string;
     baseUrl?: string;

@@ -17,6 +17,22 @@ export const PREVIEW_REDIRECT_LOOP_MESSAGE = 'od:redirect-loop-blocked';
  */
 export const PREVIEW_URL_GUARD_MAX_HTML_BYTES = 2 * 1024 * 1024;
 
+/** Preserve the established Babel preview adapter. */
+export function previewHtmlKeepsLegacyTransport(source: string): boolean {
+  return /<script\b[^>]*\btype\s*=\s*["']?text\/babel\b/i.test(source);
+}
+
+export function previewHtmlNeedsDocumentUrl(source: string): boolean {
+  if (previewHtmlKeepsLegacyTransport(source)) return false;
+  if (/\bhistory\s*\.\s*(?:pushState|replaceState)\s*\(|\b(?:BrowserRouter|createBrowserRouter|createWebHistory)\b/.test(source)) return true;
+  return (source.match(/<script\b[^>]*>/gi) ?? []).some((tag) => {
+    if (!/(?:^|\s)type\s*=\s*(?:"module"|'module'|module(?=\s|>))/i.test(tag)) return false;
+    const match = tag.match(/(?:^|\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const src = match?.[1] ?? match?.[2] ?? match?.[3];
+    return src === undefined || (!!src && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(src));
+  });
+}
+
 export function previewHtmlHasLoadTimeLocationNavigation(source: string): boolean {
   if (/\blocation\s*\.\s*(?:reload|replace|assign)\s*\(/i.test(source)) return true;
   if (/\blocation\s*\.\s*href\s*=[^=]/i.test(source)) return true;

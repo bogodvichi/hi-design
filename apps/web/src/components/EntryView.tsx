@@ -1,3 +1,4 @@
+import type { ConversationExecutionSelection } from '@open-design/contracts';
 import {
   useCallback,
   useEffect,
@@ -93,6 +94,7 @@ interface Props {
   integrationInitialTab?: IntegrationTab;
   composioConfigLoading?: boolean;
   daemonLive: boolean;
+  onExecutionSelectionChange?: (value: ConversationExecutionSelection) => void;
   onModeChange: (mode: ExecMode) => void;
   onAgentChange: (id: string) => void;
   onAgentModelChange: (
@@ -273,6 +275,7 @@ export function EntryView({
   integrationInitialTab,
   composioConfigLoading = false,
   daemonLive,
+  onExecutionSelectionChange,
   onModeChange,
   onAgentChange,
   onAgentModelChange,
@@ -396,6 +399,7 @@ export function EntryView({
       {...(amrSessionState !== undefined ? { amrSessionState } : {})}
       {...(amrAccountPlan !== undefined ? { amrAccountPlan } : {})}
       daemonLive={daemonLive}
+      onExecutionSelectionChange={onExecutionSelectionChange}
       onModeChange={onModeChange}
       onAgentChange={onAgentChange}
       onAgentModelChange={onAgentModelChange}

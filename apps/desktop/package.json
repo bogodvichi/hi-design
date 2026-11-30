@@ -19,6 +19,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tests.json --noEmit"
   },
   "dependencies": {
+    "@open-design/contracts": "workspace:*",
     "@open-design/diagnostics": "workspace:*",
     "@open-design/download": "workspace:*",
     "@open-design/host": "workspace:*",
@@ -26,7 +27,8 @@
     "@open-design/platform": "workspace:*",
     "@open-design/release": "workspace:*",
     "@open-design/sidecar": "workspace:*",
-    "@open-design/sidecar-proto": "workspace:*"
+    "@open-design/sidecar-proto": "workspace:*",
+    "koffi": "3.3.8"
   },
   "devDependencies": {
     "@types/node": "24.12.2",

@@ -201,7 +201,7 @@ test('[P0] @critical workspace restores the last manually selected file tab afte
   await expect(restoredManualFileTab).toHaveAttribute('aria-selected', 'true');
 });
 
-test('[P0] switching between projects restores each project workspace to its last active file tab', async ({ page }) => {
+test('[P0] switching task tabs restores the last active file and unsent draft', async ({ page }) => {
   await routeMockAgents(page);
 
   const pngBytes = Buffer.from(
@@ -213,6 +213,9 @@ test('[P0] switching between projects restores each project workspace to its las
 
   await gotoEntryHome(page);
   await createPrototypeProject(page, alphaName);
+  await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+  const expandDesignFiles = page.getByRole('button', { name: 'Expand design files' });
+  if (await expandDesignFiles.isVisible()) await expandDesignFiles.click();
   await expectWorkspaceReady(page);
   const { projectId: alphaProjectId } = await getCurrentProjectContext(page);
 
@@ -246,10 +249,17 @@ test('[P0] switching between projects restores each project workspace to its las
   await expect(alphaPrimaryTab).toHaveAttribute('aria-selected', 'true');
   await expect(alphaSecondaryTab).toHaveAttribute('aria-selected', 'false');
 
+  const composer = page.getByTestId('chat-composer-input');
+  const alphaDraft = 'Keep this draft when switching tasks';
+  await composer.fill(alphaDraft);
+  await expect(composer).toHaveText(alphaDraft);
+
   await leaveProjectForEntry(page);
   await expectProjectsView(page);
 
   await createPrototypeProject(page, betaName);
+  await expect(page.getByTestId('chat-composer-input')).toBeVisible();
+  if (await expandDesignFiles.isVisible()) await expandDesignFiles.click();
   await expectWorkspaceReady(page);
   const { projectId: betaProjectId } = await getCurrentProjectContext(page);
 
@@ -283,20 +293,22 @@ test('[P0] switching between projects restores each project workspace to its las
   await expect(betaPrimaryTab).toHaveAttribute('aria-selected', 'true');
   await expect(betaSecondaryTab).toHaveAttribute('aria-selected', 'false');
 
-  // Revisit by project id (not chrome tab name). createPrototypeProject hard-navs
-  // to /projects and can drop earlier chrome tabs from localStorage restore; this
-  // case owns per-project file-tab restore, not multi-project strip durability.
-  await gotoProjectRoute(page, `/projects/${alphaProjectId}`);
-  await expectWorkspaceReady(page);
+  const alphaTaskTab = page.getByRole('tab', { name: new RegExp(alphaName) }).locator('.workspace-tab__main');
+  const betaTaskTab = page.getByRole('tab', { name: new RegExp(betaName) }).locator('.workspace-tab__main');
+  await alphaTaskTab.click();
+  await expect(tabBySuffix(page, 'alpha-primary.png')).toHaveAttribute('aria-selected', 'true');
   expect((await getCurrentProjectContext(page)).projectId).toBe(alphaProjectId);
+  await expect(composer).toHaveText(alphaDraft);
+
+  await betaTaskTab.click();
+  await expect(tabBySuffix(page, 'beta-primary.png')).toHaveAttribute('aria-selected', 'true');
+  expect((await getCurrentProjectContext(page)).projectId).toBe(betaProjectId);
+  await expect(composer).toHaveText('');
+
+  await alphaTaskTab.click();
   await expect(tabBySuffix(page, 'alpha-primary.png')).toHaveAttribute('aria-selected', 'true');
   await expect(tabBySuffix(page, 'alpha-secondary.png')).toHaveAttribute('aria-selected', 'false');
-
-  await gotoProjectRoute(page, `/projects/${betaProjectId}`);
-  await expectWorkspaceReady(page);
-  expect((await getCurrentProjectContext(page)).projectId).toBe(betaProjectId);
-  await expect(tabBySuffix(page, 'beta-primary.png')).toHaveAttribute('aria-selected', 'true');
-  await expect(tabBySuffix(page, 'beta-secondary.png')).toHaveAttribute('aria-selected', 'false');
+  await expect(composer).toHaveText(alphaDraft);
 });
 
 test('[P0] @critical visiting an uploaded design file route restores its tab and file workspace surface', async ({ page }) => {

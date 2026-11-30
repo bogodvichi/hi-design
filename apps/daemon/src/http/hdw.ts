@@ -128,7 +128,7 @@ export async function hdwPost<T>(
   path: string,
   body: Record<string, unknown>,
   cookies?: Cookie[],
-  options?: { throwOnError?: boolean },
+  options?: { throwOnError?: boolean; signal?: AbortSignal },
 ): Promise<T | null> {
   try {
     const url = new URL(`${HDW_BASE}${path}`);
@@ -142,7 +142,7 @@ export async function hdwPost<T>(
     if (cookies?.length) {
       headers.Cookie = cookies.map(c => `${c.name}=${c.value}`).join('; ');
     }
-    const resp = await fetch(url, { redirect: 'error', method: 'POST', headers, body: bodyStr, signal: AbortSignal.timeout(10_000) });
+    const resp = await fetch(url, { redirect: 'error', method: 'POST', headers, body: bodyStr, signal: options?.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(10_000)]) : AbortSignal.timeout(10_000) });
     if (!resp.ok) {
       const text = await resp.text().catch(() => '');
       console.warn(`[hdw] POST ${path} failed: HTTP ${resp.status} ${resp.statusText} ${text.slice(0, 200)}`);
@@ -900,9 +900,16 @@ export interface HdwTeam {
   workspace_member_id: string;
   owner_username: string;
   owner_displayname: string;
+  irdms_project_id?: string | null;
+  workspace_kind?: 'irdms' | 'normal';
   created_at: string;
   role: string;
   joined_at: string;
+}
+
+export interface HdwTeamDetail {
+  workspace_id: string;
+  updated_at?: string | null;
 }
 
 export class HdwTeamDirectoryUnavailableError extends Error {
@@ -949,6 +956,29 @@ export async function fetchHdwTeams(dataDir: string | undefined): Promise<HdwTea
   // Let callers keep their last successful view and retry after recovery.
   if (!Array.isArray(data?.teams)) throw new HdwTeamDirectoryUnavailableError();
   return data.teams;
+}
+
+/**
+ * Read the authoritative workspace row timestamp. The membership list omits
+ * `workspaces.updated_at`, but the per-workspace detail endpoint exposes it.
+ * This is best-effort: callers can still fall back to task activity.
+ */
+export async function fetchHdwTeamUpdatedAt(
+  dataDir: string | undefined,
+  workspaceId: string,
+): Promise<number | null> {
+  if (!dataDir || !workspaceId.trim()) return null;
+  const session = readSsoConfigFile(dataDir);
+  const username = session?.username?.trim() ?? '';
+  if (!username) return null;
+  const data = await hdwGet<HdwTeamDetail>(
+    `/team/${encodeURIComponent(workspaceId)}`,
+    { username },
+    session?.cookies,
+  );
+  if (typeof data?.updated_at !== 'string') return null;
+  const updatedAt = Date.parse(data.updated_at);
+  return Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : null;
 }
 
 export interface HdwSharedSpaceInfo {

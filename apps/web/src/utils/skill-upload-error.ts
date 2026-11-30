@@ -52,7 +52,7 @@ export function skillUploadErrorMessage(error: unknown, locale: string): string 
   if (/network_error|failed to fetch|networkerror|network request failed/.test(lower)) {
     return localize('网络连接失败，请检查网络后重试。', 'Network request failed. Check your connection and try again.');
   }
-  if (/skill_content_empty/.test(lower)) {
+  if (/skill_content_empty|skill_package_empty/.test(lower)) {
     return localize('Skill 文件内容为空，请补充内容后重新选择。', 'The Skill file is empty. Add content and choose it again.');
   }
   if (/skill_name_missing/.test(lower)) {
@@ -60,6 +60,9 @@ export function skillUploadErrorMessage(error: unknown, locale: string): string 
   }
   if (/skill_file_type_unsupported/.test(lower)) {
     return localize('单文件导入仅支持 Markdown（.md）或 ZIP 文件，请重新选择。', 'Choose a Markdown (.md) file or ZIP archive.');
+  }
+  if (/skill_update_target_changed/.test(lower)) {
+    return localize('Skill 已变更或移除，请刷新列表后重试。', 'The Skill changed or was removed. Refresh the list and try again.');
   }
   if (/resource_name_conflict|platform resource with the same name/.test(lower)) {
     return localize('平台中已有相同 Skill，请重新命名。', 'A Skill with the same name already exists on the platform. Rename it.');

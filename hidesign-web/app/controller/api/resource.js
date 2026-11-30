@@ -70,9 +70,9 @@ async function validateResourceIdentity(trx, kind, id, metadata, options = {}) {
     : 'source-name:' + kind + ':' + name;
   await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [key]);
   if (reference) {
-    // Indexed on (kind, metadata ->> communitySourceResourceId) for public rows.
+    // Serialize all community visibility ranges for the same source.
     const duplicate = await trx('resources')
-      .where({ kind, scope: 'public' }).whereNull('deleted_at')
+      .where({ kind }).whereRaw("(scope = ? OR scope LIKE ?)", ['public', 'department:_%']).whereNull('deleted_at')
       .whereRaw("metadata ->> 'communitySourceResourceId' = ?", [metadata.communitySourceResourceId])
       .whereNot('id', id).first();
     if (duplicate) {
@@ -114,13 +114,25 @@ async function syncResourceNameRegistry(trx, kind, id, metadata) {
     await trx('resource_name_registry').insert({ resource_id: id, ...fields });
   }
 }
+function assertSkillReplacementTarget(existing, workspaceId, ownerMemberId, scope) {
+  if (existing && !existing.deleted_at && existing.kind === 'skill'
+    && existing.workspace_id === workspaceId && existing.owner_member_id === ownerMemberId
+    && (existing.scope || null) === scope) {
+    const metadata = metadataOf(existing);
+    if (metadata.publicationSourceType !== 'reference' && !isReferencePublication(metadata)) return;
+  }
+  const error = new Error('Skill changed or was removed before its update finished');
+  error.code = 'SKILL_UPDATE_TARGET_CHANGED';
+  throw error;
+}
+
 const policyFailure = (ctx, error) => {
   if (error?.code === 'RESOURCE_NAME_REGISTRY_NOT_READY') {
     ctx.status = 503;
     ctx.body = { error: error.code, message: error.message };
     return true;
   }
-  if (!['RESOURCE_NAME_CONFLICT', 'RESOURCE_ALREADY_PUBLISHED', 'PUBLICATION_SOURCE_INVALID', 'SOURCE_HAS_PUBLICATION', 'RESOURCE_NAME_REQUIRED', 'RESOURCE_OWNER_CONFLICT', 'RESOURCE_IDENTITY_CONFLICT'].includes(error?.code)) return false;
+  if (!['RESOURCE_NAME_CONFLICT', 'RESOURCE_ALREADY_PUBLISHED', 'PUBLICATION_SOURCE_INVALID', 'SOURCE_HAS_PUBLICATION', 'RESOURCE_NAME_REQUIRED', 'RESOURCE_OWNER_CONFLICT', 'RESOURCE_IDENTITY_CONFLICT', 'SKILL_UPDATE_TARGET_CHANGED'].includes(error?.code)) return false;
   ctx.status = error.code === 'RESOURCE_NAME_REQUIRED' ? 400 : 409;
   ctx.body = { error: error.code, message: error.message };
   return true;
@@ -172,6 +184,10 @@ class ResourceController extends Controller {
     // When no scope is provided, leave it NULL (personal scope).
     // Only set scope when the caller explicitly passes one (e.g. 'public').
     const scope = body.scope || null;
+    const updateOnly = body.updateOnly === true && kind === 'skill';
+    const checkTarget = updateOnly
+      ? existing => assertSkillReplacementTarget(existing, workspaceId, ownerMemberId, scope)
+      : null;
 
     try {
       const k = this.getKnex();
@@ -180,6 +196,11 @@ class ResourceController extends Controller {
       // source->publication relationship) before creating a published version.
       await k.transaction(async trx => {
         const existing = await trx('resources').where({ id: resourceId }).forUpdate().first();
+        if (checkTarget) {
+          // Version updates keep the active row and its publication metadata.
+          checkTarget(existing);
+          return;
+        }
         if (existing && (existing.workspace_id !== workspaceId
           || (body.ownerMemberId && existing.owner_member_id !== ownerMemberId))) {
           const error = new Error('Publication cannot transfer ownership');
@@ -271,10 +292,25 @@ class ResourceController extends Controller {
       }
 
       // All blobs present — commit the version.
-      const version = await this._nextVersionNumber(resourceId);
-      const versionId = await this._commitVersion(
-        resourceId, workspaceId, version, manifestDigest, body.manifest.entries, ref,
-      );
+      let version;
+      let versionId;
+      if (checkTarget) {
+        await k.transaction(async trx => {
+          const existing = await trx('resources').where({ id: resourceId }).forUpdate().first();
+          checkTarget(existing);
+          version = await this._nextVersionNumber(resourceId, trx);
+          versionId = await this._commitVersion(
+            resourceId, workspaceId, version, manifestDigest, body.manifest.entries, ref, trx,
+          );
+          await trx('resources').where({ id: resourceId, workspace_id: workspaceId })
+            .update({ updated_at: new Date() });
+        });
+      } else {
+        version = await this._nextVersionNumber(resourceId);
+        versionId = await this._commitVersion(
+          resourceId, workspaceId, version, manifestDigest, body.manifest.entries, ref,
+        );
+      }
 
       ctx.body = { version, versionId, missingBlobs: [] };
     } catch (err) {
@@ -391,13 +427,13 @@ class ResourceController extends Controller {
         if (!original) return;
         if (RESOURCE_NAME_KINDS.has(original.kind) && !isPublication(metadataOf(original))) {
           // Legacy direct-publications must first be explicitly unpublished.
-          if (original.scope === 'public') {
+          if (original.scope === 'public' || original.scope?.startsWith('department:')) {
             const error = new Error('Please unpublish this resource before deleting its source');
             error.code = 'SOURCE_HAS_PUBLICATION';
             throw error;
           }
           // An active community reference must be removed before its source.
-          const reference = await trx('resources').where({ kind: original.kind, scope: 'public' })
+          const reference = await trx('resources').where({ kind: original.kind }).whereRaw("(scope = ? OR scope LIKE ?)", ['public', 'department:_%'])
             .whereNull('deleted_at')
             .whereRaw("metadata ->> 'communitySourceResourceId' = ?", [resourceId]).first();
           if (reference) {
@@ -584,6 +620,7 @@ class ResourceController extends Controller {
         })
         .where('r.workspace_id', workspaceId)
         .whereNull('r.deleted_at')
+        .whereNotIn('r.kind', ['workspace_library', 'workspace_overview'])
         .where('r.id', resourceId)
         .select(
           'r.id',
@@ -610,6 +647,7 @@ class ResourceController extends Controller {
         kind: row.kind,
         ownerMemberId: row.owner_member_id,
         ownerDisplayName: row.owner_displayname || null,
+        ...(ctx.state?.communityResourceMigration ? { previousHomeWorkspaceId: ctx.state.communityResourceMigration.source_workspace_id, previousOwnerMemberId: ctx.state.communityResourceMigration.source_owner_member_id } : {}),
         ...(row.scope ? { scope: row.scope } : {}),
         metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : row.metadata,
         version: row.version || null,
@@ -645,6 +683,7 @@ class ResourceController extends Controller {
         })
         .where('r.workspace_id', workspaceId)
         .whereNull('r.deleted_at')
+        .whereNotIn('r.kind', ['workspace_library', 'workspace_overview'])
         .select(
           'r.id',
           'r.kind',
@@ -741,8 +780,7 @@ class ResourceController extends Controller {
 
   // ---- Helpers ----
 
-  async _nextVersionNumber(resourceId) {
-    const k = this.getKnex();
+  async _nextVersionNumber(resourceId, k = this.getKnex()) {
     const row = await k('resource_versions')
       .where({ resource_id: resourceId })
       .max('version as max_version')
@@ -750,8 +788,7 @@ class ResourceController extends Controller {
     return (row.max_version || 0) + 1;
   }
 
-  async _commitVersion(resourceId, workspaceId, version, manifestDigest, entries, ref) {
-    const k = this.getKnex();
+  async _commitVersion(resourceId, workspaceId, version, manifestDigest, entries, ref, k = this.getKnex()) {
     const versionId = crypto.randomUUID();
 
     await k.transaction(async trx => {

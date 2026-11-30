@@ -1,4 +1,4 @@
-import type { TeamSkillCatalogResponse } from '@open-design/contracts';
+import type { SkillsResponse, TeamSkillCatalogResponse } from '@open-design/contracts';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,7 +10,9 @@ import type { TeamResourceRequestScope } from '../../src/collab/team-resource-sh
 import type { WorkspaceTeamResourceRefreshInput, WorkspaceTeamResourceRefreshResult } from '../../src/collab/workspace-resources-reconciler.js';
 
 const remote = vi.hoisted(() => ({
-  getResource: vi.fn(), pullResource: vi.fn(), downloadBlob: vi.fn(), listResources: vi.fn(),
+  getResource: vi.fn(), pullResource: vi.fn(), downloadBlob: vi.fn(), listResources: vi.fn(), publishResource: vi.fn(),
+  getMaasSkill: vi.fn(), downloadMaasSkill: vi.fn(), listMaasSkills: vi.fn(),
+  request: vi.fn(), queryCommunityStats: vi.fn(),
   refreshTeam: undefined as undefined | ((input: WorkspaceTeamResourceRefreshInput<TeamResourceRequestScope>) => Promise<WorkspaceTeamResourceRefreshResult>),
 }));
 vi.mock('../../src/collab/workspace-resources-reconciler.js', async (original) => {
@@ -26,6 +28,10 @@ vi.mock('../../src/http/hdw.js', async (original) => ({
   fetchHdwTeams: async () => [{ workspace_id: 'test-team', workspace_member_id: 'owner', role: 'owner' }],
   fetchSharedSpaceInfo: async () => ({ workspace_id: 'test-personal', workspace_member_id: 'owner' }),
   fetchHdwMarketplaceManifestText: async () => '',
+}));
+vi.mock('../../src/integrations/maas-skillhub.js', async (original) => ({
+  ...await original<typeof import('../../src/integrations/maas-skillhub.js')>(),
+  createMaasSkillhubClient: () => ({ getSkill: remote.getMaasSkill, downloadSkillInto: remote.downloadMaasSkill, listSkills: remote.listMaasSkills }),
 }));
 vi.mock('../../src/integrations/hdw-cloud.js', async (original) => ({
   ...await original<typeof import('../../src/integrations/hdw-cloud.js')>(),
@@ -63,10 +69,33 @@ async function install() {
   return fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install`, { method: 'POST', headers });
 }
 
-it.each(['test-personal', 'test-team'])('keeps a community Skill added in %s after team reconciliation', async (workspaceId) => {
+it('lists HiDesign Skills before MaaS Skills in the default community order', async () => {
+  const requestHeaders = { ...headers, 'x-od-workspace-id': 'test-personal' };
+  remote.listMaasSkills.mockResolvedValueOnce({ workspaceId: 'maas-workspace', skills: [
+    { id: 'maas-skill', skillName: 'MaaS Skill' },
+  ] });
+  remote.queryCommunityStats.mockResolvedValueOnce([]);
+  remote.request.mockResolvedValueOnce({ payload: { code: 0, data: { resources: [
+    { id: 'hidesign-skill', ownerMemberId: 'publisher', metadata: { title: 'HiDesign Skill' } },
+  ] } } });
+
+  const response = await fetch(`${runtime.url}/api/workspace/skills/cloud?scope=community&source=all`, { headers: requestHeaders });
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toMatchObject({ skills: [
+    { resourceId: 'hidesign-skill', provider: 'hdw' },
+    { resourceId: 'maas-skill', provider: 'maas-skillhub' },
+  ] });
+});
+
+it.each([
+  ['test-personal', 'public'],
+  ['test-team', 'public'],
+  ['test-personal', 'department:test-department'],
+  ['test-team', 'department:test-department'],
+])('keeps a community Skill added in %s with scope %s after team reconciliation', async (workspaceId, resourceScope) => {
   headers['x-od-workspace-id'] = workspaceId;
   remote.getResource.mockResolvedValue({ id: skillId, kind: 'skill', ownerMemberId: 'publisher',
-    scope: 'public', metadata: { localId: 'hui-design-demo', publicationSourceType: 'local_import' },
+    scope: resourceScope, metadata: { localId: 'hui-design-demo' },
     version: 1, versionId: 'same-version' });
   remote.downloadBlob.mockResolvedValue(Buffer.from('---\nname: hui-design-demo\n---\nCommunity contents'));
   const response = await fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install?source=hdw&home_workspace_id=publisher-workspace`, {
@@ -93,7 +122,7 @@ it.each(['test-personal', 'test-team'])('keeps a community Skill added in %s aft
   expect(await installed()).toBeUndefined();
 });
 
-it('still retires an installed team Skill after it leaves the team catalog', async () => {
+it('keeps an explicitly added source when it leaves the former team catalog', async () => {
   headers['x-od-workspace-id'] = 'test-team';
   expect((await install()).status).toBe(200);
   const refresh = await remote.refreshTeam!({ workspaceId: 'test-team', resourceKind: 'skill', reason: 'poll',
@@ -101,7 +130,7 @@ it('still retires an installed team Skill after it leaves the team catalog', asy
   expect(refresh.failedKinds).toEqual([]);
   const response = await fetch(`${runtime.url}/api/skills`, { headers });
   const body = await response.json() as { skills: Array<{ id: string }> };
-  expect(body.skills.some((skill) => skill.id === skillId)).toBe(false);
+  expect(body.skills.some((skill) => skill.id === skillId)).toBe(true);
 });
 
 it.each(['test-personal', 'test-team'])('downloads the remote Skill in %s even when the owner has a local source', async (workspaceId) => {
@@ -182,4 +211,98 @@ it('includes Skills with opaque cloud IDs and excludes community publication cop
   expect(body.resources).toHaveLength(1);
   expect(body.resources[0]).toMatchObject({ resourceId: 'opaque-cloud-id', localId: 'review', title: 'Review' });
   expect(remote.pullResource).not.toHaveBeenCalled();
+});
+
+
+it('updates the exact installation, preserves it on failure, and reports the pulled version', async () => {
+  headers['x-od-workspace-id'] = 'test-team';
+  const update = () => fetch(`${runtime.url}/api/workspace/skills/cloud/${skillId}/install?update=1`, { method: 'POST', headers });
+  expect((await update()).status).toBe(404);
+  expect(remote.pullResource).not.toHaveBeenCalled();
+  expect((await install()).status).toBe(200);
+  const target = teamResourceMaterializationDir(root, 'test-team', skillId, skillId);
+  const manifestPath = path.join(target, 'SKILL.md');
+  remote.pullResource.mockResolvedValue({ version: 2, versionId: 'pulled-version', missingBlobs: [],
+    manifest: { entries: [{ path: 'SKILL.md', digest: 'new-digest' }] } });
+  remote.downloadBlob.mockRejectedValueOnce(new Error('blob unavailable'));
+  expect((await update()).status).toBe(500);
+  expect(await readFile(manifestPath, 'utf8')).toContain('Remote contents');
+  remote.downloadBlob.mockResolvedValue(Buffer.from('# Updated instructions'));
+  const response = await update();
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ installed: true, localId: skillId, versionId: 'pulled-version' });
+  expect(await readFile(manifestPath, 'utf8')).toBe('# Updated instructions');
+  const { skills } = await (await fetch(`${runtime.url}/api/skills`, { headers })).json() as SkillsResponse;
+  expect(skills.find((skill) => skill.id === skillId)).toMatchObject({
+    cloudResourceId: skillId, installedCloudVersionId: 'pulled-version',
+  });
+});
+
+it.each([null, 'public'] as const)('replaces a Skill package with scope %s under the same resource ID', async (scope) => {
+  headers['x-od-workspace-id'] = 'test-team';
+  const metadata = { localId: 'original-id', title: 'Original Skill', category: 'data_analysis', logoKey: 'research',
+    ...(scope ? { publicationSourceType: 'local_import', publishedAt: '2026-01-01' } : {}) };
+  remote.getResource.mockResolvedValue({ id: skillId, kind: 'skill', ownerMemberId: 'owner', scope, metadata });
+  remote.publishResource.mockResolvedValue({ version: 2, versionId: 'new-version', missingBlobs: [] });
+  const form = new FormData();
+  form.append('files', new Blob(['---\nname: replacement\n---\n# New Instructions']), 'SKILL.md');
+  const response = await fetch(`${runtime.url}/api/workspace/skills/cloud/upload?resource_id=${skillId}`, {
+    method: 'POST', headers, body: form,
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ resourceId: skillId, localId: 'original-id', version: 2 });
+  expect(remote.publishResource).toHaveBeenCalledOnce();
+  expect(remote.publishResource).toHaveBeenCalledWith('test-team', skillId, expect.objectContaining({
+    kind: 'skill', ownerMemberId: 'owner', metadata, updateOnly: true,
+    manifest: { entries: [expect.objectContaining({ path: 'SKILL.md' })] },
+    ...(scope ? { scope } : {}),
+  }));
+});
+
+it.each([
+  ['another-owner', {}, 403],
+  ['owner', { publicationSourceType: 'reference', communitySourceResourceId: 'source' }, 409],
+] as const)('rejects a package replacement that cannot be edited directly (%s)', async (ownerMemberId, metadata, status) => {
+  headers['x-od-workspace-id'] = 'test-team';
+  remote.getResource.mockResolvedValue({ id: skillId, kind: 'skill', scope: 'public', ownerMemberId, metadata });
+  const form = new FormData();
+  form.append('files', new Blob(['# New Instructions']), 'SKILL.md');
+  const response = await fetch(`${runtime.url}/api/workspace/skills/cloud/upload?resource_id=${skillId}`, {
+    method: 'POST', headers, body: form,
+  });
+  expect(response.status).toBe(status);
+  expect(remote.publishResource).not.toHaveBeenCalled();
+});
+
+it('updates a MaaS package in place after validating the entire replacement', async () => {
+  headers['x-od-workspace-id'] = 'test-team';
+  const remoteId = crypto.randomUUID();
+  const localId = `maas-review-${remoteId}`;
+  const request = (update = false) => fetch(
+    `${runtime.url}/api/workspace/skills/cloud/${remoteId}/install?source=maas-skillhub${update ? '&update=1' : ''}`,
+    { method: 'POST', headers },
+  );
+  let version = 'v1';
+  remote.getMaasSkill.mockImplementation(async () => {
+    return { workspaceId: 'maas', skill: { id: remoteId, skillName: localId, skillVersion: version } };
+  });
+  remote.downloadMaasSkill.mockImplementation(async (_workspace, _id, folder) => {
+    await writeFile(path.join(folder, 'SKILL.md'), `---\nname: ${localId}\n---\n# Instructions ${version}`);
+    if (version === 'v1') await writeFile(path.join(folder, 'old.md'), 'Removed in v2');
+  });
+  expect((await request()).status).toBe(200);
+  const installedPath = path.join(root, `maas-skill-${remoteId}`);
+  version = 'v2';
+  remote.downloadMaasSkill.mockRejectedValueOnce(new Error('archive unavailable'));
+  expect((await request(true)).status).toBe(502);
+  expect(await readFile(path.join(installedPath, 'SKILL.md'), 'utf8')).toContain('Instructions v1');
+  const updated = await request(true);
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toEqual({ installed: true, localId, versionId: 'v2' });
+  expect(await readFile(path.join(installedPath, 'SKILL.md'), 'utf8')).toContain('Instructions v2');
+  expect(existsSync(path.join(installedPath, 'old.md'))).toBe(false);
+  const { skills } = await (await fetch(`${runtime.url}/api/skills`, { headers })).json() as SkillsResponse;
+  expect(skills.find((skill) => skill.id === localId)).toMatchObject({
+    cloudResourceId: `maas-skillhub:${remoteId}`, installedCloudVersionId: 'v2',
+  });
 });

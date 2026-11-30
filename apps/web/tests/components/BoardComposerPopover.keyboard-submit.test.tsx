@@ -83,7 +83,7 @@ describe('BoardComposerPopover keyboard submit', () => {
     expect(onSendBatch).toHaveBeenCalledTimes(1);
   });
 
-  it('allows existing saved images to submit without typed text', () => {
+  it('shows a saved image without treating it or a pasted image as a new comment', () => {
     const onSaveComment = vi.fn();
     const onSendBatch = vi.fn();
     renderPopover({
@@ -93,11 +93,17 @@ describe('BoardComposerPopover keyboard submit', () => {
       onSendBatch,
     });
 
-    fireEvent.keyDown(screen.getByTestId('comment-popover-input'), { key: 'Enter' });
-    expect(onSaveComment).toHaveBeenCalledTimes(1);
+    const input = screen.getByTestId('comment-popover-input');
+    fireEvent.paste(input, {
+      clipboardData: { files: [new File(['image'], 'new.png', { type: 'image/png' })] },
+    });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onSaveComment).not.toHaveBeenCalled();
+    expect(screen.getByTestId('comment-popover-existing-image')).toBeInTheDocument();
+    expect(screen.getByTestId('comment-popover').querySelector('input[type="file"]')).toBeNull();
 
     fireEvent.click(screen.getByTestId('comment-add-send'));
-    expect(onSendBatch).toHaveBeenCalledTimes(1);
+    expect(onSendBatch).not.toHaveBeenCalled();
   });
 
   it('does not submit while disabled or while IME text is composing', () => {
@@ -132,19 +138,19 @@ describe('BoardComposerPopover keyboard submit', () => {
     expect(onSaveComment).not.toHaveBeenCalled();
   });
 
-  it('keeps the full composer inside the visible preview bounds for low targets', () => {
+  it.each([600, 200])('fits a half-height composer around low targets in a %ipx preview', (height) => {
     renderPopover({
       targetOverride: {
-        position: { x: 24, y: 560, width: 120, height: 40 },
+        position: { x: 24, y: height - 40, width: 120, height: 40 },
       },
-      bounds: { width: 800, height: 600 },
+      bounds: { width: 800, height },
     });
 
     const popover = screen.getByTestId('comment-popover');
     const top = Number.parseInt(popover.style.top, 10);
 
-    expect(top).toBeLessThanOrEqual(266);
-    expect(Number.parseInt(popover.style.maxHeight, 10)).toBeGreaterThan(0);
+    expect(top).toBeGreaterThanOrEqual(14);
+    expect(top + height / 2).toBeLessThanOrEqual(height - 14);
   });
 
   it('anchors the composer to the mouse point instead of the selected element edges', () => {
@@ -162,7 +168,6 @@ describe('BoardComposerPopover keyboard submit', () => {
 
     expect(top).toBe(250);
     expect(left).toBeGreaterThan(400);
-    expect(Number.parseInt(popover.style.maxHeight, 10)).toBeGreaterThan(0);
   });
 
   it('drags the composer and clamps it inside the preview bounds', () => {
@@ -181,6 +186,6 @@ describe('BoardComposerPopover keyboard submit', () => {
 
     const popover = screen.getByTestId('comment-popover');
     expect(Number.parseInt(popover.style.left, 10)).toBeLessThanOrEqual(466);
-    expect(Number.parseInt(popover.style.top, 10)).toBeLessThanOrEqual(266);
+    expect(Number.parseInt(popover.style.top, 10)).toBe(286);
   });
 });

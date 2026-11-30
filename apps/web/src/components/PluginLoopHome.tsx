@@ -8,6 +8,7 @@ import type {
   ProjectMetadata,
   ProjectScenarioTaskProfile,
   LocalCatalogScope,
+  ProjectDefaultGitBranch,
   RunContextSelection,
 } from '@open-design/contracts';
 import {
@@ -30,6 +31,8 @@ import { useAnalytics } from '../analytics/provider';
 import { trackPluginLoopClick } from '../analytics/events';
 import { navigate } from '../router';
 import { useWorkspaceContext } from '../collab/useWorkspaceContext';
+
+import type { PendingLibraryFiles } from './workspace-library-model';
 
 export interface PluginLoopSubmit {
   prompt: string;
@@ -73,10 +76,14 @@ export interface PluginLoopSubmit {
   // post-creation working-dir POST so the daemon's desktop-auth gate accepts
   // it. Null/absent for web picks (gate inactive) or no selection.
   workingDirToken?: string | null;
+  // Default git branch picked on Home; lands in the created project's
+  // metadata so every new session starts from the same branch.
+  defaultGitBranch?: ProjectDefaultGitBranch | null;
   conversationMode?: ChatSessionMode;
   // Files staged on Home before the project exists. App uploads them
   // into the created project's Design Files before the first auto-send.
   attachments?: File[];
+  libraryFiles?: PendingLibraryFiles;
   examplePromptContext?: { title: string; artifactType: string; brief: Record<string, string> };
 }
 
@@ -272,7 +279,7 @@ export function PluginLoopHome({ onSubmit }: Props) {
           />
           <button
             type="button"
-            className="plugin-loop-home__submit"
+            className="primary plugin-loop-home__submit"
             data-testid="plugin-loop-submit"
             onClick={submit}
             disabled={!canSubmit}

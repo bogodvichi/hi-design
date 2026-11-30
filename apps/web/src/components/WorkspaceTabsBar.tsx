@@ -36,8 +36,6 @@ import {
   readStoredRailOpen,
 } from './entryRailBridge';
 import { homeHeroChipLabel } from './home-hero/chip-labels';
-import { useGlideIndicator } from '../hooks/useGlideIndicator';
-import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import {
   dispatchCloseWorkspaceExternalTab,
   dispatchOpenWorkspaceTab,
@@ -55,6 +53,13 @@ type WorkspaceChromeTab =
       kind: 'entry';
       view: EntryHomeView;
       entryRoute: EntryRoute;
+      createdAt: number;
+      lastActiveAt: number;
+    }
+  | {
+      id: string;
+      kind: 'task-draft';
+      sourcePath: string;
       createdAt: number;
       lastActiveAt: number;
     }
@@ -143,6 +148,7 @@ interface Props {
    * tab without exposing those tabs in another scope.
    */
   identityScopeKey?: string | null;
+  onActivateProjectTab?: (projectId: string) => void;
 }
 
 const STORAGE_KEY = 'open-design:workspace-tabs:v1';
@@ -374,6 +380,9 @@ function createEntryTab(
 }
 
 function tabFromRoute(route: Route, timestamp = Date.now()): WorkspaceChromeTab {
+  if (route.kind === 'new-task') {
+    return { id: `task-draft:${nowId()}`, kind: 'task-draft', sourcePath: route.sourcePath, createdAt: timestamp, lastActiveAt: timestamp };
+  }
   if (route.kind === 'project') {
     return {
       id: `project:${route.projectId}:${nowId()}`,
@@ -411,6 +420,7 @@ function tabFromRoute(route: Route, timestamp = Date.now()): WorkspaceChromeTab 
 }
 
 function routeForTab(tab: WorkspaceChromeTab): Route {
+  if (tab.kind === 'task-draft') return { kind: 'new-task', sourcePath: tab.sourcePath };
   if (tab.kind === 'project') {
     return {
       kind: 'project',
@@ -454,6 +464,9 @@ function reviveTab(value: unknown): WorkspaceChromeTab | null {
         lastActiveAt,
       };
     }
+  }
+  if (record.kind === 'task-draft' && typeof record.sourcePath === 'string') {
+    return { id, kind: 'task-draft', sourcePath: record.sourcePath, createdAt, lastActiveAt };
   }
   if (record.kind === 'project' && typeof record.projectId === 'string') {
     return {
@@ -501,6 +514,7 @@ function reviveTab(value: unknown): WorkspaceChromeTab | null {
 }
 
 function uniqueIdForTab(tab: WorkspaceChromeTab): string {
+  if (tab.kind === 'task-draft') return `task-draft:${nowId()}`;
   if (tab.kind === 'project') return `project:${tab.projectId}:${nowId()}`;
  if (tab.kind === 'marketplace') {
    return `marketplace:${tab.pluginId ?? 'index'}:${nowId()}`;
@@ -837,16 +851,36 @@ function syncStateToRoute(state: WorkspaceTabsState, route: Route): WorkspaceTab
   const current = normalizeTabsState(state);
   const currentActive = current.tabs.find((tab) => tab.id === current.activeTabId) ?? null;
 
+  if (route.kind === 'new-task') {
+    const existing = current.tabs.find((tab) => tab.kind === 'task-draft' && tab.sourcePath === route.sourcePath);
+    if (existing) return { ...current, activeTabId: existing.id };
+    const nextTab = tabFromRoute(route, timestamp);
+    return normalizeTabsState({ tabs: [...current.tabs, nextTab], activeTabId: nextTab.id });
+  }
+
+  // A first send materializes the draft in its existing tab.
+  if (currentActive?.kind === 'task-draft' && route.kind === 'project') {
+    return normalizeTabsState({
+      tabs: current.tabs.map((tab) => tab.id === currentActive.id
+        ? { ...tabFromRoute(route, currentActive.createdAt), id: tab.id, lastActiveAt: timestamp }
+        : tab),
+      activeTabId: currentActive.id,
+    });
+  }
+
   // 1. If we are navigating to any entry view (home / projects / tasks /
   // design-systems / plugins / integrations / onboarding), reuse the single
   // entry tab and switch its view IN PLACE — all sidebar sections collapse
   // into the one leftmost tab. Only create one if none exists.
   if (route.kind === 'home') {
-    const existingEntryTab = current.tabs.find((tab) => tab.kind === 'entry');
+    const remainingTabs = currentActive?.kind === 'task-draft'
+      ? current.tabs.filter((tab) => tab.id !== currentActive.id)
+      : current.tabs;
+    const existingEntryTab = remainingTabs.find((tab) => tab.kind === 'entry');
     if (existingEntryTab) {
       return normalizeTabsState({
         ...current,
-        tabs: current.tabs.map((tab) =>
+        tabs: remainingTabs.map((tab) =>
           tab.id === existingEntryTab.id
             ? {
                 ...tab,
@@ -861,7 +895,7 @@ function syncStateToRoute(state: WorkspaceTabsState, route: Route): WorkspaceTab
     }
     const nextTab = tabFromRoute(route, timestamp);
     return normalizeTabsState({
-      tabs: [...current.tabs, nextTab],
+      tabs: [...remainingTabs, nextTab],
       activeTabId: nextTab.id,
     });
   }
@@ -1010,6 +1044,7 @@ export function WorkspaceTabsBar({
   activeProjectWorkspaceId,
   onboardingCompleted = true,
   identityScopeKey,
+  onActivateProjectTab,
 }: Props) {
   const t = useT();
   const [persistedTabsStore] = useState(readPersistedTabsStore);
@@ -1161,19 +1196,6 @@ export function WorkspaceTabsBar({
   );
   const tabsOverflowing = overflowChromeTabs.length > 0;
 
-  // Liquid-glass glide indicator: one persistent pill that slides to the
-  // active tab (see useGlideIndicator + .workspace-tabs-glide in routines.css).
-  const glideRef = useRef<HTMLDivElement | null>(null);
-  const glidePillRef = useRef<HTMLDivElement | null>(null);
-  const glideGlassRef = useLiquidGlass<HTMLDivElement>({ strength: 0.2 });
-  const setGlidePillRef = useCallback(
-    (node: HTMLDivElement | null) => {
-      glidePillRef.current = node;
-      glideGlassRef(node);
-    },
-    [glideGlassRef],
-  );
-
   // FLIP slide for live drag-reordering: when the tab order changes mid-drag,
   // each displaced tab starts at its previous slot (inverted transform) and
   // transitions to its new one instead of teleporting. Positions come from
@@ -1205,39 +1227,6 @@ export function WorkspaceTabsBar({
       element.style.transform = '';
     }
     tabFlipLeftsRef.current = nextLefts;
-  });
-
-  // Layout epoch for the glide indicator: any change in tab identity/order or
-  // the overflow state can shift the active tab without changing which tab is
-  // active — those reposition instantly (no fake slide).
-  const tabsLayoutKey = useMemo(
-    () => `${state.tabs.map((tab) => tab.id).join('|')}:${overflowLayout.visibleTabIds.join(',')}`,
-    [overflowLayout.visibleTabIds, state.tabs],
-  );
-  const activeChromeTab = state.tabs.find((tab) => tab.id === state.activeTabId);
-  // The pinned entry tab renders only a flat rail-toggle whenever it's active —
-  // the sidebar toggle on Home, the Home button in every other entry section
-  // (settings / all-projects / community / design-systems). In ALL of these the
-  // glide pill must not park its filled "active tab" surface over it, so key off
-  // `kind === 'entry'` rather than the Home view alone (which left the pill
-  // filling the button in the other sections).
-  const activeIsEntryRailToggle = activeChromeTab?.kind === 'entry';
-  useGlideIndicator({
-    containerRef: stripRef,
-    indicatorRef: glideRef,
-    pillRef: glidePillRef,
-    // On an entry section, target a never-matching selector so the glide pill
-    // fades out over the toggle instead of filling it. (jsdom-safe — no `:has()`
-    // in querySelector.)
-    activeSelector: activeIsEntryRailToggle
-      ? '.workspace-tab.is-active.__no-glide__'
-      : '.workspace-tab.is-active',
-    activeKey: state.activeTabId,
-    layoutKey: tabsLayoutKey,
-    frozen: draggingTabId !== null,
-    // The pinned entry tab is position: sticky — its visual position diverges
-    // from layout coords while the strip is scrolled, so chase it on scroll.
-    trackScroll: activeChromeTab?.kind === 'entry',
   });
 
   // While the app is on the onboarding (Welcome) route, opening a new tab
@@ -1535,13 +1524,14 @@ export function WorkspaceTabsBar({
     // no-bounce behavior. Separately, leaving a team directory can make the
     // route change one render before the ambient scope changes; in that narrow
     // handoff the user's new route must win over a stale restored snapshot.
-    const isScopeViewRoute = route.kind === 'home' && (
+    const preserveTaskDraft = mayRestore && route.kind === 'new-task';
+    const isScopeViewRoute = preserveTaskDraft || (route.kind === 'home' && (
       route.view === 'personal-all'
       || route.view === 'team-space'
       || route.view === 'team-folder'
       || route.view === 'personal-folder'
       || route.view === 'shared-with-me'
-    );
+    ));
     const pendingTeamDirectoryExit = pendingTeamDirectoryExitRef.current;
     const preserveTeamDirectoryExit = Boolean(
       pendingTeamDirectoryExit
@@ -1556,7 +1546,7 @@ export function WorkspaceTabsBar({
     const restoredState = mayRestore
       ? persistedTabsStore.scopes[identityScopeKey]?.state ?? freshHomeTabsState()
       : freshHomeTabsState();
-    const nextState = preserveTeamDirectoryExit
+    const nextState = preserveTeamDirectoryExit || preserveTaskDraft
       ? syncStateToRoute(restoredState, route)
       : scopeJustResolved && !isScopeViewRoute
         ? syncStateToRoute(restoredState, route)
@@ -1605,6 +1595,11 @@ export function WorkspaceTabsBar({
       if (!nextRoute) return;
       setState((current) => {
         const normalized = normalizeTabsState(current);
+        const active = normalized.tabs.find((tab) => tab.id === normalized.activeTabId);
+        if (nextRoute.kind === 'project' && active?.kind === 'task-draft') {
+          return syncStateToRoute(normalized, nextRoute);
+        }
+        if (nextRoute.kind === 'new-task') return syncStateToRoute(normalized, nextRoute);
         // Mirror syncStateToRoute: reuse an existing project tab for the same
         // projectId instead of appending a duplicate on repeated opens.
         if (nextRoute.kind === 'project') {
@@ -1887,7 +1882,7 @@ export function WorkspaceTabsBar({
 
     window.addEventListener('keydown', onWorkspaceTabShortcut, true);
     return () => window.removeEventListener('keydown', onWorkspaceTabShortcut, true);
-  }, [state]);
+  }, [state, onActivateProjectTab]);
 
   function activateTab(tab: WorkspaceChromeTab) {
     if (tab.kind === 'project') clearProjectCompletion(tab.projectId);
@@ -1897,7 +1892,16 @@ export function WorkspaceTabsBar({
       ),
       activeTabId: tab.id,
     }));
-    navigate(routeForTab(tab));
+    navigateToTab(tab);
+  }
+
+  function navigateToTab(tab: WorkspaceChromeTab) {
+    const nextRoute = routeForTab(tab);
+    if (tab.kind === 'project' && onActivateProjectTab) {
+      navigate(nextRoute, { onCommit: () => onActivateProjectTab(tab.projectId) });
+    } else {
+      navigate(nextRoute);
+    }
   }
 
   function activateTabByOffset(offset: number) {
@@ -2078,22 +2082,22 @@ export function WorkspaceTabsBar({
     if (closingTab.kind === 'external') {
       dispatchCloseWorkspaceExternalTab(routeForTab(closingTab));
     }
-    let nextRoute: Route | null = null;
+    let nextActiveTab: WorkspaceChromeTab | null = null;
     const nextTabs = normalized.tabs.filter((tab) => tab.id !== tabId);
     let nextState: WorkspaceTabsState;
     if (nextTabs.length === 0) {
       const homeTab = createEntryTab('home');
-      nextRoute = routeForTab(homeTab);
+      nextActiveTab = homeTab;
       nextState = { tabs: [homeTab], activeTabId: homeTab.id };
     } else if (normalized.activeTabId !== tabId) {
       nextState = { ...normalized, tabs: nextTabs };
     } else {
       const replacement = nextTabs[Math.min(closingIndex, nextTabs.length - 1)] ?? nextTabs[0]!;
-      nextRoute = routeForTab(replacement);
+      nextActiveTab = replacement;
       nextState = { tabs: nextTabs, activeTabId: replacement.id };
     }
     setState(nextState);
-    if (nextRoute) navigate(nextRoute);
+    if (nextActiveTab) navigateToTab(nextActiveTab);
   }
 
   function reorderTab(sourceId: string, targetId: string, edge: TabDropEdge) {
@@ -2393,17 +2397,6 @@ export function WorkspaceTabsBar({
             trailing ··· menu. The active tab is always part of the visible
             window, so switching from the menu never leaves the active surface
             hidden behind the fixed account cluster. */}
-        {/* Liquid-glass active-tab pill: positioned by useGlideIndicator in
-            the strip's content coordinates, painted by the __pill (frosted
-            everywhere, SDF refraction on Chromium via useLiquidGlass). First
-            child so `.workspace-tab + .workspace-tab` sibling selectors and
-            [data-workspace-tab-id] queries stay untouched. */}
-        <div className="workspace-tabs-glide" ref={glideRef} aria-hidden="true">
-          <div
-            className="workspace-tabs-glide__pill od-glass-refract"
-            ref={setGlidePillRef}
-          />
-        </div>
         {/* Every tab always renders a strip row — rows are the state/
             measurement/drag DOM the tab machinery (and its tests) rely on.
             The chrome row VISUALLY shows only the pinned Home tab (per
@@ -2646,6 +2639,9 @@ function displayTabFor(
   t: ReturnType<typeof useT>,
   knownProjectNames?: Map<string, string>,
 ): DisplayTab {
+  if (tab.kind === 'task-draft') {
+    return { id: tab.id, title: t('entry.navNewProject'), meta: t('workspaceTabs.project'), icon: 'folder', tab };
+  }
   if (tab.kind === 'project') {
     const project = projectById.get(tab.projectId);
     // recvq5eKj2kdF0: `projectById` only covers this render's fetched list

@@ -101,6 +101,14 @@ describe('cloud Skill upload metadata', () => {
     vi.unstubAllGlobals();
   });
 
+  it('preserves a structured upload size error as readable text', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      error: { code: 'PAYLOAD_TOO_LARGE', message: 'Skill upload exceeds 500 MB.' },
+    }, { status: 413 })));
+    await expect(uploadSkillToCloud([{ file: new File(['x'], 'SKILL.md'), path: 'SKILL.md' }]))
+      .resolves.toEqual({ error: { code: 'PAYLOAD_TOO_LARGE', status: 413, message: 'Skill upload exceeds 500 MB.' } });
+  });
+
   it('sends the selected community category in multipart form data', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(input.toString()).toBe('/api/workspace/skills/cloud/upload?scope=public');

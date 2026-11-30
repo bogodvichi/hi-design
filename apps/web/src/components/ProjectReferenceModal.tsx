@@ -11,6 +11,7 @@ import {
 } from '../collab/useWorkspaceContext';
 import { dirExists } from '../providers/registry';
 import { relativeTimeLong } from '../utils/chatTime';
+import { userFacingError } from '../utils/userFacingError';
 import { Icon } from './Icon';
 import {
   fetchOwnedProjectsAtLocation,
@@ -236,18 +237,24 @@ export function ProjectReferenceModal({
               : null;
         const detail = await getProjectDetail(
           project.id,
-          { ensureDir: true },
+          { ensureDir: true, throwOnError: true },
           projectWorkspaceContext,
         );
+        if (!detail) {
+          setError(loadFailedMessage);
+          return;
+        }
         const resolvedDir =
-          detail?.resolvedDir?.trim() || detail?.project.metadata?.baseDir?.trim() || '';
-        if (!detail || !resolvedDir) {
+          detail.resolvedDir?.trim() || detail.project.metadata?.baseDir?.trim() || '';
+        if (!resolvedDir) {
           setError(t('homeWorkingDir.applyFailed'));
           return;
         }
         selections.push({ project: detail.project, resolvedDir });
       }
       onSelect(selections);
+    } catch (error) {
+      setError(userFacingError(error, t, 'chat.referenceProject.loadFailed'));
     } finally {
       setPending(false);
     }
@@ -358,8 +365,8 @@ export function ProjectReferenceModal({
                               ? '个人'
                               : 'Personal'
                             : locale.startsWith('zh')
-                              ? '团队'
-                              : 'Team'}
+                              ? '项目'
+                              : 'Project'}
                         </small>
                       </button>
                       {expanded

@@ -5,6 +5,7 @@ vi.mock('../../src/auth/LoginGate', () => import('../helpers/auth-gate'));
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   buildWorkspacePermissions,
+  type ConversationExecutionSelection,
   type WorkspaceCollabContext,
 } from '@open-design/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +87,12 @@ const workspaceTabsHarness = vi.hoisted(() => ({
   projectIds: new Set<string>(),
 }));
 
+const captureHomeModelChange = vi.fn((_change?: (selection: ConversationExecutionSelection) => void) => null);
+const captureProjectModelChange = vi.fn((_change?: (
+  selection: ConversationExecutionSelection,
+  saved: Promise<boolean>,
+) => void) => null);
+
 vi.mock('../../src/collab/workspace-events', () => ({
   useWorkspaceInvalidation: vi.fn((
     handlers: Record<string, (payload: any) => void>,
@@ -121,6 +128,7 @@ vi.mock('../../src/components/EntryView', () => ({
     onRenameProject,
     onOpenSettings,
     onRefreshAgents,
+    onExecutionSelectionChange,
     agents,
     amrLoggedIn,
     projects,
@@ -159,12 +167,14 @@ vi.mock('../../src/components/EntryView', () => ({
     ) => Promise<void> | void;
     onOpenSettings: () => void;
     onRefreshAgents: () => void | Promise<void>;
+    onExecutionSelectionChange?: (selection: ConversationExecutionSelection) => void;
     agents: AgentInfo[];
     amrLoggedIn?: boolean | null;
     projects: Project[];
     projectsLoading?: boolean;
   }) => (
     <main hidden={!active}>
+      {captureHomeModelChange(onExecutionSelectionChange)}
       <div data-testid="entry-home-surface" />
       <div data-testid="amr-login-status">{String(amrLoggedIn)}</div>
       <div data-testid="entry-projects-loading">{String(Boolean(projectsLoading))}</div>
@@ -192,7 +202,14 @@ vi.mock('../../src/components/EntryView', () => ({
             targetWorkspaceId: 'ws-target',
             targetFolderId: 'team-folder',
             pendingFiles: [new File(['brief'], 'brief.txt', { type: 'text/plain' })],
-            ...(autoSendFirstMessage ? { autoSendFirstMessage, pendingPrompt: 'Build a team page' } : {}),
+            ...(autoSendFirstMessage ? {
+              autoSendFirstMessage,
+              pendingPrompt: 'Build a team page',
+              pendingLibraryFiles: {
+                workspaceId: 'ws-target',
+                items: [{ id: 'research', name: 'Research.md', kind: 'document', size: 7 }],
+              },
+            } : {}),
           })}
         >
           {autoSendFirstMessage ? 'Create prompted team project' : 'Create team project'}
@@ -443,8 +460,10 @@ vi.mock('../../src/components/ProjectView', () => ({
     onConsumeAmrAuthRetryContinuation,
     onOpenAmrSettings,
     onOpenSettings,
+    onNewConversationExecutionSelectionChange,
     workspaceContextOverride,
     initialSharedWithMe,
+    initialDesignFilesCollapsed,
   }: {
     onBack: () => void;
     onCreateProjectFromDesignSystem?: (designSystemId: string, title: string) => Promise<void> | void;
@@ -476,13 +495,20 @@ vi.mock('../../src/components/ProjectView', () => ({
     ) => boolean;
     onOpenAmrSettings?: () => void;
     onOpenSettings?: () => void;
+    onNewConversationExecutionSelectionChange?: (
+      selection: ConversationExecutionSelection,
+      saved: Promise<boolean>,
+    ) => void;
     workspaceContextOverride?: WorkspaceCollabContext | null;
     initialSharedWithMe?: boolean;
+    initialDesignFilesCollapsed?: boolean;
   }) => (
     <main data-testid="project-view">
+      {captureProjectModelChange(onNewConversationExecutionSelectionChange)}
       <span data-testid="project-title">{project.name}</span>
       <span data-testid="project-authoritative-title">{authoritativeProjectName ?? 'none'}</span>
       <span data-testid="project-workspace-id">{project.workspaceId ?? 'unbound'}</span>
+      <span data-testid="project-initial-design-files-collapsed">{String(initialDesignFilesCollapsed === true)}</span>
       <span data-testid="project-initial-shared-with-me">{String(initialSharedWithMe === true)}</span>
       <span data-testid="project-route-workspace-context">
         {workspaceContextOverride
@@ -494,7 +520,7 @@ vi.mock('../../src/components/ProjectView', () => ({
         {amrAuthRetryContinuation?.assistantId ?? 'none'}
       </span>
       <button type="button" onClick={onBack}>
-        Back to projects
+        Back to tasks
       </button>
       <button
         type="button"
@@ -952,7 +978,11 @@ describe('App project creation routing', () => {
     workspaceInvalidationHarness.onActive.length = 0;
   });
 
-  it.each([false, true])('opens a newly moved team project with the destination workspace identity (auto-send=%s)', async (autoSend) => {
+  it.each([
+    { autoSend: false, referenceOk: true },
+    { autoSend: true, referenceOk: true },
+    { autoSend: true, referenceOk: false },
+  ])('opens a newly moved team project with the destination workspace identity (%j)', async ({ autoSend, referenceOk }) => {
     const source = { ...workspaceContext('ws-source', 'wm-source'), workspaceType: 'personal' as const };
     const target = workspaceContext('ws-target', 'wm-target');
     let created = { ...freshProject, workspaceId: source.workspaceId };
@@ -961,8 +991,17 @@ describe('App project creation routing', () => {
       return { project: created, conversationId: 'conv-new' };
     });
     const moveRequests: RequestInit[] = [];
+    const referenceRequests: RequestInit[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const pathname = new URL(String(input), 'http://d.local').pathname;
+      if (pathname === `/api/projects/${created.id}/library-references`) {
+        expect(moveRequests).toHaveLength(1);
+        referenceRequests.push(init!);
+        return Response.json({
+          references: referenceOk ? [{ materialId: 'research', name: 'Research.md', path: 'Research.md' }] : [],
+          results: [{ id: 'research', ok: referenceOk }],
+        });
+      }
       if (pathname.endsWith('/move')) {
         moveRequests.push(init!);
         return new Response(JSON.stringify({ project: {
@@ -998,9 +1037,33 @@ describe('App project creation routing', () => {
       created.id, expect.any(Array), undefined,
       expect.objectContaining({ workspaceId: target.workspaceId, workspaceMemberId: target.workspaceMemberId }),
     );
+    expect(referenceRequests).toHaveLength(autoSend ? 1 : 0);
     if (autoSend) {
-      expect(window.sessionStorage.getItem(`od:auto-send-first:${created.id}`)).toBe('1');
+      const request = referenceRequests[0]!;
+      expect(new Headers(request.headers).get('x-od-workspace-member-id')).toBe(target.workspaceMemberId);
+      expect(JSON.parse(String(request.body))).toEqual({ workspaceId: target.workspaceId, itemIds: ['research'] });
+      const autoSendMarker = window.sessionStorage.getItem(`od:auto-send-first:${created.id}`);
+      if (referenceOk) {
+        expect(autoSendMarker).toBe('1');
+        expect(JSON.parse(window.sessionStorage.getItem(`od:auto-send-attachments:${created.id}`)!)).toEqual([
+          { name: 'Research.md', path: 'Research.md', kind: 'file', size: 7 },
+        ]);
+      } else {
+        expect(autoSendMarker).toBeNull();
+        expect(await screen.findByText(/Research\.md/)).toBeInTheDocument();
+      }
     }
+  });
+
+  it('activates the task draft surface without creating a persisted task', async () => {
+    const path = '/new-task/' + encodeURIComponent('/personal-all');
+    window.history.replaceState(null, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    render(<App />);
+    await waitFor(() => expect(screen.getByTestId('entry-home-surface').closest('main')?.hidden).toBe(false));
+    expect(window.location.pathname).toBe(path);
+    expect(mockedCreateProject).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('project-view')).toBeNull();
   });
 
   it('refreshes Skills and Plugins while ignoring retired design-system events', async () => {
@@ -1345,6 +1408,7 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
     });
     expect(window.location.pathname).toBe('/projects/project-new');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('true');
 
     await act(async () => {
       bootstrapProjects.resolve([]);
@@ -1353,6 +1417,34 @@ describe('App project creation routing', () => {
 
     expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
     expect(window.location.pathname).toBe('/projects/project-new');
+    mockedListProjects.mockResolvedValue([freshProject]);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Fresh project' }));
+    await screen.findByTestId('project-view');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('false');
+  });
+
+  it('remembers a project draft model and protects a newer Home choice from a late save', async () => {
+    const selection = (model: string): ConversationExecutionSelection => ({ kind: 'cli', agentId: 'codex', model });
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Create project' }));
+    await screen.findByTestId('project-view');
+    const chooseProjectModel = captureProjectModelChange.mock.lastCall?.[0];
+    expect(chooseProjectModel).toBeTypeOf('function');
+
+    const pending = deferred<boolean>();
+    act(() => chooseProjectModel!(selection('project-model'), pending.promise));
+    expect(mockedSaveConfig.mock.lastCall?.[0].executionSelection).toBeUndefined();
+    await act(async () => { pending.resolve(true); await pending.promise; });
+    expect(mockedSaveConfig.mock.lastCall?.[0].executionSelection).toEqual(selection('project-model'));
+
+    const slow = deferred<boolean>();
+    act(() => chooseProjectModel!(selection('slow-model'), slow.promise));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+    await screen.findByRole('button', { name: 'Create project' });
+    act(() => captureHomeModelChange.mock.lastCall?.[0]?.(selection('home-model')));
+    await act(async () => { slow.resolve(true); await slow.promise; });
+    expect(mockedSaveConfig.mock.lastCall?.[0].executionSelection).toEqual(selection('home-model'));
   });
 
   it('stores the Home auto-send prompt outside the project projection before a refresh can drop it', async () => {
@@ -1392,6 +1484,7 @@ describe('App project creation routing', () => {
     expect(window.location.pathname).toBe(`/projects/${requestedProjectId}`);
     expect(screen.getByText('Build the retained artifact prompt')).toBeTruthy();
     expect(screen.getByText('Preparing...')).toBeTruthy();
+    expect(screen.getByTestId('project-creation-pending-view').querySelector('.workspace')).toBeNull();
     expect(screen.getByTestId('entry-home-surface').closest('[hidden]')).not.toBeNull();
     expect(screen.queryByTestId('project-view')).toBeNull();
 
@@ -1406,6 +1499,7 @@ describe('App project creation routing', () => {
     });
 
     await screen.findByTestId('project-view');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('true');
     expect(window.location.pathname).toBe(`/projects/${requestedProjectId}`);
   });
 
@@ -1822,7 +1916,7 @@ describe('App project creation routing', () => {
     expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
     expect(window.location.pathname).toBe('/projects/project-new');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('entry-home-surface')).toBeTruthy();
@@ -1864,7 +1958,7 @@ describe('App project creation routing', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh projects' }));
     expect(mockedListProjects).toHaveBeenCalledTimes(2);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Delete Fresh project' }));
 
     await waitFor(() => {
@@ -1981,7 +2075,7 @@ describe('App project creation routing', () => {
     });
 
     expect(screen.getByTestId('project-title').textContent).toBe('Fresh project');
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-new').textContent).toContain(
@@ -2098,7 +2192,7 @@ describe('App project creation routing', () => {
 
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toContain(
-        'This project has been deleted or no longer exists.',
+        'This task has been deleted or no longer exists.',
       );
     });
     expect(window.location.pathname).toBe('/');
@@ -2264,6 +2358,7 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-title').textContent).toBe('Catalog authority');
     });
     expect(window.location.pathname).toBe('/projects/project-shared');
+    expect(screen.getByTestId('project-initial-design-files-collapsed').textContent).toBe('false');
     // The project opens from the local row; only its background cover refresh reads GET.
     expect(mockedGetProject).toHaveBeenCalledTimes(1);
   });
@@ -2915,7 +3010,7 @@ describe('App project creation routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh catalog title' }));
     const listReadsBeforeBack = mockedListProjects.mock.calls.length;
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(mockedListProjects.mock.calls.length).toBeGreaterThan(listReadsBeforeBack);
     });
@@ -3250,7 +3345,7 @@ describe('App project creation routing', () => {
       'Newest rename',
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-shared').textContent).toContain(
         'Newest rename',
@@ -3273,7 +3368,7 @@ describe('App project creation routing', () => {
       );
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-existing').textContent).toContain(
         'After local rename',
@@ -3351,7 +3446,7 @@ describe('App project creation routing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh projects' }));
     await waitFor(() => expect(mockedListProjects).toHaveBeenCalledTimes(3));
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await waitFor(() => {
       expect(screen.getByTestId('entry-project-project-existing').textContent).toContain(
         'After local rename',
@@ -3535,7 +3630,7 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-title').textContent).toBe('After local rename');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await screen.findByTestId('entry-home-surface');
     expect(screen.getByTestId('entry-project-project-new').textContent).toContain(
       'After local rename',
@@ -3585,7 +3680,7 @@ describe('App project creation routing', () => {
       )).toBe(true);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     await screen.findByTestId('entry-project-project-workspace-b');
     expect(screen.queryByTestId('entry-project-project-new')).toBeNull();
   });
@@ -3659,7 +3754,7 @@ describe('App project creation routing', () => {
     }
   });
 
-  it('calibrates a deep-linked local placeholder from the other-owner hub catalog', async () => {
+  it('keeps the other-owner catalog title in tabs after a stale local list refresh and project switch', async () => {
     window.history.replaceState(null, '', '/projects/project-shared');
     mockedListProjects.mockResolvedValue([{
       id: 'project-shared',
@@ -3716,6 +3811,14 @@ describe('App project creation routing', () => {
       expect(screen.getByTestId('project-authoritative-title').textContent).toBe('Catalog rename');
       expect(screen.getByTestId('project-workspace-id').textContent).toBe('ws-1');
     });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh projects' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-tab-name-project-shared').textContent).toBe('Catalog rename');
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
+    await screen.findByTestId('entry-home-surface');
+    expect(screen.getByTestId('workspace-tab-name-project-shared').textContent).toBe('Catalog rename');
   });
 
   it('passes the active project persisted Workspace to the tab switch guard', async () => {
@@ -3809,7 +3912,7 @@ describe('App project creation routing', () => {
         'assistant-auth-failure',
       );
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to tasks' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Open Existing project' }));
     await waitFor(() => {
       expect(screen.getByTestId('project-auth-continuation').textContent).toBe('none');

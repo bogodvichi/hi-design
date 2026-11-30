@@ -157,10 +157,10 @@ export function PluginScenarioDetail({
           {t('common.close')}
         </button>
         {hideUseAction ? null : useMenu ? (
-          <div className="plugin-details-modal__use-split" ref={useMenuRef}>
+          <div className="primary-split plugin-details-modal__use-split" ref={useMenuRef}>
             <button
               type="button"
-              className="plugin-details-modal__primary plugin-details-modal__use-main"
+              className="primary plugin-details-modal__primary plugin-details-modal__use-main"
               onClick={() => onUse(record, pluginUsePrimaryAction(record, t).action)}
               disabled={isApplying}
               aria-busy={isApplying ? 'true' : undefined}
@@ -172,7 +172,7 @@ export function PluginScenarioDetail({
             </button>
             <button
               type="button"
-              className="plugin-details-modal__primary plugin-details-modal__use-caret"
+              className="primary primary-icon plugin-details-modal__primary plugin-details-modal__use-caret"
               onClick={() => setUseMenuOpen((v) => !v)}
               disabled={isApplying}
               aria-haspopup="menu"
@@ -211,7 +211,7 @@ export function PluginScenarioDetail({
         ) : (
           <button
             type="button"
-            className="plugin-details-modal__primary"
+            className="primary plugin-details-modal__primary"
             onClick={() => onUse(record, 'use')}
             disabled={isApplying}
             aria-busy={isApplying ? 'true' : undefined}

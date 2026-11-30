@@ -50,6 +50,7 @@ export const DeckHtmlRenderer: ArtifactRenderer = {
     const manifest = resolveManifest(file);
     if (!manifest) return false;
     if (manifest.kind === 'deck' || manifest.renderer === 'deck-html') return true;
+    if (file.artifactManifest && (manifest.kind === 'html' || manifest.renderer === 'html')) return false;
     return file.kind === 'html' && isDeckHint;
   },
 };

@@ -1,3 +1,6 @@
+import { FilterChip, FilterChipCount } from '@open-design/components';
+import { FileViewerActionBar } from './FileViewerActionBar';
+import toolbarStyles from './FileViewerToolbar.module.css';
 import { notifyToast } from './toast-context';
 import { userFacingError } from '../utils/userFacingError';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -5,6 +8,7 @@ import { useAnalytics } from '../analytics/provider';
 import { trackFileManagerClick } from '../analytics/events';
 import { useT } from '../i18n';
 import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
+import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { projectFileUrl, projectRawUrl } from '../providers/registry';
@@ -481,6 +485,7 @@ export function DesignFilesPanel({
   onNavStateChange,
 }: Props) {
   const { workspaceContext } = useProjectCollabContext();
+  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext);
   const t = useT();
   const analytics = useAnalytics();
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -498,8 +503,6 @@ export function DesignFilesPanel({
   const [renaming, setRenaming] = useState<{ name: string; draft: string; saving: boolean } | null>(null);
   const [copiedLocalPath, setCopiedLocalPath] = useState<string | null>(null);
   const [currentDir, setCurrentDir] = useState<string>(() => navState?.currentDir ?? '');
-  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
-  const projectMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Keep the parent's create-target in sync with the folder being viewed, so
   // uploads / pastes / new sketches / dropped files land in the open folder
@@ -742,23 +745,6 @@ export function DesignFilesPanel({
     window.addEventListener('paste', onClipboardPaste);
     return () => window.removeEventListener('paste', onClipboardPaste);
   }, [onClearUploadError, onUploadFiles]);
-  useEffect(() => {
-    if (!projectMenuOpen) return;
-    function handlePointerDown(event: PointerEvent) {
-      const target = event.target;
-      if (target instanceof Node && projectMenuRef.current?.contains(target)) return;
-      setProjectMenuOpen(false);
-    }
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setProjectMenuOpen(false);
-    }
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [projectMenuOpen]);
 
   function toggleSelect(name: string) {
     setSelected((prev) => {
@@ -1344,60 +1330,37 @@ export function DesignFilesPanel({
         </button>
       ) : null}
       {onCreateDesignSystemFromProject || onDuplicateProject ? (
-        <div className="df-project-menu-anchor" ref={projectMenuRef}>
-          <button
-            type="button"
-            className="df-project-menu-trigger"
-            aria-label={t('designFiles.projectMenu')}
-            aria-haspopup="menu"
-            aria-expanded={projectMenuOpen}
-            title={t('designFiles.projectMenu')}
-            onClick={() => setProjectMenuOpen((current) => !current)}
-          >
-            <Icon name="more-horizontal" size={14} />
-          </button>
-          {projectMenuOpen ? (
-            <div className="df-project-menu" role="menu">
-              {onCreateDesignSystemFromProject ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={createDesignSystemFromProjectBusy}
-                  onClick={() => {
-                    trackFileManagerClick(analytics.track, {
-                      page_name: 'file_manager',
-                      area: 'file_manager',
-                      element: 'create_design_system_from_project',
-                    });
-                    setProjectMenuOpen(false);
-                    onCreateDesignSystemFromProject();
-                  }}
-                >
-                  <Icon name={createDesignSystemFromProjectBusy ? 'spinner' : 'blocks'} size={13} />
-                  <span>{t('designFiles.createDesignSystemFromProject')}</span>
-                </button>
-              ) : null}
-              {onDuplicateProject ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={duplicateProjectBusy}
-                  onClick={() => {
-                    trackFileManagerClick(analytics.track, {
-                      page_name: 'file_manager',
-                      area: 'file_manager',
-                      element: 'duplicate_project',
-                    });
-                    setProjectMenuOpen(false);
-                    onDuplicateProject();
-                  }}
-                >
-                  <Icon name={duplicateProjectBusy ? 'spinner' : 'copy'} size={13} />
-                  <span>{t('designFiles.duplicateProject')}</span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
+        <div className={`${toolbarStyles.toolbar} ${toolbarStyles.inlineActions}`}>
+          <FileViewerActionBar moreLabel={t('designFiles.projectMenu')} groups={[[
+            ...(onCreateDesignSystemFromProject ? [{
+              id: 'create-design-system',
+              label: t('designFiles.createDesignSystemFromProject'),
+              disabled: createDesignSystemFromProjectBusy,
+              icon: <Icon name={createDesignSystemFromProjectBusy ? 'spinner' : 'blocks'} size={15} />,
+              onSelect: () => {
+                trackFileManagerClick(analytics.track, {
+                  page_name: 'file_manager',
+                  area: 'file_manager',
+                  element: 'create_design_system_from_project',
+                });
+                onCreateDesignSystemFromProject();
+              },
+            }] : []),
+            ...(onDuplicateProject ? [{
+              id: 'duplicate-project',
+              label: t('designFiles.duplicateProject'),
+              disabled: duplicateProjectBusy,
+              icon: <Icon name={duplicateProjectBusy ? 'spinner' : 'copy'} size={15} />,
+              onSelect: () => {
+                trackFileManagerClick(analytics.track, {
+                  page_name: 'file_manager',
+                  area: 'file_manager',
+                  element: 'duplicate_project',
+                });
+                onDuplicateProject();
+              },
+            }] : []),
+          ]]} />
         </div>
       ) : null}
     </div>
@@ -1505,6 +1468,12 @@ export function DesignFilesPanel({
                 {t('designFiles.downloadSelected', { n: selected.size })}
               </span>
               <div className="df-batch-actions">
+                {libraryCapture.available ? (
+                  <button type="button" disabled={libraryCapture.importing} onClick={() => void libraryCapture.importTaskFiles(projectId, [...selected])}>
+                    <Icon name="import" size={13} />
+                    <span>{t('workspaceLibrary.saveToLibrary')}</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -1627,7 +1596,7 @@ export function DesignFilesPanel({
               {availableTabs.length > 0 ? (
                 <div className="df-tabs" role="tablist" data-testid="design-files-tabs">
                   {availableTabs.map((tab) => (
-                    <button
+                    <FilterChip selected={resolvedTab === tab.id}
                       key={tab.id}
                       type="button"
                       role="tab"
@@ -1637,8 +1606,8 @@ export function DesignFilesPanel({
                       onClick={() => setActiveTab(tab.id)}
                     >
                       {tab.label}
-                      <span className="df-tab-count">{tab.count}</span>
-                    </button>
+                      <FilterChipCount>{tab.count}</FilterChipCount>
+                    </FilterChip>
                   ))}
                 </div>
               ) : null}
@@ -1802,6 +1771,7 @@ export function DesignFilesPanel({
           </div>
         ) : null}
       </div>
+      {libraryCapture.dialog}
       {menuPos ? (
         <div
           data-testid="design-file-menu-popover"
@@ -1844,6 +1814,15 @@ export function DesignFilesPanel({
               ? t('designFiles.copiedLocalPath')
               : t('designFiles.copyLocalPath')}
           </button>
+          {libraryCapture.available ? (
+            <button type="button" disabled={libraryCapture.importing} onClick={() => {
+              const name = menuPos.name;
+              setMenuPos(null);
+              void libraryCapture.importTaskFiles(projectId, [name]);
+            }}>
+              {t('workspaceLibrary.saveToLibrary')}
+            </button>
+          ) : null}
           <a
             href={projectFileUrl(projectId, menuPos.name, workspaceContext)}
             download={menuPos.name}
@@ -2042,7 +2021,7 @@ function HtmlCardThumbnail({
         thumbnailIdentity,
         async () => {
           const response = await fetch(
-            appendResourceQuery(url, `v=${Math.round(file.mtime)}`),
+            appendResourceQuery(url, `v=${Math.round(file.mtime)}&odPreviewBridge=base`),
             {},
           );
           return response?.ok ? response.text() : null;

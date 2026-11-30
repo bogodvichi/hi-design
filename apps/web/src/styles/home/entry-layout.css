@@ -10,7 +10,17 @@
    actions, so the entry view does not render `AppChromeHeader`. */
 .entry-shell--no-header {
   grid-template-rows: minmax(0, 1fr);
-  --entry-rail-width: 236px;
+}
+
+.entry-shell--no-header,
+.settings-page-shell {
+  --entry-rail-width: 228px;
+  --entry-rail-panel-margin: 10px;
+  --entry-rail-panel-padding-top: 10px;
+  --entry-rail-panel-padding-bottom: 5px;
+  --entry-rail-content-inset: 8px;
+  --entry-rail-row-gap: 8px;
+  --entry-rail-panel-border: 1px;
 }
 
 /* `.entry-shell` is always mounted inside `.workspace-shell__body`, which
@@ -102,32 +112,26 @@
   /* Top margin 0: the tab bar already contributes a 10px gap below the tabs
      (its bottom padding), so the single visible gap between the tabs and this
      rail card stays 10px instead of doubling to 20 (tab 10 + rail 10). */
-  margin: 0 10px 10px;
+  margin: 0 var(--entry-rail-panel-margin) var(--entry-rail-panel-margin);
   /* Bottom padding trimmed 12 → 5 so the account row's gap to the panel's
      bottom edge (trigger padding 4 + footer padding 6 + 5 + 1px stroke = 16px)
      matches its 16px left/right inset. */
-  padding: 10px 0 5px;
+  padding: var(--entry-rail-panel-padding-top) 0 var(--entry-rail-panel-padding-bottom);
   position: relative;
-  /* Craft-style milky frost (material.css thin tier): soft white surface over
-     the wash/wallpaper with a saturated blur, instead of fully clear glass. */
-  /* White frost: pure-white base at 65% alpha, so the card reads white but
-     keeps the frosted-glass translucency (the panel's material-thin backdrop
-     blur below does the frosting). */
+  /* Keep the search surface separate from the solid sidebar background. */
   --rail-surface: rgba(255, 255, 255, 0.65);
-  background: #f5f5f5;
+  background: #fcfcfc;
   -webkit-backdrop-filter: var(--material-thin-backdrop);
   backdrop-filter: var(--material-thin-backdrop);
   /* Shared light outline for the home rail, chat rail and settings card. */
-  border: 1px solid color-mix(in srgb, var(--border) 66%, transparent);
+  border: var(--entry-rail-panel-border) solid color-mix(in srgb, var(--border) 66%, transparent);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-surface);
 }
-/* Material spec fallbacks: drop the translucency to a solid per-theme surface
-   when the user reduces transparency or the browser lacks backdrop-filter. */
+/* Fall back to a solid search surface while preserving the sidebar color. */
 @media (prefers-reduced-transparency: reduce) {
   .entry-nav-rail__panel {
     --rail-surface: var(--bg);
-    background: var(--rail-surface);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
   }
@@ -135,7 +139,6 @@
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .entry-nav-rail__panel {
     --rail-surface: var(--bg);
-    background: var(--rail-surface);
   }
 }
 .entry-nav-rail.is-open {
@@ -284,11 +287,10 @@
    column, so it is separated from the main content by the panel's margin +
    shadow instead of a seam. */
 .entry-nav-rail__group {
-  --entry-rail-content-inset: 10px;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 2px;
+  gap: var(--entry-rail-row-gap);
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -798,12 +800,13 @@
   background: transparent;
   border-color: transparent;
 }
-.entry-nav-rail__btn {
+.entry-nav-rail__btn,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back) {
   appearance: none;
   width: 100%;
   height: 33px;
   min-height: 33px;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -811,10 +814,8 @@
      anchors; the UA underline breaks the uniform nav-item look (#5517 rail
      items are plain). */
   text-decoration: none;
-  /* Unselected: label matches the icon's muted tone (one uniform color); hover
-     steps up to --text-strong, selection goes near-black on light gray.
-     68% lands the blend on the --text-soft step (52% read too faint). */
-  color: color-mix(in srgb, var(--text) 68%, transparent);
+  /* Use solid text tones so available entries do not read as disabled. */
+  color: var(--text);
   display: flex;
   align-items: center;
   justify-content: flex-start;
@@ -831,8 +832,7 @@
   align-items: center;
   justify-content: center;
   flex: 0 0 18px;
-  /* Tracks the unselected label tone above. */
-  color: color-mix(in srgb, var(--text) 68%, transparent);
+  color: inherit;
 }
 /* Unread marker on a rail item's icon — same 6px red dot as the account
    menu's `__menu-item-dot`, pinned to the glyph's top-right corner. */
@@ -845,17 +845,21 @@
   border-radius: 999px;
   background: var(--red);
 }
-.entry-nav-rail__btn-icon > svg {
+.entry-nav-rail__btn-icon > svg,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back) > svg {
   width: 18px;
   height: 18px;
 }
 /* Every glyph in remixicon.ttf has a zero left side bearing (ink hugs x=0), so
    each icon renders ~0.8px left of its box centre — most obvious on asymmetric
    marks (share / kanban / settings). Nudge the rail icons right to centre them. */
-.entry-nav-rail__btn-icon .od-icon {
+.entry-nav-rail__btn-icon .od-icon,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back) > .od-icon {
   transform: translateX(0.8px);
 }
-.entry-nav-rail__btn-label {
+.entry-nav-rail__btn-label,
+:where(.settings-page-shell) .settings-nav-item strong,
+:where(.settings-page-shell) .settings-page-back span {
   font-size: 13px;
   font-weight: 400;
   white-space: nowrap;
@@ -863,7 +867,7 @@
   text-overflow: ellipsis;
 }
 .entry-nav-rail__btn.is-active .entry-nav-rail__btn-icon {
-  color: var(--selected);
+  color: inherit;
 }
 .entry-nav-rail__btn.is-active .entry-nav-rail__btn-label {
   font-weight: 400;
@@ -890,12 +894,13 @@
   gap: 7px;
   height: 34px;
   margin: 4px 0 10px;
-  padding: 0 10px;
+  /* Match the shortcut's 4px inner top/bottom clearance on its right edge. */
+  padding: 0 4px 0 10px;
   /* White to match the rail surface; a border keeps the input visible on it. */
   border: 1px solid var(--border);
   border-radius: var(--radius-large, 8px);
   background: var(--rail-surface, #fff);
-  color: var(--text-soft);
+  color: var(--text);
   transition:
     background-color var(--duration-ultra-fast) var(--curve-easy-ease),
     border-color var(--duration-ultra-fast) var(--curve-easy-ease),
@@ -940,7 +945,7 @@
   border: 0;
   border-radius: var(--radius-large, 8px);
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text);
 }
 .entry-nav-rail__collapse:hover {
   background: var(--bg-fill-secondary);
@@ -959,10 +964,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-faint);
+  color: var(--text-muted);
   font-size: 13px;
 }
-/* ⌘K shortcut hint pinned to the right of the search box. Taller (24px in the
+/* Platform shortcut hint pinned to the right of the search box. Taller (24px in the
    34px box) so it hugs closer to the top/bottom edges instead of floating. */
 .entry-nav-rail__search-kbd {
   flex: 0 0 auto;
@@ -1075,24 +1080,27 @@
   margin: 15px 10px 5px;
   background: var(--border-soft, rgba(0, 0, 0, 0.08));
 }
-.entry-nav-rail__btn:not(.is-active):hover {
+.entry-nav-rail__btn:not(.is-active):hover,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back):not(.active):hover {
   /* Only the fill changes on hover — the label keeps its resting color so
      text doesn't shift tone under the pointer. */
   background: color-mix(in srgb, var(--text) 5%, transparent);
   border-color: transparent;
 }
-.entry-nav-rail__btn.is-active {
-  /* Selected = one step above the lightest surface gray (--bg-subtle #ededed)
-     under the spec's selection color (--selected #353535) for label + icon. */
+.entry-nav-rail__btn.is-active,
+:where(.settings-page-shell) .settings-nav-item.active {
+  /* Strong text and matching neutral icons on the selected gray surface. */
   background: var(--bg-subtle);
-  color: var(--selected);
+  color: var(--text-strong);
   border-color: transparent;
 }
-.entry-nav-rail__btn.is-active:hover {
+.entry-nav-rail__btn.is-active:hover,
+:where(.settings-page-shell) .settings-nav-item.active:hover {
   background: var(--bg-subtle);
   border-color: transparent;
 }
-.entry-nav-rail__btn:focus-visible {
+.entry-nav-rail__btn:focus-visible,
+:where(.settings-page-shell) :is(.settings-nav-item, .settings-page-back):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -1155,15 +1163,15 @@
    position + z-index that used to live on the badge itself. Must clear
    .workspace-tabs-chrome (z-index: 120).
 
-   `top` vertically centers the cluster's 26px pills in the 44px tabs-chrome
-   row — (44 − 26) / 2 = 9 — so their centerline matches the pinned Home
-   tab's (32px, strip-centered). The chrome height is a hard 44px in shell.css; its
-   --workspace-tabs-chrome-height var is scoped to .workspace-shell and
-   unreadable from this body-level portal. */
+   A 32px flex row centered in the effective 52px tabs chrome keeps its
+   differently sized pills/icons on the same centerline as the tabs and
+   desktop caption buttons. The chrome height variable is scoped to
+   .workspace-shell and unreadable from this body-level portal. */
 .entry-top-right-cluster {
   position: fixed;
   z-index: 150;
-  top: 9px;
+  top: 10px;
+  height: 32px;
   right: calc(22px + var(--window-controls-right-inset, 0px));
   display: flex;
   align-items: center;
@@ -1230,7 +1238,7 @@
 }
 
 @media (max-width: 760px) {
-  /* Tighter right inset only — the vertical centering against the 44px
+  /* Tighter right inset only — the vertical centering against the 52px
      chrome row is the same at every width. */
   .entry-top-right-cluster {
     right: calc(12px + var(--window-controls-right-inset, 0px));
@@ -1239,48 +1247,40 @@
     max-width: calc(100vw - 88px);
   }
 }
-/* Frosted top edge: content scrolling up toward the (transparent) tab strip
-   melts into a progressive blur instead of hard-clipping at the row
-   boundary. The material token degrades it away under reduced transparency /
-   no backdrop-filter.
-   Absolute, not a sticky band with a negative margin: that pulled the first
-   32px of content above the scroll port, which only looked right while the
-   entry topbar still sat above it. With the topbar gone (#5517) it clipped
-   every section's title and toolbar row. */
-.entry-main--scroll::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 20;
-  display: block;
-  height: 32px;
-  pointer-events: none;
-  -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent);
-  mask-image: linear-gradient(to bottom, #000 30%, transparent);
-  /* Blur only while something is actually scrolled under the band. Resting
-     content starts at 12px, so an unconditional backdrop-filter smudged every
-     page's h2 into a dirty dark block (acceptance #28). `is-scrolled` comes
-     from EntryShell's scroll listener. */
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  transition: backdrop-filter 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.entry-main--scroll.is-scrolled::before {
-  -webkit-backdrop-filter: var(--material-ultrathin-backdrop, none);
-  backdrop-filter: var(--material-ultrathin-backdrop, none);
-}
 .entry-main--scroll {
-  /* Transparent: the UltraThin ground now lives on .workspace-shell
-     (shell.css) so the strip / rail gutter / content read as one continuous
-     surface with no gray frame around the scroll area. */
+  /* EntryShell's outer frame owns the content surface and fixed top fade. */
   background: transparent;
   padding: 0;
   /* Used by descendants (e.g. the plugins-home Scenario row) to
      pin themselves directly below the sticky topbar. Mirrors the
      topbar's vertical footprint (12px top + 32px chip). */
   --entry-topbar-h: 44px;
+}
+/* Keep both axes on the page so the library header can stick during scrolling. */
+.entry-main--library {
+  overflow-x: auto;
+}
+.entry-main--library::after {
+  content: '';
+  position: sticky;
+  bottom: 0;
+  z-index: 22;
+  display: block;
+  flex: 0 0 24px;
+  margin-top: -24px;
+  background: var(--bg);
+}
+.entry-main--library > .entry-main__inner {
+  flex-shrink: 0;
+}
+/* Match the navigation panel's 10px bottom inset; overview panes own scrolling. */
+.entry-main--overview {
+  overflow: hidden;
+}
+.entry-main--overview > .entry-main__inner {
+  height: 100%;
+  min-height: 0;
+  padding-bottom: 10px;
 }
 .entry-main__inner {
   width: 100%;
@@ -8710,7 +8710,7 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   display: flex;
   flex-direction: column;
   width: min(520px, 100%);
-  max-height: 52vh;
+  max-height: 50vh;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 16px;
@@ -8744,11 +8744,64 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   line-height: 1.3;
 }
 .project-search-input::placeholder { color: var(--text-faint); }
-.project-search-results {
+[data-dialog-backdrop] > .project-search-modal
+  > .project-search-results[data-dialog-part="body"] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 6px;
+}
+.project-search-history {
+  flex: 0 0 auto;
+  padding: 0 0 4px;
+}
+.project-search-history-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 10px 8px;
+}
+.project-search-history-chip {
+  width: auto;
+  height: auto;
+  min-height: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--border-soft, var(--border));
+  border-radius: var(--radius-pill);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.project-search-history-chip:hover,
+.project-search-history-chip:focus-visible {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text);
+  outline: none;
+}
+.project-search-section-heading {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 5px;
+}
+.project-search-section-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.project-search-list {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 6px;
 }
 .project-search-empty {
   padding: 28px 12px;
@@ -8800,19 +8853,61 @@ button.entry-nav-rail__menu-credits-row:active:not(:disabled) {
   object-fit: cover;
   display: block;
 }
+.project-search-item-thumb--workspace {
+  background: color-mix(in srgb, var(--amber) 10%, var(--bg-panel));
+}
 .project-search-item-glyph {
   color: var(--text-muted);
   font-size: 13px;
   font-weight: 600;
 }
-.project-search-item-name {
+.project-search-item-main {
+  display: flex;
   flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.project-search-item-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
   font-weight: 500;
+}
+.project-search-item-badges {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+}
+.project-search-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.project-search-tag--task {
+  border-color: var(--green-border);
+  background: var(--green-bg);
+  color: var(--green);
+}
+.project-search-tag--project {
+  border-color: color-mix(in srgb, var(--amber) 26%, var(--border));
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+.project-search-tag--irdms {
+  border-color: var(--blue-border);
+  background: var(--blue-bg);
+  color: var(--blue);
 }
 .project-search-item-meta {
   flex: 0 0 auto;

@@ -1,3 +1,5 @@
+import type { ConversationExecutionSelection } from '@open-design/contracts';
+import styles from './EntryShell.module.css';
 // EntryShell — the centered-hero entry layout.
 //
 // This component owns the entire JSX render and local UI state for
@@ -31,6 +33,7 @@ import {
  type RunContextSelection,
  type ProjectScenarioTaskProfile,
  type WorkspaceCollabContext,
+  type WorkspaceDirectoryItem,
  type WorkspaceProjectSummary,
 } from '@open-design/contracts';
 import type { OpenDesignHostProjectImportSuccess } from '@open-design/host';
@@ -63,7 +66,8 @@ import {
   agentIdToTracking,
 } from '@open-design/contracts/analytics';
 import { useI18n, useT } from '../i18n';
-import { navigate, useRoute, type Route } from '../router';
+import { buildPath, navigate, parseRoute, useRoute, type Route } from '../router';
+import { TaskDraftView } from './TaskDraftView';
 import type {
   AgentInfo,
   ApiProtocol,
@@ -85,7 +89,9 @@ import { DesignsTab } from './DesignsTab';
 import { EntryNavRail, type EntryView as EntryViewKind } from './EntryNavRail';
 import {
  buildProjectSearchCatalog,
+ buildWorkspaceSearchCatalog,
  ProjectSearchModal,
+useStableProjectSearchCatalog,
 } from './ProjectSearchModal';
 import {
  CloudSignInTip,
@@ -141,10 +147,12 @@ notifyTeamProjectsChanged,
 notifyWorkspaceBillingRefresh,
 notifyWorkspaceContextRefresh,
 currentWorkspaceAccountGeneration,
+readWorkspaceDirectoryForCurrentGeneration,
 resolveBoundProjectWorkspaceContext,
 useTeamProjects,
 useWorkspaceBillingResponse,
 useWorkspaceContext,
+workspaceDirectoryItemFromContext,
 workspaceResourceReadContext,
 workspaceBillingBalanceUsd,
 workspaceBillingSummaryForContext,
@@ -249,8 +257,7 @@ import type { KnownProvider } from '../state/config';
 
 // Persist the entry nav-rail open/collapsed state so it survives both a
 // home -> project -> home navigation (EntryShell unmounts on the project
-// route) and a full reload. Without this the rail always reset to its
-// collapsed default on return. The storage key, the rail toggle/state window
+// route) and a full reload. The storage key, the rail toggle/state window
 // events, and the seed reader live in `entryRailBridge` so the pinned Home
 // tab's sidebar toggle (WorkspaceTabsBar, a sibling React tree) can share
 // them without importing this module's graph.
@@ -307,6 +314,7 @@ type EntryCreateProjectInput = Omit<CreateInput, 'metadata'> & {
 amrGatePrecheckWitness?: AmrBalanceGateScope;
 requestId?: string;
 pendingFiles?: File[];
+pendingLibraryFiles?: PluginLoopSubmit['libraryFiles'];
 userWorkingDirToken?: string;
 linkedDirs?: string[] | null;
 onboardingEntry?: OnboardingEntry;
@@ -314,6 +322,39 @@ onboardingEntry?: OnboardingEntry;
   targetWorkspaceId?: string;
   targetFolderId?: string | null;
 };
+
+type BlankTaskTarget = Pick<
+  EntryCreateProjectInput,
+  'folderId' | 'targetWorkspaceId' | 'targetFolderId'
+> & {
+  workspaceName?: string;
+  folderPath?: string;
+};
+
+function writeHomeFolderContext(
+  target: BlankTaskTarget | undefined,
+  fallbackFolderPath: string,
+) {
+  try {
+    if (!target?.targetWorkspaceId && !target?.folderId) {
+      localStorage.removeItem('od:home-folder-context');
+    } else if (target.targetWorkspaceId) {
+      localStorage.setItem('od:home-folder-context', JSON.stringify({
+        workspaceId: target.targetWorkspaceId,
+        ...(target.workspaceName ? { workspaceName: target.workspaceName } : {}),
+        folderId: target.folderId ?? null,
+        ...(target.folderId ? { folderPath: target.folderPath || fallbackFolderPath } : {}),
+        ...(target.folderId ? {} : { suppressFolderTag: true }),
+      }));
+    } else {
+      localStorage.setItem('od:home-folder-context', JSON.stringify({
+        folderId: target.folderId,
+        folderPath: target.folderPath || fallbackFolderPath,
+      }));
+    }
+  } catch { /* ignore */ }
+  window.dispatchEvent(new Event('od:folder-context-changed'));
+}
 
 export interface ProjectTitleHint {
   name: string;
@@ -385,7 +426,8 @@ interface Props {
   */
  amrAccountPlan?: string | null;
  daemonLive: boolean;
- onModeChange: (mode: ExecMode) => void;
+ onExecutionSelectionChange?: (value: ConversationExecutionSelection) => void;
+  onModeChange: (mode: ExecMode) => void;
  onAgentChange: (id: string) => void;
  onAgentModelChange: (
    id: string,
@@ -526,6 +568,7 @@ export function EntryShell({
  amrSessionState,
  amrAccountPlan = null,
  daemonLive,
+ onExecutionSelectionChange,
  onModeChange,
  onAgentChange,
  onAgentModelChange,
@@ -570,10 +613,17 @@ onCopySharedProject,
  if (active && route.kind === 'home') {
    lastEntryRouteRef.current = route;
  }
- const entryRoute = active && route.kind === 'home'
-   ? route
-   : lastEntryRouteRef.current;
- const view: EntryViewKind = entryRoute.view;
+  const blankTask = active && route.kind === 'new-task' ? route : null;
+  const draftSource = blankTask ? parseRoute(blankTask.sourcePath) : null;
+  const entryRoute = draftSource?.kind === 'home'
+    ? draftSource
+    : active && route.kind === 'home' ? route : lastEntryRouteRef.current;
+  const blankTaskTarget: BlankTaskTarget | undefined = blankTask
+    ? entryRoute.view === 'team-space' || entryRoute.view === 'team-folder'
+      ? { targetWorkspaceId: entryRoute.teamId, targetFolderId: entryRoute.folderId ?? null }
+      : entryRoute.view === 'personal-folder' ? { folderId: entryRoute.folderId } : {}
+    : undefined;
+ const view: EntryViewKind = blankTask ? 'home' : entryRoute.view;
  const homeViewIsActive = active && view === 'home';
  // The one shared workspace context. Any non-null context is a real workspace
  // (personal or team); workspace surfaces gate on B's permission bits, not on
@@ -773,7 +823,6 @@ const amrAuthRequired =
    sharedFallbackName: t('recentProjects.sharedProjectFallbackName'),
    isShared: isSharedProject,
  });
- const projectSearchProjects = buildProjectSearchCatalog(draftProjectsList, allProjectsList);
  // Bump this counter after enriching localStorage recent metadata so
  // `homeProjectsList` re-reads localStorage and re-renders the strip.
  const [recentlyOpenedVersion, bumpRecentlyOpened] = useState(0);
@@ -911,6 +960,23 @@ const homeProjectsList = useMemo(
   },
   [projects, teamProjects.projects, workspaceContext, selfSharedSpaceMemberId, sharedSpaceTeamId, recentlyOpenedVersion],
 );
+ // "Recent tasks" means the newest project records, not recently-opened
+ // records. The fallback only covers a workspace scope with no local rows yet.
+ const projectSearchProjects = useMemo(
+  () => buildProjectSearchCatalog(
+    draftProjectsList,
+    allProjectsList,
+    projects,
+  ),
+  [draftProjectsList, allProjectsList, projects],
+ );
+ // Route and Workspace switches can legitimately empty the active list while
+ // it reloads. Keep the authoritative catalogs already observed for this
+ // account so ⌘K remains a task catalog, not a view-dependent catalog.
+ const stableProjectSearchProjects = useStableProjectSearchCatalog(
+  projectSearchProjects,
+  currentWorkspaceAccountGeneration(),
+ );
  // projectId → sharing member id, so a card in the 全部项目 / 草稿 grids can
  // resolve "{creator}创建" against the member directory. A project absent here
  // is the member's own local project → "我创建".
@@ -1194,14 +1260,47 @@ const homeProjectsList = useMemo(
      resolve: (decision: AmrLowBalanceDecision) => void;
    } | null
  >(null);
- // The entry nav rail is collapsed by default (Manus-style) so the entry
- // view opens clean and full-width; the panel toggle in the topbar opens it
- // as an overlay that dismisses on selection / backdrop click / Escape.
- // Its open/collapsed state is persisted (localStorage) so it survives reloads;
- // App now also keeps this shell mounted behind project/tool tabs.
  const [railOpen, setRailOpen] = useState<boolean>(readStoredRailOpen);
  const [projectSearchOpen, setProjectSearchOpen] = useState(false);
+ const [projectSearchWorkspaceItems, setProjectSearchWorkspaceItems] = useState<
+   WorkspaceDirectoryItem[]
+ >(() => (
+   workspaceContext ? [workspaceDirectoryItemFromContext(workspaceContext)] : []
+ ));
  const [inviteOpen, setInviteOpen] = useState(false);
+
+ const openProjectSearch = useCallback(() => {
+   const read = beginWorkspaceScopedRead(workspaceContextRef.current);
+   const current = read.context
+     ? workspaceDirectoryItemFromContext(read.context)
+     : null;
+   setProjectSearchWorkspaceItems(current ? [current] : []);
+   setProjectSearchOpen(true);
+   if (!read.context) return;
+
+   void readWorkspaceDirectoryForCurrentGeneration()
+     .then((directory) => {
+       if (!current || !read.isStillCurrent(workspaceContextRef.current)) return;
+       setProjectSearchWorkspaceItems(
+        buildWorkspaceSearchCatalog(
+          [current, ...(directory.items ?? [])],
+          sharedSpaceTeamId,
+        ),
+       );
+     })
+     .catch(() => {
+       // The current Workspace seed already keeps the search usable offline.
+     });
+ }, [sharedSpaceTeamId]);
+
+ const openWorkspaceFromSearch = useCallback((workspace: WorkspaceDirectoryItem) => {
+   if (workspace.isSharedSpace === true) return;
+   if (workspace.workspaceType === 'team') {
+     navigate({ kind: 'home', view: 'team-space', teamId: workspace.workspaceId });
+     return;
+   }
+   navigate({ kind: 'home', view: 'personal-all' });
+ }, []);
 
  // ⌘K / Ctrl+K opens the project search palette — same as clicking the rail
  // search box. ⌘B / Ctrl+B toggles the nav rail — same as the pinned Home
@@ -1223,7 +1322,7 @@ const homeProjectsList = useMemo(
      }
      if ((event.metaKey || event.ctrlKey) && (event.key === 'k' || event.key === 'K')) {
        event.preventDefault();
-       setProjectSearchOpen(true);
+       openProjectSearch();
        return;
      }
      const primary = isMacPlatform()
@@ -1241,7 +1340,7 @@ const homeProjectsList = useMemo(
    };
    document.addEventListener('keydown', onKey);
    return () => document.removeEventListener('keydown', onKey);
- }, [active]);
+ }, [active, openProjectSearch]);
  useEffect(() => {
    if (!active) return;
    writeStoredRailOpen(railOpen);
@@ -1287,10 +1386,10 @@ const [homePromptHandoff, setHomePromptHandoff] = useState<HomePromptHandoff | n
 // remount — so we drain the stashed handoff here whenever the view becomes
 // home. The read is destructive; a null result is a no-op.
 useEffect(() => {
-  if (!active || view !== 'home') return;
+  if (!active || blankTask || view !== 'home') return;
   const pending = takeHomePromptHandoff();
   if (pending) setHomePromptHandoff(pending);
-}, [active, view]);
+}, [active, blankTask, view]);
 const entryMainScrollRef = useRef<HTMLElement | null>(null);
  // Entry views share this element, so route changes must not inherit the previous view's offset.
  useLayoutEffect(() => {
@@ -1357,20 +1456,17 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  }
 
  useEffect(() => {
-   if (!active || view !== 'home' || !homePromptHandoff) return;
+   if (!active || blankTask || view !== 'home' || !homePromptHandoff) return;
    const frame = window.requestAnimationFrame(() => {
      const scrollContainer = entryMainScrollRef.current;
      if (!scrollContainer) return;
      smoothScrollToTop(scrollContainer);
    });
    return () => window.cancelAnimationFrame(frame);
- }, [active, homePromptHandoff?.id, view]);
+ }, [active, blankTask, homePromptHandoff?.id, view]);
 
- // The frosted top edge exists to melt content that scrolls UP under the tab
- // strip. At rest nothing is under it, but it blurred anyway — and because
- // `.entry-main__inner` starts its content at 12px, every page's h2 sat inside
- // that 32px band and read as a smudged dark block behind the title
- // (acceptance #28). Gate the blur on actually being scrolled.
+ // Reveal the frame's fixed top fade only after content has scrolled under
+ // it. At rest, titles start at 12px and must remain completely clear.
  useEffect(() => {
    const scrollContainer = entryMainScrollRef.current;
    if (!scrollContainer) return;
@@ -1396,26 +1492,15 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    setNewProjectOpen(true);
  }
 
- function startBlankProjectFromRail() {
-   void Promise.resolve(
-     onCreateProject({
-       name: t('common.untitled'),
-       skillId: null,
-       designSystemId: null,
-       // No user-typed name exists yet — mark it `generated` (the same tag
-       // `handleCreateProjectFromDesignSystem` and the New Project panel's
-       // blank/no-name path use) so `canAutoRenameProjectFromPrompt` stays
-       // eligible once the user's first in-project prompt or the agent's
-       // own generated title arrives. Without this the project is stuck at
-       // "未命名" forever: this rail (the Drafts / All-projects empty-state
-       // "创建" button) is the only reachable way to open a truly metadata-
-       // less blank project, and every other create path already tags its
-       // fallback name with a `nameSource` the rename gate recognizes.
-       metadata: { kind: 'other', nameSource: 'generated' },
-     }),
-   ).catch((err) => {
-     console.warn('Failed to create blank project from entry rail', err);
-   });
+ function startBlankProjectFromRail(target?: BlankTaskTarget) {
+  // Rail callers express a team destination as `targetFolderId` and a
+  // personal one as `folderId`. The draft tag and the shared folder context
+  // both key off `folderId`, so mirror the team folder before writing either.
+  const draftTarget: BlankTaskTarget | undefined = target
+    ? { ...target, folderId: target.folderId ?? target.targetFolderId ?? undefined }
+    : undefined;
+   writeHomeFolderContext(draftTarget, t('teamSpace.folderSubtitle'));
+   navigate({ kind: 'new-task', sourcePath: buildPath(entryRoute) });
  }
 
  function handleCreate(input: CreateInput) {
@@ -1453,7 +1538,10 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
  // chosen surface (image / video / audio, etc.). Free-form Home submits
  // use projectKind='other' and remain unbound unless the user selected a
  // plugin or skill.
- async function handlePluginLoopSubmit(payload: PluginLoopSubmit) {
+ async function handlePluginLoopSubmit(
+   payload: PluginLoopSubmit,
+   target?: BlankTaskTarget,
+ ) {
    if (amrAuthRequired) {
      navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
      return 'blocked' as const;
@@ -1540,7 +1628,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    }
    const summarizedName = summarizeProjectNameFromPrompt(payload.prompt);
    const head = payload.prompt.trim().split(/\s+/).slice(0, 8).join(' ');
-   const firstAttachmentName = payload.attachments?.[0]?.name ?? '';
+   const firstAttachmentName = payload.attachments?.[0]?.name ?? payload.libraryFiles?.items[0]?.name ?? '';
    const fallbackName =
      summarizedName || (head.length > 0 ? head : firstAttachmentName || 'Untitled');
    const name =
@@ -1575,6 +1663,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      // Design Files stays the managed `.od/projects/<id>` artifact store,
      // independent of the user's local files.
      ...(linkedDirs.length > 0 ? { linkedDirs } : {}),
+    ...(payload.defaultGitBranch ? { defaultGitBranch: payload.defaultGitBranch } : {}),
      ...(payload.examplePromptContext ? {
        examplePrompt: true,
        examplePromptTitle: payload.examplePromptContext.title,
@@ -1611,6 +1700,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      ...(payload.attachments && payload.attachments.length > 0
        ? { pendingFiles: payload.attachments }
        : {}),
+     ...(payload.libraryFiles ? { pendingLibraryFiles: payload.libraryFiles } : {}),
      // No `userWorkingDirToken`: linkedDirs grant read-only `--add-dir`
      // access and are validated by the daemon at create time, so they do
      // not need the desktop main-process trust token that baseDir imports
@@ -1620,23 +1710,29 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
   ...(() => {
     try {
       const raw = localStorage.getItem('od:home-folder-context');
-      if (!raw) return {};
-      const parsed = JSON.parse(raw) as { folderId?: string; workspaceId?: string };
-      const out: Record<string, string> = {};
-      if (parsed.workspaceId) {
-        // Team context: pass target workspace/folder for post-creation move.
-        // Do NOT set folderId here — that field is for personal folder
-        // association and the team folder id is not a personal folder id.
-        out.targetWorkspaceId = parsed.workspaceId;
-        if (parsed.folderId) out.targetFolderId = parsed.folderId;
-      } else if (parsed.folderId) {
+      const context = raw
+        ? JSON.parse(raw) as { folderId?: string | null; workspaceId?: string }
+        : null;
+      const next: BlankTaskTarget = {};
+      if (context?.workspaceId) {
+        // A user selection in WorkingDirPicker overrides the draft target.
+        next.targetWorkspaceId = context.workspaceId;
+        next.targetFolderId = context.folderId ?? null;
+      } else if (context?.folderId) {
         // Personal folder context: associate the new project with the folder.
-        out.folderId = parsed.folderId;
+        next.folderId = context.folderId;
+      } else if (target?.targetWorkspaceId) {
+        // Closing the folder tag keeps the workspace but drops the folder.
+        next.targetWorkspaceId = target.targetWorkspaceId;
+        next.targetFolderId = null;
       }
-      return out;
+      return next;
     } catch { return {}; }
   })(),
 };
+  if (payload.libraryFiles && payload.libraryFiles.workspaceId !== createInput.targetWorkspaceId) {
+    throw new Error(t('workspaceLibrary.requestFailed'));
+  }
   const create = () => Promise.resolve(onCreateProject(createInput));
    try {
      return await create();
@@ -1732,6 +1828,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      providerModelsCache={activeProviderModelsCache}
      onProviderModelsCacheChange={activeSetProviderModelsCache}
      daemonLive={daemonLive}
+     onExecutionSelectionChange={onExecutionSelectionChange}
      onModeChange={onModeChange}
      onAgentChange={onAgentChange}
      onAgentModelChange={onAgentModelChange}
@@ -1741,14 +1838,74 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
    />
  );
 
- return (
-    <div className="entry-shell entry-shell--no-header" {...keepAliveSurfaceProps(active)}>
-     <div
-       className={`entry${railOpen ? ' entry--rail-open' : ''}`}
-       // The team/local shell is a labeled Manus-style rail, so widen the rail
-       // track (the base 56px icon-rail clips the labels + team affordances).
-       style={{ ['--entry-rail-width' as string]: '236px' }}
+ const homeView = (
+   <HomeView
+                key={blankTask ? `blank-task:${blankTask.sourcePath}` : 'home'}
+     taskDraft={blankTask !== null}
+      taskDraftWorkspaceId={blankTaskTarget?.targetWorkspaceId ?? null}
+      taskDraftWorkspaceName={blankTaskTarget?.workspaceName ?? null}
+      taskDraftFolder={blankTaskTarget?.folderId
+        ? {
+            folderId: blankTaskTarget.folderId,
+            folderPath: blankTaskTarget.folderPath,
+          }
+        : null}
+     isActive={homeViewIsActive}
+     projects={homeProjectsList}
+     projectsLoading={projectsLoading}
+     onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
+     onOpenProject={onOpenProject}
+     onViewAllProjects={() => changeView('projects')}
+     onDuplicateProject={onDuplicateProject}
+     onCopySharedProject={onCopySharedProject}
+     onRenameProject={onRenameProject}
+     onBrowseRegistry={() => changeView('plugins')}
+     onOpenIntegrations={() => openIntegrationTab('connectors')}
+     onOpenMcp={() => openIntegrationTab('mcp')}
+     onOpenNewProject={(tab) => {
+       openNewProject(tab);
+     }}
+      onOpenNewTeam={() => {
+        window.dispatchEvent(new CustomEvent('hdw:open-new-team'));
+      }}
+     onStartBlankProject={startBlankProjectFromRail}
+     promptHandoff={blankTask ? null : homePromptHandoff}
+     isSharedProject={isSharedProject}
+     onProjectShared={markProjectShared}
+     onProjectShareFailed={markProjectShareFailed}
+     onProjectUnshared={markProjectUnshared}
+     projectOwnerMemberIds={teamProjectOwnerMemberIds}
+     projectOwnerDisplayNames={teamProjectOwnerDisplayNames}
+    skills={skills}
+    skillsLoading={skillsLoading}
+    connectors={connectors}
+    promptTemplates={promptTemplates}
+    onSkillsRefresh={onSkillsRefresh}
+    executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
+     artifactUpgradeSlot={blankTask ? undefined : artifactUpgradeSlot}
+     deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
+     onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
+     deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}
+     deepSeekV4FlashCampaignInstallationId={config.installationId ?? null}
+   />
+ );
+ if (blankTask) {
+   return (
+     <TaskDraftView
+        workspaceName={blankTaskTarget?.targetWorkspaceId
+          ? blankTaskTarget.workspaceName
+            || ((workspaceContext?.workspaceId === blankTaskTarget.targetWorkspaceId ? workspaceContext?.workspaceName : null) || t('entry.navTeamSection'))
+          : t('entry.navDrafts')}
+        onBack={() => navigate(entryRoute)}
      >
+       {homeView}
+     </TaskDraftView>
+   );
+ }
+
+ return (
+    <div className={`entry-shell entry-shell--no-header ${styles.shell}${active ? ` ${styles.activeShell}` : ''}`} {...keepAliveSurfaceProps(active)}>
+     <div className={`entry${railOpen ? ' entry--rail-open' : ''}`}>
        <EntryNavRail
          view={view}
          onViewChange={changeView}
@@ -1760,7 +1917,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            });
            openNewProject();
          }}
-         onOpenSearch={() => setProjectSearchOpen(true)}
+         onOpenSearch={openProjectSearch}
          open={railOpen}
          topRightActive={active}
          topRightSlot={
@@ -1795,13 +1952,17 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          <ProjectSearchModal
            // Search spans personal drafts plus the shared workspace catalog.
            // The pull-first handler still opens not-yet-local shared projects.
-           projects={projectSearchProjects}
+           projects={stableProjectSearchProjects}
+           workspaceItems={projectSearchWorkspaceItems}
            workspaceContext={workspaceContext}
+          sharedSpaceTeamId={sharedSpaceTeamId}
            onOpenProject={handleOpenAllProjects}
+           onOpenWorkspace={openWorkspaceFromSearch}
            onClose={() => setProjectSearchOpen(false)}
          />
        ) : null}
-       <main className="entry-main entry-main--scroll" ref={entryMainScrollRef}>
+       <div className={styles.contentFrame}>
+       <main className={`entry-main entry-main--scroll${view === 'team-space' && entryRoute.tab === 'library' ? ' entry-main--library' : ''}${view === 'team-space' && entryRoute.tab === 'deliverables' ? ' entry-main--overview' : ''}`} ref={entryMainScrollRef}>
          {/* #5517: no entry topbar. The rail toggle is the pinned Home tab in
              the workspace tabs bar (entryRailBridge), the updater popup host
              lives in the rail footer, and everything below is fixed-position
@@ -1838,42 +1999,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
            ].filter(Boolean).join(' ')}
          >
            <div className="entry-main__view-home" data-testid="entry-view-home" data-active={homeViewIsActive ? 'true' : 'false'} {...inactiveViewProps(homeViewIsActive)}>
-             <HomeView
-               isActive={homeViewIsActive}
-               projects={homeProjectsList}
-               projectsLoading={projectsLoading}
-               onSubmit={handlePluginLoopSubmit}
-               onOpenProject={onOpenProject}
-               onViewAllProjects={() => changeView('projects')}
-               onDuplicateProject={onDuplicateProject}
-               onCopySharedProject={onCopySharedProject}
-               onRenameProject={onRenameProject}
-               onBrowseRegistry={() => changeView('plugins')}
-               onOpenIntegrations={() => openIntegrationTab('connectors')}
-               onOpenMcp={() => openIntegrationTab('mcp')}
-               onOpenNewProject={(tab) => {
-                 openNewProject(tab);
-               }}
-               onStartBlankProject={startBlankProjectFromRail}
-               promptHandoff={homePromptHandoff}
-               isSharedProject={isSharedProject}
-               onProjectShared={markProjectShared}
-               onProjectShareFailed={markProjectShareFailed}
-               onProjectUnshared={markProjectUnshared}
-               projectOwnerMemberIds={teamProjectOwnerMemberIds}
-               projectOwnerDisplayNames={teamProjectOwnerDisplayNames}
-              skills={skills}
-              skillsLoading={skillsLoading}
-              connectors={connectors}
-              promptTemplates={promptTemplates}
-              onSkillsRefresh={onSkillsRefresh}
-              executionSwitcher={homeViewIsActive ? homeExecutionSwitcher : undefined}
-               artifactUpgradeSlot={artifactUpgradeSlot}
-               deepSeekV4FlashCampaignAudience={deepSeekV4FlashCampaignAudience}
-               onDeepSeekV4FlashCampaignUseNow={applyDeepSeekCampaignModel}
-               deepSeekV4FlashCampaignMetricsConsent={config.telemetry?.metrics === true}
-               deepSeekV4FlashCampaignInstallationId={config.installationId ?? null}
-             />
+              {homeView}
            </div>
            <div data-testid="entry-view-projects" data-active={view === 'projects' ? 'true' : 'false'} {...inactiveViewProps(view === 'projects')}>
              {projectsLoading || skillsLoading ? (
@@ -2093,13 +2219,14 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
             <TeamSlotPlaceholder icon="settings" title={t('entry.navWorkspaceSettings')} />
           ) : null}
         {view === 'team-space' ? (
-          <TeamSpaceView teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+           <TeamSpaceView active={active} onCreateTask={(workspaceId, folderId, folderPath, workspaceName) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId, folderPath, workspaceName })} teamId={entryRoute.teamId} tab={entryRoute.view === 'team-space' ? entryRoute.tab : undefined} onInvite={() => setInviteOpen(true)}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
        ) : null}
         {view === 'team-folder' ? (
-           <FolderView teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+           <FolderView onCreateTask={(workspaceId, folderId, folderPath, workspaceName) => startBlankProjectFromRail({ targetWorkspaceId: workspaceId, targetFolderId: folderId, folderPath, workspaceName })} teamId={entryRoute.teamId} folderId={entryRoute.folderId}  onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}
         {view === 'personal-all' ? (
         <PersonalAllView
+          onCreateTask={() => startBlankProjectFromRail()}
           tab={entryRoute.view === 'personal-all' ? entryRoute.tab : undefined}
           onOpenProject={onOpenProject}
           onDeleteProject={onDeleteProject}
@@ -2110,6 +2237,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
         ) : null}
        {view === 'personal-folder' ? (
          <PersonalFolderView
+            onCreateTask={(folderId, folderPath) => startBlankProjectFromRail({ folderId, folderPath })}
            folderId={entryRoute.folderId}
            onOpenProject={onOpenProject}
            onDeleteProject={onDeleteProject}
@@ -2133,6 +2261,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
          ) : null}
        </div>
        </main>
+       </div>
      </div>
      <NewProjectModal
        open={active && newProjectOpen}
@@ -3430,7 +3559,7 @@ function OnboardingView({
            <p className="onboarding-cloud__body">{t('settings.onboardingCloudBody')}</p>
            <button
              type="button"
-             className="onboarding-cloud__primary"
+             className="primary onboarding-cloud__primary"
              onClick={() => {
                if (amrStatusResolving) return;
                if (amrSignedIn) {
@@ -3484,7 +3613,7 @@ function OnboardingView({
                </span>
                <div className="amr-login-activation__actions">
                  <a
-                   className="amr-login-activation__open"
+                   className="primary amr-login-activation__open"
                    href={amrStatus.activationUrl}
                    target="_blank"
                    rel="noopener noreferrer"
@@ -3634,7 +3763,7 @@ function OnboardingView({
            </div>
            <button
              type="button"
-             className="onboarding-cloud__primary"
+             className="primary onboarding-cloud__primary"
              onClick={continueWithModelSource}
            >
              {t('settings.onboardingContinue')}
@@ -3767,7 +3896,7 @@ function OnboardingView({
            ) : null}
            <button
              type="button"
-             className={`onboarding-view__primary${connectGateTooltip ? ' od-tooltip' : ''}`}
+             className={`primary onboarding-view__primary${connectGateTooltip ? ' od-tooltip' : ''}`}
              onClick={handlePrimaryAction}
              disabled={amrLoginPending || amrLoginCancelPending || connectStepTestRunning}
              aria-disabled={connectStepBlocked || undefined}

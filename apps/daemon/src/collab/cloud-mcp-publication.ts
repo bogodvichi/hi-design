@@ -11,7 +11,7 @@ export async function publishCloudMcp(
   input: PublishCloudMcpRequest,
 ): Promise<{ resourceId: string }> {
   const published = await publishCommunityResourceCopy({
-    client, sourceResourceId: resourceId, scope, kind: 'mcp',
+    client, sourceResourceId: resourceId, scope, kind: 'mcp', publicationScope: input.publicationScope,
     metadata: (source) => {
       const metadata = sanitizeCloudMcpMetadata(source.metadata ?? {});
       if (typeof input.description === 'string') metadata.description = input.description;

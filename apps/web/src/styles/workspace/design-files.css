@@ -49,7 +49,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  padding: 0 20px 6px;
+  padding: 0 var(--spacing-12, 12px) 6px;
   font-size: 14px;
   color: var(--text-muted);
   min-width: 0;
@@ -85,7 +85,8 @@
 }
 /* Single-line top toolbar: left = up + refresh + breadcrumbs, right = file actions. */
 .df-topbar {
-  margin: 0 20px 4px;
+  margin-block: 0;
+  margin-inline: var(--spacing-12, 12px) var(--workspace-toolbar-end-inset, 12px);
   /* Vertical padding gives each action button's hover tint room to breathe so
      the rounded box reads as a contained pill instead of bleeding into the tab
      strip above and the file list below. */
@@ -153,54 +154,6 @@
   background: var(--red-bg);
   color: var(--red);
 }
-.df-project-menu-anchor {
-  position: relative;
-  display: inline-flex;
-}
-.df-actions .df-project-menu-trigger {
-  width: 30px;
-  height: 30px;
-  justify-content: center;
-  padding: 0;
-}
-.df-project-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 20;
-  display: grid;
-  gap: 2px;
-  width: max-content;
-  min-width: 220px;
-  max-width: min(300px, calc(100vw - 32px));
-  padding: 4px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
-}
-.df-actions .df-project-menu button {
-  justify-content: flex-start;
-  width: 100%;
-  min-height: 34px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  text-align: left;
-  white-space: normal;
-}
-.df-actions .df-project-menu button:hover:not(:disabled),
-.df-actions .df-project-menu button:focus-visible {
-  background: var(--bg-subtle);
-  color: var(--text-strong);
-}
-.df-actions .df-project-menu button:disabled {
-  cursor: default;
-  opacity: 0.62;
-}
 /* When the list column is too narrow to fit labelled actions beside the
    breadcrumb (~180px breadcrumb basis + ~243px of action text), drop the
    button text to icons-only so the toolbar stays on a single row instead
@@ -209,12 +162,10 @@
 @container (max-width: 470px) {
   .df-actions button > span { display: none; }
   .df-actions button { padding: 6px; }
-  .df-actions .df-project-menu button > span { display: inline; }
-  .df-actions .df-project-menu button { padding: 0 10px; }
 }
 /* Upload error banner. */
 .df-upload-banner {
-  margin: 0 20px 8px;
+  margin: 0 var(--spacing-12, 12px) 8px;
   padding: 8px 12px;
   display: flex;
   align-items: center;
@@ -242,7 +193,7 @@
    tab bar, which stays pinned; two sticky bars there would occlude each
    other). */
 .df-batch-bar {
-  margin: 0 20px 8px;
+  margin: 0 var(--spacing-12, 12px) 8px;
   padding: 7px 12px;
   display: flex;
   align-items: center;
@@ -301,45 +252,9 @@
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
-  /* .df-body already owns the 20px page inset. Keep this bar on that same
+  /* .df-body already owns the page inset. Keep this bar on that same
      content baseline instead of applying a second horizontal inset. */
-  padding: 8px 0 10px;
-}
-.df-tab {
-  all: unset;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  /* Pill shape wants more horizontal breathing room than the old rounded
-     rectangle. */
-  padding: 6px 14px;
-  border-radius: var(--radius-pill, 999px);
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-muted);
-  transition: color 120ms cubic-bezier(0.23, 1, 0.32, 1), background 120ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.df-tab:hover {
-  color: var(--text-strong);
-  background: var(--bg-fill-tertiary);
-}
-.df-tab.active {
-  color: var(--text-strong);
-  background: var(--bg-fill-secondary);
-  font-weight: 600;
-}
-.df-tab:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--accent) 52%, transparent);
-  outline-offset: 1px;
-}
-.df-tab-count {
-  color: var(--text-faint);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-.df-tab.active .df-tab-count {
-  color: var(--text-muted);
+  padding: 0 0 10px;
 }
 .df-section { display: flex; flex-direction: column; gap: 0; }
 .df-section + .df-section { margin-top: 0; }
@@ -484,7 +399,7 @@
   flex-wrap: wrap;
 }
 .df-inline-notice {
-  margin: 0 20px 6px;
+  margin: 0 var(--spacing-12, 12px) 6px;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -661,7 +576,7 @@
   visibility: hidden;
 }
 .df-section-more {
-  margin: 6px 20px 10px;
+  margin: 6px var(--spacing-12, 12px) 10px;
   width: auto;
   display: inline-flex;
   align-items: center;

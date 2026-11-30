@@ -1085,6 +1085,13 @@ describe('binary project/design-system downloads', () => {
     expect(capturedBlob?.type).toBe('application/zip');
   });
 
+  it.each(['PREVIEW_BUILD_REQUIRED', 'DEPENDENCY_CHANGED', 'DEPENDENCY_ACCESS_DENIED', 'DEPENDENCY_AUTHORITY_UNAVAILABLE'])('does not disguise a blocked %s project as a one-file runnable ZIP', async code => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code, message: 'Runtime delivery is incomplete' } }, { status: 409 })));
+    const fallback = vi.fn(async () => '<script type="module" src="/src/main.js"></script>');
+    await expect(exportProjectAsZip({ projectId: 'project-1', filePath: 'app/index.html', fallbackHtml: fallback, fallbackTitle: 'Application' })).rejects.toThrow('Runtime delivery is incomplete');
+    expect(fallback).not.toHaveBeenCalled(); expect(capturedBlob).toBeUndefined();
+  });
+
   it('keeps accepting a string fallback for the single-file ZIP', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn(async () => new Response('archive failed', { status: 500 })));
@@ -1232,6 +1239,7 @@ describe('sandboxed preview Blob exports', () => {
     expect(capturedBlob).toBeDefined();
     const wrapper = await capturedBlob!.text();
     expect(wrapper).toContain('sandbox="allow-scripts"');
+    expect(wrapper).toContain('&lt;script data-od-preview-scrollbars&gt;');
     expect(wrapper).not.toContain('allow-same-origin');
     expect(wrapper).toContain('&lt;script&gt;window.parent.localStorage.clear()&lt;/script&gt;');
     expect(wrapper).not.toContain('<script>window.parent.localStorage.clear()</script>');
@@ -1276,6 +1284,8 @@ describe('sandboxed preview Blob exports', () => {
         filePath: 'pages/review.html',
         labels: {
           comments: 'Comments',
+          openComments: 'Open comments',
+          closeComments: 'Close comments',
           comment: 'Comment',
           placeholder: 'Write a comment',
           empty: 'No comments',
@@ -1285,7 +1295,7 @@ describe('sandboxed preview Blob exports', () => {
           sortAndFilter: 'Sort and filter',
           sortNewest: 'Newest first',
           sortOldest: 'Oldest first',
-          filterOpen: 'Current page only',
+          showCurrentPage: 'Show current page only',
           filterResolved: 'Show resolved',
           filterMentioned: 'Related to me',
           nComments: '{n} comments',
@@ -1314,6 +1324,7 @@ describe('sandboxed preview Blob exports', () => {
     expect(capturedBlob).toBeDefined();
     const wrapper = await capturedBlob!.text();
     expect(wrapper).toContain('data-od-new-tab-comments');
+    expect(wrapper).toContain('&lt;script data-od-preview-scrollbars&gt;');
     expect(wrapper).toContain('"token":"comment-token"');
     expect(wrapper).toContain('"channelName":"hi-design:new-tab-comments:comment-token"');
     expect(wrapper).toContain('"filePath":"pages/review.html"');

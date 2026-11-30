@@ -1,0 +1,124 @@
+.cards {
+  padding: 0;
+}
+.groupHead {
+  flex-wrap: wrap;
+}
+.headActions {
+  margin-inline-start: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.cards .presetCard:has(~ section) {
+  position: relative;
+  margin-bottom: 14px;
+  overflow: visible;
+}
+.presetCard:has(~ section)::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: -12px;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 65%, transparent);
+}
+.identity {
+  flex: 1;
+  min-width: 0;
+  min-height: 70px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px 10px 18px;
+}
+.identity strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 16px;
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.status[data-availability="available"] {
+  color: var(--green, #00aa54);
+}
+.statusDot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--text-soft);
+}
+.status[data-availability="available"] .statusDot {
+  background: var(--green, #00aa54);
+}
+.status[data-availability="unavailable"] .statusDot {
+  background: var(--danger, #d44545);
+}
+.controls .configure,
+.controls .remove {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill, 999px);
+}
+.controls .remove:not(:disabled) {
+  color: var(--danger, #d44545);
+  border-color: var(--border);
+  background: transparent;
+}
+.controls .remove:hover:not(:disabled) {
+  color: var(--danger, #d44545);
+  background: var(--bg-subtle);
+}
+.cards .add {
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+}
+.cards .add:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: transparent;
+}
+.cards .add:disabled {
+  color: var(--text-faint);
+}
+.error {
+  font-size: 12px;
+  color: var(--danger, #d44545);
+}
+@media (max-width: 600px) {
+  .controls {
+    gap: 4px;
+    padding-right: 8px;
+  }
+  .controls .configure,
+  .controls .remove {
+    padding: 0 10px;
+  }
+  .identity {
+    padding-left: 12px;
+  }
+}
+
+.status[data-availability="unavailable"] {
+  color: var(--danger, #d44545);
+}

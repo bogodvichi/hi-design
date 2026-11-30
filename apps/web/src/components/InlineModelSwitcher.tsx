@@ -8,6 +8,8 @@
 // upward through the composer's existing callbacks, so the switcher inherits
 // autosave + daemon sync without re-implementing them.
 
+import { UnifiedModelPicker } from './UnifiedModelPicker';
+import type { ConversationExecutionSelection } from '@open-design/contracts';
 import {
   useCallback,
   useEffect,
@@ -107,6 +109,7 @@ import { isDeepSeekV4FlashCampaignModel } from '../campaigns/deepseek-v4-flash';
 import { useDeepSeekV4FlashCampaignVisibility } from '../campaigns/use-deepseek-v4-flash-campaign';
 
 interface Props {
+  onExecutionSelectionChange?: (value: ConversationExecutionSelection) => void;
   config: AppConfig;
   agents: AgentInfo[];
   providerModelsCache?: ProviderModelsCache;
@@ -185,7 +188,7 @@ function displayAgentChipName(agent: Pick<AgentInfo, 'id' | 'name'>): string {
   return agent.id === 'amr' ? 'HiDesign' : displayAgentName(agent);
 }
 
-export function InlineModelSwitcher({
+function LegacyInlineModelSwitcher({
   config,
   agents,
   providerModelsCache,
@@ -1911,4 +1914,10 @@ export function InlineModelSwitcher({
       ) : null}
     </div>
   );
+}
+
+export function InlineModelSwitcher(props: Props) {
+  return props.onExecutionSelectionChange
+    ? <UnifiedModelPicker config={props.config} agents={props.agents} onChange={props.onExecutionSelectionChange} onOpenSettings={() => props.onOpenSettings('execution')} />
+    : <LegacyInlineModelSwitcher {...props} />;
 }

@@ -11,11 +11,11 @@ const t = ((key: keyof Dict) => {
 }) as (key: keyof Dict) => string;
 
 describe('localizeRunFailureReason', () => {
-  it('passes through the updated daemon empty-output guidance', () => {
-    const reason =
-      'Agent completed without producing any output. The model or provider may have returned an empty response. Check the agent logs for upstream errors, then try re-authenticating the agent, checking quota, or switching models.';
-
-    expect(localizeRunFailureReason(reason, t)).toBe(reason);
+  it.each([
+    'Agent completed without producing any output. Check the agent logs, then retry.',
+    'Agent completed without producing any output. The model or provider may have returned an empty response. Check the agent logs for upstream errors, then try re-authenticating the agent, checking quota, or switching models.',
+  ])('localizes current and previous daemon empty-output guidance: %s', (reason) => {
+    expect(localizeRunFailureReason(reason, t)).toBe('代理已完成运行但未产生任何输出。');
   });
 
   it('maps legacy daemon empty-output errors to i18n', () => {

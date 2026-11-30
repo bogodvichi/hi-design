@@ -859,6 +859,19 @@ export function exportReactComponentAsZip(
   triggerDownload(blob, `${slug}.zip`);
 }
 
+class ProjectArchiveBlockedError extends Error {}
+
+async function requireProjectArchiveResponse(response: Response): Promise<void> {
+  if (response.ok) return;
+  const body = await response.clone().json().catch(() => null);
+  const code = body?.error?.code ?? body?.code;
+  const blocked = response.status === 401 || response.status === 403
+    || typeof code === 'string' && /^(?:DEPENDENCY_|PREVIEW_)/.test(code);
+  const message = body?.error?.message ?? `archive request failed (${response.status})`;
+  if (blocked) throw new ProjectArchiveBlockedError(message);
+  throw new Error(message);
+}
+
 // Project ZIP export — asks the daemon to bundle the on-disk project tree.
 // Used by FileViewer's share menu so the user gets the full uploaded
 // project (e.g. the `ui-design/` folder with its subdirs and assets) rather
@@ -866,7 +879,7 @@ export function exportReactComponentAsZip(
 // active file's project-relative path; if it lives inside a top-level
 // directory we scope the archive to that directory, otherwise we ask the
 // daemon for the whole project. Falls back to the in-memory single-file
-// ZIP on any failure so the action never silently no-ops.
+// ZIP for legacy transport failures. Known incomplete runtime deliveries fail closed.
 export async function exportProjectAsZip(opts: {
   projectId: string;
   filePath: string;
@@ -874,6 +887,7 @@ export async function exportProjectAsZip(opts: {
   fallbackTitle: string;
   versionId?: string;
   workspaceContext?: WorkspaceCollabContext | null;
+  requiresCompleteProject?: boolean;
 }): Promise<void> {
   let fallbackPromise: Promise<string> | null = null;
   const resolveFallback = () => {
@@ -903,10 +917,11 @@ export async function exportProjectAsZip(opts: {
             headers: workspaceProjectHeaders(opts.workspaceContext),
           })
         : await fetch(url);
-      if (!resp.ok) throw new Error(`version html export request failed (${resp.status})`);
+      await requireProjectArchiveResponse(resp);
       exportAsZip(await resp.text(), opts.fallbackTitle);
       return;
     } catch (err) {
+      if (err instanceof ProjectArchiveBlockedError || opts.requiresCompleteProject) throw err;
       console.warn('[exportProjectAsZip] falling back to single-file ZIP:', err);
       exportAsZip(await resolveFallback(), opts.fallbackTitle);
       return;
@@ -922,10 +937,11 @@ export async function exportProjectAsZip(opts: {
           headers: workspaceProjectHeaders(opts.workspaceContext),
         })
       : await fetch(url);
-    if (!resp.ok) throw new Error(`archive request failed (${resp.status})`);
+    await requireProjectArchiveResponse(resp);
     const blob = await resp.blob();
     triggerDownload(blob, archiveFilenameFrom(resp, opts.fallbackTitle, root));
   } catch (err) {
+    if (err instanceof ProjectArchiveBlockedError || opts.requiresCompleteProject) throw err;
     console.warn('[exportProjectAsZip] falling back to single-file ZIP:', err);
     exportAsZip(await resolveFallback(), opts.fallbackTitle);
   }
@@ -1388,7 +1404,7 @@ export function openSandboxedPreviewInNewTab(
   srcdocOptions?: SrcdocOptions,
   commentOptions?: NewTabCommentWrapperOptions,
 ): void {
-  const srcdoc = buildBlobSafeSrcdoc(html, srcdocOptions);
+  const srcdoc = buildBlobSafeSrcdoc(html, { previewScrollbars: true, ...srcdocOptions });
   const doc = commentOptions
     ? buildNewTabCommentsPreviewDocumentV2(srcdoc, title, commentOptions)
     : buildSandboxedPreviewDocument(srcdoc, title);

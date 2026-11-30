@@ -119,7 +119,7 @@ export interface TeamResourceShareService {
   /** Share a resource to the team. Returns the published version, or null off-team. */
   share(resourceId: string, scope: TeamResourceRequestScope, options?: { resourceScope?: string; metadata?: Record<string, unknown> }): Promise<{ version: number } | null>;
   /** Publish an owned cloud resource without requiring a locally installed copy. */
-  publishCloud?(resourceId: string, scope: TeamResourceRequestScope, metadata: Record<string, unknown>): Promise<{ version: number | null; resourceId: string }>;
+  publishCloud?(resourceId: string, scope: TeamResourceRequestScope, metadata: Record<string, unknown>, publicationScope?: import('@open-design/contracts').CommunityPublicationScope): Promise<{ version: number | null; resourceId: string }>;
   /** Remove a resource from the team index. Returns false off-team/unconfigured. */
   unshare(resourceId: string, scope: TeamResourceRequestScope): Promise<boolean>;
   /** Ids of resources shared to the team. */
@@ -213,10 +213,10 @@ export function createTeamResourceShareService(
         return shared;
       };
    return {
-    async publishCloud(resourceId, scope, metadata) {
+    async publishCloud(resourceId, scope, metadata, publicationScope) {
       if (options.kind !== 'skill') throw new TeamResourceShareForbiddenError();
       return publishCommunityResourceCopy({
-        client, sourceResourceId: resourceId, scope, kind: 'skill',
+        client, sourceResourceId: resourceId, scope, kind: 'skill', publicationScope,
         metadata: (source) => ({ ...(source.metadata ?? {}), ...metadata }),
       });
     },

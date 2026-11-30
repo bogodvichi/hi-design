@@ -13,8 +13,10 @@ import type {
   OdNextDevicePlatformV1,
   ProjectBrowserWorkspaceTab,
   ProjectTabsState,
+  PreviewCommentPosition,
+  SharedGitRepositoryOption,
 } from '@open-design/contracts';
-import { eventsEndedWithUnfinishedWork } from '@open-design/contracts';
+import { eventsEndedWithUnfinishedWork, normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor } from '@open-design/contracts';
 import { migrateCollabSyncSnapshots } from './collab/sync-snapshot-store.js';
 import { migrateCommentRelayOutbox } from './collab/comment-relay-outbox.js';
 import { migratePublicFilePublications } from './collab/public-file-publication-store.js';
@@ -396,6 +398,18 @@ function migrate(db: SqliteDb): void {
 
    CREATE INDEX IF NOT EXISTS idx_folders_workspace
      ON folders(workspace_id, folder_id);
+
+   CREATE TABLE IF NOT EXISTS shared_git_repositories (
+     id TEXT PRIMARY KEY,
+     workspace_id TEXT NOT NULL,
+     workspace_member_id TEXT NOT NULL,
+     repository_url TEXT NOT NULL,
+     repository_url_key TEXT NOT NULL,
+     branch TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     UNIQUE(workspace_id, workspace_member_id, repository_url_key, branch)
+   );
  `);
  // Forward-compatible column add for owner_member_id on folders. Identifies
  // which workspace member created (owns) the folder, so personal-scope views
@@ -450,6 +464,9 @@ function migrate(db: SqliteDb): void {
     db.exec(`ALTER TABLE workspace_projects ADD COLUMN folder_id TEXT`);
   }
   const conversationCols = db.prepare(`PRAGMA table_info(conversations)`).all() as DbRow[];
+  if (!conversationCols.some((c: DbRow) => c.name === 'execution_selection_json')) {
+    db.exec('ALTER TABLE conversations ADD COLUMN execution_selection_json TEXT');
+  }
   if (!conversationCols.some((c: DbRow) => c.name === 'session_mode')) {
     db.exec(`ALTER TABLE conversations ADD COLUMN session_mode TEXT NOT NULL DEFAULT 'design'`);
   }
@@ -498,6 +515,12 @@ function migrate(db: SqliteDb): void {
   }
   if (!messageCols.some((c: DbRow) => c.name === 'applied_plugin_snapshot_json')) {
     db.exec(`ALTER TABLE messages ADD COLUMN applied_plugin_snapshot_json TEXT`);
+  }
+  if (!messageCols.some((c: DbRow) => c.name === 'development_action')) {
+    db.exec(`ALTER TABLE messages ADD COLUMN development_action TEXT`);
+  }
+  if (!messageCols.some((c: DbRow) => c.name === 'development_results_json')) {
+    db.exec(`ALTER TABLE messages ADD COLUMN development_results_json TEXT`);
   }
   if (!messageCols.some((c: DbRow) => c.name === 'telemetry_finalized_at')) {
     db.exec(`ALTER TABLE messages ADD COLUMN telemetry_finalized_at INTEGER`);
@@ -582,6 +605,7 @@ function migrate(db: SqliteDb): void {
     db.exec(`ALTER TABLE preview_comments ADD COLUMN sort_key REAL`);
   }
   backfillPreviewCommentPinSeqAndSortKey(db);
+  migrateTaskCommentPinNumbers(db);
   const deploymentCols = db.prepare(`PRAGMA table_info(deployments)`).all() as DbRow[];
   if (!deploymentCols.some((c: DbRow) => c.name === 'status')) {
     db.exec(`ALTER TABLE deployments ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'`);
@@ -918,6 +942,68 @@ function migratePreviewCommentsAllowMultiplePerElement(db: SqliteDb): void {
   `);
 }
 
+function migrateTaskCommentPinNumbers(db: SqliteDb): void {
+  db.transaction(() => {
+    const columns = db.prepare('PRAGMA table_info(preview_comments)').all() as DbRow[];
+    if (!columns.some((column) => column.name === 'task_pin_number')) {
+      // Local conversations are independent design tasks. Team annotations
+      // already share a project scope because their local conversation anchors
+      // may differ across devices.
+      db.exec(`
+        ALTER TABLE preview_comments ADD COLUMN task_pin_number INTEGER;
+        ALTER TABLE preview_comments ADD COLUMN shared_task_pin_number INTEGER;
+        WITH numbered AS (
+          SELECT id,
+                 ROW_NUMBER() OVER (PARTITION BY project_id, conversation_id ORDER BY created_at, id) AS task_pin,
+                 ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY created_at, id) AS shared_pin
+            FROM preview_comments
+           WHERE parent_id IS NULL
+        )
+        UPDATE preview_comments
+           SET task_pin_number = numbered.task_pin, shared_task_pin_number = numbered.shared_pin
+          FROM numbered
+         WHERE preview_comments.id = numbered.id;
+      `);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS preview_comment_task_pin_counters (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        conversation_scope TEXT NOT NULL,
+        last_number INTEGER NOT NULL,
+        PRIMARY KEY (project_id, conversation_scope)
+      );
+      INSERT OR IGNORE INTO preview_comment_task_pin_counters(project_id, conversation_scope, last_number)
+        SELECT project_id, conversation_id, MAX(task_pin_number)
+          FROM preview_comments
+         WHERE task_pin_number IS NOT NULL
+         GROUP BY project_id, conversation_id
+        UNION ALL
+        SELECT project_id, '', MAX(shared_task_pin_number)
+          FROM preview_comments
+         WHERE shared_task_pin_number IS NOT NULL
+         GROUP BY project_id;
+      CREATE TRIGGER IF NOT EXISTS assign_preview_comment_task_pin
+        AFTER INSERT ON preview_comments
+        WHEN NEW.parent_id IS NULL
+      BEGIN
+        INSERT INTO preview_comment_task_pin_counters(project_id, conversation_scope, last_number)
+          VALUES (NEW.project_id, NEW.conversation_id, 1), (NEW.project_id, '', 1)
+          ON CONFLICT(project_id, conversation_scope) DO UPDATE SET last_number = last_number + 1;
+        UPDATE preview_comments
+           SET task_pin_number = (
+             SELECT last_number FROM preview_comment_task_pin_counters
+              WHERE project_id = NEW.project_id AND conversation_scope = NEW.conversation_id
+           ),
+               shared_task_pin_number = (
+             SELECT last_number FROM preview_comment_task_pin_counters
+              WHERE project_id = NEW.project_id AND conversation_scope = ''
+           )
+         WHERE id = NEW.id;
+      END;
+    `);
+  })();
+}
+
 /**
  * Backfill `pin_seq`/`sort_key` for rows written before those columns
  * existed. Cheap no-op once every row is backfilled (the WHERE clause skips
@@ -1152,6 +1238,180 @@ export function listProjects(db: SqliteDb) {
   return rows.map(normalizeProject);
 }
 
+function normalizeSharedGitRepository(row: DbRow): SharedGitRepositoryOption {
+  return {
+    id: String(row.id),
+    workspaceId: String(row.workspaceId),
+    repositoryUrl: String(row.repositoryUrl),
+    branch: String(row.branch),
+    createdAt: new Date(Number(row.createdAt)).toISOString(),
+    updatedAt: new Date(Number(row.updatedAt)).toISOString(),
+  };
+}
+
+export function listSharedGitRepositories(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+): SharedGitRepositoryOption[] {
+  const rows = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE workspace_id = ? AND workspace_member_id = ?
+        ORDER BY repository_url_key COLLATE NOCASE, branch COLLATE NOCASE`,
+    )
+    .all(workspaceId, workspaceMemberId) as DbRow[];
+  return rows.map(normalizeSharedGitRepository);
+}
+
+export function findSharedGitRepository(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+  repositoryUrlKey: string,
+  branch: string,
+): SharedGitRepositoryOption | null {
+  const row = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND repository_url_key = ?
+          AND branch = ?`,
+    )
+    .get(workspaceId, workspaceMemberId, repositoryUrlKey, branch) as DbRow | undefined;
+  return row ? normalizeSharedGitRepository(row) : null;
+}
+
+export function createSharedGitRepository(
+  db: SqliteDb,
+  input: {
+    workspaceId: string;
+    workspaceMemberId: string;
+    repositoryUrl: string;
+    repositoryUrlKey: string;
+    branch: string;
+  },
+): SharedGitRepositoryOption {
+  const now = Date.now();
+  const id = `gitrepo-${randomUUID()}`;
+  db.prepare(
+    `INSERT INTO shared_git_repositories
+       (id, workspace_id, workspace_member_id, repository_url,
+        repository_url_key, branch, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.workspaceId,
+    input.workspaceMemberId,
+    input.repositoryUrl,
+    input.repositoryUrlKey,
+    input.branch,
+    now,
+    now,
+  );
+  const row = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE id = ?`,
+    )
+    .get(id) as DbRow | undefined;
+  if (!row) throw new Error('failed to read shared git repository');
+  return normalizeSharedGitRepository(row);
+}
+
+export function getSharedGitRepository(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+  id: string,
+): SharedGitRepositoryOption | null {
+  const row = db
+    .prepare(
+      `SELECT id,
+              workspace_id AS workspaceId,
+              repository_url AS repositoryUrl,
+              branch,
+              created_at AS createdAt,
+              updated_at AS updatedAt
+         FROM shared_git_repositories
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND id = ?`,
+    )
+    .get(workspaceId, workspaceMemberId, id) as DbRow | undefined;
+  return row ? normalizeSharedGitRepository(row) : null;
+}
+
+export function updateSharedGitRepository(
+  db: SqliteDb,
+  input: {
+    workspaceId: string;
+    workspaceMemberId: string;
+    id: string;
+    repositoryUrl: string;
+    repositoryUrlKey: string;
+    branch: string;
+  },
+): SharedGitRepositoryOption | null {
+  const updated = db
+    .prepare(
+      `UPDATE shared_git_repositories
+          SET repository_url = ?,
+              repository_url_key = ?,
+              branch = ?,
+              updated_at = ?
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND id = ?`,
+    )
+    .run(
+      input.repositoryUrl,
+      input.repositoryUrlKey,
+      input.branch,
+      Date.now(),
+      input.workspaceId,
+      input.workspaceMemberId,
+      input.id,
+    );
+  if (updated.changes === 0) return null;
+  return getSharedGitRepository(db, input.workspaceId, input.workspaceMemberId, input.id);
+}
+
+export function deleteSharedGitRepository(
+  db: SqliteDb,
+  workspaceId: string,
+  workspaceMemberId: string,
+  id: string,
+): boolean {
+  return db
+    .prepare(
+      `DELETE FROM shared_git_repositories
+        WHERE workspace_id = ?
+          AND workspace_member_id = ?
+          AND id = ?`,
+    )
+    .run(workspaceId, workspaceMemberId, id).changes > 0;
+}
+
 /**
  * Every project with NO `workspace_projects` binding row at all — the "no
  * scope" catalog `GET /api/projects` must actually serve (spec 04 §10.2#1).
@@ -1242,6 +1502,29 @@ export function listWorkspaceProjects(db: SqliteDb, workspaceId: string) {
 }
 
 /**
+ * Latest live project activity for each workspace. Directory rows do not
+ * consistently carry a project timestamp, so the workspace search surface folds
+ * in this local aggregate as a fallback.
+ */
+export function listWorkspaceActivity(db: SqliteDb): Map<string, number> {
+  const rows = db
+    .prepare(
+      `SELECT wp.workspace_id AS workspaceId,
+              MAX(MAX(p.updated_at, wp.updated_at)) AS updatedAt
+         FROM workspace_projects wp
+         JOIN projects p ON p.id = wp.project_id
+        WHERE wp.resource_state <> 'deleted'
+        GROUP BY wp.workspace_id`,
+    )
+    .all() as Array<{ workspaceId: string; updatedAt: number }>;
+  return new Map(
+    rows
+      .filter((entry) => Number.isFinite(entry.updatedAt) && entry.updatedAt > 0)
+      .map((entry) => [entry.workspaceId, entry.updatedAt]),
+  );
+}
+
+/**
  * Every project's workspace, as one map. The bulk form of
  * {@link getWorkspaceProjectByProjectId}, for list endpoints that would
  * otherwise issue one lookup per project on a hot path.
@@ -1265,6 +1548,7 @@ export function listTeamWorkspaceProjectShares(db: SqliteDb) {
               metadata_refresh_pending AS metadataRefreshPending
          FROM workspace_projects
         WHERE visibility = 'team'
+          AND workspace_id NOT LIKE 'account-%'
           AND resource_state != 'deleted'`,
     )
     .all() as DbRow[];
@@ -2167,6 +2451,7 @@ export function listTeamWorkspaceResourceWorkspaceIds(db: SqliteDb): string[] {
       `SELECT DISTINCT workspace_id AS workspaceId
          FROM workspace_resources
         WHERE visibility = 'team'
+          AND workspace_id NOT LIKE 'account-%'
           AND resource_state != 'deleted'
         ORDER BY workspace_id`,
     )
@@ -2309,6 +2594,7 @@ export function listLatestProjectRunStatuses(db: SqliteDb) {
               m.run_id AS runId,
               m.run_status AS status,
               m.events_json AS eventsJson,
+              m.result_delivery_state AS resultDeliveryState,
               COALESCE(m.ended_at, m.started_at, m.created_at) AS updatedAt
          FROM messages m
          JOIN conversations c ON c.id = m.conversation_id
@@ -2320,7 +2606,7 @@ export function listLatestProjectRunStatuses(db: SqliteDb) {
   for (const row of rows) {
     if (!latestByProject.has(row.projectId)) {
       latestByProject.set(row.projectId, {
-        value: projectDisplayStatusForRunRow(row.status, row.eventsJson),
+        value: projectDisplayStatusForRunRow(row.status, row.eventsJson, row.resultDeliveryState),
         updatedAt: Number(row.updatedAt),
         runId: row.runId ?? undefined,
       });
@@ -2330,16 +2616,18 @@ export function listLatestProjectRunStatuses(db: SqliteDb) {
 }
 
 // A terminal `succeeded` run whose PERSISTED events show unfinished declared
-// work (a non-`completed` TodoWrite task) projects as `incomplete`, never
+// work projects as `incomplete`, never
 // `succeeded`, so the project pill can't read "Completed" for a run whose work
 // is not actually done (#1247 / #1060). Derived from the same events the chat
 // footer reads, so the two surfaces cannot disagree, and it survives reload
 // because the events were persisted per-event as the run streamed.
-function projectDisplayStatusForRunRow(status: unknown, eventsJson: unknown) {
+function projectDisplayStatusForRunRow(status: unknown, eventsJson: unknown, deliveryState: unknown) {
   const normalized = normalizeProjectRunStatus(status);
   if (normalized !== 'succeeded') return normalized;
   const events = parseJsonOrUndef(eventsJson);
-  return eventsEndedWithUnfinishedWork(events) ? 'incomplete' : normalized;
+  return eventsEndedWithUnfinishedWork(events, { fileChangesDelivered: deliveryState === 'delivered' })
+    ? 'incomplete'
+    : normalized;
 }
 
 export function listLatestConversationRunStatuses(db: SqliteDb) {
@@ -2778,7 +3066,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
   const listed = rows(db
     .prepare(
       `WITH project_conversations AS (
-          SELECT id, project_id AS projectId, title, session_mode AS sessionMode,
+          SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
                  created_at AS createdAt, updated_at AS updatedAt
            FROM conversations
            WHERE project_id = ?
@@ -2823,7 +3111,7 @@ export function listConversations(db: SqliteDb, projectId: string) {
              AND m.run_status IN ('succeeded', 'failed', 'canceled')
            GROUP BY m.conversation_id
         )
-        SELECT c.id, c.projectId, c.title, c.sessionMode, c.createdAt, c.updatedAt,
+        SELECT c.id, c.projectId, c.title, c.sessionMode, c.executionSelectionJson, c.createdAt, c.updatedAt,
                COALESCE(mc.messageCount, 0) AS messageCount,
                lr.latestRunStatus, lr.latestRunStartedAt,
                lr.latestRunEndedAt, lr.latestRunMessageId,
@@ -2907,7 +3195,7 @@ export function getFirstProjectConversation(db: SqliteDb, projectId: string) {
 export function getConversation(db: SqliteDb, id: string) {
   const r = db
     .prepare(
-      `SELECT id, project_id AS projectId, title, session_mode AS sessionMode,
+      `SELECT id, project_id AS projectId, title, session_mode AS sessionMode, execution_selection_json AS executionSelectionJson,
               created_at AS createdAt, updated_at AS updatedAt,
               (SELECT COUNT(*) FROM messages WHERE conversation_id = conversations.id) AS messageCount
          FROM conversations WHERE id = ?`,
@@ -2933,6 +3221,7 @@ function normalizeConversation(r: DbRow) {
     projectId: r.projectId,
     title: r.title ?? null,
     sessionMode: normalizeConversationSessionMode(r.sessionMode),
+    executionSelection: r.executionSelectionJson ? JSON.parse(r.executionSelectionJson) : null,
     messageCount: Number(r.messageCount ?? 0),
     createdAt: Number(r.createdAt),
     updatedAt: Number(r.updatedAt),
@@ -3083,8 +3372,8 @@ export function updateConversation(db: SqliteDb, id: string, patch: DbRow) {
   };
   db.prepare(
     `UPDATE conversations
-        SET title = ?, session_mode = ?, updated_at = ? WHERE id = ?`,
-  ).run(merged.title ?? null, merged.sessionMode, merged.updatedAt, id);
+        SET title = ?, session_mode = ?, updated_at = ?, execution_selection_json = ? WHERE id = ?`,
+  ).run(merged.title ?? null, merged.sessionMode, merged.updatedAt, merged.executionSelection ? JSON.stringify(merged.executionSelection) : null, id);
   return getConversation(db, id);
 }
 
@@ -3397,6 +3686,7 @@ export function listMessages(db: SqliteDb, conversationId: string) {
               run_context_json AS runContextJson,
               task_analytics_json AS taskAnalyticsJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
+              development_action AS developmentAction, development_results_json AS developmentResultsJson,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages
@@ -3429,6 +3719,7 @@ export function getMessage(db: SqliteDb, id: string, conversationId?: string) {
               session_mode AS sessionMode,
               run_context_json AS runContextJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
+              development_action AS developmentAction, development_results_json AS developmentResultsJson,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages
@@ -3468,6 +3759,7 @@ export function conversationTurnIndexForRun(
 }
 
 export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
+  const developmentAction = m.developmentAction === 'preview' || m.developmentAction === 'build' ? m.developmentAction : null;
   const persistedEvents = Array.isArray(m.events)
     ? compactAdjacentMessageAgentEvents(m.events)
     : m.events;
@@ -3479,7 +3771,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
     : '0';
   const existing = db
     .prepare(
-      `SELECT position, run_id AS runId, run_status AS runStatus,
+      `SELECT position, run_id AS runId, run_status AS runStatus, agent_name AS agentName,
               content, events_json AS eventsJson,
               ${eventBatchProjection} AS hasEventBatches
          FROM messages WHERE id = ?`,
@@ -3513,7 +3805,8 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
               produced_files_json = ?, trace_object_files_json = ?, feedback_json = ?,
               pre_turn_file_names_json = ?,
               session_mode = ?, run_context_json = ?, task_analytics_json = ?,
-              applied_plugin_snapshot_json = ?,
+              applied_plugin_snapshot_json = ?, development_action = COALESCE(?, development_action),
+              development_results_json = CASE WHEN run_id IS ? THEN development_results_json ELSE NULL END,
               telemetry_finalized_at = CASE
                 WHEN ? THEN COALESCE(telemetry_finalized_at, ?)
                 ELSE telemetry_finalized_at
@@ -3524,7 +3817,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.role,
       nextContent,
       m.agentId ?? null,
-      m.agentName ?? null,
+      m.agentName ?? (existing.runId && m.runId === existing.runId ? existing.agentName ?? null : null),
       m.runId ?? null,
       m.runStatus ?? null,
       normalizeResultDeliveryStateForStorage(m.resultDeliveryState),
@@ -3540,6 +3833,8 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.runContext ? JSON.stringify(m.runContext) : null,
       m.taskAnalytics ? JSON.stringify(m.taskAnalytics) : null,
       m.appliedPluginSnapshot ? JSON.stringify(m.appliedPluginSnapshot) : null,
+      developmentAction,
+      m.runId ?? null,
       m.telemetryFinalized === true ? 1 : 0,
       now,
       m.startedAt ?? null,
@@ -3556,7 +3851,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
     const createdAt = typeof m.createdAt === 'number' && Number.isFinite(m.createdAt)
       ? m.createdAt
       : now;
-    // 25 values: id, conversation_id, role, content, agent_id, agent_name,
+    // Message columns below preserve daemon-owned result metadata on later snapshots.
     // run_id, run_status, result_delivery_state, last_run_event_id, events_json, attachments_json,
     // comment_attachments_json, produced_files_json, trace_object_files_json,
     // feedback_json, pre_turn_file_names_json, session_mode, run_context_json,
@@ -3569,9 +3864,9 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
           attachments_json, comment_attachments_json, produced_files_json,
           trace_object_files_json, feedback_json, pre_turn_file_names_json,
           session_mode, run_context_json, task_analytics_json,
-          applied_plugin_snapshot_json,
+          applied_plugin_snapshot_json, development_action,
           telemetry_finalized_at, started_at, ended_at, position, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       m.id,
       conversationId,
@@ -3594,6 +3889,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
       m.runContext ? JSON.stringify(m.runContext) : null,
       m.taskAnalytics ? JSON.stringify(m.taskAnalytics) : null,
       m.appliedPluginSnapshot ? JSON.stringify(m.appliedPluginSnapshot) : null,
+      developmentAction,
       m.telemetryFinalized === true ? now : null,
       m.startedAt ?? null,
       m.endedAt ?? null,
@@ -3623,6 +3919,7 @@ export function upsertMessage(db: SqliteDb, conversationId: string, m: DbRow) {
               run_context_json AS runContextJson,
               task_analytics_json AS taskAnalyticsJson,
               applied_plugin_snapshot_json AS appliedPluginSnapshotJson,
+              development_action AS developmentAction, development_results_json AS developmentResultsJson,
               created_at AS createdAt, started_at AS startedAt, ended_at AS endedAt,
               position
          FROM messages WHERE id = ?`,
@@ -3908,7 +4205,7 @@ export function listPreviewComments(db: SqliteDb, projectId: string, conversatio
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE project_id = ? AND conversation_id = ?
@@ -3938,7 +4235,7 @@ export function listProjectPreviewComments(db: SqliteDb, projectId: string) {
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, shared_task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE project_id = ?
@@ -3958,6 +4255,7 @@ export interface UpsertPreviewCommentOptions {
    * later `confirmPreviewCommentPinSeq` call once the cloud push resolves.
    */
   pinPendingCloudConfirm?: boolean;
+  projectScopedPins?: boolean;
 }
 
 export function upsertPreviewComment(
@@ -3977,7 +4275,7 @@ export function upsertPreviewComment(
   const label = cleanRequiredString(target.label, 'label');
   const text = typeof target.text === 'string' ? compactWhitespace(target.text).slice(0, 160) : '';
   const htmlHint = typeof target.htmlHint === 'string' ? compactWhitespace(target.htmlHint).slice(0, 180) : '';
-  const position = normalizePosition(target.position);
+  const { pageId, pagePoint, ...position } = normalizePosition(target.position);
   const selectionKind = target.selectionKind === 'pod' ? 'pod' : 'element';
   const podMembers = selectionKind === 'pod' ? normalizePodMembers(target.podMembers) : [];
   const style = normalizeAnnotationStyle(target.style);
@@ -4023,7 +4321,7 @@ export function upsertPreviewComment(
   const existing = requestedId
     ? db
         .prepare(
-          `SELECT id, created_at AS createdAt, attachments_json AS attachmentsJson,
+          `SELECT id, created_at AS createdAt, attachments_json AS attachmentsJson, position_json AS positionJson,
                   parent_id AS parentId, root_comment_id AS rootCommentId
              FROM preview_comments
             WHERE id = ? AND project_id = ? AND conversation_id = ?`,
@@ -4131,7 +4429,12 @@ export function upsertPreviewComment(
     selector,
     label,
     text,
-    JSON.stringify(position),
+    JSON.stringify({
+      ...position,
+      ...(existing
+        ? normalizePreviewCommentPageAnchor(parseJsonOrUndef(existing.positionJson))
+        : normalizePreviewCommentPageAnchor({ pageId, pagePoint })),
+    }),
     htmlHint,
     selectionKind,
     selectionKind === 'pod' ? memberCount : null,
@@ -4155,7 +4458,9 @@ export function upsertPreviewComment(
     pinSeqConfirmed,
     sortKey,
   );
-  return getPreviewComment(db, projectId, conversationId, id);
+  return options.projectScopedPins
+    ? getProjectPreviewComment(db, projectId, id)
+    : getPreviewComment(db, projectId, conversationId, id);
 }
 
 /**
@@ -4714,7 +5019,7 @@ export function getPreviewComment(db: SqliteDb, projectId: string, conversationI
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE id = ? AND project_id = ? AND conversation_id = ?`,
@@ -4739,7 +5044,7 @@ export function getProjectPreviewComment(db: SqliteDb, projectId: string, id: st
               author_displayname AS authorDisplayName, author_avatar_url AS authorAvatarUrl,
               last_good_position_json AS lastGoodPositionJson,
               parent_id AS parentId, root_comment_id AS rootCommentId,
-              pin_seq AS pinSeq, sort_key AS sortKey,
+              pin_seq AS pinSeq, shared_task_pin_number AS taskPinNumber, sort_key AS sortKey,
               note, status, created_at AS createdAt, updated_at AS updatedAt
          FROM preview_comments
         WHERE id = ? AND project_id = ?`,
@@ -4787,6 +5092,7 @@ function normalizePreviewComment(row: DbRow) {
     rootCommentId: typeof row.rootCommentId === 'string' ? row.rootCommentId : undefined,
     lastGoodPosition: parseJsonOrUndef(row.lastGoodPositionJson),
     pinSeq: Number.isFinite(row.pinSeq) ? row.pinSeq : undefined,
+    taskPinNumber: Number.isFinite(row.taskPinNumber) ? row.taskPinNumber : undefined,
     sortKey: Number.isFinite(row.sortKey) ? row.sortKey : undefined,
   };
 }
@@ -4871,18 +5177,12 @@ function compactWhitespace(value: string): string {
 
 function normalizePosition(input: unknown) {
   const value: DbRow = input && typeof input === 'object' ? input as DbRow : {};
-  const position: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    mx?: number;
-    my?: number;
-  } = {
+  const position: PreviewCommentPosition = {
     x: finiteNumber(value.x),
     y: finiteNumber(value.y),
     width: finiteNumber(value.width),
     height: finiteNumber(value.height),
+    ...normalizePreviewCommentPageAnchor(input),
   };
   const mx = optionalFiniteNumber(value.mx);
   const my = optionalFiniteNumber(value.my);
@@ -4890,6 +5190,8 @@ function normalizePosition(input: unknown) {
     position.mx = mx;
     position.my = my;
   }
+  const interactionSteps = normalizePreviewCommentInteractionSteps(value.interactionSteps);
+  if (interactionSteps) position.interactionSteps = interactionSteps;
   return position;
 }
 
@@ -5055,6 +5357,8 @@ function normalizeMessage(db: SqliteDb, row: DbRow, eventBatches?: DbRow[][]) {
     runContext: parseJsonOrUndef(row.runContextJson),
     taskAnalytics: parseJsonOrUndef(row.taskAnalyticsJson),
     appliedPluginSnapshot: parseJsonOrUndef(row.appliedPluginSnapshotJson),
+    developmentAction: row.developmentAction ?? undefined,
+    developmentResults: parseJsonOrUndef(row.developmentResultsJson),
     createdAt: row.createdAt ?? undefined,
     startedAt: row.startedAt ?? undefined,
     endedAt: row.endedAt ?? undefined,

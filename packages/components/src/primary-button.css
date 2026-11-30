@@ -1,0 +1,117 @@
+/* Shared primary-action appearance, also used by legacy native .primary
+ * controls. Height and radius remain local geometry; width, margins and flex
+ * placement remain layout. The protected declarations intentionally win over
+ * business styles: primary actions may not fork typography, paint or states. */
+/* Geometry is a fallback: lazy loading this sheet must never override a
+ * caller's class-based height/radius (for example a 40px circular action). */
+:is(button, a):where(.primary) {
+  height: 36px;
+  border-radius: var(--radius-pill);
+}
+
+:is(button, a).primary {
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-direction: row !important;
+  gap: var(--spacing-8, 8px) !important;
+  padding: 0 var(--spacing-16, 16px) !important;
+  font: inherit !important;
+  font-family: inherit !important;
+  font-size: var(--font-size-14, 14px) !important;
+  font-weight: 500 !important;
+  font-style: normal !important;
+  line-height: 1 !important;
+  letter-spacing: normal !important;
+  text-transform: none !important;
+  text-decoration: none !important;
+  text-align: center !important;
+  text-shadow: none !important;
+  white-space: nowrap !important;
+  background: var(--text-strong) !important;
+  color: var(--bg) !important;
+  border: var(--stroke-thin, 1px) solid var(--text-strong) !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  filter: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+  animation: none !important;
+  cursor: pointer !important;
+  outline-style: none !important;
+  outline-offset: 2px !important;
+  transition:
+    background-color var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease),
+    border-color var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease),
+    color var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease),
+    transform var(--duration-faster, 100ms) var(--curve-easy-ease, ease),
+    box-shadow var(--duration-ultra-fast, 50ms) var(--curve-easy-ease, ease) !important;
+}
+
+:is(button, a).primary:is(.icon-btn, .primary-icon) {
+  padding: 0 !important;
+}
+
+:is(button, a).primary :where(svg, span) {
+  color: inherit !important;
+}
+
+:is(button, a).primary :where(svg) {
+  width: 16px !important;
+  height: 16px !important;
+  flex-shrink: 0 !important;
+}
+
+:is(button, a).primary:hover:not(:disabled):not([aria-disabled='true']) {
+  background: #353535 !important;
+  border-color: #353535 !important;
+}
+
+:is(button, a).primary:active:not(:disabled):not([aria-disabled='true']) {
+  background: var(--text) !important;
+  border-color: var(--text) !important;
+  transform: translateY(1px) !important;
+}
+
+:is(button, a).primary:focus-visible {
+  outline: var(--stroke-thin, 1px) solid var(--border-strong, var(--blue)) !important;
+  outline-offset: 2px !important;
+}
+
+:is(button, a).primary:is(:disabled, [aria-disabled='true']) {
+  background: var(--bg-subtle) !important;
+  border-color: transparent !important;
+  color: var(--text-faint) !important;
+  cursor: not-allowed !important;
+  transform: none !important;
+}
+
+/* Two primary actions share one outline. Higher specificity than the base
+ * radius keeps the inner corners square even when this stylesheet loads last.
+ * All split primary actions use the same pill-shaped outer corners. */
+.primary-split {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+}
+
+.primary-split > :is(button, a).primary:first-child {
+  border-radius: var(--radius-pill) 0 0 var(--radius-pill);
+}
+
+.primary-split > :is(button, a).primary + :is(button, a).primary {
+  width: 32px;
+  min-width: 32px;
+  flex: 0 0 32px;
+  padding: 0 !important;
+  border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
+  margin-left: -1px;
+}
+
+/* Preserve the seam through hover/press; disabled buttons keep the shared
+ * transparent border. This overrides only the inner edge, not primary paint. */
+.primary-split > :is(button, a).primary + :is(button, a).primary:not(:disabled):not([aria-disabled='true']) {
+  border-left-color: rgba(255, 255, 255, 0.32) !important;
+}

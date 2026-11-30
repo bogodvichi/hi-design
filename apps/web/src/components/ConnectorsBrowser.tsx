@@ -7,7 +7,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type SyntheticEvent,
 } from 'react';
-import { VisuallyHidden } from '@open-design/components';
+import { FilterChip, VisuallyHidden } from '@open-design/components';
 import type { ConnectorConnectResponse, ConnectorDetail, ConnectorStatusResponse } from '@open-design/contracts';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
@@ -854,7 +854,7 @@ export function ConnectorsBrowser({
             {PROVIDER_TABS.map((provider) => {
               const active = provider.id === selectedProvider;
               return (
-                <button
+                <FilterChip selected={active}
                   key={provider.id}
                   type="button"
                   role="tab"
@@ -867,7 +867,7 @@ export function ConnectorsBrowser({
                   data-testid={`connectors-provider-tab-${provider.id}`}
                 >
                   {provider.label}
-                </button>
+                </FilterChip>
               );
             })}
           </div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   CollabMemberRole,
   CollabPresenceMember,
@@ -226,6 +226,9 @@ export interface ProjectCollab {
    * files visible while the first status request is in flight.
    */
   downloadPending: boolean;
+  /** A failed pull is distinct from content currently being downloaded. */
+  downloadFailed?: boolean;
+  retryDownload?: () => void;
   /** The exact local project tree is not usable as content authority yet. */
   materializationPending?: boolean;
   reportChange: () => void;
@@ -488,6 +491,14 @@ export function useProjectCollab(
   // dep would otherwise not re-fire once it settles on the newer number).
   const [pullTick, setPullTick] = useState(0);
   const projectKey = projectId ? `${workspaceIdentity}:${projectId}` : null;
+  const pullFailureRef = useRef({ scopeKey: projectKey, attempts: 0, retryAt: 0 });
+  if (pullFailureRef.current.scopeKey !== projectKey) {
+    pullFailureRef.current = { scopeKey: projectKey, attempts: 0, retryAt: 0 };
+  }
+  const retryDownload = useCallback(() => {
+    pullFailureRef.current = { scopeKey: projectKey, attempts: 0, retryAt: 0 };
+    setPullTick((n) => n + 1);
+  }, [projectKey]);
   if (pullCursorRef.current.scopeKey !== projectKey) {
     pullCursorRef.current = {
       scopeKey: projectKey,
@@ -526,6 +537,7 @@ export function useProjectCollab(
     if (publishedVersion == null) return;
     if (publishedVersion <= pullCursorRef.current.version) return;
     if (pullInFlightRef.current) return;
+    if (Date.now() < pullFailureRef.current.retryAt) return;
     const epoch = projectEpochRef.current;
     pullInFlightRef.current = true;
     void (async () => {
@@ -533,20 +545,27 @@ export function useProjectCollab(
       try {
         const pulledVersion = await pull();
         if (projectEpochRef.current !== epoch) return;
+        if (pulledVersion == null) throw new Error('Project pull did not materialize a version');
         // Advance from the daemon's ACTUAL pull response, never from the
         // requested target. A null response cannot prove bytes landed and must
         // remain retryable on the next successful status poll.
-        if (pulledVersion != null) {
-          pullCursorRef.current.version = Math.max(
-            pullCursorRef.current.version,
-            pulledVersion,
-          );
-          advanced = true;
-        }
+        pullCursorRef.current.version = Math.max(
+          pullCursorRef.current.version,
+          pulledVersion,
+        );
+        advanced = true;
+        pullFailureRef.current = { scopeKey: projectKey, attempts: 0, retryAt: 0 };
       } catch {
-        // Swallow: statusPollGeneration changes on every successful ~5s status
-        // response, even when publishedVersion is numerically unchanged, so the
-        // next poll retries while the durable/local cursor remains behind.
+        if (projectEpochRef.current !== epoch) return;
+        const attempts = pullFailureRef.current.attempts + 1;
+        pullFailureRef.current = {
+          scopeKey: projectKey,
+          attempts,
+          retryAt: Date.now() + Math.min(30_000, 1_000 * 2 ** Math.min(attempts - 1, 5)),
+        };
+        // Polls remain the retry trigger, but repeated failures back off and
+        // leave a visible retry action instead of an endless downloading badge.
+        setPullTick((n) => n + 1);
       } finally {
         if (projectEpochRef.current === epoch) {
           pullInFlightRef.current = false;
@@ -566,6 +585,7 @@ export function useProjectCollab(
     pullTick,
     collab.statusPollGeneration,
     checkStatusNow,
+    projectKey,
   ]);
 
   // Status latency alone is not a download: absent a placeholder, only replace
@@ -573,7 +593,11 @@ export function useProjectCollab(
   // should pull and the durable/local cursor is actually behind (or that pull
   // is still active). `pullTick` is not read directly, but its state bump
   // forces this render to observe the ref cursor written by a successful pull.
-  const downloadPending = localFilesAreNotTheContentYet({
+  const downloadFailed = shouldAutoPull
+    && pullFailureRef.current.attempts > 0
+    && publishedVersion != null
+    && publishedVersion > pullCursorRef.current.version;
+  const downloadPending = !downloadFailed && localFilesAreNotTheContentYet({
     awaitingFirstMaterialization: materializationPending,
     shouldAutoPull,
     transferring: collab.contentTransferState?.status === 'downloading',
@@ -596,6 +620,8 @@ export function useProjectCollab(
     ownerDisplayName: collab.ownerDisplayName,
     ownerRole: collab.ownerRole,
     downloadPending,
+    downloadFailed,
+    retryDownload,
     materializationPending,
     reportChange: collab.reportChange,
     requestPublish: collab.requestPublish,

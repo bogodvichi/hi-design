@@ -29,14 +29,17 @@ vi.mock('../../src/main/pdf-export.js', () => ({
 }));
 
 import { exportArtifact } from '../../src/main/artifact-export.js';
+import { waitForPrintableContent } from '../../src/main/pdf-export.js';
 import { readFile, rm } from 'node:fs/promises';
 
 describe('large HTML cover capture', () => {
   it('paints the cover without a visible window or focus change before capturing', async () => {
+    vi.mocked(waitForPrintableContent).mockClear();
     const result = await exportArtifact({ deck: false, viewportOnly: true, format: 'image', title: 'Document', html: '<h1>Document contents</h1>' });
     try {
       expect(result.ok).toBe(true);
       expect(await readFile(result.path!)).toEqual(Buffer.from('png'));
+      expect(waitForPrintableContent).toHaveBeenCalledExactlyOnceWith(expect.anything(), true);
     } finally { if (result.path) await rm(result.path, { force: true }); }
   });
 

@@ -10,6 +10,8 @@ import type {
   VelaTeamProjectRecord,
 } from '../integrations/vela-team-projects.js';
 import type { HdwCloudClient, HdwTeamProjectRecord } from '../integrations/hdw-cloud.js';
+import { HdwCloudError } from '../integrations/hdw-cloud.js';
+import type { HdwSharedWithMeProject } from '../http/hdw.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import type { VelaTeamProjectCatalog } from './vela-cli-team-projects.js';
 import { projectResourceId } from './vela-cli-team-projects.js';
@@ -120,6 +122,7 @@ function toVelaSyncState(value: string): VelaTeamProjectRecord['syncState'] {
 
 export function createHdwHttpTeamProjectCatalog(
   client: HdwCloudClient,
+  readSharedProjects?: () => Promise<HdwSharedWithMeProject[]>,
 ): VelaTeamProjectCatalog {
   return {
     async list(workspaceId: string, folderId?: string | null): Promise<TeamProject[]> {
@@ -130,9 +133,36 @@ export function createHdwHttpTeamProjectCatalog(
     },
 
     async get(projectId: string, workspaceId: string): Promise<TeamProject | null> {
-      const record = await client.getTeamProject(workspaceId, projectId);
-      if (!record) return null;
-      return toTeamProject(record);
+      try {
+        const record = await client.getTeamProject(workspaceId, projectId);
+        return record ? toTeamProject(record) : null;
+      } catch (error) {
+        if (!readSharedProjects || !(error instanceof HdwCloudError)
+          || error.status !== 403 || error.code !== 'RESOURCE_ACCESS_DENIED') throw error;
+        // Recipients need an exact live grant, not membership in the owner's
+        // team. Never cache this read: pulls revalidate it after transport too.
+        const share = (await readSharedProjects()).find((entry) =>
+          entry.projectId === projectId && entry.homeWorkspaceId === workspaceId
+          && entry.access.canView && !entry.access.frozen);
+        if (!share?.resourceId || !share.ownerMemberId) return null;
+        return toTeamProject({
+          id: share.shareId,
+          workspaceId,
+          projectId,
+          resourceId: share.resourceId,
+          ownerMemberId: share.ownerMemberId,
+          displayName: share.displayName,
+          syncState: share.syncState,
+          metadata: share.metadata,
+          lastSyncedVersionId: share.lastSyncedVersionId ?? '',
+          coverDigest: share.coverDigest ?? null,
+          folderId: share.folderId,
+          ownerDisplayName: share.sharedByDisplayname,
+          createdAt: share.sharedAt,
+          updatedAt: share.sharedAt,
+          access: { ...share.access, canEdit: false },
+        });
+      }
     },
 
     async upsert(input, principal): Promise<void> {
@@ -210,8 +240,11 @@ export function createHdwHttpTeamProjectCatalogClient(
 
 export function createHdwHttpTeamProjectCatalogFromEnv(
   client: HdwCloudClient,
+  readSharedProjects?: () => Promise<HdwSharedWithMeProject[]>,
 ): VelaTeamProjectCatalog | null {
-  return shouldUseHdwHttpTeamProjectCatalog() ? createHdwHttpTeamProjectCatalog(client) : null;
+  return shouldUseHdwHttpTeamProjectCatalog()
+    ? createHdwHttpTeamProjectCatalog(client, readSharedProjects)
+    : null;
 }
 
 export function createHdwHttpTeamProjectCatalogClientFromEnv(

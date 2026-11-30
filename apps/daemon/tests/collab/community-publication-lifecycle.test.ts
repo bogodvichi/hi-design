@@ -62,6 +62,8 @@ describe('community publication lifecycle semantics', () => {
       metadata: { label: 'Published', publicationSourceType: 'reference', communitySourceResourceId: 'original' },
     });
     expect(canInstallCloudResource(available, visitor, 'team-1')).toBe(true);
+    expect(canInstallCloudResource({ ...available, scope: 'department:platform' }, visitor, 'team-1')).toBe(true);
+    expect(canInstallCloudResource({ ...available, scope: 'department:' }, visitor, 'team-1')).toBe(false);
 
     const cancelledLegacy = resource('legacy', 'mcp', { scope: null,
       metadata: { label: 'Published', legacyCommunityUnpublishedAt: '2026-10-27' },
@@ -77,11 +79,11 @@ describe('community publication lifecycle semantics', () => {
     expect(canInstallCloudResource(unpublishedImport, owner, 'team-1')).toBe(false);
   });
 
-  it('updates a reference MCP only by explicit call and retains the publication identity', async () => {
+  it.each(['public', 'department:platform'])('updates a reference MCP without changing its %s visibility', async (publicationScope) => {
     const source = resource('source', 'mcp', { scope: null, metadata: {
       id: 'source', label: 'New version', description: 'Source changed', transport: 'http', url: 'https://mcp.example',
     } });
-    const published = resource('community-mcp', 'mcp', { metadata: {
+    const published = resource('community-mcp', 'mcp', { scope: publicationScope, metadata: {
       id: 'source', label: 'Old version', publicationSourceType: 'reference',
       communitySourceResourceId: 'source', communitySourceWorkspaceId: 'team-1',
       description: 'Publisher chosen', publicationVersion: 3,
@@ -94,6 +96,7 @@ describe('community publication lifecycle semantics', () => {
     const result = await updateCommunityPublication(client, 'community-mcp', scope);
     expect(result).toMatchObject({ resourceId: 'community-mcp', version: 4 });
     const body = (request.mock.calls as unknown[][])[0]?.[2] as { metadata: Record<string, unknown> };
+    expect(body).toMatchObject({ scope: publicationScope });
     expect(body.metadata).toMatchObject({
       label: 'New version', description: 'Publisher chosen', publicationVersion: 4,
       communitySourceResourceId: 'source',
@@ -101,11 +104,11 @@ describe('community publication lifecycle semantics', () => {
     expect(source.metadata?.description).toBe('Source changed');
   });
 
-  it('updates a Skill reference using source snapshot under the existing published ID', async () => {
+  it.each(['public', 'department:platform'])('updates a Skill reference while retaining %s visibility', async (publicationScope) => {
     const source = resource('source', 'skill', { scope: null,
       metadata: { title: 'Updated Source', localId: 'source' },
     });
-    const published = resource('community-skill', 'skill', { metadata: {
+    const published = resource('community-skill', 'skill', { scope: publicationScope, metadata: {
       title: 'Old Title', communitySourceResourceId: 'source',
       communitySourceWorkspaceId: 'team-1', publicationSourceType: 'reference',
       publicationVersion: 1,
@@ -121,6 +124,7 @@ describe('community publication lifecycle semantics', () => {
     expect(result).toEqual({ resourceId: 'community-skill', version: 2 });
     const call = publishResource.mock.calls[0] as unknown as [string, string, { metadata: Record<string, unknown>; manifest: unknown }];
     expect(call[1]).toBe('community-skill');
+    expect(call[2]).toMatchObject({ scope: publicationScope });
     expect(call[2].manifest).toEqual(manifest);
     expect(call[2].metadata.publicationVersion).toBe(2);
   });

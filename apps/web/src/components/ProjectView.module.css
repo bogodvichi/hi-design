@@ -1,0 +1,96 @@
+:global(.workspace-shell):has(> :global(.workspace-shell__body) > :global(.app) > .contentFrame) {
+  --project-content-frame-ground: var(--content-frame-ground);
+  background: var(--project-content-frame-ground);
+}
+
+:global(.workspace-shell):has(> :global(.workspace-shell__body) > :global(.app) > .contentFrame) > :global(.workspace-tabs-chrome) {
+  --workspace-tab-bar-bg: var(--project-content-frame-ground);
+}
+
+:global(.app):has(> .contentFrame) {
+  /* The task tabs own the row above; only the other three edges are inset. */
+  padding: 0 4px 4px;
+  background: var(--project-content-frame-ground);
+}
+
+:global(.app) .contentFrame:global(.split) {
+  /* Codex 26.1111.71025 PageSurface: elevation-stroke-subtle + shadow-card.
+     Keep the original geometry/alpha, binding its border color to our theme. */
+  --project-content-frame-radius: var(--content-frame-radius);
+  --project-content-frame-border: var(--content-divider);
+  --project-content-frame-stroke: var(--content-frame-stroke);
+  --project-content-frame-shadow: var(--content-frame-shadow);
+  --project-chat-surface: var(--bg);
+  --project-file-tabs-start-inset: calc(12px - var(--project-chat-handle-width));
+  margin: 0;
+  border: 0;
+  border-radius: var(--project-content-frame-radius);
+  background: var(--bg);
+  box-shadow: var(--project-content-frame-stroke), var(--project-content-frame-shadow);
+  overflow: hidden;
+}
+
+:global(.app) .contentFrame .chatSlot {
+  --project-chat-content-inset: 0px;
+  padding: 0;
+  background: transparent;
+  overflow-clip-margin: 0px;
+}
+
+:global(.app) .contentFrame .chatSlot > :global(.pane) {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:global(.app) .contentFrame:global(.split) > :global(.workspace),
+:global(.app) .contentFrame:global(.split.split-focus) > :global(.workspace) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:global(.app) .contentFrame:not(:global(.split-focus)) > :global(.workspace) > :global(.ws-tabs-shell) {
+  padding-inline-start: var(--project-file-tabs-start-inset);
+}
+
+:global(.app) .contentFrame > :global(.split-resize-handle) {
+  width: 100%;
+  min-width: 0;
+}
+
+:global(.app) .contentFrame > :global(.split-resize-handle)::after {
+  display: block;
+  left: 0;
+  width: 1px;
+  background: var(--project-content-frame-border);
+  opacity: 1;
+}
+
+:global(.app) .contentFrame > :global(.split-resize-handle):is(:hover, :focus-visible)::after,
+:global(.app) .contentFrame:global(.is-resizing-chat) > :global(.split-resize-handle)::after {
+  background: var(--border-strong);
+}
+
+/* Preserve both pane instances while giving the conversation the full track. */
+.designFilesCollapsed.designFilesCollapsed {
+  grid-template-columns: minmax(0, 1fr) 0px 0px;
+}
+
+.designFilesCollapsed :global(.comment-float-host) {
+  display: none;
+}
+
+.designFilesCollapsed :global(.split-chat-slot > .pane) {
+  width: 100%;
+  min-width: 0;
+}
+
+:global(.app) .contentFrame .chatSlot :global(.chat-project-header) {
+  /* Both headers now sit inside the same outer stroke. */
+  height: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+  padding-block: 0;
+}

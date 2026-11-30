@@ -1,4 +1,5 @@
 import type { Express, Request, Response } from 'express';
+import { CompiledArtifactUnavailableError, resolveCompiledDelivery } from '../artifacts/compiled-artifact.js';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,6 +58,7 @@ import {
 } from '../collab/public-file-publication-store.js';
 import { readVelaControlApiContext } from '../integrations/vela.js';
 import { readProjectManifest } from '../project-locations.js';
+import { validateTaskRuntimeArchiveDeclaration } from '../artifacts/task-dependency-archive.js';
 import { redactSecrets } from '../redact.js';
 import { getDefaultTeamId, getTeamMemberId } from '../ids.js';
 
@@ -67,6 +69,7 @@ export interface PulledProjectManifest {
   designSystemId?: string | null;
   createdAt?: number;
   updatedAt?: number;
+  runtime?: unknown;
 }
 
 export interface RegisterPulledProjectInput {
@@ -220,6 +223,11 @@ export interface RegisterCollabSyncRoutesDeps {
   ) => Promise<{ displayName: string; role: 'owner' | 'admin' | 'member' } | null>;
   projectStore?: PulledProjectStore;
   resolveProjectDir?: (projectId: string) => string | Promise<string>;
+  /**
+   * Settle a just-pulled Git-backed task after its local record has been
+   * committed: attach the task repository root as its Git workspace.
+   */
+  settlePulledProjectGitWorktree?: (projectId: string) => Promise<void>;
   /** Durable publication metadata used to restore public links after restart. */
   publicFilePublicationStore?: PublicFilePublicationStore;
   resolvePullDir?: (projectId: string) => string;
@@ -376,7 +384,7 @@ export interface RegisterCollabSyncRoutesDeps {
    * it. This callback lets `capturedScopeIsStillAuthorized` bypass the
    * directory check for share-verified scopes.
    */
-  isShareAuthorizedScope?: (scope: TeamMirrorPullScope) => Promise<boolean>;
+  isShareAuthorizedScope?: (scope: TeamMirrorPullScope, projectId: string) => Promise<boolean>;
 }
 
 /** Result of one shared-project content pull — the same flow whether it was
@@ -414,7 +422,7 @@ const SYNC_INTENT_EVENTS: ReadonlySet<ProjectSyncIntentEvent> = new Set([
   'project_team_share_requested',
   'project_team_unshare_requested',
 ]);
-const PULLED_PROJECT_PLACEHOLDER_NAME = '共享项目';
+const PULLED_PROJECT_PLACEHOLDER_NAME = '共享任务';
 const PUBLIC_FILE_RESOURCE_KIND = 'project';
 const PUBLIC_FILE_REF = 'published';
 
@@ -1006,13 +1014,13 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     return { ok: true, principal };
   }
 
- async function capturedScopeIsStillAuthorized(scope: TeamMirrorPullScope): Promise<boolean> {
+ async function capturedScopeIsStillAuthorized(scope: TeamMirrorPullScope, projectId: string): Promise<boolean> {
    try {
      // Share-verified scopes use a Shared Space member ID that won't appear
      // in the home workspace's directory. If the share record still exists,
      // bypass the directory check — the HDW cloud client uses a shared token
      // and does not check per-user team membership.
-     if (isShareAuthorizedScope && await isShareAuthorizedScope(scope)) {
+     if (isShareAuthorizedScope && await isShareAuthorizedScope(scope, projectId)) {
        return true;
      }
      return await deps.verifyWorkspaceScope?.(scope) ?? false;
@@ -1025,6 +1033,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     existing: { name?: string | null } | null;
     fallbackName: string;
     manifest: PulledProjectManifest | null;
+    runtime: ReturnType<typeof validateTaskRuntimeArchiveDeclaration> | null;
     now: number;
     projectId: string;
   }
@@ -1041,7 +1050,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     const existing = projectStore.get?.(projectId);
     if (!scope) {
       if (!existing && projectStore.has(projectId)) return null;
-      if (existing && cleanPulledProjectName(existing.name) !== PULLED_PROJECT_PLACEHOLDER_NAME) return null;
+      if (existing && ![PULLED_PROJECT_PLACEHOLDER_NAME, '共享项目'].includes(cleanPulledProjectName(existing.name) ?? '')) return null;
     }
     const projectDir = projectDirOverride ?? resolvePullDir(projectId);
     let manifest: PulledProjectManifest | null = null;
@@ -1050,10 +1059,15 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     } catch {
       manifest = null;
     }
+    const previousMetadata = existing?.metadata as ProjectMetadata | undefined;
+    if (projectDirOverride && previousMetadata?.applicationPreviewVersion === 1 && manifest?.runtime === undefined) {
+      throw new Error('The incoming application version omitted its runtime declaration');
+    }
     return {
       existing: existing ?? null,
       fallbackName: await resolvePulledProjectName(projectDir, manifest),
       manifest,
+      runtime: manifest?.runtime === undefined ? null : validateTaskRuntimeArchiveDeclaration(manifest.runtime),
       now: Date.now(),
       projectId,
     };
@@ -1073,14 +1087,20 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     receipt?: AuthorizedTeamProjectPullReceipt,
   ): boolean {
     if (!prepared || !projectStore) return false;
-    const { existing, fallbackName, manifest, now, projectId } = prepared;
+    const { existing, fallbackName, manifest, runtime, now, projectId } = prepared;
+    const metadata = runtime ? {
+      ...teamProject?.metadata,
+      kind: teamProject?.metadata?.kind ?? 'prototype',
+      runtimeDependencies: runtime.dependencies,
+      ...(runtime.applicationPreviewVersion === 1 ? { applicationPreviewVersion: 1 as const } : {}),
+    } : teamProject?.metadata;
    const input = {
      id: projectId,
      ...(teamProject?.resourceId ? { resourceHubResourceId: teamProject.resourceId } : {}),
      name: cleanPulledProjectName(teamProject?.name) ?? fallbackName,
      skillId: teamProject?.skillId ?? manifest?.skillId ?? null,
      designSystemId: teamProject?.designSystemId ?? manifest?.designSystemId ?? null,
-     ...(teamProject?.metadata ? { metadata: teamProject.metadata } : {}),
+     ...(metadata ? { metadata } : {}),
      createdAt: typeof teamProject?.createdAt === 'number'
        ? teamProject.createdAt
        : typeof manifest?.createdAt === 'number'
@@ -1317,8 +1337,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     let data: Buffer;
     try {
       const sourceFile = await resolvePublicSourceFile(projectDir, filePath);
-      data = await readFile(sourceFile);
+      const compiled = await resolveCompiledDelivery(projectDir, filePath);
+      data = compiled?.buffer ?? await readFile(sourceFile);
     } catch (error) {
+      if (error instanceof CompiledArtifactUnavailableError) return res.status(409).json({ error: { code: error.code, message: error.message } });
       const code = (error as NodeJS.ErrnoException)?.code;
       return res.status(code === 'ENOENT' ? 404 : 400).json({
         error: code === 'ENOENT' ? 'FILE_NOT_FOUND' : 'FILE_UNAVAILABLE',
@@ -1856,6 +1878,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             });
             reportAuthorizedPullTiming('promotion-done', 'pulled');
             localRecordChanged = result.localRecordChanged;
+            await deps.settlePulledProjectGitWorktree?.(projectId);
           } catch (error) {
             if (promotionStarted) {
               reportAuthorizedPullTiming('promotion-done', 'failed');
@@ -1940,7 +1963,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
               () => ({ ok: false as const }),
             )
         : null;
-      if (scope && !(await capturedScopeIsStillAuthorized(scope))) {
+      if (scope && !(await capturedScopeIsStillAuthorized(scope, projectId))) {
         return complete({ status: 'register_failed' });
       }
       // Revocation gate: a project may only be pulled while it is still shared
@@ -1955,7 +1978,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
          // differs from scope.ownerMemberId (shared space).
          // If the share record still exists, skip owner comparison.
          const shareAuthorized = !!(scope && isShareAuthorizedScope &&
-           await isShareAuthorizedScope(scope));
+           await isShareAuthorizedScope(scope, projectId));
          stillShared = authoritativeSharedProject != null &&
            (!scope || shareAuthorized ||
              authoritativeSharedProject.ownerMemberId === scope.ownerMemberId);
@@ -1963,7 +1986,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
           if (scope) return complete({ status: 'register_failed' });
           stillShared = true;
         }
-        if (scope && !(await capturedScopeIsStillAuthorized(scope))) {
+        if (scope && !(await capturedScopeIsStillAuthorized(scope, projectId))) {
           return complete({ status: 'register_failed' });
         }
         if (!stillShared) {
@@ -2038,7 +2061,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         // differs from scope.ownerMemberId (shared space).
         // If the share record still exists, skip owner comparison.
         const shareAuthorizedPostTransport = !!(isShareAuthorizedScope &&
-          await isShareAuthorizedScope(scope));
+          await isShareAuthorizedScope(scope, projectId));
         if (!shareAuthorizedPostTransport &&
           authoritativeSharedProject.ownerMemberId !== scope.ownerMemberId) {
           return complete({ status: 'register_failed' });
@@ -2052,7 +2075,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         // Keep this check adjacent to the synchronous SQLite transaction.
         // Nothing below may await before materializeTeamMirror revalidates the
         // binding and commits it.
-        if (!(await capturedScopeIsStillAuthorized(scope))) {
+        if (!(await capturedScopeIsStillAuthorized(scope, projectId))) {
           return complete({ status: 'register_failed' });
         }
         reportPullTiming({
@@ -2131,6 +2154,11 @@ const readManifest = deps.readManifest ?? readProjectManifest;
           console.warn('[od] failed to persist pulled team project version:', error);
           return complete({ status: 'register_failed' });
         }
+      }
+      try {
+        await deps.settlePulledProjectGitWorktree?.(projectId);
+      } catch (error) {
+        console.warn('[od] failed to settle pulled project git worktree:', error);
       }
       // The pull already materialized new bytes on disk at this point —
       // notify now rather than relying on the project's chokidar watcher,

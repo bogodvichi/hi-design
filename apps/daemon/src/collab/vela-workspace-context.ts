@@ -8,6 +8,7 @@ import type {
   WorkspaceBillingState,
   WorkspaceCollabContext,
   WorkspaceDirectoryItem,
+  WorkspaceKind,
   WorkspaceLifecycleState,
   WorkspaceMemberStatus,
   WorkspacePermissions,
@@ -55,6 +56,7 @@ const DEFAULT_DIRECTORY_FAILURE_BACKOFF_MIN_MS = 15_000;
 const DEFAULT_DIRECTORY_FAILURE_BACKOFF_MAX_MS = 120_000;
 
 const WORKSPACE_TYPES = new Set<WorkspaceType>(['personal', 'team']);
+const WORKSPACE_KINDS = new Set<WorkspaceKind>(['irdms', 'normal']);
 const ROLES = new Set<CollabMemberRole>(['owner', 'admin', 'member', 'guest']);
 const MEMBER_STATUSES = new Set<WorkspaceMemberStatus>(['active', 'removed']);
 const LIFECYCLE_STATES = new Set<WorkspaceLifecycleState>([
@@ -219,6 +221,11 @@ function mapVelaWorkspaceDirectoryItem(input: unknown): WorkspaceDirectoryItem |
   if (displayName) item.displayName = displayName;
   if (typeof raw.isDefaultTeam === 'boolean') item.isDefaultTeam = raw.isDefaultTeam;
   if (typeof raw.isSharedSpace === 'boolean') item.isSharedSpace = raw.isSharedSpace;
+  if (WORKSPACE_KINDS.has(raw.workspaceKind as WorkspaceKind)) {
+    item.workspaceKind = raw.workspaceKind as WorkspaceKind;
+  }
+  const updatedAt = timestamp(raw.updatedAt);
+  if (updatedAt !== undefined) item.updatedAt = updatedAt;
   return item;
 }
 
@@ -941,6 +948,15 @@ export function createWorkspaceContextProviderFromEnv(
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
+}
+
+function timestamp(value: unknown): number | undefined {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 function billingStateFromLifecycle(

@@ -1,30 +1,21 @@
-// Directory names that should not be listed or watched for folder-backed
-// projects. These are generated, installed, or cache trees that add file
-// descriptor pressure without adding useful design context.
+// Exact directory names that should not be listed or watched for folder-backed
+// projects. Dot-prefixed directories are handled separately where directory
+// status is known, so this predicate never treats a dot-prefixed file as an
+// ignored directory.
 export const IGNORED_PROJECT_DIR_NAMES = new Set([
   '.git',
   'node_modules',
-  'vendor',
   '.od',
-  'debug',
-  'dist',
-  'build',
   '.build',
-  'deriveddata',
-  'target',
   '.next',
   '.nuxt',
   '.turbo',
   '.cache',
   '.output',
-  'out',
-  'coverage',
   '.gradle',
   '.swiftpm',
   '.tmp',
   '.venv',
-  'venv',
-  '__pycache__',
   '.mypy_cache',
   '.pytest_cache',
   '.tox',
@@ -35,6 +26,23 @@ export function isIgnoredProjectDirName(name: unknown): boolean {
   const normalized = String(name).toLowerCase();
   return (
     IGNORED_PROJECT_DIR_NAMES.has(normalized) ||
-    normalized.startsWith('deriveddata-')
+    normalized === 'node_modules'
   );
+}
+
+/**
+ * Pathspec shared by every managed Git staging operation. File-version
+ * snapshots are local recovery data and must never enter an index, commit,
+ * push, or merge request.
+ */
+export function projectGitOutputPathspec(relativeOutputDir: string): string[] {
+  const normalizedOutputDir = String(relativeOutputDir ?? '')
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/\/+$/, '');
+  return [
+    normalizedOutputDir ? `:(top,literal)${normalizedOutputDir}` : ':/',
+    ':(top,exclude,literal).file-versions',
+    ':(top,exclude,glob)**/.file-versions/**',
+  ];
 }

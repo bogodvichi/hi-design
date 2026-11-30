@@ -2,6 +2,7 @@ import type { Express, Request, Response } from 'express';
 import { getDefaultTeamId, getTeamMemberId, getSharedSpaceMemberId, getSharedSpaceTeamId } from '../ids.js';
 import {
   fetchHdwTeams,
+  fetchHdwTeamUpdatedAt,
   HdwTeamDirectoryUnavailableError,
   HdwAuthenticationError,
   fetchSharedSpaceInfo,
@@ -22,6 +23,7 @@ import {
   buildWorkspacePermissions,
   type CollabMemberRole,
   type TeamProject,
+  type WorkspaceDirectoryItem,
   type SharedWithMeResourcesResponse,
   type RemoveSharedWithMeResourceResponse,
 } from '@open-design/contracts';
@@ -54,6 +56,10 @@ export interface RegisterCollabContextHideSignRoutesDeps {
   /** HDW HTTP team project catalog — when present, `/api/workspace/projects/team`
    *  queries the real HDW database instead of returning an empty array. */
   hdwTeamProjectCatalog?: VelaTeamProjectCatalog | null;
+  /** Latest live local task activity, keyed by Workspace id. */
+  readWorkspaceActivity?: () => Map<string, number>;
+  /** HDW workspace `updated_at`, used to order project search results. */
+  fetchWorkspaceUpdatedAt?: (workspaceId: string) => Promise<number | null>;
   /** Local SQLite database — used to enrich the HDW catalog's stale
    *  `ownerMemberId` with the local DB's authoritative
    *  `created_by_workspace_member_id` after cross-workspace transfers. */
@@ -287,7 +293,9 @@ async function buildMockData(dataDir?: string) {
   const displayName = ssoUser?.displayName || '';
   const avatarUrl = ssoUser?.avatarUrl ?? null;
 
-  const hdwTeams = await fetchHdwTeams(dataDir);
+  const hdwTeams = (await fetchHdwTeams(dataDir)).filter(
+    (team) => team.workspace_id !== SHARED_SPACE_ID,
+  );
 
   const directory = {
     items: [
@@ -297,9 +305,11 @@ async function buildMockData(dataDir?: string) {
         workspaceIconKey: 'spark',
         workspaceType: 'team' as const,
         workspaceMemberId: SHARED_SPACE_MEMBER_ID,
+        workspaceKind: 'normal' as const,
         displayName,
         avatarUrl,
         isDefaultTeam: true,
+        isSharedSpace: true,
         role: SHARED_SPACE_ROLE,
         memberStatus: 'active' as const,
         lifecycleState: 'active' as const,
@@ -309,6 +319,7 @@ async function buildMockData(dataDir?: string) {
         workspaceName: t.workspace_name,
         workspaceType: 'team' as const,
         workspaceMemberId: t.workspace_member_id,
+        workspaceKind: t.workspace_kind ?? (t.irdms_project_id ? 'irdms' : 'normal'),
         displayName,
         avatarUrl,
         role: normalizeWorkspaceRole(t.role),
@@ -342,6 +353,8 @@ async function buildMockData(dataDir?: string) {
         workspaceName: SHARED_SPACE_NAME,
         teamId: SHARED_SPACE_ID,
         teamName: SHARED_SPACE_NAME,
+        irdmsProjectId: null,
+        workspaceKind: 'normal',
       },
     },
   };
@@ -368,6 +381,8 @@ async function buildMockData(dataDir?: string) {
         workspaceName: t.workspace_name,
         teamId: wsId,
         teamName: t.workspace_name,
+        irdmsProjectId: t.irdms_project_id ?? null,
+        workspaceKind: t.workspace_kind ?? (t.irdms_project_id ? 'irdms' : 'normal'),
       },
     };
   }
@@ -383,6 +398,21 @@ async function buildMockData(dataDir?: string) {
   }
 
   return { directory, contexts, billing };
+}
+
+function latestTeamProjectUpdatedAt(projects: readonly TeamProject[]): number | null {
+  let latest = 0;
+  for (const project of projects) {
+    const updatedAt = project.updatedAt;
+    if (
+      typeof updatedAt === 'number'
+      && Number.isFinite(updatedAt)
+      && updatedAt > latest
+    ) {
+      latest = updatedAt;
+    }
+  }
+  return latest > 0 ? latest : null;
 }
 
 // --- Helpers --------------------------------------------------------------
@@ -402,6 +432,118 @@ export function registerCollabContextHideSignRoutes(
   app: Express,
   deps: RegisterCollabContextHideSignRoutesDeps = {},
 ): void {
+  const workspaceUpdatedAtCache = new Map<
+    string,
+    { value: number | null; expiresAt: number; pending?: Promise<number | null> }
+  >();
+  const workspaceActivityCache = new Map<
+    string,
+    { value: number | null; expiresAt: number; pending?: Promise<number | null> }
+  >();
+
+  function readWorkspaceUpdatedAt(workspaceId: string): Promise<number | null> {
+    const now = Date.now();
+    const cached = workspaceUpdatedAtCache.get(workspaceId);
+    if (cached?.pending) return cached.pending;
+    if (cached && cached.expiresAt > now) return Promise.resolve(cached.value);
+
+    const pending = Promise.resolve()
+      .then(() => (
+        deps.fetchWorkspaceUpdatedAt
+          ? deps.fetchWorkspaceUpdatedAt(workspaceId)
+          : fetchHdwTeamUpdatedAt(deps.dataDir, workspaceId)
+      ))
+      .catch(() => null)
+      .then((value) => {
+        workspaceUpdatedAtCache.set(workspaceId, {
+          value,
+          expiresAt: Date.now() + 30_000,
+        });
+        return value;
+      });
+    workspaceUpdatedAtCache.set(workspaceId, {
+      value: cached?.value ?? null,
+      expiresAt: cached?.expiresAt ?? 0,
+      pending,
+    });
+    return pending;
+  }
+
+  function readTeamProjectActivity(workspaceId: string): Promise<number | null> {
+    const catalog = deps.hdwTeamProjectCatalog;
+    if (!catalog) return Promise.resolve(null);
+
+    const now = Date.now();
+    const cached = workspaceActivityCache.get(workspaceId);
+    if (cached?.pending) return cached.pending;
+    if (cached && cached.expiresAt > now) return Promise.resolve(cached.value);
+
+    const pending = Promise.resolve()
+      .then(() => catalog.list(workspaceId))
+      .then(latestTeamProjectUpdatedAt)
+      .catch(() => null)
+      .then((value) => {
+        workspaceActivityCache.set(workspaceId, {
+          value,
+          expiresAt: Date.now() + 30_000,
+        });
+        return value;
+      });
+    workspaceActivityCache.set(workspaceId, {
+      value: cached?.value ?? null,
+      expiresAt: cached?.expiresAt ?? 0,
+      pending,
+    });
+    return pending;
+  }
+
+  async function addWorkspaceActivity(
+    items: readonly WorkspaceDirectoryItem[],
+  ): Promise<WorkspaceDirectoryItem[]> {
+    const localActivity = deps.readWorkspaceActivity?.() ?? new Map<string, number>();
+    const workspaceUpdatedAt = new Map(
+      (await Promise.all(
+        items
+          .filter((item) => !item.isSharedSpace)
+          .map(async (item) => (
+            [
+              item.workspaceId,
+              item.updatedAt ?? await readWorkspaceUpdatedAt(item.workspaceId),
+            ] as const
+          )),
+      )).filter((entry): entry is readonly [string, number] => entry[1] !== null),
+    );
+    const teamProjectActivity = new Map(
+      (await Promise.all(
+        items
+          .filter((item) => !item.isSharedSpace)
+          .map(async (item) => (
+            [item.workspaceId, await readTeamProjectActivity(item.workspaceId)] as const
+          )),
+      )).filter((entry): entry is readonly [string, number] => entry[1] !== null),
+    );
+
+    return items.map((item) => {
+      const candidates = [
+        item.updatedAt,
+        workspaceUpdatedAt.get(item.workspaceId),
+        localActivity.get(item.workspaceId),
+        teamProjectActivity.get(item.workspaceId),
+      ];
+      const updatedAt = candidates.reduce<number>(
+        (latest, candidate) => (
+          typeof candidate === 'number'
+          && Number.isFinite(candidate)
+          && candidate > latest
+            ? candidate
+            : latest
+        ),
+        0,
+      );
+      return updatedAt > 0 ? { ...item, updatedAt } : item;
+    });
+  }
+
   async function readWorkspaceData(res: Response) {
     try {
       return await buildMockData(deps.dataDir);
@@ -426,7 +568,10 @@ export function registerCollabContextHideSignRoutes(
     const data = await readWorkspaceData(res);
     if (!data) return;
     const { directory } = data;
-    res.json(directory);
+    res.json({
+      ...directory,
+      items: await addWorkspaceActivity(directory.items),
+    });
   });
 
   app.get('/api/workspace/context', async (req: Request, res: Response) => {

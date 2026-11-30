@@ -22,7 +22,10 @@ function isTooltipTarget(el: Element | null): el is HTMLElement {
   return el instanceof HTMLElement
     && el.classList.contains('od-tooltip')
     && Boolean(el.dataset.tooltip?.trim())
-    && el.getAttribute('aria-expanded') !== 'true';
+    // Layout toggles keep an action tooltip while their region is expanded;
+    // menu/popover triggers retain the default suppression while open.
+    && (el.getAttribute('aria-expanded') !== 'true'
+      || el.dataset.tooltipWhenExpanded === 'true');
 }
 
 function readTooltipTarget(start: EventTarget | null): HTMLElement | null {
@@ -152,7 +155,7 @@ export function TooltipLayer() {
     setState((current) => {
       if (!current) return null;
       if (!document.contains(current.target)) return null;
-      if (current.target.getAttribute('aria-expanded') === 'true') return null;
+      if (!isTooltipTarget(current.target)) return null;
       const node = tooltipRef.current;
       if (!node) return current;
       const placement = tooltipPlacement(current.target);
@@ -204,7 +207,7 @@ export function TooltipLayer() {
     });
     observer.observe(target, {
       attributes: true,
-      attributeFilter: ['aria-expanded', 'class', 'data-tooltip', 'disabled'],
+      attributeFilter: ['aria-expanded', 'class', 'data-tooltip', 'data-tooltip-when-expanded', 'disabled'],
     });
     return () => observer.disconnect();
   }, [hideTooltip, state?.target]);
@@ -303,6 +306,6 @@ export function TooltipLayer() {
     >
       {state.text}
     </div>,
-    document.body,
+    document.fullscreenElement?.contains(state.target) ? document.fullscreenElement : document.body,
   );
 }

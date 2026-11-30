@@ -200,6 +200,7 @@ export const KNOWN_PROVIDERS: KnownProvider[] = [
     protocol: 'openai',
     baseUrl: 'https://api.atlascloud.ai/v1',
     preferredModels: [
+      'deepseek-ai/deepseek-v4.1-flash',
       'qwen/qwen3.5-flash',
       'qwen/qwen3.5-plus',
       'qwen/qwen3.7-plus',
@@ -270,8 +271,8 @@ export const KNOWN_PROVIDERS: KnownProvider[] = [
   {
     label: 'PPIO',
     protocol: 'openai',
-    baseUrl: 'https://api.ppinfra.com/v3/openai',
-    preferredModels: ['deepseek/deepseek-v3.1', 'deepseek/deepseek-r1'],
+    baseUrl: 'https://api.ppio.com/openai/v1',
+    preferredModels: ['deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-v4-pro'],
   },
   {
     label: 'NVIDIA',

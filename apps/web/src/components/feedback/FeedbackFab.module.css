@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.fab { composes: primary primary-icon from global; }
+
 .fab {
   position: fixed;
   right: 24px;
@@ -5,34 +8,7 @@
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--accent) 85%, transparent);
-  color: var(--accent-contrast);
-  box-shadow: var(--shadow-md);
-  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
   z-index: 1000;
-}
-
-.fab:hover:not(:disabled) {
-  transform: none;
-  background: color-mix(in srgb, var(--accent) 85%, transparent);
-  color: var(--accent-contrast);
-  box-shadow: var(--shadow-md);
-}
-
-.fab:active:not(:disabled) {
-  transform: translateY(0);
-  box-shadow: var(--shadow-sm);
-}
-
-.fab:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 3px;
 }
 
 .fabIcon {

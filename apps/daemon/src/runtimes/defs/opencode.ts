@@ -6,6 +6,7 @@ import {
 } from '../opencode-permissions.js';
 import { getRememberedLiveModels } from '../models.js';
 import type { RuntimeAgentDef, RuntimeModelOption } from '../types.js';
+import { parseModelTokenLimit } from '../model-token-limits.js';
 
 const OPENCODE_VARIANT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const OPENCODE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._/:@-]*$/u;
@@ -81,12 +82,17 @@ export function parseOpenCodeModels(stdout: string): RuntimeModelOption[] | null
       ? parseVerboseModelMetadata(lines, index + 1)
       : { value: null, end: index };
     const variants = metadata.value?.['variants'];
+    const limits = metadata.value?.['limit'] as { context?: unknown; output?: unknown } | undefined;
+    const contextWindow = parseModelTokenLimit(limits?.context);
+    const maxOutputTokens = parseModelTokenLimit(limits?.output);
     const variantIds = variants && typeof variants === 'object' && !Array.isArray(variants)
       ? Object.keys(variants).filter((variant) => OPENCODE_VARIANT_ID.test(variant))
       : [];
     models.push({
       id,
       label: id,
+      ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       ...(variantIds.length > 0
         ? { reasoningOptions: reasoningOptions(variantIds) }
         : {}),

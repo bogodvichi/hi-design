@@ -256,6 +256,8 @@ describe('Codex app-server manager', () => {
         HOME: '/home/test',
         OD_TOOL_TOKEN: 'run-secret',
         OD_PROJECT_ID: 'project-secret',
+        OD_PROCESS_DIR: '/task-a/.od-process/run-1',
+        OD_PROCESS_RELATIVE_DIR: '.od-process/run-1',
         OD_MCP_BRIDGE_TEST: 'bridge-secret',
       },
       ((command: string, args: string[], options: any) => {
@@ -276,6 +278,8 @@ describe('Codex app-server manager', () => {
     expect(capturedEnv).toMatchObject({ PATH: '/bin', HOME: '/home/test' });
     expect(capturedEnv).not.toHaveProperty('OD_TOOL_TOKEN');
     expect(capturedEnv).not.toHaveProperty('OD_PROJECT_ID');
+    expect(capturedEnv).not.toHaveProperty('OD_PROCESS_DIR');
+    expect(capturedEnv).not.toHaveProperty('OD_PROCESS_RELATIVE_DIR');
     expect(capturedEnv).not.toHaveProperty('OD_MCP_BRIDGE_TEST');
   });
 });

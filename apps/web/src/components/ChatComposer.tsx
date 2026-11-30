@@ -2,7 +2,7 @@
 
 import { parseCompactCommand } from '@open-design/contracts';
 import { userFacingError } from '../utils/userFacingError';
-import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, LibraryAsset, LibraryElementMeta, PluginSourceKind, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
+import type { AppliedPluginSnapshot, ChatAnalyticsEntryFrom, ChatSessionMode, ConnectorDetail, ContextItem, InstalledPluginRecord, PluginSourceKind, ProjectDefaultGitBranch, ResearchOptions, RunContextSelection, WorkspaceCollabContext, WorkspaceContextItem } from '@open-design/contracts';
 import {
   Fragment,
   forwardRef,
@@ -12,11 +12,13 @@ import {
   useMemo,
   useRef,
   useState,
+  type RefObject,
   type ReactNode,
 } from "react";
 import { createPortal } from 'react-dom';
-import { Button } from '@open-design/components';
+import { FilterChip, FilterChipCount, Button } from '@open-design/components';
 import slashStyles from './SlashPopover.module.css';
+import controlsStyles from './ChatComposerControls.module.css';
 import { useI18n } from '../i18n';
 import { localizePluginDescription, localizePluginTitle } from './plugins-home/localization';
 import type { Dict, Locale } from '../i18n/types';
@@ -40,27 +42,30 @@ import type {
 } from '@open-design/contracts/analytics';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
-import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists, applyLibraryAsset, fetchLibraryAssetElementHtml, fetchSkill } from "../providers/registry";
+import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists } from "../providers/registry";
 import {
   duplicatePluginAsProject,
+  getProjectDetail,
   patchProject,
   listPlugins,
 } from "../state/projects";
 import { navigate } from '../router';
-import { fetchMcpServers, saveMcpServers } from "../state/mcp";
+import { fetchMcpServers } from "../state/mcp";
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, ProjectFile, ProjectMetadata, SkillSummary } from "../types";
 import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../comments';
 import { Icon, type IconName } from "./Icon";
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND, type PlusMenuSubmenu } from './ComposerPlusMenu';
-import { LibraryPicker } from './LibraryPicker';
+import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
 import { FigmaImportModal } from './FigmaImportModal';
 import { FigmaHelpModal } from './FigmaHelpModal';
 import {
   ProjectReferenceModal,
   type ProjectReferenceSelection,
 } from './ProjectReferenceModal';
-import { assetTitle, elementMetaOf } from './LibraryAssetMeta';
 import { WorkingDirPicker } from './WorkingDirPicker';
+import { GitBranchPicker } from './GitBranchPicker';
+import { GitCommitDialog } from './GitCommitDialog';
+import { GitMergeRequestDialog } from './GitMergeRequestDialog';
 import {
   DESIGN_TOOLBOX_ACTIONS,
   designToolboxActionBadge,
@@ -77,8 +82,6 @@ import { ComposerPluginPreview } from './ComposerPluginPreview';
 import { computeToolboxDetailPosition } from './composer-detail-position';
 import { PluginDetailsModal } from "./PluginDetailsModal";
 import { SkillDetailsModal } from './SkillDetailsModal';
-import { AddSkillDialog } from './AddSkillDialog';
-import { AddMcpDialog } from './AddMcpDialog';
 import { PluginsSection, type PluginsSectionHandle } from "./PluginsSection";
 import {
   inlineMentionToken,
@@ -87,7 +90,11 @@ import {
 } from '../utils/inlineMentions';
 import { workspaceContextLinkedDir, workspaceContextLinkedDirs } from './workspace-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
-import { readWorkspaceDirectoryForCurrentGeneration } from '../collab/useWorkspaceContext';
+import {
+  projectGitTaskBranch,
+  pullProjectGitBranch,
+} from '../state/project-git';
+import { currentWorkspaceAccountGeneration, useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
 import {
   LexicalComposerInput,
@@ -113,12 +120,18 @@ import {
 } from './composer/ComposerContextChips';
 import { createComposerResourceOrder } from './composer/resource-order';
 import { ANNOTATION_EVENT, type AnnotationEventDetail } from "./PreviewDrawOverlay";
+import {
+  PROJECT_DELETED_EVENT,
+  WORKSPACE_DELETED_EVENT,
+  type ProjectDeletedEventDetail,
+} from "../lib/project-events";
 import { listenForConnectorsChanged } from './connectors-events';
 import { fetchConnectorCatalogSnapshot } from './connectors-state';
 import { PlaceholderCarousel } from './home-hero/PlaceholderCarousel';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import type { McpServerConfig, McpTemplate } from "../state/mcp";
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
+import { readLibraryAttachments, takeLibraryAttachments } from './workspace-library-handoff';
 
 /**
  * Window event for staging attachments that are ALREADY uploaded to the
@@ -291,6 +304,8 @@ interface Props {
   onStandalonePanelChange?: (panel: ComposerStandalonePanel) => void;
   researchAvailable?: boolean;
   projectMetadata?: ProjectMetadata;
+  /** True once the current conversation has user/assistant activity, so the default branch can no longer change. */
+  conversationStarted?: boolean;
   // Fired after the daemon accepts a metadata PATCH, with the authoritative
   // post-patch project (fresh `updatedAt` included). Callers must replace
   // their whole project copy with it: forwarding only the metadata onto a
@@ -298,6 +313,7 @@ interface Props {
   // shadow the change (e.g. the working-dir label never updating).
   onProjectMetadataChange?: (updated: Project) => void;
   activeWorkspaceContext?: WorkspaceContextItem | null;
+  activeFileContextActivation?: { path: string; revision: number } | null;
   initialWorkspaceContexts?: WorkspaceContextItem[];
   workspaceContexts?: WorkspaceContextItem[];
   // BYOK image-model picker shown above the textarea for protocols that
@@ -326,6 +342,7 @@ interface Props {
   // ChatPane). Pass `null` (or omit) to render the full rail.
   pinnedPluginId?: string | null;
   footerAccessory?: ReactNode;
+  workingDirRowAccessory?: ReactNode;
   // Slot rendered in the composer's bottom toolbar, immediately right of the
   // "+" menu. Hosts the working-directory pill so the folder selector sits by
   // the composer (mirroring the home input) instead of the file-panel header.
@@ -404,6 +421,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatSendMeta {
+  developmentAction?: import('@open-design/contracts').DevelopmentAction;
   /** Stable identity for one confirmed user submission. Queueing and the
    *  eventual daemon run reuse it so retries of the same UI action are
    *  idempotent without collapsing separate sends that share the same text. */
@@ -433,6 +451,7 @@ export interface ChatSendMeta {
 interface ComposerTransientDraft {
   resourceOrder?: Record<string, number>;
   attachments: ChatAttachment[];
+  dismissedFilePaths?: string[];
   uploadedAttachmentPaths: string[];
   commentAttachments: ChatCommentAttachment[];
   skills: SkillSummary[];
@@ -476,6 +495,7 @@ function saveComposerTransientDraft(key: string | undefined, draft: ComposerTran
   const hasSelection = Boolean(
     draft && (
       draft.attachments.length > 0
+      || Boolean(draft.dismissedFilePaths?.length)
       || draft.commentAttachments.length > 0
       || draft.skills.length > 0
       || draft.mcpServers.length > 0
@@ -532,8 +552,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onOpenConnectors,
       researchAvailable = false,
       projectMetadata,
+      conversationStarted = false,
       onProjectMetadataChange,
       activeWorkspaceContext = null,
+      activeFileContextActivation = null,
       initialWorkspaceContexts = [],
       workspaceContexts = [],
       byokApiProtocol,
@@ -549,6 +571,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       onProjectSkillChange,
       pinnedPluginId = null,
       footerAccessory,
+      workingDirRowAccessory,
       leadingAccessory,
       onShowToast,
     },
@@ -556,23 +579,75 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
   ) {
     const { locale, t } = useI18n();
     const analytics = useAnalytics();
-    const { workspaceContext, workspaceContextLoading } = useProjectCollabContext();
+    const { workspaceContext, workspaceContextLoading, projectResourceAuthority,writerAuthority } = useProjectCollabContext();
+    const { accountGeneration = currentWorkspaceAccountGeneration() } = useWorkspaceContext();
     const viewedFilePath = activeWorkspaceContext?.kind === 'file'
       ? activeWorkspaceContext.path ?? null
       : projectMetadata?.importedFrom === 'folder' && !activeWorkspaceContext
         ? activeProjectFileName ?? null
         : null;
-    const [currentFileDismissed, setCurrentFileDismissed] = useState(false);
-    useEffect(() => {
-      setCurrentFileDismissed(false);
-    }, [projectId, viewedFilePath]);
-    const activeFileContext = currentFileDismissed ? null : viewedFilePath;
-    const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const restoredTransientDraft = useRef(loadComposerTransientDraft(draftStorageKey)).current;
+    const [dismissedFilePaths, setDismissedFilePaths] = useState<string[]>(restoredTransientDraft?.dismissedFilePaths ?? []);
+    const previousFileActivation = useRef({ projectId, activation: activeFileContextActivation });
+    useEffect(() => {
+      const previous = previousFileActivation.current;
+      previousFileActivation.current = { projectId, activation: activeFileContextActivation };
+      if (previous.projectId !== projectId) setDismissedFilePaths([]);
+      else if (activeFileContextActivation && previous.activation?.revision !== activeFileContextActivation.revision) {
+        setDismissedFilePaths(paths => paths.filter(path => path !== activeFileContextActivation.path));
+      }
+    }, [projectId, activeFileContextActivation]);
+    const activeFileContext = viewedFilePath && !dismissedFilePaths.includes(viewedFilePath) ? viewedFilePath : null;
+    const [projectDeleted, setProjectDeleted] = useState(false);
+    useEffect(() => {
+      setProjectDeleted(false);
+    }, [projectId]);
+    useEffect(() => {
+      function onProjectDeleted(event: Event) {
+        if ((event as CustomEvent<ProjectDeletedEventDetail>).detail?.projectId !== projectId) return;
+        setProjectDeleted(true);
+      }
+      window.addEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
+      return () => window.removeEventListener(PROJECT_DELETED_EVENT, onProjectDeleted);
+    }, [projectId]);
+    useEffect(() => {
+      function onWorkspaceDeleted(event: Event) {
+        const deletedId = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
+        if (!deletedId || deletedId !== workspaceContext?.workspaceId) return;
+        setProjectDeleted(true);
+      }
+      window.addEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+      return () => window.removeEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+    }, [workspaceContext?.workspaceId]);
+    const selectedProjectUnavailable = projectDeleted
+      || (projectResourceAuthority === 'pending' && !workspaceContextLoading);
+    const selectedDefaultGitBranch = projectMetadata?.defaultGitBranch;
+    const gitBranchSelection = Boolean(
+      selectedDefaultGitBranch?.repositoryUrl?.trim()
+      && selectedDefaultGitBranch.branch?.trim(),
+    );
+    const gitBranchLocked = Boolean(
+      gitBranchSelection
+      && (conversationStarted || selectedDefaultGitBranch?.worktreeState === 'active'),
+    );
+    const gitWorkspaceReady = Boolean(
+      projectId
+      && gitBranchSelection
+      && selectedDefaultGitBranch?.worktreeState === 'active',
+    );
+    const gitActionsAvailable = Boolean(
+      projectId
+      && !selectedProjectUnavailable
+      && gitBranchSelection
+      && gitWorkspaceReady,
+    );
+    const activeFileDisplayName = activeFileContext ? lastPathSegment(activeFileContext) : null;
     const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
     const [draft, setDraft] = useState(() => initialDraft ?? loadComposerDraft(draftStorageKey) ?? "");
     const [placeholderScenario, setPlaceholderScenario] = useState<PlaceholderScenario | null>(null);
     const composerRootRef = useRef<HTMLDivElement | null>(null);
+    const mentionEditorRef = useRef<HTMLDivElement | null>(null);
+    const mentionPopoverRef = useRef<HTMLDivElement>(null);
     // Synchronous mirror of `draft`. Event handlers that mutate the draft off
     // a captured render closure (notably the annotation listener, where two
     // uploads can resolve concurrently) read/write this ref so their edits
@@ -610,12 +685,24 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // null = the default auto-grow min/max behavior.
     const [manualEditorHeight, setManualEditorHeight] = useState<number | null>(null);
     const nextAttachmentOrderRef = useRef(nextChatAttachmentOrder(restoredTransientDraft?.attachments ?? []));
-    const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+    const hasProjectLibrary = projectId
+      && workspaceContext?.workspaceType === 'team'
+      && !workspaceContext.isDefaultTeam
+      && !workspaceContext.isSharedSpace
+      && workspaceContext.memberStatus === 'active'
+      && workspaceContext.lifecycleState === 'active';
+    const libraryPickerScope = hasProjectLibrary && !workspaceContextLoading && !inputDisabled
+      ? JSON.stringify([accountGeneration, workspaceContext.workspaceId, workspaceContext.workspaceMemberId, projectId, draftStorageKey])
+      : null;
+    const attachLibraryPending = Boolean(hasProjectLibrary && !libraryPickerScope
+      && writerAuthority !== 'denied' && (workspaceContextLoading || writerAuthority === 'pending'));
+    const [openLibraryPickerScope, setOpenLibraryPickerScope] = useState<string | null>(null);
     const [figmaModalOpen, setFigmaModalOpen] = useState(false);
     const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
-   const [skillDialogOpen, setSkillDialogOpen] = useState(false);
-    const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
+    const [commitDialogOpen, setCommitDialogOpen] = useState(false);
+    const [mergeRequestOpen, setMergeRequestOpen] = useState(false);
+    const [pullBranchBusy, setPullBranchBusy] = useState(false);
     const [stagedVisualComments, setStagedVisualComments] = useState<ChatCommentAttachment[]>(
       () => restoredTransientDraft?.commentAttachments ?? [],
     );
@@ -764,6 +851,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // shown in the slash-command palette so `/mcp <id>` inserts a hint into
     // the prompt that nudges the model to use that server's tools.
     const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+    const [mcpAccountGeneration, setMcpAccountGeneration] = useState(accountGeneration);
     const [mcpTemplates, setMcpTemplates] = useState<McpTemplate[]>([]);
     const [connectors, setConnectors] = useState<ConnectorDetail[]>([]);
     // Installed plugins, fetched lazily for the tools-menu Plugins tab and
@@ -787,6 +875,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       saveComposerTransientDraft(draftStorageKey, {
         resourceOrder: resourceOrder.snapshot(),
         attachments: staged,
+        dismissedFilePaths,
         uploadedAttachmentPaths: Array.from(uploadedAttachmentPathsRef.current),
         commentAttachments: stagedVisualComments,
         skills: stagedSkills,
@@ -800,8 +889,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         activeAppliedPlugin,
         inlineAppliedPlugin: inlineBackedPluginRef.current,
       });
+      // A portal relocation can remount the composer before its staged state commits.
+      // Acknowledge the handoff only after the attachments are saved in the draft.
+      const pendingLibraryFiles = readLibraryAttachments(draftStorageKey);
+      if (pendingLibraryFiles.length && pendingLibraryFiles.every(file => staged.some(attachment => attachment.path === file.path))) {
+        takeLibraryAttachments(draftStorageKey);
+      }
     }, [
       activeAppliedPlugin,
+      dismissedFilePaths,
       draftStorageKey,
       staged,
       stagedConnectors,
@@ -877,6 +973,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     }, []);
     const visibleWorkspaceContext =
       activeWorkspaceContext && activeWorkspaceContext.id !== dismissedWorkspaceContextId
+        // Explicit file attachments take precedence over the inferred file-list context.
+        && !(activeWorkspaceContext.kind === 'design-files' && staged.length > 0)
         ? activeWorkspaceContext
         : null;
     const selectedWorkspaceContexts = useMemo(() => {
@@ -919,7 +1017,9 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // (via `linkedDirs` → `--add-dir`). Shown in the WorkingDirPicker below
     // the input, mirroring Home. Context-only folders are still linked for
     // agent read access, but they should not become the displayed primary dir.
-    const workingDir = linkedDirs.find((dir) => !workspaceContextLinkedDirSet.has(dir)) ?? null;
+    const workingDir = selectedProjectUnavailable
+      ? null
+      : linkedDirs.find((dir) => !workspaceContextLinkedDirSet.has(dir)) ?? null;
     // Live-check whether the selected working directory still exists, so a
     // folder deleted from disk turns the picker red without a page reload.
     // Re-checked when the dir changes, when the window/tab regains focus
@@ -995,6 +1095,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     useEffect(() => {
       if (!composerEngaged) return;
       let cancelled = false;
+      setMcpServers([]);
+      setMcpAccountGeneration(accountGeneration);
       void (async () => {
         const data = await fetchMcpServers();
         if (cancelled || !data) return;
@@ -1004,7 +1106,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       return () => {
         cancelled = true;
       };
-   }, [composerEngaged]);
+   }, [composerEngaged, accountGeneration]);
 
     // Re-fetch MCP servers when a new MCP is created via the AddMcpDialog
     // (dispatched from AddMcpDialog on successful install).
@@ -1023,214 +1125,15 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     // Skills now come from the parent (App.tsx → ProjectView → ChatPane → ChatComposer)
     // pre-filtered by enabled/disabled state. We no longer fetch a fresh list
     // here to avoid showing skills the user has disabled via Settings.
-  // Resolve the personal workspace identity from the workspace directory
-  // -- the same source `/personal-all` uses (isDefaultTeam === true). The
-  // project's workspaceContext carries the team identity, not the personal
-  // one, so we need a separate fetch for the "Mine" tab's cloud queries.
-  const [personalWorkspace, setPersonalWorkspace] = useState<{
-    workspaceId: string;
-    workspaceMemberId: string;
-    workspaceType: string;
-  } | null>(null);
-  const [teamWorkspaceIds, setTeamWorkspaceIds] = useState<string[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const body = await readWorkspaceDirectoryForCurrentGeneration();
-        if (cancelled) return;
-        const personal = body.items?.find((item) => item.isDefaultTeam === true);
-        if (personal) {
-          setPersonalWorkspace({
-            workspaceId: personal.workspaceId,
-            workspaceMemberId: personal.workspaceMemberId,
-            workspaceType: personal.workspaceType,
-          });
-        }
-        setTeamWorkspaceIds(
-          (body.items ?? [])
-            .filter((item) => (
-              item.workspaceType === 'team'
-              && !item.isDefaultTeam
-              && !item.isSharedSpace
-              && item.memberStatus === 'active'
-              && item.lifecycleState === 'active'
-            ))
-            .map((item) => item.workspaceId),
-        );
-      } catch {
-        // leave null -- Mine tab falls back to legacy filter
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
- // Cloud-derived skill ID sets -- fetched the same way `/personal-all`
- // (owner_member_id filter) and `/team/xx` (mode=square, no owner filter)
- // fetch their cloud skill lists.
-
-
-
-
-
-
-
- // Cloud-derived MCP template IDs for the "Mine" tab -- fetched the same
- // way `/personal-all` does (owner_member_id filter).
-
-
-
-
-
-
    const enabledMcpServers = useMemo(
-     () => mcpServers.filter((s) => s.enabled),
-     [mcpServers],
+     () => mcpAccountGeneration === accountGeneration ? mcpServers.filter((s) => s.enabled) : [],
+     [mcpServers, mcpAccountGeneration, accountGeneration],
    );
 
 
 
- // Scope tabs filter the complete authorized catalogue locally. Refreshing
- // a scoped subset here used to remove staged choices on tab changes.
-// Auto-restore recently used skills when entering a project conversation,
-// and auto-connect (enable) referenced MCP servers. The project metadata
-// accumulates `usedSkillIds` and `usedMcpIds` across all conversations.
- // Skills from `usedSkillIds` are NOT staged as chips — they are
- // auto-installed locally if missing (checked against built-in/local
- // skills, then fetched from the cloud and installed) and surfaced in
-  // the Skills submenu's "历史" tab. MCP servers from `usedMcpIds`
-  // and `contextMcpServers` are auto-enabled (written to mcp-config.json
-  // so they connect to local) and surfaced as candidates in the MCP
-  // submenu's "历史" tab — no MCP chips are staged in the composer.
-  const recentRestoreRef = useRef<string | null>(null);
- useEffect(() => {
-   const meta = projectMetadata;
-   if (!meta || workspaceContextLoading) return;
-  const usedSkillIds = meta.usedSkillIds ?? [];
-  const usedMcpIds = meta.usedMcpIds ?? [];
-  const contextMcpServers = meta.contextMcpServers ?? [];
-  const allReferencedMcpIds = Array.from(new Set([
-    ...usedMcpIds,
-    ...contextMcpServers.map((ref) => ref.id),
-  ]));
-  if (usedSkillIds.length === 0 && allReferencedMcpIds.length === 0) return;
-  const restoreKey = `${projectId}:${usedSkillIds.join(',')}:${allReferencedMcpIds.join(',')}`;
-  if (recentRestoreRef.current === restoreKey) return;
-
- // Auto-install missing skills from the cloud. Skills already present
- // in the local list (built-in or user-installed) are left as-is — they
- // surface in the Skills submenu's "历史" tab. Missing skills are
-  // fetched from the cloud and installed locally so they appear in that
-  // tab. We use `fetchSkill` (which calls /api/skills/:id directly) to
-  // check each skill individually, so this does NOT depend on the
-  // `skills` prop being loaded yet. The search is two-tier: first the
-  // MAAS skillhub global catalog (cross-workspace, no context needed),
-  // then HDW cloud resources within the current workspace (requires
-  // workspace context — the HDW resources table is workspace-scoped).
- // Team history is a reference, not permission to install missing Skills.
- if (usedSkillIds.length > 0 && workspaceContext?.workspaceType !== 'team') {
-   const localSkillIds = new Set(skills.map((s) => s.id));
-   const missingSkillIds = usedSkillIds.filter((id) => !localSkillIds.has(id));
-   if (missingSkillIds.length > 0) {
-     void (async () => {
-       let installed = false;
-       for (const skillId of missingSkillIds) {
-         // Double-check via the skill detail endpoint — the skill may
-         // exist locally but not be in the loaded list yet.
-         const detail = await fetchSkill(skillId, workspaceContext);
-         if (detail) continue; // exists locally, will show in "历史" tab
-          // Not found locally — call the unified cloud-restore endpoint.
-          // The daemon searches the MAAS skillhub global catalog first
-          // (cross-workspace, no context needed), then falls back to HDW
-          // cloud resources within the caller's workspace (requires
-          // workspace headers). If found in either source, it installs
-          // locally so the skill appears in the "历史" tab.
-          try {
-            const headers = workspaceContext
-              ? workspaceProjectHeaders(workspaceContext)
-              : undefined;
-            const resp = await fetch(
-              '/api/skills/cloud-restore?skillId=' + encodeURIComponent(skillId),
-              { method: 'POST', ...(headers ? { headers } : {}) },
-            );
-            if (!resp.ok) continue;
-            const body = await resp.json();
-            if (body.installed) installed = true;
-          } catch {
-            // network error — skip this skill
-          }
-       }
-       if (installed) {
-         await onSkillsRefresh?.(true);
-       }
-     })();
-   }
- }
-
-   // Auto-create and/or enable referenced MCP servers (write to
-   // mcp-config.json so they connect to local). Servers from
-   // `contextMcpServers` that don't exist locally are created as new
-   // entries using their stored config. Existing but disabled servers
-   // are enabled. No chips are staged — referenced servers appear as
-   // candidates in the MCP submenu's "历史" tab.
-   if (allReferencedMcpIds.length > 0 && mcpServers.length > 0) {
-     const referencedSet = new Set(allReferencedMcpIds);
-     const existing = mcpServers.filter((s) => referencedSet.has(s.id));
-     const disabled = existing.filter((s) => !s.enabled);
-     const existingIds = new Set(existing.map((s) => s.id));
-     // Build new server entries from contextMcpServers for IDs not
-     // present in the local list at all.
-     const toCreate = contextMcpServers.filter(
-       (ref) => !existingIds.has(ref.id),
-     );
-     if (disabled.length > 0 || toCreate.length > 0) {
-       const enabledIds = new Set(disabled.map((s) => s.id));
-       const newServers: McpServerConfig[] = toCreate.map((ref) => ({
-         id: ref.id,
-         label: ref.label,
-         transport: (ref.transport as McpServerConfig['transport']) ?? 'stdio',
-         command: ref.command,
-         url: ref.url,
-         enabled: true,
-       }));
-       const updated = [
-         ...mcpServers.map((s) => (
-           enabledIds.has(s.id) ? { ...s, enabled: true } : s
-         )),
-         ...newServers,
-       ];
-       void saveMcpServers(updated).then((data) => {
-         if (!data) return;
-         setMcpServers(data.servers);
-         setMcpTemplates(data.templates);
-       });
-     }
-   }
-
-    // Only latch once we've actually staged something, or once both source
-    // lists are populated and we've confirmed there's nothing to stage.
-    // If mcpServers is still empty (not yet loaded), skip the latch so the
-    // effect retries when they become available. Skills don't need this
-    // guard because `fetchSkill` checks the API directly.
-    const mcpReady = allReferencedMcpIds.length === 0 || mcpServers.length > 0;
-    if (mcpReady) {
-      recentRestoreRef.current = restoreKey;
-    }
-
-    // If there are referenced MCP IDs but the server list hasn't been loaded
-    // yet (composer not engaged), trigger the fetch directly so the retry
-    // can stage them on the next render.
-    if (allReferencedMcpIds.length > 0 && mcpServers.length === 0) {
-      void fetchMcpServers().then((data) => {
-        if (!data) return;
-        setMcpServers(data.servers);
-        setMcpTemplates(data.templates);
-      });
-    }
-  }, [projectMetadata, projectId, skills, mcpServers, stagedMcpServers, workspaceContext, workspaceContextLoading, onSkillsRefresh]);
-
-    const handleSkillTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+  // History records references only. Reading a conversation never installs or reconnects resources.
+    const handleSkillsOpen = useCallback(() => {
       void onSkillsRefresh?.(true);
     }, [onSkillsRefresh]);
 
@@ -1238,9 +1141,29 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       if (mentionOpen) void onSkillsRefresh?.(true);
     }, [mentionOpen, onSkillsRefresh]);
 
-   // Re-fetch MCP servers and team cloud templates when the user switches
-   // the MCP scope tab in ComposerPlusMenu.
-const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+    useEffect(() => {
+      if (!mentionOpen) return;
+      // The picker is portaled to document.body; both it and the editor
+      // belong to the active mention surface, but other composer controls do not.
+      const dismissOutsideMention = (event: Event) => {
+        const target = event.target;
+        if (!(target instanceof Node)) return;
+        if (mentionEditorRef.current?.contains(target) || mentionPopoverRef.current?.contains(target)) return;
+        setMention(null);
+        setMentionTab('all');
+      };
+      document.addEventListener('pointerdown', dismissOutsideMention, true);
+      document.addEventListener('mousedown', dismissOutsideMention, true);
+      document.addEventListener('focusin', dismissOutsideMention);
+      return () => {
+        document.removeEventListener('pointerdown', dismissOutsideMention, true);
+        document.removeEventListener('mousedown', dismissOutsideMention, true);
+        document.removeEventListener('focusin', dismissOutsideMention);
+      };
+    }, [mentionOpen]);
+
+    // Refresh account connections when the MCP picker opens.
+    const handleMcpOpen = useCallback(() => {
       void fetchMcpServers().then((data) => {
         if (!data) return;
         setMcpServers(data.servers);
@@ -1579,7 +1502,6 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
 
     function reset() {
       pendingEntryFromRef.current = null;
-      setCurrentFileDismissed(false);
       const linkedWorkspaceContexts = stagedWorkspaceContexts.filter((item) => (
         Boolean(item.absolutePath?.trim()) && Boolean(workspaceLinkedDirAdds[item.id])
       ));
@@ -1743,6 +1665,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
 
     function appendOrderedStagedAttachments(attachments: ChatAttachment[]) {
       if (attachments.length === 0) return;
+      setDismissedFilePaths(paths => paths.filter(path => !attachments.some(attachment => attachment.path === path)));
       setStaged((current) => {
         const knownPaths = new Set(current.map((attachment) => attachment.path));
         const nextAttachments = attachments.filter((attachment) => !knownPaths.has(attachment.path));
@@ -1757,6 +1680,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
     }
 
     function appendContextAttachment(filePath: string) {
+      setDismissedFilePaths(paths => paths.filter(path => path !== filePath));
       setStaged((current) => {
         if (current.some((item) => item.path === filePath)) return current;
         const order = resourceOrder.reserve(1, Math.max(nextAttachmentOrderRef.current, nextChatAttachmentOrder(current)));
@@ -2329,70 +2253,6 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       }
     }
 
-    // "Select from library" (资源库): copy each chosen asset into the project's
-    // design files and stage it as an attachment chip, mirroring how the native
-    // file picker materializes uploads into the project on attach. The apply
-    // call records a provenance back-link so the registry knows the asset was
-    // consumed.
-    async function addAssetsFromLibrary(assets: LibraryAsset[]) {
-      if (assets.length === 0) return;
-      const orderStart = reserveAttachmentOrders(assets.length);
-      const id = await ensureProject();
-      if (!id) return;
-      setUploading(true);
-      setUploadError(null);
-      try {
-        const applied: ChatAttachment[] = [];
-        // Element-pick captures carry their picked node's markup; collect it so
-        // we can drop the HTML straight into the composer input (the image still
-        // attaches as a normal reference).
-        const elementBlocks: string[] = [];
-        let failed = 0;
-        for (const asset of assets) {
-          const res = await applyLibraryAsset(
-            asset.id,
-            id,
-            undefined,
-            undefined,
-            workspaceContext,
-          );
-          if (!res?.relPath) {
-            failed += 1;
-            continue;
-          }
-          applied.push({
-            path: res.relPath,
-            name: assetTitle(asset),
-            kind: asset.kind === 'image' ? 'image' : 'file',
-          });
-          const element = elementMetaOf(asset);
-          if (element?.hasHtml) {
-            const html = await fetchLibraryAssetElementHtml(asset.id);
-            if (html) elementBlocks.push(formatElementHtmlBlock(asset, element, html));
-          }
-        }
-        if (applied.length > 0) {
-          appendOrderedStagedAttachments(assignChatAttachmentOrders(applied, orderStart));
-        }
-        if (elementBlocks.length > 0) {
-          const existing = editorRef.current?.getText() ?? '';
-          editorRef.current?.insertText((existing.trim() ? '\n\n' : '') + elementBlocks.join('\n\n'));
-          editorRef.current?.focus();
-        }
-        if (failed > 0) {
-          setUploadError(
-            applied.length > 0
-              ? t('feedback.addAssetsPartial', { succeeded: applied.length, failed })
-              : t('feedback.addAssetsFailed'),
-          );
-        }
-      } catch (err) {
-        setUploadError(userFacingError(err, t, 'feedback.addAssetsFailed'));
-      } finally {
-        setUploading(false);
-      }
-    }
-
     async function uploadClipboardImagesFromAsyncClipboard() {
       if (!navigator.clipboard?.read) return false;
       try {
@@ -2616,6 +2476,13 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
     }, [staged]);
 
     useEffect(() => {
+      const attachments = readLibraryAttachments(draftStorageKey);
+      if (!attachments.length) return;
+      const orderStart = reserveAttachmentOrders(attachments.length);
+      appendOrderedStagedAttachments(assignChatAttachmentOrders(attachments, orderStart));
+    }, [draftStorageKey]);
+
+    useEffect(() => {
       if (!streamingAnnotationSendPending || !streamingAnnotationSendPendingRef.current) return;
       if (streaming || sendDisabled) return;
       // Read the ref, not the closed-over `draft`: the accumulating annotation
@@ -2718,7 +2585,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
     // awareness for the agent (→ `--add-dir`), not a Design Files import, and
     // `baseDir` is never touched.
     async function setWorkingDirFolder(dir: string) {
-      if (!projectId) return;
+      if (!projectId || selectedProjectUnavailable) return;
       const base = projectMetadata ?? { kind: 'prototype' as const };
       const metadata: ProjectMetadata = {
         ...base,
@@ -2754,7 +2621,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       if (selected) await setWorkingDirFolder(selected);
     }
     async function clearWorkingDir() {
-      if (!projectId) return;
+      if (!projectId || selectedProjectUnavailable) return;
       const base = projectMetadata ?? { kind: 'prototype' as const };
       const metadata: ProjectMetadata = {
         ...base,
@@ -2765,6 +2632,96 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         setPromotedWorkspaceContextDir(null);
         onProjectMetadataChange?.(result);
       }
+    }
+    // Pin (or clear) the default git branch on project metadata so every new
+    // session starts from the same branch. PATCH replaces metadata wholesale,
+    // so the snapshot spread keeps unrelated keys intact.
+    async function setDefaultGitBranch(value: ProjectDefaultGitBranch | null) {
+      if (!projectId || selectedProjectUnavailable) return;
+      const base = projectMetadata ?? { kind: 'prototype' as const };
+      const metadata: ProjectMetadata = { ...base, defaultGitBranch: value };
+      const result = await patchProject(projectId, { metadata }, workspaceContext);
+      if (!result?.metadata) {
+        onShowToast?.(t('homeGitBranch.applyFailed'));
+        return;
+      }
+      onProjectMetadataChange?.(result);
+    }
+
+    async function submitPullBranchInitialization() {
+      const selectedBranch = selectedDefaultGitBranch;
+      if (!selectedBranch?.repositoryUrl?.trim() || !selectedBranch.branch?.trim()) return;
+      if (!projectId || gitWorkspaceReady || pullBranchBusy) return;
+      setPullBranchBusy(true);
+      try {
+        await pullProjectGitBranch(projectId, workspaceContext);
+        const detail = await getProjectDetail(projectId, { ensureDir: false }, workspaceContext);
+        if (detail) onProjectMetadataChange?.(detail.project);
+      } catch {
+        onShowToast?.(t('homeGitBranch.pullFailed'));
+      } finally {
+        setPullBranchBusy(false);
+      }
+    }
+
+    function submitPullSelectedGitBranch() {
+      if (!projectId || !gitActionsAvailable) return;
+      sendComposedTurn(
+        t('homeGitBranch.pullPrompt', { branch: selectedDefaultGitBranch?.branch ?? '' }),
+        [],
+        [],
+        currentRunContextMeta(),
+      );
+    }
+
+    function handleOpenProjectGitCommit() {
+      if (!projectId || !gitActionsAvailable) return;
+      setCommitDialogOpen(true);
+    }
+
+    function submitProjectGitCommit({ description }: { description: string }) {
+      if (!projectId || !gitActionsAvailable) return false;
+      const trimmedDescription = description.trim();
+      const prompt = trimmedDescription
+        ? t('homeGitBranch.commitPrompt', { description: trimmedDescription })
+        : t('homeGitBranch.commitPromptWithoutDescription');
+      return sendComposedTurn(
+        prompt,
+        [],
+        [],
+        currentRunContextMeta(),
+      );
+    }
+
+    function submitPushProjectGitBranch() {
+      if (!projectId || !gitActionsAvailable) return;
+      sendComposedTurn(
+        t('homeGitBranch.pushPrompt', { branch: projectGitTaskBranch(projectId) }),
+        [],
+        [],
+        currentRunContextMeta(),
+      );
+    }
+
+    function handleOpenProjectGitMergeRequest() {
+      if (!projectId || !gitActionsAvailable) return;
+      setMergeRequestOpen(true);
+    }
+
+    function submitProjectGitMergeRequest({ description }: { description: string }) {
+      if (!projectId || !gitActionsAvailable) return false;
+      const trimmedDescription = description.trim();
+      const prompt = trimmedDescription
+        ? t('homeGitBranch.mergeRequestPrompt', {
+          sourceBranch: projectGitTaskBranch(projectId),
+          targetBranch: selectedDefaultGitBranch?.branch ?? '',
+          description: trimmedDescription,
+        })
+        : t('homeGitBranch.mergeRequestPromptWithoutDescription', {
+          sourceBranch: projectGitTaskBranch(projectId),
+          targetBranch: selectedDefaultGitBranch?.branch ?? '',
+        });
+      return sendComposedTurn(prompt, [], [], currentRunContextMeta());
     }
 
     // Lexical drives every text change through this callback. `present` is the
@@ -2963,42 +2920,6 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       setMention(null);
     }
 
-    /** Called by AddSkillDialog after a successful URL-install. Stages the
-     *  skill for the current turn and inserts an @<name> MentionNode so the
-     *  user sees the binding immediately, without changing the project's
-     *  persistent skillId (that's what insertSkillMention does via
-     *  applyProjectSkill; here we only stage for this turn). */
-    function handleSkillAdded(skill: SkillSummary) {
-      setStagedSkills((prev) =>
-        prev.some((s) => s.id === skill.id) ? prev : [...prev, skill],
-      );
-      editorRef.current?.insertMention({
-        token: inlineMentionToken(skill.name),
-        entity: { id: skill.id, kind: 'skill', label: skill.name },
-      });
-      setComposerEngaged(true);
-    }
-
-    /** Called by AddMcpDialog after a successful cloud-template create.
-     *  Stages a minimal McpServerConfig and inserts an @<label> MentionNode
-     *  so the user sees the binding immediately. */
-    function handleMcpAdded(mcp: { id: string; label: string; transport: 'stdio' | 'sse' | 'http' }) {
-      const server: McpServerConfig = {
-        id: mcp.id,
-        label: mcp.label,
-        transport: mcp.transport,
-        enabled: true,
-      };
-      setStagedMcpServers((current) => (
-        current.some((item) => item.id === server.id) ? current : [...current, server]
-      ));
-      editorRef.current?.insertMention({
-        token: inlineMentionToken(mcp.label || mcp.id),
-        entity: { id: mcp.id, kind: 'mcp', label: mcp.label || mcp.id },
-      });
-      setComposerEngaged(true);
-    }
-
     function stageMcpContext(server: McpServerConfig) {
       resourceOrder.get(`mcp-${server.id}`);
       contextOnlyMcpIdsRef.current.add(server.id);
@@ -3057,6 +2978,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         uploadedAttachmentPathsRef.current.delete(p);
         await onProjectFilesChange?.();
       }
+      setDismissedFilePaths(paths => paths.includes(p) ? paths : [...paths, p]);
       resourceOrder.remove(`file-${p}`);
       setStaged((s) => s.filter((a) => a.path !== p));
       setStagedVisualComments((current) => current.filter((attachment) => attachment.screenshotPath !== p));
@@ -3235,7 +3157,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
           name: activeFileDisplayName ?? activeFileContext,
           kind: 'file',
           title: `${t('chat.activeFileViewingLabel')}: ${activeFileContext}`,
-          onRemove: () => setCurrentFileDismissed(true),
+          onRemove: () => setDismissedFilePaths(paths => paths.includes(activeFileContext) ? paths : [...paths, activeFileContext]),
           removeLabel: t('chat.activeFileDismiss'),
           testId: 'composer-active-file',
         }
@@ -3484,7 +3406,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             }}
           >
             <ComposerSurfaceEditor>
-              <div className="home-hero__prompt-editor home-hero__lexical">
+              <div ref={mentionEditorRef} className="home-hero__prompt-editor home-hero__lexical">
                 <LexicalComposerInput
                   ref={editorRef}
                   draft={draft}
@@ -3525,6 +3447,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             boundaryRef={composerRootRef}
           >
             <MentionPopover
+              surfaceRef={mentionPopoverRef}
               files={filteredFiles}
               skills={filteredSkills}
               mcpServers={filteredMcpServers}
@@ -3625,25 +3548,13 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
                 });
                 void stageSkillContext(skill);
               }}
-              onAddSkill={() => {
-                trackComposerBar({ element: 'plus_add', resource_kind: 'skill' });
-                setSkillDialogOpen(true);
-              }}
               onManageSkills={() => {
                 trackComposerBar({ element: 'plus_add', resource_kind: 'skill' });
-                navigate({ kind: 'home', view: 'personal-all', tab: 'skill' });
+                navigate({ kind: 'home', view: 'square', tab: 'skill' });
              }}
             mcpServers={enabledMcpServers}
-             personalMemberId={personalWorkspace?.workspaceMemberId}
-            personalWorkspaceId={personalWorkspace?.workspaceId}
-            teamWorkspaceIds={teamWorkspaceIds}
-           usedSkillIds={projectMetadata?.usedSkillIds ?? []}
-           usedMcpIds={Array.from(new Set([
-             ...(projectMetadata?.usedMcpIds ?? []),
-             ...(projectMetadata?.contextMcpServers ?? []).map((r) => r.id),
-           ]))}
-           onSkillTabChange={handleSkillTabChange}
-              onMcpTabChange={handleMcpTabChange}
+           onSkillsOpen={handleSkillsOpen}
+              onMcpOpen={handleMcpOpen}
              onPickMcp={(server) => {
                 trackComposerBar({
                   element: 'plus_pick',
@@ -3652,13 +3563,9 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
                 });
                 stageMcpContext(server);
               }}
-            onAddMcp={() => {
-              trackComposerBar({ element: 'plus_add', resource_kind: 'mcp' });
-              setMcpDialogOpen(true);
-            }}
               onManageMcp={() => {
                 trackComposerBar({ element: 'plus_add', resource_kind: 'mcp' });
-                navigate({ kind: 'home', view: 'personal-all', tab: 'mcp' });
+                navigate({ kind: 'home', view: 'square', tab: 'mcp' });
               }}
              onAttachFiles={() => {
                 trackChatPanelClick(analytics.track, {
@@ -3682,14 +3589,15 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
                 void handleLinkLocalCodeContext();
               }}
               attachLoading={uploading}
-              onSelectFromLibrary={() => {
+              attachLibraryPending={attachLibraryPending}
+              onAttachLibraryFiles={libraryPickerScope ? () => {
                 trackChatPanelClick(analytics.track, {
                   page_name: 'chat_panel',
                   area: 'chat_panel',
                   element: 'library',
                 });
-                setLibraryPickerOpen(true);
-              }}
+                setOpenLibraryPickerScope(libraryPickerScope);
+              } : undefined}
               onImportFigma={projectId ? () => {
                 trackChatPanelClick(analytics.track, {
                   page_name: 'chat_panel',
@@ -3720,7 +3628,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             {showStopButton ? (
               <button
                 type="button"
-                className="composer-send stop"
+                className="primary composer-send stop"
                 onClick={onStop}
                 aria-label={t('chat.stop')}
               >
@@ -3734,7 +3642,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             {showSendButton ? (
               <button
                 type="button"
-                className="composer-send od-tooltip"
+                className="primary primary-icon composer-send od-tooltip"
                 data-testid="chat-send"
                 onClick={() => {
                   trackChatPanelClick(analytics.track, {
@@ -3754,7 +3662,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             ) : null}
           </ComposerSurfaceFooter>
           </ComposerSurfaceInput>
-          <div className="home-hero__workdir-row composer-working-dir-row">
+          <div className={`home-hero__workdir-row composer-working-dir-row${workingDirRowAccessory ? ` ${controlsStyles.directoryRow}` : ''}`}>
             <WorkingDirPicker
               className="home-hero__working-dir-picker"
               workingDir={workingDir}
@@ -3776,6 +3684,26 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
                 void clearWorkingDir();
               }}
             />
+            <GitBranchPicker
+              className="composer-git-branch-picker"
+              value={selectedProjectUnavailable ? null : projectMetadata?.defaultGitBranch ?? null}
+              teamId={projectId ? workspaceContext?.workspaceId ?? null : null}
+              isTeamProject={workspaceContext?.workspaceType === 'team'}
+              workspaceName={workspaceContext?.workspaceName}
+              workspaceContext={workspaceContext}
+              placement="up"
+              readOnly={streaming || gitBranchLocked}
+              showGitActions={gitBranchSelection}
+              gitWorkspaceReady={gitWorkspaceReady}
+              actionsBusy={streaming || pullBranchBusy}
+              onPullBranch={() => submitPullBranchInitialization()}
+              onPull={() => submitPullSelectedGitBranch()}
+              onOpenCommit={handleOpenProjectGitCommit}
+              onPush={() => submitPushProjectGitBranch()}
+              onOpenMergeRequest={handleOpenProjectGitMergeRequest}
+              onChange={(value) => void setDefaultGitBranch(value)}
+            />
+            {workingDirRowAccessory}
           </div>
         </ComposerSurface>
         {uploadError ? <span className="composer-hint">{uploadError}</span> : null}
@@ -3800,12 +3728,37 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             onClose={() => setDetailsSkill(null)}
           />
         ) : null}
-      <AddSkillDialog open={skillDialogOpen} onClose={() => setSkillDialogOpen(false)} onAdded={handleSkillAdded} />
-        <AddMcpDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)} onAdded={handleMcpAdded} />
-        {libraryPickerOpen ? (
-          <LibraryPicker
-            onClose={() => setLibraryPickerOpen(false)}
-            onConfirm={(assets) => addAssetsFromLibrary(assets)}
+        {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && mergeRequestOpen ? (
+          <GitMergeRequestDialog
+            projectId={projectId}
+            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
+            sourceBranch={projectGitTaskBranch(projectId)}
+            targetBranch={projectMetadata.defaultGitBranch.branch}
+            onClose={() => setMergeRequestOpen(false)}
+            onSubmit={submitProjectGitMergeRequest}
+          />
+        ) : null}
+        {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && commitDialogOpen ? (
+          <GitCommitDialog
+            projectId={projectId}
+            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
+            onClose={() => setCommitDialogOpen(false)}
+            onSubmit={submitProjectGitCommit}
+          />
+        ) : null}
+        {projectId && workspaceContext && libraryPickerScope && openLibraryPickerScope === libraryPickerScope ? (
+          <WorkspaceLibraryAttachmentPicker
+            key={libraryPickerScope}
+            taskId={projectId}
+            workspaceContext={workspaceContext}
+            onClose={() => {
+              setOpenLibraryPickerScope(null);
+              editorRef.current?.focus();
+            }}
+            onAttach={(attachments) => {
+              const orderStart = reserveAttachmentOrders(attachments.length);
+              appendOrderedStagedAttachments(assignChatAttachmentOrders(attachments, orderStart));
+            }}
           />
         ) : null}
         {figmaModalOpen && projectId ? (
@@ -3982,31 +3935,6 @@ function buildComposerMentionEntities({
 
 function isFiniteAttachmentOrder(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-// Upper bound on element markup folded into the composer input so a huge node's
-// outerHTML can't swamp the prompt; the screenshot still attaches in full.
-const MAX_ELEMENT_HTML_CHARS = 8000;
-
-/**
- * Render a captured element's markup as a composer-input block: a one-line
- * descriptor (selector + rendered size) followed by a fenced HTML code block.
- * Used when an element-pick library asset is pulled into the chat so the user
- * sees — and can edit — the element's HTML inline before sending.
- */
-function formatElementHtmlBlock(
-  asset: LibraryAsset,
-  element: LibraryElementMeta,
-  html: string,
-): string {
-  const descriptor = element.selector || element.tag || assetTitle(asset);
-  const size = element.width && element.height ? ` · ${element.width}×${element.height}` : '';
-  const trimmed = html.trim();
-  const body =
-    trimmed.length > MAX_ELEMENT_HTML_CHARS
-      ? `${trimmed.slice(0, MAX_ELEMENT_HTML_CHARS)}\n<!-- …truncated -->`
-      : trimmed;
-  return `Captured element ${descriptor}${size}\n\n\`\`\`html\n${body}\n\`\`\``;
 }
 
 function normalizeChatAttachmentOrders(attachments: ChatAttachment[]): ChatAttachment[] {
@@ -4407,7 +4335,7 @@ function ToolsPluginsPanel({
     <>
       <div className="composer-tools-filter">
         <div className="composer-tools-segments" role="tablist" aria-label="Plugin source">
-          <button
+          <FilterChip size="compact" selected={source === 'community'}
             type="button"
             role="tab"
             aria-selected={source === 'community'}
@@ -4416,8 +4344,8 @@ function ToolsPluginsPanel({
             title={`${communityPlugins.length} installed official plugins`}
           >
             Official
-          </button>
-          <button
+          </FilterChip>
+          <FilterChip size="compact" selected={source === 'mine'}
             type="button"
             role="tab"
             aria-selected={source === 'mine'}
@@ -4426,7 +4354,7 @@ function ToolsPluginsPanel({
             title={`${userPlugins.length} installed user plugins`}
           >
             My plugins
-          </button>
+          </FilterChip>
         </div>
         <input
           className="composer-tools-search"
@@ -5824,6 +5752,7 @@ function SlashPopover({
 }
 
 function MentionPopover({
+  surfaceRef,
   files,
   skills,
   mcpServers,
@@ -5836,6 +5765,7 @@ function MentionPopover({
   onPickSkill,
   onPickMcp,
 }: {
+  surfaceRef: RefObject<HTMLDivElement>;
   files: ProjectFile[];
   skills: SkillSummary[];
   mcpServers: McpServerConfig[];
@@ -5873,10 +5803,10 @@ function MentionPopover({
   const searchPrompt = `${t('common.search')}: ${tabs.slice(1).map((item) => item.label).join(' · ')}`;
   let optionIndex = 0;
   return (
-    <div className="mention-popover" data-testid="mention-popover">
+    <div ref={surfaceRef} className="mention-popover" data-testid="mention-popover">
       <div className="mention-tabs" role="tablist" aria-label={t('chat.mentionTabsAria')}>
         {tabs.map((item) => (
-          <button
+          <FilterChip size="compact" selected={tab === item.id}
             key={item.id}
             type="button"
             role="tab"
@@ -5886,32 +5816,29 @@ function MentionPopover({
             onClick={() => onTabChange(item.id)}
           >
             <span>{item.label}</span>
-            {item.count > 0 ? <span className="mention-tab-count">{item.count}</span> : null}
-          </button>
+            {item.count > 0 ? <FilterChipCount>{item.count}</FilterChipCount> : null}
+          </FilterChip>
         ))}
       </div>
       <div className="mention-results" ref={ref} role="listbox" id="mention-listbox">
-        {!hasVisibleResults ? (
-          <div className="mention-empty">
-            {query ? (
-              <>{t('chat.mentionNoResults', { query })}</>
-            ) : (
-              <>{searchPrompt}</>
-            )}
-          </div>
-        ) : null}
-        {showFiles && files.length > 0 ? (
-          <>
+        <div className="mention-empty" hidden={hasVisibleResults}>
+          {query ? (
+            <>{t('chat.mentionNoResults', { query })}</>
+          ) : (
+            <>{searchPrompt}</>
+          )}
+        </div>
+        {files.length > 0 ? (
+          <div className="mention-section" data-mention-section hidden={!showFiles}>
             <div className="mention-section-label">{t('chat.mentionSectionFiles')}</div>
             {files.map((f) => {
               const key = f.path ?? f.name;
-              const flat = optionIndex;
-              optionIndex += 1;
+              const flat = showFiles ? optionIndex++ : -1;
               const active = flat === activeIndex;
               return (
                 <button
                   key={`file-${key}`}
-                  id={`mention-opt-${flat}`}
+                  id={showFiles ? `mention-opt-${flat}` : undefined}
                   role="option"
                   aria-selected={active}
                   className={`mention-item${active ? ' is-active' : ''}`}
@@ -5932,20 +5859,19 @@ function MentionPopover({
                 </button>
               );
             })}
-          </>
+          </div>
         ) : null}
-        {showSkills && skills.length > 0 ? (
-          <>
+        {skills.length > 0 ? (
+          <div className="mention-section" data-mention-section hidden={!showSkills}>
             <div className="mention-section-label">{t('chat.mentionSectionSkills')}</div>
             {skills.map((skill) => {
-              const flat = optionIndex;
-              optionIndex += 1;
+              const flat = showSkills ? optionIndex++ : -1;
               const rowActive = flat === activeIndex;
               const isStaged = stagedSkillIds.has(skill.id);
               return (
                 <button
                   key={`skill-${skill.id}`}
-                  id={`mention-opt-${flat}`}
+                  id={showSkills ? `mention-opt-${flat}` : undefined}
                   role="option"
                   aria-selected={rowActive}
                   className={`mention-item${rowActive ? ' is-active' : ''}`}
@@ -5967,19 +5893,18 @@ function MentionPopover({
                 </button>
               );
             })}
-          </>
+          </div>
         ) : null}
-        {showMcp && mcpServers.length > 0 ? (
-          <>
+        {mcpServers.length > 0 ? (
+          <div className="mention-section" data-mention-section hidden={!showMcp}>
             <div className="mention-section-label">{t('chat.mentionSectionMcp')}</div>
             {mcpServers.map((server) => {
-              const flat = optionIndex;
-              optionIndex += 1;
+              const flat = showMcp ? optionIndex++ : -1;
               const active = flat === activeIndex;
               return (
                 <button
                   key={`mcp-${server.id}`}
-                  id={`mention-opt-${flat}`}
+                  id={showMcp ? `mention-opt-${flat}` : undefined}
                   role="option"
                   aria-selected={active}
                   className={`mention-item${active ? ' is-active' : ''}`}
@@ -5999,7 +5924,7 @@ function MentionPopover({
                 </button>
               );
             })}
-          </>
+          </div>
         ) : null}
       </div>
     </div>

@@ -100,6 +100,16 @@ function renderHero(overrides: Partial<React.ComponentProps<typeof HomeHero>> = 
 }
 
 describe('HomeHero intent rail', () => {
+  it('opens the local file picker and omits project materials on the home composer', () => {
+    renderHero();
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const openPicker = vi.spyOn(picker, 'click');
+    fireEvent.click(screen.getByTestId('home-hero-plus-trigger'));
+    expect(screen.queryByTestId('composer-plus-library')).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach local files' }));
+    expect(openPicker).toHaveBeenCalledOnce();
+  });
+
   it('keeps all plus resources in one row outside the white input surface', () => {
     renderHero({
       activeSkillId: 'skill-1',

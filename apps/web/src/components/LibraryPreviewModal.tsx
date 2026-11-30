@@ -441,7 +441,7 @@ export function LibraryPreviewModal({
             ) : null}
             {projectId && onOpenProject ? (
               <Button variant="ghost" onClick={() => onOpenProject(projectId)}>
-                Open project
+                {t('library.openProject')}
               </Button>
             ) : null}
             {asset.sourceUrl ? (

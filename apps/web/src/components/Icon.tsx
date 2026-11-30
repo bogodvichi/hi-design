@@ -21,6 +21,7 @@ export type IconName =
   | 'copy'
   | 'crop'
   | 'comment'
+  | 'chat-ai'
   | 'message-square'
   | 'dashboard'
   | 'discord'
@@ -33,6 +34,7 @@ export type IconName =
   | 'file'
   | 'file-code'
   | 'file-text'
+  | 'file-zip'
   | 'folder'
   | 'folder-project'
   | 'folder-filled'
@@ -40,6 +42,7 @@ export type IconName =
   | 'github'
   | 'github-filled'
   | 'grip-vertical'
+  | 'grip-dots'
   | 'grid'
   | 'globe'
   | 'hammer'
@@ -91,6 +94,7 @@ export type IconName =
   | 'robot'
   | 'search'
   | 'send'
+  | 'quill-pen-ai'
   | 'settings'
   | 'share'
   | 'sliders'
@@ -139,6 +143,7 @@ const REMIX_ICON: Partial<Record<IconName, string>> = {
   bell: 'notification-3-line',
   blocks: 'layout-grid-line',
   brain: 'brain-line',
+  'chat-ai': 'chat-ai-line',
   check: 'check-line',
   'chevron-down': 'arrow-down-s-line',
   'chevron-left': 'arrow-left-s-line',
@@ -157,6 +162,7 @@ const REMIX_ICON: Partial<Record<IconName, string>> = {
   file: 'file-line',
   'file-code': 'file-code-line',
   'file-text': 'file-text-line',
+  'file-zip': 'file-zip-line',
   folder: 'folder-line',
   'folder-filled': 'folder-fill',
   fork: 'git-branch-line',
@@ -209,6 +215,7 @@ const REMIX_ICON: Partial<Record<IconName, string>> = {
   robot: 'robot-2-line',
   search: 'search-line',
   send: 'send-plane-2-line',
+  'quill-pen-ai': 'quill-pen-ai-line',
   settings: 'settings-3-line',
   share: 'share-forward-line',
   sliders: 'equalizer-line',
@@ -587,6 +594,7 @@ export function Icon({ name, size = 14, strokeWidth = 1.6, ...rest }: Props) {
         </svg>
       );
     case 'grip-vertical':
+    case 'grip-dots':
       return (
         <svg {...common} fill="currentColor" stroke="none">
           <circle cx="9" cy="5" r="1.45" />

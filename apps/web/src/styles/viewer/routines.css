@@ -1226,6 +1226,7 @@
   align-self: stretch;
 }
 .workspace-shell .workspace-tabs-strip {
+  --workspace-tab-height: 36px;
   --workspace-tab-min-width: 84px;
   gap: 2px;
   align-items: center;
@@ -1233,8 +1234,8 @@
 }
 .workspace-shell .workspace-tab {
   width: 156px;
-  height: 32px;
-  min-height: 32px;
+  height: var(--workspace-tab-height);
+  min-height: var(--workspace-tab-height);
   /* Auto-shrink in the project shell: tabs sit at 156px when there's room and
      shrink toward --workspace-tab-min-width as more open, keeping the whole row
      visible without scrolling for as long as possible. flex-grow 0 stops a lone
@@ -1245,7 +1246,7 @@
   flex: 0 1 156px;
   grid-template-columns: minmax(0, 1fr) 22px;
   align-self: center;
-  border-radius: 12px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   box-shadow: none;
@@ -1267,7 +1268,6 @@
   height: 14px;
   background: color-mix(in srgb, var(--border-strong) 52%, transparent);
   pointer-events: none;
-  transition: opacity 100ms var(--ease-out);
 }
 .workspace-shell .workspace-tab.is-active::before,
 .workspace-shell .workspace-tab.is-active + .workspace-tab::before,
@@ -1296,6 +1296,9 @@
   z-index: 3;
   background: var(--workspace-tab-bar-bg);
 }
+.workspace-shell .workspace-tab.is-pinned {
+  --workspace-tab-height: 32px;
+}
 /* Active Home tab now shows only the sidebar toggle (no icon + divider), so it
    is a single centered column. */
 .workspace-shell .workspace-tab.is-pinned:has(.workspace-tab__rail-toggle) {
@@ -1312,16 +1315,21 @@
   justify-self: stretch;
   width: 100%;
   height: 100%;
-  border-radius: 12px;
+  border-radius: 8px;
 }
 .workspace-shell .workspace-tab.is-active {
-  border-radius: 12px;
   background: #ffffff;
   border-color: var(--workspace-active-tab-border);
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--text) 6%, transparent),
     0 0 0 0.5px color-mix(in srgb, var(--bg-panel) 82%, transparent) inset;
   z-index: 2;
+}
+.workspace-shell .workspace-tab.is-active:not(.is-pinned) {
+  color: #202020;
+}
+.workspace-shell .workspace-tab.is-active:not(.is-pinned) .workspace-tab__close {
+  color: #595959;
 }
 /* Home view: the pinned tab is just the sidebar toggle — keep it flat (no
    white "active pill" fill / border / shadow) so it sits like the other tabs
@@ -1334,7 +1342,6 @@
 }
 .workspace-shell .workspace-tab:not(.is-active):hover,
 .workspace-shell .workspace-tab:not(.is-active):focus-within {
-  border-radius: 12px;
   background: color-mix(in srgb, var(--bg-panel) 78%, transparent);
   border-color: transparent;
   /* No inset stroke ring on hover — the soft fill alone is the affordance;
@@ -1359,94 +1366,6 @@
   background: var(--bg-panel);
   box-shadow: 0 14px 30px color-mix(in srgb, var(--text) 16%, transparent);
   z-index: 4;
-}
-/* ── Liquid-glass glide indicator ─────────────────────────────────────────
-   One persistent frosted pill (structure in shell.css) replaces the static
-   white active pill above: it glides between tabs with an elastic snap and,
-   on Chromium, refracts its backdrop via useLiquidGlass (SDF displacement).
-   The un-gated .is-active rule above stays as the SSR / pre-hydration
-   fallback until the hook stamps data-glide-ready on the strip. */
-.workspace-shell .workspace-tabs-chrome {
-  /* Light mode leans whiter than raw --glass-regular so the pill reads as
-     "the active tab", close to the solid #fff it replaces. Dark mode uses
-     the glass token as-is (also fixes the old hardcoded-#fff dark pill). */
-  --workspace-glide-frost: color-mix(in srgb, #ffffff 34%, var(--glass-regular));
-}
-[data-theme="dark"] .workspace-shell .workspace-tabs-chrome {
-  --workspace-glide-frost: var(--glass-regular);
-}
-@media (prefers-color-scheme: dark) {
-  html:not([data-theme]) .workspace-shell .workspace-tabs-chrome {
-    --workspace-glide-frost: var(--glass-regular);
-  }
-}
-.workspace-shell .workspace-tabs-glide {
-  top: calc(50% - 16px);
-  height: 32px; /* matches .workspace-shell .workspace-tab */
-  /* 12px (not a full pill) so the active tab reads as a rounded rect. */
-  border-radius: 12px;
-}
-.workspace-shell .workspace-tabs-glide__pill {
-  border: 1px solid var(--workspace-active-tab-border);
-  background: var(--workspace-glide-frost);
-  box-shadow:
-    0 1px 2px color-mix(in srgb, var(--text) 6%, transparent),
-    0 0 0 0.5px color-mix(in srgb, var(--bg-panel) 82%, transparent) inset;
-}
-/* Chromium SDF state: keep the tint for label legibility, add the refraction
-   ring, and replace material.css's heavy 0 6px 18px shadow — wrong scale for
-   a 32px pill. (routines.css imports after material.css; the attribute
-   selector also out-specifies the base .od-glass-refract rule.) */
-.workspace-shell .workspace-tabs-glide__pill[data-od-glass-sdf] {
-  background: var(--workspace-glide-frost);
-  -webkit-backdrop-filter: var(--flt) blur(12px) saturate(1.35);
-  backdrop-filter: var(--flt) blur(12px) saturate(1.35);
-  box-shadow:
-    inset 0 1px 0.5px var(--glass-refract-ring-top),
-    inset 0 0 0 1px var(--glass-refract-ring-edge),
-    0 1px 2px color-mix(in srgb, var(--text) 8%, transparent);
-}
-/* Liquid stretch: the pill elongates toward the travel direction and settles.
-   data-dir is stamped per activation by useGlideIndicator, which also replays
-   the animation (style.animation reset), so it fires once per switch. */
-.workspace-shell .workspace-tabs-glide[data-dir="right"] .workspace-tabs-glide__pill {
-  transform-origin: left center;
-}
-.workspace-shell .workspace-tabs-glide[data-dir="left"] .workspace-tabs-glide__pill {
-  transform-origin: right center;
-}
-.workspace-shell .workspace-tabs-glide[data-dir] .workspace-tabs-glide__pill {
-  animation: od-glide-stretch 300ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-@keyframes od-glide-stretch {
-  0% {
-    transform: scale(1, 1);
-  }
-  38% {
-    transform: scale(1.07, 0.965);
-  }
-  72% {
-    transform: scale(0.99, 1.005);
-  }
-  100% {
-    transform: scale(1, 1);
-  }
-}
-/* Once the indicator is live the active tab stops painting its own pill —
-   the glass pill underneath is now the active marker. */
-.workspace-shell .workspace-tabs-strip[data-glide-ready] .workspace-tab.is-active {
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
-}
-/* Reduced transparency: our skin rule above would out-cascade material.css's
-   token-level fallback, so pin an explicit solid pill here. */
-@media (prefers-reduced-transparency: reduce) {
-  .workspace-shell .workspace-tabs-glide__pill {
-    background: var(--bg-elevated);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 .workspace-shell .workspace-tab__main {
   position: relative;
@@ -1635,7 +1554,7 @@
 }
 .app .chat-log {
   gap: 14px;
-  padding: 18px 18px 20px;
+  padding: 18px var(--spacing-20) 20px;
   /* The sidebar owns one continuous surface behind the transcript. */
   background: transparent;
 }
@@ -1658,7 +1577,7 @@
   max-width: 100%;
 }
 .app .msg.assistant {
-  max-width: min(100%, 620px);
+  max-width: 100%;
 }
 .app .msg .role {
   margin-bottom: 5px;
@@ -1701,21 +1620,14 @@
   font-size: 13px;
   box-shadow: none;
 }
-.app .msg.user .user-copy-btn {
-  color: var(--text-soft);
-}
-.app .msg.user .user-copy-btn:hover {
-  background: var(--bg-subtle);
-  color: var(--text);
-}
 .app .msg.assistant .assistant-flow {
   gap: 14px;
 }
 .app .msg.assistant .prose-block {
-  max-width: 68ch;
   color: var(--text);
   font-size: var(--prose-font-size, 15px);
   line-height: var(--prose-line-height, 1.75);
+  overflow-wrap: anywhere;
 }
 .app .msg.assistant .prose-block .md-p + .md-p {
   margin-top: 14px;
@@ -1880,65 +1792,6 @@
 .app .op-status.op-status-category {
   border-color: transparent;
   background: var(--bg-panel);
-}
-@keyframes task-activity-current-enter {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-.app .task-activity-current {
-  min-height: 36px;
-  overflow: hidden;
-}
-.app .task-activity-current-row {
-  width: fit-content;
-  max-width: 100%;
-  animation: task-activity-current-enter 200ms var(--ease-out);
-}
-.app .task-activity-current-row .op-card,
-.app .task-activity-current-row .live-code-box {
-  width: fit-content;
-  max-width: 100%;
-  padding: 0;
-  border: none;
-  background: transparent;
-  pointer-events: none;
-}
-.app .task-activity-current-row .op-card-head {
-  display: flex;
-  align-items: center;
-  min-height: 36px;
-  gap: 6px;
-  padding: 4px 0;
-  background: transparent;
-}
-.app .task-activity-current-row .op-card-head:hover {
-  background: transparent;
-}
-.app .task-activity-current-row .op-status-running,
-.app .task-activity-current-row .op-status-category,
-.app .task-activity-current-row .op-title,
-.app .task-activity-current-row .op-meta {
-  color: var(--text-muted);
-}
-/* Strip tool-card disclosures from the compact current row, but keep the
-   thinking block's accordion: streamed reasoning must stay expandable while
-   the run is in progress (incident recvqgLmAkUM6G). */
-.app .task-activity-current-row .op-expand-chev,
-.app .task-activity-current-row .op-card .accordion-collapsible,
-.app .task-activity-current-row .live-code-pre,
-.app .task-activity-current-row .op-output {
-  display: none;
-}
-@media (prefers-reduced-motion: reduce) {
-  .app .task-activity-current-row {
-    animation: none;
-  }
 }
 .app .thinking-block {
   background: none;
@@ -2320,27 +2173,11 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent);
 }
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap {
-  background: #fff;
   border-radius: 16px;
   max-width: none;
   padding: var(--spacing-8);
   gap: var(--spacing-8);
   overflow: visible;
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap,
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:focus-within {
-  /* Soft elevation separates the white editor without a visible outline. */
-  border-color: transparent;
-  box-shadow: 0 2px 12px -2px color-mix(in srgb, var(--text) 10%, transparent);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:hover {
-  border-color: var(--border);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap:focus-within {
-  border-color: var(--border-strong);
-}
-:is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.composer-readonly .composer-input-wrap:is(:hover, :focus-within) {
-  border-color: transparent;
 }
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-editor,
 :is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-editor [contenteditable='true'],
@@ -2748,7 +2585,8 @@
   margin-left: 8px;
 }
 .app .ws-tabs-shell {
-  padding: 6px 14px;
+  padding-block: 6px;
+  padding-inline: var(--workspace-toolbar-start-inset, 14px) var(--workspace-toolbar-end-inset, 12px);
   border-bottom: none;
   /* Project-local tabs sit on the same wash as the canvas below. A light frost
      preserves tab legibility without turning this strip back into a white bar. */
@@ -2768,7 +2606,7 @@
   border-radius: var(--radius);
 }
 .app .ws-tabs-bar {
-  gap: 6px;
+  gap: 4px;
   height: auto;
   min-height: 38px;
   padding-block: 4px;
@@ -2803,7 +2641,7 @@
   box-shadow: none;
 }
 /* Light separator between adjacent unselected tabs (Chrome tab-strip
-   pattern). Drawn by the trailing tab at the centre of the 6px gap so a
+   pattern). Drawn by the trailing tab at the centre of the 4px gap so a
    line only ever appears BETWEEN two tabs, and faded out whenever either
    neighbour shows a pill background (active / hover / drag) so it never
    abuts a pill. */
@@ -2850,7 +2688,7 @@
   border-right-color: var(--border);
 }
 .app .df-body {
-  padding: 4px 20px 20px;
+  padding: 4px var(--spacing-12, 12px) 20px;
   background: #fff;
 }
 .app .df-controls-row {

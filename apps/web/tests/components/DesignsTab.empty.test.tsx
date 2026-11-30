@@ -89,11 +89,11 @@ describe('DesignsTab empty state', () => {
     );
 
     // Verify Title (from 'designs.emptyNoProjects' translation: 'No projects yet.')
-    expect(screen.getByText('No projects yet.')).toBeTruthy();
+    expect(screen.getByText('No tasks yet.')).toBeTruthy();
 
 
     // Verify CTA Button is present
-    const ctaButton = screen.getByRole('button', { name: 'New project' });
+    const ctaButton = screen.getByRole('button', { name: 'New task' });
     expect(ctaButton).toBeTruthy();
 
     // Verify clicking the CTA Button invokes the onNewProject callback
@@ -115,10 +115,10 @@ describe('DesignsTab empty state', () => {
     );
 
     // Verify Title is present
-    expect(screen.getByText('No projects yet.')).toBeTruthy();
+    expect(screen.getByText('No tasks yet.')).toBeTruthy();
 
     // Verify CTA Button is NOT present
-    expect(screen.queryByRole('button', { name: 'New project' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
   });
 
   it('scopes browser-owned project cover URLs to the exact Workspace identity', () => {
@@ -178,9 +178,9 @@ describe('DesignsTab empty state', () => {
     fireEvent.change(searchInput, { target: { value: 'Non-existent project query' } });
 
     // Verify 'No projects match your search.' is present
-    expect(screen.getByText('No projects match your search.')).toBeTruthy();
-    expect(screen.queryByText('No projects yet.')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'New project' })).toBeNull();
+    expect(screen.getByText('No tasks match your search.')).toBeTruthy();
+    expect(screen.queryByText('No tasks yet.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'New task' })).toBeNull();
   });
 
   it('does not scan while hidden and aborts both background scan types when deactivated', async () => {

@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 
 import { BrowserWindow, app, dialog, ipcMain, nativeImage, nativeTheme, session, shell, webFrameMain } from "electron";
 import type { WebFrameMain } from "electron";
+import { DESIGN_BROWSER_PARTITION } from "@open-design/host";
 import {
   DESKTOP_UPDATE_CHANNELS,
   DESKTOP_UPDATE_MODES,
@@ -42,6 +43,7 @@ import { installForceReload } from "./force-reload.js";
 import { SPLASH_VIDEO_DATA_URL } from "./splash-video.js";
 import { RendererCrashLoopBreaker } from "./renderer-crash-loop.js";
 import { installWindowsTray } from "./windows-tray.js";
+import { installWindowsNativeFrame } from "./windows-native-frame.js";
 import {
   WINDOW_CONTROLS_ARGUMENT,
   installWindowsWindowControls,
@@ -319,7 +321,6 @@ const summarizeExpression = (expression: string): Record<string, unknown> => ({
 const MAX_CONSOLE_ENTRIES = 200;
 const UPDATER_STATUS_EVENT = "od:update:status-changed";
 const UPDATER_OPEN_DIALOG_EVENT = "od:update:open-dialog";
-const DESIGN_BROWSER_PARTITION = "persist:hi-design-team-design-browser";
 const FEDERATED_TOOLS_PARTITION = "persist:hi-design-team-federated-tools";
 const UPDATER_IPC_CHANNELS = [
   "od:update:status",
@@ -411,6 +412,7 @@ export type DesktopRuntimeOptions = {
   // secret to mint a fresh token after re-handshaking with the daemon.
   desktopAuthSecret?: Buffer | null;
   discoverUrl(): Promise<string | null>;
+  discoverBrowserWebUrl?: () => Promise<string | null>;
   /**
    * Round-7 (lefarcen P2 @ runtime.ts:336): packaged desktop loads the
    * renderer from `od://app/`, which only resolves through Electron's
@@ -1024,6 +1026,16 @@ function createPendingHtml(): string {
         display: flex;
         justify-content: center;
       }
+      body::before {
+        content: "";
+        position: fixed;
+        top: 0;
+        right: 0;
+        left: 0;
+        height: 52px;
+        z-index: 1;
+        -webkit-app-region: drag;
+      }
       video {
         background: #f2f4f5;
         height: auto;
@@ -1632,7 +1644,7 @@ export function createSplashWindow(): SplashWindowHandle {
   return { startedAt, window: splash };
 }
 
-function resolveDesktopIconPath(): string {
+export function resolveDesktopIconPath(): string {
   // Windows loads the ICO path so native controls can select its optical
   // small-size frames. Other platforms use PNG; older payloads retain PNG
   // as a compatibility fallback until they ship the ICO resource.
@@ -2137,8 +2149,15 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     // http(s) as before, plus a mailto strictly to our support address (the
     // crash screen's "Email us"); no other scheme opens.
     if (isSupportMailtoUrl(url)) return openFirstPartyMailto(url);
-    if (!isHttpUrl(url)) return false;
     try {
+      if (url.startsWith("od://app/")) {
+        const internal = new URL(url);
+        if (internal.pathname !== "/artifact-preview") return false;
+        const webUrl = await options.discoverBrowserWebUrl?.();
+        if (!webUrl || !isHttpUrl(webUrl)) return false;
+        url = new URL(internal.pathname + internal.search, webUrl).href;
+      }
+      if (!isHttpUrl(url)) return false;
       await shell.openExternal(url);
       return true;
     } catch {
@@ -2425,9 +2444,9 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     // that would shrink the window past the usable breakpoint.
     minHeight: 600,
     minWidth: 900,
-    // Windows shows loading in the main window immediately. Other platforms
-    // keep the separate splash until the web app mounts.
-    show: process.platform === "win32",
+    // The dev window's creation listener sets its taskbar properties before
+    // the first show. Installed Windows clients show immediately.
+    show: process.platform === "win32" && app.isPackaged,
     title: windowTitle,
     autoHideMenuBar: true,
     ...MAC_WINDOW_CHROME,
@@ -2449,7 +2468,9 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     },
     width: 1280,
   });
+  if (process.platform === "win32" && !app.isPackaged) window.show();
   const disposeDeveloperTools = installDeveloperTools(window, ipcMain);
+  const disposeWindowsNativeFrame = installWindowsNativeFrame(window, process.platform, runtimeMode);
   const disposeForceReload = installForceReload(window, ipcMain);
   const disposeWindowsWindowControls = process.platform === "win32" && runtimeMode === "production"
     ? installWindowsWindowControls(window, ipcMain)
@@ -3004,7 +3025,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
     if (revealed || window.isDestroyed()) return;
     revealed = true;
     showWindowButtons(window);
-    // Windows was shown at construction. Preserve any minimize/close-to-tray
+    // Windows was shown during startup. Preserve any minimize/close-to-tray
     // action the user made while the app was still loading.
     if (process.platform !== "win32") {
       window.show();
@@ -3249,6 +3270,7 @@ export async function createDesktopRuntime(options: DesktopRuntimeOptions): Prom
       }
       unsubscribeUpdater();
       disposeWindowsWindowControls();
+      disposeWindowsNativeFrame();
       disposeDeveloperTools();
       disposeForceReload();
       ipcMain.removeAllListeners("od:appearance:set-theme");

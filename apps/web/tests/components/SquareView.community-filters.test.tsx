@@ -1,0 +1,106 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { SquareView } from '../../src/components/SquareView';
+import { I18nProvider } from '../../src/i18n';
+import * as auth from '../../src/auth/auth';
+import { publicationDepartmentFromUserInfo } from '../../src/utils/community-publication-scope';
+
+const organization = {
+  department: '技术平台部', departmentCode: 'gxrj.xt',
+  departmentPath: '软件产品研发中心\\技术平台部\\构架开发部\\设计体系管理组',
+};
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('resolves the actual second-level department and does not invent one without login metadata', () => {
+  expect(publicationDepartmentFromUserInfo(organization)).toEqual({ id: 'gxrj.xt', name: '技术平台部' });
+  expect(publicationDepartmentFromUserInfo({ departmentDetail: '软件产品研发中心/技术平台部/设计体系管理组' }))
+    .toEqual({ id: '软件产品研发中心/技术平台部', name: '技术平台部' });
+  expect(publicationDepartmentFromUserInfo({ departmentPath: '软件产品研发中心' })).toBeNull();
+  expect(publicationDepartmentFromUserInfo(null)).toBeNull();
+});
+
+it.each(['community', 'my-publishes'] as const)('keeps resource tabs and ordered filters in the existing %s page', async (mode) => {
+  vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue(organization);
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input) === '/api/community/resource-migrations') return Response.json({ planId: 'a'.repeat(64), items: [], readyCount: 0, blockedCount: 0 });
+    if (String(input) === '/api/workspace/directory') return Response.json({ items: [{ workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' }] });
+    return Response.json({ skills: [], servers: [] });
+  }));
+  render(<I18nProvider initial="zh-CN"><SquareView tab="skill" mode={mode} /></I18nProvider>);
+  const filters = screen.getByTestId('community-resource-filters');
+  const search = within(filters).getByRole('searchbox', { name: '搜索 Skill' });
+  const range = within(filters).getByRole('button', { name: '范围' });
+  const category = await within(filters).findByRole('button', { name: '分类' });
+  const sort = within(filters).getByRole('button', { name: '排序' });
+  for (const [before, after] of [[range, category], [category, sort], [sort, search]]) {
+    expect(before!.compareDocumentPosition(after!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  }
+  expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['模板', 'Skill', 'MCP', '工具']);
+  expect(screen.getByRole('tab', { name: 'Skill' }).parentElement).not.toContainElement(filters);
+  expect(screen.queryByText('预览部门分类')).not.toBeInTheDocument();
+  fireEvent.click(range);
+  expect(screen.getAllByRole('menuitemradio').map((option) => option.textContent)).toEqual(['全部', '技术平台部']);
+  fireEvent.click(screen.getByRole('menuitemradio', { name: '技术平台部' }));
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes('scope=community') && String(input).includes('range=department'))).toBe(true));
+  expect(category).not.toBeDisabled();
+  fireEvent.click(range);
+  fireEvent.click(screen.getByRole('menuitemradio', { name: '全部' }));
+  expect(screen.queryByText('部门内容暂不可用')).not.toBeInTheDocument();
+  expect(category).not.toBeDisabled();
+  expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true);
+});
+
+it.each([
+  ['projects', '模板'], ['mcp', 'MCP'], ['tool', '工具'],
+])('sorts and searches the %s catalog from the second toolbar row', async (tab, label) => {
+  const items = [
+    { key: 'middle', title: 'Fixture Middle', peopleCount: 2, actionCount: 2, updatedAt: '2026-11-15T00:00:00Z' },
+    { key: 'recent', title: 'Fixture Recent', peopleCount: 1, actionCount: 1, updatedAt: '2026-11-17T00:00:00Z' },
+    { key: 'popular', title: 'Fixture Popular', peopleCount: 10, actionCount: 20, updatedAt: '2026-11-16T00:00:00Z' },
+  ];
+  vi.spyOn(auth, 'getStoredUserInfo').mockReturnValue(organization);
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/community/resource-migrations') return Response.json({ planId: 'a'.repeat(64), items: [], readyCount: 0, blockedCount: 0 });
+    if (url === '/api/workspace/directory') return Response.json({ items: [
+      { workspaceId: 'personal', workspaceMemberId: 'member', workspaceType: 'team', isDefaultTeam: true, memberStatus: 'active', lifecycleState: 'active' },
+    ] });
+    if (url.startsWith('/api/marketplaces/hdw-community/plugins')) return Response.json({ plugins: items.map((item) => ({
+      ...item, name: item.key, version: '1.0.0', previewUserCount: item.peopleCount,
+    })) });
+    if (url.startsWith('/api/workspace/mcp/cloud?')) return Response.json({ templates: items.map((item) => ({
+      ...item, id: item.key, resourceId: item.key, ownerMemberId: 'author', label: item.title, transport: 'http', url: 'https://example.com',
+    })) });
+    if (url.startsWith('/api/workspace/tool/cloud?')) return Response.json({ tools: items.map((item) => ({
+      ...item, resourceId: item.key, ownerMemberId: 'author', label: item.title, name: item.title,
+      url: 'https://example.com', description: '', createdAt: item.updatedAt,
+    })) });
+    return Response.json({ servers: [] });
+  }));
+  render(<I18nProvider initial="zh-CN"><SquareView tab={tab} /></I18nProvider>);
+  const filters = screen.getByTestId('community-resource-filters');
+  const search = within(filters).getByRole('searchbox', { name: `搜索 ${label}` });
+  const sort = within(filters).getByRole('button', { name: '排序' });
+  expect(sort.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole('tab', { name: label }).parentElement).not.toContainElement(filters);
+  await screen.findByText('Fixture Middle');
+  const titles = () => Array.from(document.querySelectorAll(tab === 'projects'
+    ? '[data-testid="square-projects-grid"] [data-plugin-name]'
+    : 'article')).map((card) => card.textContent?.match(/Fixture (Middle|Recent|Popular)/)?.[0]).filter(Boolean);
+  expect(titles()).toEqual(['Fixture Middle', 'Fixture Recent', 'Fixture Popular']);
+  const chooseSort = (name: string) => {
+    fireEvent.click(sort);
+    fireEvent.click(screen.getByRole('menuitemradio', { name }));
+  };
+  chooseSort('最受欢迎');
+  expect(titles()).toEqual(['Fixture Popular', 'Fixture Middle', 'Fixture Recent']);
+  chooseSort('最近更新');
+  expect(titles()).toEqual(['Fixture Recent', 'Fixture Popular', 'Fixture Middle']);
+  fireEvent.change(search, { target: { value: 'Fixture Popular' } });
+  expect(titles()).toEqual(['Fixture Popular']);
+  chooseSort('默认');
+  expect(titles()).toEqual(['Fixture Popular']);
+  fireEvent.change(search, { target: { value: '' } });
+  expect(titles()).toEqual(['Fixture Middle', 'Fixture Recent', 'Fixture Popular']);
+});

@@ -26,7 +26,7 @@ import { writeSsoConfigFile } from '../src/http/hik_logins/hicoo.js';
 // Server-authoritative permission gating for the preview-comment mutation routes
 // (product model 2026-07-09): editing a comment is author-only (structurally, via
 // the author-scoped POST upsert); changing status (the send-to-agent lifecycle)
-// and deleting are allowed for the author AND the project owner, and blocked for
+// is allowed for the author and the project owner. Deleting is author-only, blocking
 // any other member.
 
 let server: http.Server | null = null;
@@ -69,6 +69,7 @@ function asMember(memberId: string): { authorization: string } {
   const updated: string[] = [];
   const deleted: string[] = [];
   const created: string[] = [];
+  const localChanges: string[] = [];
   const productEvents: Array<{
     eventName: string;
     properties: Record<string, unknown>;
@@ -111,6 +112,7 @@ function asMember(memberId: string): { authorization: string } {
     onCommentCreated: (c) => { created.push(c.id); },
     onCommentUpdated: (c) => { updated.push(c.id); },
     onCommentDeleted: (c) => { deleted.push(c.id); },
+    onLocalCommentsChanged: (projectId) => { localChanges.push(projectId); },
     telemetry: {
       captureProductEvent: (_req: unknown, eventName: string, properties: Record<string, unknown>) => {
         productEvents.push({ eventName, properties });
@@ -186,12 +188,26 @@ function asMember(memberId: string): { authorization: string } {
     created,
     updated,
     deleted,
+    localChanges,
     productEvents,
     commentTarget,
   };
 }
 
 describe('preview comment permission gating', () => {
+  it('notifies project viewers after committed comment changes', async () => {
+    const api = await startServer();
+    const comment = await api.createComment(OWNER);
+    const path = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments/${comment.id}`;
+    expect(api.localChanges).toEqual([PROJECT]);
+    expect((await api.json(path, { method: 'PATCH', member: 'm-stranger', body: { status: 'resolved' } })).status).toBe(403);
+    expect(api.localChanges).toEqual([PROJECT]);
+    expect((await api.json(path, { method: 'PATCH', member: OWNER, body: { status: 'resolved' } })).status).toBe(200);
+    expect((await api.json(`${path}/reorder`, { method: 'PATCH', member: OWNER, body: { sortKey: 22 } })).status).toBe(200);
+    expect((await api.json(path, { method: 'DELETE', member: OWNER })).status).toBe(200);
+    expect(api.localChanges).toEqual([PROJECT, PROJECT, PROJECT, PROJECT]);
+  });
+
   it('classifies new comments as self or other and does not count edits', async () => {
     const api = await startServer();
     const ownComment = await api.createComment(OWNER, 'owner note');
@@ -233,7 +249,7 @@ describe('preview comment permission gating', () => {
     expect(api.productEvents).toHaveLength(2);
   });
 
-  it('legacy comments in a shared project are owner-only', async () => {
+  it('keeps shared comments without an author from being claimed or deleted', async () => {
     const api = await startServer();
     const legacy = upsertPreviewComment(
       api.db,
@@ -254,8 +270,13 @@ describe('preview comment permission gating', () => {
       `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments/${legacy!.id}`,
       { method: 'DELETE', member: OWNER },
     );
-    expect(ownerDelete.status).toBe(200);
-    expect(api.listComments()).toHaveLength(0);
+    expect(ownerDelete.status).toBe(403);
+    const ownerEdit = await api.json(
+      `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`,
+      { method: 'POST', member: OWNER, body: { id: legacy!.id, target: api.commentTarget, note: 'claimed' } },
+    );
+    expect(ownerEdit.status).toBe(403);
+    expect(api.listComments()).toHaveLength(1);
   });
 
   it('legacy comments in an unshared project keep single-user mutation behavior', async () => {
@@ -332,7 +353,7 @@ describe('preview comment permission gating', () => {
     expect(api.updated).toEqual([comment.id]);
   });
 
-  it('the project owner can change status on and delete another member\'s comment', async () => {
+  it('the project owner can change status on another member\'s comment and only the author can delete it', async () => {
     const api = await startServer();
     const comment = await api.createComment('m-author');
 
@@ -346,9 +367,49 @@ describe('preview comment permission gating', () => {
       `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments/${comment.id}`,
       { method: 'DELETE', member: OWNER },
     );
-    expect(del.status).toBe(200);
+    expect(del.status).toBe(403);
+    expect(api.deleted).toEqual([]);
+    const authorDelete = await api.json(
+      `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments/${comment.id}`,
+      { method: 'DELETE', member: 'm-author' },
+    );
+    expect(authorDelete.status).toBe(200);
     expect(api.deleted).toEqual([comment.id]);
     expect(api.listComments()).toHaveLength(0);
+  });
+
+  it('rejects image uploads on comments and replies and preserves existing attachments on text edits', async () => {
+    const api = await startServer();
+    const route = `/api/projects/${PROJECT}/conversations/${CONVERSATION}/comments`;
+    const attachments = [{ path: 'uploads/legacy.png', name: 'legacy.png' }];
+    const legacy = upsertPreviewComment(api.db, PROJECT, CONVERSATION, {
+      target: api.commentTarget,
+      note: '',
+      attachments,
+      authorMemberId: 'm-author',
+    })!;
+
+    for (const body of [
+      { note: 'New comment' },
+      { note: 'Reply', parentId: legacy.id },
+      { note: 'Edit', id: legacy.id },
+    ]) {
+      const response = await api.json(route, {
+        method: 'POST',
+        member: 'm-author',
+        body: { ...body, target: api.commentTarget, attachments },
+      });
+      expect(response.status).toBe(400);
+    }
+    expect(api.listComments()).toHaveLength(1);
+
+    const edit = await api.json(route, {
+      method: 'POST',
+      member: 'm-author',
+      body: { id: legacy.id, target: api.commentTarget, note: 'Edited text', attachments: [] },
+    });
+    expect(edit.status).toBe(200);
+    expect(edit.body.comment).toMatchObject({ id: legacy.id, note: 'Edited text', attachments });
   });
 
   it('POST is author-scoped: a second member commenting on the same element makes their own row', async () => {

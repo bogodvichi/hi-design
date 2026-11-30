@@ -1,0 +1,62 @@
+:global(.app) .emptyWelcome:global(.chat-empty-wrap) {
+  flex: 1 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 0;
+  text-align: center;
+}
+
+.emptyWelcomeContent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.emptyWelcomeMark {
+  display: block;
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+}
+
+.emptyWelcomeText {
+  margin: 0;
+  max-width: 100%;
+  color: var(--text-muted);
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.emptyWelcomeProjectName {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: baseline;
+  font-weight: 500;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+
+/* Center the transcript and composer within the same outer width. */
+.centered {
+  --chat-centered-content-width: 740px;
+}
+
+/* The same class follows the composer into its body portal. */
+.centered :global(.chat-log),
+.centered :global(.composer) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: calc(var(--chat-centered-content-width) + 2 * var(--project-composer-inset, 8px));
+  margin-inline: auto;
+}
+.developmentRequest {
+  width: 100%;
+  min-width: 0;
+}
+:global(.app) .developmentMessage:global(.msg.user) {
+  width: min(88%, 280px);
+}

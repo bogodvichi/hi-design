@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.confirmBtn { composes: primary from global; }
+
 .backdrop {
   position: fixed;
   inset: 0;
@@ -71,6 +74,18 @@
 /* --- Body --- */
 .body {
   padding: 20px 22px;
+}
+
+.formFields {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.formFields:disabled button {
+  cursor: not-allowed;
+  opacity: 0.5;
 }
 
 /* --- Category tabs --- */
@@ -249,6 +264,30 @@
   font-weight: 600;
 }
 
+.sourceHint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.sourceLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.publishedBadge {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
 /* --- Project picker --- */
 .pickerTabs {
   display: flex;
@@ -307,6 +346,10 @@
   border-radius: 8px;
   background: var(--color-bg-subtle, var(--bg-subtle));
   overflow: hidden;
+}
+
+.resourceBrowser {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .projectWorkspaceTree {
@@ -510,6 +553,11 @@
 
 .projectOptionSingle {
   grid-template-columns: 30px minmax(0, 1fr);
+}
+
+.resourceBrowser .projectOption:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 .projectOptionWithCover {
@@ -864,29 +912,8 @@
 }
 
 .confirmBtn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
   min-height: 36px;
-  padding: 0 18px;
-  border: 0;
   border-radius: 6px;
-  background: var(--text-strong);
-  color: var(--accent-contrast, #fff);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease-out, opacity 140ms ease-out;
-}
-
-.confirmBtn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong) 88%, #fff);
-}
-
-.confirmBtn:disabled {
-  opacity: 0.4;
-  cursor: default;
 }
 
 /* --- Placeholder for non-project tabs --- */

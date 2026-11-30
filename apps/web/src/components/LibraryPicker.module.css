@@ -65,29 +65,7 @@
 .kinds {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-}
-
-.chip {
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  font-size: 12px;
-  line-height: 1.4;
-  cursor: pointer;
-  transition: all 0.14s cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.chip:hover {
-  background: var(--bg-subtle);
-}
-
-.chipActive {
-  background: var(--text);
-  border-color: var(--text);
-  color: #fff;
+  gap: 4px;
 }
 
 .body {

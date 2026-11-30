@@ -1,3 +1,4 @@
+import { normalizePreviewCommentInteractionSteps, normalizePreviewCommentPageAnchor, type WorkspaceCollabContext } from '@open-design/contracts';
 import type {
   ChatCommentAttachment,
   ChatCommentSelectionKind,
@@ -26,6 +27,24 @@ export interface PreviewCommentSnapshot {
   memberCount?: number;
   podMembers?: PreviewCommentMember[];
   slideIndex?: number;
+}
+
+export function previewCommentAuthorId(
+  context: WorkspaceCollabContext | null | undefined,
+  fallbackMemberId?: string | null,
+): string | null {
+  return (context?.isSharedSpace ? context.collaboratorMemberId : null)
+    || context?.workspaceMemberId
+    || fallbackMemberId
+    || null;
+}
+
+export function isPreviewCommentAuthor(
+  comment: PreviewComment,
+  memberId: string | null,
+  shared: boolean,
+): boolean {
+  return comment.authorMemberId ? comment.authorMemberId === memberId : !shared;
 }
 
 export interface CommentOverlayBounds {
@@ -83,6 +102,8 @@ export function commentTargetDisplayName(
 export function targetFromSnapshot(snapshot: PreviewCommentSnapshot): PreviewCommentTarget {
   const podMembers = normalizeMembers(snapshot.podMembers);
   const position = normalizePosition(snapshot.position);
+  const interactionSteps = normalizePreviewCommentInteractionSteps(snapshot.position.interactionSteps);
+  if (interactionSteps) position.interactionSteps = interactionSteps;
   const hoverX = optionalFinite(snapshot.hoverPoint?.x);
   const hoverY = optionalFinite(snapshot.hoverPoint?.y);
   if (hoverX !== undefined && hoverY !== undefined) {
@@ -187,6 +208,9 @@ export function commentSnapshotOverlayEqual(
     && positionA.y === positionB.y
     && positionA.width === positionB.width
     && positionA.height === positionB.height
+    && positionA.pageId === positionB.pageId
+    && positionA.pagePoint?.x === positionB.pagePoint?.x
+    && positionA.pagePoint?.y === positionB.pagePoint?.y
     && (a.slideIndex ?? -1) === (b.slideIndex ?? -1)
   );
 }
@@ -245,10 +269,11 @@ export function liveSnapshotForComment(
   // The team-collab drift ladder lives in resolveCommentAnchor (opted into by the
   // collab UI) so this path is unchanged for existing single-user callers.
   const snapshot = snapshots.get(comment.elementId);
-  if (snapshot && snapshot.filePath === comment.filePath && isValidCommentOverlayPosition(snapshot.position)) {
+  if (snapshot && snapshot.filePath === comment.filePath && (!comment.position.pageId || snapshot.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(snapshot.position)) {
     return withSavedCommentHoverPoint(snapshot, comment);
   }
-  if (comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
+  if (comment.position.pageId) return null;
+  if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
     return ghostSnapshotFromComment(comment);
   }
   return null;
@@ -280,15 +305,16 @@ export function resolveCommentAnchor(
   currentVersion?: number,
 ): CommentAnchorResolution {
   const exact = snapshots.get(comment.elementId);
-  if (exact && exact.filePath === comment.filePath && isValidCommentOverlayPosition(exact.position)) {
+  if (exact && exact.filePath === comment.filePath && (!comment.position.pageId || exact.position.pageId === comment.position.pageId) && isValidCommentOverlayPosition(exact.position)) {
     return {
       state: anchoredOrReanchored(comment, currentVersion),
       snapshot: withSavedCommentHoverPoint(exact, comment),
     };
   }
-  if (comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
+  if (!comment.position.pageId && comment.elementId.startsWith('pin-') && isValidCommentOverlayPosition(comment.position)) {
     return { state: anchoredOrReanchored(comment, currentVersion), snapshot: ghostSnapshotFromComment(comment) };
   }
+  if (comment.position.pageId) return { state: 'lost', snapshot: null };
   const fuzzy = fuzzyFindSnapshot(comment, snapshots);
   if (fuzzy) {
     return { state: 'stale', snapshot: withSavedCommentHoverPoint(fuzzy, comment) };
@@ -450,38 +476,34 @@ export function commentsToAttachments(comments: PreviewComment[]): ChatCommentAt
   return comments.map((comment, index) => commentToAttachment(comment, index + 1));
 }
 
-/**
- * Provisional canvas pin number for a comment that has not been saved yet.
- *
- * Invariant: a new pin gets one past the HIGHEST pin number the daemon could
- * already have handed out for this file — mirroring its `MAX(pin_seq)+1`
- * assignment rule (`upsertPreviewComment` in apps/daemon/src/db.ts), which
- * scans every row for the project/file regardless of status — never
- * `count + 1`. Pin numbers are permanent: deleting a comment retires its
- * number, and a non-open comment (resolved / attached / applying /
- * needs_review / failed) keeps its row — and therefore its number — even
- * though the canvas renders no marker for it. Callers must therefore pass
- * the file's comments across ALL statuses, not just the open ones on screen.
- *
- * A comment without a server-assigned `pinSeq` yet (legacy row / test
- * fixture) contributes its creation rank (`index + 1` — callers pass
- * `comments` in creation order), matching the daemon's creation-ordered
- * `pin_seq` backfill for pre-`pin_seq` rows.
- */
-export function provisionalNextPinNumber(comments: readonly PreviewComment[]): number {
-  let highest = 0;
-  comments.forEach((comment, index) => {
-    const rendered = typeof comment.pinSeq === 'number' ? comment.pinSeq : index + 1;
-    if (rendered > highest) highest = rendered;
-  });
-  return highest + 1;
+export function countUnresolvedPreviewCommentThreads(comments: readonly PreviewComment[], filePath: string): number {
+  return comments.filter(comment =>
+    comment.filePath === filePath && !comment.parentId && comment.status !== 'resolved',
+  ).length;
+}
+
+/** Number root comments across the task, independently of the relay sequence and display order. */
+export function taskCommentPinNumbers(comments: readonly PreviewComment[]): ReadonlyMap<string, number> {
+  const roots = comments.filter((comment) => !comment.parentId).sort((a, b) =>
+    (a.createdAt - b.createdAt) || a.id.localeCompare(b.id),
+  );
+  const numbers = new Map<string, number>();
+  for (const comment of roots) {
+    if (typeof comment.taskPinNumber === 'number') numbers.set(comment.id, comment.taskPinNumber);
+  }
+  let next = 1;
+  const assigned = new Set(numbers.values());
+  for (const comment of roots) {
+    if (numbers.has(comment.id)) continue;
+    while (assigned.has(next)) next += 1;
+    numbers.set(comment.id, next++);
+  }
+  return numbers;
 }
 
 export function buildBoardCommentAttachments(input: {
   target: PreviewCommentTarget;
   notes: string[];
-  includeImageOnly?: boolean;
-  imageAttachmentCount?: number;
 }): ChatCommentAttachment[] {
   const podMembers = normalizeMembers(input.target.podMembers);
   const selectionKind = input.target.selectionKind === 'pod' ? 'pod' : 'element';
@@ -496,31 +518,24 @@ export function buildBoardCommentAttachments(input: {
   const notes = input.notes
     .map((note) => note.trim())
     .filter(Boolean);
-  const comments = notes.length > 0
-    ? notes
-    : input.includeImageOnly
-      ? [imageOnlyCommentFallback(input.imageAttachmentCount ?? 0)]
-      : [];
-  return comments
-    .filter(Boolean)
-    .map((note, index) => ({
-      id: `${input.target.elementId}-board-${index + 1}`,
-      order: index + 1,
-      filePath: input.target.filePath,
-      elementId: input.target.elementId,
-      selector: input.target.selector,
-      label: input.target.label,
-      comment: note,
-      currentText: trimContextText(input.target.text),
-      pagePosition: normalizePosition(input.target.position),
-      htmlHint: trimHtmlHint(input.target.htmlHint),
-      style: normalizeStyle(input.target.style),
-      selectionKind,
-      memberCount,
-      podMembers: podMembers.length > 0 ? podMembers : undefined,
-      ...(typeof input.target.slideIndex === 'number' ? { slideIndex: input.target.slideIndex } : {}),
-      source: 'board-batch',
-    }));
+  return notes.map((note, index) => ({
+    id: `${input.target.elementId}-board-${index + 1}`,
+    order: index + 1,
+    filePath: input.target.filePath,
+    elementId: input.target.elementId,
+    selector: input.target.selector,
+    label: input.target.label,
+    comment: note,
+    currentText: trimContextText(input.target.text),
+    pagePosition: normalizePosition(input.target.position),
+    htmlHint: trimHtmlHint(input.target.htmlHint),
+    style: normalizeStyle(input.target.style),
+    selectionKind,
+    memberCount,
+    podMembers: podMembers.length > 0 ? podMembers : undefined,
+    ...(typeof input.target.slideIndex === 'number' ? { slideIndex: input.target.slideIndex } : {}),
+    source: 'board-batch',
+  }));
 }
 
 export function buildVisualAnnotationAttachment(input: VisualAnnotationAttachmentInput): ChatCommentAttachment {
@@ -732,6 +747,7 @@ function normalizePosition(input: PreviewComment['position']): PreviewComment['p
     y: finite(input?.y),
     width: finite(input?.width),
     height: finite(input?.height),
+    ...normalizePreviewCommentPageAnchor(input),
   };
   const mx = optionalFinite(input?.mx);
   const my = optionalFinite(input?.my);

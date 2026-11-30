@@ -27,6 +27,18 @@ import {
 } from '../../src/runtimes/run-artifacts.js';
 
 let nextId = 0;
+
+it('does not promote process screenshots, test pages or copied design notes into deliverables', () => {
+  const events = [
+    ...pair('Write', '.od-process/run-1/screenshot.png'),
+    ...pair('Write', '.od-process/run-1/preview/test.html'),
+    ...pair('Write', '.od-process/run-1/DESIGN.md'),
+  ];
+  expect(countNewArtifacts(events)).toBe(0);
+  expect(countDesignSystemPreviewModules(events)).toBe(0);
+  expect(didRunCreateDesignSystemFile(events)).toBe(false);
+  expect(countNewArtifacts([...events, ...pair('Write', 'index.html')])).toBe(1);
+});
 function freshId(prefix = 'tool'): string {
   nextId += 1;
   return `${prefix}-${nextId}`;

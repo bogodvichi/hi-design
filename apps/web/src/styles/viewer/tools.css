@@ -41,19 +41,6 @@
   background: none;
   color: var(--text-muted);
 }
-.op-open {
-  font-size: 12px;
-  padding: 2px 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: none;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.op-open:hover {
-  background: var(--bg-fill-tertiary);
-  color: var(--text);
-}
 
 .produced-files {
   margin-top: 6px;

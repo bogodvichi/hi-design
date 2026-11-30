@@ -1,0 +1,109 @@
+.notificationCard {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.feedback {
+  flex: 1 1 200px;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+button.actionButton {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  gap: var(--spacing-6, 6px);
+  border-radius: var(--radius-pill);
+}
+
+.notificationActions {
+  justify-content: flex-start;
+}
+
+.privacyCards:global(.settings-privacy-toggles) {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.toggleCard:global([data-configuration-card]) :global(.toggle-row) {
+  height: auto;
+  min-height: 36px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.toggleCard :global(.toggle-row-label) {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.5;
+}
+
+.toggleCard :global(.toggle-row-text) {
+  gap: 4px;
+}
+
+/* Match the Memory switch, including its brand-green selected state. */
+.toggleCard :global(.toggle-row-switch) {
+  width: 36px;
+  height: 20px;
+  background: var(--border);
+}
+
+.toggleCard :global(.toggle-row-switch)::after {
+  top: 3px;
+  left: 3px;
+}
+
+.toggleCard:global([data-configuration-card]) :global(.toggle-row.on .toggle-row-switch) {
+  background: var(--brand);
+}
+
+.toggleCard:global([data-configuration-card]) :global(.toggle-row.on .toggle-row-switch)::after {
+  transform: translateX(16px);
+}
+
+div.locationCard:global(.project-location-card),
+div.locationCard:global(.project-location-edit) {
+  padding: 16px;
+  border: 0;
+  border-radius: var(--configuration-card-radius);
+  background: var(--configuration-card-background);
+}
+
+.locationCard strong {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.5;
+}
+
+.identityCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.identityCard :global(.hint) {
+  margin: 0;
+}
+
+.identityCard .identityValue {
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  color: var(--text-strong);
+}

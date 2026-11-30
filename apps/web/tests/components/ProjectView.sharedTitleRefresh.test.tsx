@@ -931,14 +931,14 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
     expect(onProjectChangeMock).not.toHaveBeenCalled();
   });
 
-  it('does not propagate a newer placeholder over the catalog title after metadata invalidation', async () => {
+  it.each(['共享任务', '共享项目'])('does not propagate the %s placeholder over the catalog title after metadata invalidation', async (placeholderName) => {
     const catalogProject = {
       ...project,
       name: 'Q3 Marketing Site',
     };
     mockedGetProject.mockResolvedValue({
       ...project,
-      name: '共享项目',
+      name: placeholderName,
       updatedAt: 999,
     });
 
@@ -964,6 +964,25 @@ describe('ProjectView shared-project title refresh on project-metadata-changed',
       name: 'Q3 Marketing Site',
       updatedAt: 2,
     }).name).toBe('Q3 Marketing Site');
+  });
+
+  it('keeps the opened card name when local detail has the same timestamp', () => {
+    const openedProject = { ...project, name: '共享给一只猪23' };
+    const localDetail = { ...project, name: '共享给一只猪' };
+
+    expect(reconcileProjectDetail(openedProject, localDetail).name)
+      .toBe(openedProject.name);
+  });
+
+  it('still accepts a newer detail name after opening a named card', () => {
+    const openedProject = { ...project, name: '共享给一只猪23' };
+    const freshDetail = {
+      ...openedProject,
+      name: '共享给一只猪24',
+      updatedAt: openedProject.updatedAt + 1,
+    };
+
+    expect(reconcileProjectDetail(openedProject, freshDetail)).toBe(freshDetail);
   });
 
   it('does not let a newer local placeholder cover the catalog title', () => {

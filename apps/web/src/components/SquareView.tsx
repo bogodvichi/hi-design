@@ -6,7 +6,7 @@ import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 // Reached from the nav rail's "Hi广场" item under Community. Mirrors
 // PersonalAllView's layout (header + subtitle + type tabs + content
 // panel) and reuses TeamSpaceView.module.css so the surface stays
-// visually consistent across scope pages. Tabs: 项目 / Skill / MCP / 工具.
+// visually consistent across scope pages. Tabs: 模板 / Skill / MCP / 工具.
 
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
@@ -24,13 +24,14 @@ import type { PublishToolSelection } from './PublishDialog';
 import type { PublishMcpSelection } from './PublishDialog';
 import type { PublishSkillSelection } from './PublishDialog';
 import { CloudSkillList } from './CloudSkillList';
+import { CommunityResourceMigration } from './CommunityResourceMigration';
 import { CloudMcpList } from './CloudMcpList';
 import { CloudToolList } from './CloudToolList';
 import { CommunityResourceStats } from './CommunityResourceStats';
 import { communityOriginProjectId, communityOriginProjectName, projectFallbackVisual } from './project-cover';
-import type { MarketplacePluginEntry, ProjectPublishCommunityResponse } from '@open-design/contracts';
+import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort, type MarketplacePluginEntry, type ProjectPublishCommunityResponse } from '@open-design/contracts';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
-import { readWorkspaceDirectoryForCurrentGeneration } from '../collab/useWorkspaceContext';
+import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { Icon, type IconName } from './Icon';
 import { CenteredLoader } from './Loading';
@@ -56,6 +57,10 @@ import {
 } from './home-hero/plugin-authoring';
 import styles from './TeamSpaceView.module.css';
 import publishStyles from './MyPublishes.module.css';
+import { CommunityRangeFilter } from './community/CommunityRangeFilter';
+import { CommunitySortFilter } from './community/CommunitySortFilter';
+import communityStyles from './community/CommunityScope.module.css';
+import { publicationDepartmentFromUserInfo } from '../utils/community-publication-scope';
 
 export type ProjectPublicationStatus = 'published' | 'unpublished';
 /** Frontend view model; the owner-list adapter will supply unpublished records. */
@@ -87,7 +92,7 @@ interface TabDef {
 const TABS: TabDef[] = [
   { id: 'projects', icon: 'folder', labelKey: 'squareScope.tabProjects' },
   { id: 'skill', icon: 'sparkles', labelKey: 'squareScope.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'squareScope.tabMcp' },
+  { id: 'mcp', icon: 'link', labelKey: 'squareScope.tabMcp' },
   { id: 'tool', icon: 'puzzle', labelKey: 'squareScope.tabTool' },
 ];
 const COMMUNITY_SKILL_PROVIDERS = 'all';
@@ -126,7 +131,7 @@ async function publishResponseError(response: Response, fallback: string): Promi
     && response.status === 404
     && (errorCode === 'FILE_NOT_FOUND' || /file not found|enoent|no such file/i.test(errorMessage))
   ) {
-    return new Error('项目暂无可发布内容，请先完成项目内容后再发布。');
+    return new Error('模板暂无可发布内容，请先完成模板内容后再发布。');
   }
 
   return new Error(
@@ -270,7 +275,7 @@ function PublicationStatusFilter({ value, onChange }: {
   );
 }
 
-function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publicationFilter, projectItems, workspaceMemberId, statsWorkspaceId, statsWorkspaceMemberId, statsWorkspaceType, searchQuery = '', pendingPublishedProject, onPendingPublishedProjectVisible }: {
+function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publicationFilter, projectItems, workspaceMemberId, statsWorkspaceId, statsWorkspaceMemberId, statsWorkspaceType, searchQuery = '', sort = null, pendingPublishedProject, onPendingPublishedProjectVisible }: {
   refreshKey: number;
   onRefresh: () => void;
   username?: string | null;
@@ -282,6 +287,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
   statsWorkspaceMemberId?: string | null;
   statsWorkspaceType?: string | null;
   searchQuery?: string;
+  sort?: CommunitySkillSort | null;
   pendingPublishedProject?: PendingPublishedProject | null;
   onPendingPublishedProjectVisible?: (project: PendingPublishedProject) => void;
 }) {
@@ -497,7 +503,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
             : raw === 'SSO session is required to delete a community plugin'
               ? (locale.startsWith('zh') ? '删除失败：登录状态已失效，请重新登录后再试。' : 'Delete failed: your sign-in session has expired. Please sign in again.')
               : raw === 'not authorized to delete this plugin'
-                ? (locale.startsWith('zh') ? '删除失败：只能删除自己发布的项目。' : 'Delete failed: you can only delete projects you published.')
+                ? (locale.startsWith('zh') ? '删除失败：只能删除自己发布的模板。' : 'Delete failed: you can only delete templates you published.')
                 : (locale.startsWith('zh') ? '删除失败，请稍后重试。' : 'Delete failed. Please try again.');
         setActionError(message);
         return;
@@ -560,14 +566,21 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
       ], searchQuery))
     : visibleItems;
 
-  if (searchedItems.length === 0) {
+  const sortedItems = sort ? sortCommunityResources(searchedItems.map((item) => ({
+    ...item,
+    peopleCount: marketplaceMetric(item.entry, 'previewUserCount'),
+    actionCount: marketplaceMetric(item.entry, 'reuseCount', 'remixCount', 'actionCount'),
+    updatedAt: marketplaceUpdatedAt(item.entry),
+  })), sort) : searchedItems;
+
+  if (sortedItems.length === 0) {
     return <PageEmptyState />;
   }
 
   return (
     <>
       <div className="recent-projects__row recent-projects__row--grid" data-testid="square-projects-grid">
-      {searchedItems.map(({ entry, publicationStatus }) => {
+      {sortedItems.map(({ entry, publicationStatus }) => {
         const title = entry.title ?? entry.name;
         const rawPublisherDisplayName = entry.publisher?.displayName;
         const publisherName = typeof rawPublisherDisplayName === 'string'
@@ -1064,33 +1077,17 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
   const [publishOpen, setPublishOpen] = useState(false);
   const [publicationFilter, setPublicationFilter] = useState<PublicationFilter>('all');
   const [communitySearchQuery, setCommunitySearchQuery] = useState('');
+  const [resourceRange, setResourceRange] = useState('all');
+  const [resourceSort, setResourceSort] = useState<CommunitySkillSort | null>(null);
+  const department = publicationDepartmentFromUserInfo(getStoredUserInfo());
+  const isDepartmentRange = resourceRange.startsWith('department:');
   const [skillCategoryControlsEl, setSkillCategoryControlsEl] = useState<HTMLElement | null>(null);
 
-  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
-  const [workspaceMemberId, setWorkspaceMemberId] = useState<string | null>(null);
-  const [workspaceType, setWorkspaceType] = useState<string | null>(null);
-  const [workspaceLoading, setWorkspaceLoading] = useState(true);
+  const { context: communityContext, loading: workspaceLoading } = useCommunityWorkspaceContext();
+  const workspaceId = communityContext?.workspaceId ?? null;
+  const workspaceMemberId = communityContext?.workspaceMemberId ?? null;
+  const workspaceType = communityContext?.workspaceType ?? null;
   const [selfSharedSpaceMemberId, setSelfSharedSpaceMemberId] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const body = await readWorkspaceDirectoryForCurrentGeneration();
-        if (cancelled) return;
-        const workspace = body.items?.find((item) => item.workspaceId === body.activeWorkspaceId)
-          ?? body.items?.find((item) => item.isDefaultTeam === true);
-        setWorkspaceId(workspace?.workspaceId ?? null);
-        setWorkspaceMemberId(workspace?.workspaceMemberId ?? null);
-        setWorkspaceType(workspace?.workspaceType ?? null);
-      } catch {
-        // leave workspaceId null
-      } finally {
-        if (!cancelled) setWorkspaceLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, []);
 
   useEffect(() => {
     if (!myUsername) {
@@ -1190,7 +1187,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                       const response = await fetch('/api/workspace/mcp/cloud/' + encodeURIComponent(selection.resourceId) + '/publish', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', ...workspaceProjectHeaders(selection.workspaceContext) },
-                        body: JSON.stringify({ description: selection.description, ...(selection.logoKey ? { logoKey: selection.logoKey } : {}) }),
+                        body: JSON.stringify({ publicationScope: selection.publicationScope, description: selection.description, ...(selection.logoKey ? { logoKey: selection.logoKey } : {}) }),
                       });
                       if (!response.ok) throw await publishResponseError(response, 'MCP publish failed');
                     } else {
@@ -1221,7 +1218,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                     const response = await fetch('/api/workspace/mcp/cloud', {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json', ...headers },
-                      body: JSON.stringify({ template, scope: 'public' }),
+                      body: JSON.stringify({ template, scope: selection.publicationScope ?? 'public' }),
                     });
                     if (!response.ok) throw await publishResponseError(response, 'MCP publish failed');
                     }
@@ -1231,12 +1228,12 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                      const result = await uploadSkillToCloud(
                        selection.upload,
                        selection.workspaceContext,
-                       'public',
+                       selection.publicationScope ?? 'public',
                        selection.category,
                        selection.logoKey,
                      );
                      if ('error' in result) {
-                       throw new Error(result.error.message || 'Skill publish failed');
+                       throw Object.assign(new Error(result.error.message || 'Skill publish failed'), result.error);
                      }
                    }
                   window.dispatchEvent(new CustomEvent('personal:skill-refresh'));
@@ -1272,8 +1269,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
         </div>
       </header>
 
-      <div className={isMyPublishes ? publishStyles.toolbar : undefined}>
-      <div className={`${styles.typeTabs} ${isMyPublishes ? publishStyles.tabs : ''}`} role="tablist">
+      <div className={communityStyles.toolbar}>
+      <div className={`${styles.typeTabs} ${communityStyles.tabs}`} role="tablist">
         {TABS.map((tab) => (
           <button
             key={tab.id}
@@ -1293,9 +1290,21 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             <span>{t(tab.labelKey)}</span>
           </button>
         ))}
-        {!isMyPublishes ? (
-          <div className="recent-projects__controls">
-            <div className="recent-projects__search">
+      </div>
+          <div className={`recent-projects__controls ${communityStyles.controls}`} data-testid="community-resource-filters">
+            <div className={communityStyles.filterChoices}>
+              {isMyPublishes && activeTab === 'projects' ? (
+                <PublicationStatusFilter value={publicationFilter} onChange={setPublicationFilter} />
+              ) : null}
+              {activeTab === 'skill' || activeTab === 'mcp' ? (
+                <CommunityRangeFilter department={department} value={resourceRange} onChange={setResourceRange} />
+              ) : null}
+              {activeTab === 'skill' ? (
+                <span ref={setSkillCategoryControlsEl} style={{ display: 'contents' }} />
+              ) : null}
+              {activeTab !== 'skill' ? <CommunitySortFilter value={resourceSort} onChange={setResourceSort} /> : null}
+            </div>
+            <div className={`recent-projects__search ${communityStyles.search}`}>
               <Icon name="search" size={14} aria-hidden />
               <input
                 type="search"
@@ -1315,18 +1324,10 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
                 </button>
               ) : null}
             </div>
-            {activeTab === 'skill' ? (
-              <span ref={setSkillCategoryControlsEl} style={{ display: 'contents' }} />
-            ) : null}
           </div>
-        ) : null}
       </div>
 
-      {isMyPublishes && activeTab === 'projects' ? (
-        <PublicationStatusFilter value={publicationFilter} onChange={setPublicationFilter} />
-      ) : null}
-      </div>
-
+      {(activeTab === 'skill' || activeTab === 'mcp') && <CommunityResourceMigration />}
       <div className={styles.content} role="tabpanel">
       {activeTab === 'projects' ? (
         <ProjectsPanel
@@ -1340,7 +1341,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           statsWorkspaceId={workspaceId}
           statsWorkspaceMemberId={workspaceMemberId}
           statsWorkspaceType={workspaceType}
-          searchQuery={!isMyPublishes ? communitySearchQuery : ''}
+          searchQuery={communitySearchQuery}
+          sort={resourceSort}
           pendingPublishedProject={pendingPublishedProject}
           onPendingPublishedProjectVisible={handlePendingPublishedProjectVisible}
         />
@@ -1352,19 +1354,20 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             ownerMemberId={isMyPublishes ? workspaceMemberId : null}
             sourceProvider={isMyPublishes ? null : COMMUNITY_SKILL_PROVIDERS}
             mode="square"
-            scope="public"
-            controlsPortalTarget={!isMyPublishes ? skillCategoryControlsEl : null}
-            externalSearchQuery={!isMyPublishes ? communitySearchQuery : undefined}
+            scope="community"
+            communityRange={isDepartmentRange ? 'department' : 'all'}
+            controlsPortalTarget={skillCategoryControlsEl}
+            externalSearchQuery={communitySearchQuery}
           />
      ) : activeTab === 'mcp' ? (
-         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={!isMyPublishes ? communitySearchQuery : ''} />
+         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="community" communityRange={isDepartmentRange ? 'department' : 'all'} searchQuery={communitySearchQuery} sort={resourceSort} />
      ) : activeTab === 'tool' ? (
        workspaceLoading ? (
          <div className={styles.folderEmpty}>
            <CenteredLoader label={t('personalScope.cloudToolLoading')} />
          </div>
        ) : (
-         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={!isMyPublishes ? communitySearchQuery : ''} />
+         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={communitySearchQuery} sort={resourceSort} />
        )
      ) : (
           <PlaceholderPanel

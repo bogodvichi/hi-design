@@ -200,6 +200,13 @@ export interface RegisterCollabContextRoutesDeps {
    * must never be collapsed into a confirmed empty membership list.
    */
   fetchWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
+  /** Latest live local task activity, keyed by Workspace id. */
+  readWorkspaceActivity?: () => Map<string, number>;
+  /**
+   * Fresh directory read for user-initiated activation. The new workspace can
+   * be committed upstream after the shared display lease was settled.
+   */
+  fetchFreshWorkspaceDirectory?: () => Promise<WorkspaceDirectoryFetchResult>;
   /**
    * Force-refresh the membership authority after an invite continuation is
    * consumed. The consume mutates B before the daemon's settled directory
@@ -367,6 +374,8 @@ export function registerCollabContextRoutes(app: Express, deps: RegisterCollabCo
       ok: true,
       items: await listWorkspaceDirectory(),
     }));
+  const fetchFreshWorkspaceDirectory =
+    deps.fetchFreshWorkspaceDirectory ?? fetchWorkspaceDirectory;
   const sendWorkspaceVerificationFailure = (
     res: Response,
     verified: Exclude<
@@ -557,10 +566,27 @@ export function registerCollabContextRoutes(app: Express, deps: RegisterCollabCo
         retryable: true,
       });
     }
-    const items = directory.items;
+    const localActivity = deps.readWorkspaceActivity?.() ?? new Map<string, number>();
+    const items = directory.items.map((item) => {
+      const upstreamUpdatedAt =
+        typeof item.updatedAt === 'number'
+        && Number.isFinite(item.updatedAt)
+        && item.updatedAt > 0
+          ? item.updatedAt
+          : 0;
+      const localUpdatedAt = localActivity.get(item.workspaceId);
+      const updatedAt = Math.max(
+        upstreamUpdatedAt,
+        typeof localUpdatedAt === 'number' && Number.isFinite(localUpdatedAt)
+          ? localUpdatedAt
+          : 0,
+      );
+      return updatedAt > 0 ? { ...item, updatedAt } : item;
+    });
+    const enrichedDirectory: WorkspaceDirectoryFetchResult = { ...directory, items };
     const claimed = await verifyWorkspaceRequestContext({
       req,
-      fetchWorkspaceDirectory: async () => directory,
+      fetchWorkspaceDirectory: async () => enrichedDirectory,
       configuredEnv: configuredEnv(),
     });
     const savedWorkspaceId = deps.activeWorkspace?.get()?.trim() || null;
@@ -595,7 +621,7 @@ export function registerCollabContextRoutes(app: Express, deps: RegisterCollabCo
       return res.status(400).json({ error: 'missing_workspace_member_id' });
     }
 
-    const directoryResult = await fetchWorkspaceDirectory().catch(
+    const directoryResult = await fetchFreshWorkspaceDirectory().catch(
       (): WorkspaceDirectoryFetchResult => ({ ok: false, items: [] }),
     );
     if (!directoryResult.ok) {

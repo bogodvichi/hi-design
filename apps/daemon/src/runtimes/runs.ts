@@ -2,7 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { strategyTaskProvesDelivery, todoSnapshotHasUnfinishedWork } from '@open-design/contracts';
+import {
+  observeFileWriteAttempt,
+  observeToolPermissionDenied,
+  strategyTaskProvesDelivery,
+  todoSnapshotHasUnfinishedWork,
+  type FileWriteAttempt,
+} from '@open-design/contracts';
 import { normalizeMediaExecutionPolicyForRun } from '../media/policy.js';
 import {
   normalizeRunToolBundleForRun,
@@ -830,6 +836,7 @@ export function createChatRunService({
           ? meta.strategyRolloutDecision
           : null,
       agentId: typeof meta.agentId === 'string' && meta.agentId ? meta.agentId : null,
+      assistantAgentName: typeof meta.assistantAgentName === 'string' ? meta.assistantAgentName : null,
       agentTransport: typeof meta.agentTransport === 'string' && meta.agentTransport ? meta.agentTransport : null,
       agentTransportRequested:
         typeof meta.agentTransportRequested === 'string' && meta.agentTransportRequested
@@ -928,13 +935,12 @@ export function createChatRunService({
       // derived from run.events by summarizeRunDiagnosticsForAnalytics.)
       stdinBackpressure: false,
       lastAgentActivityAt: now,
-      // Work-completeness signals (#1247 / #1060), folded from agent events by
-      // captureRunWorkCompletenessSignals (server.ts). `lastTodoSnapshot` is the
-      // most recent TodoWrite `todos` array; `truncatedMidTurn` records a
-      // max_tokens cut-off. At terminal time finish() derives
-      // `endedWithUnfinishedWork` from them via the canonical predicate.
+      // Fold completeness signals as agent events arrive so a long run can
+      // still report them at finish after old events leave the replay buffer.
       lastTodoSnapshot: null,
       truncatedMidTurn: false,
+      latestFileWrite: null as FileWriteAttempt | null,
+      latestToolPermissionDenied: false,
       endedWithUnfinishedWork: false,
       artifactCount: undefined as number | undefined,
       artifactPaths: undefined as string[] | undefined,
@@ -1134,6 +1140,8 @@ export function createChatRunService({
     run.deliverableValidation = undefined;
     run.deliverableEntryFile = undefined;
     run.deliverableArtifactKind = undefined;
+    run.latestFileWrite = null;
+    run.latestToolPermissionDenied = false;
     run.endedWithUnfinishedWork = false;
     run.child = null;
     run.acpSession = null;
@@ -1208,6 +1216,10 @@ export function createChatRunService({
     }
     const id = run.nextEventId++;
     const record = { id, event, data, timestamp: Date.now() };
+    if (event === 'agent') {
+      run.latestFileWrite = observeFileWriteAttempt(run.latestFileWrite, data);
+      run.latestToolPermissionDenied = observeToolPermissionDenied(run.latestToolPermissionDenied, data);
+    }
     // Fold committed side effects BEFORE the ring buffer can drop this record,
     // so the finalization-time verdict survives truncation of run.events.
     if (onEventEmitted) {
@@ -1323,8 +1335,8 @@ export function createChatRunService({
     // from the signals the agent-event handler folded onto the run. Uses the
     // canonical predicate so it can never diverge from the web chat footer
     // (#1247 / #1060). A truncated turn (max_tokens) counts as unfinished even
-    // if the last TodoWrite looked done. Absence of any TodoWrite snapshot keeps
-    // the flag false, so a text-only answer stays "Completed".
+    // if the last TodoWrite looked done. A failed final file mutation is also
+    // evidence of unfinished work when the run has no delivered artifacts.
     //
     // A settled strategy verdict outranks the TodoWrite narration: the task
     // reaches `completed` only once the deliverable was verified on disk, and
@@ -1334,7 +1346,11 @@ export function createChatRunService({
     run.endedWithUnfinishedWork =
       Boolean(run.truncatedMidTurn)
       || (!strategyTaskProvesDelivery(run.strategyTask)
-        && todoSnapshotHasUnfinishedWork(run.lastTodoSnapshot));
+        && (
+          todoSnapshotHasUnfinishedWork(run.lastTodoSnapshot)
+          || (run.latestFileWrite?.failed === true && (run.artifactCount ?? 0) === 0)
+          || (run.latestToolPermissionDenied && (run.artifactCount ?? 0) === 0)
+        ));
     // Release run-scoped resources the starter registered (e.g. the minted
     // tool-token grant + agent event-sink entries). This runs on EVERY
     // terminal path — including a startup throw that never reached the child

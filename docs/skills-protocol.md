@@ -148,6 +148,18 @@ agents, including filesystems where symlink or cross-device rename semantics
 differ. A local library installation may itself be represented by a managed
 link, but that storage detail is separate from per-run staging.
 
+For active Skill runs, the daemon also advertises on-demand runtime acquisition
+through `od files acquire-dependency --prompt-file <path|-> --json`. The request
+contains `{source, files}`: an immutable supported source and an explicit set of
+runtime paths. The generator references the returned `dependency.root` directly
+under `.od-resources/`; editable business code remains in ordinary task files.
+This is a platform capability, with no extra Skill authoring requirement or user
+resource setup. Reading a reference document does not acquire every linked file.
+The task/account grant and independent source permission are checked by the
+daemon. Current enterprise Git support covers public repositories on approved
+enterprise origins; private identity exchange is not established. Missing access
+or a fixed version must not trigger a latest-version or local-Git fallback.
+
 ## 4. Registry modes
 
 The daemon normalizes `od.mode` to one of seven values. These values classify both functional skills and design-template bundles; they are not the same thing as the six New Project tabs described in [`modes.md`](modes.md).
@@ -265,6 +277,18 @@ explicitly listed in `craft/FUTURE_SECTIONS.md`. See
 The split keeps DESIGN.md authors free of universal-craft duplication and keeps craft authors free of brand-specific drift.
 
 ## 6. Skill inspection and distribution
+
+### Preview and compiled delivery
+
+Frontend preview and delivery steps, including steps inside a selected or dynamically loaded Skill, follow the platform's per-run development contract. The Skill retains its generation workflow and build tooling. The Agent checks existing services, outputs and mock/offline modes first, reuses suitable results, and keeps any added mocks in removable configuration/adapter files.
+
+Use `od dev-tools status --json` to inspect the current conversation. Agent runtimes provide the exact task, conversation, Run and requesting workspace context through `OD_DEVTOOLS_CONTEXT`; this is an integration input, not a data-root setting. Explicit `--task`, `--conversation`, workspace flags and `--run-id` remain available for scripts.
+
+- `start --config-file <path|->` starts a daemon-owned preview process tree. `attach-preview --url <local-http-url>` registers a separately started service without acquiring process ownership; it supports open/disconnect, not stop/restart of the external process.
+- After preparing source, mock configuration and documentation, call `begin-build --file <output.html> --source-file <entry>`. Compile or verify the existing output, then call `build-complete --build-id <returned-id> --file <output.html> --source-file <entry>`. Report failure with `build-failed`. Changed inputs invalidate the attempt; changed registered source/output invalidates delivery. Tool-initiated attempts can pass their existing `--build-id` to `begin-build`.
+- `use-build` associates an already verified current compiled result with this Run. Existing output paths are preserved. Ordinary Vite/application builds and `od-build.json` receipts establish application-preview capabilities; offline HTML delivery additionally requires a validated independent HTML. File presence and timestamps alone do not establish source compatibility.
+
+The daemon attaches verified URLs and compiled-file records to the originating assistant message. Chat shows these beside the normal model reply as result actions; share/review continue to resolve validated compiled versions.
 
 ```sh
 od skills list

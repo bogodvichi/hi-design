@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder';
+import { isContextSizeError, isOpenCodeHandoffSummary, isRequestBodySizeError } from '@open-design/contracts';
 import {
   createOpenCodeRootTaskEvidenceCollector,
   type OpenCodeTaskTerminalCandidate,
@@ -8,11 +10,22 @@ type StreamEvent = Record<string, unknown>;
 type StreamEventHandler = (event: StreamEvent) => void;
 type ParserKind = string;
 
+type OpenCodeSizeRecovery = {
+  pending?: { message: string; raw: string; limit: 'request' | 'context' } | undefined;
+  fatal: boolean;
+  step?: { messageId: string; hasAnswer: boolean; stopped: boolean } | undefined;
+};
+
 type ParserState = {
   cursorTextSoFar: string;
   cursorTurnStart: number;
   openCodeToolUses: Set<string>;
   openCodeToolResults: Set<string>;
+  openCodeRootSessionId?: string;
+  openCodeActiveMessageId?: string;
+  openCodeCompactionIds: Set<string>;
+  pendingOpenCodeCompactions: JsonObject[];
+  openCodeSizeRecovery?: OpenCodeSizeRecovery;
   codexToolUses: Set<string>;
   codexErrorEmitted: boolean;
   codexPreviousEventWasAgentMessage: boolean;
@@ -202,9 +215,43 @@ function openCodeToolResult(
   return { content: stringifyContent(contentSource), isError };
 }
 
+function flushOpenCodeCompactions(onEvent: StreamEventHandler, state: ParserState): void {
+  for (const update of state.pendingOpenCodeCompactions.splice(0)) {
+    handleOpenCodeEvent(update, onEvent, state);
+  }
+}
+
 function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: ParserState): boolean {
   if (!isRecord(obj)) return false;
   const part = isRecord(obj.part) ? obj.part : {};
+
+  if (obj.type === 'od_vision_checkpoint') {
+    if (obj.sessionID === state.openCodeRootSessionId && typeof obj.retiredImages === 'number') {
+      onEvent({ type: 'diagnostic', name: 'opencode_vision_checkpoint', retiredImages: obj.retiredImages });
+    }
+    return true;
+  }
+
+  if (obj.type === 'od_context_compaction') {
+    if (typeof obj.id !== 'string' || typeof obj.sessionID !== 'string') return true;
+    if (state.openCodeRootSessionId && obj.sessionID !== state.openCodeRootSessionId) return true;
+    // The in-process observer can write before the CLI has printed the
+    // preceding tool result. Keep that tool ahead of the compaction node.
+    if (!state.openCodeRootSessionId ||
+      (state.openCodeActiveMessageId && state.openCodeActiveMessageId !== obj.id)) {
+      state.pendingOpenCodeCompactions.push(obj);
+      return true;
+    }
+    if (obj.phase === 'started' || obj.phase === 'failed' ||
+      (obj.phase === 'completed' && typeof obj.summary === 'string')) {
+      state.openCodeCompactionIds.add(obj.id);
+      onEvent({
+        type: 'context_compaction', id: obj.id, phase: obj.phase,
+        ...(obj.phase === 'completed' ? { summary: obj.summary } : {}),
+      });
+    }
+    return true;
+  }
 
   if (obj.type === 'step_start') {
     // `sessionID` is OpenCode's own session handle (capture-style resume).
@@ -217,10 +264,31 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
         ? obj.sessionID
         : null;
     onEvent({ type: 'status', label: 'running', sessionId });
+    if (sessionId && (!state.openCodeRootSessionId || sessionId === state.openCodeRootSessionId)) {
+      state.openCodeRootSessionId ??= sessionId;
+      delete state.openCodeActiveMessageId;
+      flushOpenCodeCompactions(onEvent, state);
+      if (typeof part.messageID === 'string') state.openCodeActiveMessageId = part.messageID;
+      const recovery = state.openCodeSizeRecovery;
+      if (recovery?.pending) {
+        recovery.step = typeof part.messageID === 'string'
+          ? { messageId: part.messageID, hasAnswer: false, stopped: false }
+          : undefined;
+      }
+    }
     return true;
   }
 
   if (obj.type === 'text' && typeof part.text === 'string' && part.text.length > 0) {
+    if ((typeof part.messageID === 'string' && state.openCodeCompactionIds.has(part.messageID)) ||
+      (part.synthetic === true && isRecord(part.metadata) && part.metadata.compaction_continue === true)) {
+      return true;
+    }
+    const step = state.openCodeSizeRecovery?.step;
+    if (step && obj.sessionID === state.openCodeRootSessionId && part.messageID === step.messageId &&
+      part.text.trim() && !isOpenCodeHandoffSummary(part.text)) {
+      step.hasAnswer = true;
+    }
     onEvent({ type: 'text_delta', delta: part.text });
     return true;
   }
@@ -251,6 +319,10 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
   }
 
   if (obj.type === 'step_finish') {
+    const step = state.openCodeSizeRecovery?.step;
+    if (step && obj.sessionID === state.openCodeRootSessionId && part.messageID === step.messageId) {
+      step.stopped = part.reason === 'stop';
+    }
     const usage = formatOpenCodeUsage(part.tokens);
     if (usage) {
       onEvent({
@@ -258,6 +330,10 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
         usage,
         costUsd: typeof part.cost === 'number' ? part.cost : undefined,
       });
+    }
+    if (obj.sessionID === state.openCodeRootSessionId && part.messageID === state.openCodeActiveMessageId) {
+      delete state.openCodeActiveMessageId;
+      flushOpenCodeCompactions(onEvent, state);
     }
     return true;
   }
@@ -278,7 +354,23 @@ function handleOpenCodeEvent(obj: unknown, onEvent: StreamEventHandler, state: P
       obj.error ?? obj.message,
       'OpenCode error',
     );
-    onEvent({ type: 'error', message, raw: stringifyContent(obj) });
+    const raw = stringifyContent(obj);
+    const recovery = state.openCodeSizeRecovery;
+    if (recovery) {
+      if (state.openCodeRootSessionId && typeof obj.sessionID === 'string' && obj.sessionID !== state.openCodeRootSessionId) return true;
+      const text = `${message}\n${raw}`;
+      const limit = isRequestBodySizeError(text) ? 'request' : isContextSizeError(text) ? 'context' : null;
+      if (limit && !recovery.fatal) {
+        recovery.pending = { message, raw, limit };
+        recovery.step = undefined;
+        onEvent({ type: 'diagnostic', name: 'opencode_size_error', limit });
+        return true;
+      }
+      recovery.fatal = true;
+      recovery.pending = undefined;
+      recovery.step = undefined;
+    }
+    onEvent({ type: 'error', message, raw });
     return true;
   }
 
@@ -1122,6 +1214,7 @@ function handleCodexEvent(obj: unknown, onEvent: StreamEventHandler, state: Pars
 }
 
 export interface JsonEventStreamHandlerOptions {
+  deferOpenCodeSizeErrors?: boolean;
   openCodeChildEvidence?: {
     rootSessionId?: string;
     cliVersion: string;
@@ -1136,11 +1229,17 @@ export function createJsonEventStreamHandler(
   options: JsonEventStreamHandlerOptions = {},
 ) {
   let buffer = '';
+  const decoder = new StringDecoder('utf8');
   const state: ParserState = {
     cursorTextSoFar: '',
     cursorTurnStart: 0,
     openCodeToolUses: new Set<string>(),
     openCodeToolResults: new Set<string>(),
+    openCodeCompactionIds: new Set<string>(),
+    pendingOpenCodeCompactions: [],
+    ...(kind === 'opencode' && options.deferOpenCodeSizeErrors
+      ? { openCodeSizeRecovery: { fatal: false } }
+      : {}),
     codexToolUses: new Set<string>(),
     codexErrorEmitted: false,
     codexPreviousEventWasAgentMessage: false,
@@ -1177,8 +1276,8 @@ export function createJsonEventStreamHandler(
     onEvent({ type: 'raw', line });
   }
 
-  function feed(chunk: string): void {
-    buffer += chunk;
+  function feed(chunk: string | Buffer): void {
+    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
     let nl;
     while ((nl = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, nl).trim();
@@ -1189,14 +1288,34 @@ export function createJsonEventStreamHandler(
   }
 
   function flush(): void {
-    const rem = buffer.trim();
+    const rem = (buffer + decoder.end()).trim();
     buffer = '';
     if (rem) handleLine(rem);
+    if (kind === 'opencode' && state.openCodeRootSessionId) {
+      delete state.openCodeActiveMessageId;
+      flushOpenCodeCompactions(onEvent, state);
+    }
     flushPendingArtifactText(state, onEvent);
   }
 
   function childEvidenceCoverage(streamComplete: boolean) {
     return openCodeChildEvidence?.coverage(streamComplete);
+  }
+
+  function finishOpenCodeTurn(code: number | null, signal: NodeJS.Signals | null, canceled: boolean): boolean {
+    const recovery = state.openCodeSizeRecovery;
+    const pending = recovery?.pending;
+    if (!recovery || !pending) return false;
+    recovery.pending = undefined;
+    if (canceled) return false;
+    // The CLI can exit 1 after any session.error, even if a later root step
+    // finishes normally. Only a newer terminal stop with an answer supersedes it.
+    if ((code === 0 || code === 1) && signal === null && recovery.step?.stopped && recovery.step.hasAnswer) {
+      onEvent({ type: 'status', label: `${pending.limit}_size_recovered` });
+      return true;
+    }
+    onEvent({ type: 'error', message: pending.message, raw: pending.raw });
+    return false;
   }
 
   // The terminal candidates are the only carrier of the child id, its parent
@@ -1207,5 +1326,5 @@ export function createJsonEventStreamHandler(
     return openCodeChildEvidence?.candidates() ?? [];
   }
 
-  return { feed, flush, childEvidenceCoverage, childEvidenceCandidates };
+  return { feed, flush, finishOpenCodeTurn, childEvidenceCoverage, childEvidenceCandidates };
 }

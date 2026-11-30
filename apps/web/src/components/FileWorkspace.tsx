@@ -14,8 +14,12 @@ import {
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import { Button } from '@open-design/components';
+import { Button, FileTabsViewport } from '@open-design/components';
+import { FileTabNavigation } from './workspace/file-tab-navigation';
 import fileTabStyles from './FileTab.module.css';
+import workspaceStyles from './FileWorkspace.module.css';
+import panelControls from './WorkspacePanelControls.module.css';
+import { WorkspaceFullViewToggle } from './WorkspaceFullViewToggle';
 import { createPortal } from 'react-dom';
 import type { DesignSystemEditClickProps, TrackingArtifactKind, TrackingProjectKind } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
@@ -30,6 +34,7 @@ import {
 } from '../analytics/events';
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { useI18n, useT, type Locale } from '../i18n';
+import { artifactRendererRegistry } from '../artifacts/renderer-registry';
 import { useStableHandler } from '../lib/use-stable-handler';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { isMacPlatform } from '../utils/platform';
@@ -140,6 +145,7 @@ import {
   type PreviewCommentActivationRequest,
 } from './FileViewer';
 import { useIframeKeepAlivePool } from './IframeKeepAlivePool';
+import { PUBLISHED_READONLY_PREVIEW_KEY } from './published-readonly-preview';
 import { Icon, type IconName } from './Icon';
 import { projectIsSharedWithWorkspace } from '../collab/project-shared-status';
 import { FileSyncBadge, type FileSyncBadgeState } from '../collab/FileSyncBadge';
@@ -232,6 +238,8 @@ interface Props {
    * the Design Files panel's "copy absolute path" action. */
   resolvedDir?: string | null;
   files: ProjectFile[];
+  /** File list accepted for the current workspace authority, including unlisted preview assets. */
+  previewProjectFiles?: readonly ProjectFile[];
   liveArtifacts: LiveArtifactSummary[];
   filesRefreshKey?: number;
   filesGeneration?: number;
@@ -240,6 +248,7 @@ interface Props {
   ) => Promise<FileRefreshResult | void> | FileRefreshResult | void;
   isDeck: boolean;
   streaming?: boolean;
+  previewRunActive?: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   openRequest?: { name: string; nonce: number } | null;
@@ -267,12 +276,12 @@ interface Props {
   tabsState: OpenTabsState;
   onTabsStateChange: (next: OpenTabsState) => void;
   previewComments?: PreviewComment[];
-  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, images?: File[], commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
-  onReplyPreviewComment?: (comment: PreviewComment, replyText: string, images?: File[]) => Promise<PreviewComment | null> | Promise<void> | void;
+  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
+  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
   onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
-  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[], images?: File[]) => Promise<CommentSendResult> | CommentSendResult;
+  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onBrandExtractionStopRequest?: () => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
   onPluginFolderAgentAction?: (
@@ -281,6 +290,8 @@ interface Props {
   ) => Promise<{ message?: string; url?: string } | void> | { message?: string; url?: string } | void;
   activePluginActionPaths?: Set<string>;
   hiddenPluginActionPaths?: Set<string>;
+  collapsed?: boolean;
+  designFilesControl?: ReactNode;
   focusMode?: boolean;
   onFocusModeChange?: (next: boolean) => void;
   /** In personal-project focus mode, keep the return action available
@@ -353,6 +364,7 @@ interface Props {
   onNewConversation?: () => void;
   activeConversationChat?: ActiveConversationChatState;
   onActiveContextChange?: (context: WorkspaceContextItem | null) => void;
+  onFileContextActivate?: (path: string) => void;
   onWorkspaceContextsChange?: (contexts: WorkspaceContextItem[]) => void;
   messages?: ChatMessage[];
   artifactHtml?: string | null;
@@ -383,6 +395,8 @@ interface Props {
   materializationPending?: boolean;
   /** Optional override for the read-only notice text. */
   readonlyNotice?: string;
+  downloadFailed?: boolean;
+  onRetryDownload?: () => void;
   /**
    * Team-share file-sync state for the project. It is rendered on the Design
    * Files root tab and open design-file tabs (never terminal / side-chat /
@@ -1316,12 +1330,14 @@ export function FileWorkspace({
   reloading,
   resolvedDir,
   files,
+  previewProjectFiles,
   liveArtifacts,
   filesRefreshKey = 0,
   filesGeneration,
   onRefreshFiles,
   isDeck,
   streaming,
+  previewRunActive,
   commentQueueOnSend = false,
   commentSendDisabled = false,
   openRequest,
@@ -1346,6 +1362,8 @@ export function FileWorkspace({
   onPluginFolderAgentAction,
   activePluginActionPaths,
   hiddenPluginActionPaths,
+  collapsed = false,
+  designFilesControl,
   focusMode = false,
   onFocusModeChange,
   personalProject = false,
@@ -1386,6 +1404,7 @@ export function FileWorkspace({
   onNewConversation,
   activeConversationChat,
   onActiveContextChange,
+  onFileContextActivate,
   onWorkspaceContextsChange,
   messages = [],
   conversationId,
@@ -1395,6 +1414,8 @@ export function FileWorkspace({
   mutationBlocked = viewerOnly,
   materializationPending = false,
   readonlyNotice,
+  downloadFailed = false,
+  onRetryDownload,
   fileSyncBadge = null,
 }: Props) {
   const refreshFilesWithoutResult = useCallback(async () => {
@@ -1518,7 +1539,13 @@ export function FileWorkspace({
   // fails on the daemon side, so the click is never a silent no-op.
   const [launcherToast, setLauncherToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
   const [browserSnapshotToast, setBrowserSnapshotToast] = useState<WorkspaceActionToast | null>(null);
-  const [tabsOverflowing, setTabsOverflowing] = useState(false);
+  const tabNavigationRef = useRef({ projectId, navigation: new FileTabNavigation() });
+  const closedTabsRef = useRef<Array<{ id: string; index: number; browser?: BrowserWorkspaceTab }>>([]);
+  const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  if (tabNavigationRef.current.projectId !== projectId) {
+    tabNavigationRef.current = { projectId, navigation: new FileTabNavigation() };
+    closedTabsRef.current = [];
+  }
   const [draggedTabName, setDraggedTabName] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{
     name: string;
@@ -1667,6 +1694,15 @@ export function FileWorkspace({
     () => files.filter((file) => !isLiveArtifactImplementationPath(file.name)),
     [files],
   );
+  const commentPagePaths = useMemo(() => {
+    const paths = new Set<string>();
+    for (const file of visibleFiles) {
+      if (file.type === 'dir') continue;
+      const renderer = artifactRendererRegistry.resolve({ file, isDeckHint: Boolean(isDeck) })?.renderer.id;
+      if (renderer === 'html' || renderer === 'deck-html') paths.add(file.name);
+    }
+    return paths;
+  }, [visibleFiles, isDeck]);
 
   // Known-file set for the side chat's file-link routing — same shape
   // ProjectView feeds its primary ChatPane.
@@ -1853,6 +1889,13 @@ export function FileWorkspace({
   // Single entry point for committing tab state: mirror it into the ref so
   // async launcher actions read the freshest tabs, then notify the parent.
   function commitTabsState(next: OpenTabsState) {
+    const previous = tabsStateRef.current;
+    const previousIds = new Set([...previous.tabs, ...(previous.browserTabs ?? []).map(tab => tab.id)]);
+    const opener = activeTabRef.current;
+    for (const id of [...next.tabs, ...(next.browserTabs ?? []).map(tab => tab.id)]) {
+      if (!previousIds.has(id)) tabNavigationRef.current.navigation.opened(id, previousIds.has(opener) ? opener : null);
+    }
+    if (next.active) tabNavigationRef.current.navigation.selectedTab(next.active);
     tabsStateRef.current = next;
     onTabsStateChange(next);
   }
@@ -1955,19 +1998,17 @@ export function FileWorkspace({
   }
 
   function closeBrowserTab(tabId: string) {
-    const closingIndex = browserTabs.findIndex((tab) => tab.id === tabId);
-    const nextTabs = browserTabs.filter((tab) => tab.id !== tabId);
+    const current = tabsStateRef.current;
+    const browsers = browserTabsFromState(current.browserTabs);
+    const closing = browsers.find(tab => tab.id === tabId);
+    const nextTabs = browsers.filter((tab) => tab.id !== tabId);
+    if (closing) rememberClosedTab(tabId, closing);
     setBrowserTabs(nextTabs);
-    const nextActive =
-      activeTab === tabId
-        ? nextTabs[Math.min(Math.max(closingIndex, 0), nextTabs.length - 1)]?.id ?? DESIGN_FILES_TAB
-        : tabsState.active === tabId
-          ? DESIGN_FILES_TAB
-          : tabsState.active;
-    if (activeTab === tabId) {
-      setActiveTab(nextActive ?? DESIGN_FILES_TAB);
-    }
-    onTabsStateChange(workspaceTabsState(persistedTabs, nextActive, nextTabs));
+    const nextActive = activeTabRef.current === tabId ? nextTabAfterClose(tabId) : activeTabRef.current;
+    tabNavigationRef.current.navigation.closed(tabId);
+    setActiveTab(nextActive);
+    commitTabsState(workspaceTabsState(current.tabs, nextActive, nextTabs));
+    restoreClosedTabFocus(tabId);
   }
 
   const updateBrowserTabInfo = useCallback((tabId: string, info: BrowserPageInfo) => {
@@ -2226,6 +2267,8 @@ export function FileWorkspace({
   }
 
   function activateWorkspaceTab(tabId: string) {
+    const file = visibleFiles.find(file => file.name === tabId);
+    if (file) onFileContextActivate?.(file.path ?? file.name);
     const sketchEntry = sketches[tabId];
     if (sketchEntry && !sketchEntry.persisted) {
       setUploadError(null);
@@ -2293,14 +2336,20 @@ export function FileWorkspace({
   }
 
   function closeTab(name: string) {
-    if (activeTabRef.current === name && manualEditExitHandlersRef.current.has(name)) {
-      afterActiveManualEditSettles(() => performCloseTab(name));
-      return;
+    if (manualEditExitHandlersRef.current.has(name)) {
+      const taskAtRequest = projectId;
+      return settleManualEdit(name).then(ok => ok && activeProjectIdRef.current === taskAtRequest && performCloseTab(name));
     }
-    performCloseTab(name);
+    return Promise.resolve(performCloseTab(name));
   }
 
   function performCloseTab(name: string) {
+    const sketchEntry = sketchesRef.current[name];
+    const isPending = sketchEntry && !sketchEntry.persisted;
+    const hasUnsavedStrokes = sketchEntry && (sketchEntry.dirty || !sketchEntry.persisted);
+    if (hasUnsavedStrokes && !confirm(t('sketch.closeConfirm'))) return false;
+    const current = tabsStateRef.current;
+    const nextActive = activeTabRef.current === name ? nextTabAfterClose(name) : activeTabRef.current;
     // Terminal tabs own a daemon PTY that now outlives unmount (so tab switches
     // reattach cheaply). An explicit Close is the one place we terminate it —
     // kill the LIVE session (which may differ from the tab's original id after
@@ -2314,10 +2363,8 @@ export function FileWorkspace({
       });
       terminalLiveSessionsRef.current.delete(originalId);
     }
-    const sketchEntry = sketches[name];
-    const isPending = sketchEntry && !sketchEntry.persisted;
-    const hasUnsavedStrokes = sketchEntry && (sketchEntry.dirty || !sketchEntry.persisted);
-    if (hasUnsavedStrokes && !confirm(t('sketch.closeConfirm'))) return;
+    if (!isPending) rememberClosedTab(name);
+    tabNavigationRef.current.navigation.closed(name);
     if (isPending) {
       setSketches((curr) => {
         const next = { ...curr };
@@ -2326,18 +2373,14 @@ export function FileWorkspace({
         delete next[name];
         return next;
       });
-      if (activeTab === name) {
-        setPersistedActive(persistedTabs[persistedTabs.length - 1] ?? null);
-      }
-      return;
+      setActiveTab(nextActive);
+      commitTabsState(workspaceTabsState(current.tabs, nextActive));
+      restoreClosedTabFocus(name);
+      return true;
     }
-    const nextTabs = persistedTabs.filter((n) => n !== name);
-    const nextActive =
-      tabsState.active === name
-        ? nextTabs[nextTabs.length - 1] ?? null
-        : tabsState.active;
-    onTabsStateChange(workspaceTabsState(nextTabs, nextActive));
-    setActiveTab(nextActive ?? DESIGN_FILES_TAB);
+    const nextTabs = current.tabs.filter((n) => n !== name);
+    commitTabsState(workspaceTabsState(nextTabs, nextActive));
+    setActiveTab(nextActive);
     setSketches((curr) => {
       const next = { ...curr };
       const entry = next[name];
@@ -2347,6 +2390,78 @@ export function FileWorkspace({
       }
       return next;
     });
+    restoreClosedTabFocus(name);
+    return true;
+  }
+
+  function restoreClosedTabFocus(closedId: string) {
+    const previousFocus = document.activeElement;
+    const tabOwnedFocus = previousFocus instanceof HTMLElement
+      && previousFocus.closest<HTMLElement>('[data-file-tab-id]')?.dataset.fileTabId === closedId;
+    if (!tabOwnedFocus) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body && document.activeElement?.isConnected) return;
+      Array.from(tabsBarRef.current?.querySelectorAll<HTMLElement>('[data-file-tab-id]') ?? [])
+        .find(tab => tab.dataset.fileTabId === activeTabRef.current)?.focus({ preventScroll: true });
+    });
+  }
+
+  function currentOrderedTabIds() {
+    const state = tabsStateRef.current;
+    const pending = Object.keys(sketchesRef.current).filter(id => !sketchesRef.current[id]?.persisted && !state.tabs.includes(id));
+    return orderWorkspaceTabs([...state.tabs, ...pending], browserTabsFromState(state.browserTabs)).map(tab => tab.id);
+  }
+
+  function nextTabAfterClose(id: string) {
+    return tabNavigationRef.current.navigation.afterClose(currentOrderedTabIds(), id, DESIGN_FILES_TAB);
+  }
+
+  function rememberClosedTab(id: string, browser?: BrowserWorkspaceTab) {
+    closedTabsRef.current.push({ id, browser, index: currentOrderedTabIds().indexOf(id) });
+    if (closedTabsRef.current.length > 25) closedTabsRef.current.shift();
+  }
+
+  function reopenClosedTab() {
+    afterActiveManualEditSettles(() => {
+      const closed = closedTabsRef.current.pop();
+      if (!closed) return;
+      if (closed.browser) {
+        const nextBrowsers = [...browserTabsFromState(tabsStateRef.current.browserTabs), closed.browser];
+        setBrowserTabs(nextBrowsers);
+        commitTabsState(workspaceTabsState(tabsStateRef.current.tabs, closed.id, nextBrowsers));
+        setActiveTab(closed.id);
+      } else if (isTerminalTabId(closed.id)) {
+        const task = projectId;
+        void createTerminal(projectId, undefined, workspaceContext).then(terminal => {
+          if (terminal && activeProjectIdRef.current === task) openFileRef.current(`terminal:${terminal.id}`);
+          else if (terminal) void killTerminal(task, terminal.id, { workspaceContext });
+          else if (activeProjectIdRef.current === task) {
+            closedTabsRef.current.push(closed);
+            setLauncherToast({ message: t('workspace.terminalStartFailed'), tone: 'error' });
+          }
+        }).catch(error => {
+          if (activeProjectIdRef.current !== task) return;
+          closedTabsRef.current.push(closed);
+          setLauncherToast({ message: userFacingError(error, t, 'workspace.terminalStartFailed'), tone: 'error' });
+        });
+      } else {
+        const current = tabsStateRef.current.tabs;
+        const next = current.includes(closed.id) ? current : [...current.slice(0, closed.index), closed.id, ...current.slice(closed.index)];
+        commitTabsState(workspaceTabsState(next, closed.id));
+        setActiveTab(closed.id);
+        const file = visibleFiles.find(file => file.name === closed.id);
+        if (file) onFileContextActivate?.(file.path ?? file.name);
+      }
+    });
+  }
+
+  async function closeWorkspaceTabGroup(ids: string[]) {
+    const task = projectId;
+    for (const id of ids) {
+      if (activeProjectIdRef.current !== task) return;
+      if (isBrowserTabId(id)) closeBrowserTab(id);
+      else if (!(await closeTab(id))) break;
+    }
   }
 
   function reorderPersistedTab(
@@ -2355,15 +2470,20 @@ export function FileWorkspace({
     edge: TabDropEdge,
   ) {
     if (draggedName === targetName) return;
-    if (!persistedTabs.includes(draggedName)) return;
-    if (!persistedTabs.includes(targetName)) return;
-
-    const nextTabs = persistedTabs.filter((name) => name !== draggedName);
-    const targetIndex = nextTabs.indexOf(targetName);
+    const current = tabsStateRef.current;
+    const ordered = orderWorkspaceTabs(current.tabs, browserTabsFromState(current.browserTabs));
+    if (!ordered.some(tab => tab.id === draggedName)) return;
+    const nextOrder = ordered.filter(tab => tab.id !== draggedName);
+    const targetIndex = nextOrder.findIndex(tab => tab.id === targetName);
     if (targetIndex === -1) return;
-    nextTabs.splice(edge === 'after' ? targetIndex + 1 : targetIndex, 0, draggedName);
-    if (arraysEqual(nextTabs, persistedTabs)) return;
-    onTabsStateChange(workspaceTabsState(nextTabs, tabsState.active));
+    nextOrder.splice(edge === 'after' ? targetIndex + 1 : targetIndex, 0, ordered.find(tab => tab.id === draggedName)!);
+    const nextTabs = nextOrder.filter(tab => tab.kind === 'file').map(tab => tab.id);
+    const nextBrowsers = reanchorBrowserTabsToCurrentOrder(nextOrder, browserTabsFromState(current.browserTabs))
+      .sort((a, b) => nextOrder.findIndex(tab => tab.id === a.id) - nextOrder.findIndex(tab => tab.id === b.id));
+    if (arraysEqual(nextOrder.map(tab => tab.id), ordered.map(tab => tab.id))) return;
+    tabNavigationRef.current.navigation.moved();
+    setBrowserTabs(nextBrowsers);
+    commitTabsState(workspaceTabsState(nextTabs, current.active, nextBrowsers));
   }
 
   function clearTabDragState() {
@@ -2454,28 +2574,6 @@ export function FileWorkspace({
     };
   }, []);
 
-  useEffect(() => {
-    const tabBar = tabsBarRef.current;
-    if (!tabBar) return;
-
-    const onWheel = (event: globalThis.WheelEvent) => {
-      scrollWorkspaceTabsWithWheel(tabBar, event);
-    };
-    tabBar.addEventListener('wheel', onWheel, { passive: false });
-    return () => tabBar.removeEventListener('wheel', onWheel);
-  }, []);
-
-  // Browser-style tab bar: when the active tab changes (open from a chat
-  // file chip, switch via Cmd+P, etc.), scroll it into view so the user
-  // can always see what they have selected even when the strip overflows.
-  useEffect(() => {
-    const tabBar = tabsBarRef.current;
-    if (!tabBar) return;
-    const el = tabBar.querySelector<HTMLElement>('.ws-tab.active');
-    if (!el) return;
-    scrollWorkspaceTabIntoView(tabBar, el);
-  }, [activeTab]);
-
   // Browser-style shortcuts for the high-frequency Design Files workspace
   // tabs. Capture phase prevents the host browser/Electron shell from opening
   // or closing its own top-level tab before the workspace handles the command.
@@ -2487,6 +2585,17 @@ export function FileWorkspace({
       const primaryModifier = (e.metaKey || e.ctrlKey) && !e.altKey;
       const ctrlWithoutPlatformModifiers = e.ctrlKey && !e.metaKey && !e.altKey;
       const commandOption = e.metaKey && e.altKey && !e.ctrlKey;
+
+      if (primaryModifier && e.shiftKey && lowerKey === 't') {
+        consumeFileWorkspaceTabShortcut(e);
+        reopenClosedTab();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && lowerKey === 'w') {
+        consumeFileWorkspaceTabShortcut(e);
+        void closeWorkspaceTabGroup(currentOrderedTabIds().filter(id => id !== activeTabRef.current).reverse());
+        return;
+      }
 
       if (primaryModifier && !e.shiftKey && lowerKey === 't') {
         consumeFileWorkspaceTabShortcut(e);
@@ -3301,15 +3410,26 @@ export function FileWorkspace({
     } else {
       for (const name of previous.names) {
         if (next.has(name)) continue;
+        const explicitlyClosed = !persistedTabs.includes(name)
+          && committedHtmlFileNames.has(name)
+          && closedTabsRef.current.some(tab => tab.id === name);
         iframeKeepAlivePool.evictMatching(
-          (entry) => entry.projectId === projectId && (
-            entry.fileName === name || entry.fileName.startsWith(`${name}:`)
-          ),
+          (entry) => {
+            if (entry.projectId !== projectId || !(entry.fileName === name || entry.fileName.startsWith(`${name}:`))) {
+              return false;
+            }
+            // A loaded published srcDoc can reattach under the same verified
+            // scope and file revision. Leave it in the bounded iframe pool.
+            return !(explicitlyClosed
+              && entry.fileName.startsWith(`${name}${PUBLISHED_READONLY_PREVIEW_KEY}`)
+              && entry.fileName.endsWith(':srcdoc')
+              && entry.element.dataset.odLoadedPreviewEpoch === entry.key);
+          },
         );
       }
     }
     previousMountedHtmlViewersRef.current = { projectId, names: next };
-  }, [iframeKeepAlivePool, mountedHtmlViewerNames.join('\0'), projectId]);
+  }, [committedHtmlFileNames, iframeKeepAlivePool, mountedHtmlViewerNames.join('\0'), persistedTabs, projectId]);
   const retainedNonHtmlViewerFileRef = useRef<{ projectId: string; fileName: string } | null>(null);
   if (activeViewerFile && activeViewerFile.kind !== 'html') {
     retainedNonHtmlViewerFileRef.current = { projectId, fileName: activeViewerFile.name };
@@ -3380,12 +3500,15 @@ export function FileWorkspace({
       projectId={projectId}
       projectKind={projectKind}
       file={file}
+      previewProjectFiles={previewProjectFiles}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
       streaming={streaming}
+      previewRunActive={previewRunActive}
      commentQueueOnSend={commentQueueOnSend}
      commentSendDisabled={commentSendDisabled}
       previewComments={previewComments}
+      commentPagePaths={commentPagePaths}
      onSavePreviewComment={onSavePreviewComment}
       onReplyPreviewComment={onReplyPreviewComment}
       onRemovePreviewComment={onRemovePreviewComment}
@@ -3433,7 +3556,7 @@ export function FileWorkspace({
       artifactKind={handoffArtifactKind}
       metricsConsent={metricsConsent}
       installationId={installationId}
-      workspaceActive={workspaceActive}
+      workspaceActive={workspaceActive && !collapsed}
       onRetainActivityChange={handleHtmlViewerRetainActivityChange}
       onManualEditExitHandlerChange={handleManualEditExitHandlerChange}
       manualEditEntryAllowed={
@@ -3581,6 +3704,8 @@ export function FileWorkspace({
   // contract) so they always execute against the latest committed state.
   const tabItemActions = {
     activate(key: string) {
+      const file = visibleFiles.find(file => file.name === key);
+      if (file) onFileContextActivate?.(file.path ?? file.name);
       if (isBrowserTabId(key)) {
         setPersistedActive(key);
         return;
@@ -3602,7 +3727,7 @@ export function FileWorkspace({
     dragOver(key: string, event: ReactDragEvent<HTMLDivElement>) {
       const currentDraggedName = draggedTabNameRef.current ?? draggedTabName;
       if (!currentDraggedName || currentDraggedName === key) return;
-      if (!persistedTabs.includes(currentDraggedName)) return;
+      if (!persistedTabs.includes(currentDraggedName) && !isBrowserTabId(currentDraggedName)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'move';
       const edge = tabDropEdgeFromEvent(event);
@@ -3779,31 +3904,21 @@ export function FileWorkspace({
   }, [onWorkspaceContextsChange, workspaceContexts]);
 
   useEffect(() => {
-    const tabBar = tabsBarRef.current;
-    if (!tabBar) return;
-    let frame = 0;
-    const measure = () => {
-      frame = 0;
-      setTabsOverflowing(tabBar.scrollWidth > tabBar.clientWidth + 1);
+    setTabMenu(null);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!tabMenu) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('[data-workspace-tab-menu]')) setTabMenu(null);
     };
-    const requestMeasure = () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      frame = window.requestAnimationFrame(measure);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); setTabMenu(null); }
     };
-    requestMeasure();
-    const resizeObserver =
-      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(requestMeasure);
-    if (resizeObserver) {
-      resizeObserver.observe(tabBar);
-      Array.from(tabBar.children).forEach((child) => resizeObserver.observe(child));
-    }
-    window.addEventListener('resize', requestMeasure);
-    return () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      resizeObserver?.disconnect();
-      window.removeEventListener('resize', requestMeasure);
-    };
-  }, [browserTabs.length, designSystemProject, tabNames.length]);
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
+  }, [tabMenu]);
 
   useEffect(() => {
     if (!projectShareMenuOpen) return;
@@ -3963,11 +4078,31 @@ export function FileWorkspace({
     <div
       className={[
         'workspace',
+        collapsed ? workspaceStyles.collapsed : '',
         designSystemProject ? 'has-design-system-tab' : '',
         browserSnapshotToast ? 'has-browser-snapshot-toast' : '',
       ].filter(Boolean).join(' ')}
+      aria-hidden={collapsed || undefined}
       data-testid="file-workspace"
     >
+    {tabMenu && createPortal(
+      <WorkspaceTabMenu
+        x={tabMenu.x} y={tabMenu.y}
+        closable={tabMenu.id !== DESIGN_FILES_TAB && tabMenu.id !== DESIGN_SYSTEM_TAB}
+        hasOthers={currentOrderedTabIds().some(id => id !== tabMenu.id)}
+        hasRight={currentOrderedTabIds().indexOf(tabMenu.id) < currentOrderedTabIds().length - 1}
+        canReopen={closedTabsRef.current.length > 0}
+        onAction={action => {
+          const id = tabMenu.id;
+          setTabMenu(null);
+          const ids = currentOrderedTabIds();
+          if (action === 'reopen') reopenClosedTab();
+          else if (action === 'close') { if (isBrowserTabId(id)) closeBrowserTab(id); else void closeTab(id); }
+          else void closeWorkspaceTabGroup((action === 'others' ? ids.filter(item => item !== id)
+            : action === 'right' ? ids.slice(ids.indexOf(id) + 1) : ids).reverse());
+        }}
+      />, document.body,
+    )}
     {projectShareConfirm ? (
       projectShareConfirm === 'workspace' ? (
         <MoveToTeamTreeDialog
@@ -3989,33 +4124,11 @@ export function FileWorkspace({
         />
       )
     ) : null}
-      <div className="ws-tabs-shell">
-        {focusMode && !viewerOnly && onFocusModeChange ? (
-          <button
-            type="button"
-            className="icon-only ws-focus-expand od-tooltip"
-            data-testid="workspace-focus-toggle"
-            aria-pressed={focusMode}
-            title={t('workspace.showChat')}
-            data-tooltip={t('workspace.showChat')}
-            data-tooltip-placement="bottom"
-            aria-label={t('workspace.showChat')}
-            onClick={() => onFocusModeChange(false)}
-          >
-            <Icon name="panel-left" size={16} />
-          </button>
-        ) : null}
-        {focusMode && !viewerOnly && onFocusModeChange ? (
-          <span
-            aria-hidden="true"
-            data-testid="workspace-back-divider"
-            className="workspace-back-divider"
-          />
-        ) : null}
+      <div className={`ws-tabs-shell ${workspaceStyles.tabsShell}`}>
         {/* Focus mode keeps the project tab strip on this same row (the chat
             column — its usual dock — is collapsed): the strip portals in here,
-            between the expand-chat control and the file tabs, so the chrome
-            row above stays Home + account only. See workspaceTabsDock.ts. */}
+            before the file tabs, so the chrome row above stays Home + account
+            only. See workspaceTabsDock.ts. */}
         {focusMode ? (
           <div
             className="ws-tabs-project-dock"
@@ -4023,20 +4136,44 @@ export function FileWorkspace({
             ref={focusTabsDockRef}
           />
         ) : null}
-        <div
-          ref={tabsBarRef}
-          className={`ws-tabs-bar${tabsOverflowing ? ' is-overflowing' : ''}`}
+        <FileTabsViewport
+          key={projectId}
+          scrollRef={tabsBarRef}
+          activeTabId={activeTab}
+          previousLabel={t('workspace.tabsPrevious')}
+          nextLabel={t('workspace.tabsNext')}
+          className="ws-tabs-bar"
           role="tablist"
           aria-label={t('workspace.pages')}
-          onWheel={(event) => {
-            // Translate vertical wheel into horizontal tab scroll so Windows
-            // mouse-wheel users (no horizontal wheel/trackpad) can reach
-            // overflowed tabs. Only act when there's actually horizontal
-            // overflow and the gesture is predominantly vertical.
-            const el = event.currentTarget;
-            if (el.scrollWidth <= el.clientWidth) return;
-            if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-            el.scrollLeft += event.deltaY;
+          scrollPosition={readWorkspaceTabScroll(projectId)}
+          onScrollPositionChange={position => {
+            try { sessionStorage.setItem(`workspace-tab-scroll:${projectId}`, String(position)); } catch { /* Storage may be disabled. */ }
+          }}
+          onContextMenu={event => {
+            const tab = (event.target as Element).closest<HTMLElement>('[data-file-tab-id]');
+            if (!tab) return;
+            event.preventDefault();
+            setTabMenu({ id: tab.dataset.fileTabId!, x: event.clientX, y: event.clientY });
+          }}
+          onKeyDown={event => {
+            const target = event.target as HTMLElement;
+            if (target.getAttribute('role') !== 'tab' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            let index = workspaceTabIds.indexOf(target.dataset.fileTabId!);
+            if (event.key === 'Delete' && index >= 0) {
+              event.preventDefault();
+              const id = workspaceTabIds[index]!;
+              if (id !== DESIGN_FILES_TAB && id !== DESIGN_SYSTEM_TAB) {
+                if (isBrowserTabId(id)) closeBrowserTab(id); else void closeTab(id);
+              }
+              return;
+            }
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            index = event.key === 'Home' ? 0 : event.key === 'End' ? workspaceTabIds.length - 1
+              : (index + (event.key === 'ArrowRight' ? 1 : -1) + workspaceTabIds.length) % workspaceTabIds.length;
+            event.preventDefault();
+            activateWorkspaceTabByIndex(index);
+            const id = workspaceTabIds[index];
+            Array.from(tabsBarRef.current?.querySelectorAll<HTMLElement>('[data-file-tab-id]') ?? []).find(tab => tab.dataset.fileTabId === id)?.focus({ preventScroll: true });
           }}
           onDragLeave={(event) => {
             if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
@@ -4050,27 +4187,31 @@ export function FileWorkspace({
           {!initialMaterializationPending && designSystemProject ? (
             <button
               type="button"
-              className={`ws-tab design-system-tab ${activeTab === DESIGN_SYSTEM_TAB ? 'active' : ''}`}
+              className={`ws-tab ${fileTabStyles.tab} design-system-tab ${activeTab === DESIGN_SYSTEM_TAB ? 'active' : ''}`}
+              data-file-tab-id={DESIGN_SYSTEM_TAB}
+              data-file-tab-fixed-width={110}
               role="tab"
               aria-selected={activeTab === DESIGN_SYSTEM_TAB}
-              tabIndex={0}
+              tabIndex={activeTab === DESIGN_SYSTEM_TAB ? 0 : -1}
               data-testid="design-system-project-tab"
               onClick={() => setPersistedActive(DESIGN_SYSTEM_TAB)}
               title={t('dsManager.tabDesignSystem')}
             >
               <span className="tab-icon" aria-hidden>
-                <Icon name="blocks" size={13} />
+                <Icon name="blocks" size={16} />
               </span>
               <span className="ws-tab-label">{t('dsManager.tabDesignSystem')}</span>
             </button>
           ) : null}
           <button
             type="button"
-            className={`ws-tab design-files-tab ${initialMaterializationPending || designFilesTabActive ? 'active' : ''}`}
+            className={`ws-tab ${fileTabStyles.tab} design-files-tab ${initialMaterializationPending || designFilesTabActive ? 'active' : ''}`}
+            data-file-tab-id={DESIGN_FILES_TAB}
+            data-file-tab-fixed-width={95}
             role="tab"
             aria-selected={initialMaterializationPending || designFilesTabActive}
             aria-label={designFilesTabTitle}
-            tabIndex={0}
+            tabIndex={initialMaterializationPending || designFilesTabActive ? 0 : -1}
             data-testid="design-files-tab"
             onClick={() => setPersistedActive(DESIGN_FILES_TAB)}
             title={designFilesTabTitle}
@@ -4079,7 +4220,7 @@ export function FileWorkspace({
               {fileSyncBadge ? (
                 <FileSyncBadge state={fileSyncBadge} size={14} />
               ) : (
-                <Icon name="grid" size={14} />
+                <Icon name="grid" size={16} />
               )}
             </span>
             <span className="ws-tab-label">{designFilesTabLabel}</span>
@@ -4095,12 +4236,21 @@ export function FileWorkspace({
               return (
                 <Tab
                   key={browserTab.id}
+                  id={browserTab.id}
                   label={browserTitle}
                   title={browserUrl ? `${browserTitle}\n${browserUrl}` : browserTitle}
                   active={activeTab === browserTab.id}
                   onActivate={browserHandlers.onActivate}
                   onClose={browserHandlers.onClose}
                   kind="browser"
+                  draggable
+                  dragging={draggedTabName === browserTab.id}
+                  dragOverEdge={dragOverTab?.name === browserTab.id ? dragOverTab.edge : null}
+                  onDragStart={browserHandlers.onDragStart}
+                  onDragOver={browserHandlers.onDragOver}
+                  onDragLeave={browserHandlers.onDragLeave}
+                  onDrop={browserHandlers.onDrop}
+                  onDragEnd={browserHandlers.onDragEnd}
                 />
               );
             }
@@ -4148,6 +4298,7 @@ export function FileWorkspace({
             return (
               <Tab
                 key={name}
+                id={name}
                 label={label}
                 iconNameOverride={iconNameOverride}
                 syncBadge={tabSyncBadge}
@@ -4171,12 +4322,13 @@ export function FileWorkspace({
               />
             );
           }) : null}
-        </div>
-        {!initialMaterializationPending ? <div className="ws-add-tab">
-          <button
+        </FileTabsViewport>
+        {!initialMaterializationPending ? <div className={`ws-add-tab ${workspaceStyles.addTab}`}>
+          <Button
             ref={launcherBtnRef}
-            type="button"
-            className="icon-only ws-tab-add od-tooltip"
+            variant="ghost"
+            size="icon"
+            className={`${panelControls.button} od-tooltip`}
             data-testid="workspace-add-tab"
             aria-haspopup="dialog"
             aria-expanded={launcherOpen}
@@ -4186,8 +4338,8 @@ export function FileWorkspace({
             aria-label={t('workspace.newTab')}
             onClick={() => setLauncherOpen((v) => !v)}
           >
-            <Icon name="plus" size={15} />
-          </button>
+            <Icon name="plus" size={16} />
+          </Button>
         </div> : null}
         {/* Pinned to the right for project/file actions; the tab launcher sits
             next to the file tabs so its spatial relationship stays clear. */}
@@ -4209,18 +4361,20 @@ export function FileWorkspace({
           {!initialMaterializationPending && headerActions ? (
             <div className="ws-tabs-project-actions">{headerActions}</div>
           ) : null}
+          {designFilesControl}
+          {focusMode && !viewerOnly && onFocusModeChange ? (
+            <WorkspaceFullViewToggle active onToggle={() => onFocusModeChange(false)} />
+          ) : null}
         </div>
       </div>
-      {!initialMaterializationPending && launcherOpen ? (
+      {!collapsed && !initialMaterializationPending && launcherOpen ? (
         <TabLauncherMenu
           anchor={launcherBtnRef.current}
           files={visibleFiles}
-          workspaceContexts={workspaceContexts}
           openTabNames={tabNames}
           actions={launcherActions}
           launcherContext={launcherContext}
-          onOpenFile={openFile}
-          onOpenTab={focusWorkspaceTab}
+          onOpenFile={activateWorkspaceTab}
           onTrack={(input) =>
             trackTabLauncherClick(analytics.track, {
               page_name: 'file_manager',
@@ -4258,6 +4412,15 @@ export function FileWorkspace({
             ttlMs={40000}
             onDismiss={() => setLauncherToast(null)}
           />
+        </div>
+      ) : null}
+      {downloadFailed ? (
+        <div className={workspaceStyles.syncError} role="alert">
+          <Icon name="alert-triangle" size={14} />
+          <span>{t('workspace.fileSyncFailed')}</span>
+          <Button variant="ghost" className="compact" onClick={onRetryDownload}>
+            {t('promptTemplates.retry')}
+          </Button>
         </div>
       ) : null}
       {readonlyNotice && !initialMaterializationPending ? (
@@ -4304,6 +4467,7 @@ export function FileWorkspace({
               sendDisabled={Boolean(streaming)}
               previewComments={previewComments}
               onSavePreviewComment={onSavePreviewComment}
+              onChangeCommentStatus={onChangeCommentStatus}
               onRemovePreviewComment={onRemovePreviewComment}
               onSendBoardCommentAttachments={onSendBoardCommentAttachments}
               onRequestBrowserUsePrompt={onRequestBrowserUsePrompt}
@@ -4397,7 +4561,7 @@ export function FileWorkspace({
                   element: 'open_sketch',
                 });
               }
-              openFile(name);
+              activateWorkspaceTab(name);
             }}
             onOpenLiveArtifact={(tabId) => openFile(tabId)}
             onRenameFile={handleRename}
@@ -4682,11 +4846,11 @@ export function FileWorkspace({
             files={visibleFiles}
             workspaceContexts={workspaceContexts}
             onOpenFile={(name) => {
-              openFile(name);
+              activateWorkspaceTab(name);
               setQuickSwitcherOpen(false);
             }}
             onOpenTab={(tabId) => {
-              focusWorkspaceTab(tabId);
+              activateWorkspaceTab(tabId);
               setQuickSwitcherOpen(false);
             }}
             onClose={() => setQuickSwitcherOpen(false)}
@@ -8323,7 +8487,7 @@ function PageCreatorDialog({
                           </button>
                           <button
                             type="button"
-                            className="page-creator-use"
+                            className="primary page-creator-use"
                             onClick={() => onCreate(preset.id)}
                             disabled={creating}
                           >
@@ -8420,7 +8584,39 @@ interface WorkspaceTabItemHandlers {
 
 // Memoized: the strip re-renders on every FileWorkspace state change, but an
 // individual tab only changes when its own label/active/drag props do.
+function readWorkspaceTabScroll(projectId: string) {
+  try { return Number(sessionStorage.getItem(`workspace-tab-scroll:${projectId}`)) || 0; } catch { return 0; }
+}
+
+function WorkspaceTabMenu({ x, y, closable, hasOthers, hasRight, canReopen, onAction }: {
+  x: number; y: number; closable: boolean; hasOthers: boolean; hasRight: boolean; canReopen: boolean;
+  onAction: (action: 'close' | 'others' | 'right' | 'all' | 'reopen') => void;
+}) {
+  const t = useT();
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }, []);
+  const actions = [
+    { id: 'close' as const, label: t('workspace.closeTab'), enabled: closable, shortcut: isMacPlatform() ? '⌘W' : 'Ctrl+W' },
+    { id: 'others' as const, label: t('workspace.closeOtherTabs'), enabled: hasOthers },
+    { id: 'right' as const, label: t('workspace.closeTabsToRight'), enabled: hasRight },
+    { id: 'all' as const, label: t('workspace.closeAllTabs'), enabled: closable || hasOthers },
+    { id: 'reopen' as const, label: t('workspace.reopenClosedTab'), enabled: canReopen, shortcut: isMacPlatform() ? '⇧⌘T' : 'Ctrl+Shift+T' },
+  ];
+  return <div ref={menuRef} role="menu" data-workspace-tab-menu className={workspaceStyles.tabMenu}
+    style={{ left: Math.max(8, Math.min(x, window.innerWidth - 220)), top: Math.max(8, Math.min(y, window.innerHeight - 170)) }}
+    onKeyDown={event => {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+    }}>
+    {actions.map(action => <button type="button" role="menuitem" key={action.id} disabled={!action.enabled} onClick={() => onAction(action.id)}>{action.label}{action.shortcut && <kbd>{action.shortcut}</kbd>}</button>)}
+  </div>;
+}
+
 const Tab = memo(function Tab({
+  id,
   label,
   meta,
   title,
@@ -8441,6 +8637,7 @@ const Tab = memo(function Tab({
   onDrop,
   onDragEnd,
 }: {
+  id: string;
   label: string;
   meta?: string;
   title?: string;
@@ -8477,6 +8674,7 @@ const Tab = memo(function Tab({
     <div
       className={[
         'ws-tab',
+        fileTabStyles.tab,
         closable && onClose ? fileTabStyles.closable : '',
         'od-tooltip',
         meta ? 'has-meta' : '',
@@ -8487,16 +8685,22 @@ const Tab = memo(function Tab({
         dragging ? 'dragging' : '',
         dragOverEdge ? `drag-over-${dragOverEdge}` : '',
       ].filter(Boolean).join(' ')}
+      data-file-tab-id={id}
       onClick={onActivate}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onActivate();
         }
       }}
+      onAuxClick={event => {
+        if (event.button === 1 && closable && onClose) { event.preventDefault(); event.stopPropagation(); onClose(); }
+      }}
+      onMouseDown={event => { if (event.button === 1 && closable) event.preventDefault(); }}
       role="tab"
       aria-selected={active}
-      tabIndex={0}
+      tabIndex={active ? 0 : -1}
       title={tabTooltip}
       data-tooltip={tabTooltip}
       data-tooltip-placement="bottom"
@@ -8509,11 +8713,11 @@ const Tab = memo(function Tab({
     >
       {syncBadge ? (
         <span className="tab-icon">
-          <FileSyncBadge state={syncBadge} size={13} />
+          <FileSyncBadge state={syncBadge} size={16} />
         </span>
       ) : iconName ? (
         <span className="tab-icon" aria-hidden>
-          <Icon name={iconName} size={13} />
+          <Icon name={iconName} size={16} />
         </span>
       ) : null}
       <span className="ws-tab-text">
@@ -8521,17 +8725,20 @@ const Tab = memo(function Tab({
         {meta ? <span className="ws-tab-meta">{meta}</span> : null}
       </span>
       {liveArtifact ? (
-        <LiveArtifactBadges
+        <span data-file-tab-actions><LiveArtifactBadges
           compact
           className="ws-live-artifact-badges"
           status={liveArtifact.status}
           refreshStatus={liveArtifact.refreshStatus}
-        />
+        /></span>
       ) : null}
       {closable && onClose ? (
         <button
           type="button"
           className={`${fileTabStyles.close} od-tooltip`}
+          data-file-tab-close
+          tabIndex={-1}
+          onPointerDown={event => event.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             onClose();
@@ -8556,43 +8763,6 @@ function tabDropEdgeFromEvent(event: ReactDragEvent<HTMLDivElement>): TabDropEdg
 function arraysEqual(left: string[], right: string[]): boolean {
   if (left.length !== right.length) return false;
   return left.every((value, index) => value === right[index]);
-}
-
-export function scrollWorkspaceTabIntoView(
-  tabBar: Pick<HTMLDivElement, 'getBoundingClientRect' | 'scrollLeft'>,
-  tab: Pick<HTMLElement, 'getBoundingClientRect'>,
-) {
-  const tabRect = tab.getBoundingClientRect();
-  const barRect = tabBar.getBoundingClientRect();
-  if (tabRect.left < barRect.left) {
-    tabBar.scrollLeft += tabRect.left - barRect.left;
-  } else if (tabRect.right > barRect.right) {
-    tabBar.scrollLeft += tabRect.right - barRect.right;
-  }
-}
-
-export function scrollWorkspaceTabsWithWheel(
-  tabBar: Pick<HTMLDivElement, 'clientWidth' | 'scrollLeft' | 'scrollWidth'>,
-  event: Pick<globalThis.WheelEvent, 'ctrlKey' | 'deltaMode' | 'deltaX' | 'deltaY' | 'preventDefault'>,
-) {
-  if (event.ctrlKey) return;
-  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-  if (tabBar.scrollWidth <= tabBar.clientWidth) return;
-
-  const before = tabBar.scrollLeft;
-  tabBar.scrollLeft += wheelDeltaToPixels(event.deltaY, event.deltaMode);
-  if (tabBar.scrollLeft === before) return;
-
-  event.preventDefault();
-}
-
-function wheelDeltaToPixels(delta: number, deltaMode: number): number {
-  const WHEEL_DELTA_LINE = 1;
-  const WHEEL_DELTA_PAGE = 2;
-
-  if (deltaMode === WHEEL_DELTA_LINE) return delta * 16;
-  if (deltaMode === WHEEL_DELTA_PAGE) return delta * 160;
-  return delta;
 }
 
 function kindIconName(

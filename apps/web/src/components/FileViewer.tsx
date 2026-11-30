@@ -1,10 +1,26 @@
 import { userFacingError } from '../utils/userFacingError';
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useAuth } from '../auth/LoginGate';
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
-import { Button, Input, Select, ViewModeSwitch } from '@open-design/components';
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Select,
+  ViewModeSwitch,
+} from '@open-design/components';
 import toolbarStyles from './FileViewerToolbar.module.css';
+import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
+import { FileViewerCommentButton } from './FileViewerCommentButton';
+import { CommentDockResizeHandle } from './CommentDockResizeHandle';
+import { FileViewerZoomControls } from './FileViewerZoomControls';
+import type { ActionMenuEntry } from '@open-design/components';
 import {
   getLatestHostPreviewNavigationFailure,
   subscribeHostPreviewNavigationFailure,
@@ -18,7 +34,11 @@ import {
   type CommentSendResult,
 } from './comment-send-result';
 import {
+  applyProjectFileTextEdits,
   buildSocialSharePayload,
+  normalizePreviewCommentInteractionSteps,
+  normalizePreviewCommentPageAnchor,
+  normalizePreviewCommentPageId,
   OPEN_DESIGN_GITHUB_REPO_URL,
   workspaceContextHasTeamIdentity,
   type CollabCloudMemberDirectoryEntry,
@@ -81,6 +101,7 @@ import { MarkdownRenderer, artifactRendererRegistry } from '../artifacts/rendere
 import { renderMarkdownToSafeHtml } from '../artifacts/markdown';
 import {
   artifactExportOriginProps,
+  artifactVersionContentDigest,
   matchingArtifactVersionId,
   type ArtifactExportOriginProps,
 } from '../artifacts/version-origin';
@@ -94,6 +115,7 @@ import {
 import { useT, useI18n } from '../i18n';
 import { useDismissOnOutsideInteraction } from '../hooks/useDismissOnOutsideInteraction';
 import {
+  currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
   TEAM_PROJECTS_CHANGED_EVENT,
 } from '../collab/useWorkspaceContext';
@@ -126,6 +148,7 @@ import {
   fetchProjectFiles,
   fetchProjectFilePublicPublication,
   fetchProjectFileText,
+  fetchPagePilotVue,
   fetchProjectFileTextPreview,
   uploadProjectFiles,
   liveArtifactPreviewUrl,
@@ -182,6 +205,7 @@ import {
   createNewTabCommentSession,
   type NewTabCommentSession,
 } from '../runtime/new-tab-comments';
+import { COMMENT_POPOVER_DISMISS_EXCLUSIONS } from '../runtime/comment-appearance';
 import { fetchAppVersionInfo } from '../providers/registry';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { partialHtmlToIframeWeb } from '../utils/formatDsl';
@@ -194,6 +218,7 @@ import {
   buildLazySrcdocTransport,
   buildRedirectLoopBlockedDoc,
   buildSrcdoc,
+  buildApplicationBridgeSrcdoc,
   canActivateSrcDocTransport,
   htmlHasAuthoredBase,
   PREVIEW_REDIRECT_LOOP_MESSAGE,
@@ -216,6 +241,7 @@ import {
   hasUrlModeBridge,
   htmlNeedsFocusGuard,
   htmlNeedsPoweredPreview,
+  htmlNeedsApplicationPreview,
   htmlNeedsRedirectGuard,
   htmlNeedsSandboxShim,
   parseForceInline,
@@ -232,6 +258,10 @@ import {
   rewriteInlinedScriptAssetRefs,
 } from './file-viewer-preview-assets';
 import { resolvePoweredPreviewUrl } from '../runtime/powered-preview';
+import { useApplicationPreview } from '../runtime/use-application-preview';
+import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
+import { parseRoute } from '../router';
+import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
 import { saveTemplate } from '../state/projects';
 import type {
   LiveArtifactEventItem,
@@ -259,16 +289,19 @@ import { Toast } from './Toast';
 } from './PreviewDrawOverlay';
 import {
   buildBoardCommentAttachments,
+  isPreviewCommentAuthor,
+  previewCommentAuthorId,
   commentSnapshotEqual,
   commentTargetDisplayName,
   commentVisibleOnDeckSlide,
   commentsToAttachments,
+  countUnresolvedPreviewCommentThreads,
   isValidCommentOverlayPosition,
   liveCommentTargetMapsEqual,
   liveSnapshotForComment,
   overlayBoundsFromSnapshot,
   planLostAnchorWriteBacks,
-  provisionalNextPinNumber,
+  taskCommentPinNumbers,
   resolveCommentAnchor,
   savedCommentHoverPoint,
   selectionKindLabel,
@@ -282,13 +315,14 @@ import {
 } from '../collab/collab-context';
 import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMembers';
 import { applyPodMemberRemoval } from '../lib/pod-members';
-import { AnnotationHoverPopover, BoardComposerPopover } from './BoardComposerPopover';
+import { AnnotationHoverPopover, BoardComposerPopover, type BoardComposerDraft } from './BoardComposerPopover';
 import {
   OD_PREVIEW_KEEP_ALIVE,
   PooledIframe,
   previewIframeKeepAliveKey,
   useIframeKeepAlivePool,
 } from './IframeKeepAlivePool';
+import { invalidatePublishedReadonlyPreview, usePublishedReadonlyPreview } from './published-readonly-preview';
 
 import type {
   ChatCommentAttachment,
@@ -305,11 +339,13 @@ import { isProjectHtmlFile } from './project-file-html';
 import {
   applyManualEditPatch,
   isManualEditFullHtmlDocument,
+  prepareManualEditSource,
   readManualEditAttributes,
   readManualEditFields,
   readManualEditOuterHtml,
   readManualEditStyles,
 } from '../edit-mode/source-patches';
+import { createProjectFileTextPatch, reverseProjectFileTextEdits } from '../runtime/project-file-text-patch';
 import { MANUAL_EDIT_STYLE_PROPS, type ManualEditBridgeMessage, type ManualEditHistoryEntry, type ManualEditPatch, type ManualEditStyles, type ManualEditTarget } from '../edit-mode/types';
 import { isRenderableSketchJson, SketchPreview } from './SketchPreview';
 import { UnifiedShareDialog } from './UnifiedShareDialog';
@@ -341,6 +377,8 @@ type PreviewCanvasSize = { width: number; height: number; scrollLeft?: number; s
 type CommentPreviewCanvasOptions = {
   boardMode: boolean;
   sidePanelCollapsed: boolean;
+  sidePanelWidth?: number;
+  thumbnailRailWidth?: number;
   viewport?: PreviewViewportId;
 };
 type PreviewScaleOptions = {
@@ -581,17 +619,16 @@ function previewViewportIcon(viewport: PreviewViewportId): string {
 
 const EXPORT_READY_NUDGE_STORAGE_PREFIX = 'open-design:export-ready-nudge:';
 const COMMENT_SIDE_DOCK_WIDTH = 320;
+const COMMENT_SIDE_DOCK_MIN_WIDTH = 280;
 const COMMENT_SIDE_DOCK_RAIL_WIDTH = 42;
-const COMMENT_SIDE_DOCK_GAP = 12;
-const COMMENT_SIDE_DOCK_PADDING = 8;
-const COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING = 24;
 const COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH = 280;
 const COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT = 220;
 const COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT = 48;
-const COMMENT_SIDE_DOCK_STACKED_HEIGHT_DEDUCTION =
-  (COMMENT_SIDE_DOCK_PADDING * 2) + COMMENT_SIDE_DOCK_GAP + COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT;
-const COMMENT_SIDE_DOCK_STACKED_COLLAPSED_HEIGHT_DEDUCTION =
-  (COMMENT_SIDE_DOCK_PADDING * 2) + COMMENT_SIDE_DOCK_GAP + COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT;
+const commentDockWidths = new Map<string, number>();
+
+function commentDockWidthStorageKey(projectId: string) {
+  return `open-design:comment-dock-width:${projectId}`;
+}
 
 // The five basic style facets the inspect panel exposes. Kept narrow on
 // purpose — open-slide's design tokens panel only edits global tokens, so
@@ -674,6 +711,11 @@ type SrcDocTransportCacheEntry = {
   srcDoc: string;
 };
 const htmlPreviewSrcDocTransportState = new Map<string, SrcDocTransportCacheEntry>();
+const verifiedPrivateSrcDocs = new WeakMap<HTMLIFrameElement, {
+  revision: string;
+  source: string;
+  transport: SrcDocTransportCacheEntry;
+}>();
 type SharedPreviewBootstrapUrl = {
   createObjectURL: typeof URL.createObjectURL;
   html: string;
@@ -1241,23 +1283,23 @@ export function commentPreviewCanvasSize(
   options: CommentPreviewCanvasOptions,
 ): PreviewCanvasSize | undefined {
   if (!canvasSize || !options.boardMode) return canvasSize;
-  const dockPadding = options.viewport && options.viewport !== 'desktop'
-    ? COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING
-    : COMMENT_SIDE_DOCK_PADDING;
-  const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
-  const dockedWidth = canvasSize.width - (dockPadding * 2) - COMMENT_SIDE_DOCK_GAP - sideDockWidth;
+  // The dock is flush with the preview; its border is included in its width.
+  const sideDockWidth = options.sidePanelCollapsed
+    ? COMMENT_SIDE_DOCK_RAIL_WIDTH
+    : options.sidePanelWidth ?? COMMENT_SIDE_DOCK_WIDTH;
+  const canvasWidth = canvasSize.width - (options.thumbnailRailWidth ?? 0);
   if (usesStackedCommentSideDock(canvasSize, options)) {
     const stackedHeightDeduction = options.sidePanelCollapsed
-      ? COMMENT_SIDE_DOCK_STACKED_COLLAPSED_HEIGHT_DEDUCTION
-      : COMMENT_SIDE_DOCK_STACKED_HEIGHT_DEDUCTION;
+      ? COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT
+      : COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT;
     return {
-      width: Math.max(1, canvasSize.width - (COMMENT_SIDE_DOCK_PADDING * 2)),
+      width: Math.max(1, canvasWidth),
       height: Math.max(1, canvasSize.height - stackedHeightDeduction),
     };
   }
   return {
-    width: Math.max(1, dockedWidth),
-    height: Math.max(1, canvasSize.height - (dockPadding * 2)),
+    width: Math.max(1, canvasWidth - sideDockWidth),
+    height: Math.max(1, canvasSize.height),
   };
 }
 
@@ -1266,11 +1308,8 @@ function usesStackedCommentSideDock(
   options: CommentPreviewCanvasOptions,
 ) {
   if (!canvasSize || !options.boardMode) return false;
-  const dockPadding = options.viewport && options.viewport !== 'desktop'
-    ? COMMENT_SIDE_DOCK_NON_DESKTOP_PADDING
-    : COMMENT_SIDE_DOCK_PADDING;
   const sideDockWidth = options.sidePanelCollapsed ? COMMENT_SIDE_DOCK_RAIL_WIDTH : COMMENT_SIDE_DOCK_WIDTH;
-  const dockedWidth = canvasSize.width - (dockPadding * 2) - COMMENT_SIDE_DOCK_GAP - sideDockWidth;
+  const dockedWidth = canvasSize.width - (options.thumbnailRailWidth ?? 0) - sideDockWidth;
   return dockedWidth < COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH;
 }
 
@@ -1787,19 +1826,27 @@ function getPreviewDocumentEpoch(key: string): string {
   return epoch;
 }
 
+interface OverviewCommentControls {
+  actionsTarget: HTMLElement | null;
+  publishedVersion?: number;
+}
+
 interface Props {
   projectId: string;
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck?: boolean;
   streaming?: boolean;
+  previewRunActive?: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
-  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, images?: File[], commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
-  onReplyPreviewComment?: (comment: PreviewComment, replyText: string, images?: File[]) => Promise<PreviewComment | null> | Promise<void> | void;
+  commentPagePaths?: ReadonlySet<string>;
+  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
+  onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
   onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
   onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   /**
@@ -1809,7 +1856,7 @@ interface Props {
    * canvas pin number stays whatever it already was.
    */
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
-  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[], images?: File[]) => Promise<CommentSendResult> | CommentSendResult;
+  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string) => void;
@@ -1821,6 +1868,7 @@ interface Props {
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
+  overviewComments?: OverviewCommentControls;
   // Bumped nonce asking this viewer to open its Share/Export menu (chat-side
   // "Share" next-step action). Only HTML artifacts expose a Share menu.
   shareRequest?: { nonce: number } | null;
@@ -1867,17 +1915,20 @@ function FileViewerLoading() {
 // preview iframes below are the most expensive thing on screen. Relies on
 // FileWorkspace passing identity-stable props (see the activeFile* memos
 // there).
-export const FileViewer = memo(function FileViewer({
+function FileViewerContent({
   projectId,
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
+  previewRunActive = Boolean(streaming),
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
+  commentPagePaths,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -1892,6 +1943,7 @@ export const FileViewer = memo(function FileViewer({
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
+  overviewComments,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -1966,12 +2018,15 @@ export const FileViewer = memo(function FileViewer({
         projectKind={projectKind}
         file={file}
         liveHtml={liveHtml}
+        previewProjectFiles={previewProjectFiles}
         filesRefreshKey={filesRefreshKey}
         isDeck={rendererMatch.renderer.id === 'deck-html'}
         streaming={Boolean(streaming)}
+        previewRunActive={previewRunActive}
         commentQueueOnSend={commentQueueOnSend}
         commentSendDisabled={commentSendDisabled}
         previewComments={previewComments}
+        commentPagePaths={commentPagePaths}
         onSavePreviewComment={onSavePreviewComment}
         onReplyPreviewComment={onReplyPreviewComment}
         onRemovePreviewComment={onRemovePreviewComment}
@@ -1986,6 +2041,7 @@ export const FileViewer = memo(function FileViewer({
         onCommentActivationConsumed={onCommentActivationConsumed}
         commentPortalId={commentPortalId}
         onCommentModeChange={onCommentModeChange}
+        overviewComments={overviewComments}
         shareRequest={shareRequest}
         downloadRequest={downloadRequest}
         slideNavRequest={slideNavRequest}
@@ -2063,6 +2119,12 @@ export const FileViewer = memo(function FileViewer({
     return <DocumentPreviewViewer projectId={projectId} file={file} />;
   }
   return <BinaryViewer projectId={projectId} file={file} />;
+}
+
+export const FileViewer = memo(function FileViewer(props: Props) {
+  return <FileViewerActionsActiveContext.Provider value={props.workspaceActive ?? true}>
+    <FileViewerContent {...props} />
+  </FileViewerActionsActiveContext.Provider>;
 });
 
 export function LiveArtifactViewer({
@@ -2411,15 +2473,18 @@ export function LiveArtifactViewer({
         </div>
       )}
       {inTabPresent ? (
-        <button
-          type="button"
-          className="present-exit-btn"
-          onClick={() => setInTabPresent(false)}
-          title={t('common.exitFullscreen')}
-          aria-label={t('common.exitFullscreen')}
-        >
-          <Icon name="close" size={14} />
-        </button>
+        <div data-preview-overlay-toolbar="">
+          <button
+            type="button"
+            className="present-exit-btn"
+            data-preview-overlay-button=""
+            onClick={() => setInTabPresent(false)}
+            title={t('common.exitFullscreen')}
+            aria-label={t('common.exitFullscreen')}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </div>
       ) : null}
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className="viewer-toolbar-left">
@@ -3270,23 +3335,25 @@ function FileActions({
   const t = useT();
   const { workspaceContext } = useProjectCollabContext();
   return (
-    <div className="viewer-toolbar-actions">
-      <a
-        className="ghost-link"
+    <FileViewerActionBar groups={[[
+      { id: 'download', label: t('fileViewer.download'), content:       <a
+        className="share-menu-item" role="menuitem"
         href={projectFileUrl(projectId, file.name, workspaceContext)}
         download={file.name}
       >
         {t('fileViewer.download')}
-      </a>
+      </a> },
+      { id: 'open', label: t('fileViewer.openInNewTab'), content:
       <a
-        className="ghost-link"
+        className="share-menu-item" role="menuitem"
         href={projectFileUrl(projectId, file.name, workspaceContext)}
         target="_blank"
         rel="noreferrer noopener"
       >
-        {t('fileViewer.open')}
+        {t('fileViewer.openInNewTab')}
       </a>
-    </div>
+ },
+    ]]} />
   );
 }
 
@@ -3324,12 +3391,12 @@ function fileVersionSourceToTracking(version: ProjectFileVersion): TrackingFileV
   return 'ai';
 }
 
+function sourceHasSlideClass(source: string | null | undefined): boolean {
+  return !!source && /class\s*=\s*['"](?:[^'"]*\s)?slide(?:\s|['"])/i.test(source);
+}
+
 function sourceLooksLikeDeckPreview(source: string | null | undefined): boolean {
-  if (!source) return false;
-  return (
-    /class\s*=\s*['"](?:[^'"]*\s)?slide(?:\s|['"])/i.test(source) ||
-    sourceLooksLikeNavigableDeck(source)
-  );
+  return sourceHasSlideClass(source) || sourceLooksLikeNavigableDeck(source);
 }
 
 export function fileVersionPreviewOptions(
@@ -4153,7 +4220,7 @@ function FileVersionManagerModal({
         <footer className="artifact-version-panel__foot">
           <button
             type="button"
-            className={`artifact-version-panel__restore${confirmRestore ? ' active' : ''}`}
+            className={`primary artifact-version-panel__restore${confirmRestore ? ' active' : ''}`}
             disabled={restoreDisabled}
             title={viewerOnly ? t('fileViewer.readonlySharedNoExport') : undefined}
             aria-haspopup="dialog"
@@ -4399,6 +4466,17 @@ function commentCreatedAt(comment: PreviewComment): number {
   return Number.isFinite(comment.createdAt) ? comment.createdAt : commentActivityAt(comment);
 }
 
+function sameCommentDraftTarget(
+  current: PreviewCommentSnapshot | null | undefined,
+  target: PreviewCommentSnapshot,
+): boolean {
+  return current?.filePath === target.filePath
+    && current.elementId === target.elementId
+    && current.position.pageId === target.position.pageId
+    && current.slideIndex === target.slideIndex
+    && current.selectionKind === target.selectionKind;
+}
+
 /**
  * The sidebar's ordering key (recvq5BVsolIxi): the persisted `sortKey` when
  * present, else `createdAt` — which reproduces the same "newest first"
@@ -4418,6 +4496,11 @@ function commentTargetIntersectsPreview(
   if (!target || !bounds?.width || !bounds.height) return true;
   const rect = overlayBoundsFromSnapshot(target, scale, offset);
   const margin = 8;
+  if (target.hoverPoint) {
+    const x = rect.left + (target.hoverPoint.x - target.position.x) * scale;
+    const y = rect.top + (target.hoverPoint.y - target.position.y) * scale;
+    return x > -margin && y > -margin && x < bounds.width + margin && y < bounds.height + margin;
+  }
   return (
     rect.left + rect.width > margin &&
     rect.top + rect.height > margin &&
@@ -4433,6 +4516,25 @@ function commentAuthorInitials(name: string): string {
   if (!trimmed) return '?';
   const [first] = Array.from(trimmed);
   return (first ?? '?').toUpperCase();
+}
+
+function CommentAuthorAvatarImage({ src }: { src?: string | null }) {
+  if (!src) return null;
+  return (
+    <img
+      key={src}
+      className="comment-user-avatar-image"
+      src={src}
+      alt=""
+      hidden
+      onError={(event) => {
+        event.currentTarget.hidden = true;
+      }}
+      onLoad={(event) => {
+        event.currentTarget.hidden = false;
+      }}
+    />
+  );
 }
 
 function commentMatchesSearch(
@@ -4465,6 +4567,112 @@ function commentDisplayLabel(comment: PreviewComment, t: TranslateFn): string {
   if (label.endsWith('.html') || elementId.startsWith('file-comment-')) return t('chat.comments.targetPage');
   if (comment.text.trim()) return t('chat.comments.targetText');
   return t('chat.comments.targetArea');
+}
+
+const commentPanelPositions = new Map<string, { x: number; y: number }>();
+
+function useCommentPanelDrag(projectId: string | undefined, collapsed: boolean) {
+  const panelRef = useRef<HTMLElement>(null);
+  const boundsRef = useRef<HTMLElement | null>(null);
+  const position = useRef({ x: 0, y: 0 });
+  const drag = useRef<{ pointerId: number; x: number; y: number; originX: number; originY: number } | null>(null);
+
+  const place = useCallback((x: number, y: number) => {
+    const host = boundsRef.current;
+    if (!host) return;
+    const rect = host.getBoundingClientRect();
+    const view = host.ownerDocument.documentElement;
+    const boundary = host.closest('.comment-preview-layer, .present-overlay')?.getBoundingClientRect();
+    const minX = Math.max(0, boundary?.left ?? 0);
+    const minY = Math.max(0, boundary?.top ?? 0);
+    const maxX = Math.min(view.clientWidth, boundary?.right ?? view.clientWidth);
+    const maxY = Math.min(view.clientHeight, boundary?.bottom ?? view.clientHeight);
+    const left = rect.left - position.current.x;
+    const top = rect.top - position.current.y;
+    const next = {
+      x: Math.max(minX - left, Math.min(maxX - rect.width - left, x)),
+      y: Math.max(minY - top, Math.min(maxY - rect.height - top, y)),
+    };
+    position.current = next;
+    host.style.setProperty('--comment-panel-offset-x', `${next.x}px`);
+    host.style.setProperty('--comment-panel-offset-y', `${next.y}px`);
+  }, []);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel || collapsed) return;
+    const host = panel.closest<HTMLElement>('.comment-float-host')
+      ?? panel.closest<HTMLElement>('.comment-side-dock');
+    if (!host) return;
+    boundsRef.current = host;
+    position.current = { x: 0, y: 0 };
+    const saved = projectId ? commentPanelPositions.get(projectId) : undefined;
+    if (saved) {
+      host.dataset.commentPanelMoved = 'true';
+      place(saved.x, saved.y);
+    }
+    const resize = () => place(position.current.x, position.current.y);
+    window.addEventListener('resize', resize);
+    return () => {
+      window.removeEventListener('resize', resize);
+      host.style.removeProperty('--comment-panel-offset-x');
+      host.style.removeProperty('--comment-panel-offset-y');
+      delete host.dataset.commentPanelMoved;
+      boundsRef.current = null;
+      drag.current = null;
+    };
+  }, [collapsed, place, projectId]);
+
+  function start(event: ReactPointerEvent<HTMLElement>) {
+    if (!boundsRef.current || event.button !== 0 || drag.current) return;
+    if (event.target instanceof Element && event.target.closest('button, input, select, a, [role="button"]')) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      originX: position.current.x,
+      originY: position.current.y,
+    };
+  }
+
+  function move(event: ReactPointerEvent<HTMLElement>) {
+    const start = drag.current;
+    const host = boundsRef.current;
+    if (!start || !host || start.pointerId !== event.pointerId) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4
+      && !host.dataset.commentPanelMoved) return;
+    host.dataset.commentPanelMoved = 'true';
+    place(start.originX + event.clientX - start.x, start.originY + event.clientY - start.y);
+    if (projectId) commentPanelPositions.set(projectId, position.current);
+  }
+
+  return {
+    panelRef,
+    headerEvents: {
+      onPointerDown: start,
+      onPointerMove: move,
+      onLostPointerCapture: () => { drag.current = null; },
+    },
+  };
+}
+
+interface CommentHoverProps {
+  hoveredCommentId: string | null;
+  onCommentHover: (commentId: string, hovered: boolean) => void;
+}
+
+type CommentPageScope = 'current' | 'multiple';
+const COMMENT_PAGE_SCOPE_STORAGE_KEY = 'od-comment-page-scope';
+
+function readCommentPageScope(): CommentPageScope {
+  try {
+    return window.localStorage.getItem(COMMENT_PAGE_SCOPE_STORAGE_KEY) === 'multiple'
+      ? 'multiple'
+      : 'current';
+  } catch {
+    return 'current';
+  }
 }
 
 export function CommentSidePanel({
@@ -4501,9 +4709,11 @@ export function CommentSidePanel({
  onReplyComment,
   replyComments,
   currentFilePath,
-  lockCurrentPageOnly = false,
+  commentPagePaths,
   onVisibleCommentIdsChange,
-}: {
+  hoveredCommentId,
+  onCommentHover,
+}: Partial<CommentHoverProps> & {
   comments: PreviewComment[];
   /** Full comment list including replies, used to populate reply threads.
    *  Defaults to `comments` (top-level-only callers are unaffected). */
@@ -4512,9 +4722,8 @@ export function CommentSidePanel({
   /** The file currently shown in the viewer. Used by the "current page only"
    *  filter and the file-name badge on each comment card. */
   currentFilePath?: string;
-  /** Presentation canvases only ever represent one file, so the current-page
-   *  filter is always active and cannot be turned off. */
-  lockCurrentPageOnly?: boolean;
+  /** HTML files that users can switch to in this viewer. */
+  commentPagePaths?: ReadonlySet<string>;
   /** Reports the top-level comments currently visible after search/filtering. */
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
   selectedIds: Set<string>;
@@ -4523,13 +4732,13 @@ export function CommentSidePanel({
   onCollapsedChange: (collapsed: boolean) => void;
   onDismiss?: () => void;
   onToggleSelect: (commentId: string) => void;
-  onSelectAll: () => void;
+  onSelectAll: (commentIds: string[]) => void;
   canSendComment?: (comment: PreviewComment) => boolean;
   currentUser?: CollabCloudMemberDirectoryEntry | null;
   onClearSelection: () => void;
   onReorder?: (orderedIds: string[], draggedId: string) => void;
   onReply: (comment: PreviewComment) => void;
-  onSendSelected: () => void | Promise<void>;
+  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
   /** Send a single comment to chat immediately. */
   onSendComment?: (comment: PreviewComment) => void | Promise<void>;
   onCreateComment?: (note: string) => boolean | Promise<boolean>;
@@ -4550,19 +4759,22 @@ export function CommentSidePanel({
   /** Team-collab gate: which comments the viewer may reply to. Defaults to true (single-user). */
   canReplyComment?: (comment: PreviewComment) => boolean;
   /** Optional reply persistence callback. `replyText` is the appended reply text. */
-  onReplyComment?: (comment: PreviewComment, replyText: string, images?: File[]) => void | Promise<void> | Promise<PreviewComment | null>;
+  onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   const { workspaceContext } = useProjectCollabContext();
+  const { panelRef, headerEvents } = useCommentPanelDrag(projectId, collapsed);
   const [newCommentDraft, setNewCommentDraft] = useState('');
   const [dragState, setDragState] = useState<CommentSideDragState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortMode, setSortMode] = useState<'newest' | 'oldest'>('newest');
-  const [filterCurrentPage, setFilterCurrentPage] = useState(false);
-  const effectiveFilterCurrentPage = lockCurrentPageOnly || filterCurrentPage;
-  const [filterShowResolved, setFilterShowResolved] = useState(false);
+  const [pageScope, setPageScope] = useState(readCommentPageScope);
+  const canShowMultiplePages = Boolean(
+    currentFilePath && commentPagePaths?.has(currentFilePath) && commentPagePaths.size > 1,
+  );
+  const showMultiplePages = canShowMultiplePages && pageScope === 'multiple';
+  const [resolvedOnly, setResolvedOnly] = useState(false);
   const [filterRelatedToMe, setFilterRelatedToMe] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
   const [replyEditorId, setReplyEditorId] = useState<string | null>(null);
   const [replyDraftById, setReplyDraftById] = useState<Record<string, string>>({});
   const [localRepliesById, setLocalRepliesById] = useState<Record<string, Array<{
@@ -4584,34 +4796,36 @@ export function CommentSidePanel({
     return byParent;
   }, [replySource]);
   const sortMenuRef = useRef<HTMLSpanElement | null>(null);
-  const notifMenuRef = useRef<HTMLSpanElement | null>(null);
+  const sortMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const { resolve: resolveCommentAuthor } = useTeamMembers(currentUser);
-  const creationRankById = useMemo(() => {
-    const byCreation = [...comments].sort((a, b) => commentCreatedAt(a) - commentCreatedAt(b));
-    return new Map(byCreation.map((comment, index) => [comment.id, index + 1]));
-  }, [comments]);
-  function displayCommentNumber(comment: PreviewComment, fallbackIndex: number): number {
-    if (typeof comment.pinSeq === 'number') return comment.pinSeq;
-    return creationRankById.get(comment.id) ?? fallbackIndex + 1;
+  const commentNumbers = useMemo(() => taskCommentPinNumbers(replySource), [replySource]);
+  const scopedComments = useMemo(() => comments.filter((comment) => (
+    showMultiplePages
+      ? commentPagePaths?.has(comment.filePath)
+      : !currentFilePath || comment.filePath === currentFilePath
+  )), [comments, commentPagePaths, currentFilePath, showMultiplePages]);
+
+  function toggleCurrentPageFilter() {
+    const scope: CommentPageScope = showMultiplePages ? 'current' : 'multiple';
+    setPageScope(scope);
+    setSortMenuOpen(false);
+    sortMenuTriggerRef.current?.focus();
+    try {
+      window.localStorage.setItem(COMMENT_PAGE_SCOPE_STORAGE_KEY, scope);
+    } catch {
+      // Keep the in-panel preference when browser storage is unavailable.
+    }
   }
 
   // Derived: filter by search query + filter mode, then sort.
   const filteredComments = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
-    let list = comments;
+    let list = scopedComments;
     if (q) {
       list = list.filter((c) => commentMatchesSearch(c, q, resolveCommentAuthor));
     }
-    // "Show resolved" is off by default: hide resolved comments unless the
-    // user explicitly opts in.
-    if (!filterShowResolved) {
-      list = list.filter((c) => c.status !== 'resolved');
-    }
-    // "Current page only": restrict to the file currently shown in the viewer.
-    if (effectiveFilterCurrentPage && currentFilePath) {
-      list = list.filter((c) => c.filePath === currentFilePath);
-    }
+    list = list.filter((comment) => (comment.status === 'resolved') === resolvedOnly);
     // "Related to me": author is the current user, or the current user has
     // replied to this comment thread.
     if (filterRelatedToMe && currentMemberId) {
@@ -4634,12 +4848,10 @@ export function CommentSidePanel({
    }
    return sortedList;
   }, [
-    comments,
+    scopedComments,
     searchQuery,
-    filterShowResolved,
-    effectiveFilterCurrentPage,
+    resolvedOnly,
     filterRelatedToMe,
-    currentFilePath,
     replySource,
     sortMode,
     currentUser,
@@ -4654,19 +4866,30 @@ export function CommentSidePanel({
     onVisibleCommentIdsChange?.(filteredCommentIds);
   }, [filteredCommentIds, onVisibleCommentIdsChange]);
 
+  const activeCardVisible = activeCommentId !== null && filteredCommentIds.has(activeCommentId);
+  useLayoutEffect(() => {
+    if (collapsed || !activeCardVisible) return;
+    const activeCard = panelRef.current?.querySelector<HTMLElement>('[data-comment-card][aria-current="true"]');
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const options = { block: 'nearest', inline: 'nearest', container: 'nearest', behavior: reduceMotion ? 'instant' : 'smooth' } as const;
+    activeCard?.scrollIntoView?.(options);
+  }, [activeCardVisible, activeCommentId, collapsed, panelRef]);
+
   const unresolvedCount = useMemo(
-    () => comments.filter((c) =>
-      c.status !== 'resolved'
-      && (!effectiveFilterCurrentPage || !currentFilePath || c.filePath === currentFilePath)
-    ).length,
-    [comments, effectiveFilterCurrentPage, currentFilePath],
+    () => scopedComments.filter((comment) => !comment.parentId && comment.status !== 'resolved').length,
+    [scopedComments],
   );
-  const visibleSelectedIds = new Set(comments.filter((comment) => selectedIds.has(comment.id)).map((comment) => comment.id));
-  const selectedCount = visibleSelectedIds.size;
+  const scopeSummary = t('chat.comments.scopeSummary', {
+    scope: t(showMultiplePages ? 'chat.comments.multiplePages' : 'chat.comments.currentPage'),
+    unresolved: t('chat.comments.unresolved', { n: unresolvedCount }),
+  });
   const canSend = canSendComment ?? (() => true);
-  const sendableCount = comments.reduce((count, comment) => (canSend(comment) ? count + 1 : count), 0);
-  const allSelected = sendableCount > 0 && selectedCount === sendableCount;
+  const sendableIds = filteredComments.filter(canSend).map((comment) => comment.id);
+  const visibleSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
+  const selectedCount = visibleSelectedIds.size;
+  const allSelected = sendableIds.length > 0 && selectedCount === sendableIds.length;
   const commentsLabel = t('chat.tabComments');
+  const closePanelLabel = onDismiss ? t('fileViewer.closeComments') : t('preview.hideSidebar', { label: commentsLabel });
   const canCreateComment = Boolean(onCreateComment) && newCommentDraft.trim().length > 0 && !sending;
   const canReorder = Boolean(onReorder && filteredComments.length > 1);
   const collapsedRailRef = useRef<HTMLButtonElement | null>(null);
@@ -4674,20 +4897,16 @@ export function CommentSidePanel({
   const pendingToggleFocusRef = useRef<'collapsed' | 'expanded' | null>(null);
   const panelId = useId();
 
-  // Close sort/notif menus on outside click.
   useEffect(() => {
-    if (!sortMenuOpen && !notifMenuOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (sortMenuOpen && sortMenuRef.current && !sortMenuRef.current.contains(e.target as Node)) {
+    if (!sortMenuOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(event.target as Node)) {
         setSortMenuOpen(false);
       }
-      if (notifMenuOpen && notifMenuRef.current && !notifMenuRef.current.contains(e.target as Node)) {
-        setNotifMenuOpen(false);
-      }
     };
-    document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
-  }, [sortMenuOpen, notifMenuOpen]);
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [sortMenuOpen]);
 
   const handleDragStart = (event: ReactDragEvent<HTMLButtonElement>, comment: PreviewComment) => {
     if (!canReorder) return;
@@ -4775,7 +4994,7 @@ export function CommentSidePanel({
         title={t('preview.showSidebar', { label: commentsLabel })}
         onClick={() => handleCollapsedChange(false, 'expanded')}
       >
-        <RemixIcon name="message-3-line" size={15} />
+        <RemixIcon name="question-answer-line" size={15} />
         <span>{commentsLabel}</span>
         {comments.length > 0 ? <strong>{comments.length}</strong> : null}
       </button>
@@ -4784,8 +5003,10 @@ export function CommentSidePanel({
 
   return (
     <aside
+      ref={panelRef}
       id={panelId}
       className="comment-side-panel"
+      data-comment-panel=""
       data-testid="comment-side-panel"
       aria-label={commentsLabel}
       onKeyDown={(event) => {
@@ -4795,36 +5016,33 @@ export function CommentSidePanel({
         onDismiss();
       }}
     >
-      <div className="comment-side-header">
-        <div className="comment-side-title">
-          <RemixIcon name="message-3-line" size={15} />
-          <span>{commentsLabel}</span>
+      <div className="comment-side-header" {...headerEvents}>
+        <div className="comment-side-heading">
+          <div className="comment-side-title">
+            <RemixIcon name="question-answer-line" size={15} />
+            <span>{commentsLabel}</span>
+          </div>
+          <span className="comment-side-unresolved-count" aria-live="polite">{scopeSummary}</span>
         </div>
-        <div className="comment-side-header-actions">
-          {unresolvedCount > 0 ? (
-            <span className="comment-side-unresolved-count">
-              {t('chat.comments.unresolved', { n: unresolvedCount })}
-            </span>
-          ) : null}
-          <button
-            ref={expandedToggleRef}
-            type="button"
-            className="comment-side-collapse"
-            aria-label={t('preview.hideSidebar', { label: commentsLabel })}
-            aria-controls={panelId}
-            aria-expanded={true}
-            title={t('preview.hideSidebar', { label: commentsLabel })}
-            onClick={() => {
-              if (onDismiss) {
-                onDismiss();
-                return;
-              }
-              handleCollapsedChange(true, 'collapsed');
-            }}
-          >
-            <Icon name="chevron-right" size={14} />
-          </button>
-        </div>
+        <button
+          ref={expandedToggleRef}
+          type="button"
+          className="comment-side-close"
+          data-comment-action=""
+          aria-label={closePanelLabel}
+          aria-controls={onDismiss ? undefined : panelId}
+          aria-expanded={onDismiss ? undefined : true}
+          title={closePanelLabel}
+          onClick={() => {
+            if (onDismiss) {
+              onDismiss();
+              return;
+            }
+            handleCollapsedChange(true, 'collapsed');
+          }}
+        >
+          <Icon name={onDismiss ? 'close' : 'chevron-right'} size={14} />
+        </button>
       </div>
       <div className="studio-comment-tools">
         <label>
@@ -4838,7 +5056,9 @@ export function CommentSidePanel({
         </label>
         <span className="comment-tool-control" ref={sortMenuRef}>
           <button
+            ref={sortMenuTriggerRef}
             type="button"
+            data-comment-action=""
             aria-label={t('chat.comments.sortAndFilter')}
             aria-haspopup="menu"
             aria-expanded={sortMenuOpen}
@@ -4870,32 +5090,26 @@ export function CommentSidePanel({
                 <Icon name="check" size={14} />
                 {t('chat.comments.sortOldest')}
               </button>
-             <i className="comment-tool-menu-sep" />
-              <button
-                type="button"
-                className={effectiveFilterCurrentPage ? 'selected' : ''}
-                role="menuitemcheckbox"
-                aria-checked={effectiveFilterCurrentPage}
-                aria-current={effectiveFilterCurrentPage}
-                aria-disabled={lockCurrentPageOnly || undefined}
-                disabled={lockCurrentPageOnly}
-                onClick={() => {
-                  if (lockCurrentPageOnly) return;
-                  setFilterCurrentPage((v) => !v);
-                  setSortMenuOpen(false);
-                }}
-              >
-                <Icon name="check" size={14} />
-                {t('chat.comments.filterOpen')}
-              </button>
+             <i className="comment-tool-menu-sep" role="separator" />
              <button
                type="button"
-                className={filterShowResolved ? 'selected' : ''}
+               className={!showMultiplePages ? 'selected' : ''}
                role="menuitemcheckbox"
-                aria-checked={filterShowResolved}
-                aria-current={filterShowResolved}
+               aria-checked={!showMultiplePages}
+               disabled={!canShowMultiplePages}
+               onClick={toggleCurrentPageFilter}
+             >
+               <Icon name="check" size={14} />
+               {t('chat.comments.showCurrentPage')}
+             </button>
+             <button
+               type="button"
+                className={resolvedOnly ? 'selected' : ''}
+               role="menuitemcheckbox"
+                aria-checked={resolvedOnly}
+                aria-current={resolvedOnly}
                onClick={() => {
-                  setFilterShowResolved((v) => !v);
+                  setResolvedOnly((v) => !v);
                  setSortMenuOpen(false);
                }}
              >
@@ -4919,30 +5133,16 @@ export function CommentSidePanel({
             </div>
           ) : null}
         </span>
-        <span className="comment-tool-control" ref={notifMenuRef}>
-          <button
-            type="button"
-            aria-label={t('chat.comments.notificationSettings')}
-            aria-haspopup="menu"
-            aria-expanded={notifMenuOpen}
-            onClick={() => setNotifMenuOpen((v) => !v)}
-          >
-            <Icon name="bell" size={17} />
-          </button>
-        </span>
       </div>
-      <p className="studio-comment-hint">
-        <Icon name="mouse-pointer" size={13} />
-        {t('chat.comments.hint')}
-      </p>
       <div className="comment-selection-toolbar">
         <label>
           <input
             type="checkbox"
+            data-comment-checkbox=""
             aria-label={t('chat.comments.selectAll')}
             checked={allSelected}
-            disabled={filteredComments.length === 0}
-            onChange={onSelectAll}
+            disabled={sendableIds.length === 0}
+            onChange={() => onSelectAll(sendableIds)}
           />
           {t('chat.comments.selectAll')}
         </label>
@@ -4950,6 +5150,7 @@ export function CommentSidePanel({
       </div>
       <div
         className="studio-comment-list"
+        data-comment-list=""
         onDragLeave={(event) => {
           const related = event.relatedTarget;
           if (related instanceof Node && event.currentTarget.contains(related)) return;
@@ -4960,7 +5161,7 @@ export function CommentSidePanel({
           <div className="comment-side-empty">
             {t('chat.comments.emptySaved')}
           </div>
-        ) : filteredComments.map((comment, index) => {
+        ) : filteredComments.map((comment) => {
          const selected = visibleSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
@@ -4972,36 +5173,19 @@ export function CommentSidePanel({
            || author?.displayName?.trim()
            || '?';
          const isDragging = dragState?.draggingId === comment.id;
-          const isResolved = comment.status === 'resolved';
+         const isResolved = comment.status === 'resolved';
+         const changeStatus = !canChangeCommentStatus || canChangeCommentStatus(comment)
+           ? onChangeCommentStatus
+           : undefined;
+         const deleteComment = !canDeleteComment || canDeleteComment(comment) ? onDeleteComment : undefined;
+         const statusLabel = changeStatus
+           ? t(isResolved ? 'chat.comments.reopen' : 'chat.comments.markResolved')
+           : t('chat.comments.resolved');
           const canReply = !canReplyComment || canReplyComment(comment);
           const replyDraft = replyDraftById[comment.id] ?? '';
           const localReplies = localRepliesById[comment.id] ?? [];
           const persistedReplies = replyCommentsById.get(comment.id) ?? [];
-          const latestReply = [
-            ...persistedReplies.map((reply) => ({
-              createdAt: commentCreatedAt(reply),
-              authorMemberId: reply.authorMemberId,
-              authorDisplayName: reply.authorDisplayName,
-              authorAvatarUrl: reply.authorAvatarUrl,
-            })),
-            ...localReplies,
-          ].reduce<{
-            createdAt: number;
-            authorMemberId?: string;
-            authorDisplayName?: string;
-            authorAvatarUrl?: string | null;
-          } | null>((latest, reply) => (
-            !latest || reply.createdAt >= latest.createdAt ? reply : latest
-          ), null);
-          const latestReplyAuthor = latestReply
-            ? resolveCommentAuthor(latestReply.authorMemberId)
-            : null;
-          const latestReplyAuthorDisplayName = latestReply?.authorDisplayName?.trim()
-            || latestReplyAuthor?.displayName?.trim()
-            || '?';
-          const latestReplyAuthorAvatarUrl = latestReply?.authorAvatarUrl?.trim()
-            || latestReplyAuthor?.avatarUrl?.trim()
-            || undefined;
+          const replyCount = persistedReplies.length + localReplies.length;
           const dropClass = dragState?.overId === comment.id &&
             dragState.draggingId !== comment.id &&
             dragState.edge
@@ -5010,41 +5194,37 @@ export function CommentSidePanel({
           const cardClasses = [
             'comment-card',
             active ? 'active' : '',
-            isResolved ? 'resolved' : '',
             isDragging ? 'dragging' : '',
             dropClass.trim(),
           ].filter(Boolean).join(' ');
           const anchorLabel = commentDisplayLabel(comment, t);
-          const num = displayCommentNumber(comment, index);
+          const num = commentNumbers.get(comment.id);
           return (
             <article
               key={comment.id}
               className={cardClasses}
               data-testid="comment-side-item"
+              data-comment-card=""
              data-comment-id={comment.id}
+             data-comment-hovered={hoveredCommentId === comment.id ? '' : undefined}
              aria-current={active ? 'true' : undefined}
              tabIndex={0}
              role="button"
             aria-label={`${authorDisplayName || t('chat.comments.targetArea')}: ${comment.note}`}
              onDragOver={(event) => handleDragOver(event, comment.id)}
              onDrop={(event) => handleDrop(event, comment.id)}
+             onPointerEnter={(event) => {
+               if (event.pointerType !== 'touch') onCommentHover?.(comment.id, true);
+             }}
+             onPointerLeave={() => onCommentHover?.(comment.id, false)}
               onClick={() => onReply(comment)}
               onKeyDown={(event) => {
-                if (event.key !== 'Enter' && event.key !== ' ') return;
+                if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
                 event.preventDefault();
                 onReply(comment);
               }}
             >
               <header className="comment-card-header">
-                {sendable ? (
-                  <input
-                    type="checkbox"
-                    aria-label={t('chat.comments.select')}
-                    checked={selected}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={() => onToggleSelect(comment.id)}
-                  />
-                ) : null}
                <span className="comment-card-meta-stack">
                  <span
                    className="avatar mini comment-card-avatar"
@@ -5052,19 +5232,7 @@ export function CommentSidePanel({
                    aria-hidden="true"
                  >
                    {commentAuthorInitials(authorDisplayName)}
-                   {(comment.authorAvatarUrl || author?.avatarUrl) ? (
-                     <img
-                       className="comment-user-avatar-image"
-                       src={comment.authorAvatarUrl || author?.avatarUrl || undefined}
-                       alt=""
-                       onError={(event) => {
-                         event.currentTarget.hidden = true;
-                       }}
-                       onLoad={(event) => {
-                         event.currentTarget.hidden = false;
-                       }}
-                     />
-                   ) : null}
+                   <CommentAuthorAvatarImage src={comment.authorAvatarUrl || author?.avatarUrl} />
                  </span>
                 <span className="comment-card-meta-lines">
                   <strong className="comment-card-author">
@@ -5075,57 +5243,48 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                <span className="comment-card-header-actions">
-                  {onChangeCommentStatus && (!canChangeCommentStatus || canChangeCommentStatus(comment)) ? (
-                    isResolved ? (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={t('chat.comments.reopen')}
-                        title={t('chat.comments.reopen')}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void onChangeCommentStatus(comment.id, 'open');
-                        }}
-                      >
-                        <Icon name="rotate-ccw" size={14} />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={t('chat.comments.markResolved')}
-                        title={t('chat.comments.markResolved')}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void onChangeCommentStatus(comment.id, 'resolved');
-                        }}
-                      >
-                        <Icon name="check" size={14} />
-                      </button>
-                    )
-                  ) : null}
-                  {onDeleteComment && (!canDeleteComment || canDeleteComment(comment)) ? (
+                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions="">
+                  {deleteComment ? (
                     <button
                       type="button"
-                      className="icon-btn danger"
+                      data-comment-action=""
                       aria-label={t('chat.comments.deleteComment')}
                       title={t('chat.comments.deleteComment')}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void onDeleteComment(comment.id);
+                        void deleteComment(comment.id);
                       }}
                     >
                       <Icon name="trash" size={14} />
                     </button>
                   ) : null}
+                  {changeStatus || isResolved ? (
+                    <button
+                      type="button"
+                      data-comment-action=""
+                      data-comment-resolved={isResolved ? '' : undefined}
+                      disabled={!changeStatus}
+                      aria-label={statusLabel}
+                      title={statusLabel}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
+                      }}
+                    >
+                      <RemixIcon name="checkbox-circle-line" size={14} />
+                    </button>
+                  ) : null}
+                  {sendable ? (
+                    <input
+                      type="checkbox"
+                      aria-label={t('chat.comments.select')}
+                      title={t('chat.comments.select')}
+                      checked={selected}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={() => onToggleSelect(comment.id)}
+                    />
+                  ) : null}
                 </span>
-                {isResolved ? (
-                  <span className="comment-status">
-                    <Icon name="check" size={11} />
-                    {t('chat.comments.resolved')}
-                  </span>
-                ) : null}
               </header>
               <p className="comment-card-copy">{comment.note}</p>
               {canReply && replyEditorId === comment.id ? (
@@ -5253,104 +5412,33 @@ export function CommentSidePanel({
                   })}
                 </div>
               ) : null}
-              <div className="comment-card-footer-row">
-              <button
-                type="button"
-                className="comment-anchor"
-                  title={`${comment.filePath} \u00b7 ${anchorLabel} \u00b7 ${comment.label || comment.elementId}`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onReply(comment);
-                }}
-              >
-                <Icon name="mouse-pointer" size={12} />
-                  <span>{`#${num} \u00b7 ${comment.filePath} \u00b7 ${anchorLabel} \u00b7 ${comment.label || comment.elementId}`}</span>
-              </button>
-                {canReply ? (
-                  <button
-                    type="button"
-                    className="comment-card-user-inline"
-                    aria-label={t('chat.comments.reply')}
-                    title={t('chat.comments.reply')}
-                    onClick={(event) => {
-                      //event.stopPropagation();
-                      // setReplyEditorId((current) =>
-                      //   current === comment.id ? null : comment.id,
-                     // );
-                   }}
-                 >
-                  {latestReply ? (
-                    <span
-                      className="avatar mini"
-                      style={{ background: avatarColorForDisplayName(latestReplyAuthorDisplayName) }}
-                      aria-hidden="true"
-                    >
-                      {commentAuthorInitials(latestReplyAuthorDisplayName)}
-                      {latestReplyAuthorAvatarUrl ? (
-                        <img
-                          className="comment-user-avatar-image"
-                          src={latestReplyAuthorAvatarUrl}
-                          alt=""
-                          onError={(event) => {
-                            event.currentTarget.hidden = true;
-                          }}
-                          onLoad={(event) => {
-                            event.currentTarget.hidden = false;
-                          }}
-                        />
-                      ) : null}
-                    </span>
-                  ) : null}
-                  <Icon name="message-square" size={12} />
-                  <span>{t('chat.comments.nReplies', { n: persistedReplies.length + localReplies.length })}</span>
-                 </button>
-               ) : (
-                 <span className="comment-card-user-inline">
-                  {latestReply ? (
-                    <span
-                      className="avatar mini"
-                      style={{ background: avatarColorForDisplayName(latestReplyAuthorDisplayName) }}
-                      aria-hidden="true"
-                    >
-                      {commentAuthorInitials(latestReplyAuthorDisplayName)}
-                      {latestReplyAuthorAvatarUrl ? (
-                        <img
-                          className="comment-user-avatar-image"
-                          src={latestReplyAuthorAvatarUrl}
-                          alt=""
-                          onError={(event) => {
-                            event.currentTarget.hidden = true;
-                          }}
-                          onLoad={(event) => {
-                            event.currentTarget.hidden = false;
-                          }}
-                        />
-                      ) : null}
-                    </span>
-                  ) : null}
-                  <Icon name="message-square" size={12} />
-                  <span>{t('chat.comments.nReplies', { n: persistedReplies.length + localReplies.length })}</span>
+              <footer className="comment-card-footer-row">
+                <span className="comment-anchor" data-comment-meta="" title={`${comment.filePath} · ${anchorLabel}`}>
+                  <Icon name="mouse-pointer" size={12} />
+                  {num === undefined ? null : <span className="comment-card-pin">{`#${num} ·`}</span>}
+                  <span className="comment-card-file">{comment.filePath}</span>
+                  <span className="comment-card-target">{`· ${anchorLabel}`}</span>
+                </span>
+                {replyCount > 0 ? (
+                  <span className="comment-card-user-inline" data-comment-meta="">
+                    <RemixIcon name="question-answer-line" size={12} />
+                    <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
-                )}
-              </div>
-              <footer className="comment-card-footer">
-                {allowSendToChat ? (
-                  <button
-                    type="button"
-                    disabled={sending || sendDisabled || !canSend(comment)}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (onSendComment) {
-                        void onSendComment(comment);
-                      } else {
-                        onReply(comment);
-                      }
-                    }}
-                  >
-                    <Icon name="message-square" size={12} />
-                    {t('chat.comments.sendToChat')}
-                  </button>
                 ) : null}
+                <button
+                  type="button"
+                  data-comment-action=""
+                  aria-label={t('chat.comments.sendToChat')}
+                  title={sendDisabledReason || t('chat.comments.sendToChat')}
+                  disabled={!allowSendToChat || sending || sendDisabled || !canSend(comment)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (onSendComment) void onSendComment(comment);
+                    else onReply(comment);
+                  }}
+                >
+                  <RemixIcon name="chat-ai-line" size={16} />
+                </button>
               </footer>
             </article>
           );
@@ -5358,18 +5446,21 @@ export function CommentSidePanel({
       </div>
       {selectedCount > 0 ? (
         <div className="comment-side-selectbar" data-testid="comment-side-selectbar">
-          <span className="comment-side-selectcount">{t('chat.comments.nSelected', { n: selectedCount })}</span>
-          <Button variant="ghost" onClick={onClearSelection}>
-            {t('chat.comments.clear')}
-          </Button>
+          <div className="comment-side-selection-controls">
+            <span data-comment-selection-count="">{t('chat.comments.nSelected', { n: selectedCount })}</span>
+            <Button variant="ghost" onClick={onClearSelection}>
+              {t('chat.comments.deselect')}
+            </Button>
+          </div>
           {allowSendToChat ? (
             <Button
               variant="primary"
               data-testid="comment-side-send-claude"
               disabled={sending || sendDisabled}
               title={sendDisabled ? sendDisabledReason : undefined}
-              onClick={() => void onSendSelected()}
+              onClick={() => void onSendSelected(visibleSelectedIds)}
             >
+              <RemixIcon name="chat-ai-line" size={16} />
               {sending
                 ? t('chat.comments.sending')
                 : queueOnSend
@@ -5447,6 +5538,8 @@ export function computeReorderedSortKey(
 }
 
 function CommentSideDock({
+  id,
+  resizeHandle,
   comments,
   projectId,
   selectedIds,
@@ -5479,15 +5572,19 @@ function CommentSideDock({
   onReplyComment,
   replyComments,
   currentFilePath,
-  lockCurrentPageOnly = false,
+  commentPagePaths,
   onVisibleCommentIdsChange,
+  hoveredCommentId,
+  onCommentHover,
   composer,
-}: {
+}: CommentHoverProps & {
+  id?: string;
+  resizeHandle?: ReactNode;
   comments: PreviewComment[];
   replyComments?: PreviewComment[];
   projectId?: string;
   currentFilePath?: string;
-  lockCurrentPageOnly?: boolean;
+  commentPagePaths?: ReadonlySet<string>;
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
   selectedIds: Set<string>;
   activeCommentId: string | null;
@@ -5495,11 +5592,11 @@ function CommentSideDock({
   onCollapsedChange: (collapsed: boolean) => void;
   onDismiss?: () => void;
   onToggleSelect: (commentId: string) => void;
-  onSelectAll: () => void;
+  onSelectAll: (commentIds: string[]) => void;
   onClearSelection: () => void;
   onReorder?: (orderedIds: string[], draggedId: string) => void;
   onReply: (comment: PreviewComment) => void;
-  onSendSelected: () => void | Promise<void>;
+  onSendSelected: (commentIds: ReadonlySet<string>) => void | Promise<void>;
   onSendComment?: (comment: PreviewComment) => void | Promise<void>;
   onCreateComment?: (note: string) => boolean | Promise<boolean>;
   /** Team-collab gate: which comments the viewer may send to the agent (author
@@ -5521,20 +5618,24 @@ function CommentSideDock({
   canDeleteComment?: (comment: PreviewComment) => boolean;
   /** Team-collab gate: which comments the viewer may reply to. Defaults to true (single-user). */
  canReplyComment?: (comment: PreviewComment) => boolean;
- onReplyComment?: (comment: PreviewComment, replyText: string, images?: File[]) => void | Promise<void> | Promise<PreviewComment | null>;
+ onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   return (
     <div
+      id={id}
       className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
       data-testid="comment-side-dock"
     >
+      {resizeHandle}
       <CommentSidePanel
        comments={comments}
        replyComments={replyComments}
        projectId={projectId}
         currentFilePath={currentFilePath}
-        lockCurrentPageOnly={lockCurrentPageOnly}
+        commentPagePaths={commentPagePaths}
         onVisibleCommentIdsChange={onVisibleCommentIdsChange}
+        hoveredCommentId={hoveredCommentId}
+        onCommentHover={onCommentHover}
        selectedIds={selectedIds}
         activeCommentId={activeCommentId}
         collapsed={collapsed}
@@ -6288,7 +6389,7 @@ function anchorStateLabel(state: PreviewCommentAnchorState): string {
 function CommentPreviewOverlays({
   comments,
   markerNumbers,
-  provisionalPinNumber,
+  resolveAuthor,
   liveTargets,
   hoveredTarget,
   hoveredPodMemberId,
@@ -6304,16 +6405,14 @@ function CommentPreviewOverlays({
   driftLadder = false,
   currentVersion,
   onLostAnchors,
-  onOpenComment,
-}: {
+  onToggleComment,
+  hoveredCommentId,
+  onCommentHover,
+}: CommentHoverProps & {
   comments: PreviewComment[];
-  /** Creation-order pin numbers preserved when search/filtering narrows the
-   *  marker list, so legacy comments without `pinSeq` keep stable labels. */
+  /** Task pin numbers, including those hidden by the current file or filter. */
   markerNumbers?: ReadonlyMap<string, number>;
-  /** Next pin number for a brand-new comment. Computed by the caller over the
-   *  file's comments across ALL statuses (see `provisionalNextPinNumber`) —
-   *  wider than `comments`, which carries only the open ones the canvas pins. */
-  provisionalPinNumber: number;
+  resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null;
   liveTargets: Map<string, PreviewCommentSnapshot>;
   hoveredTarget: PreviewCommentSnapshot | null;
   hoveredPodMemberId: string | null;
@@ -6334,23 +6433,14 @@ function CommentPreviewOverlays({
   /** Team collaboration: persist the durable `lost` capture (last-good position) so the
    *  ghost pin survives reload. Only fires in drift-ladder mode. */
   onLostAnchors?: (writeBacks: AnchorWriteBack[]) => void;
-  onOpenComment: (comment: PreviewComment, snapshot: PreviewCommentSnapshot) => void;
+  onToggleComment: (comment: PreviewComment, snapshot: PreviewCommentSnapshot) => void;
 }) {
   const overlayOffset = useMemo(() => ({ x: offsetX, y: offsetY }), [offsetX, offsetY]);
   const visibleComments = useMemo(
     () =>
       comments
         .map((comment, globalIndex) => {
-          // recvq5BVsolIxi: the server-assigned pin_seq is the source of
-          // truth (stable across edits, reconciled across devices); a
-          // comment that doesn't carry one yet (a legacy row from before
-          // this field existed, or a test fixture) falls back to its index
-          // in `comments` — which the caller passes in stable CREATION
-          // order (see FileViewer's creationSortedSideComments), so the
-          // fallback matches exactly what `pinSeq` would have assigned.
-          const markerNumber =
-            markerNumbers?.get(comment.id)
-            ?? (typeof comment.pinSeq === 'number' ? comment.pinSeq : globalIndex + 1);
+          const markerNumber = markerNumbers?.get(comment.id) ?? comment.taskPinNumber ?? globalIndex + 1;
           if (driftLadder) {
             // Keep stale/lost comments and carry their state so the marker can
             // badge them, instead of silently dropping a drifted anchor.
@@ -6393,12 +6483,9 @@ function CommentPreviewOverlays({
     for (const writeBack of fresh) persistedLostRef.current.add(writeBack.commentId);
     onLostAnchors(fresh);
   }, [driftLadder, onLostAnchors, visibleComments]);
-  // `onOpenComment` is an inline arrow from the parent (new identity every
-  // render), so read it through a ref to keep the saved-marker memo below from
-  // busting. The closure only calls stable state setters, so a current ref read
-  // is always correct.
-  const onOpenCommentRef = useRef(onOpenComment);
-  onOpenCommentRef.current = onOpenComment;
+  // Read the latest callback without rebuilding all pins on each parent render.
+  const onToggleCommentRef = useRef(onToggleComment);
+  onToggleCommentRef.current = onToggleComment;
   // Memoize the saved-marker subtree. While the user draws a pod lasso,
   // `strokePoints` updates on every pointermove and re-renders this overlay;
   // without this, every saved marker (bounds + JSX) was rebuilt each frame.
@@ -6410,6 +6497,8 @@ function CommentPreviewOverlays({
         const bounds = overlayBoundsFromSnapshot(snapshot, scale, overlayOffset);
         const label = commentTargetDisplayName(comment);
         const drifted = anchorState !== 'anchored';
+        const author = resolveAuthor(comment.authorMemberId);
+        const authorName = comment.authorDisplayName?.trim() || author?.displayName || '';
         return (
           <div
             key={comment.id}
@@ -6422,21 +6511,26 @@ function CommentPreviewOverlays({
             }}
             data-testid={`comment-saved-marker-${comment.elementId}`}
             data-anchor-state={anchorState}
-            onClick={() => onOpenCommentRef.current(comment, snapshot)}
+            onClick={() => onToggleCommentRef.current(comment, snapshot)}
           >
             <div className="comment-saved-outline" />
             <button
               type="button"
               className="comment-saved-pin"
+              aria-expanded={comment.id === activeExistingCommentId}
+              data-comment-hovered={hoveredCommentId === comment.id ? '' : undefined}
               style={{
                 ...savedCommentPinStyle(snapshot, scale),
-                background: avatarColorForDisplayName(comment.authorDisplayName?.trim() || '?'),
-                ...(comment.id === activeExistingCommentId ? { borderColor: '#d96a46' } : null),
+                background: avatarColorForDisplayName(authorName),
               }}
               onClick={(event) => {
                 event.stopPropagation();
-                onOpenCommentRef.current(comment, snapshot);
+                onToggleCommentRef.current(comment, snapshot);
               }}
+              onPointerEnter={(event) => {
+                if (event.pointerType !== 'touch') onCommentHover(comment.id, true);
+              }}
+              onPointerLeave={() => onCommentHover(comment.id, false)}
               title={
                 drifted
                   ? `${markerNumber}. ${label} · ${anchorStateLabel(anchorState)}`
@@ -6444,25 +6538,13 @@ function CommentPreviewOverlays({
               }
               aria-label={`Open comment for ${label}`}
             >
-              {commentAuthorInitials(comment.authorDisplayName?.trim() || '?')}
-              {comment.authorAvatarUrl ? (
-                <img
-                  className="comment-user-avatar-image"
-                  src={comment.authorAvatarUrl}
-                  alt=""
-                  onError={(event) => {
-                    event.currentTarget.hidden = true;
-                  }}
-                  onLoad={(event) => {
-                    event.currentTarget.hidden = false;
-                  }}
-                />
-              ) : null}
+              <span aria-hidden="true">{commentAuthorInitials(authorName)}</span>
+              <CommentAuthorAvatarImage src={comment.authorAvatarUrl?.trim() || author?.avatarUrl} />
             </button>
           </div>
         );
       }),
-     [visibleComments, scale, overlayOffset, activeExistingCommentId],
+     [visibleComments, scale, overlayOffset, activeExistingCommentId, resolveAuthor, hoveredCommentId, onCommentHover],
   );
   const targetOverlay = activeTarget ?? hoveredTarget;
   return (
@@ -6531,15 +6613,14 @@ function retainCommentHoverPoint(
   current: PreviewCommentSnapshot,
   refreshed: PreviewCommentSnapshot,
 ): PreviewCommentSnapshot {
-  if (
-    current.elementId !== refreshed.elementId
-    || refreshed.hoverPoint
-    || !current.hoverPoint
-  ) {
-    return refreshed;
-  }
+  if (current.elementId !== refreshed.elementId || current.position.pageId !== refreshed.position.pageId) return refreshed;
+  const interactionSteps = refreshed.position.interactionSteps ?? current.position.interactionSteps;
+  const next = interactionSteps && !refreshed.position.interactionSteps
+    ? { ...refreshed, position: { ...refreshed.position, interactionSteps } }
+    : refreshed;
+  if (refreshed.hoverPoint || !current.hoverPoint) return next;
   return {
-    ...refreshed,
+    ...next,
     hoverPoint: {
       x: current.hoverPoint.x + refreshed.position.x - current.position.x,
       y: current.hoverPoint.y + refreshed.position.y - current.position.y,
@@ -6683,7 +6764,7 @@ function buildPodSnapshot(input: {
   if (input.strokePoints.length < 2) return null;
   const closedLoop = isClosedLoop(input.strokePoints);
   const intersected = Array.from(input.liveTargets.values()).filter((snapshot) =>
-    selectionHitsSnapshot({
+    snapshot.selectionKind !== 'pod' && !snapshot.elementId.startsWith('pin-') && selectionHitsSnapshot({
       points: input.strokePoints,
       snapshot,
       closedLoop,
@@ -6747,6 +6828,7 @@ function buildPodSnapshot(input: {
       y: Math.round(bounds.top),
       width: Math.max(1, Math.round(bounds.right - bounds.left)),
       height: Math.max(1, Math.round(bounds.bottom - bounds.top)),
+      ...normalizePreviewCommentPageAnchor(selected[0]?.position),
     },
     htmlHint: htmlHint.slice(0, 180),
     selectionKind: 'pod',
@@ -7453,73 +7535,60 @@ function ReactComponentViewer({
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} /> },
             ]} />
         </div>
-        <div className="viewer-toolbar-actions">
-          <button
-            type="button"
-            className="icon-only od-tooltip"
-            onClick={() => setReloadKey((n) => n + 1)}
-            title={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip-placement="bottom"
-            aria-label={`${t('fileViewer.reloadAria')} ${t('fileViewer.preview')}`}
-          >
-            <Icon name="reload" size={14} />
-          </button>
-          <span className="viewer-meta">
-            {t('fileViewer.reactMeta', { size: humanSize(file.size) })}
-          </span>
-          {source !== null ? (
-            <>
-              <span className="viewer-divider" aria-hidden />
-              <div className="share-menu chrome-share-menu chrome-share-menu--unified" ref={shareRef}>
-                {/* Share and Export are separate toolbar intents again (the
-                    0.18.0 unified tabs buried Export one level deep); they
-                    still share one popover shell so switching keeps the menu
-                    anchored in place. Export leads — it is the far more used
-                    of the two (see the chrome header copy). */}
-                {(['export', 'share'] as const).map((tab) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    // Export leads and Share is the quieter neighbour — the same
-                    // hierarchy the Html chrome gets from `chrome-action-dark` on
-                    // Export only. One shared class here would give both intents
-                    // the accent fill and flatten that distinction.
-                    className={
-                      tab === 'export'
-                        ? 'viewer-action primary viewer-action-export od-tooltip'
-                        : 'viewer-action od-tooltip'
-                    }
-                    aria-haspopup="menu"
-                    aria-expanded={shareMenuOpen && unifiedActionTab === tab}
-                    disabled={viewerOnly}
-                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                    data-tooltip={
-                      viewerOnly
-                        ? viewerOnlyDisabledTitle
-                        : tab === 'share'
-                          ? t('fileViewer.unifiedShareTab')
-                          : t('fileViewer.unifiedExportTab')
-                    }
-                    data-tooltip-placement="bottom"
-                    onClick={() => {
-                      setShareMenuOpen((v) => !(v && unifiedActionTab === tab));
-                      setUnifiedActionTab(tab);
-                    }}
-                  >
-                    <span className="export-action-spacer" aria-hidden />
-                    <span>
-                      {tab === 'share'
-                        ? t('fileViewer.unifiedShareTab')
-                        : t('fileViewer.unifiedExportTab')}
-                    </span>
-                    <RemixIcon name="arrow-down-s-line" size={14} />
-                  </button>
-                ))}
-                {shareMenuOpen ? (
-                  <div className="share-menu-popover chrome-unified-popover" role="menu">
-                    {unifiedActionTab === 'share' ? (
-                      <div className="chrome-unified-panel chrome-unified-panel--share">
+        <FileViewerActionBar groups={source !== null ? [[{ id: 'export', label: t('fileViewer.unifiedExportTab'),
+          icon: <RemixIcon name="download-line" size={15} />, disabled: viewerOnly,
+          title: viewerOnly ? viewerOnlyDisabledTitle : undefined, submenu: <div className={toolbarStyles.submenuList}>
+                        <button
+                          type="button"
+                          className="share-menu-item"
+                          role="menuitem"
+                          disabled={viewerOnly}
+                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
+                          onClick={() => {
+                            if (viewerOnly) return;
+                            setShareMenuOpen(false);
+                            exportAsJsx(source, exportTitle, sourceExtension);
+                          }}
+                        >
+                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
+                          <span>{t('fileViewer.exportJsx')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="share-menu-item"
+                          role="menuitem"
+                          disabled={viewerOnly}
+                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
+                          onClick={() => {
+                            if (viewerOnly) return;
+                            setShareMenuOpen(false);
+                            exportReactComponentAsHtml(source, exportTitle);
+                          }}
+                        >
+                          <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
+                          <span>{t('fileViewer.exportReactHtml')}</span>
+                        </button>
+                        <div className="share-menu-divider" />
+                        <button
+                          type="button"
+                          className="share-menu-item"
+                          role="menuitem"
+                          disabled={viewerOnly}
+                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
+                          onClick={() => {
+                            if (viewerOnly) return;
+                            setShareMenuOpen(false);
+                            exportReactComponentAsZip(source, exportTitle, sourceExtension);
+                          }}
+                        >
+                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
+                          <span>{t('fileViewer.exportZip')}</span>
+                        </button>
+                      </div> }]] : []}
+          share={source !== null ? { label: t('fileViewer.unifiedShareTab'), disabled: viewerOnly, ref: shareRef,
+            title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
+            onClick: () => { setUnifiedActionTab('share'); setShareMenuOpen(value => !value); },
+            panel: shareMenuOpen ? <div className="share-menu-popover chrome-unified-popover" role="menu"><div className="chrome-unified-panel chrome-unified-panel--share">
                         {/* Sharing a project INTO a workspace needs a team on the other
                             end — a personal workspace has none, so `setWorkspaceShareAccess`
                             (moveWorkspaceProject → visibility: 'team') always fails there
@@ -7637,7 +7706,7 @@ function ReactComponentViewer({
                               <div className="chrome-publish-actions">
                                 <button
                                   type="button"
-                                  className="chrome-publish-button"
+                                  className="primary chrome-publish-button"
                                   onClick={() => {
                                     void copyPublishedFileLink();
                                   }}
@@ -7691,76 +7760,10 @@ function ReactComponentViewer({
                         </>
                         ) : null}
                       </div>
-                    ) : null}
-                    {unifiedActionTab === 'export' ? (
-                      <div className="chrome-unified-panel">
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            if (viewerOnly) return;
-                            setShareMenuOpen(false);
-                            exportAsJsx(source, exportTitle, sourceExtension);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
-                          <span>{t('fileViewer.exportJsx')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            if (viewerOnly) return;
-                            setShareMenuOpen(false);
-                            exportReactComponentAsHtml(source, exportTitle);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
-                          <span>{t('fileViewer.exportReactHtml')}</span>
-                        </button>
-                        <div className="share-menu-divider" />
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            if (viewerOnly) return;
-                            setShareMenuOpen(false);
-                            exportReactComponentAsZip(source, exportTitle, sourceExtension);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
-                          <span>{t('fileViewer.exportZip')}</span>
-                        </button>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-              {viewerOnly ? null : (
-                <HandoffButton
-                  projectId={projectId}
-                  projectName={projectName}
-                  projectDir={projectDir}
-                  agents={agents}
-                  artifactId={artifactId}
-                  artifactKind={handoffArtifactKind}
-                  metricsConsent={metricsConsent}
-                 installationId={installationId}
-               />
-             )}
-            </>
-
-          ) : null}
-        </div>
+</div> : null } : undefined}
+          openWith={source !== null && !viewerOnly ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete} projectId={projectId} projectName={projectName}
+            projectDir={projectDir} agents={agents} artifactId={artifactId} artifactKind={handoffArtifactKind}
+            metricsConsent={metricsConsent} installationId={installationId} /> : undefined} />
       </div>
       <div className="viewer-body">
         {isModule && mode === 'preview' ? (
@@ -7924,17 +7927,22 @@ interface PendingPreviewCommentActivation {
   nonce: number;
 }
 
+const PageEditPilot = lazy(async () => ({ default: (await import('../page-edit-pilot/PageEditPilot')).PageEditPilot }));
+
 function HtmlViewer({
   projectId,
   projectKind,
   file,
   liveHtml,
+  previewProjectFiles,
   filesRefreshKey = 0,
   isDeck,
   streaming,
+  previewRunActive,
   commentQueueOnSend = false,
   commentSendDisabled = false,
   previewComments = [],
+  commentPagePaths,
   onSavePreviewComment,
   onReplyPreviewComment,
   onRemovePreviewComment,
@@ -7949,6 +7957,7 @@ function HtmlViewer({
   onCommentActivationConsumed,
   commentPortalId,
   onCommentModeChange,
+  overviewComments,
   shareRequest,
   downloadRequest,
   slideNavRequest,
@@ -7969,18 +7978,21 @@ function HtmlViewer({
   projectKind: TrackingProjectKind;
   file: ProjectFile;
   liveHtml?: string;
+  previewProjectFiles?: readonly ProjectFile[];
   filesRefreshKey?: number;
   isDeck: boolean;
   streaming: boolean;
+  previewRunActive: boolean;
   commentQueueOnSend?: boolean;
   commentSendDisabled?: boolean;
   previewComments?: PreviewComment[];
-  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, images?: File[], commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
- onReplyPreviewComment?: (comment: PreviewComment, replyText: string, images?: File[]) => Promise<PreviewComment | null> | Promise<void> | void;
+  commentPagePaths?: ReadonlySet<string>;
+  onSavePreviewComment?: (target: PreviewCommentTarget, note: string, attachAfterSave: boolean, commentId?: string, parentId?: string) => Promise<PreviewComment | null>;
+ onReplyPreviewComment?: (comment: PreviewComment, replyText: string) => Promise<PreviewComment | null> | Promise<void> | void;
  onRemovePreviewComment?: (commentId: string) => Promise<boolean>;
   onChangeCommentStatus?: (commentId: string, status: PreviewCommentStatus) => void | Promise<void>;
   onReorderPreviewComment?: (commentId: string, sortKey: number) => Promise<void>;
-  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[], images?: File[]) => Promise<CommentSendResult> | CommentSendResult;
+  onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
   onOpenFile?: (name: string, commentId: string) => void;
@@ -7989,6 +8001,7 @@ function HtmlViewer({
   onCommentActivationConsumed?: () => void;
   commentPortalId?: string;
   onCommentModeChange?: (active: boolean) => void;
+  overviewComments?: OverviewCommentControls;
   shareRequest?: { nonce: number } | null;
   downloadRequest?: { nonce: number } | null;
   slideNavRequest?: { slideIndex: number; nonce: number } | null;
@@ -8054,32 +8067,21 @@ function HtmlViewer({
   const sourceAuthorizationScopeKey = stableWorkspaceContextRef.current.key;
   const projectResourceReadBlocked =
     sourceAuthorizationScopeKey === null;
+  const privateSrcDocKey = OD_PREVIEW_KEEP_ALIVE && sourceAuthorizationScopeKey?.startsWith('workspace:')
+    ? `${previewIframeKeepAliveKey(projectId, file.name)}:private-srcdoc:${currentWorkspaceAccountGeneration()}:${encodeURIComponent(sourceAuthorizationScopeKey)}`
+    : undefined;
+  const privateSrcDocRevision = `${file.mtime}:${file.size}:${filesRefreshKey}`;
+  const retainedPrivateSrcDoc = privateSrcDocKey ? iframeKeepAlivePool.peekLoaded?.(privateSrcDocKey) : null;
+  const retainedPrivateDocument = retainedPrivateSrcDoc ? verifiedPrivateSrcDocs.get(retainedPrivateSrcDoc) : undefined;
+  const hasRetainedPrivateSrcDoc = retainedPrivateDocument?.revision === privateSrcDocRevision;
+  const [restoredPrivateDocument] = useState(() => hasRetainedPrivateSrcDoc && retainedPrivateDocument
+    ? { ...retainedPrivateDocument, key: privateSrcDocKey } : undefined);
   // File-watch pulses are debounced by the URL refresh effect below. Consume
   // them while retained so the hidden document is already current when its tab
   // becomes visible.
   const appliedFilesRefreshKeyRef = useRef(filesRefreshKey);
   const workspaceActiveRef = useRef(workspaceActive);
   workspaceActiveRef.current = workspaceActive;
-  const newTabCommentSessionRef = useRef<NewTabCommentSession | null>(null);
-  useEffect(() => {
-    const session = newTabCommentSessionRef.current;
-    if (session) session.updateSnapshot(previewComments);
-  }, [previewComments]);
-  useEffect(() => () => {
-    const session = newTabCommentSessionRef.current;
-    if (!session) return;
-    session.close();
-    if (newTabCommentSessionRef.current === session) {
-      newTabCommentSessionRef.current = null;
-    }
-  }, [projectId, file.name]);
-  useEffect(() => {
-    if (workspaceActive) return;
-    const session = newTabCommentSessionRef.current;
-    if (!session) return;
-    session.close();
-    newTabCommentSessionRef.current = null;
-  }, [workspaceActive]);
   const filesRefreshPending = filesRefreshKey !== 0
     && appliedFilesRefreshKeyRef.current !== filesRefreshKey;
   const analytics = useAnalytics();
@@ -8407,7 +8409,7 @@ function HtmlViewer({
         )
       : null
   ));
-  const initialSource = liveHtml ?? initialSourceSnapshot?.source ?? null;
+  const initialSource = liveHtml ?? initialSourceSnapshot?.source ?? restoredPrivateDocument?.source ?? null;
   const [source, setSource] = useState<string | null>(initialSource);
   const [sourceModeFailureIdentity, setSourceModeFailureIdentity] = useState<string | null>(null);
   const [routingSource, setRoutingSource] = useState<string | null>(initialSource);
@@ -8418,9 +8420,10 @@ function HtmlViewer({
   const [routingSourceIdentity, setRoutingSourceIdentity] = useState<string | null>(
     initialSource !== null ? currentSourceIdentity : null,
   );
+  const [routingSourceFailureIdentity, setRoutingSourceFailureIdentity] = useState<string | null>(null);
   const [scopedSrcDocPreviewBase, setScopedSrcDocPreviewBase] = useState<{
     identity: string;
-    scope: ProjectPreviewBaseScope;
+    scope: ProjectPreviewBaseScope | null;
   } | null>(null);
   const activeSrcDocPreviewBaseRef = useRef<{
     identity: string;
@@ -8501,9 +8504,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // False when closed; otherwise records which entry opened the modal so the
   // surface_view impression can carry entry_from.
   const [toolbarMoreOpen, setToolbarMoreOpen] = useState(false);
-  const toolbarMoreRef = useRef<HTMLDivElement | null>(null);
+  const [toolbarSubmenu, setToolbarSubmenu] = useState<string | null>(null);
   const toolbarMoreTriggerRef = useRef<HTMLButtonElement | null>(null);
-  useDismissOnOutsideInteraction(toolbarMoreOpen, toolbarMoreRef, () => setToolbarMoreOpen(false));
+  const closeToolbarMenu = () => { setToolbarMoreOpen(false); setToolbarSubmenu(null); };
   const [versionModalOpen, setVersionModalOpen] = useState<false | 'toolbar' | 'more_menu'>(false);
   const [exportReadyNudge, setExportReadyNudge] = useState(false);
   const exportReadyNudgeSeenRef = useRef<Set<string>>(new Set());
@@ -8893,9 +8896,20 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // sit queued behind heavy same-origin traffic (e.g. drafts-grid cover
   // iframes still streaming in) — leaving a bare white pane with no feedback.
   // Until that first load event lands, keep a loader over the transport stack.
-  const urlPreviewLoadedKeysRef = useRef<Set<string>>(new Set());
-  const [urlPreviewFirstLoadPending, setUrlPreviewFirstLoadPending] = useState(false);
+  const [urlPreviewLoadedKeys, setUrlPreviewLoadedKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [boardMode, setBoardMode] = useState(false);
+  const [commentAnchorFocusFile, setCommentAnchorFocusFile] = useState<string | null>(null);
+  const [activeCommentPageId, setActiveCommentPageId] = useState<string | undefined>();
+  const [hiddenCommentIds, setHiddenCommentIds] = useState<ReadonlySet<string> | null>(null);
+  const [commentFocus, setCommentFocus] = useState<{
+    id: string;
+    comment: PreviewComment;
+    fallback: PreviewCommentSnapshot | null;
+  } | null>(null);
+  const commentFocusRef = useRef(commentFocus);
+  const commentFocusPrefix = useId();
+  const commentFocusSerial = useRef(0);
+  commentFocusRef.current = commentFocus;
   const [commentPanelOpen, setCommentPanelOpen] = useState(false);
   const commentPanelToggleRef = useRef<HTMLButtonElement | null>(null);
   const commentPanelReturnFocusRef = useRef<HTMLElement | null>(null);
@@ -8908,14 +8922,22 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // for hint managing hint box state
   const [openHintBox, setOpenHintBox] = useState(true);
   const [manualEditMode, setManualEditModeRaw] = useState(false);
+  const [pagePilot, setPagePilot] = useState<{ identity: string; source: string; vue?: import('@open-design/contracts').PagePilotVuePreview | null; width?: number; height?: number } | null>(null);
+  const [pagePilotLoading, setPagePilotLoading] = useState(false);
+  const [pagePilotDiscardOpen, setPagePilotDiscardOpen] = useState(false);
+  const pagePilotDirtyRef = useRef(false);
+  const pagePilotSavingRef = useRef(false);
+  const pagePilotDiscardRef = useRef<((discard: boolean) => void) | null>(null);
+  const requestPagePilotExitRef = useRef<() => Promise<boolean>>(async () => true);
+  const pagePilotOpen = pagePilot !== null;
   const manualEditLiveStylesRef = useRef<Map<string, {
     styles: Partial<ManualEditStyles>;
     version: number;
   }>>(new Map());
   useEffect(() => {
-    onRetainActivityChange?.(file.name, manualEditMode);
+    onRetainActivityChange?.(file.name, manualEditMode || pagePilotOpen);
     return () => onRetainActivityChange?.(file.name, false);
-  }, [file.name, manualEditMode, onRetainActivityChange]);
+  }, [file.name, manualEditMode, pagePilotOpen, onRetainActivityChange]);
   const [manualEditSrcDocActive, setManualEditSrcDocActive] = useState(false);
   const [manualEditFrozenSource, setManualEditFrozenSource] = useState<string | null>(null);
   // A successful Manual Edit save mutates the active iframe through the edit
@@ -9709,6 +9731,25 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     [],
   );
   const [activeCommentTarget, setActiveCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
+  const activeCommentTargetRef = useRef(activeCommentTarget);
+  useLayoutEffect(() => {
+    activeCommentTargetRef.current = activeCommentTarget;
+  }, [activeCommentTarget]);
+  const readCommentComposerDraftRef = useRef<(() => BoardComposerDraft) | null>(null);
+  const pausedCommentRef = useRef<{
+    projectId: string;
+    target: PreviewCommentSnapshot;
+    commentId: string | null;
+    note: string;
+    queuedNotes: string[];
+    attachments: PreviewCommentAttachment[];
+    draft?: BoardComposerDraft;
+  } | null>(null);
+  const resumedCommentDraftRef = useRef<{
+    target: PreviewCommentSnapshot;
+    commentId: string | null;
+    draft: BoardComposerDraft;
+  } | null>(null);
   const [hoveredCommentTarget, setHoveredCommentTarget] = useState<PreviewCommentSnapshot | null>(null);
   // True while the pointer is physically over the floating hover card. The card
   // sits on top of the preview iframe, so reaching it makes the iframe fire a
@@ -9741,6 +9782,13 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     }, HOVER_CARD_DISMISS_DELAY_MS);
   }, []);
   const [hoveredPodMemberId, setHoveredPodMemberId] = useState<string | null>(null);
+  const [hoveredCommentId, setHoveredCommentId] = useState<string | null>(null);
+  const handleCommentHover = useCallback((commentId: string, hovered: boolean) => {
+    setHoveredCommentId((current) => {
+      if (hovered) return commentId;
+      return current === commentId ? null : current;
+    });
+  }, []);
   // If the card unmounts for any other reason while the pointer is still over
   // it (its onMouseLeave never fires), drop the pin so later leaves dismiss
   // normally instead of being swallowed forever.
@@ -9750,6 +9798,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // Don't let a pending dismiss outlive the component.
   useEffect(() => cancelHoverCardDismiss, [cancelHoverCardDismiss]);
   const [activePreviewCommentId, setActivePreviewCommentId] = useState<string | null>(null);
+  const activePreviewCommentIdRef = useRef(activePreviewCommentId);
+  useLayoutEffect(() => {
+    activePreviewCommentIdRef.current = activePreviewCommentId;
+  }, [activePreviewCommentId]);
   const [pendingPreviewCommentActivation, setPendingPreviewCommentActivation] =
     useState<PendingPreviewCommentActivation | null>(null);
   const [liveCommentTargets, setLiveCommentTargets] = useState<Map<string, PreviewCommentSnapshot>>(() => new Map());
@@ -9777,23 +9829,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [inspectSavedAt, setInspectSavedAt] = useState<number | null>(null);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [queuedBoardNotes, setQueuedBoardNotes] = useState<string[]>([]);
-  // Images attached to an element comment ("评论此元素"). Kept as raw Files
-  // (uploaded on send) with object-URL thumbnails for preview/remove, mirroring
-  // the markup overlay's image tray.
-  const [boardImages, setBoardImages] = useState<File[]>([]);
   const [activeCommentExistingAttachments, setActiveCommentExistingAttachments] =
     useState<PreviewCommentAttachment[]>([]);
-  const [boardImagePreviews, setBoardImagePreviews] = useState<{ file: File; url: string }[]>([]);
- const [boardPreviewIndex, setBoardPreviewIndex] = useState<number | null>(null);
- const [replyPreviewImage, setReplyPreviewImage] = useState<{ url: string; name: string } | null>(null);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
-  useEffect(() => {
-    const next = boardImages.map((file) => ({ file, url: URL.createObjectURL(file) }));
-    setBoardImagePreviews(next);
-    return () => {
-      next.forEach((item) => URL.revokeObjectURL(item.url));
-    };
-  }, [boardImages]);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
   const [deploySavedToast, setDeploySavedToast] = useState<{ message: string; details: string } | null>(null);
@@ -9810,11 +9848,8 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   // whole capability contract, stated once:
   //
   //   1. An answer never outlives the surface opening that fetched it. The
-  //      export surface is the popover's Export tab or the PPTX modal — not
-  //      the popover shell, which can open on Share and sit there across a
-  //      daemon swap before the tab is switched. Every way the surface can
-  //      become visible (opening onto the Export tab, switching Share to
-  //      Export, the menu-to-modal handoff) starts from unknown and asks
+  //      export surface is the More menu's Export submenu or the PPTX modal.
+  //      Each submenu opening and menu-to-modal handoff starts from unknown and asks
   //      again. Transitions arrive as batched updates whose OR can stay
   //      unchanged, so the effect depends on the raw inputs, not a derived
   //      boolean.
@@ -9832,7 +9867,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [slideRendererAvailable, setSlideRendererAvailable] = useState<boolean | null>(null);
   useEffect(() => {
     const exportSurfaceVisible =
-      (deployMenuOpen && unifiedActionTab === 'export') || pptxExportModalOpen;
+      (toolbarMoreOpen && toolbarSubmenu === 'export') || pptxExportModalOpen;
     if (!exportSurfaceVisible) return;
     let cancelled = false;
     setSlideRendererAvailable(null);
@@ -9861,7 +9896,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     return () => {
       cancelled = true;
     };
-  }, [deployMenuOpen, unifiedActionTab, pptxExportModalOpen]);
+  }, [toolbarMoreOpen, toolbarSubmenu, pptxExportModalOpen]);
   const [pptxExportMode, setPptxExportMode] = useState<'editable' | 'screenshot'>('editable');
   const imageExportSnapshotDataUrlRef = useRef<string | null>(null);
   // Threads the share-popover click → artifact_export_result(image) pair, the
@@ -9902,10 +9937,23 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [shareGuideToast, setShareGuideToast] = useState<string | null>(null);
   const [selectedSideCommentIds, setSelectedSideCommentIds] = useState<Set<string>>(() => new Set());
   const [commentSidePanelCollapsed, setCommentSidePanelCollapsed] = useState(false);
+  const commentDockId = useId();
+  const [preferredCommentDockWidth, setPreferredCommentDockWidth] = useState(COMMENT_SIDE_DOCK_WIDTH);
+  const [draftCommentDockWidth, setDraftCommentDockWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (!workspaceActive || !commentPanelOpen) return;
+    let width = commentDockWidths.get(projectId) ?? COMMENT_SIDE_DOCK_WIDTH;
+    try {
+      const saved = Number(window.sessionStorage.getItem(commentDockWidthStorageKey(projectId)));
+      if (Number.isFinite(saved) && saved >= COMMENT_SIDE_DOCK_MIN_WIDTH) width = Math.round(saved);
+    } catch { /* Session storage may be unavailable. */ }
+    setPreferredCommentDockWidth(width);
+  }, [commentPanelOpen, projectId, workspaceActive]);
   const [commentPanelVisibleCommentIds, setCommentPanelVisibleCommentIds] =
     useState<ReadonlySet<string> | null>(null);
   const handleCommentPanelVisibleIdsChange = useCallback(
     (commentIds: ReadonlySet<string>) => {
+      setHoveredCommentId((current) => current && !commentIds.has(current) ? null : current);
       setCommentPanelVisibleCommentIds((current) => {
         if (current === commentIds) return current;
         if (current && current.size === commentIds.size) {
@@ -9924,67 +9972,20 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     [],
   );
   const [strokePoints, setStrokePoints] = useState<StrokePoint[]>([]);
+  const clearBoardComposer = useCallback(() => {
+    resumedCommentDraftRef.current = null;
+    commentFocusRef.current = null;
+    setCommentFocus(null);
+    setActiveCommentTarget(null);
+    setHoveredCommentTarget(null);
+    setHoveredPodMemberId(null);
+    setActivePreviewCommentId(null);
+    setCommentDraft('');
+    setQueuedBoardNotes([]);
+    setActiveCommentExistingAttachments([]);
+    setStrokePoints([]);
+  }, []);
   const previewStateKey = `${projectId}:${file.name}`;
-  // A configured portal is an overlay contract from the first render, even
-  // before the host DOM node has been resolved. Treating that lookup window as
-  // a local dock briefly shrinks the preview and shifts centered desktop or
-  // mobile content left before the floating card appears.
-  const localCommentSideDockActive = commentPanelOpen;
-  const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, {
-    boardMode: localCommentSideDockActive,
-    sidePanelCollapsed: commentSidePanelCollapsed,
-    viewport: previewViewport,
-  });
-  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, {
-    boardMode: localCommentSideDockActive,
-    sidePanelCollapsed: commentSidePanelCollapsed,
-    viewport: previewViewport,
-  });
-  useEffect(() => {
-    if (
-      previewViewport !== 'desktop' ||
-      zoomMode !== 'auto' ||
-      previewMeasurementInteractionActive
-    ) {
-      return;
-    }
-    const nextWidth = boardPreviewCanvasSize?.width;
-    const previousWidth = lastAutoFitCanvasWidthRef.current;
-    if (typeof nextWidth === 'number' && Number.isFinite(nextWidth)) {
-      // Growing the canvas (e.g. collapsing the chat rail, per rec:recvq6WoJUvRXl)
-      // can otherwise get stuck at the OLD, narrower-canvas zoom forever: the
-      // in-iframe measurement bridge (srcdoc.ts injectPreviewContentSizeBridge)
-      // reads document.documentElement/body scrollWidth/clientWidth, all of
-      // which are bounded below by the iframe's OWN current rendered viewport
-      // width (html/body fill at least 100% of the viewport by default). That
-      // viewport width is itself `canvasWidth / previewScale` from the
-      // PREVIOUS auto-fit pass, so once the previous scale already implies a
-      // viewport wide enough to contain the real content, the measurement
-      // just reports that residual viewport size right back — self-confirming
-      // the stale scale even after the canvas grows and could fit a larger,
-      // more useful zoom. Dropping the cached content width forces a fresh
-      // measurement this pass at zoom=100% (viewport := canvasWidth exactly),
-      // which cannot be contaminated by a previous scale. Only doing this on
-      // GROW avoids an extra flash-to-100% on every manual drag-resize tick
-      // when the canvas shrinks — that direction already self-corrects,
-      // because the previous scale's implied viewport dips below the
-      // content's real width and the measurement naturally reports the
-      // content's true, uncontaminated extent.
-      if (previousWidth !== null && nextWidth > previousWidth) {
-        setDesktopPreviewContentWidth(null);
-      }
-      lastAutoFitCanvasWidthRef.current = nextWidth;
-    }
-    scheduleDesktopPreviewContentMeasure();
-  }, [
-    boardPreviewCanvasSize?.width,
-    boardPreviewCanvasSize?.height,
-    previewMeasurementInteractionActive,
-    previewViewport,
-    scheduleDesktopPreviewContentMeasure,
-    zoomMode,
-  ]);
-
   function deploymentMapForCurrentFile(items: WebDeploymentInfo[]) {
     const next: Partial<Record<WebDeployProviderId, WebDeploymentInfo>> = {};
     for (const option of DEPLOY_PROVIDER_OPTIONS) {
@@ -10115,10 +10116,13 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
   const presenterWindowRef = useRef<Window | null>(null);
+  const newTabCommentSessionRef = useRef<NewTabCommentSession | null>(null);
+  useEffect(() => {
+    newTabCommentSessionRef.current?.updateSnapshot(previewComments);
+  }, [previewComments]);
+  useEffect(() => () => newTabCommentSessionRef.current?.close(), []);
   const presentOverlayRef = useRef<HTMLDivElement | null>(null);
-  const presentFullscreenRequestedRef = useRef(false);
   const presentationCommentActivatedRef = useRef(false);
-  const [presentFullscreenPending, setPresentFullscreenPending] = useState(false);
   // Brief "Press Esc to exit" hint shown in the main window whenever a
   // presentation (fullscreen stage + presenter popup) starts.
   const [presentEscHint, setPresentEscHint] = useState(false);
@@ -10128,18 +10132,9 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [speakerNotesSaving, setSpeakerNotesSaving] = useState(false);
   const [speakerNotesStatus, setSpeakerNotesStatus] = useState<'saved' | 'error' | null>(null);
   const speakerNotesTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
 const shareRef = useRef<HTMLDivElement | null>(null);
   const reviewMenuRef = useRef<HTMLDivElement | null>(null);
   const pixsoMenuRef = useRef<HTMLDivElement | null>(null);
-const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
-    () => (typeof document === 'undefined' ? null : resolveChromeActionsHost()),
-  );
-  useLayoutEffect(() => {
-    if (!workspaceActive || typeof document === 'undefined') return;
-    setChromeActionsHost(resolveChromeActionsHost());
-  }, [workspaceActive]);
-
   useEffect(() => {
     if (workspaceActive) return;
     setZoomMenuOpen(false);
@@ -10153,9 +10148,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setTemplateModalOpen(false);
     setDeployModalOpen(false);
     setInTabPresent(false);
-    setPresentFullscreenPending(false);
     setPresentEscHint(false);
-    presentFullscreenRequestedRef.current = false;
     setBoardMode(false);
     setCommentPanelOpen(false);
     setCommentCreateMode(false);
@@ -10170,8 +10163,6 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setActiveCommentTarget(null);
     setHoveredCommentTarget(null);
     setActiveInspectTarget(null);
-   setBoardPreviewIndex(null);
-   setReplyPreviewImage(null);
    setImageExportModalOpen(false);
     setPptxExportModalOpen(false);
     setExportToast(null);
@@ -10212,6 +10203,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     // Workspace witness resolves, which reruns this effect with scoped URL and
     // headers. Only an explicit daemon `unbound` result receives the local key.
     if (projectResourceReadBlocked) return;
+    setRoutingSourceFailureIdentity(null);
     const sourceFileKey = currentSourceIdentity;
     if (liveHtml !== undefined) {
       sourceFileKeyRef.current = sourceFileKey;
@@ -10235,8 +10227,12 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
           sourceSnapshotRefreshKey,
         )
       : null;
+    const cachedSource = cachedSnapshot?.source ?? (
+      reloadKey === 0 && restoredPrivateDocument?.key === privateSrcDocKey
+        && restoredPrivateDocument?.revision === sourceSnapshotRefreshKey
+        ? restoredPrivateDocument.source : null
+    );
     if (fileChanged) {
-      const cachedSource = cachedSnapshot?.source ?? null;
       setSource(cachedSource);
       setRoutingSource(cachedSource);
       setRoutingSourceIdentity(cachedSource === null ? null : sourceFileKey);
@@ -10261,7 +10257,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     // metadata / Workspace identity changes. Re-reading the same bytes on
     // every ordinary viewer remount made Design Files ↔ preview round-trips
     // perform one uncached raw request apiece.
-    if (cachedSnapshot !== null) {
+    if (cachedSource !== null) {
       return () => {
         cancelled = true;
       };
@@ -10334,6 +10330,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }
     void sourceLoad.promise.then(({ text, poweredPreviewRequired, sourceLoadMode }) => {
       if (cancelled || currentSourceIdentityRef.current !== sourceFileKey) return;
+      setRoutingSourceFailureIdentity(text == null ? sourceFileKey : null);
       setServerPoweredPreviewRequired(poweredPreviewRequired);
       // Chokidar emits agent rewrites as unlink+add+change bursts; a
       // transient null mid-burst would blank source → srcDoc empty →
@@ -10417,6 +10414,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     currentSourceIdentity,
     shouldDeferPassivePreviewSource,
     projectResourceReadBlocked,
+    privateSrcDocKey,
+    restoredPrivateDocument,
   ]);
 
   useEffect(() => {
@@ -10474,11 +10473,112 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   // `mode: deck`. Freeform projects often produce a deck because the user
   // asked for one in plain prose; without this, prev/next and Present
   // never surface and the deck becomes a static, unnavigable preview.
-  const looksLikeDeck = useMemo(() => {
-    const s = routingHtmlSource;
-    return sourceLooksLikeDeckPreview(s);
+  const { navigableDeckSource, looksLikeDeck } = useMemo(() => {
+    const navigable = sourceLooksLikeNavigableDeck(routingHtmlSource);
+    return { navigableDeckSource: navigable, looksLikeDeck: navigable || sourceHasSlideClass(routingHtmlSource) };
   }, [routingHtmlSource]);
   const effectiveDeck = isDeck || (!passiveLargeHtmlPreview && looksLikeDeck);
+  const showDeckNavigation = effectiveDeck && (slideState === null || slideState.count > 0);
+  const activeDeckSlideIndex =
+    slideState?.active ??
+    htmlPreviewSlideState.get(previewStateKey)?.active ??
+    0;
+  const deckSlideCount =
+    slideState?.count ??
+    htmlPreviewSlideState.get(previewStateKey)?.count ??
+    0;
+  const speakerNotes = useMemo(
+    () => extractSpeakerNotesFromHtml(source, deckSlideCount),
+    [source, deckSlideCount],
+  );
+  const showSpeakerNotesPanel = source !== null && effectiveDeck && mode === 'preview';
+  const activeSpeakerNote = speakerNotes[activeDeckSlideIndex] ?? '';
+  const deckSlideTotal = Math.max(deckSlideCount, speakerNotes.length, showDeckNavigation ? 1 : 0);
+  // Independent of the rail's lazy per-slide documents so a collapsed rail
+  // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
+  const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
+  const localCommentSideDockActive = commentPanelOpen;
+  const commentThumbnailRailWidth = showDeckThumbnailRail && !deckThumbnailsCollapsed
+    ? (previewViewport === 'desktop' ? 194 : 56)
+    : 0;
+  const maxCommentDockWidth = Math.max(
+    COMMENT_SIDE_DOCK_MIN_WIDTH,
+    Math.floor((previewBodySize?.width ?? COMMENT_SIDE_DOCK_WIDTH + COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH)
+      - commentThumbnailRailWidth - COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH),
+  );
+  const commentDockWidth = Math.min(draftCommentDockWidth ?? preferredCommentDockWidth, maxCommentDockWidth);
+  // Keep the CSS grid track and the preview's scale calculations in sync.
+  const commentLayout = {
+    boardMode: localCommentSideDockActive,
+    sidePanelCollapsed: commentSidePanelCollapsed,
+    sidePanelWidth: commentDockWidth,
+    thumbnailRailWidth: commentThumbnailRailWidth,
+  };
+  const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
+  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, commentLayout);
+  const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
+  const canResizeCommentDock = workspaceActive && commentPanelOpen && !commentSidePanelCollapsed
+    && !boardSideDockStacked && !inTabPresent && !manualEditMode && mode === 'preview';
+  useLayoutEffect(() => {
+    if (!canResizeCommentDock) setDraftCommentDockWidth(null);
+  }, [canResizeCommentDock]);
+
+  function finishCommentDockResize(width: number | null) {
+    setDraftCommentDockWidth(null);
+    if (width === null) return;
+    setPreferredCommentDockWidth(width);
+    try {
+      window.sessionStorage.setItem(commentDockWidthStorageKey(projectId), String(width));
+    } catch {
+      commentDockWidths.set(projectId, width);
+    }
+  }
+
+  useEffect(() => {
+    if (
+      previewViewport !== 'desktop' ||
+      zoomMode !== 'auto' ||
+      previewMeasurementInteractionActive
+    ) {
+      return;
+    }
+    const nextWidth = boardPreviewCanvasSize?.width;
+    const previousWidth = lastAutoFitCanvasWidthRef.current;
+    if (typeof nextWidth === 'number' && Number.isFinite(nextWidth)) {
+      // Growing the canvas (e.g. collapsing the chat rail, per rec:recvq6WoJUvRXl)
+      // can otherwise get stuck at the OLD, narrower-canvas zoom forever: the
+      // in-iframe measurement bridge (srcdoc.ts injectPreviewContentSizeBridge)
+      // reads document.documentElement/body scrollWidth/clientWidth, all of
+      // which are bounded below by the iframe's OWN current rendered viewport
+      // width (html/body fill at least 100% of the viewport by default). That
+      // viewport width is itself `canvasWidth / previewScale` from the
+      // PREVIOUS auto-fit pass, so once the previous scale already implies a
+      // viewport wide enough to contain the real content, the measurement
+      // just reports that residual viewport size right back — self-confirming
+      // the stale scale even after the canvas grows and could fit a larger,
+      // more useful zoom. Dropping the cached content width forces a fresh
+      // measurement this pass at zoom=100% (viewport := canvasWidth exactly),
+      // which cannot be contaminated by a previous scale. Only doing this on
+      // GROW avoids an extra flash-to-100% on every manual drag-resize tick
+      // when the canvas shrinks — that direction already self-corrects,
+      // because the previous scale's implied viewport dips below the
+      // content's real width and the measurement naturally reports the
+      // content's true, uncontaminated extent.
+      if (previousWidth !== null && nextWidth > previousWidth) {
+        setDesktopPreviewContentWidth(null);
+      }
+      lastAutoFitCanvasWidthRef.current = nextWidth;
+    }
+    scheduleDesktopPreviewContentMeasure();
+  }, [
+    boardPreviewCanvasSize?.width,
+    boardPreviewCanvasSize?.height,
+    previewMeasurementInteractionActive,
+    previewViewport,
+    scheduleDesktopPreviewContentMeasure,
+    zoomMode,
+  ]);
+
   const previewZoomPercent = resolveDesktopPreviewZoomPercent({
     zoomMode,
     viewport: previewViewport,
@@ -10548,22 +10648,6 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         y: overlayPreviewTransform.offsetY,
       };
   const commentOverlayBounds = inTabPresent ? presentStageSize : previewBodySize;
-  const showDeckNavigation = effectiveDeck && (slideState === null || slideState.count > 0);
-  const activeDeckSlideIndex =
-    slideState?.active ??
-    htmlPreviewSlideState.get(previewStateKey)?.active ??
-    0;
-  const deckSlideCount =
-    slideState?.count ??
-    htmlPreviewSlideState.get(previewStateKey)?.count ??
-    0;
-  const speakerNotes = useMemo(
-    () => extractSpeakerNotesFromHtml(source, deckSlideCount),
-    [source, deckSlideCount],
-  );
-  const showSpeakerNotesPanel = source !== null && effectiveDeck && mode === 'preview';
-  const activeSpeakerNote = speakerNotes[activeDeckSlideIndex] ?? '';
-  const deckSlideTotal = Math.max(deckSlideCount, speakerNotes.length, showDeckNavigation ? 1 : 0);
   // Fire the deck_viewer surface_view once per opened artifact, the first time
   // its HTML is recognized as a slide deck and the slide chrome mounts. This is
   // the entry/denominator for the deck experience funnel. Keyed by
@@ -10635,9 +10719,94 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   // finishes.
   const scopedRelativeAssetRefs =
     workspaceContext?.workspaceType === 'team' && relativeProjectAssetRefs;
-  const livePreviewSource = scopedRelativeAssetRefs && inlinedSource === null
-    ? null
-    : (inlinedSource ?? deckVisualSource);
+  const needsPowered = useMemo(() => {
+    if (serverPoweredPreviewRequired) return true;
+    const s = routingHtmlSource;
+    return s != null && htmlNeedsPoweredPreview(s);
+  }, [routingHtmlSource, serverPoweredPreviewRequired]);
+  // The workspace registers the editor lifecycle. Start its ordinary HTML
+  // preview with the dormant tool bridges so opening a panel keeps the live
+  // document. Large HTML stays on the bounded passive-preview path.
+  const workspaceHtmlToolbar = onManualEditExitHandlerChange !== undefined;
+  const taskToolbarBridges = workspaceHtmlToolbar
+    && file.size <= HTML_PASSIVE_PREVIEW_FULL_TEXT_LIMIT && !needsPowered
+    && (source !== null || routingSourceFailureIdentity !== currentSourceIdentity);
+  const verifiedPublished = usePublishedReadonlyPreview({
+    taskId: projectId, file: file.name, context: workspaceContext, findReference: !overviewComments,
+    version: overviewComments?.publishedVersion,
+    entryRevision: file,
+    refresh: `${file.mtime}:${file.size}:${filesRefreshKey}:${reloadKey}`,
+    enabled: !projectResourceReadBlocked && workspaceActive && mode === 'preview' && liveHtml === undefined
+      && !previewRunActive && !effectiveDeck && (Boolean(overviewComments) || (!forceInline && !needsPowered && !hasRetainedPrivateSrcDoc)),
+    requireSrcDoc: !overviewComments && (taskToolbarBridges || drawOverlayOpen || boardMode || inspectMode || manualEditMode || commentPanelOpen),
+  });
+  const verifiedDocument = verifiedPublished.preview?.document;
+  const editedPublishedKey = !overviewComments && verifiedDocument && source !== null && source !== verifiedDocument.source
+    ? verifiedPublished.preview?.cacheKey : undefined;
+  // A URL-only snapshot has no selection bridge. Use the task's normal
+  // preview transport in the comment viewer for those files.
+  const publishedWithoutCommentBridge = overviewComments && verifiedPublished.preview && !verifiedDocument;
+  const publishedReadonly = editedPublishedKey || publishedWithoutCommentBridge
+    ? { preview: null, pending: false } : verifiedPublished;
+  const publishedSrcDoc = publishedReadonly.preview?.document?.srcDoc;
+  useLayoutEffect(() => {
+    if (!editedPublishedKey) return;
+    // A task edit can change the live document before the file watcher runs.
+    invalidatePublishedReadonlyPreview(projectId, editedPublishedKey);
+    iframeKeepAlivePool.evict(editedPublishedKey);
+  }, [editedPublishedKey, iframeKeepAlivePool, projectId]);
+  const usePrivateApplicationPreview = !publishedReadonly.pending && publishedReadonly.preview === null;
+  const applicationCandidate = useMemo(() => usePrivateApplicationPreview && !effectiveDeck && liveHtml === undefined
+    && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES
+    && routingSourceIdentity === currentSourceIdentity
+    && htmlNeedsApplicationPreview(routingHtmlSource, serverPoweredPreviewRequired), [
+      currentSourceIdentity, effectiveDeck, file.size, liveHtml, routingHtmlSource,
+      routingSourceIdentity, serverPoweredPreviewRequired, usePrivateApplicationPreview,
+    ]);
+  // Do not execute an unknown application once in the legacy sandbox before
+  // its isolated transport is ready. This waits only for the existing source
+  // request; large passive documents keep their established path.
+  const applicationUnclassified = usePrivateApplicationPreview && liveHtml === undefined && !isDeck
+    && file.size <= PREVIEW_URL_GUARD_MAX_HTML_BYTES && !projectResourceReadBlocked
+    && routingSourceIdentity !== currentSourceIdentity;
+  const applicationClassifying = applicationUnclassified && routingSourceFailureIdentity !== currentSourceIdentity;
+  const applicationClassificationFailed = applicationUnclassified && routingSourceFailureIdentity === currentSourceIdentity;
+  const [applicationAssetVersion, setApplicationAssetVersion] = useState<string | null>(null);
+  const applicationResolution = useApplicationPreview({
+    taskId: projectId,
+    file: file.name,
+    revision: `${file.mtime}:${reloadKey}:${filesRefreshKey}`,
+    assetVersion: applicationAssetVersion,
+    authority: sourceAuthorizationScopeKey,
+    workspaceContext,
+    enabled: applicationCandidate && !projectResourceReadBlocked,
+    classifying: applicationClassifying,
+    active: workspaceActive,
+  });
+  const applicationPreview = applicationResolution?.status === 'ready' ? applicationResolution.preview : null;
+  const applicationRefreshing = applicationResolution?.status === 'ready' && applicationResolution.refreshing === true;
+  const applicationStale = applicationResolution?.status === 'ready' && applicationResolution.stale === true;
+  const applicationPending = (applicationClassifying && applicationPreview === null)
+    || (applicationCandidate && applicationResolution === null);
+  const applicationFailed = applicationClassificationFailed || applicationResolution?.status === 'failed';
+  const scopedModuleCandidate = useMemo(() => (
+    scopedRelativeAssetRefs && !effectiveDeck && !forceInline && !needsPowered && liveHtml === undefined
+    && routingSourceIdentity === currentSourceIdentity && routingHtmlSource !== null && !htmlHasAuthoredBase(routingHtmlSource)
+    && deckVisualSource !== null && !htmlHasRootRelativeProjectAssetRefs(deckVisualSource, null)
+    && canUseScopedModulePreview(deckVisualSource)
+  ), [scopedRelativeAssetRefs, effectiveDeck, forceInline, needsPowered, liveHtml,
+    routingSourceIdentity, currentSourceIdentity, routingHtmlSource, deckVisualSource]);
+  const usesScopedModuleAssets = scopedModuleCandidate && effectiveScopedSrcDocPreviewBase !== null;
+  const waitsForScopedModuleBase = scopedModuleCandidate && scopedSrcDocPreviewBase?.identity !== srcDocPreviewBaseIdentity;
+  const fallbackModuleScope = scopedModuleCandidate && applicationResolution?.status === 'unsupported'
+    ? applicationResolution.previewBase
+    : undefined;
+  const livePreviewSource = applicationPreview?.source ?? (
+    usesScopedModuleAssets ? deckVisualSource
+      : scopedRelativeAssetRefs && (waitsForScopedModuleBase || inlinedSource === null)
+        ? null
+        : inlinedSource ?? deckVisualSource
+  );
   const assetInliningSource = effectiveDeck ? deckVisualSource : source;
   // Annotation modes that should hold the preview still while open. Manual
   // Edit is handled by its own freeze just below; these are the non-edit
@@ -10698,7 +10867,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       : livePreviewSource;
   const manualEditPageStylesEnabled = typeof source === 'string' && isManualEditFullHtmlDocument(source);
   const urlModeBridge = hasUrlModeBridge(routingHtmlSource);
-  const manualEditRequiresSrcDoc = manualEditMode || manualEditSrcDocActive;
+  const manualEditRequiresSrcDoc = !publishedSrcDoc && (manualEditMode || manualEditSrcDocActive);
   // When we URL-load the iframe directly, skip every in-host inlining /
   // srcDoc-rebuilding step. The browser does the asset resolution itself,
   // while the daemon injects passive document guards before authored scripts.
@@ -10743,6 +10912,28 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     // while a file-watch token accumulated during inactivity changes
     // filesRefreshKey and therefore still runs this effect on activation.
     if (!workspaceActiveRef.current) return;
+    const applyFiles = (files: readonly ProjectFile[]) => {
+      const paths = new Set(files.map((entry) => entry.name));
+      setProjectFilePathSet(current => (
+        current?.size === paths.size && [...paths].every(path => current.has(path))
+          ? current
+          : paths
+      ));
+      if (applicationCandidate) {
+        setApplicationAssetVersion(files.map(entry => `${entry.name}\0${entry.size}\0${entry.mtime}`).sort().join('\n'));
+      }
+    };
+    if (projectResourceReadBlocked) {
+      setProjectFilePathSet(null);
+      setApplicationAssetVersion(null);
+      return;
+    }
+    // The workspace has already read this revision's directory. An explicit
+    // preview reload still checks the list independently for newly added assets.
+    if (previewProjectFiles && reloadKey === 0) {
+      applyFiles(previewProjectFiles);
+      return;
+    }
     // This viewer's pending file-list read must die with the viewer. Without
     // an AbortSignal, `fetchProjectFiles` PINS the shared single-flight entry
     // (`sharedCancellableGet`): a read that stalls (a request queued behind
@@ -10756,9 +10947,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setProjectFilePathSet(null);
     void fetchProjectFiles(projectId, { workspaceContext, signal: controller.signal })
       .then((files) => {
-        if (!controller.signal.aborted) {
-          setProjectFilePathSet(new Set(files.map((entry) => entry.name)));
-        }
+        if (!controller.signal.aborted) applyFiles(files);
       })
       .catch(() => {
         // Keep the conservative `null` state: a failed read is not proof that
@@ -10767,11 +10956,12 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     return () => {
       controller.abort();
     };
-  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext]);
+  }, [projectId, file.mtime, filesRefreshKey, reloadKey, workspaceContext, applicationCandidate, previewProjectFiles, projectResourceReadBlocked]);
   const projectRootAssetRefs = useMemo(
     () => source != null && htmlHasRootRelativeProjectAssetRefs(source, projectFilePathSet),
     [source, projectFilePathSet],
   );
+  const usesPublishedSnapshot = publishedReadonly.pending || publishedReadonly.preview !== null;
   useEffect(() => {
     if (!workspaceActive) return;
     setPreviewAssetWarning(null);
@@ -10784,6 +10974,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     // the preflight because browser-owned iframe requests cannot surface the
     // daemon's scoped raw-route refusal safely to the host UI.
     if (workspaceContext?.workspaceType !== 'team') return;
+    // Published snapshots read resources through their own scoped route.
+    if (usesPublishedSnapshot || usesScopedModuleAssets || waitsForScopedModuleBase) return;
     if (mode !== 'preview' || effectiveDeck) return;
     const s = routingHtmlSource;
     if (!s) return;
@@ -10792,27 +10984,25 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       .slice(0, HTML_PREVIEW_ASSET_PREFLIGHT_LIMIT);
     if (assetPaths.length === 0) return;
 
-    let cancelled = false;
+    const controller = new AbortController();
     const cacheBust = `${Math.round(file.mtime)}-${reloadKey}-${filesRefreshKey}`;
     void (async () => {
       for (const assetPath of assetPaths) {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         try {
           const resp = await fetch(
             appendResourceQuery(
               projectRawUrl(projectId, assetPath, workspaceContext),
               `previewAssetCheck=${encodeURIComponent(cacheBust)}`,
             ),
-            workspaceContext
-              ? { headers: workspaceProjectHeaders(workspaceContext) }
-              : undefined,
+            { headers: workspaceProjectHeaders(workspaceContext), signal: controller.signal },
           );
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           if (resp.ok || resp.status === 404) continue;
           const body = await readPreviewAssetResponseBody(resp);
-          if (cancelled) return;
+          if (controller.signal.aborted) return;
           if (isBlockedPreviewAssetResponse(body)) {
-            if (!cancelled) setPreviewAssetWarning({ filePath: assetPath });
+            setPreviewAssetWarning({ filePath: assetPath });
             return;
           }
         } catch {
@@ -10823,9 +11013,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       }
     })();
 
-    return () => {
-      cancelled = true;
-    };
+    return () => controller.abort();
   }, [
     effectiveDeck,
     file.mtime,
@@ -10836,24 +11024,12 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     projectId,
     reloadKey,
     routingHtmlSource,
+    usesPublishedSnapshot,
+    usesScopedModuleAssets,
+    waitsForScopedModuleBase,
     workspaceActive,
     workspaceContext,
   ]);
-  // A real WebGL/Worker/WASM/SharedArrayBuffer artifact needs the "powered
-  // preview" path — a cross-origin-isolated iframe with allow-same-origin —
-  // which the opaque preview sandbox cannot provide (issue #724). Powered mode
-  // supersedes the shim/focus-guard srcDoc fallbacks below: those exist only to
-  // work around the opaque origin (localStorage SecurityError, focus theft),
-  // and powered mode fixes the root cause with a REAL same-origin document, so
-  // routing such an artifact to srcDoc would strip exactly the capabilities it
-  // needs. The interactive-bridge srcDoc modes (deck/inspect/edit/palette/
-  // tweaks/comment) still win — they require host-injected bridges powered mode
-  // can't carry.
-  const needsPowered = useMemo(() => {
-    if (serverPoweredPreviewRequired) return true;
-    const s = routingHtmlSource;
-    return s != null && htmlNeedsPoweredPreview(s);
-  }, [routingHtmlSource, serverPoweredPreviewRequired]);
   const previewBridgeQuery = useMemo(() => {
     const query = [BASE_PREVIEW_BRIDGE_QUERY];
     // Preserve the old URL-load behavior for ordinary passive documents. Only
@@ -10867,8 +11043,13 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   const [urlSelectionBridgeReady, setUrlSelectionBridgeReady] = useState(false);
   const urlLoadDecision: UrlLoadDecision = {
     mode,
+    applicationRuntime: applicationPreview !== null || applicationPending || applicationFailed,
+    taskToolbarBridges,
     isDeck: effectiveDeck,
     commentMode: boardMode,
+    commentAnchorFocus: commentAnchorFocusFile === previewFileIdentityRef.current,
+    commentPages: !needsPowered && /\bdata-od-page-id\b/.test(routingHtmlSource ?? ''),
+    commentDialogs: !needsPowered && /<dialog\b|\b(?:role\s*=\s*["']dialog|aria-modal\s*=\s*["']true)/i.test(routingHtmlSource ?? ''),
     urlCommentBridge: urlSelectionBridgeReady,
     urlSnapshotBridge: urlSelectionBridgeReady,
     editMode: manualEditMode,
@@ -10891,7 +11072,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     ...urlLoadDecision,
     mode: 'preview',
   }) && !manualEditRequiresSrcDoc;
-  const useUrlLoadPreview = mode === 'preview' && urlLoadPreviewSupported;
+  // Published srcDoc uses the pooled frame so the overview can transfer its live document.
+  const useUrlLoadPreview = mode === 'preview' && (urlLoadPreviewSupported || publishedReadonly.pending || publishedReadonly.preview !== null);
   const setSrcDocPreviewIframe = useCallback((frame: HTMLIFrameElement | null) => {
     if (srcDocPreviewIframeRef.current !== frame) {
       srcDocNavigationCommittedRef.current = null;
@@ -10924,11 +11106,19 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       || effectiveScopedSrcDocPreviewBase
       || !workspaceActive
       || projectResourceReadBlocked
+      || applicationPreview || applicationPending || applicationFailed
     ) return;
     let cancelled = false;
     const identity = srcDocPreviewBaseIdentity;
-    void fetchProjectPreviewBaseHref(projectId, file.name).then((scope) => {
-      if (cancelled || !scope) return;
+    const previewScope = fallbackModuleScope && fallbackModuleScope.expiresAt > Date.now()
+      ? Promise.resolve(fallbackModuleScope)
+      : fetchProjectPreviewBaseHref(projectId, file.name);
+    void previewScope.then((scope) => {
+      if (cancelled) return;
+      if (!scope) {
+        setScopedSrcDocPreviewBase({ identity, scope: null });
+        return;
+      }
       const next = { identity, scope };
       activeSrcDocPreviewBaseRef.current = next;
       setScopedSrcDocPreviewBase(next);
@@ -10938,8 +11128,12 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       cancelled = true;
     };
   }, [
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     authoredSrcDocBase,
     effectiveScopedSrcDocPreviewBase,
+    fallbackModuleScope,
     file.name,
     projectId,
     projectResourceReadBlocked,
@@ -10988,9 +11182,13 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     frame?.contentWindow?.postMessage({ type: 'od:preview-base-scope-probe' }, '*');
     return () => window.removeEventListener('message', onMessage);
   }, [projectId, urlPreviewBaseIdentity, workspaceActive]);
-  const postPreviewBaseUpdate = useCallback((href: string) => {
+  const postPreviewBaseUpdate = useCallback((href: string, target?: HTMLIFrameElement) => {
     const requestId = `preview-base-${Date.now()}`;
     const message = { type: 'od:preview-base-update', requestId, href };
+    if (target) {
+      target.contentWindow?.postMessage(message, '*');
+      return;
+    }
     const frames = viewerRootRef.current?.querySelectorAll('iframe') ?? [];
     for (const frame of frames) frame.contentWindow?.postMessage(message, '*');
     const presenter = presenterWindowRef.current;
@@ -11003,6 +11201,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }
   }, []);
   useEffect(() => {
+    if (applicationPreview || applicationPending || applicationFailed) return;
     let renewableScope: ProjectPreviewBaseScope | null = null;
     if (useUrlLoadPreview) {
       renewableScope = effectiveUrlLoadedPreviewBase;
@@ -11069,6 +11268,9 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       if (timeout !== null) window.clearTimeout(timeout);
     };
   }, [
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     authoredSrcDocBase,
     effectiveScopedSrcDocPreviewBase,
     effectiveUrlLoadedPreviewBase,
@@ -11126,7 +11328,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     frozenSrcDocSourceSnapshotRefreshKeyRef.current = sourceSnapshotRefreshKey;
   }
   const transportPreviewMeasurementDocumentEpoch =
-    frozenPreviewMeasurementDocumentEpochRef.current;
+    publishedSrcDoc ? publishedReadonly.preview!.cacheKey : frozenPreviewMeasurementDocumentEpochRef.current;
   // Manual Edit persists immediately, then its file write and version record
   // can arrive as several project watcher refreshes. The edit bridge already
   // shows the saved result in the current document; allowing those metadata
@@ -11159,6 +11361,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   // freezes on a file/project switch so the new artifact renders live, the way
   // manualEditFrozenSource is reset just above.
   useEffect(() => {
+    pausedCommentRef.current = null;
+    resumedCommentDraftRef.current = null;
     frozenPreviewSrcUrlRef.current = null;
     setAnnotationFrozenSource(null);
     setDrawOverlayOpen(false);
@@ -11279,7 +11483,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     url: null,
   });
   useEffect(() => {
-    if (!(needsPowered && useUrlLoadPreview)) {
+    if (!(needsPowered && useUrlLoadPreview) || applicationPending) {
       setPowered({ resolved: false, url: null });
       return;
     }
@@ -11297,6 +11501,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     };
   }, [
     needsPowered,
+    applicationPending,
     useUrlLoadPreview,
     projectId,
     file.name,
@@ -11305,7 +11510,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     reloadKey,
   ]);
   const usePoweredPreview = needsPowered && useUrlLoadPreview && powered.url != null;
-  const poweredResolving = needsPowered && useUrlLoadPreview && !powered.resolved;
+  const poweredResolving = applicationPending || (needsPowered && useUrlLoadPreview && !powered.resolved);
   const [poweredPreviewSrcOverride, setPoweredPreviewSrcOverride] = useState<{
     projectId: string;
     fileName: string;
@@ -11376,6 +11581,10 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   useEffect(() => {
     setInlinedSource(null);
     if (useUrlLoadPreview) return;
+    if (applicationPreview || applicationPending || applicationFailed) return;
+    // Local ES modules with a scoped base can load their own CSS and imports.
+    // Preserve the raw-asset fallback when a scope cannot be issued.
+    if (usesScopedModuleAssets || waitsForScopedModuleBase) return;
     if (!assetInliningSource) return;
     // Personal-project srcDoc previews already have a stable raw-file base,
     // so Chromium can resolve ordinary relative assets itself. Re-fetching
@@ -11408,6 +11617,9 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     };
   }, [
     assetInliningSource,
+    applicationPreview,
+    applicationPending,
+    applicationFailed,
     projectId,
     file.name,
     reloadKey,
@@ -11415,41 +11627,58 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     projectRootAssetRefs,
     relativeProjectAssetRefs,
     scopedRelativeAssetRefs,
+    usesScopedModuleAssets,
+    waitsForScopedModuleBase,
     projectFilePathSet,
     workspaceContext,
   ]);
 
-  const srcDocBaseSeedHref = effectiveScopedSrcDocPreviewBase?.href
+  const srcDocBaseSeedHref = applicationPreview?.baseHref ?? effectiveScopedSrcDocPreviewBase?.href
     ?? previewRuntimeUrl(projectRawUrl(projectId, baseDirFor(file.name), workspaceContext));
   const srcDocBaseSelectionIdentity = [
     srcDocPreviewBaseIdentity,
-    sourceSnapshotRefreshKey,
+    transportSourceSnapshotRefreshKey,
     reloadKey,
     transportPreviewMeasurementDocumentEpoch,
     effectiveDeck ? 'deck' : 'html',
     previewSource === null ? 'pending' : previewSourceFingerprint(previewSource),
-    srcDocBaseSeedHref,
   ].join('\0');
-  const srcDocBaseSelectionRef = useRef({ identity: '', href: srcDocBaseSeedHref });
-  if (srcDocBaseSelectionRef.current.identity !== srcDocBaseSelectionIdentity) {
+  const srcDocBaseSelectionRef = useRef({ identity: '', seedHref: srcDocBaseSeedHref, href: srcDocBaseSeedHref });
+  const previousSrcDocBase = srcDocBaseSelectionRef.current;
+  const sameSrcDocBaseDocument = previousSrcDocBase.identity === srcDocBaseSelectionIdentity;
+  if (!sameSrcDocBaseDocument || previousSrcDocBase.seedHref !== srcDocBaseSeedHref) {
     const active = activeSrcDocPreviewBaseRef.current;
+    const scopedHref = !applicationPreview && active?.identity === srcDocPreviewBaseIdentity ? active.scope.href : null;
+    // Update a late base in the running comment document so its scroll and bridge state survive.
+    const keepCommentDocument = sameSrcDocBaseDocument && boardMode && scopedHref !== null;
     srcDocBaseSelectionRef.current = {
       identity: srcDocBaseSelectionIdentity,
-      href: active?.identity === srcDocPreviewBaseIdentity
-        ? active.scope.href
-        : srcDocBaseSeedHref,
+      seedHref: srcDocBaseSeedHref,
+      href: keepCommentDocument ? previousSrcDocBase.href : (scopedHref ?? srcDocBaseSeedHref),
     };
   }
   // A replacement capability updates the already-running document through
   // postMessage. Pinning this build-time value prevents unrelated React
   // renders (slide state, toolbar state, comments) from changing srcdoc.
   const srcDocBaseHref = srcDocBaseSelectionRef.current.href;
+  const modulePreloadDependencies = effectiveScopedSrcDocPreviewBase?.href === srcDocBaseHref
+    ? effectiveScopedSrcDocPreviewBase.modulePreloadDependencies
+    : undefined;
   const latestSrcDocPreviewBaseHref =
     auxiliarySrcDocPreviewBase?.identity === srcDocPreviewBaseIdentity
       ? auxiliarySrcDocPreviewBase.href
       : srcDocBaseHref;
+  const liveSrcDocBaseHref = latestSrcDocPreviewBaseHref !== srcDocBaseHref ? latestSrcDocPreviewBaseHref : null;
+  useEffect(() => {
+    if (!workspaceActive || !liveSrcDocBaseHref) return;
+    const frame = srcDocPreviewIframeRef.current;
+    if (frame) postPreviewBaseUpdate(liveSrcDocBaseHref, frame);
+    const presentFrame = presentIframeRef.current;
+    if (inTabPresent && presentFrame) postPreviewBaseUpdate(liveSrcDocBaseHref, presentFrame);
+  }, [inTabPresent, liveSrcDocBaseHref, postPreviewBaseUpdate, workspaceActive]);
   const srcDocTransportIdentity = [
     srcDocPreviewBaseIdentity,
+    applicationPreview?.assetRevision ?? '',
     transportSourceSnapshotRefreshKey,
     reloadKey,
     transportPreviewMeasurementDocumentEpoch,
@@ -11458,6 +11687,17 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   ].join('\0');
   const candidateSrcDocTransport = useMemo(
     () => {
+      // The verified document is already running. Retain its bridge generation
+      // while source and assets revalidate; recomposing the same HTML would
+      // document.write over the preserved browsing context.
+      if (
+        restoredPrivateDocument?.revision === privateSrcDocRevision
+        && restoredPrivateDocument.key === privateSrcDocKey
+        && reloadKey === 0 && !interactivePreviewModeActive && !applicationPreview
+        && (source === null || source === restoredPrivateDocument.source)
+      ) {
+        return restoredPrivateDocument.transport;
+      }
       const sourceFingerprint = previewSource === null
         ? null
         : previewSourceFingerprint(previewSource);
@@ -11467,6 +11707,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       // the parked iframe without changing a single srcdoc byte.
       if (
         cached
+        && !applicationPending && !applicationFailed
         && (sourceFingerprint === null || cached.sourceFingerprint === sourceFingerprint)
       ) {
         cacheSrcDocTransport(srcDocTransportIdentity, cached);
@@ -11476,10 +11717,11 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       const entry: SrcDocTransportCacheEntry = {
         sourceFingerprint: sourceFingerprint ?? '',
         generation,
-        srcDoc: previewSource ? buildSrcdoc(previewSource, {
+        srcDoc: previewSource && !applicationPending && !applicationFailed ? (applicationPreview?.transport === 'document-url' ? buildApplicationBridgeSrcdoc : buildSrcdoc)(previewSource, {
           deck: effectiveDeck,
           previewScrollbars: true,
           baseHref: srcDocBaseHref,
+          modulePreloadDependencies,
           initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
           hideDeckChrome: effectiveDeck,
           selectionBridge: true,
@@ -11504,17 +11746,26 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
           transportActivationGeneration: generation,
         }) : '',
       };
-      if (sourceFingerprint !== null) cacheSrcDocTransport(srcDocTransportIdentity, entry);
+      if (sourceFingerprint !== null && !applicationPending && !applicationFailed) cacheSrcDocTransport(srcDocTransportIdentity, entry);
       return entry;
     },
     [
+      restoredPrivateDocument,
+      privateSrcDocKey,
+      privateSrcDocRevision,
+      interactivePreviewModeActive,
+      source,
       previewSource,
+      applicationPreview,
+      applicationPending,
+      applicationFailed,
       effectiveDeck,
       srcDocTransportIdentity,
       previewStateKey,
       reloadKey,
       transportPreviewMeasurementDocumentEpoch,
       srcDocBaseHref,
+      modulePreloadDependencies,
     ],
   );
   // A retained file tab stays full-sized but transparent, so a newer srcDoc can
@@ -11526,7 +11777,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   const candidateRepresentsPersistedManualEditDocument =
     persistedManualEditCandidate?.reloadKey === reloadKey
     && persistedManualEditCandidate.sourceFingerprint === candidateSrcDocTransport.sourceFingerprint;
-  if (!candidateRepresentsPersistedManualEditDocument) {
+  if (!candidateRepresentsPersistedManualEditDocument && !applicationRefreshing) {
     committedSrcDocTransportRef.current = candidateSrcDocTransport;
   }
   const srcDocTransport = committedSrcDocTransportRef.current;
@@ -11629,6 +11880,9 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     if (!workspaceActive) return;
     const win = target?.contentWindow;
     if (!win) return;
+    if (target && target === srcDocPreviewIframeRef.current && liveSrcDocBaseHref) {
+      postPreviewBaseUpdate(liveSrcDocBaseHref, target);
+    }
     const verified = verifiedSrcDocTransportRef.current;
     if (
       target === srcDocPreviewIframeRef.current
@@ -11662,8 +11916,10 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     boardMode,
     boardTool,
     inspectMode,
+    liveSrcDocBaseHref,
     manualEditMode,
     postAndConsumePreviewRuntimeState,
+    postPreviewBaseUpdate,
     postPreviewObservabilityHostState,
     selectedManualEditTarget?.id,
     workspaceActive,
@@ -11680,7 +11936,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   const presentationSrcDoc = useMemo(
     () => (deckVisualSource && inTabPresent ? buildSrcdoc(deckVisualSource, {
       deck: effectiveDeck,
-      baseHref: latestSrcDocPreviewBaseHref,
+      baseHref: srcDocBaseHref,
       initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
       hideDeckChrome: effectiveDeck,
       deckClickNavigation: effectiveDeck,
@@ -11694,7 +11950,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       projectId,
       file.name,
       previewStateKey,
-      latestSrcDocPreviewBaseHref,
+      srcDocBaseHref,
     ],
   );
   // Per-slide thumbnail documents are built lazily by DeckThumbnailRail, one
@@ -11745,11 +12001,16 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   // ready handshake. Content generations therefore do not mutate the parent
   // iframe's `src` or React key, which removes Chromium's competing Blob
   // navigations instead of recovering after ERR_ABORTED.
+  // Page and dialog prototypes may declare top-level lexical bindings for
+  // their navigation handlers. Rewriting a document within the persistent
+  // window leaves those bindings behind and can prevent the next render's
+  // authored script from attaching any handlers.
+  const commentNavigationNeedsFreshDocument = urlLoadDecision.commentPages || urlLoadDecision.commentDialogs;
   const persistentSrcDocTransportUrl = useMemo(
-    () => persistentPreviewBootstrapUrl(lazySrcDocTransport),
-    [lazySrcDocTransport],
+    () => commentNavigationNeedsFreshDocument ? null : persistentPreviewBootstrapUrl(lazySrcDocTransport),
+    [commentNavigationNeedsFreshDocument, lazySrcDocTransport],
   );
-  const usesPersistentSrcDocTransport = persistentSrcDocTransportUrl !== null;
+  const usesPersistentSrcDocTransport = applicationPreview !== null || persistentSrcDocTransportUrl !== null;
   const [srcDocTransportResetKey, setSrcDocTransportResetKey] = useState(0);
   const [srcDocShellReady, setSrcDocShellReady] = useState(false);
   const [srcDocRecoveryGeneration, setSrcDocRecoveryGeneration] = useState<string | null>(null);
@@ -11980,6 +12241,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     `${previewIframeKeepAliveKey(projectId, file.name)}`
     + `:scope:${encodeURIComponent(sourceAuthorizationScopeKey ?? 'pending')}`
     + (usePoweredPreview ? ':powered' : '');
+  const activeUrlPreviewKeepAliveKey = publishedReadonly.preview?.cacheKey ?? urlPreviewKeepAliveKey;
   const previousUrlPreviewKeepAliveKeyRef = useRef(urlPreviewKeepAliveKey);
   useEffect(() => {
     const previousKey = previousUrlPreviewKeepAliveKeyRef.current;
@@ -12057,6 +12319,15 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         srcDocParsingGraceRef.current = null;
         verifiedSrcDocTransportRef.current = { frame, generation: data.generation };
         srcDocNavigationCommittedRef.current = { frame, generation: data.generation };
+        frame.dataset.odVerifiedPreviewGeneration = data.generation;
+        frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
+        if (sourceRef.current !== null && transportSourceSnapshotRefreshKey === privateSrcDocRevision) {
+          verifiedPrivateSrcDocs.set(frame, {
+            revision: privateSrcDocRevision,
+            source: sourceRef.current,
+            transport: committedSrcDocTransportRef.current,
+          });
+        }
       } else if (
         typeof data.probeId === 'string'
         && pending
@@ -12132,10 +12403,12 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     return () => window.removeEventListener('message', onMessage);
   }, [
     clearSrcDocTransportTimeouts,
+    privateSrcDocRevision,
     probeSrcDocTransport,
     recoverUnacknowledgedSrcDocTransport,
     replayPreviewBridgeModes,
     scheduleSrcDocTransportTimeout,
+    transportSourceSnapshotRefreshKey,
     workspaceActive,
   ]);
   // React can commit a fresh `srcdoc` attribute while Chromium aborts the
@@ -12203,6 +12476,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   const useLazySrcDocTransport =
     usesPersistentSrcDocTransport
     || srcDocRecoveryGeneration === srcDocTransportGeneration
+    || Boolean(publishedSrcDoc)
     || (!manualEditRequiresSrcDoc && !captureModeActive && useUrlLoadPreview && !srcDocMaterialized);
   // Park on a static "loop detected" document once the guard reports a runaway
   // redirect. A self-redirecting artifact is forced onto the srcDoc iframe by
@@ -12221,7 +12495,21 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   // documents move through the activation bridge, so a content generation,
   // project activation, or file-tab switch cannot supersede an in-flight
   // parent-frame navigation.
-  const srcDocTransportUrl = persistentSrcDocTransportUrl;
+  const srcDocTransportUrl = applicationPreview?.url ?? persistentSrcDocTransportUrl;
+  // Decks and application leases keep their existing mount and recovery rules.
+  // Only the exact authorized ordinary HTML shell can be carried across tasks.
+  const privateSrcDocCacheKey = persistentSrcDocTransportUrl && !applicationPreview && !effectiveDeck
+    ? privateSrcDocKey : undefined;
+  const showingRetainedPrivateSrcDoc = Boolean(privateSrcDocCacheKey && hasRetainedPrivateSrcDoc && !useUrlLoadPreview);
+  useLayoutEffect(() => {
+    // A new application lease navigates the outer shell. Do not send its
+    // document to the previous shell or inherit that shell's ready latch.
+    if (!applicationPreview) return;
+    setSrcDocShellReady(false);
+    activatedSrcDocTransportHtmlRef.current = null;
+    srcDocFrameDedupeResetForRef.current = null;
+    invalidateSrcDocTransportActivation();
+  }, [applicationPreview?.url, invalidateSrcDocTransportActivation]);
   // Materialize the srcDoc iframe the first time it actually becomes the active
   // (visible) transport — i.e. the first Mark/Edit/Comment/Inspect entry. We do
   // NOT pre-render it while hidden/idle: that ran a second live copy during
@@ -12237,13 +12525,18 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   // instead of parking it at about:blank. Draw is a quick "mark → screenshot →
   // close" round-trip; parking forces a full artifact re-fetch the moment the
   // overlay closes, which users see as a jarring black → loading → reload right
-  // after every screenshot. Sticky srcDoc modes (inspect / edit / palette /
-  // tweaks / comment / deck / focus-guard / sandbox-shim) keep parking, so two
-  // live copies never linger beyond the brief annotation pass.
+  // after every screenshot. Keep parking when another mode also requires
+  // srcDoc, so an unrelated activation does not start a second document.
   const srcDocForcedOnlyByDraw =
     drawOverlayOpen &&
     !manualEditRequiresSrcDoc &&
     shouldUrlLoadHtmlPreview({ ...urlLoadDecision, drawMode: false });
+  // Comments may need the full bridge, especially for large raw documents.
+  // Retain the already-loaded URL document so closing comments restores it.
+  const keepUrlTransportWarmForComments =
+    boardMode && urlPreviewLoadedKeys.has(activeUrlPreviewKeepAliveKey) &&
+    !manualEditRequiresSrcDoc &&
+    shouldUrlLoadHtmlPreview({ ...urlLoadDecision, commentMode: false });
   // Source mode visually hides the artifact, but it must not destroy a URL
   // document that is otherwise eligible for passive preview. Replacing the
   // URL with about:blank on every Preview -> Code transition creates a fresh
@@ -12254,7 +12547,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   const keepUrlTransportWarmInSourceMode = mode === 'source' && urlLoadPreviewSupported;
   const urlTransportSrc = projectResourceReadBlocked
     ? 'about:blank'
-    : useUrlLoadPreview || srcDocForcedOnlyByDraw || keepUrlTransportWarmInSourceMode
+    : useUrlLoadPreview || srcDocForcedOnlyByDraw || keepUrlTransportWarmForComments || keepUrlTransportWarmInSourceMode
       ? activePreviewSrcUrl
       : 'about:blank';
   const activePoweredPreviewSrcOverride = poweredPreviewSrcOverride
@@ -12282,28 +12575,50 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         `odPreviewEpoch=${encodeURIComponent(transportPreviewMeasurementDocumentEpoch)}`,
       );
   const lastRenderedUrlFrameSrcRef = useRef(computedUrlFrameSrc);
-  const urlFrameSrc = filesRefreshPending
+  const ordinaryUrlFrameSrc = filesRefreshPending
     ? lastRenderedUrlFrameSrcRef.current
     : activePoweredPreviewSrcOverride ?? computedUrlFrameSrc;
-  lastRenderedUrlFrameSrcRef.current = urlFrameSrc;
-  const urlFrameSandbox = usePoweredPreview
+  lastRenderedUrlFrameSrcRef.current = ordinaryUrlFrameSrc;
+  const urlFrameSrc = publishedReadonly.pending || publishedSrcDoc ? 'about:blank' : publishedReadonly.preview?.url ?? ordinaryUrlFrameSrc;
+  const urlFrameSandbox = publishedReadonly.preview ? 'allow-scripts' : usePoweredPreview
     ? POWERED_PREVIEW_SANDBOX
     : 'allow-scripts allow-downloads';
   const urlFrameAllow = usePoweredPreview ? POWERED_PREVIEW_ALLOW : undefined;
-  // Arm the first-load overlay only for URL-load previews this pane has never
-  // painted (per keep-alive key, so tab revisits and pooled re-attaches skip
-  // it). about:blank parks (powered probe, srcDoc-active) never arm.
-  useEffect(() => {
-    if (!useUrlLoadPreview || urlFrameSrc === 'about:blank') {
-      setUrlPreviewFirstLoadPending(false);
-      return;
+  // Cover a new URL preview in the same render that reveals the iframe.
+  // A retained iframe replays its load in the layout phase before paint.
+  const urlPreviewFirstLoadPending = (Boolean(publishedSrcDoc) || urlFrameSrc !== 'about:blank')
+    && !urlPreviewLoadedKeys.has(activeUrlPreviewKeepAliveKey);
+  const markUrlPreviewLoaded = () => {
+    setUrlPreviewLoadedKeys((keys) => keys.has(activeUrlPreviewKeepAliveKey)
+      ? keys
+      : new Set([...keys, activeUrlPreviewKeepAliveKey]));
+  };
+  function handlePooledPreviewLoad() {
+    const frame = urlPreviewIframeRef.current;
+    if (!frame) return;
+    if (useUrlLoadPreview) iframeRef.current = frame;
+    const src = frame.getAttribute('src') ?? '';
+    frame.dataset.odLoadedSrc = src;
+    frame.dataset.odLoadedPreviewEpoch = publishedSrcDoc
+      ? transportPreviewMeasurementDocumentEpoch
+      : new URL(src, window.location.href).searchParams.get('odPreviewEpoch') ?? '';
+    if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
+    if (publishedSrcDoc || src !== 'about:blank') markUrlPreviewLoaded();
+    setUrlSelectionBridgeReady(false);
+    dcViewportRestoreAtRef.current = Date.now();
+    frame.contentWindow?.postMessage({ type: '__dc_set_viewport', ...dcViewportRef.current }, '*');
+    if (!publishedSrcDoc) frame.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
+    syncBridgeModes(frame);
+    if (useUrlLoadPreview) {
+      restorePreviewScrollPosition();
+      scheduleDesktopPreviewContentMeasure(frame);
     }
-    setUrlPreviewFirstLoadPending(!urlPreviewLoadedKeysRef.current.has(urlPreviewKeepAliveKey));
-  }, [useUrlLoadPreview, urlFrameSrc, urlPreviewKeepAliveKey]);
+  }
+
   const activateSrcDocTransport = useCallback((target: HTMLIFrameElement | null = srcDocPreviewIframeRef.current) => {
     const activationInputs = {
       srcDoc: srcDocActivationContent,
-      useUrlLoadPreview: useUrlLoadPreview && !srcDocMaterialized,
+      useUrlLoadPreview: Boolean(publishedSrcDoc) || (useUrlLoadPreview && !srcDocMaterialized),
       useLazySrcDocTransport,
       shellReady: srcDocShellReady,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
@@ -12361,6 +12676,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     return true;
   }, [
     boardMode,
+    publishedSrcDoc,
     srcDocActivationContent,
     srcDocMaterialized,
     srcDocShellReady,
@@ -12372,7 +12688,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   const activateLoadedSrcDocTransport = useCallback((target: HTMLIFrameElement | null = srcDocPreviewIframeRef.current) => {
     if (!canActivateSrcDocTransport({
       srcDoc: srcDocActivationContent,
-      useUrlLoadPreview: useUrlLoadPreview && !srcDocMaterialized,
+      useUrlLoadPreview: Boolean(publishedSrcDoc) || (useUrlLoadPreview && !srcDocMaterialized),
       useLazySrcDocTransport,
       shellReady: true,
       activatedHtml: activatedSrcDocTransportHtmlRef.current,
@@ -12387,6 +12703,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     activatedSrcDocTransportHtmlRef.current = srcDocActivationContent;
     return true;
   }, [
+    publishedSrcDoc,
     srcDocActivationContent,
     srcDocMaterialized,
     srcDocTransportGeneration,
@@ -12813,6 +13130,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
           y: clampBridgeCoordinate(item?.position?.y),
           width: clampBridgeCoordinate(item?.position?.width),
           height: clampBridgeCoordinate(item?.position?.height),
+          ...normalizePreviewCommentPageAnchor(item?.position),
         };
         if (!isValidCommentOverlayPosition(position)) return;
         next.set(elementId, {
@@ -12904,9 +13222,70 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     selectedManualEditTargetIdRef.current = selectedManualEditTarget?.id ?? null;
   }, [selectedManualEditTarget?.id]);
 
+  const watchedCommentAnchors = useMemo(() => ({
+    type: 'od:comment-watch-anchors',
+    comments: previewComments
+      .filter((comment) => comment.filePath === file.name && !comment.parentId)
+      .map(({ id, elementId, selector, position, label, htmlHint, podMembers }) => ({
+        id, elementId, selector, label, htmlHint, interactionSteps: position.interactionSteps,
+        ...normalizePreviewCommentPageAnchor(position),
+        members: podMembers?.map(({ elementId, selector }) => ({ elementId, selector })),
+      })),
+  }), [file.name, previewComments]);
+
+  useEffect(() => {
+    if (!workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
+    const frame = inTabPresent ? presentIframeRef.current
+      : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+    frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
+  }, [boardMode, inTabPresent, publishedSrcDoc, srcDoc, useUrlLoadPreview, watchedCommentAnchors, workspaceActive]);
+
+  useEffect(() => {
+    if (!commentFocus || !workspaceActive || !boardMode || (!inTabPresent && useUrlLoadPreview && !publishedSrcDoc)) return;
+    const { id, comment } = commentFocus;
+    let sentTo: Window | null = null;
+    const sendFocus = () => {
+      const frame = inTabPresent ? presentIframeRef.current
+        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
+      const target = frame?.contentWindow ?? null;
+      if (sentTo && sentTo !== target) sentTo.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
+      sentTo = target;
+      target?.postMessage({
+        type: 'od:comment-focus',
+        requestId: id,
+        elementId: comment.elementId,
+        selector: comment.selector,
+        htmlHint: comment.htmlHint,
+        anchorOffset: { x: comment.position.mx ?? 0, y: comment.position.my ?? 0 },
+        interactionSteps: comment.position.interactionSteps,
+        ...normalizePreviewCommentPageAnchor(comment.position),
+        label: comment.label,
+        members: comment.podMembers?.map(({ elementId, selector }) => ({ elementId, selector })),
+      }, '*');
+    };
+    sendFocus();
+    // The srcDoc transport can still be writing the artboard when the user
+    // opens a card. The bridge deduplicates requests within each document.
+    const timer = window.setInterval(sendFocus, 240);
+    const timeout = window.setTimeout(() => {
+      if (commentFocusRef.current?.id !== id) return;
+      if (comment.position.pageId) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
+      setCommentFocus(null);
+    }, 4400);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(timeout);
+      sentTo?.postMessage({ type: 'od:comment-focus-cancel', requestId: id }, '*');
+    };
+  }, [boardMode, commentFocus, inTabPresent, publishedSrcDoc, t, useUrlLoadPreview, workspaceActive]);
+
   useEffect(() => {
     if (!workspaceActive || !boardMode) {
+      setCommentAnchorFocusFile(null);
       setCommentCreateMode(false);
+      setHoveredCommentId(null);
+      setHiddenCommentIds(null);
+      setActiveCommentPageId(undefined);
       setActiveCommentTarget((current) => (current ? null : current));
       setHoveredCommentTarget((current) => (current ? null : current));
       setActivePreviewCommentId((current) => (current ? null : current));
@@ -12918,6 +13297,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     const snapshotFromData = (data: Partial<PreviewCommentSnapshot>): PreviewCommentSnapshot => {
       const mx = finiteBridgeInteger(data.position?.mx);
       const my = finiteBridgeInteger(data.position?.my);
+      const interactionSteps = normalizePreviewCommentInteractionSteps(data.position?.interactionSteps);
       return {
         filePath: file.name,
         elementId: String(data.elementId || ''),
@@ -12931,6 +13311,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
           height: clampBridgeCoordinate(data.position?.height),
           ...(mx === undefined ? {} : { mx }),
           ...(my === undefined ? {} : { my }),
+          ...(interactionSteps ? { interactionSteps } : {}),
+          ...normalizePreviewCommentPageAnchor(data.position),
         },
         hoverPoint: data.hoverPoint
           ? {
@@ -12952,9 +13334,57 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         type?: string;
         targets?: Array<Partial<PreviewCommentSnapshot>>;
         points?: StrokePoint[];
+        requestId?: string;
+        hidden?: boolean;
+        anchorUnavailable?: boolean;
+        pageId?: string;
+        hiddenCommentIds?: string[];
+        freePin?: boolean;
+        blankArea?: boolean;
       }) | null;
       if (!data?.type) return;
+      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      if ((data.type === 'od:comment-targets' || data.type === 'od:comment-focus-result')
+        && ev.source !== frame?.contentWindow) return;
+      if (data.type === 'od:comment-focus-result') {
+        const focus = commentFocusRef.current;
+        if (!focus || focus.id !== data.requestId || activePreviewCommentIdRef.current !== focus.comment.id) return;
+        commentFocusRef.current = null;
+        setCommentFocus(null);
+        if (data.anchorUnavailable) setCommentSavedToast(t('chat.comments.anchorUnavailable'));
+        const target = snapshotFromData(data);
+        if (!target.elementId || !isValidCommentOverlayPosition(target.position)) {
+          if (!data.hidden) {
+            const fallback = focus.fallback ?? liveSnapshotForComment(focus.comment, new Map());
+            setActiveCommentTarget(fallback);
+            setHoveredCommentTarget(fallback);
+          }
+          return;
+        }
+        const snapshot = {
+          ...target,
+          hoverPoint: savedCommentHoverPoint(focus.comment.position, target.position)
+            ?? { x: target.position.x, y: target.position.y },
+        };
+        setActiveCommentTarget(snapshot);
+        setHoveredCommentTarget(snapshot);
+        setLiveCommentTargets((current) => new Map(current).set(snapshot.elementId, snapshot));
+        return;
+      }
       if (data.type === 'od:comment-targets' && Array.isArray(data.targets)) {
+        const pageId = normalizePreviewCommentPageId(data.pageId);
+        setActiveCommentPageId(pageId);
+        const hidden = Array.isArray(data.hiddenCommentIds) ? new Set(data.hiddenCommentIds) : null;
+        if (hidden) {
+          setHiddenCommentIds((current) => current && current.size === hidden.size
+            && [...hidden].every((id) => current.has(id)) ? current : hidden);
+          if (activePreviewCommentId && hidden.has(activePreviewCommentId) && !commentFocusRef.current) {
+            setActiveCommentTarget(null);
+            setHoveredCommentTarget(null);
+          }
+        } else {
+          frame?.contentWindow?.postMessage(watchedCommentAnchors, '*');
+        }
         const next = new Map<string, PreviewCommentSnapshot>();
         data.targets.forEach((item) => {
           const snapshot = snapshotFromData(item);
@@ -12967,15 +13397,22 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         });
         setActiveCommentTarget((current) => {
           if (!current) return null;
-          if (current.selectionKind === 'pod') return current;
+          if (current.position.pageId && current.position.pageId !== pageId) return current;
           const updated = next.get(current.elementId);
-          if (!updated || !isValidCommentOverlayPosition(updated.position)) return null;
+          if (current.selectionKind === 'pod' || current.elementId.startsWith('pin-')) {
+            return updated ?? current;
+          }
+          if (!updated && sameCommentDraftTarget(resumedCommentDraftRef.current?.target, current)) return current;
+          if (!updated || !isValidCommentOverlayPosition(updated.position)) {
+            return commentFocusRef.current ? current : null;
+          }
           const retained = retainCommentHoverPoint(current, updated);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
         setHoveredCommentTarget((current) => {
           if (!current) return null;
-          if (current.selectionKind === 'pod') return current;
+          if (current.position.pageId && current.position.pageId !== pageId) return null;
+          if (current.selectionKind === 'pod') return next.get(current.elementId) ?? current;
           const updated = next.get(current.elementId);
           if (!updated || !isValidCommentOverlayPosition(updated.position)) return null;
           const retained = retainCommentHoverPoint(current, updated);
@@ -12996,12 +13433,14 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
           return new Map(current).set(snapshot.elementId, retained);
         });
         setActiveCommentTarget((current) => {
-          if (!current || current.elementId !== snapshot.elementId) return current;
+          if (!current || current.elementId !== snapshot.elementId
+            || current.position.pageId !== snapshot.position.pageId) return current;
           const retained = retainCommentHoverPoint(current, snapshot);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
         setHoveredCommentTarget((current) => {
-          if (!current || current.elementId !== snapshot.elementId) return current;
+          if (!current || current.elementId !== snapshot.elementId
+            || current.position.pageId !== snapshot.position.pageId) return current;
           const retained = retainCommentHoverPoint(current, snapshot);
           return commentSnapshotEqual(current, retained) ? current : retained;
         });
@@ -13039,6 +13478,11 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         return;
       }
       if (data.type === 'od:comment-target') {
+        if ((data.freePin === true || data.blankArea === true)
+          && commentCreateMode && (activeCommentTarget || commentFocusRef.current) && ev.source === frame?.contentWindow) {
+          clearBoardComposer();
+          return;
+        }
         const snapshot = snapshotFromData(data);
         if (!snapshot.elementId || !isValidCommentOverlayPosition(snapshot.position)) return;
         const shouldOpenComposer = boardMode || commentCreateMode;
@@ -13051,6 +13495,9 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
           return new Map(current).set(snapshot.elementId, snapshot);
         });
         if (shouldOpenComposer) {
+          commentFocusRef.current = null;
+          setCommentFocus(null);
+          resumedCommentDraftRef.current = null;
           setActivePreviewCommentId(null);
           setCommentDraft('');
           setQueuedBoardNotes([]);
@@ -13097,7 +13544,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, boardMode, boardTool, cancelHoverCardDismiss, commentPortalHost, file.name, isCommentPreviewIframeSource, previewComments, scheduleHoverCardDismiss, workspaceActive]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -13492,14 +13939,15 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     return pending;
   };
   useEffect(() => {
-    if (!manualEditMode) {
+    if (!manualEditMode && !pagePilotOpen) {
       onManualEditExitHandlerChange?.(file.name, null);
       return;
     }
-    const handler = () => requestManualEditSafeExitRef.current();
+    const handler = () => pagePilotOpen ? requestPagePilotExitRef.current() : requestManualEditSafeExitRef.current();
     onManualEditExitHandlerChange?.(file.name, handler);
     return () => onManualEditExitHandlerChange?.(file.name, null);
-  }, [file.name, manualEditMode, onManualEditExitHandlerChange]);
+  }, [file.name, manualEditMode, pagePilotOpen, onManualEditExitHandlerChange]);
+  useEffect(() => () => pagePilotDiscardRef.current?.(false), []);
   useEffect(() => {
     if (workspaceActive || !manualEditMode) return;
     void requestManualEditSafeExitRef.current();
@@ -13616,16 +14064,16 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     await settlePendingManualEditCommit();
   }
 
-  function syncRetainedManualEditDocument(savedSource: string, patch: ManualEditPatch): void {
+  function syncRetainedManualEditDocument(savedSource: string, patch: ManualEditPatch | null): void {
     let liveDocumentMatchesSavedSource = false;
-    if (patch.kind === 'set-text') {
+    if (patch?.kind === 'set-text') {
       const savedText = readManualEditFields(savedSource, patch.id).text;
       const pending = manualEditAutosave.contentFor(patch.id);
       liveDocumentMatchesSavedSource = savedText !== undefined
         && previewTextToIframe(patch.id, pending?.kind === 'set-text' ? pending.value : savedText);
-    } else if (patch.kind === 'set-link' || patch.kind === 'set-image') {
+    } else if (patch?.kind === 'set-link' || patch?.kind === 'set-image') {
       liveDocumentMatchesSavedSource = previewManualEditContent(manualEditAutosave.contentFor(patch.id) ?? patch);
-    } else if (patch.kind === 'set-style') {
+    } else if (patch?.kind === 'set-style') {
       const targetStillExists = patch.id === '__body__'
         || Boolean(readManualEditOuterHtml(savedSource, patch.id));
       const livePreview = manualEditLiveStylesRef.current.get(patch.id);
@@ -13652,7 +14100,10 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   function reconcileRetainedManualEditHistoryDocument(
     savedSource: string,
     patch: ManualEditPatch,
-  ): ManualEditPatch {
+  ): ManualEditPatch | null {
+    // Reload from the restored source to preserve absent attributes and
+    // runtime-generated link or image values that have no stored override.
+    if (patch.kind === 'set-link' || patch.kind === 'set-image') return null;
     const restoredStyles = manualEditHistoryStyleSnapshot(savedSource, patch);
     if (patch.kind !== 'set-style' || !restoredStyles) return patch;
     const version = nextManualEditPreviewVersion();
@@ -13685,7 +14136,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setManualEditError(null);
     try {
       const baseSource = sourceRef.current;
-      const result = applyManualEditPatch(baseSource, patch);
+      const result = await prepareManualEditSource(baseSource, patch);
+      if (manualEditIdentityRef.current !== identity) return false;
       if (!result.ok) {
         setManualEditError(userFacingError(result, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
         return false;
@@ -13694,8 +14146,11 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         if (patch.kind === 'set-text') manualEditTextFailedSessionIdsRef.current.delete(patch.id);
         return true;
       }
-      if (patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(baseSource))) return false;
-      const parentVersionId = await resolveManualEditParentVersionId(baseSource);
+      const [textPatch, afterDigest, parentVersionId] = await Promise.all([
+        createProjectFileTextPatch(baseSource, result.source, result.edits),
+        artifactVersionContentDigest(result.source),
+        resolveManualEditParentVersionId(baseSource),
+      ]);
       // A committed content patch can notify the file watcher as soon as the
       // write lands. Capture the opaque iframe's exact scroll position before
       // that write so neither the watcher nor our local source update can
@@ -13706,7 +14161,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       }
       if (manualEditIdentityRef.current !== identity) return false;
       const saved = await writeProjectTextFileDetailed(projectId, file.name, result.source, {
-        ...(patch.kind !== 'set-full-source' ? { baseSource } : {}),
+        textPatch,
         artifactManifest: file.artifactManifest,
         versionSource: 'manual',
         versionLabel: label,
@@ -13716,7 +14171,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       if (!saved.ok) {
         if (saved.code === 'FILE_EDIT_CONFLICT') {
           setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(baseSource);
+          await refreshManualEditConflict(baseSource);
           return false;
         }
         setManualEditError(userFacingError(saved, t, 'feedback.saveEditFailed', t('feedback.objectFile')));
@@ -13727,8 +14182,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         id: `${Date.now()}-${manualEditHistory.length}`,
         label,
         patch,
-        beforeSource: baseSource,
-        afterSource: result.source,
+        forward: textPatch,
+        inverse: { baseDigest: afterDigest, edits: reverseProjectFileTextEdits(baseSource, textPatch.edits) },
         createdAt: Date.now(),
       };
       setSource(result.source);
@@ -13786,25 +14241,29 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }
   }
 
-  async function confirmManualEditHistorySource(expectedSource: string): Promise<boolean> {
+  async function refreshManualEditConflict(expectedSource: string): Promise<void> {
     const persisted = await fetchProjectFileText(projectId, file.name, {
       cache: 'no-store',
       cacheBustKey: Date.now(),
       workspaceContext,
     });
-    if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-    if (persisted == null || persisted === expectedSource) return true;
+    if (manualEditIdentityRef.current !== currentSourceIdentity || persisted == null || persisted === expectedSource) return;
+    adoptConflictingManualEditSource(persisted);
+  }
+
+  function adoptConflictingManualEditSource(persisted: string): void {
     setSource(persisted);
     sourceRef.current = persisted;
     setInlinedSource(null);
     manualEditPersistedDocumentRef.current = null;
     setManualEditFrozenSource(persisted);
+    manualEditHistoryRef.current = [];
+    manualEditUndoneRef.current = [];
     setManualEditHistory([]);
     setManualEditUndone([]);
     manualEditPendingStyleRef.current = null;
     setManualEditDraft((current) => ({ ...current, fullSource: persisted }));
     setManualEditError(t('feedback.manualEditConflictRefreshed'));
-    return false;
   }
 
   async function undoManualEdit() {
@@ -13812,64 +14271,11 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     if (!(await flushManualEditStyleSave())) return;
     const write = manualEditWriteQueueRef.current.then(async () => {
       if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-      await performManualEditUndo();
+      await performManualEditHistory('undo');
       return true;
     });
     manualEditWriteQueueRef.current = write.catch(() => false);
     await write;
-  }
-
-  async function performManualEditUndo() {
-    if (manualEditSavingRef.current) return;
-    const [latest, ...rest] = manualEditHistoryRef.current;
-    if (!latest) return;
-    manualEditSavingRef.current = true;
-    setManualEditSaving(true);
-    try {
-      if (latest.patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(latest.afterSource))) return;
-      const parentVersionId = await resolveManualEditParentVersionId(latest.afterSource);
-      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, latest.beforeSource, {
-        ...(latest.patch.kind !== 'set-full-source' ? { baseSource: latest.afterSource } : {}),
-        artifactManifest: file.artifactManifest,
-        versionSource: 'manual',
-        versionLabel: `Undo ${latest.label}`,
-        ...(parentVersionId ? { parentVersionId } : {}),
-      }, workspaceContext);
-      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      if (!saved.ok) {
-        if (saved.code === 'FILE_EDIT_CONFLICT') {
-          setManualEditError(userFacingError(saved, t, 'feedback.saveUndoFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(latest.afterSource);
-          return;
-        }
-        setManualEditError(userFacingError(saved, t, 'feedback.saveUndoFailed', t('feedback.objectFile')));
-        return;
-      }
-      // Same srcDoc rebuild as a committed patch — keep the scroll position
-      // across the reload (#92).
-      await capturePreviewScrollPosition();
-      setSource(latest.beforeSource);
-      sourceRef.current = latest.beforeSource;
-      setInlinedSource(null);
-      syncRetainedManualEditDocument(
-        latest.beforeSource,
-        reconcileRetainedManualEditHistoryDocument(latest.beforeSource, latest.patch),
-      );
-      setManualEditFrozenSource(latest.beforeSource);
-      if (selectedManualEditTarget) {
-        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, latest.beforeSource));
-      }
-      manualEditHistoryRef.current = rest;
-      setManualEditHistory(rest);
-      manualEditUndoneRef.current = [latest, ...manualEditUndoneRef.current];
-      setManualEditUndone(manualEditUndoneRef.current);
-      setManualEditDraft((current) => ({ ...current, fullSource: latest.beforeSource }));
-      await onFileSaved?.();
-    } finally {
-      manualEditSavingRef.current = false;
-      setManualEditSaving(false);
-    }
   }
 
   async function redoManualEdit() {
@@ -13877,60 +14283,74 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     if (!(await flushManualEditStyleSave())) return;
     const write = manualEditWriteQueueRef.current.then(async () => {
       if (manualEditIdentityRef.current !== currentSourceIdentity) return false;
-      await performManualEditRedo();
+      await performManualEditHistory('redo');
       return true;
     });
     manualEditWriteQueueRef.current = write.catch(() => false);
     await write;
   }
 
-  async function performManualEditRedo() {
+  async function performManualEditHistory(direction: 'undo' | 'redo') {
     if (manualEditSavingRef.current) return;
-    const [latest, ...rest] = manualEditUndoneRef.current;
-    if (!latest) return;
+    const undo = direction === 'undo';
+    const from = undo ? manualEditHistoryRef : manualEditUndoneRef;
+    const to = undo ? manualEditUndoneRef : manualEditHistoryRef;
+    const [latest, ...rest] = from.current;
+    const baseSource = sourceRef.current;
+    if (!latest || baseSource == null) return;
+    const textPatch = undo ? latest.inverse : latest.forward;
+    const errorKey = undo ? 'feedback.saveUndoFailed' : 'feedback.saveRedoFailed';
     manualEditSavingRef.current = true;
     setManualEditSaving(true);
+    setManualEditError(null);
     try {
-      if (latest.patch.kind === 'set-full-source' && !(await confirmManualEditHistorySource(latest.beforeSource))) return;
-      const parentVersionId = await resolveManualEditParentVersionId(latest.beforeSource);
+      const digest = await artifactVersionContentDigest(baseSource);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
-      const saved = await writeProjectTextFileDetailed(projectId, file.name, latest.afterSource, {
-        ...(latest.patch.kind !== 'set-full-source' ? { baseSource: latest.beforeSource } : {}),
+      if (digest !== textPatch.baseDigest) {
+        adoptConflictingManualEditSource(baseSource);
+        return;
+      }
+      const next = applyProjectFileTextEdits(baseSource, textPatch.edits);
+      const parentVersionId = await resolveManualEditParentVersionId(baseSource);
+      await capturePreviewScrollPosition();
+      if (manualEditIdentityRef.current !== currentSourceIdentity) return;
+      const saved = await writeProjectTextFileDetailed(projectId, file.name, next, {
+        textPatch,
         artifactManifest: file.artifactManifest,
         versionSource: 'manual',
-        versionLabel: `Redo ${latest.label}`,
+        versionLabel: `${undo ? 'Undo' : 'Redo'} ${latest.label}`,
         ...(parentVersionId ? { parentVersionId } : {}),
       }, workspaceContext);
       if (manualEditIdentityRef.current !== currentSourceIdentity) return;
       if (!saved.ok) {
+        setManualEditError(userFacingError(saved, t, errorKey, t('feedback.objectFile')));
         if (saved.code === 'FILE_EDIT_CONFLICT') {
-          setManualEditError(userFacingError(saved, t, 'feedback.saveRedoFailed', t('feedback.objectFile')));
-          await confirmManualEditHistorySource(latest.beforeSource);
-          return;
+          await refreshManualEditConflict(baseSource);
         }
-        setManualEditError(userFacingError(saved, t, 'feedback.saveRedoFailed', t('feedback.objectFile')));
         return;
       }
-      // Same srcDoc rebuild as a committed patch — keep the scroll position
-      // across the reload (#92).
-      await capturePreviewScrollPosition();
-      setSource(latest.afterSource);
-      sourceRef.current = latest.afterSource;
+      setSource(next);
+      sourceRef.current = next;
       setInlinedSource(null);
       syncRetainedManualEditDocument(
-        latest.afterSource,
-        reconcileRetainedManualEditHistoryDocument(latest.afterSource, latest.patch),
+        next,
+        reconcileRetainedManualEditHistoryDocument(next, latest.patch),
       );
-      setManualEditFrozenSource(latest.afterSource);
+      setManualEditFrozenSource(next);
       if (selectedManualEditTarget) {
-        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, latest.afterSource));
+        setManualEditDraft(manualEditDraftForTarget(selectedManualEditTarget, next));
       }
-      manualEditUndoneRef.current = rest;
-      setManualEditUndone(rest);
-      manualEditHistoryRef.current = [latest, ...manualEditHistoryRef.current];
+      from.current = rest;
+      to.current = [latest, ...to.current];
       setManualEditHistory(manualEditHistoryRef.current);
-      setManualEditDraft((current) => ({ ...current, fullSource: latest.afterSource }));
+      setManualEditUndone(manualEditUndoneRef.current);
+      setManualEditDraft((current) => ({ ...current, fullSource: next }));
+      captureCoverAfterSave(next);
       await onFileSaved?.();
+    } catch (error) {
+      if (manualEditIdentityRef.current === currentSourceIdentity) {
+        setManualEditError(userFacingError(error, t, errorKey, t('feedback.objectFile')));
+      }
     } finally {
       manualEditSavingRef.current = false;
       setManualEditSaving(false);
@@ -14491,8 +14911,11 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       if (frame?.contentWindow && ev.source !== frame.contentWindow) return;
       closeInTabPresentation();
     };
+    let overlayWasFullscreen = false;
     const onFullscreenChange = () => {
-      if (presentFullscreenRequestedRef.current && !document.fullscreenElement) {
+      if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
+        overlayWasFullscreen = true;
+      } else if (overlayWasFullscreen && !document.fullscreenElement) {
         closeInTabPresentation();
       }
     };
@@ -14518,35 +14941,11 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     };
   }, [inTabPresent, workspaceActive]);
 
-  useEffect(() => {
-    if (!workspaceActive || !inTabPresent || !presentFullscreenPending) return;
-    const overlay = presentOverlayRef.current;
-    if (!overlay || typeof overlay.requestFullscreen !== 'function') {
-      setPresentFullscreenPending(false);
-      return;
-    }
-    let cancelled = false;
-    overlay.requestFullscreen()
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setPresentFullscreenPending(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [inTabPresent, presentFullscreenPending, workspaceActive]);
-
   function closeInTabPresentation() {
     if (presentationCommentActivatedRef.current) {
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      setCommentPanelOpen(false);
-      clearBoardComposer();
-      presentationCommentActivatedRef.current = false;
+      closeCommentMode();
     }
     setInTabPresent(false);
-    setPresentFullscreenPending(false);
-    presentFullscreenRequestedRef.current = false;
     setPresentEscHint(false);
     // Tear the presenter popup down together with the fullscreen stage so one
     // Esc dismisses the whole "presenting" state, not just the main window.
@@ -14555,14 +14954,16 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       try { popup.close(); } catch { /* already gone */ }
     }
     presenterWindowRef.current = null;
-    if (typeof document !== 'undefined' && document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+    if (presentOverlayRef.current && document.fullscreenElement === presentOverlayRef.current) {
       document.exitFullscreen().catch(() => undefined);
     }
   }
 
   function replayPresentCommentBridge() {
-    const win = presentIframeRef.current?.contentWindow;
-    if (!win) return;
+    const frame = presentIframeRef.current;
+    const win = frame?.contentWindow;
+    if (!frame || !win) return;
+    if (liveSrcDocBaseHref) postPreviewBaseUpdate(liveSrcDocBaseHref, frame);
     win.postMessage({
       type: 'od:comment-mode',
       enabled: boardMode,
@@ -14575,18 +14976,13 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }, '*');
   }
 
-  async function openInNewTab() {
-    const content = await loadFullSource();
-    if (!content) {
-      setExportToast({ message: t('fileViewer.exportFailed'), tone: 'error' });
-      return;
-    }
+  function startBrowserCommentSession() {
     newTabCommentSessionRef.current?.close();
     const commentSession = createNewTabCommentSession({
       filePath: file.name,
       comments: previewComments,
       resolveAuthor: (memberId) => {
-        const author = resolveActiveCommentAuthor(memberId);
+        const author = resolveCommentAuthor(memberId);
         if (!author) return null;
         return {
           displayName: author.displayName,
@@ -14596,56 +14992,25 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       onSave: onSavePreviewComment
         ? (target, note) => onSavePreviewComment(target, note, false)
         : undefined,
+      onEdit: viewerOnly ? undefined : saveCommentEdit,
+      canEditComment: commentAuthoredByMe,
       onReply: onReplyPreviewComment,
       onRemove: onRemovePreviewComment,
+      canDeleteComment,
+      canChangeCommentStatus,
       onChangeStatus: onChangeCommentStatus,
+      canSendComment: canSendCommentToAgent,
+      describeTarget: (comment) => commentDisplayLabel(comment, t),
+      onSendComments: !viewerOnly && onSendBoardCommentAttachments
+        ? async (comments) => {
+            if (commentSendDisabled) return false;
+            fireCommentPopoverClick('send_to_chat');
+            return commentSendSucceeded(await onSendBoardCommentAttachments(commentsToAttachments(comments)));
+          }
+        : undefined,
     });
     newTabCommentSessionRef.current = commentSession;
-    openSandboxedPreviewInNewTab(content, exportTitle, {
-      deck: effectiveDeck,
-      baseHref: latestSrcDocPreviewBaseHref,
-      initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
-      hideDeckChrome: effectiveDeck,
-      deckClickNavigation: effectiveDeck,
-      selectionBridge: true,
-    }, {
-      token: commentSession.token,
-      channelName: commentSession.channelName,
-      filePath: file.name,
-      currentMemberId: commentAuthorSelf?.memberId ?? null,
-      labels: {
-        comments: t('chat.tabComments'),
-        comment: t('chat.comments.comment'),
-        placeholder: t('chat.comments.placeholder'),
-        empty: t('chat.comments.emptySaved'),
-        showResolved: t('chat.comments.filterResolved'),
-        unresolved: t('chat.comments.unresolved', { n: '{n}' }),
-        searchPlaceholder: t('chat.comments.searchPlaceholder'),
-        sortAndFilter: t('chat.comments.sortAndFilter'),
-        sortNewest: t('chat.comments.sortNewest'),
-        sortOldest: t('chat.comments.sortOldest'),
-        filterOpen: t('chat.comments.filterOpen'),
-        filterResolved: t('chat.comments.filterResolved'),
-        filterMentioned: t('chat.comments.filterMentioned'),
-        nComments: t('chat.comments.nComments', { n: '{n}' }),
-        resolved: t('chat.comments.resolved'),
-        markResolved: t('chat.comments.markResolved'),
-        reopen: t('chat.comments.reopen'),
-        deleteComment: t('chat.comments.deleteComment'),
-        deleteReply: t('chat.comments.deleteReply'),
-        reply: t('chat.comments.reply'),
-        nReplies: t('chat.comments.nReplies', { n: '{n}' }),
-        saved: t('chat.comments.savedToast'),
-        sending: t('chat.comments.sending'),
-        failed: t('project.previewCommentSaveFailed'),
-        close: t('common.close'),
-        cancel: t('common.cancel'),
-        justNow: t('common.justNow'),
-        minutesAgo: t('common.minutesAgo', { n: '{n}' }),
-        hoursAgo: t('common.hoursAgo', { n: '{n}' }),
-        daysAgo: t('common.daysAgo', { n: '{n}' }),
-      },
-    });
+    return commentSession;
   }
 
   // Snapshot this project as a reusable template. The daemon snapshots
@@ -15007,29 +15372,41 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   }
 
   function presentInThisTab() {
-    setPresentMenuOpen(false);
-    presentFullscreenRequestedRef.current = false;
     presentationCommentActivatedRef.current = false;
-    setMode('preview');
+    // Mount the stage and request fullscreen within the initiating click.
+    flushSync(() => {
+      setPresentMenuOpen(false);
+      setMode('preview');
+      setInTabPresent(true);
+      setPresentEscHint(true);
+    });
+    const overlay = presentOverlayRef.current;
+    void overlay?.requestFullscreen?.().catch(() => {
+      // The presentation layer remains available when fullscreen is denied.
+    });
     if (effectiveDeck) openPresenterWindow();
-    setInTabPresent(true);
-    setPresentEscHint(true);
   }
 
-  function presentFullscreen() {
+  async function openBrowserPreview() {
     setPresentMenuOpen(false);
-    if (effectiveDeck) openPresenterWindow();
-    presentationCommentActivatedRef.current = false;
-    setMode('preview');
-    presentFullscreenRequestedRef.current = true;
-    setPresentFullscreenPending(true);
-    setInTabPresent(true);
-    setPresentEscHint(true);
-  }
-
-  function presentNewTab() {
-    setPresentMenuOpen(false);
-    void openInNewTab();
+    const route = parseRoute(window.location.pathname);
+    const conversationId = route.kind === 'project' && route.projectId === projectId
+      ? route.conversationId
+      : null;
+    // The desktop shell and external browser have separate BroadcastChannel partitions.
+    const session = !isOpenDesignHostAvailable() && typeof BroadcastChannel === 'function'
+      ? startBrowserCommentSession()
+      : null;
+    const href = artifactPreviewHref(projectId, file.name, effectiveDeck ? activeDeckSlideIndex : null, {
+      conversationId,
+      workspaceId: workspaceContext?.workspaceId,
+      commentToken: session?.token,
+    });
+    const opened = await openArtifactPreview(href).catch(() => false);
+    if (!opened) {
+      session?.close();
+      setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+    }
   }
 
   async function reloadHtmlPreview() {
@@ -15050,6 +15427,10 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }
     void capturePreviewScrollPosition();
     imageExportSnapshotDataUrlRef.current = null;
+    if (publishedReadonly.preview?.document) {
+      invalidatePublishedReadonlyPreview(projectId, publishedReadonly.preview.cacheKey);
+      iframeKeepAlivePool.evict(publishedReadonly.preview.cacheKey);
+    }
     setInlinedSource(null);
     setReloadKey((key) => key + 1);
     if (!useUrlLoadPreview) {
@@ -15119,8 +15500,9 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
 
   function selectMode(nextMode: 'preview' | 'source') {
     // Read-only viewer of a team-shared project can preview but not inspect source.
-    if (viewerOnly && nextMode === 'source') return;
+    if ((viewerOnly || pagePilotOpen || pagePilotLoading) && nextMode === 'source') return;
     if (nextMode === 'source') {
+      if (commentPanelOpen) closeCommentMode();
       setDrawOverlayOpen(false);
       const identity = currentSourceIdentityRef.current;
       setSourceModeFailureIdentity(null);
@@ -15140,29 +15522,14 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   }
 
   function activateBoardPicker(nextTool: BoardTool) {
-    clearBoardComposer();
+    closeCommentMode();
     fireArtifactToolbarClick(nextTool === 'pod' ? 'pods' : 'comment');
-    setCommentPanelOpen(false);
-    setCommentCreateMode(false);
     activateBoard(nextTool);
     setAgentToolsOpen(false);
   }
 
- function clearBoardComposer() {
-    setActiveCommentTarget(null);
-    setHoveredCommentTarget(null);
-    setHoveredPodMemberId(null);
-    setActivePreviewCommentId(null);
-    setCommentDraft('');
-    setQueuedBoardNotes([]);
-    setBoardImages([]);
-    setActiveCommentExistingAttachments([]);
-   setBoardPreviewIndex(null);
-   setReplyPreviewImage(null);
-   setStrokePoints([]);
- }
-
   function activatePreviewComment(comment: PreviewComment) {
+    resumedCommentDraftRef.current = null;
     const snapshot = liveSnapshotForComment(comment, liveCommentTargets) ?? {
       filePath: comment.filePath,
       elementId: comment.elementId,
@@ -15179,8 +15546,29 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       ...(typeof comment.slideIndex === 'number' ? { slideIndex: comment.slideIndex } : {}),
       ...(typeof comment.anchoredVersion === 'number' ? { anchoredVersion: comment.anchoredVersion } : {}),
     };
-    setActiveCommentTarget(snapshot);
-    setHoveredCommentTarget(snapshot);
+    if (typeof comment.slideIndex === 'number' && effectiveDeck && comment.slideIndex !== activeDeckSlideIndex) {
+      goToSlide(comment.slideIndex);
+    }
+    setMode('preview');
+    const hasState = Boolean(comment.position.interactionSteps?.length);
+    const shouldFocus = Boolean(comment.position.pageId)
+      || (comment.selectionKind !== 'pod' && !comment.elementId.startsWith('file-comment-')
+        && (!comment.elementId.startsWith('pin-') || hasState || urlLoadDecision.commentPages
+          || hiddenCommentIds?.has(comment.id)));
+    // Keep the focus bridge active until comment mode closes so completing
+    // a scroll or dismissing its popover doesn't swap the preview back.
+    if (shouldFocus && !inTabPresent) setCommentAnchorFocusFile(previewFileIdentityRef.current);
+    const available = !hiddenCommentIds?.has(comment.id) && (!hasState || hiddenCommentIds !== null)
+      && (!comment.position.pageId || comment.position.pageId === activeCommentPageId);
+    const focus = shouldFocus ? {
+      id: `${commentFocusPrefix}-${++commentFocusSerial.current}`,
+      comment,
+      fallback: available ? snapshot : null,
+    } : null;
+    commentFocusRef.current = focus;
+    setCommentFocus(focus);
+    setActiveCommentTarget(!focus && available ? snapshot : null);
+    setHoveredCommentTarget(!focus && available ? snapshot : null);
     setActivePreviewCommentId(comment.id);
     setCommentDraft(comment.note);
     setQueuedBoardNotes([]);
@@ -15190,17 +15578,6 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setCommentPanelOpen(true);
     setCommentSidePanelCollapsed(false);
   }
-
- function addBoardImages(files: File[]) {
-   const imgs = files.filter((file) => file.type.startsWith('image/'));
-   if (imgs.length > 0) setBoardImages((current) => [...current, ...imgs]);
- }
-
- function removeBoardImage(index: number) {
-   setBoardImages((current) => current.filter((_, i) => i !== index));
-   setBoardPreviewIndex(null);
-   setReplyPreviewImage(null);
- }
 
   function closeArtifactToolMenus() {
     setAgentToolsOpen(false);
@@ -15217,10 +15594,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }
     void capturePreviewScrollPosition();
     const activateDraw = () => {
-      setCommentPanelOpen(false);
-      setCommentCreateMode(false);
-      setBoardMode(false);
-      clearBoardComposer();
+      closeCommentMode();
       setInspectMode(false);
       setMode('preview');
       setDrawOverlayOpen(true);
@@ -15235,44 +15609,38 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     activateDraw();
   }
 
-  function activateCommentTool() {
-    fireArtifactToolbarClick('comment');
-    void capturePreviewScrollPosition();
-    if (boardMode && !commentCreateMode && boardTool === 'inspect') {
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      clearBoardComposer();
-      setAgentToolsOpen(false);
-      return;
+  function closeCommentMode() {
+    if (commentCreateMode && activeCommentTarget) {
+      const draft = readCommentComposerDraftRef.current?.();
+      const existing = activeComposerComment;
+      const hasDraft = (existing ? commentDraft !== existing.note : Boolean(commentDraft))
+        || queuedBoardNotes.length > 0
+        || Boolean(draft?.reply || draft?.editingReplyKey);
+      if (hasDraft) {
+        pausedCommentRef.current = {
+          projectId,
+          target: activeCommentTarget,
+          commentId: activePreviewCommentId,
+          note: commentDraft,
+          queuedNotes: queuedBoardNotes,
+          attachments: activeCommentExistingAttachments,
+          draft,
+        };
+      }
     }
-    const activateComment = () => {
-      setCommentPanelOpen(false);
-      setCommentCreateMode(false);
-      clearBoardComposer();
-      setInspectMode(false);
-      setDrawOverlayOpen(false);
-      setMode('preview');
-      activateBoard('inspect');
-      closeArtifactToolMenus();
-    };
-    if (manualEditMode) {
-      void exitManualEditModeAfterFlush().then((ok) => {
-        if (ok) activateComment();
-      });
-      return;
-    }
-    activateComment();
+    presentationCommentActivatedRef.current = false;
+    setBoardMode(false);
+    setCommentCreateMode(false);
+    setCommentPanelOpen(false);
+    clearBoardComposer();
   }
 
-  function activateCommentCreateTool(returnFocusTarget?: HTMLElement | null) {
+  function toggleCommentMode(returnFocusTarget?: HTMLElement | null) {
     if (returnFocusTarget) commentPanelReturnFocusRef.current = returnFocusTarget;
     fireArtifactToolbarClick('comment');
     void capturePreviewScrollPosition();
-    if (boardMode && commentCreateMode) {
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      setCommentPanelOpen(false);
-      clearBoardComposer();
+    if (commentPanelOpen) {
+      closeCommentMode();
       closeArtifactToolMenus();
       return;
     }
@@ -15281,7 +15649,23 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
       setCommentPanelOpen(true);
       setCommentSidePanelCollapsed(false);
       setCommentCreateMode(true);
-      if (!activeCommentTarget) clearBoardComposer();
+      const paused = pausedCommentRef.current;
+      pausedCommentRef.current = null;
+      if (paused?.projectId === projectId && paused.target.filePath === file.name
+        && (!paused.commentId || previewComments.some((comment) => comment.id === paused.commentId))
+        && commentVisibleOnDeckSlide(paused.target, effectiveDeck ? slideState?.active ?? null : null)
+      ) {
+        setActiveCommentTarget(paused.target);
+        setActivePreviewCommentId(paused.commentId);
+        setCommentDraft(paused.note);
+        setQueuedBoardNotes(paused.queuedNotes);
+        setActiveCommentExistingAttachments(paused.attachments);
+        if (paused.draft) {
+          resumedCommentDraftRef.current = { target: paused.target, commentId: paused.commentId, draft: paused.draft };
+        }
+      } else if (!activeCommentTarget) {
+        clearBoardComposer();
+      }
       setInspectMode(false);
       setDrawOverlayOpen(false);
       setMode('preview');
@@ -15297,48 +15681,33 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     activateCommentCreate();
   }
 
-  function togglePresentCommentMode(returnFocusTarget?: HTMLElement | null) {
-    if (returnFocusTarget) commentPanelReturnFocusRef.current = returnFocusTarget;
-    if (boardMode && commentCreateMode) {
-      fireArtifactToolbarClick('comment');
-      void capturePreviewScrollPosition();
-      presentationCommentActivatedRef.current = false;
-      setBoardMode(false);
-      setCommentCreateMode(false);
-      setCommentPanelOpen(false);
-      clearBoardComposer();
-      closeArtifactToolMenus();
-      return;
-    }
-    activateCommentCreateTool(returnFocusTarget);
-  }
-
   function dismissFloatingCommentPanel() {
     pendingCommentPanelFocusRef.current =
       commentPanelReturnFocusRef.current
       ?? commentPanelToggleRef.current
       ?? toolbarMoreTriggerRef.current;
-    setCommentPanelOpen(false);
-    // Dismissing the panel must not close an active composer popover. The
-    // panel may have been opened from that popover's View all comments action,
-    // so tearing down board mode here would interrupt composition.
-    if (activeCommentTarget) return;
-    setCommentCreateMode(false);
-    setBoardMode(false);
-    clearBoardComposer();
+    if (!commentCreateMode && activeCommentTarget) {
+      setCommentPanelOpen(false);
+      return;
+    }
+    closeCommentMode();
   }
 
+  const enableOverviewComments = Boolean(overviewComments);
+  useEffect(() => {
+    if (enableOverviewComments && workspaceActive && !commentPanelOpen) toggleCommentMode();
+    // Open on entry. The shared toggle and dock own subsequent open/close actions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enableOverviewComments, workspaceActive, projectId, file.name]);
+
   function activateManualEditTool() {
-    if (viewerOnly || (!manualEditMode && !manualEditEntryAllowed)) return;
+    if (viewerOnly || pagePilotOpen || pagePilotLoading || (!manualEditMode && !manualEditEntryAllowed)) return;
     fireArtifactToolbarClick('edit');
     void capturePreviewScrollPosition();
     if (!manualEditMode) {
       if (manualEditActivationPendingRef.current) return;
       const enterManualEditMode = () => {
-        setCommentPanelOpen(false);
-        setCommentCreateMode(false);
-        setBoardMode(false);
-        clearBoardComposer();
+        closeCommentMode();
         setInspectMode(false);
         setDrawOverlayOpen(false);
         setMode('preview');
@@ -15348,7 +15717,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         setManualEditMode(true);
         closeArtifactToolMenus();
       };
-      if (!useUrlLoadPreview) {
+      if (!useUrlLoadPreview || publishedSrcDoc) {
         // A snapshot is only valid for the URL-load -> srcDoc handoff that
         // captured it. Once srcDoc is already the active transport it owns the
         // newest in-frame navigation state; retaining a missed/late snapshot
@@ -15406,7 +15775,6 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     const sendingUnchangedSavedComment = Boolean(
       existingComment
       && queuedBoardNotes.length === 0
-      && boardImages.length === 0
       && commentDraft.trim() === existingComment.note.trim(),
     );
     if (existingComment && sendingUnchangedSavedComment) {
@@ -15416,9 +15784,12 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
           commentsToAttachments([existingComment]),
         );
         if (!commentSendCompleted(result, existingComment.id)) return;
-        if (!onRemovePreviewComment) return;
-        const removed = await onRemovePreviewComment(existingComment.id);
-        if (!removed) return;
+        // Only the author can remove the saved comment after sending it.
+        if (canDeleteComment(existingComment)) {
+          if (!onRemovePreviewComment) return;
+          const removed = await onRemovePreviewComment(existingComment.id);
+          if (!removed) return;
+        }
         clearBoardComposer();
       } finally {
         setSendingBoardBatch(false);
@@ -15427,36 +15798,39 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     }
     const nextNotes = [...queuedBoardNotes];
     if (commentDraft.trim()) nextNotes.push(commentDraft.trim());
-    if (nextNotes.length === 0 && boardImages.length === 0) return;
+    if (nextNotes.length === 0) return;
     setSendingBoardBatch(true);
     try {
       const existingAttachments = currentActiveComposerAttachments();
       const attachments = buildBoardCommentAttachments({
         target: withDeckSlideIndex(targetFromSnapshot(activeCommentTarget)),
         notes: nextNotes,
-        includeImageOnly: boardImages.length > 0,
-        imageAttachmentCount: boardImages.length,
       }).map((attachment) => (
         existingAttachments.length > 0
           ? { ...attachment, imageAttachments: existingAttachments }
           : attachment
       ));
-      const result = await onSendBoardCommentAttachments(
-        attachments,
-        boardImages,
-      );
+      const result = await onSendBoardCommentAttachments(attachments);
       const completedIds = new Set(result.commentIds);
       const pending = attachments.filter(
         (attachment) => !completedIds.has(attachment.id),
       );
       if (pending.length === 0 && commentSendSucceeded(result)) {
-        clearBoardComposer();
+        if (sameCommentDraftTarget(pausedCommentRef.current?.target, activeCommentTarget)) pausedCommentRef.current = null;
+        if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) clearBoardComposer();
         return;
       }
       if (completedIds.size === 0) return;
-      setQueuedBoardNotes(pending.map((attachment) => attachment.comment));
-      setCommentDraft('');
-      setBoardImages([]);
+      const remainingNotes = pending.map((attachment) => attachment.comment);
+      const paused = pausedCommentRef.current;
+      if (paused && sameCommentDraftTarget(paused.target, activeCommentTarget)) {
+        paused.queuedNotes = remainingNotes;
+        paused.note = '';
+      }
+      if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) {
+        setQueuedBoardNotes(remainingNotes);
+        setCommentDraft('');
+      }
     } finally {
       setSendingBoardBatch(false);
     }
@@ -15464,8 +15838,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
 
   async function savePersistentComment() {
     if (!activeCommentTarget || !onSavePreviewComment) return;
-    // Allow saving when there is text OR an attached image (image-only notes).
-    if (!commentDraft.trim() && boardImages.length === 0 && currentActiveComposerAttachments().length === 0) return;
+    if (!commentDraft.trim()) return;
     const isFreePin = activeCommentTarget.elementId.startsWith('pin-');
     setSendingBoardBatch(true);
     try {
@@ -15474,15 +15847,17 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
         target,
         commentDraft.trim(),
         false,
-        boardImages,
         activeComposerComment?.id,
       );
       if (saved) {
-        clearBoardComposer();
-        setActiveCommentExistingAttachments(saved.attachments ?? []);
-        setBoardMode(true);
-        setCommentCreateMode(true);
-        setActivePreviewCommentId(saved.id);
+        if (sameCommentDraftTarget(pausedCommentRef.current?.target, activeCommentTarget)) pausedCommentRef.current = null;
+        if (sameCommentDraftTarget(activeCommentTargetRef.current, activeCommentTarget)) {
+          clearBoardComposer();
+          setActiveCommentExistingAttachments(saved.attachments ?? []);
+          setBoardMode(true);
+          setCommentCreateMode(true);
+          setActivePreviewCommentId(saved.id);
+        }
         setCommentSavedToast(isFreePin ? t('chat.comments.pinSavedToast') : t('chat.comments.savedToast'));
       }
     } finally {
@@ -15645,6 +16020,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
   function triggerZipExport(context?: HtmlVersionExportContext) {
     fireShareExport('zip', () => exportProjectAsZip({
       projectId,
+      requiresCompleteProject: applicationCandidate || Boolean(applicationPreview),
       filePath: file.name,
       fallbackHtml: context?.content ?? (() => loadFullSource()),
       fallbackTitle: context?.title ?? exportTitle,
@@ -15712,8 +16088,7 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setExportReadyNudge(false);
     markExportReadyNudgeSeen(projectId, file.name);
     setDownloadMenuOpenForPixso(false);
-    setUnifiedActionTab('share');
-    setDeployMenuOpen(true);
+    setUnifiedShareOpen(true);
   }, [shareRequest?.nonce, canShare, projectId, file.name]);
 
   // Parallel to shareRequest, but opens the Download / Export menu instead — the
@@ -15729,8 +16104,8 @@ const [chromeActionsHost, setChromeActionsHost] = useState<HTMLElement | null>(
     setExportReadyNudge(false);
     markExportReadyNudgeSeen(projectId, file.name);
     setDownloadMenuOpenForPixso(false);
-    setUnifiedActionTab('export');
-    setDeployMenuOpen(true);
+    setToolbarSubmenu('export');
+    setToolbarMoreOpen(true);
   }, [downloadRequest?.nonce, canDownload, projectId, file.name]);
 
   // A queued chat send for this deck just started: flip the preview to the
@@ -16214,25 +16589,11 @@ async function openReviewListModal() {
       imageExportInFlightRef.current = false;
     }
   }
-  // Stable creation-order list (recvq5BVsolIxi): NOT the sidebar's visual
-  // order any more (see `visibleSideComments` below) — kept purely so the
- // canvas pin numbering (CommentPreviewOverlays markerNumber) has a
-  // stable fallback index for a comment that has no server-assigned
-  // `pinSeq` yet (a legacy row, or a test fixture), independent of whatever
-  // order the sidebar happens to display things in.
-  const creationSortedSideComments = useMemo(
-    () => previewComments
-      .filter((comment) => comment.filePath === file.name && comment.status === 'open')
-      .sort((a, b) => commentCreatedAt(a) - commentCreatedAt(b)),
+  const currentFileRootComments = useMemo(
+    () => previewComments.filter((comment) => !comment.parentId && comment.filePath === file.name),
     [file.name, previewComments],
   );
-  const canvasPinNumbersById = useMemo(
-    () => new Map(creationSortedSideComments.map((comment, index) => [
-      comment.id,
-      typeof comment.pinSeq === 'number' ? comment.pinSeq : index + 1,
-    ])),
-    [creationSortedSideComments],
-  );
+  const canvasPinNumbersById = useMemo(() => taskCommentPinNumbers(previewComments), [previewComments]);
   // The side panel owns search and filter semantics. Respect its actual
   // visible set while it is mounted so the canvas never shows a pin whose
   // card has been filtered out, including when the panel is collapsed.
@@ -16241,31 +16602,19 @@ async function openReviewListModal() {
       !commentPanelOpen
       || !commentPanelVisibleCommentIds
     ) {
-      return creationSortedSideComments;
+      return currentFileRootComments.filter((comment) => comment.status === 'open');
     }
-    return creationSortedSideComments.filter((comment) =>
+    return currentFileRootComments.filter((comment) =>
       commentPanelVisibleCommentIds.has(comment.id),
     );
   }, [
     commentPanelOpen,
     commentPanelVisibleCommentIds,
-    creationSortedSideComments,
+    currentFileRootComments,
   ]);
   useEffect(() => {
     if (!commentPanelOpen) setCommentPanelVisibleCommentIds(null);
   }, [commentPanelOpen]);
-  // Provisional number for the next (not-yet-saved) pin. Computed over the
-  // file's comments across ALL statuses — a resolved/attached/failed comment
-  // keeps its pin_seq row in the daemon DB, so its number stays retired even
-  // though the canvas renders no marker for it (see provisionalNextPinNumber).
-  const nextProvisionalPinNumber = useMemo(
-    () => provisionalNextPinNumber(
-      previewComments
-        .filter((comment) => comment.filePath === file.name)
-        .sort((a, b) => commentCreatedAt(a) - commentCreatedAt(b)),
-    ),
-    [file.name, previewComments],
-  );
   // Sidebar display order: descending by `sortKey` (a fresh comment gets the
   // largest sortKey, so it shows first by default — "newest at the front").
   // A legacy/un-migrated row without a sortKey falls back to its createdAt,
@@ -16274,10 +16623,10 @@ async function openReviewListModal() {
   // state, so a drag survives a refresh/tab-switch/device-switch.
   const visibleSideComments = useMemo(
     () =>
-      [...creationSortedSideComments].sort(
-        (a, b) => commentEffectiveSortKey(b) - commentEffectiveSortKey(a),
-      ),
-    [creationSortedSideComments],
+      currentFileRootComments
+        .filter((comment) => comment.status === 'open')
+        .sort((a, b) => commentEffectiveSortKey(b) - commentEffectiveSortKey(a)),
+    [currentFileRootComments],
   );
   // Sidebar shows every comment for the current file (open, resolved,
   // needs_review, etc.). The open-only `visibleSideComments` above stays
@@ -16289,10 +16638,8 @@ async function openReviewListModal() {
        .sort((a, b) => commentEffectiveSortKey(b) - commentEffectiveSortKey(a)),
    [file.name, previewComments],
  );
-  // Project-wide comment lists (all HTML pages). The toolbar badge counts
-  // top-level comments only (replies are nested under their parent thread,
-  // not double-counted as separate items). The side panel defaults to showing
-  // every page's comments so the user can review the whole project at once.
+  // The panel selects its page scope from the full comment list. The toolbar
+  // badge counts unresolved threads for the current file.
   const allProjectComments = useMemo(
     () =>
       [...previewComments].sort(
@@ -16304,6 +16651,7 @@ async function openReviewListModal() {
     () => allProjectComments.filter((comment) => !comment.parentId),
     [allProjectComments],
   );
+  const commentButtonCount = countUnresolvedPreviewCommentThreads(previewComments, file.name);
  // The right-side comment panel lists top-level threads only; nested replies
  // appear inline under their parent when that thread is expanded.
  const topLevelSideComments = useMemo(
@@ -16312,38 +16660,52 @@ async function openReviewListModal() {
  );
   const activeSideCommentId = activePreviewCommentId;
   useEffect(() => {
-    if (!workspaceActive || !commentActivationRequest) return;
+    if (!workspaceActive || projectResourceReadBlocked || !commentActivationRequest) return;
     setPendingPreviewCommentActivation({
       commentId: commentActivationRequest.commentId,
       nonce: commentActivationRequest.nonce,
     });
     onCommentActivationConsumed?.();
-  }, [commentActivationRequest, onCommentActivationConsumed, workspaceActive]);
+  }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
-    if (!pendingPreviewCommentActivation) return;
+    if (!workspaceActive || projectResourceReadBlocked || !pendingPreviewCommentActivation) return;
     const comment = allSideComments.find(
       (candidate) => candidate.id === pendingPreviewCommentActivation.commentId,
     );
     if (!comment) return;
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, pendingPreviewCommentActivation]);
-  const activeCommentTargetVisible = commentTargetIntersectsPreview(
+  }, [allSideComments, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
+  const activeCommentTargetOnPage = !activeCommentTarget?.position.pageId
+    || activeCommentTarget.position.pageId === activeCommentPageId;
+  const activeCommentTargetVisible = activeCommentTargetOnPage && commentTargetIntersectsPreview(
     activeCommentTarget,
     commentOverlayScale,
     commentOverlayOffset,
     commentOverlayBounds,
   );
-  // Canvas anchors render from the same current-file/open set, constrained by
-  // the side panel's visible filters. Clear any active target when a sidebar
-  // update removes its anchor from that set.
+  useEffect(() => {
+    if (!workspaceActive || !boardMode || !commentCreateMode || !activeCommentTargetVisible) return;
+    const dismissOnOutsideClick = (event: MouseEvent) => {
+      if (event.target instanceof Element && !event.target.closest(COMMENT_POPOVER_DISMISS_EXCLUSIONS)) {
+        clearBoardComposer();
+      }
+    };
+    document.addEventListener('click', dismissOnOutsideClick, true);
+    return () => document.removeEventListener('click', dismissOnOutsideClick, true);
+  }, [activeCommentTargetVisible, boardMode, clearBoardComposer, commentCreateMode, workspaceActive]);
+  // A resolved thread can still be opened from the resolved filter. Close the
+  // composer if the comment disappears or the default filter hides it.
   useEffect(() => {
     if (!boardMode || !activePreviewCommentId) return;
-    const stillVisible = allSideComments.some(
+    const activeComment = allSideComments.find(
       (comment) => comment.id === activePreviewCommentId,
     );
-    if (!stillVisible) clearBoardComposer();
-  }, [activePreviewCommentId, allSideComments, boardMode]);
+    const hiddenResolved = activeComment?.status === 'resolved'
+      && commentPanelVisibleCommentIds !== null
+      && !commentPanelVisibleCommentIds.has(activePreviewCommentId);
+    if (!activeComment || hiddenResolved) clearBoardComposer();
+  }, [activePreviewCommentId, allSideComments, boardMode, clearBoardComposer, commentPanelVisibleCommentIds]);
   useEffect(() => {
     if (!effectiveDeck || slideState == null || !boardMode) return;
     if (!activePreviewCommentId) return;
@@ -16563,7 +16925,10 @@ async function openReviewListModal() {
     if (state === 'failed') return t('fileViewer.deployLinkFailed');
     return t('fileViewer.deployLinkPreparingLabel');
   };
-  const initialPreviewLoading = source === null && !sourceEverLoadedRef.current;
+  // Published playback already has its own verified URL. Waiting for the
+  // private source here hides the retained frame until a file read finishes.
+  const initialPreviewLoading = !publishedReadonly.preview && !showingRetainedPrivateSrcDoc
+    && source === null && !sourceEverLoadedRef.current;
   const sourceModeFailed =
     mode === 'source' &&
     source === null &&
@@ -16571,9 +16936,148 @@ async function openReviewListModal() {
   const sourceModeLoading = mode === 'source' && source === null && !sourceModeFailed;
   const boardAvailable = mode === 'preview' && source !== null;
   const showPreviewToolbarControls = mode === 'preview';
-  // Independent of the rail's lazy per-slide documents so a collapsed rail
-  // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
-  const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
+  // A bare .slide class is also common in carousels. Keep the legacy deck
+  // preview fallback without treating it as proof that the editor is unsupported.
+  const pagePilotEntryVisible = showPreviewToolbarControls && (!isDeck || pagePilotOpen);
+  const pagePilotUnavailable = navigableDeckSource ? t('pagePilot.unavailableForSlides')
+    : needsPowered ? t('pagePilot.unavailableForPoweredPreview') : undefined;
+  const pagePilotCanOpen = pagePilotEntryVisible && !navigableDeckSource && !needsPowered && artifactActionAvailable
+    && manualEditEntryAllowed && !viewerOnly && !isTeamGuest && !streaming && !manualEditMode && workspaceActive;
+  const setPagePilotDirty = useCallback((dirty: boolean) => { pagePilotDirtyRef.current = dirty; }, []);
+  const setPagePilotSaving = useCallback((saving: boolean) => { pagePilotSavingRef.current = saving; }, []);
+  const pilotStylesheetPaths = useRef(new Set<string>());
+  const loadPagePilotStylesheets = useCallback(async (refs: string[], signal: AbortSignal) => {
+    const paths = new Map<string, string[]>();
+    for (const href of refs) {
+      const rootRelative = href.startsWith('/') && !href.startsWith('//');
+      const path = rootRelative ? resolveProjectRelativePath('', href.slice(1)) : resolveProjectRelativePath(file.name, href);
+      if (path && /\.css$/i.test(path) && (!rootRelative || projectFilePathSet?.has(path))) {
+        const hrefs = paths.get(path);
+        if (hrefs) hrefs.push(href); else paths.set(path, [href]);
+      }
+    }
+    const results = await Promise.all([...paths].map(async ([filePath, hrefs]) => ({
+      filePath, hrefs, text: await fetchProjectFileText(projectId, filePath, { cache: 'no-store', workspaceContext, signal }),
+    })));
+    const stylesheets = results.flatMap(({ filePath, hrefs, text }) => text === null ? [] : [{ filePath, hrefs, text }]);
+    if (!signal.aborted) {
+      for (const sheet of stylesheets) pilotStylesheetPaths.current.add(sheet.filePath);
+    }
+    return stylesheets;
+  }, [projectId, file.name, projectFilePathSet, workspaceContext]);
+  const preparePagePilotPreview = useCallback((markup: string, stylesheets: ReadonlyMap<string, string>) =>
+    inlineRelativeAssets(markup, projectId, file.name, projectFilePathSet, workspaceContext, {
+      preserveSemantics: true, stylesheets,
+    }),
+  [projectId, file.name, projectFilePathSet, workspaceContext]);
+  useEffect(() => {
+    if (pagePilot && pagePilot.identity !== currentSourceIdentity) {
+      pagePilotDirtyRef.current = false;
+      setPagePilot(null);
+      setPagePilotDiscardOpen(false);
+      pagePilotDiscardRef.current?.(false);
+      pagePilotDiscardRef.current = null;
+    }
+  }, [currentSourceIdentity, pagePilot]);
+
+  function finishPagePilotDiscard(discard: boolean) {
+    const resolve = pagePilotDiscardRef.current;
+    pagePilotDiscardRef.current = null;
+    setPagePilotDiscardOpen(false);
+    if (discard) {
+      pagePilotDirtyRef.current = false;
+      setPagePilot(null);
+    }
+    resolve?.(discard);
+  }
+
+  requestPagePilotExitRef.current = () => {
+    if (pagePilotSavingRef.current || pagePilotDiscardRef.current) return Promise.resolve(false);
+    if (!pagePilotDirtyRef.current) {
+      setPagePilot(null);
+      return Promise.resolve(true);
+    }
+    return new Promise(resolve => {
+      pagePilotDiscardRef.current = resolve;
+      setPagePilotDiscardOpen(true);
+    });
+  };
+
+  async function openPagePilot() {
+    if (pagePilotOpen) {
+      void requestPagePilotExitRef.current();
+      return;
+    }
+    if (!pagePilotCanOpen || pagePilotLoading) return;
+    const identity = currentSourceIdentityRef.current;
+    setPagePilotLoading(true);
+    try {
+      const baseline = await loadFullSource();
+      if (currentSourceIdentityRef.current !== identity) return;
+      if (baseline == null) {
+        setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+        return;
+      }
+      const hasVueEntry = /<script\b(?=[^>]*\btype\s*=\s*["']module["'])(?=[^>]*\bsrc\s*=\s*["'][^"']+\.(?:ts|js)["'])[^>]*>/i.test(baseline)
+        && (projectFilePathSet === null || [...projectFilePathSet].some(path => /\.vue$/i.test(path)));
+      const vue = hasVueEntry ? await fetchPagePilotVue(projectId, file.name, workspaceContext) : null;
+      if (currentSourceIdentityRef.current !== identity) return;
+      pilotStylesheetPaths.current = new Set([
+        ...vue?.stylesheets.map(sheet => sheet.filePath) ?? [],
+        ...vue?.components.map(component => component.filePath) ?? [],
+      ]);
+      closeCommentMode();
+      setInspectMode(false);
+      setDrawOverlayOpen(false);
+      closeArtifactToolMenus();
+      const preset = PREVIEW_VIEWPORT_PRESETS.find(item => item.id === previewViewport);
+      const desktopWidth = iframeRef.current?.clientWidth || (previewBodyRef.current?.clientWidth ?? 0) / previewScale;
+      const desktopHeight = iframeRef.current?.clientHeight || (previewBodyRef.current?.clientHeight ?? 0) / previewScale;
+      setPagePilot({
+        identity, source: vue?.entrySource ?? baseline, vue,
+        width: previewViewport === 'desktop' ? desktopWidth || undefined : preset?.width ?? undefined,
+        height: preset?.height ?? (desktopHeight || undefined),
+      });
+    } catch {
+      setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
+    } finally {
+      setPagePilotLoading(false);
+    }
+  }
+
+  async function savePagePilot(targetPath: string, before: string, after: string): Promise<string | null> {
+    const identity = pagePilot?.identity;
+    const isPage = targetPath === file.name;
+    if (!identity || currentSourceIdentityRef.current !== identity || viewerOnly || isTeamGuest || streaming
+      || (!isPage && !pilotStylesheetPaths.current.has(targetPath))) {
+      return t('pagePilot.saveFailed');
+    }
+    const [textPatch, parentVersionId] = await Promise.all([
+      createProjectFileTextPatch(before, after),
+      isPage ? resolveManualEditParentVersionId(before) : undefined,
+    ]);
+    if (currentSourceIdentityRef.current !== identity) return t('pagePilot.saveFailed');
+    const saved = await writeProjectTextFileDetailed(projectId, targetPath, after, {
+      textPatch,
+      ...(isPage ? { artifactManifest: file.artifactManifest } : {}),
+      versionSource: 'manual',
+      versionLabel: t('pagePilot.title'),
+      ...(parentVersionId ? { parentVersionId } : {}),
+    }, workspaceContext);
+    if (!saved.ok) return saved.code === 'FILE_EDIT_CONFLICT' ? t('pagePilot.conflict')
+      : userFacingError(saved, t, 'pagePilot.saveFailed', t('feedback.objectFile'));
+    if (currentSourceIdentityRef.current === identity) {
+      if (isPage) {
+        sourceRef.current = after;
+        setSource(after);
+        captureCoverAfterSave(after);
+      }
+      setInlinedSource(null);
+      setReloadKey(key => key + 1);
+      void Promise.resolve().then(() => onFileSaved?.()).catch(() => undefined);
+    }
+    return null;
+  }
   const showDeckFloatingNav = effectiveDeck && deckSlideTotal > 0 && !manualEditMode && !inTabPresent;
   const deckNavTotal = Math.max(deckSlideTotal, activeDeckSlideIndex + 1, 1);
   const versioningAvailable = isProjectHtmlFile(file);
@@ -16587,15 +17091,12 @@ async function openReviewListModal() {
   ].filter(Boolean).join(' ');
   // Open the dock on entry and keep it mounted while targets load or change.
   const manualEditPanelActive = manualEditMode;
-  // Mirror the comment dock: 8px outer inset, 12px separation, a 320px
-  // (max 42%) inspector, and a 1px border on both sides of the canvas.
-  // Account for all of this when fitting the frozen-width HTML preview,
-  // otherwise its right edge gets clipped by the newly added spacing.
-  const manualEditDockInnerWidth = Math.max(0, (previewBodySize?.width ?? 0) - 16);
+  // Fit the frozen-width preview to the canvas column beside the inspector.
+  const manualEditWorkspaceWidth = previewBodySize?.width ?? 0;
   const manualEditDockWidth = manualEditPanelActive
-    ? Math.min(320, manualEditDockInnerWidth * 0.42)
+    ? Math.min(320, manualEditWorkspaceWidth * 0.42)
     : 0;
-  const manualEditCanvasWidth = Math.max(1, manualEditDockInnerWidth - 12 - manualEditDockWidth - 2);
+  const manualEditCanvasWidth = Math.max(1, manualEditWorkspaceWidth - manualEditDockWidth);
   const manualEditDockFitScale = manualEditPanelActive && previewViewport === 'desktop'
     && manualEditViewportWidth && previewBodySize?.width
     ? Math.min(1, manualEditCanvasWidth / manualEditViewportWidth)
@@ -16683,31 +17184,14 @@ async function openReviewListModal() {
     : null;
   const activeComposerAttachments =
     activeComposerComment?.attachments ?? activeCommentExistingAttachments;
-  // Team-collab permission model for a comment's action buttons (庆雨,
-  // 2026-07-09). `myMemberId` is the viewer's presence identity — the same
-  // `workspaceMemberId` the B lane stamps on `authorMemberId`; null off-team.
-  // `iAmProjectOwner` is the collab-resolved project owner (the single writer),
-  // failing closed until the status poll confirms it. A comment with no author
-  // (a brand-new one in the create flow, or any off-team / legacy row) is the
-  // current user's to act on, so it reads as "mine". Only the author may EDIT
-  // their own note; the author OR the project owner may delete it or send it to
-  // the agent. The B lane enforces the same rules server-side.
-  const myMemberId = collab.member?.memberId ?? null;
+  const myMemberId = previewCommentAuthorId(workspaceContext, collab.member?.memberId);
+  const sharedComments = collab.enabled || workspaceContext?.isSharedSpace === true;
   const iAmProjectOwner = collab.isOwner;
-  const commentAuthoredByMe = (comment: PreviewComment | null | undefined): boolean => {
-    // No persisted comment means this is the create flow: the draft belongs
-    // to the current viewer, including a read-only member/admin annotating
-    // someone else's shared project.
-    if (!comment) return true;
-    const authorId = comment?.authorMemberId ?? null;
-    // A legacy shared comment without an author is deliberately owner-only.
-    // Treating it as "mine" for every member made the client advertise a
-    // destructive action the daemon must reject. Personal/unshared comments
-    // retain their historical single-user behavior.
-    if (authorId == null) return !collab.enabled || iAmProjectOwner;
-    return authorId === myMemberId;
-  };
-  const canSendCommentToAgent = (comment: PreviewComment | null | undefined): boolean =>
+  const canDeleteComment = (comment: PreviewComment | null): boolean =>
+    Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
+  const commentAuthoredByMe = (comment: PreviewComment | null): boolean =>
+    !comment || canDeleteComment(comment);
+  const canSendCommentToAgent = (comment: PreviewComment): boolean =>
     commentAuthoredByMe(comment) || iAmProjectOwner;
   const sendSingleCommentToChat = async (comment: PreviewComment) => {
     if (!onSendBoardCommentAttachments || !canSendCommentToAgent(comment)) return;
@@ -16725,19 +17209,37 @@ async function openReviewListModal() {
       setSendingBoardBatch(false);
     }
   };
+  const saveCommentEdit = onSavePreviewComment
+    ? (comment: PreviewComment, note: string) => {
+        const {
+          filePath, elementId, selector, label, text, position, htmlHint, style,
+          selectionKind = 'element', memberCount, podMembers, slideIndex, anchoredVersion,
+        } = comment;
+        const target: PreviewCommentTarget = {
+          filePath, elementId, selector, label, text, position, htmlHint, style,
+          selectionKind, memberCount, podMembers, slideIndex, anchoredVersion,
+        };
+        return onSavePreviewComment(target, note, false, comment.id, comment.parentId);
+      }
+    : undefined;
   const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
-  const canDeleteActiveComment = canEditActiveComment || iAmProjectOwner;
   const canSendActiveComment = canEditActiveComment || iAmProjectOwner;
-  // Side-panel comment actions use tighter per-comment gates:
-  // mark resolved/reopen is owner-or-editor; delete is comment-author only.
-  const canChangeCommentStatus = (comment: PreviewComment | null | undefined): boolean =>
-    Boolean(comment) && (iAmProjectOwner || collab.writerAuthority === 'allowed');
-  const canDeleteSideComment = (comment: PreviewComment | null | undefined): boolean =>
-    commentAuthoredByMe(comment);
-  const canEditSideReply = (reply: PreviewComment | null | undefined): boolean =>
-    commentAuthoredByMe(reply);
-  const canDeleteSideReply = (reply: PreviewComment | null | undefined): boolean =>
-    commentAuthoredByMe(reply) || iAmProjectOwner;
+  const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
+    Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
+
+  async function deleteOwnedComment(commentId: string) {
+    const comment = allProjectComments.find((item) => item.id === commentId);
+    if (!onRemovePreviewComment || !comment || !canDeleteComment(comment)) return;
+    if (!await onRemovePreviewComment(comment.id)) return;
+    if (activePreviewCommentIdRef.current === comment.id) clearBoardComposer();
+    setSelectedSideCommentIds((current) => {
+      if (!current.has(comment.id)) return current;
+      const next = new Set(current);
+      next.delete(comment.id);
+      return next;
+    });
+  }
+
   // The viewer's own author identity for the comment cards. Derived from the
   // workspace context this component ALREADY reads (see `workspaceContext`
   // above) — no extra request. Deliberately NOT `collab.member`, which is null
@@ -16749,9 +17251,15 @@ async function openReviewListModal() {
    ),
    [workspaceContext, projectResourceReadBlocked],
  );
- const { resolve: resolveActiveCommentAuthor } = useTeamMembers(commentAuthorSelf);
+ const account = useAuth();
+ const accountName = typeof account.userInfo?.displayName === 'string' ? account.userInfo.displayName.trim() : '';
+ const profileAvatar = typeof account.userInfo?.avatarUrl === 'string' ? account.userInfo.avatarUrl.trim() : '';
+ const accountAvatar = !projectResourceReadBlocked && account.username
+   ? account.accountAvatarUrl || profileAvatar
+   : null;
+ const { resolve: resolveCommentAuthor } = useTeamMembers(commentAuthorSelf, workspaceContext);
  const activeCommentAuthor = activeComposerComment
-   ? resolveActiveCommentAuthor(activeComposerComment.authorMemberId)
+   ? resolveCommentAuthor(activeComposerComment.authorMemberId)
    : null;
  // When the roster has not loaded or the author is off-team, fall back to the
  // denormalized display name captured at authoring time so the popover never
@@ -16760,12 +17268,15 @@ async function openReviewListModal() {
    activeCommentAuthor?.displayName?.trim()
    || activeComposerComment?.authorDisplayName?.trim()
    || undefined;
- const currentCommentAuthorDisplayName = commentAuthorSelf?.displayName?.trim() || undefined;
+ const currentCommentAuthorDisplayName = accountName || commentAuthorSelf?.displayName?.trim() || account.username || undefined;
  const activeCommentAuthorAvatarUrl =
    activeComposerComment?.authorAvatarUrl
    || activeCommentAuthor?.avatarUrl
    || null;
- const currentCommentAuthorAvatarUrl = commentAuthorSelf?.avatarUrl ?? null;
+ const currentCommentAuthorAvatarUrl = accountAvatar
+   || commentAuthorSelf?.avatarUrl?.trim()
+   || resolveCommentAuthor(commentAuthorSelf?.memberId)?.avatarUrl?.trim()
+   || null;
   const commentComposerPortalMetrics = (() => {
     if (inTabPresent) return null;
     if (!commentComposerHost || !commentPreviewCanvasNode) return null;
@@ -16789,41 +17300,24 @@ async function openReviewListModal() {
   const commentComposerNode = boardMode && activeCommentTarget && activeCommentTargetVisible ? (
     <BoardComposerPopover
       target={activeCommentTarget}
+      initialDraft={resumedCommentDraftRef.current?.commentId === activePreviewCommentId
+        && sameCommentDraftTarget(resumedCommentDraftRef.current.target, activeCommentTarget)
+        ? resumedCommentDraftRef.current.draft : undefined}
+      draftReaderRef={readCommentComposerDraftRef}
       existing={activeComposerComment}
       canEditComment={canEditActiveComment}
-      canDeleteComment={canDeleteActiveComment}
+      canDeleteComment={canDeleteComment(activeComposerComment)}
       canSendToAgent={canSendActiveComment}
-      canChangeCommentStatus={canEditActiveComment || iAmProjectOwner}
+      canChangeCommentStatus={canChangeCommentStatus(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
       canReplyComment
       onReplyComment={onReplyPreviewComment}
-      canEditReplyComment={canEditSideReply}
-      canDeleteReplyComment={canDeleteSideReply}
+      canEditReplyComment={commentAuthoredByMe}
+      canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
       canSendReplyComment={canSendCommentToAgent}
-      onEditReplyComment={
-        onSavePreviewComment
-          ? async (reply, newText) => {
-              const target: PreviewCommentTarget = {
-                filePath: reply.filePath,
-                elementId: reply.elementId,
-                selector: reply.selector,
-                label: reply.label,
-                text: reply.text,
-                position: reply.position,
-                htmlHint: reply.htmlHint,
-                style: reply.style,
-                selectionKind: reply.selectionKind ?? 'element',
-                memberCount: reply.memberCount,
-                podMembers: reply.podMembers,
-                ...(typeof reply.slideIndex === 'number' ? { slideIndex: reply.slideIndex } : {}),
-                ...(typeof reply.anchoredVersion === 'number' ? { anchoredVersion: reply.anchoredVersion } : {}),
-              };
-              return onSavePreviewComment(target, newText, false, [], reply.id, reply.parentId);
-            }
-          : undefined
-     }
-     onDeleteReplyComment={onRemovePreviewComment ? (replyId) => void onRemovePreviewComment(replyId) : undefined}
+      onEditReplyComment={saveCommentEdit}
+     onDeleteReplyComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
      replies={activeComposerComment
        ? allSideComments.filter((comment) => comment.parentId === activeComposerComment.id)
        : []}
@@ -16832,6 +17326,7 @@ async function openReviewListModal() {
      currentAuthorDisplayName={currentCommentAuthorDisplayName}
      currentAuthorAvatarUrl={currentCommentAuthorAvatarUrl}
      currentAuthorMemberId={commentAuthorSelf?.memberId ?? null}
+     resolveReplyAuthor={resolveCommentAuthor}
      draft={commentDraft}
      notes={queuedBoardNotes}
      onDraft={setCommentDraft}
@@ -16842,17 +17337,12 @@ async function openReviewListModal() {
       onClose={clearBoardComposer}
       onSaveComment={() => { fireCommentPopoverClick('save_comment'); return savePersistentComment(); }}
       onSendBatch={() => { fireCommentPopoverClick('send_to_chat'); return sendBoardBatch(); }}
-      images={boardImagePreviews}
       existingImages={
         activeComposerAttachments.map((attachment) => ({
           url: projectRawUrl(projectId, attachment.path, workspaceContext),
           name: attachment.name,
         }))
       }
-      onAttachImages={addBoardImages}
-      onRemoveImage={removeBoardImage}
-     onPreviewImage={setBoardPreviewIndex}
-     onPreviewReplyImage={(url, name) => setReplyPreviewImage({ url, name })}
      onRemoveMember={(elementId) => {
         setActiveCommentTarget((current) => {
           const { next, shouldClose } = applyPodMemberRemoval(current, elementId);
@@ -16867,18 +17357,7 @@ async function openReviewListModal() {
         setCommentPanelOpen(true);
         setCommentSidePanelCollapsed(false);
       }}
-      onDeleteComment={onRemovePreviewComment ? async (commentId) => {
-        const removed = await onRemovePreviewComment(commentId);
-        if (!removed) return;
-        clearBoardComposer();
-        setSelectedSideCommentIds((current) => {
-          if (!current.has(commentId)) return current;
-          const next = new Set(current);
-          next.delete(commentId);
-          return next;
-        });
-        setActivePreviewCommentId((current) => (current === commentId ? null : current));
-      } : undefined}
+      onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
       sendDisabled={commentSendDisabled || viewerOnly}
@@ -16900,86 +17379,33 @@ async function openReviewListModal() {
   const commentComposer = workspaceActive && commentComposerNode && commentComposerPortalMetrics
     ? createPortal(commentComposerNode, commentComposerPortalMetrics.host)
     : workspaceActive ? commentComposerNode : null;
-  const boardPreviewImage =
-    boardPreviewIndex !== null ? boardImagePreviews[boardPreviewIndex] ?? null : null;
-  const boardImagePreviewModal = workspaceActive && boardPreviewImage
-    ? createPortal(
-        <div data-dialog-backdrop=""
-          className="staged-preview-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label={boardPreviewImage.file.name}
-        >
-          <div data-dialog-surface="workspace" className="staged-preview-card">
-            <div data-dialog-part="header" className="staged-preview-head">
-              <span data-dialog-part="title" title={boardPreviewImage.file.name}>
-                {boardPreviewImage.file.name}
-              </span>
-              <button
-                data-dialog-part="close"
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => setBoardPreviewIndex(null)}
-                aria-label={t('common.close')}
-                title={t('common.close')}
-                data-tooltip={t('common.close')}
-              >
-                <Icon name="close" size={14} />
-              </button>
-            </div>
-            <img src={boardPreviewImage.url} alt={boardPreviewImage.file.name} />
-          </div>
-        </div>,
-        document.body,
-      )
-   : null;
- const replyImagePreviewModal = workspaceActive && replyPreviewImage
-   ? createPortal(
-       <div data-dialog-backdrop=""
-         className="staged-preview-modal"
-         role="dialog"
-         aria-modal="true"
-         aria-label={replyPreviewImage.name}
-       >
-         <div data-dialog-surface="workspace" className="staged-preview-card">
-           <div data-dialog-part="header" className="staged-preview-head">
-             <span data-dialog-part="title" title={replyPreviewImage.name}>
-               {replyPreviewImage.name}
-             </span>
-             <button
-               data-dialog-part="close"
-               type="button"
-               className="icon-only od-tooltip"
-               onClick={() => setReplyPreviewImage(null)}
-               aria-label={t('common.close')}
-               title={t('common.close')}
-               data-tooltip={t('common.close')}
-             >
-               <Icon name="close" size={14} />
-             </button>
-           </div>
-           <img src={replyPreviewImage.url} alt={replyPreviewImage.name} />
-         </div>
-       </div>,
-       document.body,
-     )
-   : null;
  const commentSidePanel = workspaceActive && commentPanelOpen ? (
   <CommentSideDock
+    id={commentDockId}
+    resizeHandle={canResizeCommentDock ? (
+      <CommentDockResizeHandle
+        label={t('chat.comments.resizePanel')}
+        controls={commentDockId}
+        width={commentDockWidth}
+        minWidth={COMMENT_SIDE_DOCK_MIN_WIDTH}
+        maxWidth={maxCommentDockWidth}
+        onPreviewWidth={setDraftCommentDockWidth}
+        onFinishWidth={finishCommentDockResize}
+      />
+    ) : null}
      comments={allProjectTopLevelComments}
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     lockCurrentPageOnly={inTabPresent}
+     commentPagePaths={inTabPresent || enableOverviewComments ? undefined : commentPagePaths}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
-      // The panel used to be pinned open whenever it was portaled (it docked
-      // into a full-height column, where a collapsed rail made no sense). It
-      // now always floats as a card, so its collapse control has to actually
-      // collapse — forcing `false` here made every click a no-op.
+      hoveredCommentId={hoveredCommentId}
+      onCommentHover={handleCommentHover}
       collapsed={commentSidePanelCollapsed}
       onCollapsedChange={setCommentSidePanelCollapsed}
+      onDismiss={dismissFloatingCommentPanel}
       onToggleSelect={(commentId) => {
         setSelectedSideCommentIds((current) => {
           const next = new Set(current);
@@ -16988,15 +17414,10 @@ async function openReviewListModal() {
           return next;
         });
       }}
-      onSelectAll={() =>
-        {
-          const sendableIds = allProjectComments
-            .filter((comment) => canSendCommentToAgent(comment))
-            .map((comment) => comment.id);
-          const allSelected = sendableIds.every((id) => selectedSideCommentIds.has(id));
-          setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
-        }
-      }
+      onSelectAll={(sendableIds) => {
+        const allSelected = sendableIds.every((id) => selectedSideCommentIds.has(id));
+        setSelectedSideCommentIds(allSelected ? new Set() : new Set(sendableIds));
+      }}
       onClearSelection={() => setSelectedSideCommentIds(new Set())}
       onReorder={(orderedIds, draggedId) => {
         const sortKey = computeReorderedSortKey(allProjectComments, orderedIds, draggedId);
@@ -17010,11 +17431,11 @@ async function openReviewListModal() {
         activatePreviewComment(comment);
       }}
       onSendComment={sendSingleCommentToChat}
-      onSendSelected={async () => {
+      onSendSelected={async (commentIds) => {
         if (!onSendBoardCommentAttachments) return;
         const selected = allProjectComments.filter(
           (comment) => (
-            selectedSideCommentIds.has(comment.id)
+            commentIds.has(comment.id)
             && canSendCommentToAgent(comment)
           ),
         );
@@ -17022,10 +17443,19 @@ async function openReviewListModal() {
         fireCommentPopoverClick('send_to_chat');
         setSendingBoardBatch(true);
         try {
-          await onSendBoardCommentAttachments(
-            commentsToAttachments(selected),
-          );
-          setSelectedSideCommentIds(new Set());
+          const result = await onSendBoardCommentAttachments(commentsToAttachments(selected));
+          const completed = selected.filter((comment) => commentSendCompleted(result, comment.id));
+          if (completed.length === 0) return;
+          setSelectedSideCommentIds((current) => {
+            const next = new Set(current);
+            for (const comment of completed) next.delete(comment.id);
+            return next;
+          });
+          if (onRemovePreviewComment) {
+            for (const comment of completed) {
+              if (canDeleteComment(comment)) await onRemovePreviewComment(comment.id);
+            }
+          }
         } finally {
           setSendingBoardBatch(false);
         }
@@ -17035,33 +17465,40 @@ async function openReviewListModal() {
       currentUser={commentAuthorSelf}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly}
+      sendDisabled={commentSendDisabled || viewerOnly || !onSendBoardCommentAttachments}
       sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
       allowSendToChat={!viewerOnly}
       renderCreateForm
       t={t}
       composer={null}
-      onDeleteComment={onRemovePreviewComment ? (id) => void onRemovePreviewComment(id) : undefined}
+      onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
       onChangeCommentStatus={onChangeCommentStatus}
       canChangeCommentStatus={canChangeCommentStatus}
-      canDeleteComment={canDeleteSideComment}
+      canDeleteComment={canDeleteComment}
       canReplyComment={undefined}
       onReplyComment={onReplyPreviewComment}
     />
   ) : null;
   const commentPreviewOverlays = boardMode ? (
     <CommentPreviewOverlays
-      comments={commentCreateMode ? visibleCanvasSideComments : []}
+      comments={commentCreateMode ? visibleCanvasSideComments.filter((comment) =>
+        (comment.status === 'open' || comment.id === activePreviewCommentId)
+        && !hiddenCommentIds?.has(comment.id)
+        && (!comment.position.pageId || comment.position.pageId === activeCommentPageId)
+        && (hiddenCommentIds !== null || (!comment.position.interactionSteps?.length && !urlLoadDecision.commentPages)),
+      ) : []}
       markerNumbers={canvasPinNumbersById}
-      provisionalPinNumber={nextProvisionalPinNumber}
+      hoveredCommentId={hoveredCommentId}
+      onCommentHover={handleCommentHover}
+      resolveAuthor={resolveCommentAuthor}
       driftLadder={collab.enabled}
       currentVersion={collab.publishedVersion ?? undefined}
       {...(collab.onLostAnchors ? { onLostAnchors: collab.onLostAnchors } : {})}
       liveTargets={liveCommentTargets}
       hoveredTarget={hoveredCommentTarget}
       hoveredPodMemberId={hoveredPodMemberId}
-      activeTarget={activeCommentTarget}
-      activeExistingCommentId={activeComposerComment?.id ?? null}
+      activeTarget={activeCommentTargetOnPage ? activeCommentTarget : null}
+      activeExistingCommentId={activeCommentTarget && activeCommentTargetVisible ? activeComposerComment?.id ?? null : null}
       boardTool={boardTool}
       showActivePin={commentCreateMode}
       scale={commentOverlayScale}
@@ -17069,7 +17506,14 @@ async function openReviewListModal() {
       offsetY={commentOverlayOffset.y}
       strokePoints={strokePoints}
       activeSlideIndex={effectiveDeck ? slideState?.active ?? null : null}
-      onOpenComment={(comment, snapshot) => {
+      onToggleComment={(comment, snapshot) => {
+        if (comment.id === activeComposerComment?.id) {
+          clearBoardComposer();
+          return;
+        }
+        commentFocusRef.current = null;
+        setCommentFocus(null);
+        resumedCommentDraftRef.current = null;
         setCommentPanelOpen(true);
         setCommentSidePanelCollapsed(false);
         setCommentCreateMode(true);
@@ -17147,907 +17591,67 @@ async function openReviewListModal() {
 
   return (
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
-      <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
+      {workspaceActive && overviewComments?.actionsTarget && createPortal(
+        <FileViewerCommentButton ref={commentPanelToggleRef}
+          className="viewer-action viewer-comment-toggle od-tooltip"
+          count={commentButtonCount} active={commentPanelOpen}
+          aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
+          onClick={event => toggleCommentMode(event.currentTarget)} />,
+        overviewComments.actionsTarget,
+      )}
+      {!overviewComments && <div className={`viewer-toolbar ${toolbarStyles.toolbar}`} style={workspaceActive ? undefined : { visibility: 'hidden' }}>
         <div className="viewer-toolbar-left">
           <ViewModeSwitch label={t('fileViewer.viewMode')} value={mode}
-            onChange={(id) => { fireArtifactToolbarClick(id); selectMode(id); }}
+            onChange={(id) => { fireArtifactToolbarClick(id); closeToolbarMenu(); selectMode(id); }}
             options={[
               { value: 'preview', label: t('fileViewer.preview'), icon: <RemixIcon name="eye-line" size={14} /> },
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} />,
-                disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined },
+                disabled: viewerOnly || pagePilotOpen || pagePilotLoading, title: viewerOnly ? viewerOnlyDisabledTitle : undefined },
             ]} />
         </div>
-        <div className="viewer-toolbar-actions">
-          {showDeckThumbnailRail ? (
-            <button
-              type="button"
-              className="icon-only deck-thumbnail-toolbar-toggle od-tooltip"
-              aria-expanded={!deckThumbnailsCollapsed}
-              aria-label={deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup')}
-              title={deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup')}
-              data-tooltip={deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup')}
-              data-tooltip-placement="bottom"
-              onClick={() => {
-                fireDeckViewerClick('thumbnail_rail_toggle', {
-                  action: deckThumbnailsCollapsed ? 'expand' : 'collapse',
-                  slide_index: activeDeckSlideIndex,
-                  slide_count: deckSlideTotal,
-                });
-                setDeckThumbnailsCollapsed((value) => !value);
-              }}
-            >
-              <Icon name="panel-left" size={15} />
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="icon-only od-tooltip"
-            onClick={reloadHtmlPreview}
-            title={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip={`${t('fileViewer.reload')} ${t('fileViewer.preview')}`}
-            data-tooltip-placement="bottom"
-            aria-label={`${t('fileViewer.reloadAria')} ${t('fileViewer.preview')}`}
-          >
-            <Icon name="reload" size={14} />
-          </button>
-          {showPreviewToolbarControls ? (
-            <span className="viewer-preview-toolbar-inline">
-              <PreviewViewportControls
-                viewport={previewViewport}
-                onViewport={setPreviewViewport}
-                t={t}
-              />
-            </span>
-          ) : null}
-          {showPreviewToolbarControls && showDeckNavigation && !showDeckFloatingNav ? (
-            <span
-              className="deck-nav viewer-deck-nav-inline"
-              role="group"
-              aria-label={t('fileViewer.slideNavAria')}
-            >
-              <button
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => postSlide('prev')}
-                title={t('fileViewer.previousSlide')}
-                data-tooltip={t('fileViewer.previousSlide')}
-                data-tooltip-placement="bottom"
-                aria-label={t('fileViewer.previousSlide')}
-                disabled={slideState !== null && slideState.active <= 0}
-              >
-                <Icon name="chevron-right" size={14} style={{ transform: 'rotate(180deg)' }} />
-              </button>
-              <span className="deck-nav-counter">
-                {slideState
-                  ? `${slideState.active + 1} / ${slideState.count}`
-                  : '— / —'}
-              </span>
-              <button
-                type="button"
-                className="icon-only od-tooltip"
-                onClick={() => postSlide('next')}
-                title={t('fileViewer.nextSlide')}
-                data-tooltip={t('fileViewer.nextSlide')}
-                data-tooltip-placement="bottom"
-                aria-label={t('fileViewer.nextSlide')}
-                disabled={
-                  slideState !== null &&
-                  slideState.active >= slideState.count - 1
-                }
-              >
-                <Icon name="chevron-right" size={14} />
-              </button>
-            </span>
-          ) : null}
-
-          {showPreviewToolbarControls ? (
-            <div className="viewer-toolbar-inline-actions">
-              {mode === 'preview' ? (
-                <button
-                  type="button"
-                  className="viewer-action viewer-action-icon od-tooltip"
-                  data-testid="edit-screenshot-to-chat-button"
-                  data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.editScreenshotToChat')}
-                  data-tooltip-placement="bottom"
-                  title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.editScreenshotToChat')}
-                  aria-label={t('fileViewer.editScreenshotToChat')}
-                  disabled={viewerOnly}
-                  onClick={() => void handleScreenshotToChat()}
-                >
-                  <RemixIcon name="camera-line" size={15} />
-                </button>
-              ) : null}
-              <div className="artifact-tool-menu-anchor">
-                <button
-                  type="button"
-                  className={`viewer-action viewer-action-icon viewer-comment-toggle od-tooltip${boardMode && !commentCreateMode && boardTool === 'inspect' ? ' active' : ''}`}
-                  data-testid="board-mode-toggle"
-                  data-tooltip={t('fileViewer.comment')}
-                  data-tooltip-placement="bottom"
-                  title={t('fileViewer.comment')}
-                  aria-label={t('fileViewer.comment')}
-                  aria-pressed={boardMode && !commentCreateMode && boardTool === 'inspect'}
-                  onClick={activateCommentTool}
-                >
-                  <RemixIcon name="chat-new-line" size={15} />
-                </button>
-              </div>
-              <button
-                className={`viewer-action viewer-action-icon od-tooltip${drawOverlayOpen ? ' active' : ''}`}
-                type="button"
-                data-testid="draw-overlay-toggle"
-                data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.mark')}
-                data-tooltip-placement="bottom"
-                disabled={viewerOnly}
-                title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.mark')}
-                aria-label={t('fileViewer.mark')}
-                aria-pressed={drawOverlayOpen}
-                onClick={activateDrawTool}
-              >
-                <RemixIcon name="mark-pen-line" size={15} />
-              </button>
-              <span className="viewer-toolbar-tool-divider" aria-hidden />
-              <button
-                className={`viewer-action viewer-action-icon od-tooltip${manualEditMode ? ' active' : ''}`}
-                type="button"
-                data-testid="manual-edit-mode-toggle"
-                data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.edit')}
-                data-tooltip-placement="bottom"
-                disabled={viewerOnly || (!manualEditMode && !manualEditEntryAllowed)}
-                title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.edit')}
-                aria-label={t('fileViewer.edit')}
-                aria-pressed={manualEditMode}
-                onClick={activateManualEditTool}
-              >
-                <RemixIcon name="edit-line" size={15} />
-              </button>
-              <span className="viewer-toolbar-tool-divider" aria-hidden />
-              {/* <button
-                ref={commentPanelToggleRef}
-                type="button"
-                className={`viewer-action viewer-comment-count-trigger viewer-comment-toggle od-tooltip${boardMode && commentCreateMode ? ' active' : ''}`}
-                data-testid="comment-panel-toggle"
-                data-tooltip={t('chat.tabComments')}
-                data-tooltip-placement="bottom"
-                title={t('chat.tabComments')}
-                aria-label={`${t('chat.tabComments')} (${allProjectTopLevelComments.length})`}
-                aria-pressed={boardMode && commentCreateMode}
-                onClick={(event) => activateCommentCreateTool(event.currentTarget)}
-              >
-                <RemixIcon name="message-3-line" size={15} />
-                <span className="viewer-comment-count" aria-hidden>{allProjectTopLevelComments.length}</span>
-              </button> */}
-              {artifactActionAvailable && mode === 'preview' ? (
-                <div className="zoom-menu viewer-toolbar-zoom" ref={zoomMenuRef}>
-                  <button
-                    type="button"
-                    className="viewer-action zoom-trigger od-tooltip"
-                    aria-haspopup="menu"
-                    aria-expanded={zoomMenuOpen}
-                    title={t('fileViewer.resetZoom')}
-                    data-tooltip={t('fileViewer.resetZoom')}
-                    data-tooltip-placement="bottom"
-                    onClick={() => {
-                      fireArtifactToolbarClick('zoom_level_dropdown');
-                      setZoomMenuOpen((v) => !v);
-                    }}
-                  >
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>{previewZoomText}</span>
-                  </button>
-                  {zoomMenuOpen ? (
-                    <div className="zoom-menu-popover" role="menu">
-                      {[50, 75, 100, 125, 150, 200].map((level) => (
-                        <button
-                          key={level}
-                          type="button"
-                          className={`zoom-menu-item${zoomLevelActive(level) ? ' active' : ''}`}
-                          role="menuitem"
-                          onClick={() => {
-                            setPreviewZoomCached(fileViewportKey, level, 'manual');
-                            setZoomMode('manual');
-                            setZoom(level);
-                            setZoomMenuOpen(false);
-                          }}
-                        >
-                          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{level}%</span>
-                          {zoomLevelActive(level) ? (
-                            <Icon name="check" size={13} />
-                          ) : null}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          <div className="viewer-toolbar-more" ref={toolbarMoreRef}>
-            <button
-              ref={toolbarMoreTriggerRef}
-              type="button"
-              className="viewer-action viewer-action-icon od-tooltip"
-              aria-label={t('nextStep.more')}
-              aria-haspopup="menu"
-              aria-expanded={toolbarMoreOpen}
-              data-tooltip={t('nextStep.more')}
-              data-tooltip-placement="bottom"
-              title={t('nextStep.more')}
-              onClick={() => setToolbarMoreOpen((value) => !value)}
-            >
-              <RemixIcon name="more-2-line" size={16} />
-            </button>
-            {toolbarMoreOpen ? (
-              <div className="viewer-toolbar-more-menu" role="menu">
-                {versioningAvailable ? (
-                  <button
-                    type="button"
-                    data-od-version-entry="true"
-                    className="viewer-toolbar-more-item"
-                    role="menuitem"
-                    disabled={!artifactActionAvailable}
-                    onClick={() => {
-                      fireArtifactToolbarClick('versions', 'more_menu');
-                      setVersionModalOpen('more_menu');
-                      setToolbarMoreOpen(false);
-                    }}
-                  >
-                    <RemixIcon name="history-line" size={15} />
-                    <span>{t('fileViewer.versions.entry')}</span>
-                  </button>
-                ) : null}
-                {showPreviewToolbarControls ? (
-                  <>
-                    <div className="viewer-toolbar-more-separator" role="separator" />
-                    {PREVIEW_VIEWPORT_PRESETS.map((preset) => {
-                      const selected = previewViewport === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          className={`viewer-toolbar-more-item${selected ? ' active' : ''}`}
-                          role="menuitem"
-                          title={t(preset.titleKey)}
-                          onClick={() => {
-                            setPreviewViewport(preset.id);
-                            setToolbarMoreOpen(false);
-                          }}
-                        >
-                          <RemixIcon name={previewViewportIcon(preset.id)} size={15} />
-                          <span>{t(preset.labelKey)}</span>
-                          {selected ? <Icon name="check" size={13} /> : null}
-                        </button>
-                      );
-                    })}
-                    {showDeckNavigation ? (
-                      <>
-                        <div className="viewer-toolbar-more-separator" role="separator" />
-                        <button
-                          type="button"
-                          className="viewer-toolbar-more-item"
-                          role="menuitem"
-                          disabled={slideState !== null && slideState.active <= 0}
-                          onClick={() => {
-                            postSlide('prev');
-                            setToolbarMoreOpen(false);
-                          }}
-                        >
-                          <Icon name="chevron-right" size={14} style={{ transform: 'rotate(180deg)' }} />
-                          <span>{t('fileViewer.previousSlide')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="viewer-toolbar-more-item"
-                          role="menuitem"
-                          disabled={slideState !== null && slideState.active >= slideState.count - 1}
-                          onClick={() => {
-                            postSlide('next');
-                            setToolbarMoreOpen(false);
-                          }}
-                        >
-                          <Icon name="chevron-right" size={14} />
-                          <span>{t('fileViewer.nextSlide')}</span>
-                        </button>
-                      </>
-                    ) : null}
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${boardMode && !commentCreateMode && boardTool === 'inspect' ? ' active' : ''}`}
-                      role="menuitem"
-                      onClick={() => {
-                        activateCommentTool();
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                      <RemixIcon name="chat-new-line" size={15} />
-                      <span>{t('fileViewer.comment')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${drawOverlayOpen ? ' active' : ''}`}
-                      role="menuitem"
-                      onClick={() => {
-                        activateDrawTool();
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                      <RemixIcon name="mark-pen-line" size={15} />
-                      <span>{t('fileViewer.mark')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${manualEditMode ? ' active' : ''}`}
-                      role="menuitem"
-                      disabled={viewerOnly || (!manualEditMode && !manualEditEntryAllowed)}
-                      onClick={() => {
-                        activateManualEditTool();
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                      <RemixIcon name="edit-line" size={15} />
-                      <span>{t('fileViewer.edit')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`viewer-toolbar-more-item${boardMode && commentCreateMode ? ' active' : ''}`}
-                      role="menuitem"
-                      onClick={() => {
-                        activateCommentCreateTool(toolbarMoreTriggerRef.current);
-                        setToolbarMoreOpen(false);
-                      }}
-                    >
-                     <RemixIcon name="message-3-line" size={15} />
-                      <span>{t('chat.tabComments')} ({allProjectTopLevelComments.length})</span>
-                   </button>
-                    {artifactActionAvailable && mode === 'preview' ? (
-                      <>
-                        <div className="viewer-toolbar-more-separator" role="separator" />
-                        {[50, 75, 100, 125, 150, 200].map((level) => (
-                          <button
-                            key={level}
-                            type="button"
-                            className={`viewer-toolbar-more-item${zoomLevelActive(level) ? ' active' : ''}`}
-                            role="menuitem"
-                            onClick={() => {
-                              setPreviewZoomCached(fileViewportKey, level, 'manual');
-                              setZoomMode('manual');
-                              setZoom(level);
-                              setToolbarMoreOpen(false);
-                            }}
-                          >
-                            <RemixIcon name="zoom-in-line" size={15} />
-                            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{level}%</span>
-                            {zoomLevelActive(level) ? <Icon name="check" size={13} /> : null}
-                          </button>
-                        ))}
-                      </>
-                    ) : null}
-                  </>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </div>
-      {((filePrimaryActions: ReactNode) => (
-        chromeActionsHost
-          ? createPortal(
-              <div
-                data-od-file-actions-owner={file.name}
-                style={{ display: workspaceActive ? 'contents' : 'none' }}
-              >
-                {filePrimaryActions}
-              </div>,
-              chromeActionsHost,
-            )
-          : workspaceActive
-            ? filePrimaryActions
-            : null
-      ))(<>
-          {showPresent ? (
-            <div className="present-wrap chrome-present-wrap">
-              <button
-                className="chrome-action chrome-action-secondary chrome-action-icon present-trigger od-tooltip"
-                aria-haspopup="menu"
-                aria-expanded={presentMenuOpen}
-                aria-label={t('fileViewer.present')}
-                data-tooltip={t('fileViewer.present')}
-                data-tooltip-placement="bottom"
-                title={t('fileViewer.present')}
-                onClick={() => {
-                  fireArtifactHeaderClick('present_dropdown');
-                  setPresentMenuOpen((v) => !v);
-                }}
-              >
-                <RemixIcon name="slideshow-3-line" size={15} />
-              </button>
-              {presentMenuOpen ? (
-                <div className="present-menu" role="menu">
-                  <button role="menuitem" onClick={() => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); }}>
-                    <span className="present-icon"><RemixIcon name="eye-line" size={14} /></span>{' '}
-                    <span className="present-menu-copy">
-                      <span>{t('fileViewer.presentInTab')}</span>
-                      {effectiveDeck ? <small>{t('fileViewer.presentInTabDeckHint')}</small> : null}
-                    </span>
-                  </button>
-                  <button role="menuitem" onClick={() => { firePresentPopoverClick('fullscreen'); presentFullscreen(); }}>
-                    <span className="present-icon"><RemixIcon name="play-line" size={14} /></span>{' '}
-                    {t('fileViewer.presentFullscreen')}
-                  </button>
-                  <button role="menuitem" onClick={() => { firePresentPopoverClick('new_tab'); presentNewTab(); }}>
-                    <span className="present-icon"><RemixIcon name="share-forward-line" size={14} /></span>{' '}
-                    {t('fileViewer.presentNewTab')}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
-          {versioningAvailable && (rawCanShare || rawCanDownload) ? (
-            <button
-              type="button"
-              data-od-version-entry="true"
-              className={`chrome-action chrome-action-secondary chrome-action-icon od-tooltip${versionModalOpen ? ' is-active' : ''}`}
-              // Same disabled contract as the Share button directly below:
-              // `viewerOnly` + `viewerOnlyDisabledTitle`. A readonly shared
-              // project has no history to show a member in the first place —
-              // `.file-versions` is excluded from member mirrors, so the
-              // owner's real history never arrives — so an openable entry only
-              // ever led to an empty panel. This supersedes recvq56vFjQKfT,
-              // which had un-gated the entry on the reasoning that browsing
-              // history is a read action.
-              disabled={!artifactActionAvailable || viewerOnly}
-              aria-label={t('fileViewer.versions.entry')}
-              aria-expanded={Boolean(versionModalOpen)}
-              data-tooltip={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.versions.entryFull')}
-              data-tooltip-placement="bottom"
-              title={viewerOnly ? viewerOnlyDisabledTitle : t('fileViewer.versions.entryFull')}
-              onClick={() => {
-                // The version history is a floating panel now, not a modal, so
-                // the toolbar icon is a toggle: a second click dismisses it.
-                if (versionModalOpen) {
-                  setVersionModalOpen(false);
-                  return;
-                }
-                fireArtifactToolbarClick('versions', 'toolbar');
-                setVersionModalOpen('toolbar');
-              }}
-            >
-              <RemixIcon name="history-line" size={15} />
-            </button>
-          ) : null}
-          {showPreviewToolbarControls ? (
-            <button
-              type="button"
-              ref={commentPanelToggleRef}
-              className={`chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only viewer-comment-toggle od-tooltip${boardMode && commentCreateMode ? ' is-active' : ''}`}
-              data-testid="chrome-comment-panel-toggle"
-              data-tooltip={t('chat.tabComments')}
-              data-tooltip-placement="bottom"
-             title={t('chat.tabComments')}
-              aria-label={`${t('chat.tabComments')} (${allProjectTopLevelComments.length})`}
-             aria-pressed={boardMode && commentCreateMode}
-             onClick={(event) => activateCommentCreateTool(event.currentTarget)}
-           >
-             <RemixIcon name="message-3-line" size={15} />
-             <span>{t('chat.tabComments')}</span>
-              <span className="viewer-comment-count" aria-hidden>{allProjectTopLevelComments.length}</span>
-           </button>
-          ) : null}
-          {rawCanShare || rawCanDownload ? (
-            <div className="chrome-file-action-menus">
-              {/* Outside-click dismissal is scoped to the Share/Export pair —
-                  the handoff split button next door must count as "outside" so
-                  opening it closes this popover (and vice versa via the
-                  handoff button's own dismiss listener). */}
-             <div className="share-menu chrome-share-menu">
-                <div ref={reviewMenuRef} className="share-menu-inner">
-              <button
-                type="button"
-                className="chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only"
-                aria-haspopup="menu"
-                aria-expanded={reviewMenuOpen}
-                disabled={Boolean(exportToast)}
-                title={viewerOnly || isTeamGuest ? '可查看历史评审，发起评审仅限项目创建人' : undefined}
-                onClick={openReviewMenu}
-              >
-                <RemixIcon name="chat-new-line" size={15} />
-                <span>评审</span>
-              </button>
-               {reviewMenuOpen ? (
-                 <div className="share-menu-popover" role="menu">
-                    {!viewerOnly && !isTeamGuest ? (
-                     <button
-                       type="button"
-                       className="share-menu-item"
-                       role="menuitem"
-                       onClick={openReviewAddModal}
-                     >
-                       <span className="share-menu-icon"><RemixIcon name="chat-new-line" size={15} /></span>
-                       <span className="share-menu-text"><span>发起评审</span></span>
-                     </button>
-                   ) : null}
-                   <button
-                     type="button"
-                     className="share-menu-item"
-                     role="menuitem"
-                     onClick={() => {
-                       void openReviewListModal();
-                     }}
-                   >
-                     <span className="share-menu-icon"><RemixIcon name="history-line" size={15} /></span>
-                     <span className="share-menu-text"><span>历史评审</span></span>
-                   </button>
-                 </div>
-               ) : null}
-              </div>
-             </div>
-              <div className="share-menu chrome-share-menu" ref={pixsoMenuRef}>
-                <div style={{position:"absolute",left:"10000px",top:"10000px"}}>
-                  <iframe id="ai-main-iframe" width={1920} height={1080}></iframe>
-                </div>
-                <button
-                  type="button"
-                  className="chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only"
-                  aria-haspopup="menu"
-                  aria-expanded={downloadMenuOpenForPixso}
-                  disabled={viewerOnly || isTeamGuest || !artifactActionAvailable}
-                  title={viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : '推送 Pixso'}
-                  onClick={openDownloadMenuForPixso}
-                >
-                  <span>推送</span>
-                </button>
-                {downloadMenuOpenForPixso ? (
-                  <div className="share-menu-popover" role="menu">
-                    <button
-                      type="button"
-                      className="share-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setDeployMenuOpen(false);
-                        void triggerPixsoExport();
-                      }}
-                    >
-                      <span className="share-menu-icon"><RemixIcon name="file-code-line" size={15} /></span>
-                      <span>推送到 Pixso</span>
-                    </button>
-                    <span className="share-menu-text" style={{padding:"8px 10px 8px 36px"}}>
-                      <small>请确保Pixso中已打开AI Builder Dev插件</small>
-                    </span>
-                  </div>
-                ) : null}
-              </div>
-              <div className="share-menu chrome-share-menu chrome-share-menu--unified" ref={shareRef}>
-                {/* Share and Export are separate header intents again (the
-                    0.18.0 unified tabs buried Export one level deep and export
-                    reach halved); they still share one popover shell so
-                    switching between them keeps the menu anchored in place.
-                    Export leads and carries the dark (primary) treatment —
-                    it is the far more used of the two (30-day: ~14k users
-                    exported successfully vs ~0.6k who attempted a deploy). */}
-                {rawCanDownload ? (
-                  <button
-                    type="button"
-                    className={
-                      'chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only chrome-action-unified chrome-action-dark' +
-                      (exportReadyNudge ? ' export-ready-nudge' : '')
-                    }
-                    aria-haspopup="menu"
-                    aria-expanded={deployMenuOpen && unifiedActionTab === 'export'}
-                    aria-label={t('fileViewer.unifiedExportTab')}
-                    disabled={viewerOnly || isTeamGuest}
-                    title={viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined}
-                    onClick={openDownloadMenu}
-                  >
-                    <RemixIcon name="download-line" size={15} />
-                    <span>{t('fileViewer.unifiedExportTab')}</span>
-                  </button>
-                ) : null}
-                {rawCanShare ? (
-                  <button
-                    type="button"
-                    className="chrome-action chrome-action-secondary chrome-action-with-label chrome-action-text-only chrome-action-unified"
-                   aria-haspopup="menu"
-                   aria-expanded={deployMenuOpen && unifiedActionTab === 'share'}
-                   aria-label={shareMenuLabel}
-                   disabled={!canOpenShareDialog}
-                   title={!canOpenShareDialog ? viewerOnlyDisabledTitle : undefined}
-                    onClick={() => setUnifiedShareOpen(true)}
-                 >
-                    <RemixIcon name="share-forward-line" size={15} />
-                    <span>{shareMenuLabel}</span>
-                  </button>
-                ) : null}
-                {deployMenuOpen && (rawCanShare || rawCanDownload) ? (
-                  <div className="share-menu-popover chrome-unified-popover" role="menu">
-                    {unifiedActionTab === 'share' && rawCanShare ? (
-                      <div className="chrome-unified-panel chrome-unified-panel--share">
-                      {/* Team-only, same as ReactComponentViewer's copy of this card above —
-                          see the comment there (recvq5bM78HWCE). */}
-                      {workspaceContextHasTeamIdentity(workspaceContext) ? (
-                      <>
-                      {/* Access control gets the same section-label + row treatment as the
-                          publish / deploy / save tiers below; its explanation moves into the
-                          trailing "?" instead of a card sub-line. */}
-                      <div className="share-menu-section-label share-menu-section-label--help" role="presentation">
-                        <span>{t('fileViewer.workspaceShareTitle')}</span>
-                        <button
-                          type="button"
-                          className="share-menu-help od-tooltip"
-                          data-testid="workspace-access-help"
-                          aria-label={shareAccess === 'private'
-                            ? t('fileViewer.workspaceSharePrivateDescription')
-                            : t('fileViewer.workspaceShareWorkspaceDescription')}
-                          data-tooltip={shareAccess === 'private'
-                            ? t('fileViewer.workspaceSharePrivateDescription')
-                            : t('fileViewer.workspaceShareWorkspaceDescription')}
-                          data-tooltip-placement="bottom"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <RemixIcon name="question-line" size={14} />
-                        </button>
-                      </div>
-                      <div className="chrome-access-select">
-                          <button
-                            type="button"
-                            className="chrome-access-trigger"
-                            aria-haspopup="listbox"
-                            aria-expanded={shareAccessMenuOpen}
-                            disabled={shareAccessBusy || viewerOnly}
-                            onClick={() => setShareAccessMenuOpen((v) => !v)}
-                          >
-                            <span className="share-menu-icon">
-                              {/* recvqaVLC3MNaQ: same spinner-over-disabled fix as the
-                                  ReactComponentViewer copy of this card above. */}
-                              <RemixIcon
-                                name={
-                                  shareAccessBusy
-                                    ? 'loader-4-line'
-                                    : shareAccess === 'private'
-                                      ? 'lock-line'
-                                      : 'team-line'
-                                }
-                                size={16}
-                                className={shareAccessBusy ? 'icon-spin' : undefined}
-                              />
-                            </span>
-                            <span>
-                              {shareAccess === 'private'
-                                ? t('fileViewer.workspaceAccessPrivate')
-                                : t('fileViewer.workspaceAccessMembers')}
-                            </span>
-                            <RemixIcon name="arrow-down-s-line" size={16} />
-                          </button>
-                          {shareAccessMenuOpen ? (
-                            <div className="chrome-access-options" role="listbox">
-                              {([
-                                ['private', 'lock-line', t('fileViewer.workspaceAccessPrivate')],
-                                ['workspace', 'team-line', t('fileViewer.workspaceAccessMembers')],
-                              ] as const).map(([value, icon, label]) => (
-                                <button
-                                  key={value}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={shareAccess === value}
-                                  className={shareAccess === value ? 'is-active' : undefined}
-                                  disabled={shareAccessBusy || viewerOnly}
-                                  onClick={() => void setWorkspaceShareAccess(value)}
-                                >
-                                  <span className="share-menu-icon"><RemixIcon name={icon} size={16} /></span>
-                                  <span>{label}</span>
-                                  {shareAccess === value ? <RemixIcon name="check-line" size={15} /> : null}
-                                </button>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-                      </>
-                      ) : null}
-                      {/* Publishing is a menu row like every other action in
-                          this panel (deploy, save-as-template): same section
-                          label, same icon + label row, with a trailing "?"
-                          whose tooltip explains reach and the single-file
-                          limitation. The published state swaps the row for the
-                          link block (content, not an action). */}
-                      {canPublishPublic ? (
-                      <>
-                      {/* The "?" lives on the section label, not inside the publish
-                          menuitem: activating it is a help-discovery gesture, and
-                          nesting it in the row would make that gesture publish a
-                          public link (no hover-only path exists on touch). Same
-                          structure as the workspace-access help above. */}
-                      <div className="share-menu-section-label share-menu-section-label--help" role="presentation">
-                        <span>{t('fileViewer.shareMenuPublishViaOd')}</span>
-                        <button
-                          type="button"
-                          className="share-menu-help od-tooltip"
-                          data-testid="publish-help"
-                          aria-label={t('fileViewer.publishSingleFileDescription')}
-                          data-tooltip={t('fileViewer.publishSingleFileDescription')}
-                          data-tooltip-placement="bottom"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <RemixIcon name="question-line" size={14} />
-                        </button>
-                      </div>
-                      {filePublished ? (
-                        <div className="chrome-publish-plain">
-                          <div className="chrome-publish-url" title={publishedFileUrl}>
-                              {publishedFileUrl}
-                            </div>
-                            <div className="chrome-publish-actions">
-                              <button
-                                type="button"
-                                className="chrome-publish-button"
-                                onClick={() => {
-                                  void copyPublishedFileLink();
-                                }}
-                              >
-                                <RemixIcon name="file-copy-line" size={14} />
-                                {publishLinkFeedback === 'copied'
-                                  ? t('fileViewer.copied')
-                                  : publishLinkFeedback === 'failed'
-                                    ? t('useEverywhere.copyFailed')
-                                    : t('fileViewer.copyShareLink')}
-                              </button>
-                              <button
-                                type="button"
-                                className="chrome-publish-button chrome-publish-button--ghost"
-                                disabled={publishingPublicFile}
-                                onClick={() => {
-                                  void unpublishCurrentFilePublic();
-                                }}
-                              >
-                                {t('fileViewer.unpublishFile')}
-                              </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={viewerOnly || publishingPublicFile}
-                          aria-busy={publishingPublicFile}
-                          title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                          onClick={() => {
-                            void publishCurrentFilePublic();
-                          }}
-                        >
-                          <span className="share-menu-icon">
-                            <RemixIcon
-                              name={publishingPublicFile ? 'loader-4-line' : 'upload-cloud-2-line'}
-                              size={15}
-                              className={publishingPublicFile ? 'icon-spin' : undefined}
-                            />
-                          </span>
-                          <span>{publishingPublicFile ? t('fileViewer.publishingFile') : t('fileViewer.publishSingleFileTitle')}</span>
-                        </button>
-                      ) }
-                      {publishFailureKey ? (
-                        <p className="chrome-publish-error" role="status">
-                          {t(publishFailureKey)}
-                        </p>
-                      ) : null}
-                      </>
-                      ) : null}
-                      {/* The share panel is organized by intent, not by
-                          backend: the publish card above is the hero "get a
-                          link" path; social icons appear only once ANY link
-                          exists (published or deployed); Vercel/Cloudflare are
-                          the secondary "more ways to publish" tier; save-as-
-                          template keeps its spot at the bottom. */}
-                      {/* Icons only for a CLEAN link (published file or a
-                          deployment whose share page is live) — a protected or
-                          still-preparing deployment must not hand out a URL
-                          that recipients cannot open. */}
-                      {activeProjectSocialShare && (shareableDeploymentUrl || publishedFileUrl) ? (
-                        <>
-                          <div className="share-menu-section-label" role="presentation">
-                            {t('socialShare.projectSection')}
-                          </div>
-                          <SocialShareGrid share={activeProjectSocialShare} />
-                        </>
-                      ) : null}
-                      <div className="share-menu-divider" />
-                      <div className="share-menu-section-label" role="presentation">
-                        {t('fileViewer.shareMenuPublishOnline')}
-                      </div>
-                      {DEPLOY_PROVIDER_OPTIONS.map((option) => (
-                        <button
-                          key={option.id}
-                          type="button"
-                          className="share-menu-item"
-                          role="menuitem"
-                          disabled={streaming || viewerOnly}
-                          title={
-                            viewerOnly
-                              ? viewerOnlyDisabledTitle
-                              : streaming
-                                ? t('fileViewer.shareAfterGenerationComplete')
-                                : undefined
-                          }
-                          onClick={() => {
-                            void openDeployModal(option.id);
-                          }}
-                        >
-                          <span className="share-menu-icon"><RemixIcon name={deployActionIconFor(option.id)} size={15} /></span>
-                          <span>{deployActionLabelFor(option.id)}</span>
-                        </button>
-                      ))}
-                      {sharePageUrl ? (
-                        <>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            disabled={!canCopyShareLink || viewerOnly}
-                            title={
-                              viewerOnly
-                                ? viewerOnlyDisabledTitle
-                                : canCopyShareLink
-                                  ? undefined
-                                  : shareUnavailableHint
-                            }
-                            onClick={() => {
-                              void copyShareLink(sharePageUrl);
-                            }}
-                          >
-                            <span className="share-menu-icon"><RemixIcon name="file-copy-line" size={15} /></span>
-                            <span>{copyShareLinkLabel}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="share-menu-item"
-                            role="menuitem"
-                            disabled={!canOpenSharePage || viewerOnly}
-                            title={
-                              viewerOnly
-                                ? viewerOnlyDisabledTitle
-                                : canOpenSharePage
-                                  ? undefined
-                                  : shareLinkStatusHint || shareUnavailableHint
-                            }
-                            onClick={() => {
-                              if (!canOpenSharePage) return;
-                              window.open(sharePageUrl, '_blank', 'noopener');
-                            }}
-                          >
-                            <span className="share-menu-icon"><RemixIcon name="external-link-line" size={15} /></span>
-                            <span>{t('fileViewer.openSharePage')}</span>
-                          </button>
-                        </>
-                      ) : null}
-                      {sharePageUrl && (shareLinkStatusHint || shareUnavailableHint) ? (
-                        <div className="share-menu-section-label" role="presentation">
-                          {shareLinkStatusHint || shareUnavailableHint}
-                        </div>
-                      ) : null}
-                      <div className="share-menu-divider" />
-                      <div className="share-menu-section-label" role="presentation">
-                        {t('fileViewer.shareMenuSave')}
-                      </div>
-                      <button
-                        type="button"
-                        className="share-menu-item"
-                        role="menuitem"
-                        disabled={savingTemplate || viewerOnly}
-                        title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                        onClick={() => {
-                          openSaveAsTemplateModal();
-                        }}
-                      >
-                        <span className="share-menu-icon"><RemixIcon name="file-copy-line" size={15} /></span>
-                        <span>
-                          {savingTemplate
-                            ? t('fileViewer.savingTemplate')
-                            : templateNote
-                              ? templateNote
-                              : t('fileViewer.saveAsTemplate')}
-                        </span>
-                      </button>
-                      </div>
-                    ) : null}
-                    {unifiedActionTab === 'export' && rawCanDownload ? (
-                      <div className="chrome-unified-panel">
+        <FileViewerActionBar open={toolbarMoreOpen && workspaceActive} onOpenChange={setToolbarMoreOpen}
+          submenuId={toolbarSubmenu} triggerRef={toolbarMoreTriggerRef}
+          onSubmenuChange={id => {
+            setToolbarSubmenu(id);
+            if (id === 'review') fireArtifactHeaderClick('review_dropdown');
+            if (id === 'export') { fireArtifactHeaderClick('download_dropdown'); setExportReadyNudge(false); markExportReadyNudgeSeen(projectId, file.name); }
+          }}
+          inPlaceEdit={pagePilotEntryVisible ? { active: pagePilotOpen, onClick: () => void openPagePilot(),
+            disabled: pagePilotLoading || (!pagePilotOpen && !pagePilotCanOpen),
+            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : pagePilotUnavailable } : undefined}
+          moreDisabled={pagePilotOpen || pagePilotLoading}
+          edit={showPreviewToolbarControls ? { active: manualEditMode,
+            disabled: viewerOnly || isTeamGuest || pagePilotOpen || pagePilotLoading
+              || (!manualEditMode && (!manualEditEntryAllowed || (workspaceHtmlToolbar && initialPreviewLoading))),
+            title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined, onClick: activateManualEditTool } : undefined}
+          present={showPreviewToolbarControls && (workspaceHtmlToolbar || showPresent) ? {
+            disabled: !showPresent || pagePilotOpen || pagePilotLoading,
+            onClick: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); },
+          } : undefined}
+          comments={showPreviewToolbarControls ? { active: commentPanelOpen, count: commentButtonCount,
+            disabled: pagePilotOpen || pagePilotLoading,
+            ref: commentPanelToggleRef, onClick: toggleCommentMode } : undefined}
+          share={rawCanShare || (workspaceHtmlToolbar && isShareableArtifact) ? { label: shareMenuLabel,
+            disabled: !rawCanShare || !canOpenShareDialog || pagePilotOpen || pagePilotLoading,
+            title: !canOpenShareDialog ? viewerOnlyDisabledTitle : undefined, onClick: () => setUnifiedShareOpen(true) } : undefined}
+          openWith={!viewerOnly && (rawCanShare || rawCanDownload) ? onMenuComplete => <HandoffButton presentation="menu" onMenuComplete={onMenuComplete}
+            projectId={projectId} projectName={projectName} projectDir={projectDir} agents={agents} artifactId={artifactId}
+            artifactKind={handoffArtifactKind} metricsConsent={metricsConsent} installationId={installationId} /> : undefined}
+          groups={[
+            [
+              ...(rawCanShare || rawCanDownload ? [{ id: 'review', label: t('fileViewer.review'),
+                icon: <RemixIcon name="draft-line" size={15} />, disabled: Boolean(exportToast), submenu: <>
+                  {!viewerOnly && !isTeamGuest ? <button type="button" role="menuitem" className="share-menu-item" onClick={openReviewAddModal}>
+                    <RemixIcon name="draft-line" size={15} /><span>{t('fileViewer.startReview')}</span></button> : null}
+                  <button type="button" role="menuitem" className="share-menu-item" onClick={() => void openReviewListModal()}>
+                    <RemixIcon name="history-line" size={15} /><span>{t('fileViewer.reviewHistory')}</span></button>
+                </> }] : []),
+              ...(rawCanShare || rawCanDownload ? [{ id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+                disabled: viewerOnly || isTeamGuest || !artifactActionAvailable, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
+                onSelect: () => { fireArtifactHeaderClick('download_dropdown_pixso'); void triggerPixsoExport(); } }] : []),
+              ...(rawCanDownload ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+                disabled: viewerOnly || isTeamGuest, title: viewerOnly || isTeamGuest ? viewerOnlyDisabledTitle : undefined,
+                submenu: <div className={toolbarStyles.submenuList}>
                   <button
                     type="button"
                     className="share-menu-item"
@@ -18055,7 +17659,7 @@ async function openReviewListModal() {
                     disabled={viewerOnly}
                     title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                     onClick={() => {
-                      setDeployMenuOpen(false);
+                      closeToolbarMenu();
                       // Pixel-perfect screenshot PDF (matches the preview, same
                       // renderer as image/PPTX). Chosen over Chromium's vector
                       // printToPDF because that path drops CJK glyphs in the
@@ -18119,7 +17723,7 @@ async function openReviewListModal() {
                           : t('fileViewer.exportPptxHint')
                       }
                       onClick={() => {
-                        setDeployMenuOpen(false);
+                        closeToolbarMenu();
                         setPptxExportMode('editable');
                         setPptxExportModalOpen(true);
                       }}
@@ -18141,10 +17745,7 @@ async function openReviewListModal() {
                       <span>{t('fileViewer.exportImage')}</span>
                     </button>
                   ) : null}
-                  {/* NOTE: no clipboard-capture ("截图") row here. Export is the
-                      "produce a file/link out of this artifact" menu; a capture
-                      that only lands on the clipboard is a different job and the
-                      toolbar's screenshot-to-chat already leads with it. */}
+
                   <button
                     type="button"
                     className="share-menu-item"
@@ -18152,8 +17753,9 @@ async function openReviewListModal() {
                     disabled={viewerOnly}
                     title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                     onClick={() => {
-                      setDeployMenuOpen(false);
+                      closeToolbarMenu();
                       fireShareExport('zip', () => exportProjectAsZip({
+                        requiresCompleteProject: applicationCandidate || Boolean(applicationPreview),
                         projectId,
                         filePath: file.name,
                         fallbackHtml: () => loadFullSource(),
@@ -18172,12 +17774,12 @@ async function openReviewListModal() {
                    disabled={viewerOnly}
                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                    onClick={() => {
-                     setDeployMenuOpen(false);
+                     closeToolbarMenu();
                      void triggerAxureExport();
                    }}
                  >
                    <span className="share-menu-icon"><RemixIcon name="file-zip-line" size={15} /></span>
-                   <span>导出 Axure 压缩包</span>
+                   <span>{t('fileViewer.exportAxure')}</span>
                  </button>
                  <button
                    type="button"
@@ -18186,7 +17788,7 @@ async function openReviewListModal() {
                    disabled={viewerOnly}
                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
                    onClick={() => {
-                     setDeployMenuOpen(false);
+                     closeToolbarMenu();
                      fireShareExport('html', () => exportProjectAsHtml({
                         projectId,
                         filePath: file.name,
@@ -18204,7 +17806,7 @@ async function openReviewListModal() {
                       className="share-menu-item"
                       role="menuitem"
                       onClick={() => {
-                        setDeployMenuOpen(false);
+                        closeToolbarMenu();
                         fireShareExport('markdown', async () => {
                           const content = await loadFullSource();
                           if (!content) throw new Error(t('fileViewer.exportFailed'));
@@ -18216,29 +17818,68 @@ async function openReviewListModal() {
                       <span>{t('fileViewer.exportMd')}</span>
                     </button>
                   ) : null}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-              {viewerOnly ? null : (
-                <HandoffButton
-                  projectId={projectId}
-                  projectName={projectName}
-                  projectDir={projectDir}
-                  agents={agents}
-                  artifactId={artifactId}
-                  artifactKind={handoffArtifactKind}
-                  metricsConsent={metricsConsent}
-                  installationId={installationId}
-                />
-              )}
-            </div>
-
-          ) : null}
-      </>)}
+                      </div> }] : []),
+            ],
+            showPresent ? [
+              { id: 'present', label: t('fileViewer.presentInCurrentTab'), icon: <RemixIcon name="slideshow-3-line" size={15} />,
+                onSelect: () => { firePresentPopoverClick('in_this_tab'); presentInThisTab(); } },
+              ...(/\.html?$/i.test(file.name) ? [{
+                id: 'browser-preview', label: t('fileViewer.openBrowserPreview'),
+                icon: <RemixIcon name="external-link-line" size={15} />,
+                onSelect: () => { void openBrowserPreview(); },
+              }] : []),
+            ] : [],
+            showPreviewToolbarControls ? [
+              { id: 'device', label: t('fileViewer.devicePreview'), icon: <RemixIcon name="computer-line" size={15} />,
+                value: t(PREVIEW_VIEWPORT_PRESETS.find(preset => preset.id === previewViewport)!.labelKey), submenu: <>
+                  {PREVIEW_VIEWPORT_PRESETS.map(preset => <button key={preset.id} type="button" role="menuitem" className="share-menu-item"
+                    aria-current={previewViewport === preset.id ? 'true' : undefined} onClick={() => setPreviewViewport(preset.id)}>
+                    <RemixIcon name={previewViewportIcon(preset.id)} size={15} /><span style={{ flex: 1 }}>{t(preset.labelKey)}</span>
+                    {previewViewport === preset.id ? <Icon name="check" size={13} /> : null}</button>)}
+                </> },
+              ...(artifactActionAvailable ? [{ id: 'zoom', label: t('fileViewer.zoom'), content: <FileViewerZoomControls
+                value={previewZoomPercent} label={previewZoomText} onChange={value => {
+                  setPreviewZoomCached(fileViewportKey, value, 'manual'); setZoomMode('manual'); setZoom(value);
+                }} /> }] : []),
+            ] : [],
+            [
+              ...(showPreviewToolbarControls ? [{ id: 'screen-tools', label: t('fileViewer.screenTools'), icon: <RemixIcon name="mark-pen-line" size={15} />, submenu: <>
+                <button type="button" role="menuitem" className="share-menu-item" data-testid="draw-overlay-toggle" disabled={viewerOnly || isTeamGuest}
+                  aria-pressed={drawOverlayOpen} onClick={activateDrawTool}><RemixIcon name="mark-pen-line" size={15} /><span>{t('fileViewer.mark')}</span></button>
+                <button type="button" role="menuitem" className="share-menu-item" data-testid="edit-screenshot-to-chat-button" disabled={viewerOnly || isTeamGuest}
+                  onClick={() => void handleScreenshotToChat()}><RemixIcon name="camera-line" size={15} /><span>{t('fileViewer.screenshot')}</span></button>
+              </> }] : []),
+              ...(versioningAvailable && (rawCanShare || rawCanDownload) ? [{ id: 'versions', label: t('fileViewer.versions.entryFull'), icon: <RemixIcon name="history-line" size={15} />,
+                disabled: viewerOnly || !artifactActionAvailable, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
+                onSelect: () => { fireArtifactToolbarClick('versions', 'more_menu'); setVersionModalOpen('more_menu'); } }] : []),
+            ],
+            ...(showPreviewToolbarControls && showDeckNavigation ? [[
+              ...(showDeckThumbnailRail ? [{ id: 'thumbnails', label: deckThumbnailsCollapsed ? t('designFiles.expandGroup') : t('designFiles.collapseGroup'),
+                icon: <Icon name="panel-left" size={15} />, onSelect: () => {
+                  fireDeckViewerClick('thumbnail_rail_toggle', { action: deckThumbnailsCollapsed ? 'expand' : 'collapse',
+                    slide_index: activeDeckSlideIndex, slide_count: deckSlideTotal });
+                  setDeckThumbnailsCollapsed(value => !value);
+                } }] : []),
+              { id: 'previous', label: t('fileViewer.previousSlide'), icon: <Icon name="chevron-left" size={14} />,
+                disabled: slideState !== null && slideState.active <= 0, onSelect: () => postSlide('prev') },
+              { id: 'next', label: t('fileViewer.nextSlide'), icon: <Icon name="chevron-right" size={14} />,
+                disabled: slideState !== null && slideState.active >= slideState.count - 1, onSelect: () => postSlide('next') },
+            ]] : []),
+          ] satisfies ActionMenuEntry[][]} />
+      </div>}
+      {!overviewComments && (rawCanShare || rawCanDownload) && workspaceActive ? <iframe id="ai-main-iframe" title="Pixso"
+        width={1920} height={1080} className={toolbarStyles.pixsoBridge} /> : null}
       <div className="viewer-body" ref={previewBodyRef}>
-        {initialPreviewLoading ? (
+        {pagePilot?.identity === currentSourceIdentity ? (
+          <Suspense fallback={<FileViewerLoading />}>
+            <PageEditPilot key={pagePilot.identity} source={pagePilot.source} vue={pagePilot.vue} fileName={file.name}
+              active={workspaceActive && !pagePilotDiscardOpen} baseHref={latestSrcDocPreviewBaseHref}
+              viewportWidth={pagePilot.width} viewportHeight={pagePilot.height}
+              preparePreview={preparePagePilotPreview} loadStylesheets={loadPagePilotStylesheets} onSave={savePagePilot}
+              onDirtyChange={setPagePilotDirty} onSavingChange={setPagePilotSaving}
+              onClose={() => void requestPagePilotExitRef.current()} />
+          </Suspense>
+        ) : initialPreviewLoading ? (
           <FileViewerLoading />
         ) : (
           <>
@@ -18249,6 +17890,10 @@ async function openReviewListModal() {
             data-testid={manualEditMode ? undefined : 'comment-preview-layout'}
             ref={manualEditMode ? undefined : setCommentComposerHostRef}
             style={{
+              ...(localCommentSideDockActive ? {
+                '--comment-side-dock-width': `${commentDockWidth}px`,
+                '--comment-preview-main-tracks': `${commentThumbnailRailWidth ? `${commentThumbnailRailWidth}px ` : ''}minmax(0, 1fr)`,
+              } : {}),
               ...previewViewportStyle(
                 previewViewport,
                 previewScale,
@@ -18307,11 +17952,13 @@ async function openReviewListModal() {
                       {OD_PREVIEW_KEEP_ALIVE ? (
                         <PooledIframe
                           ref={urlPreviewIframeRef}
-                          cacheKey={urlPreviewKeepAliveKey}
+                          cacheKey={urlFrameSrc !== 'about:blank' || publishedSrcDoc
+                            ? activeUrlPreviewKeepAliveKey : undefined}
+                          className={undefined}
                           data-testid={workspaceActive
                             ? (useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load')
                             : `artifact-preview-frame-retained-${file.name}`}
-                          data-od-render-mode="url-load"
+                          data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
                           aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
                           tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
@@ -18320,33 +17967,9 @@ async function openReviewListModal() {
                           sandbox={urlFrameSandbox}
                           allow={urlFrameAllow}
                           src={urlFrameSrc}
-                          onLoad={() => {
-                            const frame = urlPreviewIframeRef.current;
-                            if (useUrlLoadPreview) iframeRef.current = frame;
-                            if (frame) frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
-                            if (frame) {
-                              frame.dataset.odLoadedPreviewEpoch =
-                                new URL(frame.getAttribute('src') ?? '', window.location.href)
-                                  .searchParams.get('odPreviewEpoch') ?? '';
-                            }
-                            if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
-                            // First real paint of this artifact URL — drop the
-                            // first-load overlay. about:blank parks don't count.
-                            if ((frame?.getAttribute('src') ?? 'about:blank') !== 'about:blank') {
-                              urlPreviewLoadedKeysRef.current.add(urlPreviewKeepAliveKey);
-                              setUrlPreviewFirstLoadPending(false);
-                            }
-                            setUrlSelectionBridgeReady(false);
-                            dcViewportRestoreAtRef.current = Date.now();
-                            frame?.contentWindow?.postMessage({
-                              type: '__dc_set_viewport',
-                              ...dcViewportRef.current,
-                            }, '*');
-                            frame?.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
-                            syncBridgeModes(frame);
-                            if (useUrlLoadPreview) restorePreviewScrollPosition();
-                            if (useUrlLoadPreview) scheduleDesktopPreviewContentMeasure(frame);
-                          }}
+                          srcDoc={publishedSrcDoc}
+                          referrerPolicy={publishedSrcDoc ? 'no-referrer' : undefined}
+                          onLoad={handlePooledPreviewLoad}
                         />
                       ) : (
                         <iframe
@@ -18354,7 +17977,7 @@ async function openReviewListModal() {
                           data-testid={workspaceActive
                             ? (useUrlLoadPreview ? 'artifact-preview-frame' : 'artifact-preview-frame-url-load')
                             : `artifact-preview-frame-retained-${file.name}`}
-                          data-od-render-mode="url-load"
+                          data-od-render-mode={publishedSrcDoc ? 'srcdoc' : 'url-load'}
                           data-od-active={mode === 'preview' && useUrlLoadPreview ? 'true' : 'false'}
                           aria-hidden={workspaceActive && mode === 'preview' && useUrlLoadPreview ? undefined : true}
                           tabIndex={workspaceActive && mode === 'preview' && useUrlLoadPreview ? 0 : -1}
@@ -18363,39 +17986,16 @@ async function openReviewListModal() {
                           sandbox={urlFrameSandbox}
                           allow={urlFrameAllow}
                           src={urlFrameSrc}
-                          onLoad={() => {
-                            const frame = urlPreviewIframeRef.current;
-                            if (useUrlLoadPreview) iframeRef.current = frame;
-                            if (frame) frame.dataset.odLoadedSrc = frame.getAttribute('src') ?? '';
-                            if (frame) {
-                              frame.dataset.odLoadedPreviewEpoch =
-                                new URL(frame.getAttribute('src') ?? '', window.location.href)
-                                  .searchParams.get('odPreviewEpoch') ?? '';
-                            }
-                            if (useUrlLoadPreview) beginDesktopPreviewContentMeasurementGeneration(frame);
-                            // First real paint of this artifact URL — drop the
-                            // first-load overlay. about:blank parks don't count.
-                            if ((frame?.getAttribute('src') ?? 'about:blank') !== 'about:blank') {
-                              urlPreviewLoadedKeysRef.current.add(urlPreviewKeepAliveKey);
-                              setUrlPreviewFirstLoadPending(false);
-                            }
-                            setUrlSelectionBridgeReady(false);
-                            dcViewportRestoreAtRef.current = Date.now();
-                            frame?.contentWindow?.postMessage({
-                              type: '__dc_set_viewport',
-                              ...dcViewportRef.current,
-                            }, '*');
-                            frame?.contentWindow?.postMessage({ type: 'od:url-selection-bridge-probe' }, '*');
-                            syncBridgeModes(frame);
-                            if (useUrlLoadPreview) restorePreviewScrollPosition();
-                            if (useUrlLoadPreview) scheduleDesktopPreviewContentMeasure(frame);
-                          }}
+                          srcDoc={publishedSrcDoc}
+                          referrerPolicy={publishedSrcDoc ? 'no-referrer' : undefined}
+                          onLoad={handlePooledPreviewLoad}
                         />
                       )}
-                      <iframe
+                      <PooledIframe
                         key={usesPersistentSrcDocTransport
                           ? `${srcDocPreviewFrameName}:persistent`
                           : srcDocTransportResetKey}
+                        cacheKey={privateSrcDocCacheKey}
                         ref={setSrcDocPreviewIframe}
                         name={srcDocPreviewFrameName}
                         data-testid={workspaceActive
@@ -18406,10 +18006,12 @@ async function openReviewListModal() {
                         aria-hidden={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? undefined : true}
                         tabIndex={workspaceActive && mode === 'preview' && !useUrlLoadPreview ? 0 : -1}
                         title={file.name}
-                        sandbox="allow-scripts allow-downloads"
+                        sandbox={applicationPreview ? POWERED_PREVIEW_SANDBOX : 'allow-scripts allow-downloads'}
+                        allow={applicationPreview ? POWERED_PREVIEW_ALLOW : undefined}
+                        data-od-powered={applicationPreview ? 'true' : undefined}
                         src={srcDocTransportUrl ?? 'about:blank'}
                         srcDoc={srcDocTransportUrl ? undefined : srcDocTransportContent}
-                        onLoad={() => {
+                        onLoad={(event) => {
                           const frame = srcDocPreviewIframeRef.current;
                           // Record whether this load ever saw a real layout
                           // pass — a load completing in a hidden browser tab
@@ -18456,7 +18058,12 @@ async function openReviewListModal() {
                           // fix while breaking the loop on plain renders.
                           if (frame && srcDocFrameDedupeResetForRef.current !== frame) {
                             srcDocFrameDedupeResetForRef.current = frame;
-                            activatedSrcDocTransportHtmlRef.current = null;
+                            // The pooled frame replays load after a state-preserving move.
+                            // Rewriting its exact verified document would reset its runtime.
+                            const retainedDocument = privateSrcDocCacheKey && !event.isTrusted
+                              && frame.dataset.odVerifiedPreviewGeneration === srcDocTransportGeneration;
+                            activatedSrcDocTransportHtmlRef.current = retainedDocument
+                              ? srcDocActivationContent : null;
                           }
                           if (useLazySrcDocTransport) setSrcDocShellReady(true);
                           const activatedTransport = activateLoadedSrcDocTransport(frame);
@@ -18496,7 +18103,7 @@ async function openReviewListModal() {
                           }
                         }}
                       />
-                      {useUrlLoadPreview && urlPreviewFirstLoadPending ? (
+                      {useUrlLoadPreview && (urlPreviewFirstLoadPending || publishedReadonly.pending) ? (
                         // First-ever URL-load of this artifact: the iframe's own
                         // navigation may still be queued behind heavy same-origin
                         // traffic (drafts/all-projects cover iframes) — without
@@ -18511,7 +18118,13 @@ async function openReviewListModal() {
                           <CenteredLoader label={t('fileViewer.loading')} />
                         </div>
                       ) : null}
-                      {!useUrlLoadPreview && previewSource === null ? (
+                      {applicationFailed ? (
+                        <div className="artifact-preview-first-load" role="alert">
+                          {t(applicationResolution?.status === 'failed' && applicationResolution.buildRequired ? 'fileViewer.previewBuildRequired' : 'fileViewer.previewUnavailable')}
+                        </div>
+                      ) : null}
+                      {!applicationFailed && !useUrlLoadPreview && !showingRetainedPrivateSrcDoc
+                        && (previewSource === null || applicationPending) ? (
                         // srcDoc-path twin of the cover above: while the
                         // preview content is still PENDING — the scoped-asset
                         // rewrite waiting on the project file list (deck on a
@@ -18536,6 +18149,11 @@ async function openReviewListModal() {
                       ) : null}
                     </div>
                   </PreviewDrawOverlay>
+                  {applicationStale ? (
+                    <div className="preview-asset-warning" role="status" data-testid="application-preview-stale">
+                      {t('fileViewer.previewStale')}
+                    </div>
+                  ) : null}
                   {previewAssetWarning ? (
                     <div className="preview-asset-warning" role="alert" data-testid="preview-asset-warning">
                       <strong>{t('fileViewer.previewAssetBlockedTitle')}</strong>
@@ -18703,8 +18321,6 @@ async function openReviewListModal() {
                 </div>
               ) : null}
             </div>
-           {boardImagePreviewModal}
-           {replyImagePreviewModal}
            {!manualEditMode && !inTabPresent ? commentSidePanel : null}
             {inspectMode && activeInspectTarget ? (
               <InspectPanel
@@ -18764,31 +18380,29 @@ async function openReviewListModal() {
           role="dialog"
           aria-label={t('fileViewer.present')}
         >
-          <div ref={presentStageRef} className="present-stage">
-            {/* This toolbar lives inside the stage so it stays anchored to the
-                top-right corner of the page while the comment dock opens. */}
-            <div className="present-toolbar">
+          <div className="present-toolbar-reveal">
+            <div className="present-toolbar" data-preview-overlay-toolbar="">
               <button
                 type="button"
                 className="present-exit-btn"
+                data-preview-overlay-button=""
                 onClick={() => closeInTabPresentation()}
                 title={t('fileViewer.exitPresentation')}
                 aria-label={t('fileViewer.exitPresentation')}
               >
                 <Icon name="close" size={14} />
               </button>
-              <button
-                type="button"
-                className={`present-comment-toggle${boardMode && commentCreateMode ? ' active' : ''}`}
+              <FileViewerCommentButton
+                className="present-comment-toggle"
                 data-testid="present-comment-toggle"
-                aria-label={t('fileViewer.comment')}
-                title={t('fileViewer.comment')}
-                aria-pressed={boardMode && commentCreateMode}
-                onClick={(event) => togglePresentCommentMode(event.currentTarget)}
-              >
-                <Icon name="comment" size={14} />
-              </button>
+                data-preview-overlay-button=""
+                count={commentButtonCount}
+                active={commentPanelOpen}
+                onClick={(event) => toggleCommentMode(event.currentTarget)}
+              />
             </div>
+          </div>
+          <div ref={presentStageRef} className="present-stage">
             {effectiveDeck || !useUrlLoadPreview || boardMode ? (
               <iframe
                 ref={presentIframeRef}
@@ -19538,6 +19152,16 @@ async function openReviewListModal() {
         />,
         document.body,
      ) : null}
+    {pagePilotDiscardOpen && workspaceActive && typeof document !== 'undefined' ? createPortal(
+      <Dialog role="alertdialog" ariaLabel={t('pagePilot.discardTitle')} onClose={() => finishPagePilotDiscard(false)} closeOnEscape>
+        <DialogHeader><DialogTitle>{t('pagePilot.discardTitle')}</DialogTitle></DialogHeader>
+        <DialogBody>{t('pagePilot.discardDescription')}</DialogBody>
+        <DialogFooter>
+          <Button autoFocus onClick={() => finishPagePilotDiscard(false)}>{t('common.cancel')}</Button>
+          <Button variant="primary" onClick={() => finishPagePilotDiscard(true)}>{t('pagePilot.discard')}</Button>
+        </DialogFooter>
+      </Dialog>, document.body,
+    ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
     {unifiedShareOpen ? (
       <UnifiedShareDialog
@@ -19607,6 +19231,7 @@ async function inlineRelativeAssets(
   fileName: string,
   projectFilePaths: ReadonlySet<string> | null = null,
   workspaceContext?: WorkspaceCollabContext | null,
+  options?: { preserveSemantics: boolean; stylesheets?: ReadonlyMap<string, string> },
 ): Promise<string> {
   const toRawUrl = (projectPath: string) =>
     projectRawUrl(projectId, projectPath, workspaceContext);
@@ -19623,14 +19248,20 @@ async function inlineRelativeAssets(
     const rel = readHtmlAttr(tag, 'rel');
     const href = readHtmlAttr(tag, 'href');
     if (!rel || !/\bstylesheet\b/i.test(rel) || !href) continue;
+    const media = options?.preserveSemantics ? readHtmlAttr(tag, 'media') : null;
+    const path = options?.stylesheets && resolveProjectRelativePath(fileName, href);
+    const draftCss = path ? options?.stylesheets?.get(path) : undefined;
+    const stylesheet = path && draftCss !== undefined
+      ? Promise.resolve({ filePath: path, text: draftCss })
+      : fetchProjectRelativeText(projectId, fileName, href, workspaceContext);
     replacements.push(
-      fetchProjectRelativeText(projectId, fileName, href, workspaceContext).then((asset) =>
+      stylesheet.then((asset) =>
         asset == null
           ? null
           : {
               from: tag,
               to:
-                `<style data-od-inline-asset="${escapeHtmlAttr(href)}">\n` +
+                `<style data-od-inline-asset="${escapeHtmlAttr(href)}"${options?.stylesheets ? ` data-od-page-pilot-style="${escapeHtmlAttr(asset.filePath)}"` : ''}${media ? ` media="${escapeHtmlAttr(media)}"` : ''}>\n` +
                 `${rewriteInlinedCssAssetRefs(asset.text, asset.filePath, projectFilePaths, toRawUrl)
                   .replace(/<\/style/gi, '<\\/style')}\n</style>`,
             },
@@ -19642,6 +19273,7 @@ async function inlineRelativeAssets(
   for (const tag of scripts) {
     const src = readHtmlAttr(tag, 'src');
     if (!src) continue;
+    if (options?.preserveSemantics && workspaceContext?.workspaceType !== 'team' && readHtmlAttr(tag, 'type') === 'module') continue;
     replacements.push(
       fetchProjectRelativeText(projectId, fileName, src, workspaceContext).then((asset) => {
         if (asset == null) return null;
@@ -19744,8 +19376,9 @@ function ImageViewer({
 }) {
   const t = useT();
   const { workspaceContext } = useProjectCollabContext();
+  const fileUrl = projectFileUrl(projectId, file.name, workspaceContext);
   const url = appendResourceQuery(
-    projectFileUrl(projectId, file.name, workspaceContext),
+    fileUrl,
     `v=${Math.round(file.mtime)}`,
   );
   const [shareMenuOpen, setShareMenuOpen] = useState(false);
@@ -19842,91 +19475,29 @@ function ImageViewer({
   return (
     <div className="viewer image-viewer">
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
-        <div className="viewer-toolbar-left">
+        <div className={`viewer-toolbar-left ${toolbarStyles.imageMeta}`}>
           <span className="viewer-meta">
             {file.kind === 'sketch'
               ? t('fileViewer.sketchMeta', { size: humanSize(file.size) })
               : t('fileViewer.imageMeta', { size: humanSize(file.size) })}
           </span>
         </div>
-        <div className="viewer-toolbar-actions">
-          <div className="share-menu" ref={shareMenuRef}>
-            <button
-              type="button"
-              className="ghost-link"
-              aria-haspopup="menu"
-              aria-expanded={shareMenuOpen}
-              onClick={() => {
-                setPushMenuOpen(false);
-                setShareMenuOpen((v) => !v);
-              }}
-            >
-              <span>分享</span>
-            </button>
-            {shareMenuOpen ? (
-              <div className="share-menu-popover" role="menu">
-                <button
-                  type="button"
-                  className="share-menu-item"
-                  role="menuitem"
-                  onClick={() => void copyLocalShareLink()}
-                >
-                  <span className="share-menu-icon"><RemixIcon name="file-copy-line" size={15} /></span>
-                  <span className="share-menu-text">
-                    <span>复制分享链接</span>
-                    <small></small>
-                  </span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-          <div className="share-menu" ref={pushMenuRef}>
-            <button
-              type="button"
-              className="ghost-link"
-              aria-haspopup="menu"
-              aria-expanded={pushMenuOpen}
-              onClick={() => {
-                setShareMenuOpen(false);
-                setPushMenuOpen((v) => !v);
-              }}
-            >
-              <span>推送</span>
-            </button>
-            {pushMenuOpen ? (
-              <div className="share-menu-popover" role="menu">
-                <button
-                  type="button"
-                  className="share-menu-item"
-                  role="menuitem"
-                  onClick={() => void triggerPixsoPush()}
-                >
-                  <span className="share-menu-icon"><RemixIcon name="image-line" size={15} /></span>
-                  <span className="share-menu-text">
-                    <span>推送到 Pixso</span>
-                    <small>请确保Pixso中已打开AI Builder Dev插件</small>
-                  </span>
-                </button>
-              </div>
-            ) : null}
-          </div>
-          <span className="viewer-divider" aria-hidden />
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            download={file.name}
-          >
-            {t('fileViewer.download')}
-          </a>
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            {t('fileViewer.open')}
-          </a>
-        </div>
+        <FileViewerActionBar share={{ label: t('fileViewer.unifiedShareTab'), ref: shareMenuRef,
+          onClick: () => setShareMenuOpen(value => !value), panel: shareMenuOpen ? <div className="share-menu-popover" role="menu">
+            <button type="button" className="share-menu-item" role="menuitem" onClick={() => void copyLocalShareLink()}>
+              <RemixIcon name="file-copy-line" size={15} /><span>{t('fileViewer.copyShareLink')}</span>
+            </button></div> : null }} groups={[[
+            { id: 'pixso', label: t('fileViewer.pushToPixso'), icon: <RemixIcon name="send-plane-line" size={15} />,
+              onSelect: () => void triggerPixsoPush() },
+            { id: 'download', label: t('fileViewer.download'), icon: <RemixIcon name="download-line" size={15} />,
+              onSelect: () => {
+                const link = document.createElement('a');
+                link.href = fileUrl;
+                link.download = file.name;
+                link.click();
+              } },
+          ], [{ id: 'new-tab', label: t('fileViewer.openInNewTab'), icon: <RemixIcon name="external-link-line" size={15} />,
+            onSelect: () => window.open(fileUrl, '_blank', 'noreferrer,noopener') }]]} />
       </div>
       <div className="viewer-body image-body">
         <img alt={file.name} src={url} />
@@ -20111,33 +19682,7 @@ export function SvgViewer({
               { value: 'source', label: t('fileViewer.source'), icon: <RemixIcon name="code-s-slash-line" size={14} /> },
             ]} />
         </div>
-        <div className="viewer-toolbar-actions">
-          <span className="viewer-meta">{t('fileViewer.imageMeta', { size: humanSize(file.size) })}</span>
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => setReloadKey((n) => n + 1)}
-            title={t('fileViewer.reloadDisk')}
-          >
-            <Icon name="reload" size={13} />
-            <span>{t('fileViewer.reload')}</span>
-          </button>
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            download={file.name}
-          >
-            {t('fileViewer.download')}
-          </a>
-          <a
-            className="ghost-link"
-            href={projectFileUrl(projectId, file.name, workspaceContext)}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            {t('fileViewer.open')}
-          </a>
-        </div>
+        <FileActions projectId={projectId} file={file} />
       </div>
       <div className={`viewer-body ${mode === 'preview' ? 'image-body' : ''}`}>
         {mode === 'preview' ? (
@@ -20219,26 +19764,8 @@ function TextViewer({
     <div className="viewer text-viewer">
       <div className={`viewer-toolbar ${toolbarStyles.toolbar}`}>
         <div className="viewer-toolbar-left" />
-        <div className="viewer-toolbar-actions">
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => setReloadKey((n) => n + 1)}
-            title={t('fileViewer.reloadDisk')}
-          >
-            <Icon name="reload" size={13} />
-            <span>{t('fileViewer.reload')}</span>
-          </button>
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => void copy()}
-            title={t('fileViewer.copyTitle')}
-          >
-            <Icon name={copied ? 'check' : 'copy'} size={13} />
-            <span>{copied ? t('fileViewer.copied') : t('fileViewer.copy')}</span>
-          </button>
-        </div>
+        <FileViewerActionBar groups={[[{ id: 'copy', label: copied ? t('fileViewer.copied') : t('fileViewer.copy'),
+          icon: <Icon name={copied ? 'check' : 'copy'} size={14} />, onSelect: () => void copy() }]]} />
       </div>
       <div className="viewer-body">
         {text === null ? (
@@ -20977,50 +20504,15 @@ function MarkdownViewer({
               <span>{autoSaveLabel}</span>
             </span>
           )}
-          <button
-            type="button"
-            className="viewer-action"
-            onClick={() => void copy()}
-            title={t('fileViewer.copyTitle')}
-          >
-            <Icon name={copied ? 'check' : 'copy'} size={13} />
-            <span>{copied ? t('fileViewer.copied') : t('fileViewer.copy')}</span>
-          </button>
-          {text !== null ? (
-            <div className="share-menu chrome-share-menu" ref={downloadMenuRef}>
-              <button
-                type="button"
-                className="viewer-action"
-                aria-haspopup="menu"
-                aria-expanded={downloadMenuOpen}
-                disabled={viewerOnly}
-                title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                onClick={() => setDownloadMenuOpen((v) => !v)}
-              >
-                <Icon name="download" size={13} />
-                <span>{t('fileViewer.download')}</span>
-              </button>
-              {downloadMenuOpen ? (
-                <div className="share-menu-popover" role="menu">
-                  <button
-                    type="button"
-                    className="share-menu-item"
-                    role="menuitem"
-                    disabled={viewerOnly}
-                    title={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-                    onClick={() => {
-                      if (viewerOnly) return;
-                      setDownloadMenuOpen(false);
-                      exportAsMd(text, exportTitle);
-                    }}
-                  >
-                    <span className="share-menu-icon"><RemixIcon name="file-line" size={15} /></span>
-                    <span>{t('fileViewer.exportMd')}</span>
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : null}
+          <FileViewerActionBar groups={[[
+            ...(text !== null ? [{ id: 'export', label: t('fileViewer.unifiedExportTab'), icon: <RemixIcon name="download-line" size={15} />,
+              disabled: viewerOnly, title: viewerOnly ? viewerOnlyDisabledTitle : undefined,
+              submenu: <button type="button" role="menuitem" className="share-menu-item" disabled={viewerOnly}
+                onClick={() => { if (!viewerOnly) exportAsMd(text, exportTitle); }}>
+                <RemixIcon name="file-line" size={15} />{t('fileViewer.exportMd')}</button> }] : []),
+            { id: 'copy', label: copied ? t('fileViewer.copied') : t('fileViewer.copy'),
+              icon: <Icon name={copied ? 'check' : 'copy'} size={14} />, onSelect: () => void copy() },
+          ]]} />
         </div>
       </div>
       <div className={`viewer-body markdown-workbench markdown-workbench-${mode}`}>

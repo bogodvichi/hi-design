@@ -34,13 +34,6 @@ import { projectCollectionTitleHint } from './project-collection-context';
 import { useT } from '../i18n';
 import styles from './TeamSpaceView.module.css';
 
- const FOLDER_CONTEXT_KEY = 'od:home-folder-context';
-
- function buildDisplayPath(names: string[]): string {
-   if (names.length <= 2) return names.join(' / ');
-   return `${names[0]} / ... / ${names[names.length - 1]}`;
- }
-
 interface BreadcrumbItem {
   folderId: string;
   folderName: string;
@@ -56,6 +49,7 @@ interface PersonalFolderItem {
 }
 
 interface Props {
+  onCreateTask?: (folderId: string, folderPath?: string) => void;
   folderId?: string;
   designSystems?: DesignSystemSummary[];
   onOpenProject?: (
@@ -72,6 +66,7 @@ interface Props {
 }
 
 export function PersonalFolderView({
+  onCreateTask,
   folderId,
   designSystems = [],
   onOpenProject,
@@ -167,15 +162,15 @@ const [showCreateFolder, setShowCreateFolder] = useState(false);
          type="button"
           className={styles.solidBtn}
           onClick={() => {
-            const names = breadcrumb.map((b) => b.folderName).filter(Boolean);
-            if (folderId && names.length > 0) {
-              localStorage.setItem(FOLDER_CONTEXT_KEY, JSON.stringify({
+            if (folderId) {
+              onCreateTask?.(
                 folderId,
-                folderPath: buildDisplayPath(names),
-              }));
-              window.dispatchEvent(new Event('od:folder-context-changed'));
+                breadcrumb
+                  .map((item) => item.folderName.trim())
+                  .filter(Boolean)
+                  .join(' / '),
+              );
             }
-            navigate({ kind: 'home', view: 'home' });
           }}
          >
            <Icon name="plus" size={16} aria-hidden />

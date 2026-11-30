@@ -9,6 +9,8 @@ import { readMcpConfig, writeMcpConfig } from '../../src/mcp-config.js';
 import { createHdwCloudClient } from '../../src/integrations/hdw-cloud.js';
 import { getToken, setToken } from '../../src/mcp-tokens.js';
 
+vi.mock('../../src/sso-user.js', () => ({ getSsoUser: () => ({ username: 'alice' }) }));
+
 let server: Server;
 let dir: string;
 let base: string;
@@ -31,7 +33,7 @@ beforeEach(async () => {
     http: { isLocalSameOrigin: () => true, resolvedPortRef: { current: 0 } },
     paths: { RUNTIME_DATA_DIR: dir, OD_BIN: '', PROJECTS_DIR: '' },
     mcp: { pendingAuth: new Map(), daemonUrlRef: { current: '' } },
-    hdwClient: createHdwCloudClient({ fetch: cloudFetch }),
+    hdwClient: createHdwCloudClient({ fetch: cloudFetch, config: { baseUrl: 'https://cloud.example.test', pathPrefix: '/hdw', token: null } }),
     cloudResourceAccess: { resolveScope: async () => ({ ok: true, scope: {
       principal: { teamId: 'personal', memberId: 'owner', role: 'owner', workspaceType: 'team', lifecycleState: 'active' },
       canShare: true,
@@ -58,11 +60,21 @@ it('refreshes a connected MCP from the remote template and preserves its local I
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ installed: true, serverId: 'existing' });
   expect(String(cloudFetch.mock.calls[0]?.[0])).toBe(
-    'https://pixso.hikvision.com.cn/hik-plugin/hidesign-web/hdw/api/workspaces/personal/resources/cloud-mcp',
+    'https://cloud.example.test/hdw/api/workspaces/personal/resources/cloud-mcp',
   );
   expect((await readMcpConfig(dir)).servers).toMatchObject([{
-    id: 'existing', url: remoteUrl, label: 'Remote review', headers: { Authorization: 'user-configured-secret' },
+    id: 'existing', url: remoteUrl, label: 'Remote review', enabled: true, headers: { Authorization: 'user-configured-secret' },
   }]);
+});
+
+it('accepts device-local credentials and enables the MCP without contacting its upstream or requiring OAuth', async () => {
+  const response = await fetch(`${base}/api/workspace/mcp/cloud/cloud-mcp/install`, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ credentials: { headers: { Authorization: 'synthetic-device-value' } } }),
+  });
+  expect(response.status).toBe(200);
+  expect((await readMcpConfig(dir)).servers).toMatchObject([{ id: 'existing', enabled: true, headers: { Authorization: 'synthetic-device-value' } }]);
+  expect(cloudFetch).toHaveBeenCalledTimes(1);
+  expect(String(cloudFetch.mock.calls[0]?.[0])).not.toContain('/oauth/');
 });
 
 it('fails when the remote MCP is unavailable despite a local connection and preserves the old config', async () => {
@@ -83,4 +95,20 @@ it('does not forward stored credentials when the remote template changes its HTT
   expect(config.servers).toMatchObject([{ id: 'existing', url: remoteUrl }]);
   expect(config.servers[0]?.headers?.Authorization).toBeFalsy();
   expect(await getToken(dir, 'existing')).toBeNull();
+});
+
+it('recognizes a migrated MCP by its server-verified previous workspace and preserves the existing connection', async () => {
+  const config = await readMcpConfig(dir);
+  config.servers[0]!.cloudHomeWorkspaceId = 'retired-team';
+  await writeMcpConfig(dir, config);
+  cloudFetch.mockImplementation(async () => Response.json({
+    id: 'cloud-mcp', kind: 'mcp', ownerMemberId: 'owner', scope: 'department:platform', previousHomeWorkspaceId: 'retired-team',
+    metadata: { id: 'review', label: 'Remote review', transport: 'http', url: remoteUrl },
+  }));
+  const response = await fetch(`${base}/api/workspace/mcp/cloud/cloud-mcp/install?home_workspace_id=personal`, { method: 'POST' });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ installed: true, serverId: 'existing' });
+  const result = await readMcpConfig(dir);
+  expect(result.servers).toHaveLength(1);
+  expect(result.servers[0]).toMatchObject({ id: 'existing', cloudHomeWorkspaceId: 'personal', headers: { Authorization: 'user-configured-secret' } });
 });

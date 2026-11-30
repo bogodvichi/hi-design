@@ -51,9 +51,9 @@ interface TabDef {
 }
 
 const TABS: TabDef[] = [
-  { id: 'projects', icon: 'folder', labelKey: 'personalScope.tabProjects' },
+  { id: 'projects', icon: 'quill-pen-ai', labelKey: 'personalScope.tabProjects' },
   { id: 'skill', icon: 'sparkles', labelKey: 'personalScope.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'personalScope.tabMcp' },
+  { id: 'mcp', icon: 'link', labelKey: 'personalScope.tabMcp' },
 ];
 
 function sharedRowToProject(row: SharedWithMeProject): Project {
@@ -515,6 +515,7 @@ export function SharedWithMeView({
         </div>
       </header>
 
+      <div className={styles.typeTabsRow}>
       <div ref={setControlsEl} className={styles.typeTabs} role="tablist">
         {TABS.map((tab) => (
           <button
@@ -535,6 +536,7 @@ export function SharedWithMeView({
             <span>{t(tab.labelKey)}</span>
           </button>
         ))}
+      </div>
       </div>
 
       <div className={styles.content} role="tabpanel">

@@ -1,6 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { createJsonEventStreamHandler } from '../../src/runtimes/json-event-stream.js';
+import { daemonAgentPayloadToPersistedAgentEvent } from '../../src/runtimes/chat-run-messages.js';
 import { createToolLoopGuard, type ToolLoopVerdict } from '../../src/tool-loop-guard.js';
 
 type JsonStreamEvent = Record<string, unknown>;
@@ -45,12 +46,70 @@ test('opencode step_start surfaces the session id as the status sessionId (captu
   ]);
 });
 
+test('OpenCode compaction is scoped to the root session and survives persistence', () => {
+  const { events, handler } = collectEvents('opencode');
+  const feed = (event: JsonStreamEvent) => handler.feed(`${JSON.stringify(event)}\n`);
+  const summary = '## Objective\n保留关键上下文';
+  feed({ type: 'od_context_compaction', sessionID: 'root', id: 'summary-1', phase: 'started' });
+  feed({ type: 'od_context_compaction', sessionID: 'child', id: 'child-summary', phase: 'started' });
+  feed({ type: 'step_start', sessionID: 'root' });
+  feed({ type: 'text', part: { messageID: 'summary-1', text: summary } });
+  const complete = Buffer.from(`${JSON.stringify({
+    type: 'od_context_compaction', sessionID: 'root', id: 'summary-1', phase: 'completed', summary,
+  })}\n`);
+  const split = complete.indexOf(Buffer.from('保')) + 1;
+  handler.feed(complete.subarray(0, split));
+  handler.feed(complete.subarray(split));
+  feed({ type: 'text', part: { synthetic: true, metadata: { compaction_continue: true }, text: 'Continue.' } });
+  feed({ type: 'text', part: { messageID: 'ordinary', text: summary } });
+  feed({ type: 'step_start', sessionID: 'root', part: { messageID: 'ordinary' } });
+  feed({ type: 'od_context_compaction', sessionID: 'root', id: 'summary-2', phase: 'started' });
+  feed({ type: 'text', part: { messageID: 'ordinary', text: 'Previous step is finishing.' } });
+  feed({ type: 'step_finish', sessionID: 'root', part: { messageID: 'ordinary' } });
+  feed({ type: 'od_context_compaction', sessionID: 'root', id: 'summary-2', phase: 'failed' });
+  handler.flush();
+
+  assert.deepEqual(events.filter(event => event.type !== 'status').map(daemonAgentPayloadToPersistedAgentEvent), [
+    { kind: 'context_compaction', id: 'summary-1', phase: 'started' },
+    { kind: 'context_compaction', id: 'summary-1', phase: 'completed', summary },
+    { kind: 'text', text: summary },
+    { kind: 'text', text: 'Previous step is finishing.' },
+    { kind: 'context_compaction', id: 'summary-2', phase: 'started' },
+    { kind: 'context_compaction', id: 'summary-2', phase: 'failed' },
+  ]);
+});
+
 test('opencode step_start without a session id reports a null sessionId (no spurious capture)', () => {
   const { events, handler } = collectEvents('opencode');
   handler.feed('{"type":"step_start","part":{"type":"step-start"}}\n');
   assert.deepEqual(events, [
     { type: 'status', label: 'running', sessionId: null },
   ]);
+});
+
+test.each([
+  { name: 'root stop after the overflow', message: 'Delivered the verified report.', sessionID: 'root', reason: 'stop', code: 1, expected: true },
+  { name: 'handoff summary', message: '## Objective\nContinue.\n## Important Details\nKeep sequence.\n## Work State\n### Completed\nFirst crop.\n### Active\nSecond crop.\n### Blocked\nNone.\n## Next Move\nRead the next crop.\n## Relevant Files\n- crop-2.png', sessionID: 'root', reason: 'stop', code: 0, expected: false },
+  { name: 'ordinary Markdown with similar headings', message: '## Objective\nSummarize the material.\n## Next Move\nReview the saved report.', sessionID: 'root', reason: 'stop', code: 0, expected: true },
+  { name: 'answer from a child session', message: 'Done.', sessionID: 'child', reason: 'stop', code: 0, expected: false },
+  { name: 'tool stop without final answer', message: 'Done.', sessionID: 'root', reason: 'tool-calls', code: 0, expected: false },
+  { name: 'a later provider rejection', message: 'Done.', sessionID: 'root', reason: 'stop', code: 1, laterError: true, expected: false },
+])('OpenCode resolves a deferred size error only with a later successful root step: $name', (fixture) => {
+  const events: JsonStreamEvent[] = [];
+  const handler = createJsonEventStreamHandler('opencode', (event) => events.push(event), { deferOpenCodeSizeErrors: true });
+  const feed = (event: JsonStreamEvent) => handler.feed(`${JSON.stringify(event)}\n`);
+  const failure = { type: 'error', sessionID: 'root', error: { data: { message: 'Request Entity Too Large' } } };
+  feed({ type: 'step_start', sessionID: 'root', part: { messageID: 'initial' } });
+  feed(failure);
+  feed({ type: 'step_start', sessionID: fixture.sessionID, part: { messageID: 'next' } });
+  feed({ type: 'text', sessionID: fixture.sessionID, part: { messageID: 'next', text: fixture.message } });
+  feed({ type: 'step_finish', sessionID: fixture.sessionID, part: { messageID: 'next', reason: fixture.reason } });
+  if (fixture.laterError) feed(failure);
+  handler.flush();
+  assert.equal(events.filter((event) => event.type === 'error').length, 0);
+  assert.equal(handler.finishOpenCodeTurn(fixture.code, null, false), fixture.expected);
+  assert.equal(events.at(-1)?.type, fixture.expected ? 'status' : 'error');
+  if (fixture.expected) assert.equal(events.at(-1)?.label, 'request_size_recovered');
 });
 
 test('opencode json stream emits tool events', () => {

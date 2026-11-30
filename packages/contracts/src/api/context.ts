@@ -41,6 +41,9 @@ export interface ProjectContextPluginRef {
 
 export interface ProjectContextMcpServerRef {
   id: string;
+  /** Stable community identity, resolved using each collaborator's own connection. */
+  cloudResourceId?: string;
+  cloudHomeWorkspaceId?: string;
   label?: string;
   transport?: string;
   url?: string;

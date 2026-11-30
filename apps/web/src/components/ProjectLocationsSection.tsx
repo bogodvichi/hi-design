@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, ConfigurationCard } from '@open-design/components';
+import configurationStyles from './SettingsConfiguration.module.css';
 import type { Dispatch, SetStateAction } from 'react';
 import type { ProjectLocation } from '@open-design/contracts';
 import type { AppConfig } from '../types';
@@ -167,7 +169,7 @@ export function ProjectLocationsSection({ cfg, setCfg, onProjectsRefresh }: Prop
   }
 
   return (
-    <section className="settings-section settings-section-card project-locations-section">
+    <section className="settings-section project-locations-section">
       <div className="section-head">
         <div>
           <h3>{t('settings.projectLocations')}</h3>
@@ -176,7 +178,7 @@ export function ProjectLocationsSection({ cfg, setCfg, onProjectsRefresh }: Prop
       </div>
 
       {builtIn ? (
-        <div className={`project-location-card is-built-in${effectiveDefaultLocationId === builtIn.id ? ' is-default' : ''}`}>
+        <ConfigurationCard className={`project-location-card is-built-in ${configurationStyles.locationCard}${effectiveDefaultLocationId === builtIn.id ? ' is-default' : ''}`}>
           <div>
             <strong>{t('newproj.locationDefault')}</strong>
             <code>{builtIn.path}</code>
@@ -194,22 +196,21 @@ export function ProjectLocationsSection({ cfg, setCfg, onProjectsRefresh }: Prop
             />
             <span>{defaultControlLabel(builtIn.id)}</span>
           </label>
-          <button
-            type="button"
-            className="icon-btn project-location-add"
+          <Button
+            className={`project-location-add ${configurationStyles.actionButton}`}
             onClick={handleAddFolder}
             disabled={loading || saving}
           >
             <Icon name="plus" size={14} />
             {t('settings.projectLocationsAddFolder')}
-          </button>
-        </div>
+          </Button>
+        </ConfigurationCard>
       ) : null}
 
       <div className="project-location-list">
         {drafts.map((draft, index) => (
-          <div
-            className={`project-location-edit${draft.id && effectiveDefaultLocationId === draft.id ? ' is-default' : ''}`}
+          <ConfigurationCard
+            className={`project-location-edit ${configurationStyles.locationCard}${draft.id && effectiveDefaultLocationId === draft.id ? ' is-default' : ''}`}
             key={`${draft.id ?? 'new'}-${index}`}
           >
             <div className="project-location-edit-main">
@@ -231,22 +232,21 @@ export function ProjectLocationsSection({ cfg, setCfg, onProjectsRefresh }: Prop
             <button type="button" className="icon-btn danger" onClick={() => removeDraft(index)} disabled={saving}>
               {t('common.delete')}
             </button>
-          </div>
+          </ConfigurationCard>
         ))}
       </div>
 
       {/* Fallback entry point: with no built-in card there is no row to host
           the button above, and "add folder" must never become unreachable. */}
       {builtIn ? null : (
-        <button
-          type="button"
-          className="icon-btn project-location-add"
+        <Button
+          className={`project-location-add ${configurationStyles.actionButton}`}
           onClick={handleAddFolder}
           disabled={loading || saving}
         >
           <Icon name="plus" size={14} />
           {t('settings.projectLocationsAddFolder')}
-        </button>
+        </Button>
       )}
 
       {status ? <p className="settings-rescan-status">{status}</p> : null}

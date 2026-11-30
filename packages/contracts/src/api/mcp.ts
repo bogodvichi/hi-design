@@ -14,7 +14,26 @@ import type { CloudResourceWorkspaceContext } from './community.js';
 export type McpTransport = 'stdio' | 'sse' | 'http';
 export type McpAuthMode = 'none' | 'oauth';
 
+export interface McpConnectionResult {
+  status: 'ready' | 'auth-required' | 'failed';
+  checkedAt: string;
+  toolCount?: number;
+  error?: 'MCP_AUTH_REQUIRED' | 'MCP_CONNECTION_TIMEOUT' | 'MCP_NO_TOOLS' | 'MCP_CONNECTION_FAILED';
+}
+
+export interface McpLocalCredentials {
+  env?: Record<string, string>;
+  headers?: Record<string, string>;
+}
+
+export interface McpConnectionProbeRequest {
+  /** Values stay on this device and are never uploaded to a community template. */
+  credentials?: McpLocalCredentials;
+}
+
 export interface McpServerConfig {
+  /** Last daemon-verified handshake and complete tool-discovery result. */
+  connection?: McpConnectionResult;
   /** Stable slug (lowercase, alphanumeric + dash/underscore). Doubles as the
    * MCP server name passed to agents. */
   id: string;
@@ -23,14 +42,13 @@ export interface McpServerConfig {
   /** Optional template id this entry was instantiated from. Lets the UI
    * render the template's logo/help text without re-deriving from the URL. */
   templateId?: string;
+  /** Daemon-assigned stable local account identity; independent of project/team. */
+  ownerAccountId?: string;
   cloudResourceId?: string;
   cloudHomeWorkspaceId?: string;
-  /** Workspace member id of the owner who installed this server. Used by
-   * the composer "+" menu to filter "Mine" (ownerMemberId === current
-   * user's member id) vs "Team" (workspaceId === team workspace id). */
+  /** Legacy installer membership retained for compatibility. */
   ownerMemberId?: string;
-  /** Workspace id this server was installed from. Paired with
-   * `ownerMemberId` for scope filtering. */
+  /** Legacy installation workspace, not the connection ownership boundary. */
   workspaceId?: string;
   /** Transport selector. `http` is "streamable HTTP" per MCP spec; `sse` is
    * the older Server-Sent-Events variant some servers (Higgsfield) still
@@ -194,6 +212,8 @@ export type McpOAuthPostMessage =
 /** A cloud-stored MCP template. Same shape as `McpTemplate` plus
  *  cloud metadata (resourceId, owner, version, timestamps). */
 export interface CloudMcpTemplate extends McpTemplate, Partial<CloudResourceWorkspaceContext> {
+  /** Server-verified source alias retained after a team-to-community migration. */
+  previousHomeWorkspaceId?: string;
   /** HDW resource id. Used for install/uninstall/delete operations. */
   resourceId: string;
   /** Workspace member id of the owner. */
@@ -215,6 +235,7 @@ export interface CloudMcpListResponse {
 
 /** Publish an existing cloud MCP through POST /api/workspace/mcp/cloud/:resourceId/publish. */
 export interface PublishCloudMcpRequest {
+  publicationScope?: import('./community.js').CommunityPublicationScope;
   description?: string;
   logoKey?: string;
 }
@@ -241,6 +262,11 @@ export interface UpdateCloudMcpRequest {
 /** Response from `PUT /api/workspace/mcp/cloud/:resourceId`. */
 export interface UpdateCloudMcpResponse {
   template: CloudMcpTemplate;
+}
+
+/** Local credentials are stored on this device, never in the community template. */
+export interface InstallCloudMcpRequest {
+  credentials?: McpLocalCredentials;
 }
 
 /** Response from `POST /api/workspace/mcp/cloud/:resourceId/install`. */

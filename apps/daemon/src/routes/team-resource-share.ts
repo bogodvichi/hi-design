@@ -1,3 +1,4 @@
+import { isCommunityPublicationScope } from '@open-design/contracts';
 import type { Express, Request, Response } from 'express';
 import { isSkillCategory } from '@open-design/contracts';
 
@@ -21,6 +22,7 @@ import {
   type TeamResourceShareService,
 } from '../collab/team-resource-share.js';
 import { SourceSkillSnapshotUnavailableError } from '../collab/community-resource-copy.js';
+import { HdwCloudError } from '../integrations/hdw-cloud.js';
 
 export interface TeamResourceShareListing {
   ids: string[];
@@ -169,14 +171,16 @@ export function registerTeamResourceShareRoutes(
         ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
         ...(requestedCategory ? { category: requestedCategory } : {}),
       };
-      if (basePath === 'skills' && resourceScope === 'public') {
+      if (basePath === 'skills' && (resourceScope !== undefined || req.body?.publicationScope !== undefined)) {
+        const publicationScope = req.body?.publicationScope ?? resourceScope;
+        if (!isCommunityPublicationScope(publicationScope)) return res.status(400).json({ error: 'INVALID_PUBLICATION_SCOPE' });
         if (!requestedCategory) {
           return res.status(400).json({ error: 'INVALID_SKILL_CATEGORY', message: 'category is required for community publishing' });
         }
         if (!share.publishCloud) {
           return res.status(503).json({ error: 'CLOUD_SKILL_PUBLISH_UNAVAILABLE' });
         }
-        const result = await share.publishCloud(id, scope, skillMetadata);
+        const result = await share.publishCloud(id, scope, skillMetadata, publicationScope);
         invalidateListTeam(scope);
         return res.json({ shared: true, version: result.version, resourceId: result.resourceId });
       }
@@ -201,6 +205,7 @@ export function registerTeamResourceShareRoutes(
         return res.status(403).json({ error: 'WORKSPACE_RESOURCE_SHARE_DENIED' });
       }
       if (error instanceof SourceSkillSnapshotUnavailableError) return res.status(409).json({ error: error.code, message: error.message });
+      if (error instanceof HdwCloudError) return res.status(error.status).json({ error: error.code, message: error.message });
       res.status(500).json({ error: error instanceof Error ? error.message : 'share failed' });
     }
   });

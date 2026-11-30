@@ -242,6 +242,37 @@ describe('WorkspaceTabsBar navigation semantics', () => {
     document.querySelector('[data-testid="blank-workspace-area"]')?.remove();
   });
 
+  it('opens an unsaved task tab and replaces it on the first persisted send', async () => {
+    const draft: Route = { kind: 'new-task', sourcePath: '/team/ws-1/folder/f-1' };
+    const { container, rerender } = render(<WorkspaceTabsBar route={homeRoute} projects={[]} />);
+    rerender(<WorkspaceTabsBar route={draft} projects={[]} />);
+    const draftTab = await waitFor(() => {
+      const tab = container.querySelector('[data-workspace-tab-id^="task-draft:"]');
+      expect(tab).not.toBeNull();
+      return tab!;
+    });
+    expect(draftTab.textContent).toContain('entry.navNewProject');
+    expect(container.querySelectorAll('[data-workspace-tab-id^="entry:"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[data-workspace-tab-id^="project:"]')).toHaveLength(0);
+    const tabId = draftTab.getAttribute('data-workspace-tab-id');
+
+    act(() => openWorkspaceTab(projectRoute));
+    rerender(<WorkspaceTabsBar route={projectRoute} projects={[project]} />);
+    await waitFor(() => expect(container.querySelector(`[data-workspace-tab-id="${tabId}"]`)?.textContent).toContain(project.name));
+    expect(container.querySelectorAll('.workspace-tab')).toHaveLength(2);
+    expect(JSON.parse(localStorage.getItem('open-design:workspace-tabs:v1')!).tabs.filter((tab: { kind: string }) => tab.kind === 'task-draft')).toHaveLength(0);
+  });
+
+  it('keeps the selected task draft when its source workspace resolves', () => {
+    const draft: Route = { kind: 'new-task', sourcePath: '/team/ws-team' };
+    const { rerender } = render(<WorkspaceTabsBar route={homeRoute} projects={[]} identityScopeKey="user::ws-default" />);
+    rerender(<WorkspaceTabsBar route={draft} projects={[]} identityScopeKey="user::ws-default" />);
+    vi.mocked(navigate).mockClear();
+    rerender(<WorkspaceTabsBar route={draft} projects={[]} identityScopeKey="user::ws-team" />);
+    expect(navigate).not.toHaveBeenCalled();
+    expect(screen.getByText('entry.navNewProject')).toBeTruthy();
+  });
+
   it('marks only the completed project and clears its dot when its tab is selected', async () => {
     const { container } = render(
       <WorkspaceTabsBar route={projectRoute} projects={[project, projectBeta]} />,

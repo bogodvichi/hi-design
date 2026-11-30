@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { App } from '../../src/App';
+import appStyles from '../../src/App.module.css';
 import { navigate, type Route } from '../../src/router';
 import type { AppConfig, Project } from '../../src/types';
 import {
@@ -29,6 +30,7 @@ import {
 } from '../../src/providers/registry';
 import { listProjects, listTemplates } from '../../src/state/projects';
 import { useIframeKeepAlivePool } from '../../src/components/IframeKeepAlivePool';
+import { PUBLISHED_READONLY_PREVIEW_KEY } from '../../src/components/published-readonly-preview';
 
 const evictProjectMock = vi.fn();
 const evictMatchingMock = vi.fn();
@@ -75,7 +77,7 @@ vi.mock('../../src/components/ProjectView', () => ({
   }) => (
     <div>
       <button type="button" onClick={onBack}>
-        Back to projects
+        Back to tasks
       </button>
       <button
         type="button"
@@ -290,6 +292,28 @@ describe('App preview keep-alive invalidation', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps the task shell mounted while the project list loads and the task opens', async () => {
+    let resolveProjects!: (projects: Project[]) => void;
+    const pendingProjects = new Promise<Project[]>((resolve) => { resolveProjects = resolve; });
+    mockedListProjects.mockReturnValue(pendingProjects);
+    const { container } = render(<App />);
+    let loadingShell: Element | null = null;
+
+    try {
+      await waitFor(() => expect(mockedListProjects).toHaveBeenCalled());
+      // The plain task shell suppresses the body wash before ProjectView loads.
+      loadingShell = container.querySelector('.workspace-shell__body > .app');
+      expect(loadingShell).not.toBeNull();
+      expect(loadingShell?.className.split(/\s+/)).toContain(appStyles.taskSurface);
+    } finally {
+      await act(async () => { resolveProjects([project]); });
+    }
+
+    await screen.findByRole('button', { name: 'Back to tasks' });
+    expect(container.querySelector('.workspace-shell__body > .app')).toBe(loadingShell);
+    expect(loadingShell?.className.split(/\s+/)).toContain(appStyles.taskSurface);
+  });
+
   it.each([
     'Change skill',
     'Change custom instructions',
@@ -298,15 +322,16 @@ describe('App preview keep-alive invalidation', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: buttonName }));
 
-    await waitFor(() => {
-      expect(evictProjectMock).toHaveBeenCalledWith('project-1', { includeActive: true });
-    });
+    await waitFor(() => expect(evictMatchingMock).toHaveBeenCalledWith(expect.any(Function), { includeActive: true }));
+    const [matches] = evictMatchingMock.mock.calls.at(-1)!;
+    expect(matches({ projectId: 'project-1', fileName: 'index.html' })).toBe(true);
+    expect(matches({ projectId: 'project-1', fileName: `index.html${PUBLISHED_READONLY_PREVIEW_KEY}lease` })).toBe(false);
   });
 
   it('does not evict the active preview while guarded Back is pending or after it is denied', async () => {
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to tasks' }));
 
     expect(mockedNavigate).toHaveBeenCalledWith(
       { kind: 'home', view: 'home' },
@@ -318,17 +343,22 @@ describe('App preview keep-alive invalidation', () => {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     });
     expect(evictProjectMock).not.toHaveBeenCalled();
+    expect(evictMatchingMock).not.toHaveBeenCalled();
   });
 
-  it('evicts the active preview after guarded Back commits', async () => {
+  it('evicts the task preview after guarded Back commits while retaining published read-only previews', async () => {
     mockedNavigate.mockImplementationOnce((_route, options) => {
       options?.onCommit?.();
     });
     render(<App />);
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Back to projects' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back to tasks' }));
 
-    expect(evictProjectMock).toHaveBeenCalledWith('project-1', { includeActive: true });
+    expect(evictMatchingMock).toHaveBeenCalledWith(expect.any(Function), { includeActive: true });
+    const [evict] = evictMatchingMock.mock.calls.at(-1)!;
+    expect(evict({ projectId: 'project-1', fileName: 'page.html' })).toBe(true);
+    expect(evict({ projectId: 'project-1', fileName: `page.html${PUBLISHED_READONLY_PREVIEW_KEY}scope` })).toBe(false);
+    expect(evict({ projectId: 'other-project', fileName: 'page.html' })).toBe(false);
   });
 
   // Regression for the mrcfps follow-up on PR #2190: ProjectView's

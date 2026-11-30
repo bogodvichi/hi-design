@@ -55,6 +55,9 @@ export type ByokChatProtocol =
   | 'aihubmix';
 
 export interface ByokChatProviderConfig {
+  contextWindow?: number;
+  maxTokens?: number;
+  supportsImageInput?: boolean;
   protocol: ByokChatProtocol;
   apiKey: string;
   baseUrl?: string;
@@ -78,6 +81,9 @@ export interface ByokMediaDefaults {
 }
 
 export interface ChatRequest {
+  /** Presentation hint for a tool-initiated user turn; never changes execution authority. */
+  developmentAction?: import('./developer-tools.js').DevelopmentAction;
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection;
   agentId: string;
   message: string;
   /**
@@ -705,12 +711,11 @@ export interface ChatRunStatusResponse {
   resumable?: boolean;
   /** True when a terminal `succeeded` run ended with its declared work
    *  unfinished — the agent left a TodoWrite task in a non-`completed` state
-   *  (pending / in_progress / stopped) or the turn was truncated mid-generation
-   *  (max_tokens). Lets every status surface (Pet task center, project pill, CLI
+   *  (pending / in_progress / stopped), generation was truncated, or the last
+   *  file write/edit failed without a delivered artifact. Lets every status
+   *  surface (Pet task center, project pill, CLI
    *  --json) avoid reading an incomplete run as "Completed" (#1247 / #1060).
-   *  Absent/false = finished, so older daemons stay "Completed" (backward-compat).
-   *  Judged by the canonical `todoSnapshotHasUnfinishedWork` predicate so it can
-   *  never diverge from the chat footer's `unfinishedTodosFromEvents`. */
+   *  Absent/false = finished, so older daemons stay "Completed" (backward-compat). */
   endedWithUnfinishedWork?: boolean;
   /** Authoritative artifact files created or modified by this run. Mirrors
    *  ChatSseEndPayload.artifactCount and run_finished.artifact_count. */
@@ -811,6 +816,13 @@ export interface ChatCommentAttachment {
   source?: 'saved-comment' | 'board-batch';
 }
 
+export type ContextCompactionUpdate = {
+  id: string;
+} & (
+  | { phase: 'started' | 'failed' }
+  | { phase: 'completed'; summary: string }
+);
+
 export type PersistedAgentEvent =
   // `code` carries the structured API error code for `label: 'error'`
   // status events (e.g. AGENT_AUTH_REQUIRED, RATE_LIMITED). Clients use it to
@@ -829,6 +841,7 @@ export type PersistedAgentEvent =
   | { kind: 'text'; text: string }
   | { kind: 'conversation_title'; title: string }
   | { kind: 'thinking'; text: string }
+  | ({ kind: 'context_compaction' } & ContextCompactionUpdate)
   | {
       kind: 'live_artifact';
       action: 'created' | 'updated' | 'deleted';
@@ -893,6 +906,9 @@ export type PersistedAgentEvent =
   | { kind: 'raw'; line: string };
 
 export interface ChatMessage {
+  developmentAction?: import('./developer-tools.js').DevelopmentAction;
+  /** Daemon-registered results from this message's run. */
+  developmentResults?: import('./developer-tools.js').DevelopmentResult[];
   id: string;
   role: ChatRole;
   content: string;

@@ -1,0 +1,32 @@
+/* Shared by home/task composers, CLI settings and API provider forms. */
+.popover:has(> :global(.model-select-searchable__search-row)) {
+  padding-top: 0;
+}
+.popover > :global(.model-select-searchable__search-row) {
+  padding: 14px;
+}
+.popover > :global(.model-select-searchable__search-row) + :global(.model-select-searchable__list) {
+  padding-top: 8px;
+}
+.popover :global(.model-select-searchable__option-label) {
+  display: inline-flex;
+  align-items: center;
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.popover :global(.model-select-searchable__option.is-active) :global(.model-select-searchable__option-label)::before {
+  content: '';
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.popover :global(.model-select-searchable__option:not(.is-active):hover) :global(.model-select-searchable__option-label) {
+  transform: translateX(6px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover :global(.model-select-searchable__option-label) {
+    transition: none;
+  }
+}

@@ -1,3 +1,4 @@
+import type { ProjectMetadata } from '@open-design/contracts';
 // hdw HTTP transport for the publish/pull machinery. Instead of shelling out
 // to `vela resource push/pull/head/remove`, this adapter talks directly to
 // the hdw REST API through the HdwCloudClient. It implements the same
@@ -18,13 +19,15 @@
 //   3. Write files to the local pull directory based on the manifest.
 
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import type { HdwCloudClient, HdwManifest, HdwManifestEntry } from '../integrations/hdw-cloud.js';
-import type { ResourcePublishAdapter } from './publish-scheduler.js';
+import type { PrepareProjectPublicationFiles, ResourcePublishAdapter } from './publish-scheduler.js';
 import type { ResourceHubPrincipal } from './resource-principal.js';
 import { projectResourceIdFor } from '../integrations/vela-team-projects.js';
 import { IGNORED_PROJECT_DIR_NAMES } from '../project-ignored-dirs.js';
+import { ConcurrencyGate } from './concurrency-gate.js';
 
 const PUBLISHED_REF = 'published';
 const PROJECT_KIND = 'project';
@@ -35,6 +38,8 @@ const EXCLUDED_ENTRIES = new Set([
   '.file-versions',
   '.live-artifacts',
   '.od-skills',
+  '.od-resources',
+  '.od-process',
   '.od-frames',
   '.git',
   'node_modules',
@@ -56,7 +61,7 @@ const EXCLUDED_ENTRIES = new Set([
   'terraform.tfstate.backup',
 ]);
 
-const EXCLUDED_PREFIXES = ['.env', 'deriveddata-/'];
+const EXCLUDED_PREFIXES = ['.env'];
 
 function shouldSkipEntry(name: string, isDirectory: boolean): boolean {
   if (EXCLUDED_ENTRIES.has(name)) return true;
@@ -71,6 +76,7 @@ async function collectManifestEntries(
   dir: string,
   relDir = '',
   out: HdwManifestEntry[] = [],
+  prepared = false,
 ): Promise<HdwManifestEntry[]> {
   let entries;
   try {
@@ -80,22 +86,23 @@ async function collectManifestEntries(
     throw err;
   }
   for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
+    if (entry.name.startsWith('.') && !(prepared && relDir === '' && entry.name === '.open-design')) continue;
     if (entry.name.endsWith('.artifact.json')) continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (shouldSkipEntry(entry.name, true)) continue;
       // Also check against IGNORED_PROJECT_DIR_NAMES for directory-only matching
-      if (IGNORED_PROJECT_DIR_NAMES.has(entry.name)) continue;
-      await collectManifestEntries(full, rel, out);
+      if (!prepared && IGNORED_PROJECT_DIR_NAMES.has(entry.name)) continue;
+      await collectManifestEntries(full, rel, out, prepared);
       continue;
     }
     if (!entry.isFile()) continue;
     if (shouldSkipEntry(entry.name, false)) continue;
     try {
-      const data = await readFile(full);
-      const digest = createHash('sha256').update(data).digest('hex');
+      const hash = createHash('sha256');
+      for await (const chunk of createReadStream(full)) hash.update(chunk);
+      const digest = hash.digest('hex');
       const st = await stat(full);
       out.push({ path: rel, digest, size: st.size, mode: st.mode & 0o777 });
     } catch (err) {
@@ -109,6 +116,7 @@ async function collectManifestEntries(
 export interface HdwHttpResourceAdapterOptions {
   /** The project's source directory to publish (managed-project root). */
   resolveProjectDir: (projectId: string) => string | Promise<string>;
+  prepareProjectFiles?: PrepareProjectPublicationFiles;
   /** Where a member materializes pulled content. Defaults to the project dir. */
   resolvePullDir?: (projectId: string) => string | Promise<string>;
   /** Resource-index metadata for team project discovery/cards. */
@@ -117,6 +125,8 @@ export interface HdwHttpResourceAdapterOptions {
   ) => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
   /** (projectId, principal) -> hub resourceId. */
   resourceIdFor?: (projectId: string, principal?: ResourceHubPrincipal | null) => string | Promise<string>;
+  /** Require an existing resource when publishing a replacement package. */
+  updateOnly?: boolean;
   /** Hub resource kind. */
   kind?: string;
   /** Whether the caller currently has a team identity. */
@@ -153,18 +163,22 @@ export function createHdwHttpResourceAdapter(
   return {
    async publish({ projectId, principal, resourceScope, metadata: metadataOverride }) {
       return gated(principal, async () => {
-       const dir = await options.resolveProjectDir(projectId);
+       const describedMetadata = await options.describeProject?.(projectId);
+       const moves = kind === PROJECT_KIND ? (describedMetadata?.metadata as ProjectMetadata | undefined)?.overviewFileMoves : undefined;
+       const prepared = kind === PROJECT_KIND ? await options.prepareProjectFiles?.(projectId) : null;
+       try {
+       const dir = prepared?.dir ?? await options.resolveProjectDir(projectId);
        const resourceId = await resolveResourceId(projectId, principal);
        const workspaceId = principal!.teamId;
-       const entries = await collectManifestEntries(dir);
-       const manifest: HdwManifest = { entries };
-       const describedMetadata = await options.describeProject?.(projectId);
+       const entries = await collectManifestEntries(dir, '', [], Boolean(prepared));
+       const manifest: HdwManifest = { entries, ...(moves?.length ? { overviewFileMoves: moves } : {}) };
        const metadata = {
          ...(describedMetadata ?? {}),
          ...(metadataOverride ?? {}),
        };
 
        // Phase 1: send manifest, find out what the server still needs.
+      await prepared?.check();
       let result = await options.client.publishResource(workspaceId, resourceId, {
         kind,
         manifest,
@@ -174,12 +188,14 @@ export function createHdwHttpResourceAdapter(
         ref: PUBLISHED_REF,
         ownerMemberId: principal!.memberId,
         ...(resourceScope ? { scope: resourceScope } : {}),
+        ...(options.updateOnly ? { updateOnly: true } : {}),
       });
 
       // Phase 2: upload missing blobs and retry.
       let attempts = 0;
       while (result.missingBlobs.length > 0 && attempts < 3) {
         await uploadMissingBlobs(options.client, dir, workspaceId, result.missingBlobs, entries);
+        await prepared?.check();
         result = await options.client.publishResource(workspaceId, resourceId, {
           kind,
           manifest,
@@ -189,6 +205,7 @@ export function createHdwHttpResourceAdapter(
           ref: PUBLISHED_REF,
           ownerMemberId: principal!.memberId,
           ...(resourceScope ? { scope: resourceScope } : {}),
+          ...(options.updateOnly ? { updateOnly: true } : {}),
         });
           attempts++;
         }
@@ -199,11 +216,13 @@ export function createHdwHttpResourceAdapter(
           );
         }
 
+        await prepared?.check();
         return {
           resourceId,
          version: result.version,
           ...(result.versionId ? { versionId: result.versionId } : {}),
         };
+       } finally { await prepared?.dispose(); }
       }, null);
     },
 
@@ -311,12 +330,16 @@ async function uploadMissingBlobs(
   for (const entry of entries) {
     digestToPath.set(entry.digest, entry.path);
   }
-  await Promise.all(
-    missingDigests.map(async (digest) => {
+  const gate = new ConcurrencyGate(8);
+  const transfers = await Promise.allSettled(
+    missingDigests.map((digest) => gate.run(async () => {
       const relPath = digestToPath.get(digest);
       if (!relPath) return; // server asked for a blob we don't have
       const data = await readFile(join(dir, relPath));
       await client.uploadBlob(workspaceId, digest, data);
-    }),
+    })),
   );
+  // Let in-flight/queued reads finish before the caller removes its temp directory.
+  const failed = transfers.find((transfer) => transfer.status === 'rejected');
+  if (failed?.status === 'rejected') throw failed.reason;
 }

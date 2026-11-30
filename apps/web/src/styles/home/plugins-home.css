@@ -161,49 +161,6 @@
   border-radius: 3px;
 }
 
-/* ============================================================
-   Faceted filter — a single combined bar. An optional Saved chip
-   (rich layout only) + category pills live on the left, the search
-   field + clear-filters affordance live on the right.
-   ============================================================ */
-.plugins-home__chip {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
-}
-.plugins-home__chip:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-.plugins-home__chip-count {
-  font-size: 12px;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-.plugins-home__chip--saved {
-  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-  color: var(--accent);
-  background: var(--accent-tint);
-}
-.plugins-home__chip--saved.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: white;
-}
-.plugins-home__chip--saved.is-active .plugins-home__chip-count {
-  color: white;
-  opacity: 0.85;
-}
-
 .plugins-home__linkbtn {
   appearance: none;
   background: none;
@@ -270,10 +227,6 @@
   flex-wrap: wrap;
   overflow: visible;
 }
-.plugins-home__facet-row--inline .plugins-home__pill,
-.plugins-home__facet-row--inline .plugins-home__chip {
-  flex: 0 0 auto;
-}
 .plugins-home__facet-label {
   padding-top: 7px;
   font-size: 12px;
@@ -286,58 +239,7 @@
 .plugins-home__facet-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-}
-.plugins-home__pill {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  font-size: 12px;
-  cursor: pointer;
-  transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out);
-}
-.plugins-home__pill:hover:not(.is-active) {
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
-  background: var(--accent-tint);
-  color: var(--accent);
-}
-.plugins-home__pill.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: white;
-}
-.plugins-home__pill.is-active .plugins-home__pill-count {
-  color: white;
-  opacity: 0.85;
-}
-.plugins-home__pill-count {
-  font-size: 12px;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-.plugins-home__pill--all {
-  background: var(--accent-tint);
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-  color: var(--accent);
-}
-.plugins-home__pill--all.is-active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: white;
-}
-.plugins-home__pill--all.is-active .plugins-home__pill-count {
-  color: white;
-  opacity: 0.85;
-}
-.plugins-home__pill--sub-all {
-  background: var(--bg-subtle);
-  color: var(--text-muted);
+  gap: 4px;
 }
 /*
  * Planned scene buckets stay visible even before the bundled catalog
@@ -346,23 +248,9 @@
  */
 .plugins-home__pill[data-empty='true']:not(.is-active) {
   opacity: 0.45;
-  border-style: dashed;
 }
 .plugins-home__pill[data-empty='true']:not(.is-active):hover {
   opacity: 0.75;
-}
-.plugins-home__pill[data-empty='true']:not(.is-active) .plugins-home__pill-count {
-  color: var(--text-faint);
-}
-/*
- * "All" pills always reflect the catalog's full size (or full lane
- * size in the sub-row's case) and should not pick up the empty
- * treatment even when an unrelated category happens to be zero.
- */
-.plugins-home__pill--all[data-empty='true'],
-.plugins-home__pill--sub-all[data-empty='true'] {
-  opacity: 1;
-  border-style: solid;
 }
 
 .plugins-home__empty--filtered {

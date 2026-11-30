@@ -107,7 +107,7 @@ const requestLanz: LanzRequest = (rawUrl, cookies, signal, signed = false) =>
     req.end();
   });
 
-function accountStamp(session: SsoSession | null): string {
+export function accountStamp(session: SsoSession | null): string {
   if (!session?.username?.trim() || !session.cookies?.length) return '';
   return createHash('sha256').update(JSON.stringify([
     session.username.trim().toLowerCase(), session.loginAt, session.cookies,

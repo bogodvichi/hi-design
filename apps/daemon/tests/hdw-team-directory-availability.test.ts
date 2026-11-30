@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import { fetchHdwTeams, hdwRetryConfig } from '../src/http/hdw.js';
+import {
+  fetchHdwTeams,
+  fetchHdwTeamUpdatedAt,
+  hdwRetryConfig,
+} from '../src/http/hdw.js';
 import { registerCollabContextHideSignRoutes } from '../src/routes/collab-context-hidesign.js';
 
 vi.mock('../src/http/hik_logins/hicoo.js', () => ({
@@ -107,5 +111,23 @@ describe('HDW team directory availability', () => {
     const teams = await fetchHdwTeams(process.env.OD_DATA_DIR);
     expect(teams).toContainEqual(expect.objectContaining({ workspace_id: 'team-1' }));
     expect(calls).toBe(3);
+  });
+
+  it('reads workspaces.updated_at from the workspace detail endpoint', async () => {
+    upstream = () => Response.json({
+      code: 0,
+      data: {
+        workspace_id: 'team-1',
+        updated_at: '2026-11-19T07:39:51.500Z',
+      },
+    });
+
+    await expect(
+      fetchHdwTeamUpdatedAt(process.env.OD_DATA_DIR, 'team-1'),
+    ).resolves.toBe(Date.parse('2026-11-19T07:39:51.500Z'));
+
+    const requested = new URL(String(vi.mocked(fetch).mock.calls[0]?.[0]));
+    expect(requested.pathname).toMatch(/\/api\/team\/team-1$/);
+    expect(requested.searchParams.get('username')).toBe('test-user');
   });
 });

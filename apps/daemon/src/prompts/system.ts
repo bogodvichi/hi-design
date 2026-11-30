@@ -47,8 +47,8 @@ import { renderPanelPrompt } from './panel.js';
 import { defaultCritiqueConfig, type CritiqueConfig } from '@open-design/contracts/critique';
 import {
   composeOdNextStrategyRequestPromptV2,
+  HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE,
   executionProfileFromStreamFormat,
-  INTEGRATIONS_MCP_PATH,
   SETTINGS_MEDIA_PROVIDERS_PATH,
   type ByokMediaDefaults,
   type ChatSessionMode,
@@ -678,6 +678,8 @@ export function resolvePromptCoreVariant(value: string | undefined): PromptCoreV
 }
 
 export interface ComposeInput {
+  /** Native runs only receive the page contract on HTML design tasks. */
+  htmlPrototypePages?: boolean;
   // Internal OD Next request-stage recipe. The daemon only constructs this
   // after verifying bundled provenance and the Applied Strategy Binding.
   // When present it is the whole stable system prompt; ordinary composition
@@ -835,6 +837,7 @@ export interface ComposeInput {
 
 export function composeSystemPrompt({
   odNextStrategyRecipe,
+  htmlPrototypePages,
   agentId,
   skillBody,
   skillName,
@@ -896,8 +899,21 @@ export function composeSystemPrompt({
  }
   if (promptCoreVariant === 'native') {
     const activeSkillBody = skillBody?.trim();
-    if (!activeSkillBody) return '';
-    return `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nFollow this skill for the current request.\n\n${activeSkillBody}`;
+    const skillPrompt = activeSkillBody
+      ? `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nFollow this skill for the current request.\n\n${activeSkillBody}`
+      : '';
+    const uiLocale = locale?.trim();
+    const interfaceLanguage = uiLocale?.toLowerCase() === 'zh-cn'
+      ? 'zh-CN, Simplified Chinese'
+      : uiLocale?.toLowerCase() === 'zh-tw' ? 'zh-TW, Traditional Chinese' : uiLocale;
+    const replyLanguage = uiLocale && /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i.test(uiLocale)
+      ? `## Reply language\n\nHonor the user's explicit language preference. Otherwise reply in the language of the latest user message. If that message is too brief or ambiguous to identify a language, continue in the language established by the user in this conversation. If there is no established language, use the interface locale (${interfaceLanguage}). Apply this to progress updates and final replies, and keep code and technical identifiers unchanged.`
+      : '';
+    const runGuidance = streamFormat && streamFormat !== 'plain'
+      ? NATIVE_RUN_GUIDANCE
+      : '';
+    return [replyLanguage, runGuidance, skillPrompt, htmlPrototypePages ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '']
+      .filter(Boolean).join('\n\n');
   }
 
  // Slim core collapses the discovery layer + designer charter + their tail
@@ -1334,6 +1350,16 @@ export function composeSystemPrompt({
   return parts.join('');
 }
 
+const NATIVE_RUN_GUIDANCE = `## User-facing updates
+
+Share a brief progress update only for a decision, milestone, or blocker that matters to the user. Do not narrate routine reads, edits, commands, or checks step by step. Keep the final reply focused on the result, relevant verification, and any remaining issues.
+
+## Task list state
+
+If you used a task-list tool this turn, compare its latest list with the work and checks already done. If the list is out of date, record any status changes with the same tool before your final reply. Mark an item completed only when the available evidence supports it. Confirm the update succeeded and report any work still open.`;
+
+const CLAUDE_PLAN_TOOL_NOTE = `Your plan tool is \`TodoWrite\` — use it for the plan step above; the host renders it as a live Todos card. Mark each item \`in_progress\` when started and \`completed\` as it lands.`;
+
 /**
  * Top-anchored override for plain-stream daemon agents (#313). Mirrors
  * the contracts-package copy byte-for-byte; see that file for the full
@@ -1343,8 +1369,6 @@ export function composeSystemPrompt({
  * precedence war and let `<todo-list>` / `[读取 X]` pseudo-tool markup
  * leak into the chat.
  */
-const CLAUDE_PLAN_TOOL_NOTE = `Your plan tool is \`TodoWrite\` — use it for the plan step above; the host renders it as a live Todos card. Mark each item \`in_progress\` when started and \`completed\` as it lands.`;
-
 const API_MODE_OVERRIDE = `# API mode — no tools available (read first — overrides every rule below)
 
 You are running through a plain Messages API. **No tools are wired through to you.** Any tool call — \`TodoWrite\`, \`Read\`, \`Write\`, \`Edit\`, \`Bash\`, \`WebFetch\`, or whatever your runtime normally exposes — will not execute and will not render in the UI.
@@ -1408,7 +1432,7 @@ export function renderConnectedExternalMcpDirective(
     lines.join('\n'),
     '\n\n',
     '**Do NOT call any tool whose name matches `mcp__<server>__authenticate` or `mcp__<server>__complete_authentication` for the servers above.** Those are synthetic fallback tools Claude Code exposes when its first HTTP connect briefly flipped the server into a needs-auth state. The flow they drive (a `localhost:<random>/callback` redirect) cannot complete in this environment, and the real tools (e.g. `generate_image`, `models_explore`, `balance`, …) are already reachable.\n\n',
-    `If a real tool actually fails with an auth-related error, report the exact tool name and error text and stop — the user will reconnect the server in ${INTEGRATIONS_MCP_PATH}. Do not retry by invoking any \`*_authenticate\` tool.\n`,
+    'If a real tool fails because its authorization has expired or requires additional access, explain the server, action and required access in this conversation, ask through <question-form>, and wait for the user to decide. Only after explicit consent use `od mcp authorize <server-id> --json` and share the returned authorizeUrl here. Do not retry by invoking the synthetic `*_authenticate` tool.\n',
   ].join('');
 }
 

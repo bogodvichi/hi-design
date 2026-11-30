@@ -15,8 +15,8 @@ vi.mock('../../src/providers/registry', () => ({
 }));
 vi.mock('@open-design/host', () => ({ getOpenDesignHost }));
 vi.mock('../../src/utils/platform', () => ({ isMacPlatform }));
-vi.mock('../../src/collab/useWorkspaceContext', () => ({
-  useWorkspaceContext: () => ({ context: null, loading: false }),
+vi.mock('../../src/collab/useCommunityWorkspaceContext', () => ({
+  useCommunityWorkspaceContext: () => ({ context: null, loading: false }),
 }));
 
 const content = '---\nname: renamed-skill\ndescription: Upload example\n---\n# Instructions\nKeep this content.\n';
@@ -93,8 +93,8 @@ describe.each(workspaces)('Skill upload in $workspaceId', (workspace) => {
       expect(await uploadSkillToCloud.mock.calls[0]![0][0].file.text()).toBe(content);
       expect(file.name).toBe(entryPoint.startsWith('drop') ? '2skill.MD' : '2skill.md');
       const installs = vi.mocked(fetch).mock.calls.filter(([input]) => String(input).includes('/install?'));
-      expect(installs).toHaveLength(workspace.workspaceType === 'team' ? 0 : 1);
-      if (workspace.workspaceType === 'personal') {
+      expect(installs).toHaveLength(1);
+      if (installs.length > 0) {
         expect(installs[0]).toEqual([
           `/api/workspace/skills/cloud/skill-source/install?home_workspace_id=${workspace.workspaceId}`,
           expect.objectContaining({ headers: expect.objectContaining({

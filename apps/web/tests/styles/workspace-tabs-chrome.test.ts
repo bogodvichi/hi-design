@@ -45,6 +45,12 @@ describe('workspace tabs chrome styles', () => {
     expect(ruleValue(projectStrip, 'align-items')).toBe('center');
   });
 
+  it('keeps a stale tab indicator out of the strip layout during hot reload', () => {
+    const legacyIndicator = cssDeclarations(shellCss, '.workspace-tabs-strip > .workspace-tabs-glide');
+
+    expect(ruleValue(legacyIndicator, 'display')).toBe('none');
+  });
+
   it('keeps the project composer input inset and focus ring polished', () => {
     const composerShell = cssDeclarations(routinesCss, '.app .composer-shell');
     const focusedComposerShell = cssDeclarations(routinesCss, '.app .composer-shell:focus-within');
@@ -285,10 +291,10 @@ describe('workspace tabs chrome styles', () => {
     const projectStrip = cssDeclarations(routinesCss, '.workspace-shell .workspace-tabs-strip');
     const sharedStrip = cssDeclarations(shellCss, '.workspace-tabs-strip');
 
-    expect(ruleValue(projectTab, 'height')).toBe('32px');
+    expect(ruleValue(projectTab, 'height')).toBe('var(--workspace-tab-height)');
+    expect(ruleValue(projectStrip, '--workspace-tab-height')).toBe('36px');
     expect(ruleValue(projectTab, 'align-self')).toBe('center');
-    // Round-4 skin: tabs are 12px rounded rects, not the old --radius-large.
-    expect(ruleValue(projectTab, 'border-radius')).toBe('12px');
+    expect(ruleValue(projectTab, 'border-radius')).toBe('8px');
     // Tabs auto-shrink: flex-grow 0 (never balloon), flex-shrink 1 (squeeze to
     // fit) down to --workspace-tab-min-width before excess tabs enter the ··· menu.
     expect(ruleValue(projectTab, 'flex')).toBe('0 1 156px');
@@ -339,12 +345,9 @@ describe('workspace tabs chrome styles', () => {
     expect(ruleValue(pinnedProject, 'background')).toBe('var(--workspace-tab-bar-bg)');
   });
 
-  it('uses a rounded highlight for inactive workspace tab hover', () => {
+  it('uses a soft highlight for inactive workspace tab hover', () => {
     const hoverTab = cssDeclarations(routinesCss, '.workspace-shell .workspace-tab:not(.is-active):hover');
 
-    // Round-4 skin: 12px rounded-rect hover with a soft fill only — no inset
-    // stroke ring; a whisper of drop shadow keeps the slight lift.
-    expect(ruleValue(hoverTab, 'border-radius')).toBe('12px');
     expect(ruleValue(hoverTab, 'background')).toContain('color-mix(in srgb, var(--bg-panel) 78%, transparent)');
     expect(ruleValue(hoverTab, 'border-color')).toBe('transparent');
     expect(ruleValue(hoverTab, 'box-shadow')).toContain('0 1px 2px');
@@ -385,7 +388,7 @@ describe('workspace tabs chrome styles', () => {
     const projectDragging = cssDeclarations(routinesCss, '.workspace-shell .workspace-tab.is-dragging');
 
     expect(ruleValue(tab, 'cursor')).toBe('default');
-    expect(ruleValue(tab, 'transition-property')).toContain('transform');
+    expect(ruleValue(tab, 'transition')).toBe('transform 150ms var(--ease-out)');
     expect(ruleValue(dragging, 'transform')).toBe('translateY(-2px) scale(1.015)');
     expect(ruleValue(dragging, 'z-index')).toBe('3');
     expect(ruleValue(dragOverBefore, 'border-color')).not.toContain('var(--accent)');

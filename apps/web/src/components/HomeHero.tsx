@@ -18,7 +18,7 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { VisuallyHidden } from '@open-design/components';
+import { FilterChip, FilterChipCount, VisuallyHidden } from '@open-design/components';
 import type {
   CSSProperties,
   DragEvent as ReactDragEvent,
@@ -31,7 +31,9 @@ import type {
   InputFieldSpec,
   InstalledPluginRecord,
   McpServerConfig,
+  ProjectDefaultGitBranch,
   WorkspaceCollabContext,
+  WorkspaceDirectoryItem,
   WorkspaceContextItem,
 } from '@open-design/contracts';
 import type { SkillSummary } from '../types';
@@ -86,21 +88,20 @@ import { comparePluginGalleryOrder } from './plugins-home/pluginPopularity';
 import { sortByVisualAppeal } from './plugins-home/visualScore';
 import { applyFacetSelection } from './plugins-home/facets';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
+import { workspaceContextFromDirectoryItem } from '../collab/useWorkspaceContext';
+import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
 import { inferPluginPreview } from './plugins-home/preview';
 import { pluginSubfacetLabel } from './plugins-home/subfacetLabel';
 import { useDeckPreviewScale } from '../lib/use-deck-preview-scale';
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND } from './ComposerPlusMenu';
+import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
+import type { WorkspaceLibraryItem } from './workspace-library-model';
 import { FigmaHelpModal } from './FigmaHelpModal';
-import { AddSkillDialog } from './AddSkillDialog';
-import { AddMcpDialog } from './AddMcpDialog';
 import { navigate } from '../router';
 import { TemplatePicker } from './home-hero/TemplatePicker';
 import { TypePillRow } from './home-hero/TypePillRow';
-import { LibraryPicker } from './LibraryPicker';
-import { assetTitle } from './LibraryAssetMeta';
-import { libraryAssetRawUrl } from '../providers/registry';
-import type { LibraryAsset } from '@open-design/contracts';
 import { WorkingDirPicker } from './WorkingDirPicker';
+import { GitBranchPicker } from './GitBranchPicker';
 import {
   ProjectReferenceModal,
   type ProjectReferenceSelection,
@@ -118,7 +119,6 @@ import {
   ComposerSurfaceInput,
   ComposerSurfaceOutside,
 } from './composer/ComposerSurface';
-import { ComposerLottieBadge } from './composer/ComposerLottieBadge';
 import {
   composerChipsOutsidePrompt,
   ComposerOutsideContextList,
@@ -132,6 +132,8 @@ import {
   PLACEHOLDER_BASE_HINT_KEY,
   type PlaceholderScenario,
 } from './home-hero/placeholderScenarios';
+
+const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
 
 export interface HomeHeroSubmitHandler {
   (): void;
@@ -156,6 +158,7 @@ export interface ExamplePromptInfo {
 }
 
 interface Props {
+  taskDraft?: boolean;
   getResourceOrder?: (key: string) => number;
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
@@ -229,6 +232,10 @@ interface Props {
   selectedDesignSystemId?: string | null;
   onDesignSystemChange?: (id: string | null) => void;
   stagedFiles?: File[];
+  libraryWorkspaceId?: string | null;
+  stagedLibraryFiles?: WorkspaceLibraryItem[];
+  onAddLibraryFiles?: (items: WorkspaceLibraryItem[]) => void;
+  onRemoveLibraryFile?: (id: string) => void;
   onAddFiles?: (files: File[]) => void;
   onRemoveFile?: (index: number) => void;
   /** Opens the "Import from Figma" dialog; omit to hide the menu entry. */
@@ -241,11 +248,11 @@ interface Props {
   mcpLoading?: boolean;
   personalMemberId?: string;
   personalWorkspaceId?: string;
-  teamWorkspaceIds?: string[];
+  teamWorkspaceItems?: WorkspaceDirectoryItem[];
   personalWorkspaceContext?: WorkspaceCollabContext | null;
   connectorOptions?: ConnectorDetail[];
-  onSkillTabChange?: (tab: 'all' | 'mine' | 'team' | 'recent') => void;
-  onMcpTabChange?: (tab: 'all' | 'mine' | 'team' | 'recent') => void;
+  onSkillsOpen?: () => void;
+  onMcpOpen?: () => void;
  pendingPluginId: string | null;
   pendingChipId: string | null;
   submitDisabled?: boolean;
@@ -269,6 +276,19 @@ interface Props {
   showActivePluginChip?: boolean;
   workingDir?: string | null;
   recentDirs?: string[];
+  /** Default branch picked on Home; rides into the new project's metadata. */
+  defaultGitBranch?: ProjectDefaultGitBranch | null;
+  /** HomeView owns the state; the picker only reports selections and clears. */
+  onChangeDefaultGitBranch?: (value: ProjectDefaultGitBranch | null) => void;
+  /** Submit the task-initialization prompt for the selected branch. */
+  onPullDefaultGitBranch?: () => void;
+  /** Opens the existing create-team / new-project dialog from the working-directory panel. */
+  onOpenNewTeam?: () => void;
+  /** Initial project selection for a team task draft, until the user changes or clears it. */
+  defaultSelectedProject?: {
+    workspaceId: string;
+    workspaceName?: string;
+  } | null;
   onPickWorkingDir?: () => Promise<string | null> | string | null | void;
   onPickLocalCodeDir?: () => Promise<string | null> | string | null | void;
   onSelectRecentWorkingDir?: (dir: string) => void;
@@ -324,7 +344,7 @@ const EMPTY_WORKSPACE_ITEMS: WorkspaceContextItem[] = [];
 const FOLDER_CONTEXT_KEY = 'od:home-folder-context';
 
 function FolderContextTag({ active }: { active: boolean }) {
-  const [ctx, setCtx] = useState<{ folderId?: string; folderPath?: string; workspaceId?: string; workspaceName?: string } | null>(null);
+  const [ctx, setCtx] = useState<{ folderId?: string; folderPath?: string; suppressFolderTag?: boolean; workspaceId?: string; workspaceName?: string } | null>(null);
   useEffect(() => {
     try {
       const raw = localStorage.getItem(FOLDER_CONTEXT_KEY);
@@ -350,7 +370,7 @@ function FolderContextTag({ active }: { active: boolean }) {
      window.removeEventListener('od:folder-context-changed', onFolderContextChanged);
    };
  }, [active]);
-  if (!ctx) return null;
+  if (!ctx || ctx.suppressFolderTag) return null;
   return (
     <div className="home-hero__folder-tag">
       <Icon name="folder" size={14} aria-hidden />
@@ -360,8 +380,22 @@ function FolderContextTag({ active }: { active: boolean }) {
         className="home-hero__folder-tag-close"
         aria-label="clear"
        onClick={() => {
-        localStorage.removeItem(FOLDER_CONTEXT_KEY);
-        setCtx(null);
+        const next = ctx?.workspaceId
+          ? {
+              workspaceId: ctx.workspaceId,
+              ...(ctx.workspaceName ? { workspaceName: ctx.workspaceName } : {}),
+              folderId: undefined,
+              suppressFolderTag: true,
+            }
+          : null;
+        try {
+          if (next) {
+            localStorage.setItem(FOLDER_CONTEXT_KEY, JSON.stringify(next));
+          } else {
+            localStorage.removeItem(FOLDER_CONTEXT_KEY);
+          }
+        } catch { /* ignore */ }
+        setCtx(next);
         window.dispatchEvent(new Event('od:folder-context-changed'));
      }}
   >
@@ -375,6 +409,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   {
     getResourceOrder,
     workspaceContext = null,
+    taskDraft = false,
     active = true,
     prompt,
     onPromptChange,
@@ -419,6 +454,10 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     selectedDesignSystemId = null,
     onDesignSystemChange,
     stagedFiles = EMPTY_STAGED_FILES,
+    libraryWorkspaceId,
+    stagedLibraryFiles = [],
+    onAddLibraryFiles,
+    onRemoveLibraryFile,
     onAddFiles = () => undefined,
     onImportFigma,
     onRemoveFile = () => undefined,
@@ -430,11 +469,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     mcpLoading = false,
   personalMemberId,
   personalWorkspaceId,
-  teamWorkspaceIds,
+  teamWorkspaceItems = [],
   personalWorkspaceContext = null,
   connectorOptions = EMPTY_CONNECTOR_OPTIONS,
-    onSkillTabChange,
-    onMcpTabChange,
+    onSkillsOpen,
+    onMcpOpen,
     pendingPluginId,
     pendingChipId,
     submitDisabled = false,
@@ -456,6 +495,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     showActivePluginChip = true,
     workingDir = null,
     recentDirs = [],
+    defaultGitBranch = null,
+    defaultSelectedProject = null,
+    onChangeDefaultGitBranch,
+    onPullDefaultGitBranch,
+    onOpenNewTeam,
     onPickWorkingDir,
     onPickLocalCodeDir,
     onSelectRecentWorkingDir,
@@ -473,14 +517,91 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const [mentionTab, setMentionTab] = useState<HomeMentionTab>('all');
   const [hoveredPlugin, setHoveredPlugin] = useState<InstalledPluginRecord | null>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
+  const [libraryPickerWorkspace, setLibraryPickerWorkspace] = useState<string | null>(null);
   const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
   const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
- const [skillDialogOpen, setSkillDialogOpen] = useState(false);
-  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const homeHeroRef = useRef<HTMLElement | null>(null);
   const [animationsRequested, setAnimationsRequested] = useState(false);
+  // The Home project picker writes the chosen team to `od:home-folder-context`;
+  // git refs are per-team, so the branch panel reads that id (falling back to
+  // the current workspace) the same way the working-dir picker does.
+  const [homeFolderWorkspaceId, setHomeFolderWorkspaceId] = useState<string | null>(null);
+  const [homeFolderWorkspaceName, setHomeFolderWorkspaceName] = useState<string | null>(null);
+  const selectedProjectIsTeam = Boolean(
+    homeFolderWorkspaceId
+    && teamWorkspaceItems.some((item) => item.workspaceId === homeFolderWorkspaceId),
+  );
+  const selectedProjectWorkspaceItem = homeFolderWorkspaceId
+    ? teamWorkspaceItems.find((item) => item.workspaceId === homeFolderWorkspaceId)
+    : undefined;
+  const selectedProjectContext = selectedProjectWorkspaceItem
+    ? workspaceContextFromDirectoryItem(selectedProjectWorkspaceItem)
+    : workspaceContext?.workspaceId === homeFolderWorkspaceId
+      ? workspaceContext
+      : null;
+  useEffect(() => {
+    function syncHomeFolderWorkspace() {
+      if (taskDraft) {
+        setHomeFolderWorkspaceId(
+          defaultSelectedProject?.workspaceId?.trim() || workspaceContext?.workspaceId || null,
+        );
+        setHomeFolderWorkspaceName(
+          defaultSelectedProject?.workspaceName?.trim()
+          || workspaceContext?.workspaceName?.trim()
+          || null,
+        );
+        return;
+      }
+      try {
+        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+        const parsed = raw
+          ? JSON.parse(raw) as { workspaceId?: string; workspaceName?: string }
+          : null;
+        const nextWorkspaceId = parsed?.workspaceId?.trim()
+          || workspaceContext?.workspaceId
+          || null;
+        setHomeFolderWorkspaceId(nextWorkspaceId);
+        setHomeFolderWorkspaceName(
+          parsed?.workspaceName?.trim()
+          || (nextWorkspaceId === workspaceContext?.workspaceId
+            ? workspaceContext?.workspaceName?.trim()
+            : null)
+          || null,
+        );
+      } catch {
+        setHomeFolderWorkspaceId(workspaceContext?.workspaceId || null);
+        setHomeFolderWorkspaceName(workspaceContext?.workspaceName?.trim() || null);
+      }
+    }
+    syncHomeFolderWorkspace();
+    window.addEventListener('storage', syncHomeFolderWorkspace);
+    window.addEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
+    return () => {
+      window.removeEventListener('storage', syncHomeFolderWorkspace);
+      window.removeEventListener('od:folder-context-changed', syncHomeFolderWorkspace);
+    };
+  }, [
+    taskDraft,
+    workspaceContext?.workspaceId,
+    workspaceContext?.workspaceName,
+    defaultSelectedProject?.workspaceId,
+    defaultSelectedProject?.workspaceName,
+  ]);
+  useEffect(() => {
+    function onWorkspaceDeleted(event: Event) {
+      const deletedId = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;
+      if (!deletedId) return;
+      if (
+        deletedId !== homeFolderWorkspaceId
+        && deletedId !== defaultSelectedProject?.workspaceId
+      ) return;
+      setHomeFolderWorkspaceId(null);
+      setHomeFolderWorkspaceName(null);
+    }
+    window.addEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+    return () => window.removeEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+  }, [homeFolderWorkspaceId, defaultSelectedProject?.workspaceId]);
   // Two-flash attention pulse on the send button; armed via the
   // imperative `pulseSend()` handle, cleared when the animation ends.
   const [sendAttention, setSendAttention] = useState(false);
@@ -541,7 +662,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     || contextWorkspaceItems.length > 0
   );
   const canSubmit =
-    (prompt.trim().length > 0 || stagedFiles.length > 0 || hasContextOnlyPayload)
+    (prompt.trim().length > 0 || stagedFiles.length > 0 || stagedLibraryFiles.length > 0 || hasContextOnlyPayload)
     && !submitDisabled
     && !submitting;
   const resourceContextItems = composerChipsOutsidePrompt([
@@ -572,6 +693,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   ], prompt);
   const hasOutsideContext = Boolean(
     stagedFiles.length > 0
+    || stagedLibraryFiles.length > 0
     || resourceContextItems.length > 0
     || (showActivePluginChip && activePluginTitle)
     || contextOnlyPlugins.length > 0
@@ -648,6 +770,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const carouselSubmittable =
     carouselActive &&
     stagedFiles.length === 0 &&
+    stagedLibraryFiles.length === 0 &&
     visibleSkills.length === 0 &&
     !activePluginIsExplicit &&
     !pluginsLoading &&
@@ -682,8 +805,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   );
   const pickerOpen = active && mentionActive;
   useEffect(() => {
-    if (pickerOpen) onSkillTabChange?.('all');
-  }, [pickerOpen, onSkillTabChange]);
+    if (pickerOpen) onSkillsOpen?.();
+  }, [pickerOpen, onSkillsOpen]);
   const tabs: Array<{ id: HomeMentionTab; label: string; count: number }> = [
     // The All overview previews skills and MCP only — files, plugins, and
     // connectors are not surfaced through the @-mention picker.
@@ -691,38 +814,33 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     { id: 'skills', label: t('homeHero.skills'), count: skillMatches.length },
     { id: 'mcp', label: 'MCP', count: mcpMatches.length },
   ];
-  const showSkills = mentionTab === 'all' || mentionTab === 'skills';
-  const showMcp = mentionTab === 'all' || mentionTab === 'mcp';
-  const visibleSections: HomeMentionSection[] = [
-    showSkills
-      ? {
-          id: 'skills',
-          label: t('homeHero.skills'),
-          options: skillMatches.map((skill): HomeMentionOption => ({
-            id: `skill-${skill.id}`,
-            icon: selectedSkillIds.has(skill.id) ? 'check' : 'file',
-            title: localizeSkillName(locale, skill),
-            description: localizeSkillDescription(locale, skill) || undefined,
-            meta: selectedSkillIds.has(skill.id) ? t('common.active') : skill.mode,
-            onPick: () => pickSkill(skill),
-          })),
-        }
-      : null,
-    showMcp
-      ? {
-          id: 'mcp',
-          label: 'MCP',
-          options: mcpMatches.map((server): HomeMentionOption => ({
-            id: `mcp-${server.id}`,
-            icon: 'link',
-            title: server.label || server.id,
-            description: server.url || server.command || server.id,
-            meta: server.transport,
-            onPick: () => pickMcp(server),
-          })),
-        }
-      : null,
-  ].filter((section): section is HomeMentionSection => Boolean(section?.options.length));
+  const allSections = ([
+    {
+      id: 'skills',
+      label: t('homeHero.skills'),
+      options: skillMatches.map((skill): HomeMentionOption => ({
+        id: `skill-${skill.id}`,
+        icon: selectedSkillIds.has(skill.id) ? 'check' : 'file',
+        title: localizeSkillName(locale, skill),
+        description: localizeSkillDescription(locale, skill) || undefined,
+        meta: selectedSkillIds.has(skill.id) ? t('common.active') : skill.mode,
+        onPick: () => pickSkill(skill),
+      })),
+    },
+    {
+      id: 'mcp',
+      label: 'MCP',
+      options: mcpMatches.map((server): HomeMentionOption => ({
+        id: `mcp-${server.id}`,
+        icon: 'link',
+        title: server.label || server.id,
+        description: server.url || server.command || server.id,
+        meta: server.transport,
+        onPick: () => pickMcp(server),
+      })),
+    },
+  ] satisfies HomeMentionSection[]).filter((section) => section.options.length > 0);
+  const visibleSections = allSections.filter((section) => mentionTab === 'all' || mentionTab === section.id);
   const visiblePickerOptions = visibleSections.flatMap((section) => section.options);
   const visibleLoading =
     (mentionTab === 'all' && (skillsLoading || mcpLoading)) ||
@@ -1250,18 +1368,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     onAddFiles(files);
   }
 
-  // "Import from library": the home composer has no project yet, so we fetch
-  // each picked asset's bytes and stage them as regular files. They ride the
-  // existing upload-on-submit path into the new project's design files.
-  async function importLibraryAssets(assets: LibraryAsset[]) {
-    const files: File[] = [];
-    for (const asset of assets) {
-      const file = await fileFromLibraryAsset(asset);
-      if (file) files.push(file);
-    }
-    handleFiles(files);
-  }
-
   function removeFileChip(index: number, file: File) {
     const nextPrompt = stripHomeMentionToken(prompt, file.name);
     if (nextPrompt !== prompt) onPromptChange(nextPrompt);
@@ -1360,9 +1466,9 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
           static wordmark is now a WebGL pixel-scan effect (round 7) — the
           title heading below it is dropped too, since the animated wordmark
           alone carries the brand moment. */}
-      <span className="home-hero__logo-wrap">
+      {!taskDraft ? <span className="home-hero__logo-wrap">
         <PixelScanLogo active={active} animate={animationsRequested} className="home-hero__logo home-hero__logo--tiles" />
-      </span>
+      </span> : null}
 
       {/* Capsule type row: the 10 top-level create-scenario types as pill chips above
           the composer (per product — replaces the fanned card carousel); the
@@ -1378,13 +1484,12 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
       {/* #5517 wraps the input card + workdir row into one visible composer
           card so they read as a single surface. */}
       <ComposerSurface variant="home">
-      <ComposerLottieBadge active={active} animate={animationsRequested} />
       {/* All plus-menu resources share the gray tray above the editor. */}
       {hasOutsideContext ? (
         <ComposerSurfaceOutside data-testid="home-hero-outside-contexts">
           <ComposerOutsideContextList
             resources={resourceContextItems}
-            attachments={stagedFiles.map((file, index) => {
+            attachments={[...stagedFiles.map((file, index) => {
               const key = homeFileKey(file, index);
               const previewUrl = stagedFilePreviewUrls.get(key) ?? null;
               return {
@@ -1406,7 +1511,14 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 removeLabel: t('chat.removeAria', { name: file.name }),
                 testId: `home-hero-active-file-${index}`,
               };
-            })}
+            }), ...stagedLibraryFiles.map(item => ({
+              key: `library-${item.id}`,
+              name: item.name,
+              kind: 'file' as const,
+              order: getResourceOrder?.(`library-${item.id}`),
+              onRemove: () => onRemoveLibraryFile?.(item.id),
+              removeLabel: t('chat.removeAria', { name: item.name }),
+            }))]}
             plugins={[
               ...(showActivePluginChip && activePluginTitle ? [{
                 key: `active-plugin-${activePluginRecord?.id ?? activePluginTitle}`,
@@ -1546,18 +1658,18 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             />
           </div>
         </ComposerSurfaceEditor>
-        <CaretFloatingLayer caret={caretRect} open={pickerOpen}>
+        <CaretFloatingLayer caret={caretRect} open={pickerOpen} placementPreference={taskDraft ? 'above' : 'below'}>
           <div
             ref={mentionPickerRef}
             id="home-hero-context-picker"
-            className="home-hero__plugin-picker home-hero__plugin-picker--floating"
+            className="mention-popover home-hero__plugin-picker"
             role="listbox"
             aria-label={t('homeHero.contextSearchResults')}
             data-testid="home-hero-plugin-picker"
           >
             <div className="mention-tabs" role="tablist" aria-label={t('homeHero.contextSurfaces')}>
               {tabs.map((item) => (
-                <button
+                <FilterChip size="compact" selected={mentionTab === item.id}
                   key={item.id}
                   type="button"
                   role="tab"
@@ -1574,39 +1686,38 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                   }}
                 >
                   <span>{item.label}</span>
-                  {item.count > 0 ? <span className="mention-tab-count">{item.count}</span> : null}
-                </button>
+                  {item.count > 0 ? <FilterChipCount>{item.count}</FilterChipCount> : null}
+                </FilterChip>
               ))}
             </div>
-            <div className="home-hero__plugin-picker-results">
+            <div className="mention-results">
               {visibleLoading && visiblePickerOptions.length === 0 ? (
-                <div className="home-hero__plugin-picker-empty">
+                <div className="mention-empty" data-mention-transient>
                   <Spinner size={16} label={t('homeHero.loadingContext')} />
                 </div>
               ) : null}
-              {!visibleLoading && visiblePickerOptions.length === 0 ? (
-                <div className="home-hero__plugin-picker-empty">
-                  {mentionQuery ? (
-                    <>{t('homeHero.noResults', { query: mentionQuery })}</>
-                  ) : (
-                    <>{t('homeHero.searchPrompt')}</>
-                  )}
-                </div>
-              ) : null}
-              {visibleSections.map((section) => (
-                <div key={section.id} className="home-hero__mention-section">
-                  <div className="home-hero__mention-section-label">{section.label}</div>
+              <div className="mention-empty" hidden={visibleLoading || visiblePickerOptions.length > 0}>
+                {mentionQuery ? (
+                  <>{t('homeHero.noResults', { query: mentionQuery })}</>
+                ) : (
+                  <>{t('homeHero.searchPrompt')}</>
+                )}
+              </div>
+              {allSections.map((section) => (
+                <div key={section.id} className="mention-section" data-mention-section
+                  hidden={mentionTab !== 'all' && mentionTab !== section.id}>
+                  <div className="mention-section-label home-hero__mention-section-label">{section.label}</div>
                   {section.options.map((item) => {
-                    const optionIndex = optionRenderIndex;
-                    optionRenderIndex += 1;
+                    const sectionVisible = mentionTab === 'all' || mentionTab === section.id;
+                    const optionIndex = sectionVisible ? optionRenderIndex++ : -1;
                     return (
                       <button
                         key={item.id}
-                        id={`home-hero-option-${optionIndex}`}
+                        id={sectionVisible ? `home-hero-option-${optionIndex}` : undefined}
                         type="button"
                         role="option"
                         aria-selected={optionIndex === selectedIndex}
-                        className={`home-hero__plugin-option${
+                        className={`mention-item${
                           optionIndex === selectedIndex ? ' is-active' : ''
                         }`}
                         onMouseEnter={() => {
@@ -1619,14 +1730,12 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                         }}
                         disabled={item.disabled}
                       >
-                        <span className="home-hero__plugin-option-icon" aria-hidden>
-                          <Icon name={item.icon} size={13} />
+                        <Icon name={item.icon} size={12} />
+                        <span className="mention-item-body">
+                          <strong>{item.title}</strong>
+                          {item.description ? <span className="mention-meta mention-meta--desc">{item.description}</span> : null}
                         </span>
-                        <span className="home-hero__plugin-option-main">
-                          <span>{item.title}</span>
-                          {item.description ? <span>{item.description}</span> : null}
-                        </span>
-                        <span className="home-hero__plugin-option-meta">
+                        <span className="mention-meta mention-item-kind">
                           {item.meta}
                         </span>
                       </button>
@@ -1637,6 +1746,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               {hoveredPlugin ? (
                 <div
                   className="home-hero__plugin-hover-card"
+                  data-mention-transient
                   data-testid="home-hero-plugin-hover-card"
                 >
                   <div>
@@ -1684,7 +1794,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             <ComposerPlusMenu
               workspaceContext={workspaceContext}
               triggerTestId="home-hero-plus-trigger"
-              placementPreference="down"
+              placementPreference={taskDraft ? 'up' : 'down'}
               onOpen={() =>
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1760,15 +1870,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 onStageSkill(skill);
               }}
-              onAddSkill={() => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'plus_add',
-                  resource_kind: 'skill',
-                });
-                setSkillDialogOpen(true);
-              }}
               onManageSkills={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1776,14 +1877,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 element: 'plus_add',
                 resource_kind: 'skill',
               });
-              navigate({ kind: 'home', view: 'personal-all', tab: 'skill' });
+              navigate({ kind: 'home', view: 'square', tab: 'skill' });
              }}
             mcpServers={mcpOptions}
-            personalMemberId={personalMemberId}
-            personalWorkspaceId={personalWorkspaceId}
-            teamWorkspaceIds={teamWorkspaceIds}
-            onSkillTabChange={onSkillTabChange}
-            onMcpTabChange={onMcpTabChange}
+            onSkillsOpen={onSkillsOpen}
+            onMcpOpen={onMcpOpen}
              onPickMcp={(server) => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1794,15 +1892,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 onStageMcp(server);
               }}
-            onAddMcp={() => {
-              trackHomeChatComposerClick(analytics.track, {
-                page_name: 'home',
-                area: 'chat_composer',
-                element: 'plus_add',
-                resource_kind: 'mcp',
-              });
-              setMcpDialogOpen(true);
-            }}
               onManageMcp={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1810,7 +1899,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                   element: 'plus_add',
                   resource_kind: 'mcp',
                 });
-                navigate({ kind: 'home', view: 'personal-all', tab: 'mcp' });
+                navigate({ kind: 'home', view: 'square', tab: 'mcp' });
               }}
              onAttachFiles={() => {
                 trackHomeChatComposerClick(analytics.track, {
@@ -1820,6 +1909,9 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 fileInputRef.current?.click();
               }}
+              onAttachLibraryFiles={taskDraft && libraryWorkspaceId && onAddLibraryFiles
+                ? () => setLibraryPickerWorkspace(libraryWorkspaceId)
+                : undefined}
               onReferenceProject={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1844,14 +1936,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 void handleLinkLocalCodeContext();
               } : undefined}
-              onSelectFromLibrary={() => {
-                trackHomeChatComposerClick(analytics.track, {
-                  page_name: 'home',
-                  area: 'chat_composer',
-                  element: 'library',
-                });
-                setLibraryPickerOpen(true);
-              }}
               onImportFigma={onImportFigma ? () => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1873,10 +1957,12 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 setFigmaHelpOpen(true);
               }}
             />
-            {libraryPickerOpen ? (
-              <LibraryPicker
-                onClose={() => setLibraryPickerOpen(false)}
-                onConfirm={(assets) => importLibraryAssets(assets)}
+            {libraryPickerWorkspace && libraryPickerWorkspace === libraryWorkspaceId && onAddLibraryFiles ? (
+              <WorkspaceLibraryAttachmentPicker
+                key={libraryPickerWorkspace}
+                workspaceId={libraryPickerWorkspace}
+                onPick={onAddLibraryFiles}
+                onClose={() => setLibraryPickerWorkspace(null)}
               />
             ) : null}
             {projectReferenceOpen ? (
@@ -1900,8 +1986,6 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             {figmaHelpOpen ? (
               <FigmaHelpModal onClose={() => setFigmaHelpOpen(false)} />
             ) : null}
-           <AddSkillDialog open={skillDialogOpen} onClose={() => setSkillDialogOpen(false)} workspaceContext={personalWorkspaceContext} />
-            <AddMcpDialog open={mcpDialogOpen} onClose={() => setMcpDialogOpen(false)} workspaceContext={personalWorkspaceContext} />
             {/* <TemplatePicker
               templates={templateChips}
               activeChipId={activeChipId}
@@ -1939,7 +2023,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
             ) : null}
             <button
               type="button"
-              className={`home-hero__submit od-tooltip${sendAttention ? ' home-hero__attention-sheen' : ''}${submitting ? ' is-sending' : ''}`}
+              className={`primary primary-icon home-hero__submit od-tooltip${sendAttention ? ' home-hero__attention-sheen' : ''}${submitting ? ' is-sending' : ''}`}
               data-testid="home-hero-submit"
               onClick={handleSend}
               onAnimationEnd={() => setSendAttention(false)}
@@ -1955,7 +2039,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
         </ComposerSurfaceFooter>
       </ComposerSurfaceInput>
 
-      {onDesignSystemChange || onPickWorkingDir ? (
+      {onDesignSystemChange || onPickWorkingDir || onChangeDefaultGitBranch ? (
         <div className="home-hero__workdir-row">
 
           {onPickWorkingDir ? (
@@ -1964,6 +2048,11 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               emptyLabel={t('homeWorkingDir.triggerShort')}
               workingDir={workingDir}
               recentDirs={recentDirs}
+              enableProjectSelection
+              placement={taskDraft ? 'up' : 'down'}
+              onOpenNewTeam={onOpenNewTeam}
+              defaultSelectedProject={defaultSelectedProject}
+              onClearProjectSelection={() => onChangeDefaultGitBranch?.(null)}
               onPickDirectory={() => {
                 trackHomeChatComposerClick(analytics.track, {
                   page_name: 'home',
@@ -1989,6 +2078,21 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 onClearWorkingDir?.();
               }}
            />
+        ) : null}
+        {onChangeDefaultGitBranch ? (
+          <GitBranchPicker
+            className="home-hero__git-branch-picker"
+            value={defaultGitBranch}
+            teamId={homeFolderWorkspaceId}
+            isTeamProject={selectedProjectIsTeam}
+            workspaceName={homeFolderWorkspaceName}
+            workspaceContext={selectedProjectContext || workspaceContext}
+            showGitActions={Boolean(defaultGitBranch)}
+            gitWorkspaceReady={false}
+            onPullBranch={onPullDefaultGitBranch}
+            onChange={onChangeDefaultGitBranch}
+            placement={taskDraft ? 'up' : 'down'}
+          />
         ) : null}
         {onDesignSystemChange && onPickWorkingDir ? (
             <span className="home-hero__workdir-divider" aria-hidden />
@@ -2370,45 +2474,6 @@ function promptExampleChipLabel(example: string): string {
 
 function homeFileKey(file: File, index: number): string {
   return `${file.name}-${file.size}-${file.lastModified}-${index}`;
-}
-
-const LIBRARY_MIME_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/svg+xml': 'svg',
-  'image/avif': 'avif',
-  'video/mp4': 'mp4',
-  'video/webm': 'webm',
-  'text/html': 'html',
-  'text/css': 'css',
-  'text/plain': 'txt',
-  'application/json': 'json',
-  'font/woff2': 'woff2',
-  'font/woff': 'woff',
-  'font/ttf': 'ttf',
-  'font/otf': 'otf',
-};
-
-/** Fetch a library asset's bytes and wrap them in a named File for staging. */
-async function fileFromLibraryAsset(asset: LibraryAsset): Promise<File | null> {
-  try {
-    const resp = await fetch(libraryAssetRawUrl(asset.id));
-    if (!resp.ok) return null;
-    const blob = await resp.blob();
-    let name =
-      asset.relPath?.split('/').pop() ||
-      assetTitle(asset).replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) ||
-      `library-${asset.id.slice(0, 8)}`;
-    if (!/\.[a-z0-9]{1,8}$/i.test(name)) {
-      const ext = LIBRARY_MIME_EXT[(blob.type || asset.mime || '').toLowerCase()];
-      if (ext) name = `${name}.${ext}`;
-    }
-    return new File([blob], name, { type: blob.type || asset.mime || 'application/octet-stream' });
-  } catch {
-    return null;
-  }
 }
 
 function isImageFile(file: File): boolean {
@@ -3263,7 +3328,7 @@ function SubTypeChip({
 }) {
   const t = useT();
   return (
-    <button
+    <FilterChip size="compact" selected={isActive}
       type="button"
       className={`home-hero__subtype-chip${isActive ? ' is-active' : ''}`}
       data-sub-chip-id={sub.slug}
@@ -3277,7 +3342,7 @@ function SubTypeChip({
       <span className="home-hero__subtype-chip-label">
         {homeHeroSubChipLabel(sub, t)}
       </span>
-    </button>
+    </FilterChip>
   );
 }
 
@@ -3313,7 +3378,7 @@ function SubTypeRow({
     if (!row || !ghost) return;
     const avail = row.clientWidth;
     if (avail <= 0) return;
-    const gap = 5;
+    const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 4;
     const allWidth = ghost.querySelector<HTMLElement>('[data-measure="all"]')?.offsetWidth ?? 0;
     const moreWidth = ghost.querySelector<HTMLElement>('[data-measure="more"]')?.offsetWidth ?? 0;
     const chipEls = Array.from(ghost.querySelectorAll<HTMLElement>('[data-measure="chip"]'));
@@ -3370,7 +3435,7 @@ function SubTypeRow({
   const overflowChips = subChips.slice(visibleCount);
   const overflowActive = overflowChips.some((sub) => sub.slug === selectedSlug);
   const allChip = (
-    <button
+    <FilterChip size="compact" selected={allActive}
       type="button"
       className={`home-hero__subtype-chip${allActive ? ' is-active' : ''}`}
       data-sub-chip-id="all"
@@ -3381,7 +3446,7 @@ function SubTypeRow({
       aria-selected={allActive}
     >
       <span className="home-hero__subtype-chip-label">{t('common.all')}</span>
-    </button>
+    </FilterChip>
   );
 
   return (
@@ -3404,7 +3469,7 @@ function SubTypeRow({
       ))}
       {overflowChips.length > 0 ? (
         <div className="home-hero__subtype-more" ref={moreRef}>
-          <button
+          <FilterChip size="compact" selected={overflowActive}
             type="button"
             className={`home-hero__subtype-chip home-hero__subtype-more-btn${overflowActive ? ' is-active' : ''}`}
             data-testid="home-hero-subtype-more"
@@ -3415,7 +3480,7 @@ function SubTypeRow({
           >
             <span className="home-hero__subtype-chip-label">{t('homeHero.subTypeMore')}</span>
             <Icon name="chevron-down" size={12} className="home-hero__subtype-chip-icon" />
-          </button>
+          </FilterChip>
           {moreOpen ? (
             <div className="home-hero__subtype-more-menu" role="menu" aria-label={t('homeHero.subTypeMore')}>
               {overflowChips.map((sub) => {
@@ -3449,21 +3514,21 @@ function SubTypeRow({
       {/* Hidden ghost row: always the full set, used only to measure chip
           widths so the visible row can compute how many fit. */}
       <div className="home-hero__subtype-measure" aria-hidden ref={measureRef}>
-        <span className="home-hero__subtype-chip" data-measure="all">
+        <FilterChip size="compact" tabIndex={-1} data-measure="all">
           <span className="home-hero__subtype-chip-label">{t('common.all')}</span>
-        </span>
+        </FilterChip>
         {subChips.map((sub) => (
-          <span key={sub.slug} className="home-hero__subtype-chip" data-measure="chip">
+          <FilterChip size="compact" tabIndex={-1} key={sub.slug} data-measure="chip">
             <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
             <span className="home-hero__subtype-chip-label">
               {homeHeroSubChipLabel(sub, t)}
             </span>
-          </span>
+          </FilterChip>
         ))}
-        <span className="home-hero__subtype-chip home-hero__subtype-more-btn" data-measure="more">
+        <FilterChip size="compact" tabIndex={-1} data-measure="more">
           <span className="home-hero__subtype-chip-label">{t('homeHero.subTypeMore')}</span>
           <Icon name="chevron-down" size={12} className="home-hero__subtype-chip-icon" />
-        </span>
+        </FilterChip>
       </div>
     </div>
   );

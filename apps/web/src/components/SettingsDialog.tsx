@@ -1,10 +1,17 @@
+import { API_KEY_CONSOLE_LINKS } from '../state/apiProtocols';
+import { ModelConnectionCards } from './ModelConnectionCards';
+import { CliConnectionForm } from './CliConnectionForm';
+import { mergeCliConfiguration, updateAgentCliEnvValue } from '../state/cli-configuration';
+export { updateAgentCliEnvValue } from '../state/cli-configuration';
+import cliCardStyles from './SettingsCliCards.module.css';
+import configurationStyles from './SettingsConfiguration.module.css';
+import pageStyles from './SettingsPage.module.css';
 import { applyApiProtocolConfig, currentApiProtocolConfig, defaultApiProtocolConfig, switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 export { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from '../state/apiProtocolConfig';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/LoginGate';
 import { applyLanzAccountConfig, isLanzBaseUrl } from '../state/lanz-account';
-import { Button, VisuallyHidden } from '@open-design/components';
-import styles from './SettingsDialog.module.css';
+import { Button, ConfigurationCard, VisuallyHidden } from '@open-design/components';
 import type {
   AmrWalletSnapshot,
   WorkspaceCollabContext,
@@ -69,12 +76,6 @@ import {
 } from '../utils/visibleAgents';
 import { ExportDiagnosticsRow } from './ExportDiagnosticsButton';
 import { Icon } from './Icon';
-import { defaultAgentModelId, effectiveAgentModelChoice } from './agentModelSelection';
-import {
-  CUSTOM_MODEL_SENTINEL,
-  orderModelOptionsByAvailability,
-  SearchableModelSelect,
-} from './modelOptions';
 import {
   BYOK_PROVIDER_PRESETS,
   DEFAULT_NOTIFICATIONS,
@@ -167,7 +168,7 @@ import { planBadgeTierForWorkspace } from './PlanWordmark';
 import { workspaceUpgradeUrl } from './EntryNavRail';
 import { canShowWorkspaceSettings } from '../collab/settings-access';
 import { ConnectorsBrowser } from './ConnectorsBrowser';
-import { MemoryModelInline } from './MemoryModelInline';
+import { saveConnectionMemoryModel } from './MemoryExecutionPicker';
 import { MemorySection } from './MemorySection';
 import { ByokConnectionTestControl } from './byok/ByokConnectionTestControl';
 import { ByokKeyField } from './byok/ByokKeyField';
@@ -773,40 +774,6 @@ function byokDraftBaseUrlHost(value: string): string | undefined {
   }
 }
 
-const API_KEY_CONSOLE_LINKS: Record<ApiProtocol, { host: string; url: string }> = {
-  anthropic: {
-    host: 'console.anthropic.com',
-    url: 'https://console.anthropic.com/settings/keys',
-  },
-  openai: {
-    host: 'platform.openai.com',
-    url: 'https://platform.openai.com/api-keys',
-  },
-  azure: {
-    host: 'portal.azure.com',
-    url: 'https://portal.azure.com/',
-  },
-  google: {
-    host: 'aistudio.google.com',
-    url: 'https://aistudio.google.com/apikey',
-  },
-  ollama: {
-    host: 'ollama.com',
-    url: 'https://ollama.com/settings/keys',
-  },
-  senseaudio: {
-    host: 'docs.senseaudio.cn',
-    url: 'https://docs.senseaudio.cn',
-  },
-  aihubmix: {
-    host: 'aihubmix.com',
-    url: 'https://aihubmix.com/?aff=JA1e',
-  },
-  bedrock: {
-    host: 'aws.amazon.com',
-    url: 'https://aws.amazon.com/bedrock/',
-  },
-};
 
 const AGENT_SHORT_DESCRIPTIONS: Record<string, string> = {
   claude: 'Anthropic official CLI',
@@ -844,61 +811,6 @@ function displayAgentName(agent: Pick<AgentInfo, 'id' | 'name'>): string {
   return agent.id === 'amr' ? 'HiDesign' : agent.name;
 }
 
-const AGENT_CLI_ENV_FIELDS = [
-  {
-    agentId: 'claude',
-    envKey: 'CLAUDE_CONFIG_DIR',
-    labelKey: 'settings.cliEnvClaudeConfigDir',
-    placeholder: '~/.claude-2',
-  },
-  {
-    agentId: 'claude',
-    envKey: 'ANTHROPIC_BASE_URL',
-    labelKey: 'settings.cliEnvClaudeBaseUrl',
-    placeholder: 'https://your-proxy.example.com',
-  },
-  {
-    agentId: 'claude',
-    envKey: 'ANTHROPIC_API_KEY',
-    labelKey: 'settings.cliEnvClaudeApiKey',
-    placeholder: 'Paste CLI API key',
-    secret: true,
-  },
-  {
-    agentId: 'codex',
-    envKey: 'CODEX_HOME',
-    labelKey: 'settings.cliEnvCodexHome',
-    placeholder: '~/.codex-alt',
-  },
-  {
-    agentId: 'codex',
-    envKey: 'CODEX_BIN',
-    labelKey: 'settings.cliEnvCodexBin',
-    placeholder: '/absolute/path/to/codex',
-  },
-  {
-    agentId: 'codex',
-    envKey: 'OPENAI_BASE_URL',
-    labelKey: 'settings.cliEnvCodexBaseUrl',
-    placeholder: 'https://your-proxy.example.com/v1',
-  },
-  {
-    agentId: 'codex',
-    envKey: 'CODEX_API_KEY',
-    labelKey: 'settings.cliEnvCodexApiKey',
-    labelSuffix: 'CODEX_API_KEY',
-    placeholder: 'Paste CODEX_API_KEY',
-    secret: true,
-  },
-  {
-    agentId: 'codex',
-    envKey: 'OPENAI_API_KEY',
-    labelKey: 'settings.cliEnvCodexApiKey',
-    labelSuffix: 'OPENAI_API_KEY',
-    placeholder: 'Paste OPENAI_API_KEY',
-    secret: true,
-  },
-] as const;
 
 function persistByokProviderConfigDraft(
   config: AppConfig,
@@ -1031,59 +943,6 @@ export function isValidApiBaseUrl(value: string): boolean {
   return Boolean(result.parsed && !result.error);
 }
 
-const AGENT_CLI_AUTH_ENV_KEYS = new Set([
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'CODEX_API_KEY',
-  'OPENAI_API_KEY',
-]);
-const AGENT_CLI_BASE_URL_ENV_KEYS = new Set(['ANTHROPIC_BASE_URL', 'OPENAI_BASE_URL']);
-
-export function updateAgentCliEnvValue(
-  config: AppConfig,
-  agentId: string,
-  envKey: string,
-  rawValue: string,
-): AppConfig {
-  const value = rawValue.trim();
-  const agentCliEnv = { ...(config.agentCliEnv ?? {}) };
-  const agentCliEnvIntent = { ...(config.agentCliEnvIntent ?? {}) };
-  const nextAgentEnv = { ...(agentCliEnv[agentId] ?? {}) };
-  const nextAgentIntent = { ...(agentCliEnvIntent[agentId] ?? {}) };
-  if (value) {
-    nextAgentEnv[envKey] = value;
-  } else {
-    delete nextAgentEnv[envKey];
-  }
-
-  const hasAuthKey = Object.keys(nextAgentEnv).some((key) => AGENT_CLI_AUTH_ENV_KEYS.has(key));
-  if (
-    (AGENT_CLI_AUTH_ENV_KEYS.has(envKey) && value) ||
-    (AGENT_CLI_BASE_URL_ENV_KEYS.has(envKey) && hasAuthKey)
-  ) {
-    nextAgentIntent.apiKeyOverride = true;
-  } else if (AGENT_CLI_AUTH_ENV_KEYS.has(envKey) && !hasAuthKey) {
-    delete nextAgentIntent.apiKeyOverride;
-  }
-
-  if (Object.keys(nextAgentEnv).length > 0) {
-    agentCliEnv[agentId] = nextAgentEnv;
-  } else {
-    delete agentCliEnv[agentId];
-  }
-
-  if (Object.keys(nextAgentEnv).length > 0 && Object.keys(nextAgentIntent).length > 0) {
-    agentCliEnvIntent[agentId] = nextAgentIntent;
-  } else {
-    delete agentCliEnvIntent[agentId];
-  }
-
-  return {
-    ...config,
-    agentCliEnv: Object.keys(agentCliEnv).length > 0 ? agentCliEnv : {},
-    agentCliEnvIntent: Object.keys(agentCliEnvIntent).length > 0 ? agentCliEnvIntent : {},
-  };
-}
 
 const AMR_PROFILE_AGENT_ID = 'amr';
 const AMR_PROFILE_ENV_KEY = 'OPEN_DESIGN_AMR_PROFILE';
@@ -1289,7 +1148,7 @@ export function SettingsDialog({
   initialSection = 'general',
   initialHighlight = null,
   persistedProjectWorkspaceId = null,
-  onPersist,
+  onPersist: persistConfiguration,
   onPersistComposioKey,
   composioConfigLoading = false,
  onClose,
@@ -1305,6 +1164,24 @@ export function SettingsDialog({
   onProviderModelsCacheChange,
   onDraftChange,
 }: Props) {
+  const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const committedCliCardsRef = useRef<Record<string, AppConfig>>({});
+  // Serialize manual and automatic saves. Older queued autosave snapshots must
+  // never restore a CLI card's previous values after its explicit Save succeeds.
+  const persistSettings = useCallback((next: AppConfig, options?: Parameters<Props['onPersist']>[1], cliId?: string) => {
+    const pending = persistQueueRef.current.catch(() => undefined).then(async () => {
+      let payload = next;
+      for (const [id, saved] of Object.entries(committedCliCardsRef.current)) {
+        if (id !== cliId) payload = mergeCliConfiguration(payload, saved, id);
+      }
+      await persistConfiguration({ ...payload, mode: initial.mode, agentId: initial.agentId,
+        executionSelection: initial.executionSelection }, options);
+      if (cliId) committedCliCardsRef.current[cliId] = payload;
+    });
+    persistQueueRef.current = pending;
+    return pending;
+  }, [persistConfiguration, initial.mode, initial.agentId, initial.executionSelection]);
+  const onPersist = useCallback<Props['onPersist']>((next, options) => persistSettings(next, options), [persistSettings]);
   const { t, locale, setLocale } = useI18n();
   const { lanzAccount } = useAuth();
   const analytics = useAnalytics();
@@ -1319,6 +1196,10 @@ export function SettingsDialog({
     ? restorePendingByokProviderDraft(normalizedInitialConfig)
     : normalizedInitialConfig;
   const [cfg, setCfg] = useState<AppConfig>(() => initialFormConfig);
+  const [cliDraft, setCliDraft] = useState<{ agentId: string; config: AppConfig; memoryModel?: string | null } | null>(null);
+  const [cliSaving, setCliSaving] = useState(false);
+  const [cliSaveError, setCliSaveError] = useState('');
+  const [executionTab, setExecutionTab] = useState<ExecMode>(initial.mode);
   const [maxTokensInput, setMaxTokensInput] = useState(
     initialFormConfig.maxTokens == null ? '' : String(initialFormConfig.maxTokens),
   );
@@ -1332,8 +1213,8 @@ export function SettingsDialog({
   });
 
   useEffect(() => {
-    onDraftChange?.(cfg);
-  }, [cfg, onDraftChange]);
+    onDraftChange?.({ ...cfg, mode: initial.mode, agentId: initial.agentId, executionSelection: initial.executionSelection });
+  }, [cfg, onDraftChange, initial.mode, initial.agentId, initial.executionSelection]);
 
   // settings_view — fire on dialog open and on every section switch so the
   // configuration funnel can see which section the user spent time in.
@@ -1482,6 +1363,7 @@ export function SettingsDialog({
   const [dshSetup, setDshSetup] = useState<{ busy: boolean; error: string | null } | null>(null);
   const [agentRescanNotice, setAgentRescanNotice] =
     useState<RescanNotice | null>(null);
+  const [agentTestTargetId, setAgentTestTargetId] = useState<string | null>(null);
   const [agentTestState, setAgentTestState] = useState<TestState>({
     status: 'idle',
   });
@@ -1676,9 +1558,6 @@ export function SettingsDialog({
   // deliberate choice, even when that choice equals the provider preset id.
   const apiModelUserSelectedRef = useRef(false);
   const [apiModelCustomEditing, setApiModelCustomEditing] = useState(false);
-  const [agentCustomModelIds, setAgentCustomModelIds] = useState<
-    ReadonlySet<string>
-  >(() => new Set());
   const [aboutUpdaterModel, setAboutUpdaterModel] = useState<UpdaterModel>(() => deriveUpdaterModel(null));
   const [aboutUpdateActionBusy, setAboutUpdateActionBusy] = useState(false);
   const [aboutUpdateQuitFailed, setAboutUpdateQuitFailed] = useState(false);
@@ -1883,20 +1762,19 @@ export function SettingsDialog({
       ?? selectedMemoryChatAgent?.models?.[0]?.id
       ?? null
     : null;
-  const agentChoiceForTest =
-    cfg.mode === 'daemon' && cfg.agentId
-      ? cfg.agentModels?.[cfg.agentId]
-      : null;
+  const cliTestConfig = cliDraft?.config ?? cfg;
+  const cliTestAgentId = cliDraft?.agentId ?? cfg.agentId;
+  const agentChoiceForTest = cliTestAgentId ? cliTestConfig.agentModels?.[cliTestAgentId] : null;
   useEffect(() => {
     agentTestRevisionRef.current += 1;
     setAgentTestState((state) =>
       state.status === 'running' ? state : { status: 'idle' },
     );
   }, [
-    cfg.agentId,
+    cliTestAgentId,
     agentChoiceForTest?.model,
     agentChoiceForTest?.reasoning,
-    cfg.agentCliEnv,
+    cliTestConfig.agentCliEnv,
   ]);
   // Rescan notices are list-level feedback for a one-shot action and
   // shouldn't linger in the content stream. After 6s, fade them out so
@@ -1965,24 +1843,19 @@ export function SettingsDialog({
   );
 
   const setMode = (mode: ExecMode) => {
-    setCfg((c) => {
-      const modeBefore = executionModeToTracking(c.mode);
-      const modeAfter = executionModeToTracking(mode);
-      if (modeBefore !== modeAfter) {
-        trackSettingsExecutionModeTabClick(analytics.track, {
-          page_name: 'settings',
-          area: 'configure_execution_mode',
-          element: 'execution_mode_tab',
-          action: 'switch_execution_mode',
-          mode_before: modeBefore,
-          mode_after: modeAfter,
-        });
-      }
-      if (mode === 'api' && c.mode !== 'api') {
-        return restorePendingByokProviderDraft({ ...c, mode });
-      }
-      return { ...c, mode };
-    });
+    const modeBefore = executionModeToTracking(executionTab);
+    const modeAfter = executionModeToTracking(mode);
+    if (modeBefore !== modeAfter) {
+      trackSettingsExecutionModeTabClick(analytics.track, {
+        page_name: 'settings',
+        area: 'configure_execution_mode',
+        element: 'execution_mode_tab',
+        action: 'switch_execution_mode',
+        mode_before: modeBefore,
+        mode_after: modeAfter,
+      });
+    }
+    setExecutionTab(mode);
   };
   const setByokProvider = (provider: ByokProviderPreset) => {
     const currentDraftKey = byokProviderKeyForConfig(cfg);
@@ -2143,8 +2016,9 @@ export function SettingsDialog({
         (agent) => agent.id === 'deepseek-harness' && agent.available,
       );
       if (!installed) throw new Error(t('settings.dshSetupRequired'));
-      setCfg((current) => ({ ...current, agentId: installed.id, mode: 'daemon' }));
+      setCliDraft({ agentId: installed.id, config: cfg });
       setDshSetup(null);
+      setAgentTestTargetId(installed.id);
       setAgentTestState({ status: 'running' });
       const choice = cfg.agentModels?.[installed.id] ?? {};
       const result = await testAgent({
@@ -2287,16 +2161,18 @@ export function SettingsDialog({
     };
   }, [amrCardSignedIn]);
 
-  const handleTestAgent = async () => {
+  const handleTestAgent = async (agent: AgentInfo) => {
     if (agentTestState.status === 'running') {
       return;
     }
-    const selected = agents.find((a) => a.id === cfg.agentId && a.available);
+    const selected = agents.find((a) => a.id === agent.id && a.available);
     if (!selected) return;
-    const choice = cfg.agentModels?.[selected.id] ?? {};
+    const testConfig = cliDraft?.agentId === selected.id ? cliDraft.config : cfg;
+    const choice = testConfig.agentModels?.[selected.id] ?? {};
     const controller = new AbortController();
     const revision = agentTestRevisionRef.current;
     agentTestAbortRef.current = controller;
+    setAgentTestTargetId(selected.id);
     setAgentTestState({ status: 'running' });
     const startedAt = performance.now();
     const cliProviderId = agentIdToTracking(selected.id);
@@ -2312,7 +2188,7 @@ export function SettingsDialog({
           model: choice.model || undefined,
           reasoning: choice.reasoning || undefined,
           serviceTier: choice.serviceTier || undefined,
-          agentCliEnv: cfg.agentCliEnv ?? {},
+          agentCliEnv: testConfig.agentCliEnv ?? {},
         },
         controller.signal,
       );
@@ -2761,13 +2637,15 @@ export function SettingsDialog({
   };
 
   const applyCodexDetectedPath = (detectedPath: string) => {
-    setCfg((c) => updateAgentCliEnvValue(c, 'codex', 'CODEX_BIN', detectedPath));
+    setCliDraft(current => ({
+      ...(current?.agentId === 'codex' ? current : { agentId: 'codex' }),
+      config: updateAgentCliEnvValue(current?.agentId === 'codex' ? current.config : cfg, 'codex', 'CODEX_BIN', detectedPath),
+    }));
     setAgentTestState({ status: 'idle' });
   };
 
   const clearCodexCustomPath = () => {
-    setCfg((c) => updateAgentCliEnvValue(c, 'codex', 'CODEX_BIN', ''));
-    setAgentTestState({ status: 'idle' });
+    applyCodexDetectedPath('');
   };
 
   const apiProtocol = cfg.apiProtocol ?? 'anthropic';
@@ -3377,7 +3255,7 @@ export function SettingsDialog({
   // Populate the model list for a complete saved configuration. Connectivity
   // tests are initiated only by the Test button.
   useEffect(() => {
-    if (cfg.mode !== 'api' || visualStabilityMode) return;
+    if (cfg.mode !== 'api' || cfg.executionSelection?.kind === 'api' || visualStabilityMode) return;
     if (!providerModelDiscoverySupported || apiProtocol === 'aihubmix') return;
     if (byokFirstPartyBaseUrl?.hostTypo) return;
     if (blockingByokDraftIssues(isLanzProvider ? byokModelFetchDraftValidation : byokDraftValidation).length > 0) return;
@@ -3587,292 +3465,39 @@ export function SettingsDialog({
     (agent) => !agent.available && !deepSeekHarnessNeedsSetup(agent),
   );
   const initialAgentScanRunning = agentsLoading && agents.length === 0;
-  const agentModelOptionLabel = (
-    model: ProviderModelOption | undefined,
-    fallback: string,
-  ) => {
-    if (!model) return fallback;
-    if (model.id === 'default') return t('settings.modelUsesCliDefault');
-    const label = model.label?.trim();
-    const id = model.id.trim();
-    if (label && label !== id) {
-      return label.toLowerCase().includes(id.toLowerCase())
-        ? label
-        : `${label} (${id})`;
-    }
-    return label || id;
+
+  const openCliConfiguration = (agent: AgentInfo) => {
+    if (cliSaving) return;
+    setCliSaveError('');
+    setAgentTestState({ status: 'idle' });
+    setCliDraft({ agentId: agent.id, config: cfg });
   };
-  const agentModelSummary = (agent: AgentInfo) => {
-    if (!Array.isArray(agent.models) || agent.models.length === 0) return null;
-    const choice = effectiveAgentModelChoice(agent, cfg.agentModels?.[agent.id]) ?? cfg.agentModels?.[agent.id] ?? {};
-    const modelValue = choice.model ?? defaultAgentModelId(agent) ?? '';
-    if (!modelValue) return t('settings.modelCustom');
-    return agentModelOptionLabel(
-      agent.models.find((m) => m.id === modelValue),
-      modelValue,
-    );
+  const saveCliConfiguration = async () => {
+    if (!cliDraft || cliSaving) return;
+    const draft = cliDraft;
+    setCliSaving(true); setCliSaveError('');
+    try {
+      const next = mergeCliConfiguration(autosaveLatestRef.current, draft.config, draft.agentId);
+      await persistSettings(next, {}, draft.agentId);
+      // General settings retain autosave, but CLI fields only enter that
+      // committed state after the card's explicit save has completed.
+      setCfg(current => mergeCliConfiguration(current, draft.config, draft.agentId));
+      autosaveLastSavedRef.current = mergeCliConfiguration(autosaveLastSavedRef.current, draft.config, draft.agentId);
+      if (draft.memoryModel !== undefined) await saveConnectionMemoryModel('cli', draft.agentId, draft.memoryModel);
+      setCliDraft(null);
+      void Promise.resolve(onRefreshAgents()).catch(() => undefined);
+    } catch (error) {
+      setCliSaveError(error instanceof Error ? error.message : t('modelConnections.saveFailed'));
+    } finally { setCliSaving(false); }
   };
-  const renderAgentModelConfig = (selected: AgentInfo) => {
-    const hasModels =
-      Array.isArray(selected.models) && selected.models.length > 0;
-    const configuredModelId =
-      cfg.agentModels?.[selected.id]?.model ?? defaultAgentModelId(selected);
-    const modelReasoningOptions = selected.models?.find(
-      (model) => model.id === configuredModelId,
-    )?.reasoningOptions;
-    const activeReasoningOptions = modelReasoningOptions ?? selected.reasoningOptions;
-    const hasReasoning =
-      Array.isArray(activeReasoningOptions) &&
-      activeReasoningOptions.length > 0;
-    // AMR's live catalog only lands a beat after sign-in. While the user is
-    // signed in but the model list hasn't arrived yet, show the picker in a
-    // loading state instead of hiding it — so the dropdown appears at sign-in
-    // and simply fills in, rather than popping in seconds later.
-    if (selected.id === 'amr' && !hasModels && amrCardSignedIn) {
-      return (
-        <div className="agent-card-config">
-          <label className="field">
-            <span className="field-label">
-              {t('settings.modelPicker')}
-              <span
-                className="agent-model-source-badge live"
-                aria-hidden="true"
-              >
-                {t('settings.modelSourceLive')}
-              </span>
-            </span>
-            <div className="agent-model-select-wrap">
-              <div
-                className="settings-model-select agent-model-select-loading"
-                role="status"
-                aria-busy="true"
-                data-testid={`settings-agent-model-loading-${selected.id}`}
-              >
-                <Icon name="spinner" size={13} className="icon-spin" />
-                <span>{t('common.loading')}</span>
-              </div>
-            </div>
-          </label>
-        </div>
-      );
-    }
-    if (!hasModels && !hasReasoning) return null;
-    const choice = cfg.agentModels?.[selected.id] ?? {};
-    const effectiveChoice = effectiveAgentModelChoice(selected, choice) ?? choice;
-    const modelsForSelect = (
-      selected.id === 'amr' && selected.models
-        ? orderModelOptionsByAvailability(selected.models)
-        : selected.models
-    )?.map((model) =>
-      model.id === 'default'
-        ? { ...model, label: t('settings.modelUsesCliDefault') }
-        : model,
-    );
-    const knownModelIds = selected.models?.map((m) => m.id) ?? [];
-    // Adapters opt out via `supportsCustomModel: false` on their
-    // RuntimeAgentDef when their CLI has no `--model` flag (Antigravity,
-    // upstream issue #35) or when free-text ids silently fail at spawn
-    // (AMR routes through ACP `session/set_model` and validates against
-    // a live catalog). Undefined === allow, matching today's UX.
-    const allowCustomModel = selected.supportsCustomModel !== false;
-    const explicitCustomMode = agentCustomModelIds.has(selected.id);
-    const configuredModel =
-      typeof effectiveChoice.model === 'string' && effectiveChoice.model
-        ? effectiveChoice.model
-        : null;
-    const customModelDraft =
-      explicitCustomMode && typeof choice.model === 'string'
-        ? choice.model
-        : null;
-    const setChoice = (
-      next: { model?: string; reasoning?: string; serviceTier?: string },
-    ) => {
-      setCfg((c) => {
-        const prev = c.agentModels?.[selected.id] ?? {};
-        const merged = { ...prev, ...next };
-        if (
-          Object.prototype.hasOwnProperty.call(next, 'serviceTier') &&
-          next.serviceTier === undefined
-        ) {
-          delete merged.serviceTier;
-        }
-        return {
-          ...c,
-          agentModels: {
-            ...(c.agentModels ?? {}),
-            [selected.id]: merged,
-          },
-        };
-      });
-    };
-    const fallbackModelValue =
-      selected.id === 'amr' &&
-      configuredModel &&
-      !knownModelIds.includes(configuredModel)
-        ? defaultAgentModelId(selected) ?? ''
-        : configuredModel ?? defaultAgentModelId(selected) ?? '';
-    const modelValue = customModelDraft ?? fallbackModelValue;
-    const reasoningValue =
-      activeReasoningOptions?.some((option) => option.id === effectiveChoice.reasoning)
-        ? effectiveChoice.reasoning!
-        : activeReasoningOptions?.find((option) => option.default)?.id ??
-          activeReasoningOptions?.[0]?.id ?? '';
-    const customActive =
-      allowCustomModel &&
-      hasModels &&
-      shouldShowCustomModelInput(
-        modelValue,
-        knownModelIds,
-        explicitCustomMode,
-      );
-    const selectValue = customActive
-      ? CUSTOM_MODEL_SENTINEL
-      : modelValue;
-    const modelSource = selected.modelsSource ?? 'fallback';
-    const modelSourceLabel =
-      modelSource === 'live'
-        ? t('settings.modelSourceLive')
-        : t('settings.modelSourceFallback');
-    return (
-      <div className="agent-card-config">
-        {hasModels ? (
-          <>
-            <label className="field">
-              <span className="field-label">
-                {t('settings.modelPicker')}
-                <span
-                  className={`agent-model-source-badge ${modelSource}`}
-                  aria-hidden="true"
-                >
-                  {modelSourceLabel}
-                </span>
-              </span>
-              <div className="agent-model-select-wrap">
-                <SearchableModelSelect
-                  className="inline-switcher__select settings-model-select"
-                  popoverClassName="settings-model-popover"
-                  value={selectValue}
-                  aria-label={t('settings.modelPicker')}
-                  searchPlaceholder={t('designs.searchPlaceholder')}
-                  searchInputTestId={`settings-agent-model-search-${selected.id}`}
-                  popoverTestId={`settings-agent-model-popover-${selected.id}`}
-                  minSearchableOptions={5}
-                  popoverMinWidth={340}
-                  // Only AMR's catalog genuinely spans multiple model
-                  // vendors — every other agent's model list is one
-                  // provider's own raw ids, which the company heuristic
-                  // would otherwise split into misleading fake "companies".
-                  groupByCompany={selected.id === 'amr'}
-                  models={modelsForSelect!}
-                  onChange={(nextValue) => {
-                    if (nextValue === CUSTOM_MODEL_SENTINEL) {
-                      setAgentCustomModelIds((prev) => {
-                        const next = new Set(prev);
-                        next.add(selected.id);
-                        return next;
-                      });
-                      setChoice({ model: '', serviceTier: undefined });
-                    } else {
-                      setAgentCustomModelIds((prev) => {
-                        if (!prev.has(selected.id)) return prev;
-                        const next = new Set(prev);
-                        next.delete(selected.id);
-                        return next;
-                      });
-                      const nextModelOption = selected.models?.find((m) => m.id === nextValue);
-                      const nextServiceTierOptions =
-                        nextModelOption?.serviceTierOptions ?? [];
-                      setChoice({
-                        model: nextValue,
-                        serviceTier: nextServiceTierOptions.some(
-                          (tier) => tier.id === choice.serviceTier,
-                        )
-                          ? choice.serviceTier
-                          : undefined,
-                      });
-                    }
-                  }}
-                  additionalOptions={
-                    allowCustomModel
-                      ? [
-                          {
-                            value: CUSTOM_MODEL_SENTINEL,
-                            label: t('settings.modelCustom'),
-                          },
-                        ]
-                      : undefined
-                  }
-                  disabledOptionHint={
-                    selected.id === 'amr'
-                      ? (option) =>
-                          option.enabled === false
-                            ? t('settings.amrModelUpgradeHint')
-                            : null
-                      : undefined
-                  }
-                  onDisabledOptionUpgrade={
-                    selected.id === 'amr' &&
-                    !workspaceContextLoading &&
-                    (!workspaceContext ||
-                      workspaceContext.permissions?.canManageBilling === true)
-                      ? () => {
-                          const upgradeUrl = amrUpgradeUrl(amrCardStatus?.profile);
-                          if (!upgradeUrl) return;
-                          void openExternalUrl(
-                            attributedAmrSettingsUrl(upgradeUrl, 'settings_amr_upgrade'),
-                          );
-                        }
-                      : undefined
-                  }
-                />
-              </div>
-            </label>
-          </>
-        ) : null}
-        {customActive ? (
-          <label className="field">
-            <span className="field-label">
-              {t('settings.modelCustomLabel')}
-            </span>
-            <input
-              type="text"
-              value={modelValue}
-              placeholder={t('settings.modelCustomPlaceholder')}
-              onChange={(e) =>
-                setChoice({ model: e.target.value.trim(), serviceTier: undefined })
-              }
-            />
-          </label>
-        ) : null}
-        {hasReasoning ? (
-          <label className="field">
-            <span className="field-label">
-              {t('settings.reasoningPicker')}
-            </span>
-            <div className="agent-model-select-wrap">
-              <select
-                value={reasoningValue}
-                onChange={(e) =>
-                  setChoice({ reasoning: e.target.value })
-                }
-              >
-                {activeReasoningOptions!.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label}
-                  </option>
-                ))}
-              </select>
-              <Icon
-                name="chevron-down"
-                size={12}
-                className="agent-model-select-chevron"
-              />
-            </div>
-          </label>
-        ) : null}
-      </div>
-    );
-  };
+  const renderCliConfiguration = (agent: AgentInfo) => cliDraft?.agentId === agent.id ? (
+    <CliConnectionForm key={agent.id} agent={agent} value={cliDraft.config} memoryModel={cliDraft.memoryModel}
+      onChange={update => setCliDraft(current => current ? { ...current,
+        config: typeof update === 'function' ? update(current.config) : update } : current)}
+      onMemoryChange={memoryModel => setCliDraft(current => current ? { ...current, memoryModel } : current)}
+      saving={cliSaving} error={cliSaveError} onSave={() => void saveCliConfiguration()}
+      onCancel={() => { setCliDraft(null); setCliSaveError(''); }} />
+  ) : null;
 
   const settingsSidebarToggleLabel = settingsSidebarCollapsed
     ? 'Expand settings sidebar'
@@ -4057,17 +3682,7 @@ export function SettingsDialog({
                 <small>{t('settings.memoryHint')}</small>
               </span>
             </button>
-            <button
-              type="button"
-              className={`settings-nav-item${activeSection === 'media' ? ' active' : ''}`}
-              onClick={() => setActiveSection('media')}
-            >
-              <Icon name="image" size={18} />
-              <span>
-                <strong>{t('settings.mediaProviders')}</strong>
-                <small>Image / video / audio</small>
-              </span>
-            </button>
+            {/* Media provider configuration is temporarily hidden from navigation. */}
             {/* HiDesign MCP nav item hidden — kept for future re-enable.
             <button
               type="button"
@@ -4104,7 +3719,7 @@ export function SettingsDialog({
               </span>
             </button>
           </aside>
-          <div className="settings-content" ref={settingsContentRef}>
+          <div className={pageMode ? `settings-content ${pageStyles.contentFrame}` : 'settings-content'} ref={settingsContentRef}>
           {activeSection === 'execution' ? (
             <>
               {/* Sticky shell: the 本机 CLI / API 提供商 switch stays pinned
@@ -4122,10 +3737,10 @@ export function SettingsDialog({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={cfg.mode === 'daemon'}
+                  aria-selected={executionTab === 'daemon'}
                   className={
                     'seg-btn seg-btn--inline' +
-                    (cfg.mode === 'daemon' ? ' active' : '')
+                    (executionTab === 'daemon' ? ' active' : '')
                   }
                   disabled={!daemonLive}
                   onClick={() => setMode('daemon')}
@@ -4137,9 +3752,6 @@ export function SettingsDialog({
                 >
                   <span className="seg-title">
                     {t('settings.localCli')}
-                    {cfg.mode === 'daemon' ? (
-                      <span className={styles.currentMode}>{t('settings.modeInUse')}</span>
-                    ) : null}
                   </span>
                   <span className="seg-meta">
                     {daemonLive
@@ -4150,24 +3762,21 @@ export function SettingsDialog({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={cfg.mode === 'api'}
+                  aria-selected={executionTab === 'api'}
                   className={
                     'seg-btn seg-btn--inline' +
-                    (cfg.mode === 'api' ? ' active' : '')
+                    (executionTab === 'api' ? ' active' : '')
                   }
                   onClick={() => setMode('api')}
                 >
                   <span className="seg-title">
                     {t('settings.modeApiMeta')}
-                    {cfg.mode === 'api' ? (
-                      <span className={styles.currentMode}>{t('settings.modeInUse')}</span>
-                    ) : null}
                   </span>
                   <span className="seg-meta">{t('settings.modeApi')}</span>
                 </button>
               </div>
               </div>
-              {cfg.mode === 'daemon' && !amrCardSignedIn && visibleAgents.some((a) => a.id === 'amr') ? (
+              {executionTab === 'daemon' && !amrCardSignedIn && visibleAgents.some((a) => a.id === 'amr') ? (
                 // Only prompt to sign into HiDesign Cloud when NOT already
                 // signed in — the AMR/vela session IS the cloud identity (one
                 // session drives both), so a logged-in user has nothing to do
@@ -4198,59 +3807,7 @@ export function SettingsDialog({
                   />
                 </div>
               ) : null}
-              {cfg.mode === 'api' ? (
-                <div
-                  className="protocol-chips protocol-chips--providers"
-                  role="tablist"
-                  aria-label={t('settings.protocolAria')}
-                >
-                  <div className="protocol-chip-group protocol-chip-group--providers">
-                    <div className="protocol-chip-group-options">
-                      {byokProviderOptions.map((provider) => {
-                        const active = selectedByokProvider?.id === provider.id;
-                        const configured = byokProviderConfigured(provider);
-                        const statusLabel = configured
-                          ? t('settings.mediaProviderConfigured')
-                          : t('settings.mediaProviderUnset');
-                        return (
-                          <button
-                            key={provider.id}
-                            type="button"
-                            role="tab"
-                            aria-selected={active}
-                            aria-label={provider.title}
-                            className={'protocol-chip protocol-chip--provider' + (active ? ' active' : '')}
-                            title={`${provider.title} - ${statusLabel}`}
-                            onClick={() => {
-                              const byokProviderId = byokProtocolToTracking(provider.protocol);
-                              if (byokProviderId) {
-                                trackSettingsByokProviderOptionClick(analytics.track, {
-                                  page_name: 'settings',
-                                  area: 'configure_execution_mode_byok',
-                                  element: 'byok_provider_option',
-                                  action: 'select_byok_provider',
-                                  provider_id: byokProviderId,
-                                  is_selected: active,
-                                });
-                              }
-                              if (!active) {
-                                setByokProvider(provider);
-                              }
-                            }}
-                          >
-                            <span
-                              className={`protocol-chip-status${configured ? ' is-configured' : ' is-unset'}`}
-                              aria-hidden
-                            />
-                            <span>{provider.title}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-          {cfg.mode === 'daemon' ? (
+          {executionTab === 'daemon' ? (
             <section className="settings-section">
               <div className="section-head">
                 <div>
@@ -4306,43 +3863,38 @@ export function SettingsDialog({
                               : t('settings.rescanFailed')}
                           </span>
                         ) : null}
-                        <button
-                          type="button"
-                          className={
-                            'ghost icon-btn settings-rescan-btn agent-group-rescan-btn' +
-                            (agentRescanRunning ? ' loading' : '')
-                          }
+                        <Button
+                          className={configurationStyles.actionButton}
                           onClick={() => void handleRefreshAgents()}
                           disabled={agentRescanRunning}
                           title={t('settings.rescanTitle')}
                         >
-                          {agentRescanRunning ? (
-                            <>
-                              <Icon
-                                name="spinner"
-                                size={13}
-                                className="icon-spin"
-                              />
-                              <span>{t('settings.rescanRunning')}</span>
-                            </>
-                          ) : (
-                            t('settings.rescan')
+                          <Icon
+                            name={agentRescanRunning ? 'spinner' : 'refresh'}
+                            size={14}
+                            className={
+                              agentRescanRunning ? 'icon-spin' : undefined
+                            }
+                          />
+                          {t(
+                            agentRescanRunning
+                              ? 'settings.rescanRunning'
+                              : 'settings.rescanButton',
                           )}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                     {installedAgents.length > 0 ? (
                       <div className="agent-grid agent-grid-installed">
                         {installedAgents.map((a) => {
                           const needsSetup = deepSeekHarnessNeedsSetup(a);
-                          const active = !needsSetup && cfg.agentId === a.id;
+                          const active = cliDraft?.agentId === a.id;
                           const running =
-                            active && agentTestState.status === 'running';
+                            agentTestTargetId === a.id && agentTestState.status === 'running';
                           const isAmrAgent = a.id === 'amr';
                           const description = AGENT_SHORT_DESCRIPTIONS[a.id];
                           const agentName = displayAgentName(a);
                           const diagnosticHandlers = diagnosticHandlersForAgent(a);
-                          const modelSummary = agentModelSummary(a);
                           const amrBenefits = [
                             t('settings.amrBenefitOfficial'),
                             t('settings.amrBenefitManyModels'),
@@ -4453,12 +4005,12 @@ export function SettingsDialog({
                             !amrCardSignedIn &&
                             amrCardStatus?.loginInFlight === true;
                           const cardEl = (
-                            <div
+                            <ConfigurationCard
                               key={a.id}
                               ref={isAmrAgent ? amrCardRef : undefined}
                               data-testid={`settings-agent-card-${a.id}`}
                               className={
-                                'agent-card agent-card-installed' +
+                                `agent-card agent-card-installed ${cliCardStyles.card}` +
                                 (active ? ' active' : '') +
                                 (needsSetup ? ' agent-card-needs-setup' : '') +
                                 (amrHighlighted ? ' agent-card--amr-highlight' : '')
@@ -4473,37 +4025,7 @@ export function SettingsDialog({
                               }}
                             >
                               <div className="agent-card-main">
-                                <button
-                                  type="button"
-                                  className="agent-card-select"
-                                  data-testid={`settings-agent-select-${a.id}`}
-                                  onClick={() => {
-                                    trackSettingsLocalCliClick(analytics.track, {
-                                      page_name: 'settings',
-                                      area: 'configure_execution_mode_local_cli',
-                                      element: 'cli_provider',
-                                      cli_provider_id: agentIdToTracking(a.id),
-                                      install_status: 'installed',
-                                    });
-                                    if (needsSetup) {
-                                      setDshSetup({ busy: false, error: null });
-                                      return;
-                                    }
-                                    if (isAmrAgent) {
-                                      recordAmrEntry(
-                                        analytics.track,
-                                        'settings_amr_agent_card',
-                                        new Date(),
-                                        {
-                                          metricsConsent:
-                                            cfg.telemetry?.metrics === true,
-                                        },
-                                      );
-                                    }
-                                    setCfg((c) => ({ ...c, agentId: a.id }));
-                                  }}
-                                  aria-pressed={active}
-                                  >
+                                <div className={cliCardStyles.identity}>
                                     <AgentIcon id={a.id} size={32} />
                                     <div className="agent-card-body">
                                       <div
@@ -4531,18 +4053,6 @@ export function SettingsDialog({
                                               </span>
                                             ))}
                                           </span>
-                                        ) : description ? (
-                                          <>
-                                            <span
-                                              className="agent-card-name-divider"
-                                              aria-hidden="true"
-                                            >
-                                              ·
-                                            </span>
-                                            <span className="agent-card-tagline">
-                                              {description}
-                                            </span>
-                                          </>
                                         ) : null}
                                         {isAmrAgent && amrCardPlanLabel ? (
                                           <VisuallyHidden>
@@ -4550,15 +4060,15 @@ export function SettingsDialog({
                                           </VisuallyHidden>
                                         ) : null}
                                       </div>
-                                      {needsSetup ? (
+                                      {description || needsSetup || metaLabel ? (
                                         <div className="agent-card-meta">
-                                          <span>{t('settings.dshSetupRequired')}</span>
-                                        </div>
-                                      ) : metaLabel ? (
-                                        <div className="agent-card-meta">
-                                          <span title={metaTitle}>
-                                            {metaLabel}
-                                          </span>
+                                          {description ? <span>{description}</span> : null}
+                                          {description && (needsSetup || metaLabel) ? ' · ' : null}
+                                          {needsSetup ? (
+                                            <span>{t('settings.dshSetupRequired')}</span>
+                                          ) : metaLabel ? (
+                                            <span title={metaTitle}>{metaLabel}</span>
+                                          ) : null}
                                         </div>
                                       ) : null}
                                       {amrCardEmail ? (
@@ -4606,14 +4116,8 @@ export function SettingsDialog({
                                           ) : null}
                                         </div>
                                       ) : null}
-                                      {!active && modelSummary ? (
-                                        <div className="agent-card-model-summary">
-                                          <span>{t('settings.modelPicker')}</span>
-                                          <strong>{modelSummary}</strong>
-                                        </div>
-                                      ) : null}
                                   </div>
-                                </button>
+                                </div>
                                 {isAmrAgent ? (
                                   active && amrCardStatusReady ? (
                                     <span
@@ -4645,7 +4149,7 @@ export function SettingsDialog({
                                       {amrCardCanUpgrade ? (
                                         <button
                                           type="button"
-                                          className="agent-card-amr-upgrade"
+                                          className="primary agent-card-amr-upgrade"
                                           data-testid="settings-agent-card-amr-upgrade"
                                           onClick={() => {
                                             const upgradeUrl = amrUpgradeUrl(
@@ -4697,15 +4201,17 @@ export function SettingsDialog({
                                     />
                                   )
                                 ) : null}
-                                {active && !isAmrAgent ? (
-                                  <button
-                                    type="button"
-                                    className={
-                                      'ghost icon-btn settings-test-btn agent-card-test-btn' +
-                                      (running ? ' loading' : '')
-                                    }
-                                    onClick={() => void handleTestAgent()}
-                                    disabled={running}
+                                <div className={cliCardStyles.controls}>
+                                <Button className={cliCardStyles.configure} disabled={cliSaving || active}
+                                  data-testid={`settings-agent-configure-${a.id}`} aria-expanded={active}
+                                  onClick={() => openCliConfiguration(a)}>{t('modelConnections.configure')}</Button>
+                                {needsSetup && <Button onClick={() => setDshSetup({ busy: false, error: null })}>{t('settings.dshSetupRequired')}</Button>}
+                                {!isAmrAgent ? (
+                                  <Button
+                                    className={cliCardStyles.configure}
+                                    data-testid={`settings-agent-test-${a.id}`}
+                                    onClick={() => void handleTestAgent(a)}
+                                    disabled={agentTestState.status === 'running' || cliSaving}
                                     title={t('settings.testTitle')}
                                   >
                                     {running ? (
@@ -4720,8 +4226,9 @@ export function SettingsDialog({
                                     ) : (
                                       t('settings.test')
                                     )}
-                                  </button>
+                                  </Button>
                                 ) : null}
+                                </div>
                               </div>
                               {/* Diagnostics belong to the expanded card only:
                                   collapsed cards all present the same compact
@@ -4736,10 +4243,10 @@ export function SettingsDialog({
                                     />
                                   ))
                                 : null}
-                              {active ? renderAgentModelConfig(a) : null}
-                            </div>
+                              {renderCliConfiguration(a)}
+                            </ConfigurationCard>
                           );
-                          if (active && agentTestState.status !== 'idle') {
+                          if (agentTestTargetId === a.id && agentTestState.status !== 'idle') {
                             const resultRow = (
                               <div
                                 key={`${a.id}__test-result`}
@@ -4747,7 +4254,7 @@ export function SettingsDialog({
                               >
                                 {agentTestState.status === 'running' ? (
                                   <p
-                                    className="settings-test-status running"
+                                    className={`settings-test-status running ${cliCardStyles.testResult}`}
                                     role="status"
                                     aria-live="polite"
                                   >
@@ -4755,10 +4262,11 @@ export function SettingsDialog({
                                   </p>
                                 ) : (
                                   <>
-                                    <p
+                                    <div
                                       className={
                                         'settings-test-status ' +
-                                        testStatusVariant(agentTestState.result)
+                                        testStatusVariant(agentTestState.result) +
+                                        ' ' + cliCardStyles.testResult
                                       }
                                       role={
                                         agentTestState.result.ok
@@ -4766,26 +4274,23 @@ export function SettingsDialog({
                                           : 'alert'
                                       }
                                     >
-                                      {renderTestMessage(
-                                        agentTestState.result,
-                                        'cli',
-                                      )}
-                                    </p>
-                                    {!agentTestState.result.ok ? (
-                                      <div className="settings-test-actions">
-                                        <div className="settings-test-actions-row">
-                                          <button
-                                            type="button"
-                                            className="ghost icon-btn settings-test-btn"
-                                            onClick={() => void handleTestAgent()}
-                                          >
-                                            <Icon name="reload" size={13} />
-                                            <span>{t('settings.testRetry')}</span>
-                                          </button>
-                                        </div>
+                                      <div className={cliCardStyles.testMessage}>
+                                        {renderTestMessage(
+                                          agentTestState.result,
+                                          'cli',
+                                        )}
                                       </div>
-                                    ) : null}
-                                    {cfg.agentId === 'codex' && (() => {
+                                      {!agentTestState.result.ok ? (
+                                        <Button
+                                          className={configurationStyles.actionButton}
+                                          onClick={() => void handleTestAgent(a)}
+                                        >
+                                          <Icon name="refresh" size={14} />
+                                          {t('settings.testRetry')}
+                                        </Button>
+                                      ) : null}
+                                    </div>
+                                    {a.id === 'codex' && (() => {
                                       const repair = codexPathRepairState(
                                         agentTestState.result,
                                       );
@@ -4841,7 +4346,7 @@ export function SettingsDialog({
                       className="agent-install-collapse"
                       open={installedAgents.length > 0 ? undefined : true}
                     >
-                      <summary className="agent-install-collapse-summary">
+                      <summary className={`${cliCardStyles.disclosureSummary} ${cliCardStyles.installSummary}`}>
                         <span>
                           {t('settings.agentInstallGroup', {
                             count: unavailableAgents.length,
@@ -4860,6 +4365,7 @@ export function SettingsDialog({
                             <div
                               key={a.id}
                               className="agent-card disabled agent-card-unavailable"
+                              data-testid={`settings-agent-card-${a.id}`}
                               role="group"
                               aria-label={cardLabel}
                             >
@@ -4971,531 +4477,11 @@ export function SettingsDialog({
                   ) : null}
                 </>
               )}
-              {(() => {
-                const selected = agents.find(
-                  (a) => a.id === cfg.agentId && a.available,
-                );
-                if (!selected) return null;
-                const hasModels =
-                  Array.isArray(selected.models) && selected.models.length > 0;
-                const choice = cfg.agentModels?.[selected.id] ?? {};
-                const knownModelIds = selected.models?.map((m) => m.id) ?? [];
-                const configuredModel =
-                  typeof choice.model === 'string' && choice.model
-                    ? choice.model
-                    : null;
-                const modelValue =
-                  selected.id === 'amr' &&
-                  configuredModel &&
-                  !knownModelIds.includes(configuredModel)
-                    ? selected.models?.[0]?.id ?? ''
-                    : configuredModel ?? selected.models?.[0]?.id ?? '';
-                return (
-                  <details className="agent-cli-env settings-memory-advanced">
-                    <summary className="agent-cli-env-summary">
-                      <span className="agent-cli-env-summary-title">
-                        {t('settings.memoryModelInlineLabel')}
-                      </span>
-                    </summary>
-                    <div className="agent-cli-env-body">
-                      <MemoryModelInline
-                        mode="daemon"
-                        apiProtocol={apiProtocol}
-                        chatApiKey={cfg.apiKey}
-                        chatBaseUrl={cfg.baseUrl}
-                        chatApiVersion={cfg.apiVersion ?? ''}
-                        chatModel={modelValue}
-                        cliAgentId={selected.id}
-                        cliModelOptions={
-                          hasModels ? selected.models!.map((m) => m.id) : []
-                        }
-                      />
-                    </div>
-                  </details>
-                );
-              })()}
-              {(() => {
-                /*
-                  Per-agent CLI environment overrides — proxy URLs, custom
-                  config dirs, and a binary path override. The previous
-                  layout listed every supported agent's variables in one
-                  long always-expanded block; for users on Claude Code
-                  the Codex fields were just visual filler (and vice
-                  versa), and the section hijacked Settings real estate
-                  on every open even though nine in ten users never
-                  touch it. Now: filtered to the *currently selected*
-                  agent only, and folded into a collapsed disclosure
-                  that opens to "Advanced: proxy & custom paths" — power
-                  users who route through LiteLLM or installed the
-                  binary out-of-PATH still have one click access; new
-                  users no longer wonder "are these fields I forgot to
-                  fill in?".
-                */
-                const cliEnvFields = AGENT_CLI_ENV_FIELDS.filter(
-                  (field) => field.agentId === cfg.agentId,
-                );
-                if (cliEnvFields.length === 0) return null;
-                return (
-                  <details
-                    className="agent-cli-env"
-                    data-testid="settings-cli-env"
-                  >
-                    <summary className="agent-cli-env-summary">
-                      <span className="agent-cli-env-summary-title">
-                        {t('settings.cliEnvTitle')}
-                      </span>
-                    </summary>
-                    <div className="agent-cli-env-body">
-                      <p className="hint">{t('settings.cliEnvHint')}</p>
-                      <div className="agent-cli-env-grid">
-                        {cliEnvFields.map((field) => (
-                          <label
-                            className="field"
-                            key={`${field.agentId}:${field.envKey}`}
-                          >
-                            <span className="field-label">
-                              {t(field.labelKey)}
-                              {'labelSuffix' in field
-                                ? ` (${field.labelSuffix})`
-                                : ''}
-                            </span>
-                            <input
-                              type={
-                                'secret' in field && field.secret
-                                  ? 'password'
-                                  : 'text'
-                              }
-                              value={
-                                cfg.agentCliEnv?.[field.agentId]?.[
-                                  field.envKey
-                                ] ?? ''
-                              }
-                              placeholder={field.placeholder}
-                              spellCheck={false}
-                              autoComplete="off"
-                              onChange={(e) =>
-                                setCfg((c) =>
-                                  updateAgentCliEnvValue(
-                                    c,
-                                    field.agentId,
-                                    field.envKey,
-                                    e.target.value,
-                                  ),
-                                )
-                              }
-                            />
-                          </label>
-                        ))}
-                      </div>
-                    </div>
-                  </details>
-                );
-              })()}
             </section>
           ) : (
-            /*
-              BYOK panel — wrap the per-protocol form in a bordered card so
-              the chips above (Anthropic / OpenAI / Azure / Gemini / Ollama)
-              visually own the content below. Without the card, the chip
-              row and the form looked like two unrelated stripes; users
-              had no anchor for "this is what I configured for the active
-              tab", and switching tabs felt like the whole right column
-              just reshuffled. The card lives on the same white-with-soft-
-              border pattern as `.agent-model-row` so the two BYOK / CLI
-              panels feel like the same family.
-            */
-            <section className="settings-section settings-section-card settings-section-byok">
-              <div className="section-head">
-                <div>
-                  <div className="settings-byok-title">
-                    <h3>{API_PROTOCOL_LABELS[apiProtocol]}</h3>
-                    <span className="settings-byok-info-wrap">
-                      <button
-                        type="button"
-                        className="settings-byok-info-button"
-                        aria-label={t('settings.byokNoFileToolsNotice')}
-                        aria-describedby="settings-byok-no-file-tools-tooltip"
-                        data-testid="settings-byok-no-file-tools-trigger"
-                      >
-                        <Icon name="info" size={13} />
-                      </button>
-                      <span
-                        id="settings-byok-no-file-tools-tooltip"
-                        className="settings-byok-info-tooltip"
-                        role="tooltip"
-                        data-testid="settings-byok-no-file-tools-notice"
-                      >
-                        {t('settings.byokNoFileToolsNotice')}
-                      </span>
-                    </span>
-                  </div>
-                </div>
-                <ByokConnectionTestControl
-                  baseUrlValid={baseUrlValid}
-                  canRunConnectionTest={
-                    !byokFirstPartyBaseUrl?.hostTypo &&
-                    canRunProviderConnectionTest(cfg, {
-                      requiresApiKey: byokRequiresApiKey,
-                    })
-                  }
-                  labels={{
-                    readyToTest: t('settings.byokReadyToTest'),
-                    test: t('settings.test'),
-                    testRetry: t('settings.testRetry'),
-                    testRunning: t('settings.testRunning'),
-                    testTitle: t('settings.testTitle'),
-                  }}
-                  providerTestState={providerTestState}
-                  renderTestMessage={(result) => renderTestMessage(result, 'api')}
-                  suppressResultStatus={
-                    providerTestBaseUrlInvalid || providerTestApiKeyAuthFailed
-                  }
-                  suppressReadyState={Boolean(
-                    byokPreconditionNotice ||
-                      apiKeyFieldAuthFailed ||
-                      providerTestBaseUrlInvalid ||
-                      byokBlockingDraftIssues.length > 0,
-                  )}
-                  onTestProvider={() => handleTestProvider()}
-                />
-              </div>
-              {byokActivationPreflightReason ? (
-                <p
-                  className="settings-test-status warn"
-                  role="status"
-                  data-testid="settings-byok-draft-notice"
-                >
-                  {t('settings.byokDraftNotice')}
-                </p>
-              ) : null}
-              {byokPreconditionNotice && !byokPreconditionNotice.field ? (
-                <p
-                  className="settings-test-status error"
-                  role="alert"
-                  aria-live="polite"
-                  data-action={byokPreconditionNotice.action}
-                >
-                  {byokPreconditionNotice.message}
-                </p>
-              ) : null}
-              {showProviderPreset ? (
-                <ByokProviderPicker
-                  label={t('settings.providerPreset')}
-                  customProviderLabel={t('settings.customProvider')}
-                  providers={protocolProviders}
-                  selectedProviderIndex={selectedProviderIndex}
-                  onCustomProviderSelect={() => {
-                    setApiModelCustomEditing(false);
-                    updateApiConfig({
-                      baseUrl: '',
-                      model: '',
-                      apiProviderBaseUrl: null,
-                    });
-                  }}
-                  onProviderSelect={(p) => {
-                    setApiModelCustomEditing(false);
-                    updateApiConfig({
-                      baseUrl: p.baseUrl,
-                      model: defaultKnownProviderModel(p),
-                      apiProviderBaseUrl: p.baseUrl,
-                    });
-                  }}
-                />
-              ) : null}
-              <ByokKeyField
-                apiKey={cfg.apiKey}
-                apiKeyConsoleLink={apiKeyConsoleLink}
-                apiProtocol={apiProtocol}
-                inputRef={apiKeyInputRef}
-                labels={{
-                  apiHint: t('settings.apiHint'),
-                  apiKey: t('settings.apiKey'),
-                  apiKeyCleaned: t('settings.apiKeyCleaned'),
-                  apiKeyGetLink: t('settings.apiKeyGetLink', {
-                    host: apiKeyConsoleLink.host,
-                  }),
-                  apiKeyInvalid: t('settings.apiKeyInvalid'),
-                  hide: t('settings.hide'),
-                  hideKey: t('settings.hideKey'),
-                  required: t('settings.required'),
-                  show: t('settings.show'),
-                  showKey: t('settings.showKey'),
-                }}
-                requiresApiKey={byokRequiresApiKey}
-                showApiKeyInvalid={Boolean(
-                  apiKeyFieldAuthFailed ||
-                    byokPreconditionNotice?.field === 'api_key' ||
-                    apiKeyDraftInvalid,
-                )}
-                showApiKey={showApiKey}
-                onBlur={onByokKeyCommit}
-                onChange={(value) => {
-                  committedClearedByokProviderKeyRef.current = null;
-                  updateApiConfig({ apiKey: value });
-                }}
-                onFocus={() => {
-                  const byokProviderId = byokProtocolToTracking(apiProtocol);
-                  if (byokProviderId) {
-                    trackSettingsByokFieldClick(analytics.track, {
-                      page_name: 'settings',
-                      area: 'configure_execution_mode_byok',
-                      element: 'api_key',
-                      provider_id: byokProviderId,
-                      has_value: Boolean(cfg.apiKey?.trim()),
-                    });
-                  }
-                }}
-                onToggleShowApiKey={() => setShowApiKey((v) => !v)}
-              />
-              {showBaseUrlField ? (
-                <ByokProviderBaseUrl
-                  apiProtocol={apiProtocol}
-                  inputRef={baseUrlInputRef}
-                  baseUrl={cfg.baseUrl}
-                  baseUrlError={baseUrlErrorMessage}
-                  baseUrlInvalid={Boolean(baseUrlErrorMessage)}
-                  baseUrlPlaceholder={baseUrlPlaceholder}
-                  baseUrlReadOnly={baseUrlReadOnly}
-                  labels={{
-                    baseUrl: t('settings.baseUrl'),
-                    required: t('settings.required'),
-                    customize: t('settings.baseUrlCustomize'),
-                    invalid: t('settings.baseUrlInvalid'),
-                    defaultHint: t('settings.baseUrlDefaultHint'),
-                    azureHint: t('settings.azureBaseUrlHint'),
-                  }}
-                  onBlur={commitProviderModelsInputs}
-                  onChange={(value) =>
-                    updateApiConfig({
-                      baseUrl: value,
-                      apiProviderBaseUrl: apiProtocol === 'azure' ? '' : null,
-                    })
-                  }
-                  onCustomize={() => {
-                    updateApiConfig({ apiProviderBaseUrl: null });
-                    window.setTimeout(() => baseUrlInputRef.current?.focus(), 0);
-                  }}
-                  onFocus={() => {
-                    const byokProviderId = byokProtocolToTracking(apiProtocol);
-                    if (byokProviderId) {
-                      trackSettingsByokFieldClick(analytics.track, {
-                        page_name: 'settings',
-                        area: 'configure_execution_mode_byok',
-                        element: 'base_url',
-                        provider_id: byokProviderId,
-                        has_value: Boolean(cfg.baseUrl?.trim()),
-                      });
-                    }
-                  }}
-                />
-              ) : null}
-              <label className="field">
-                <span className="field-label">{t('settings.maxTokens')}</span>
-                <input
-                  type="number"
-                  min={MIN_MAX_TOKENS}
-                  max={MAX_MAX_TOKENS}
-                  step={1}
-                  placeholder={String(modelMaxTokensDefault(cfg.model))}
-                  value={maxTokensInput}
-                  onChange={(e) => updateMaxTokensInput(e.target.value)}
-                  onBlur={() => setMaxTokensInput(cfg.maxTokens == null ? '' : String(cfg.maxTokens))}
-                />
-                <p className="hint">{t('settings.maxTokensHint')}</p>
-              </label>
-              <ByokModelField
-                customActive={apiModelCustomActive}
-                allowCustomModel={!isLanzProvider}
-                onOpen={isLanzProvider ? () => void handleFetchProviderModels({ silent: true }) : undefined}
-                customInputRef={customModelInputRef}
-                labels={{
-                  customModel: t('settings.modelCustom'),
-                  customModelLabel: apiProtocol === 'azure'
-                    ? t('settings.azureCustomDeploymentName')
-                    : t('settings.modelCustomLabel'),
-                  customModelPlaceholder: apiProtocol === 'azure'
-                    ? t('settings.azureDeploymentModel')
-                    : t('settings.modelCustomPlaceholder'),
-                  fetchModelsUnsupported: t('settings.fetchModelsUnsupported'),
-                  model: apiProtocol === 'azure'
-                    ? t('settings.azureDeploymentModel')
-                    : t('settings.model'),
-                  required: t('settings.required'),
-                  searchPlaceholder: t('designs.searchPlaceholder'),
-                  suggestedModelsHint: t('settings.suggestedModelsHint'),
-                }}
-                model={cfg.model}
-                modelSelectRef={modelSelectRef}
-                models={apiModelOptions.map((m) => ({
-                  ...m,
-                  label: apiModelOptionLabel(
-                    m,
-                    !isLanzProvider && !hidesAccountModelSourceLabel(apiProtocol) &&
-                    loadedAccountModelCount > 0
-                      ? fetchedApiModelIds.has(m.id)
-                        ? t('settings.modelSourceAccount')
-                        : t('settings.modelSourceSuggested')
-                      : undefined,
-                    !isLanzProvider && m.id === defaultKnownProviderModel(selectedProvider)
-                      ? t('common.default')
-                      : undefined,
-                  ),
-                }))}
-                providerModelsFailureMessage={providerModelsFailureMessage}
-                forceTextInput={apiProtocol === 'azure'}
-                showAzureModelFetchHint={apiProtocol === 'azure'}
-                showFetchModelsUnsupportedHint={
-                  apiProtocol !== 'azure' &&
-                  isProviderModelDiscoveryUnsupported(apiProtocol, cfg.baseUrl)
-                }
-                showSuggestedModelsHint={apiProtocol !== 'azure' && !selectedProvider}
-                azureModelFetchHint={t('settings.azureModelFetchHint')}
-                onCustomModelChange={(value) => updateApiConfig({ model: value })}
-                onCustomModelSelect={() => {
-                  apiModelUserSelectedRef.current = true;
-                  setApiModelCustomEditing(true);
-                  updateApiConfig({ model: '' });
-                }}
-                onFocus={() => {
-                  const byokProviderId = byokProtocolToTracking(apiProtocol);
-                  if (byokProviderId) {
-                    trackSettingsByokFieldClick(analytics.track, {
-                      page_name: 'settings',
-                      area: 'configure_execution_mode_byok',
-                      element: 'model',
-                      provider_id: byokProviderId,
-                      has_value: Boolean(cfg.model?.trim()),
-                    });
-                  }
-                }}
-                onModelSelect={(nextValue) => {
-                  apiModelUserSelectedRef.current = true;
-                  setApiModelCustomEditing(false);
-                  updateApiConfig({ model: nextValue });
-                }}
-              />
-              <details className="agent-cli-env settings-memory-advanced">
-                <summary className="agent-cli-env-summary">
-                  <span className="agent-cli-env-summary-title">
-                    {t('settings.memoryModelInlineLabel')}
-                  </span>
-                </summary>
-                <div className="agent-cli-env-body">
-                  <MemoryModelInline
-                    mode="api"
-                    apiProtocol={apiProtocol}
-                    chatApiKey={cfg.apiKey}
-                    chatBaseUrl={cfg.baseUrl}
-                    chatApiVersion={cfg.apiVersion ?? ''}
-                    chatModel={cfg.model}
-                    apiModelOptions={apiModelOptions}
-                  />
-                </div>
-              </details>
-              {apiProtocol === 'azure' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.apiVersion')}</span>
-                  <input
-                    type="text"
-                    value={cfg.apiVersion ?? ''}
-                    placeholder="2024-10-21"
-                    onBlur={commitProviderModelsInputs}
-                    onChange={(e) => updateApiConfig({ apiVersion: e.target.value.trim() })}
-                  />
-                </label>
-              ) : null}
-              {apiProtocol === 'senseaudio' || apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokImageModel')}</span>
-                  <SearchableModelSelect
-                    className="inline-switcher__select settings-model-select settings-model-select--byok"
-                    aria-label={t('settings.byokImageModel')}
-                    searchPlaceholder={t('designs.searchPlaceholder')}
-                    popoverClassName="settings-byok-select-popover"
-                    minSearchableOptions={Number.POSITIVE_INFINITY}
-                    // Live catalogue from the shared hook: AIHubMix's image
-                    // models for aihubmix, the static SenseAudio registry
-                    // otherwise. The default-empty option (first entry) resolves
-                    // to the registry default on the daemon side.
-                    models={[
-                      {
-                        id: '',
-                        label: byokImageModelOptions[0]?.label
-                          ? `${byokImageModelOptions[0].label} (${t('settings.byokModelDefaultOption')})`
-                          : t('settings.byokModelDefaultOption'),
-                      },
-                      ...byokImageModelOptions.map((m) => ({ id: m.id, label: m.label })),
-                    ]}
-                    value={cfg.byokImageModel ?? ''}
-                    onChange={(value) =>
-                      updateApiConfig({ byokImageModel: value })
-                    }
-                  />
-                </label>
-              ) : null}
-              {apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokVideoModel')}</span>
-                  <select
-                    value={cfg.byokVideoModel ?? ''}
-                    onChange={(e) =>
-                      updateApiConfig({ byokVideoModel: e.target.value })
-                    }
-                  >
-                    {/* Empty resolves to the default video model on the daemon
-                        side. The LLM can still override per-call via the tool's
-                        `model` arg. */}
-                    <option value="">
-                      {byokVideoModelOptions[0]?.label
-                        ? `${byokVideoModelOptions[0].label} (${t('settings.byokModelDefaultOption')})`
-                        : t('settings.byokModelDefaultOption')}
-                    </option>
-                    {byokVideoModelOptions.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              {apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokSpeechModel')}</span>
-                  <select
-                    value={cfg.byokSpeechModel ?? ''}
-                    onChange={(e) => updateApiConfig({ byokSpeechModel: e.target.value })}
-                  >
-                    <option value="">
-                      {byokSpeechModelOptions[0]?.label
-                        ? `${byokSpeechModelOptions[0].label} (${t('settings.byokModelDefaultOption')})`
-                        : t('settings.byokModelDefaultOption')}
-                    </option>
-                    {byokSpeechModelOptions.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-              {apiProtocol === 'aihubmix' ? (
-                <label className="field">
-                  <span className="field-label">{t('settings.byokSpeechVoice')}</span>
-                  <select
-                    value={cfg.byokSpeechVoice ?? ''}
-                    onChange={(e) => updateApiConfig({ byokSpeechVoice: e.target.value })}
-                  >
-                    <option value="">alloy (default)</option>
-                    {['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'].map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
-            </section>
+            <ModelConnectionCards />
           )}
+
             </>
           ) : null}
 
@@ -5628,7 +4614,7 @@ export function SettingsDialog({
           ) : null}
 
           {activeSection === 'instructions' ? (
-            <section className="settings-section settings-section-card instructions-rules-section">
+            <ConfigurationCard as="section" className="settings-section instructions-rules-section">
               <div className="memory-field-block instructions-rules-card">
                 <div className="memory-block-head">
                   <div>
@@ -5652,7 +4638,7 @@ export function SettingsDialog({
                   }
                 />
               </div>
-            </section>
+            </ConfigurationCard>
           ) : null}
 
           {activeSection === 'memory' ? (
@@ -5777,13 +4763,13 @@ export function SettingsDialog({
                   )}
                 </div>
               ) : null}
-              <div className="settings-about-diagnostics">
+              <ConfigurationCard className="settings-about-diagnostics">
                 <div className="settings-about-diagnostics-text">
                   <h4>{t('diagnostics.exportTitle')}</h4>
                   <p className="hint">{t('diagnostics.exportHint')}</p>
                 </div>
                <ExportDiagnosticsRow />
-             </div>
+             </ConfigurationCard>
            </section>
           ) : null}
 
@@ -5804,7 +4790,7 @@ export function SettingsDialog({
 
   if (pageMode) {
     return (
-      <div className="settings-page-shell">
+      <div className={`settings-page-shell ${pageStyles.shell}`}>
         {surface}
         {dshSetup ? (
           <DeepSeekHarnessSetupDialog
@@ -6747,7 +5733,7 @@ function OrbitSection({
           </span>
           <button
             type="button"
-            className={'orbit-run-cta' + (isBusy ? ' is-busy' : '')}
+            className={'primary orbit-run-cta' + (isBusy ? ' is-busy' : '')}
             onClick={() => void triggerNow()}
             disabled={runDisabled}
             title={runDisabledTitle}
@@ -6806,7 +5792,7 @@ function OrbitSection({
           <div className="orbit-config-gate-actions">
             <button
               type="button"
-              className="orbit-config-gate-action"
+              className="primary orbit-config-gate-action"
               onClick={onOpenComposioSection}
               data-testid="orbit-config-gate-action"
             >
@@ -7196,7 +6182,7 @@ function OrbitSection({
             ) : null}
             {liveArtifactHref ? (
               <a
-                className="orbit-artifact-open"
+                className="primary orbit-artifact-open"
                 href={liveArtifactHref}
                 target="_blank"
                 rel="noreferrer"
@@ -8484,10 +7470,7 @@ function CritiqueTheaterSectionContent({
           <p className="hint">{t('critiqueTheater.settingsNavHint')}</p>
         </div>
       </div>
-      {/* Renders as the same `toggle-row` switch the rest of General uses, per
-          #5517 — the bare checkbox this replaces floated free of the label
-          because `.settings-general-block` hides the section-head that used to
-          anchor it. The .critique-theater-toggle styles were already shipped. */}
+      <ConfigurationCard className={configurationStyles.toggleCard}>
       <button
         type="button"
         className={`toggle-row critique-theater-toggle${enabled ? ' on' : ''}`}
@@ -8510,6 +7493,7 @@ function CritiqueTheaterSectionContent({
         </span>
         <span className="toggle-row-switch" aria-hidden="true" />
       </button>
+      </ConfigurationCard>
     </section>
   );
 }
@@ -8634,8 +7618,7 @@ function NotificationsSection({
 
   return (
     <section className="settings-section">
-      <div className="settings-subsection">
-        <div className="settings-notify-card">
+      <ConfigurationCard className={`settings-subsection ${configurationStyles.notificationCard}`}>
           <div className="settings-notify-card-header">
             <h4>{t('settings.notifyCompletionSound')}</h4>
             <div className="section-head-actions">
@@ -8659,8 +7642,6 @@ function NotificationsSection({
               </div>
             </div>
           </div>
-        </div>
-
         {notif.soundEnabled ? (
           <>
             <div className="settings-field">
@@ -8718,10 +7699,9 @@ function NotificationsSection({
             </div>
           </>
         ) : null}
-      </div>
+      </ConfigurationCard>
 
-      <div className="settings-subsection">
-        <div className="settings-notify-card">
+      <ConfigurationCard className={`settings-subsection ${configurationStyles.notificationCard}`}>
           <div className="settings-notify-card-header">
             <h4>{t('settings.notifyDesktop')}</h4>
             <div className="section-head-actions">
@@ -8747,7 +7727,6 @@ function NotificationsSection({
               </div>
             </div>
           </div>
-        </div>
         {permission === 'unsupported' ? (
           <p className="hint">{t('settings.notifyDesktopUnsupported')}</p>
         ) : null}
@@ -8755,8 +7734,8 @@ function NotificationsSection({
           <p className="hint">{t('settings.notifyDesktopBlocked')}</p>
         ) : null}
         {notif.desktopEnabled && permission === 'granted' ? (
-          <>
-            <Button variant="ghost" onClick={() => {
+          <div className={`${configurationStyles.actionRow} ${configurationStyles.notificationActions}`}>
+            <Button className={configurationStyles.actionButton} onClick={() => {
               trackSettingsNotificationsClick(analytics.track, {
                 page_name: 'settings',
                 area: 'notifications',
@@ -8764,12 +7743,13 @@ function NotificationsSection({
               });
               void sendTestNotification();
             }}>
+              <Icon name="bell" size={14} />
               {t('settings.notifyTest')}
             </Button>
-            {testStatus ? <p className="hint" role="status">{t(testStatus)}</p> : null}
-          </>
+            {testStatus ? <p className={`hint ${configurationStyles.feedback}`} role="status">{t(testStatus)}</p> : null}
+          </div>
         ) : null}
-      </div>
+      </ConfigurationCard>
     </section>
   );
 }

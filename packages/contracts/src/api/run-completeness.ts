@@ -75,19 +75,88 @@ export function isTodoWriteToolName(name: unknown): boolean {
   );
 }
 
+/** The filesystem mutation tools reported by native agents and their adapters. */
+function isFileWriteTool(name: unknown): boolean {
+  if (typeof name !== 'string') return false;
+  switch (name.toLowerCase()) {
+    case 'write':
+    case 'write_file':
+    case 'create_file':
+    case 'edit':
+    case 'edit_file':
+    case 'str_replace_edit':
+    case 'multiedit':
+    case 'multi_edit':
+      return true;
+    default:
+      return false;
+  }
+}
+
+export interface FileWriteAttempt {
+  toolUseId: string;
+  failed: boolean;
+}
+
+/**
+ * Track the latest write/edit by tool-call order. Both daemon stream events
+ * and their persisted counterparts carry the same tool IDs and error flag.
+ */
+export function observeFileWriteAttempt(
+  previous: FileWriteAttempt | null,
+  event: unknown,
+): FileWriteAttempt | null {
+  if (!event || typeof event !== 'object') return previous;
+  const { kind, type, id, name, toolUseId, isError } = event as Record<string, unknown>;
+  const eventKind = kind ?? type;
+  if (eventKind === 'tool_use' && typeof id === 'string' && isFileWriteTool(name)) {
+    return { toolUseId: id, failed: false };
+  }
+  if (eventKind === 'tool_result' && previous && toolUseId === previous.toolUseId) {
+    return { toolUseId: previous.toolUseId, failed: isError === true };
+  }
+  return previous;
+}
+
+export function latestFileWriteFailed(events: unknown): boolean {
+  if (!Array.isArray(events)) return false;
+  let latest: FileWriteAttempt | null = null;
+  for (const event of events) latest = observeFileWriteAttempt(latest, event);
+  return latest?.failed === true;
+}
+
+/** A tool denial followed only by narration is not completed work. A later
+ * successful tool result demonstrates that the agent resumed execution. */
+export function observeToolPermissionDenied(previous: boolean, event: unknown): boolean {
+  if (!event || typeof event !== 'object') return previous;
+  const { kind, type, isError, content } = event as Record<string, unknown>;
+  if ((kind ?? type) !== 'tool_result') return previous;
+  if (isError !== true) return false;
+  return previous || (typeof content === 'string' &&
+    /\b(?:rejected permission to use this specific tool call|permission denied|access denied|EACCES)\b/i.test(content));
+}
+
+export function latestToolPermissionDenied(events: unknown): boolean {
+  if (!Array.isArray(events)) return false;
+  return events.reduce(observeToolPermissionDenied, false);
+}
+
 /**
  * Derive "ended with unfinished declared work" from a run's PERSISTED agent
  * events (the `events_json` the daemon writes per event, and the same array the
- * web chat footer reads). Finds the LAST TodoWrite tool_use snapshot and applies
- * the canonical predicate. Returns false when the run emitted no TodoWrite at all
- * (a text-only answer stays "Completed").
+ * web chat footer reads). Check truncation, unrecovered file writes, and the
+ * latest TodoWrite snapshot. A text-only reply stays "Completed".
  *
  * This lets the project-status projection judge completeness from data that
  * already survives reload — no extra column — while reusing the exact predicate
  * the footer uses, so the two can never disagree (#1247 / #1060).
  */
-export function eventsEndedWithUnfinishedWork(events: unknown): boolean {
+export function eventsEndedWithUnfinishedWork(
+  events: unknown,
+  { fileChangesDelivered = false }: { fileChangesDelivered?: boolean } = {},
+): boolean {
   if (!Array.isArray(events)) return false;
+  if (!fileChangesDelivered && (latestFileWriteFailed(events) || latestToolPermissionDenied(events))) return true;
   // A max_tokens truncation is recorded on the persisted `usage` event's
   // stopReason. It flags the run incomplete regardless of the TodoWrite state,
   // so a generation cut off mid-stream never reads "Completed" — even after the

@@ -19,6 +19,8 @@ export interface ProjectManifest {
   updatedAt: number;
   skillId?: string | null;
   designSystemId?: string | null;
+  /** Untrusted content-version declaration; the pull boundary validates it. */
+  runtime?: unknown;
 }
 
 export function builtInProjectLocation(projectsDir: string): ProjectLocation {
@@ -104,6 +106,7 @@ export async function readProjectManifest(projectDir: string): Promise<ProjectMa
       updatedAt,
       skillId: typeof obj.skillId === 'string' ? obj.skillId : null,
       designSystemId: typeof obj.designSystemId === 'string' ? obj.designSystemId : null,
+      ...(obj.runtime !== undefined ? { runtime: obj.runtime } : {}),
     };
   } catch (err: unknown) {
     const e = err as { code?: string; name?: string };

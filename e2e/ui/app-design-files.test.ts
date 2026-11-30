@@ -1,4 +1,6 @@
 import { expect, test } from '@/playwright/suite';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { openNewProjectModal as openNewProjectModalFromProjects } from '@/playwright/rail';
 import { applyStandardMocks, routeAgents } from '@/playwright/mock-factory';
 import { expectAllProjectFilesActive, openAllProjectFiles } from '@/playwright/workspace';
@@ -174,6 +176,61 @@ async function createProjectViaApi(page: Page, name: string): Promise<string> {
   expect(response.ok(), `create project: ${await response.text()}`).toBeTruthy();
   return projectId;
 }
+
+test('[P1] shows business files in existing categories without extra file scopes', async ({ page }, testInfo) => {
+  const projectId = await createProjectViaApi(page, 'Business files');
+  await seedProjectFile(page, projectId, 'demo/package.json', '{"name":"demo","scripts":{"build":"vite build"}}');
+  await seedProjectFile(page, projectId, 'demo/main.js', 'document.body.dataset.ready = "true";');
+  await seedProjectFile(page, projectId, 'demo/public/icons.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  await seedProjectFile(page, projectId, 'demo/index.html', '<!doctype html><title>Business result</title><h1>Business result</h1>');
+  await page.goto(`/projects/${projectId}`, { waitUntil: 'domcontentloaded' });
+  await expectWorkspaceReady(page);
+  await openAllProjectFiles(page);
+  const panel = page.locator('.df-panel');
+  await expect(panel.getByRole('button', { name: 'Deliverables', exact: true })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'All files', exact: true })).toHaveCount(0);
+  await expect(panel.getByText('Runtime resources', { exact: true })).toHaveCount(0);
+  await expect(panel.getByTestId('design-files-tab-cat:sketch')).toBeVisible();
+  await panel.getByTestId('design-files-tab-cat:code').click();
+  await expect(panel.getByText('demo/main.js', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('business-files.png') });
+  const resource = await page.request.get(`/api/projects/${projectId}/raw/demo/main.js`);
+  expect(await resource.text()).toContain('dataset.ready');
+});
+
+test('[P1] reopens a working preview while keeping bound resources out of the file UI', async ({ page, toolsDev }, testInfo) => {
+  const taskId = await createProjectViaApi(page, 'Pinned runtime resources');
+  const root = path.join(toolsDev.dataDir, 'projects', taskId, '.od-skills/demo');
+  await mkdir(root, { recursive: true });
+  await writeFile(path.join(root, 'SKILL.md'), '# Runtime resource');
+  await writeFile(path.join(root, 'runtime.js'), 'document.querySelector("h1").textContent = "Resource loaded";');
+  await seedProjectFile(page, taskId, 'app/index.html', '<!doctype html><title>Bound resource</title><h1>Waiting</h1><script src="../.od-skills/demo/runtime.js"></script>');
+  // Model platform staging; the file UI has no dependency-management step.
+  const binding = await page.request.post(`/api/projects/${taskId}/dependencies`, { data: { root: '.od-skills/demo' } });
+  expect(binding.ok()).toBeTruthy();
+  const uiDependencyRequests: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith('/dependencies')) uiDependencyRequests.push(request.url());
+  });
+  await page.goto(`/projects/${taskId}`, { waitUntil: 'domcontentloaded' });
+  await expectWorkspaceReady(page);
+  await openAllProjectFiles(page);
+  const panel = page.locator('.df-panel');
+  await expect(panel.getByText('Runtime resources', { exact: true })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Pin resource', exact: true })).toHaveCount(0);
+  await expect(panel.getByText('app/index.html', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('design-files.png') });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expectWorkspaceReady(page);
+  expect(uiDependencyRequests).toEqual([]);
+  const response = await page.request.get(`/api/projects/${taskId}/dependencies`);
+  expect((await response.json()).dependencies).toHaveLength(1);
+  const preview = await (await page.request.get(`/api/projects/${taskId}/preview-url?file=app/index.html`)).json();
+  await page.goto(preview.url, { waitUntil: 'load' });
+  await expect(page.getByRole('heading', { name: 'Resource loaded' })).toBeVisible();
+  const files = await (await page.request.get(`/api/projects/${taskId}/files`)).json();
+  expect(files.files.map((file: { name: string }) => file.name)).toEqual(['app/index.html']);
+});
 
 async function createProjectNameOnly(page: Page, entry: UiScenario) {
   await openNewProjectModal(page);

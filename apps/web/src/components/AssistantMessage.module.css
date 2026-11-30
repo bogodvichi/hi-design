@@ -20,6 +20,25 @@
   color: var(--text-muted);
 }
 
+.footerControls button.forkButton,
+.footerControls :global(button.assistant-feedback-button) {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+}
+
+.footerControls :global(button > .od-icon) {
+  display: block;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
 .metadata {
   min-width: 0;
   color: var(--text-faint);
@@ -36,6 +55,10 @@
   overflow-wrap: anywhere;
 }
 
+.activityHeader {
+  border-bottom: 1px solid var(--border);
+}
+
 .message.message :global(.task-activity .action-card-toggle) {
   box-sizing: border-box;
   justify-content: flex-start;
@@ -43,8 +66,9 @@
   width: 100%;
   min-height: 32px;
   padding: 4px 0 10px;
-  border-bottom: 1px solid var(--border);
+  border: 0;
   border-radius: 0;
+  transform: none;
   color: var(--text-faint);
   font-size: 12px;
   font-weight: 400;
@@ -57,6 +81,16 @@
   font-weight: 400;
 }
 
+.message.message :global(.task-activity .action-card-toggle:disabled) {
+  cursor: default;
+}
+
+.activityHeader :global(.chev) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .message.message :global(.task-activity .task-activity-elapsed) {
   color: var(--text-faint);
 }
@@ -65,17 +99,155 @@
   color: var(--text-faint);
 }
 
-/* A 24px icon inset by 4px is centered on the timeline at 16px. */
 .message.message :global(.task-activity .action-card-body) {
   gap: 4px;
 }
 
-.message.message :global(.task-activity .action-card-body > .op-card:not(.live-code-box)) {
-  padding: 0;
+.activityStep {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
-.message.message :global(.task-activity .action-card-body > .op-card:not(.live-code-box) .op-card-head),
-.message.message :global(.task-activity .action-card-body > .thinking-block .thinking-toggle) {
+.activityStep + .activityStep {
+  margin-top: 4px;
+}
+
+.activityPreview {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.activityActions {
+  --activity-icon-size: 14px;
+  --activity-label-gap: 6px;
+  min-width: 0;
+}
+
+.message.message .activityActionsToggle,
+.message.message .activityActionDetails :global(.op-card-head) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--activity-label-gap);
+  height: auto;
+  min-height: 26px;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+}
+
+.message.message .activityActionsToggle:is(:hover, :focus-visible),
+.message.message .activityActionDetails :global(button.op-card-head:is(:hover, :focus-visible)) {
+  background: transparent;
+  color: var(--text-strong);
+}
+
+.activityActionsToggle > :first-child {
+  width: var(--activity-icon-size);
+  flex: 0 0 var(--activity-icon-size);
+  color: var(--text-faint);
+}
+
+.activityActionsTitle,
+.activityActionDetails :global(.op-title),
+.activityActionDetails :global(.op-meta) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message.message .activityActionDetails :global(.op-title),
+.message.message .activityActionDetails :global(.op-meta) {
+  flex: 0 1 auto;
+  color: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.message.message .activityActionDetails :global(.op-title:has(+ .op-meta)) {
+  flex-shrink: 0;
+  max-inline-size: 60%;
+}
+
+.activityActionsCount {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.message.message .activityActionDetails :global(.op-card) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.message.message .activityActionDetails :global(.op-status) {
+  flex: 0 0 var(--activity-icon-size);
+  width: var(--activity-icon-size);
+  height: var(--activity-icon-size);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.activityActionsChevron,
+.message.message .activityActionDetails :global(.op-expand-chev) {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  margin-inline-start: 0;
+  color: currentColor;
+  opacity: 0;
+}
+
+.activityActionsToggle:is(:hover, :focus-visible) .activityActionsChevron,
+.message.message .activityActionDetails :global(.op-card-head:is(:hover, :focus-visible) .op-expand-chev) {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .activityActionsChevron,
+  .message.message .activityActionDetails :global(.op-expand-chev) {
+    opacity: 1;
+  }
+}
+
+.activityActionDetails {
+  margin-inline-start: calc(var(--activity-icon-size) / 2 - 0.5px);
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--border-soft);
+}
+
+.compactionMeta {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.compactionSummary {
+  overflow-wrap: anywhere;
+}
+
+.activityNarration :global(.prose-block) {
+  padding-block: 4px;
+  color: var(--text-muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.message.message :global(.task-activity .action-card-body > .thinking-block .thinking-toggle),
+.message.message .activityStep > :global(.thinking-block .thinking-toggle) {
   box-sizing: border-box;
   height: auto;
   min-height: 32px;
@@ -92,6 +264,16 @@
 
 .producedFiles {
   padding: 10px 12px;
+}
+
+.producedFiles :global(.produced-file-actions .ghost),
+.producedFiles :global(.produced-file-actions .ghost-link) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 8px;
+  line-height: 1;
 }
 
 .statusPill {

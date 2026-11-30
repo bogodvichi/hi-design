@@ -1,3 +1,4 @@
+import { FilterChip } from '@open-design/components';
 import { userFacingError } from '../utils/userFacingError';
 // New / edit automation modal. The persistence layer is /api/routines; the
 // user-facing model is a scheduled agent conversation that can start in a new
@@ -708,7 +709,7 @@ export function NewAutomationModal({
                   ['mcp', t('chat.mentionTabMcp')],
                   ['connectors', t('chat.mentionTabConnectors')],
                 ].map(([id, label]) => (
-                  <button
+                  <FilterChip size="compact" selected={mentionTab === id}
                     key={id}
                     type="button"
                     role="tab"
@@ -720,7 +721,7 @@ export function NewAutomationModal({
                     }}
                   >
                     {label}
-                  </button>
+                  </FilterChip>
                 ))}
               </div>
               <div className="automation-mention-results">
@@ -880,7 +881,7 @@ export function NewAutomationModal({
             <button type="button" className="automation-modal__cancel" onClick={onClose}>
               {t('common.cancel')}
             </button>
-            <button type="submit" className="automation-modal__submit" disabled={submitting}>
+            <button type="submit" className="primary automation-modal__submit" disabled={submitting}>
               {editingId
                 ? submitting
                   ? t('common.loading')
@@ -1165,7 +1166,7 @@ function SchedulePopover({
       <div className="automation-popover__done">
         <button
           type="button"
-          className="automation-popover__done-btn"
+          className="primary automation-popover__done-btn"
           onClick={onDone}
         >
           {t('tasks.filter.done')}

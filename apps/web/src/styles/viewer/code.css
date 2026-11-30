@@ -1601,23 +1601,8 @@
   font-variant-numeric: tabular-nums;
 }
 .task-activity .action-card-body {
-  position: relative;
   padding: 8px 0;
   gap: 6px;
-}
-.task-activity .action-card-body::before {
-  content: '';
-  position: absolute;
-  z-index: 0;
-  top: 20px;
-  bottom: 20px;
-  left: 15.5px;
-  width: 1px;
-  background: var(--border-soft);
-}
-.task-activity .action-card-body > * {
-  position: relative;
-  z-index: 1;
 }
 .task-activity .action-card-toggle .chev {
   transform: rotate(0deg);
@@ -1685,31 +1670,6 @@
 }
 .op-card-detail .op-path {
   max-width: 100%;
-}
-.op-card-file-detail {
-  flex-direction: row;
-  align-items: center;
-}
-.op-card-file-detail .op-path {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.op-card-file-detail .op-open {
-  flex: 0 0 auto;
-}
-.op-card-read-detail {
-  flex-direction: column;
-  align-items: stretch;
-}
-.op-card-file-path-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.op-card-file-path-row .op-path {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 .op-card-detail .op-command {
   margin: 0;

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import type { LanzAccountCredentials } from '@open-design/contracts';
+import type { GetCurrentUserAvatarResponse, LanzAccountCredentials } from '@open-design/contracts';
 import { loadLanzAccount } from './lanz-account';
 
 import { motion, useReducedMotion } from 'motion/react';
@@ -13,6 +13,7 @@ import {
   DEFAULT_USERNAME,
   AUTH_STATUS_REFRESH_EVENT,
   checkAuthStatus,
+  getRememberedUsername,
   login,
 } from './auth';
 import styles from './LoginGate.module.css';
@@ -37,6 +38,7 @@ export interface AuthContextValue {
   username: string | null;
   /** 服务端返回的用户信息 */
   userInfo: any | null;
+  accountAvatarUrl?: string | null;
   lanzAccount?: LanzAccountCredentials | null;
 }
 
@@ -107,6 +109,28 @@ export function LoginGate({ children }: LoginGateProps) {
   const [username, setUsername] = useState<string | null>(null);
   const [userInfo, setUserInfo] = useState<any | null>(null);
   const [lanzAccount, setLanzAccount] = useState<LanzAccountCredentials | null>(null);
+  const [accountAvatar, setAccountAvatar] = useState<{ username: string; url: string } | null>(null);
+  const storedAvatarUrl = typeof userInfo?.avatarUrl === 'string' ? userInfo.avatarUrl.trim() : '';
+  const accountAvatarUrl = accountAvatar && accountAvatar.username === username ? accountAvatar.url : null;
+
+  useEffect(() => {
+    if (authed !== true || !username) {
+      setAccountAvatar(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fetch('/api/auth/avatar', { cache: 'no-store', signal: controller.signal })
+      .then(async (response) => response.ok ? (await response.json()) as GetCurrentUserAvatarResponse : null)
+      .then((profile) => {
+        if (controller.signal.aborted || !profile) return;
+        const url = typeof profile.avatarUrl === 'string' ? profile.avatarUrl.trim() : '';
+        setAccountAvatar(url ? { username, url } : null);
+      })
+      .catch(() => {
+        // The login profile remains available while the account avatar lookup fails.
+      });
+    return () => controller.abort();
+  }, [authed, username, storedAvatarUrl]);
 
   useEffect(() => {
     setLanzAccount(null);
@@ -173,7 +197,12 @@ export function LoginGate({ children }: LoginGateProps) {
    );
  }
  return (
-   <AuthContext.Provider value={{ username, userInfo, lanzAccount: lanzAccount?.username.toLowerCase() === username?.toLowerCase() ? lanzAccount : null }}>
+   <AuthContext.Provider value={{
+     username,
+     userInfo,
+     accountAvatarUrl: accountAvatarUrl || storedAvatarUrl || null,
+     lanzAccount: lanzAccount?.username.toLowerCase() === username?.toLowerCase() ? lanzAccount : null,
+   }}>
      <div
        className={authed ? undefined : styles.appLocked}
        inert={!authed}
@@ -195,12 +224,11 @@ function LoginScreen({ onAuthed, fingerprint }: { onAuthed: (cb:any) => void; fi
     document.documentElement.setAttribute('data-od-app-mounted', '1');
   }, []);
 
-  // Pre-fill the built-in account so the default credentials are one click
-  // away; the user can clear and type their own values if changed later.
+  // Restore only the last successful username; passwords remain empty.
   // Version matches apps/packaged/package.json in packaged builds (the daemon
   // pins it through OD_APP_VERSION); in dev it reflects the running daemon.
   const appVersion = useAppVersion();
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(getRememberedUsername);
   const [password, setPassword] = useState('');
   const [remember, setRemember] = useState(false);
   const [showPassword, setShowPassword] = useState(false);

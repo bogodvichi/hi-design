@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { en } from '../../src/i18n/locales/en';
+import { zhCN } from '../../src/i18n/locales/zh-CN';
 import {
   DEFAULT_AMR_RECHARGE_URL,
   OPEN_DESIGN_PRICING_URL,
@@ -158,18 +160,13 @@ describe('formatModelWindowRetryAt', () => {
 });
 
 describe('resolveRunFailureUi', () => {
-  // RATE_LIMITED / UPSTREAM_UNAVAILABLE (non-antigravity): still promote AMR as
-  // the steadier hosted alternative, but now also name the failure type and
-  // carry actionable recovery copy (#895) instead of leaving the raw upstream
-  // string as the message. The auth codes (AGENT_AUTH_REQUIRED / UNAUTHORIZED)
-  // also promote AMR but carry sign-in copy — covered by a dedicated test below.
-  it('promotes AMR (switch card) + guidance copy for non-AMR quota/upstream errors', () => {
+  it('guides rate-limit recovery without changing upstream or auth recovery', () => {
     const rate = resolveRunFailureUi('RATE_LIMITED', null, 'claude');
     expect(rate).toMatchObject({
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.rateLimited',
       messageKey: 'chat.runError.rateLimitedMessage',
-      showSwitchCard: true,
+      showSwitchCard: false,
     });
     const upstream = resolveRunFailureUi('UPSTREAM_UNAVAILABLE', null, 'claude');
     expect(upstream).toMatchObject({
@@ -185,7 +182,7 @@ describe('resolveRunFailureUi', () => {
   // even override — a too-coarse error_code. A hard quota and a transient 429
   // both arrive as RATE_LIMITED, but retrying a hard quota is futile, so it must
   // drop Retry (primaryAction 'none') and name a distinct "quota exhausted" type
-  // while still promoting the hosted-AMR switch card.
+  // with guidance to select another LanzAPI model.
   it('overrides a coarse RATE_LIMITED code with hard-quota / workspace-credits detail', () => {
     const hard = resolveRunFailureUi('RATE_LIMITED', 'hard_quota', 'claude');
     expect(hard).toMatchObject({
@@ -193,14 +190,14 @@ describe('resolveRunFailureUi', () => {
       titleKey: 'chat.runError.title.quotaExhausted',
       messageKey: 'chat.runError.quotaExhaustedMessage',
       secondaryRetry: false,
-      showSwitchCard: true,
+      showSwitchCard: false,
     });
     const workspace = resolveRunFailureUi('RATE_LIMITED', 'workspace_credits_exhausted', 'claude');
     expect(workspace).toMatchObject({
       primaryAction: 'none',
       titleKey: 'chat.runError.title.quotaExhausted',
       messageKey: 'chat.runError.workspaceCreditsMessage',
-      showSwitchCard: true,
+      showSwitchCard: false,
     });
   });
 
@@ -211,8 +208,21 @@ describe('resolveRunFailureUi', () => {
     expect(transient).toMatchObject({
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.rateLimited',
-      showSwitchCard: true,
+      showSwitchCard: false,
     });
+  });
+
+  it.each([
+    ['AGENT_EXECUTION_FAILED', 'hard_quota'],
+    ['RATE_LIMITED', 'workspace_credits_exhausted'],
+    ['RATE_LIMITED', 'rate_limit_429'],
+  ])('prompts LanzAPI model selection for %s / %s without a Cloud shortcut', (code, detail) => {
+    const ui = resolveRunFailureUi(code, detail, 'byok-opencode');
+    expect(ui.showSwitchCard).toBe(false);
+    expect(ui.messageKey).not.toBeNull();
+    for (const locale of [en, zhCN]) {
+      expect(locale[ui.messageKey!]).toContain('LanzAPI');
+    }
   });
 
   // CLI-missing detected only from stderr text leaks in as the opaque

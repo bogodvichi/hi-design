@@ -4,7 +4,9 @@
 // its own module so ChatPane / ProjectView / AssistantMessage can import it
 // without a circular dependency.
 import {
+  isContextSizeError,
   isModelWindowLimitFailure,
+  isRequestBodySizeError,
   readModelWindowResetAt,
 } from '@open-design/contracts';
 
@@ -183,6 +185,7 @@ export type RunFailureMessageKey =
   | 'chat.runError.signInMessage.other'
   | 'chat.runError.cliMissingMessage'
   | 'chat.runError.promptTooLargeMessage'
+  | 'chat.runError.requestTooLargeMessage'
   | 'chat.runError.modelUnavailableMessage'
   | 'chat.runError.rateLimitedMessage'
   | 'chat.runError.modelWindowLimitMessage'
@@ -216,6 +219,7 @@ export type RunFailureTitleKey =
   | 'chat.amrBalanceGate.title'
   | 'chat.runError.title.cliMissing'
   | 'chat.runError.title.promptTooLarge'
+  | 'chat.runError.title.requestTooLarge'
   | 'chat.runError.title.modelUnavailable'
   | 'chat.runError.title.upstreamUnavailable'
   | 'chat.runError.title.toolLoop'
@@ -324,6 +328,11 @@ function retryWithGuidance(
   };
 }
 
+const CONTEXT_LIMIT_FAILURE_UI = retryWithGuidance(
+  'chat.runError.title.promptTooLarge',
+  'chat.runError.promptTooLargeMessage',
+);
+
 // Agent-agnostic failure codes that carry a clear root cause and a concrete
 // fix, mapped the same way regardless of which agent produced them. The daemon
 // already classifies these into failure_category / user_action
@@ -343,10 +352,7 @@ const AGENT_AGNOSTIC_FAILURE_UI: Record<string, RunFailureUi> = {
     'chat.runError.cliMissingMessage',
   ),
   // Input exceeded the model context window (user_action: reduce_context).
-  AGENT_PROMPT_TOO_LARGE: retryWithGuidance(
-    'chat.runError.title.promptTooLarge',
-    'chat.runError.promptTooLargeMessage',
-  ),
+  AGENT_PROMPT_TOO_LARGE: CONTEXT_LIMIT_FAILURE_UI,
   // Selected model is missing/disabled (user_action: switch_model).
   AMR_MODEL_UNAVAILABLE: retryWithGuidance(
     'chat.runError.title.modelUnavailable',
@@ -381,10 +387,9 @@ const AGENT_AGNOSTIC_FAILURE_UI: Record<string, RunFailureUi> = {
   ),
 };
 
-// Same "switch to the hosted alternative" shape for causes where retrying with
-// the current provider is futile (hard quota / exhausted credits): no plain
-// Retry button, just guidance copy + the AMR promotion card below.
-function switchToAlternative(
+// Hard quota / exhausted credits require choosing another LanzAPI model
+// before retrying. Show guidance without a hosted-service switch shortcut.
+function quotaExhaustedGuidance(
   titleKey: RunFailureTitleKey,
   messageKey: RunFailureMessageKey,
 ): RunFailureUi {
@@ -393,7 +398,7 @@ function switchToAlternative(
     titleKey,
     messageKey,
     secondaryRetry: false,
-    showSwitchCard: true,
+    showSwitchCard: false,
   };
 }
 
@@ -404,13 +409,13 @@ function switchToAlternative(
 // Applied after AMR/Antigravity agent-specific handling (which own their own
 // quota/auth flows) and before the generic code branches.
 const DETAIL_FAILURE_UI: Record<string, RunFailureUi> = {
-  // Provider quota / billing hard-stop: retrying reproduces the failure, so
-  // drop Retry and steer to the hosted-AMR switch card.
-  hard_quota: switchToAlternative(
+  // Provider quota / billing hard-stop: retrying the same model reproduces
+  // the failure, so guide model selection instead of offering Retry.
+  hard_quota: quotaExhaustedGuidance(
     'chat.runError.title.quotaExhausted',
     'chat.runError.quotaExhaustedMessage',
   ),
-  workspace_credits_exhausted: switchToAlternative(
+  workspace_credits_exhausted: quotaExhaustedGuidance(
     'chat.runError.title.quotaExhausted',
     'chat.runError.workspaceCreditsMessage',
   ),
@@ -494,10 +499,22 @@ export function resolveRunFailureUi(
   agentId: string | null | undefined,
   rawMessage?: string | null,
 ): RunFailureUi {
+  if (detail === 'request_too_large' || isRequestBodySizeError(rawMessage ?? '')) {
+    return {
+      primaryAction: 'none',
+      titleKey: 'chat.runError.title.requestTooLarge',
+      messageKey: 'chat.runError.requestTooLargeMessage',
+      secondaryRetry: false,
+      showSwitchCard: false,
+    };
+  }
   // Agent-agnostic codes resolve first so an AMR/Antigravity run that hits one
   // of them still gets the specific guidance instead of the generic fallback.
   const agnostic = typeof code === 'string' ? AGENT_AGNOSTIC_FAILURE_UI[code] : undefined;
   if (agnostic) return agnostic;
+  if (detail === 'prompt_too_large' || isContextSizeError(rawMessage ?? '')) {
+    return CONTEXT_LIMIT_FAILURE_UI;
+  }
   // A rolling per-model window (the hosted gateway's `model_limit_exceeded`)
   // resolves before every agent branch. It has to: the window is the gateway's,
   // not the agent's, and the AMR branch below ends in a catch-all that would
@@ -629,17 +646,15 @@ export function resolveRunFailureUi(
       showSwitchCard: true,
     };
   }
-  // Non-antigravity rate limit / upstream outage: name the type and explain the
-  // recovery (wait & retry / switch service), and still promote AMR as the
-  // steadier hosted alternative. Antigravity's own RATE_LIMITED was handled
-  // above (per-model quota → switch model in terminal).
+  // Non-antigravity rate limits offer wait/retry or LanzAPI model selection.
+  // Antigravity's terminal switch-model flow was handled above.
   if (code === 'RATE_LIMITED') {
     return {
       primaryAction: 'retry',
       titleKey: 'chat.runError.title.rateLimited',
       messageKey: 'chat.runError.rateLimitedMessage',
       secondaryRetry: false,
-      showSwitchCard: true,
+      showSwitchCard: false,
     };
   }
   if (code === 'UPSTREAM_UNAVAILABLE') {

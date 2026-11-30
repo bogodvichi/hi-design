@@ -96,13 +96,13 @@ function installFetchMock(projectId: string) {
 }
 
 function viewportTrigger(): HTMLButtonElement {
-  const trigger = document.querySelector('.viewer-viewport-trigger');
+  const trigger = document.querySelector('[data-action-menu-id="device"]');
   if (!(trigger instanceof HTMLButtonElement)) throw new Error('viewport trigger not rendered');
   return trigger;
 }
 
 function menuIsOpen(): boolean {
-  return viewportTrigger().getAttribute('aria-expanded') === 'true';
+  return document.querySelector('[data-action-menu-id="device"]')?.getAttribute('aria-expanded') === 'true';
 }
 
 beforeEach(() => {
@@ -116,45 +116,47 @@ afterEach(() => {
 });
 
 describe('preview viewport menu dismissal (OPEND-2035)', () => {
-  it('closes when a click lands in the preview iframe (focus leaves the host document)', async () => {
+  it('closes when a click lands in the preview iframe (focus leaves the host document)', () => {
     const projectId = 'proj-viewport-menu-iframe';
     installFetchMock(projectId);
 
     render(
       <Wrap>
-        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} />
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} liveHtml={PAGE_HTML} />
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.viewer-viewport-trigger')).not.toBeNull());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('button[aria-label="More"]')!);
     fireEvent.click(viewportTrigger());
-    await waitFor(() => expect(menuIsOpen()).toBe(true));
+    expect(menuIsOpen()).toBe(true);
 
     // A click that lands on the sandboxed preview: the host document sees no
     // pointerdown at all, only focus moving to the frame element.
-    const frame = document.querySelector('iframe');
+    const frame = screen.getByTestId('artifact-preview-frame');
     expect(frame).not.toBeNull();
     act(() => {
       frame!.focus();
       window.dispatchEvent(new Event('blur'));
     });
 
-    await waitFor(() => expect(menuIsOpen()).toBe(false));
+    expect(menuIsOpen()).toBe(false);
   });
 
-  it('stays open when the window merely loses focus without the preview taking it', async () => {
+  it('stays open when the window merely loses focus without the preview taking it', () => {
     const projectId = 'proj-viewport-menu-app-switch';
     installFetchMock(projectId);
 
     render(
       <Wrap>
-        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} />
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} liveHtml={PAGE_HTML} />
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.viewer-viewport-trigger')).not.toBeNull());
+    fireEvent.click(document.querySelector<HTMLButtonElement>('button[aria-label="More"]')!);
     fireEvent.click(viewportTrigger());
-    await waitFor(() => expect(menuIsOpen()).toBe(true));
+    expect(menuIsOpen()).toBe(true);
+
+    viewportTrigger().focus();
 
     // Switching to another application blurs the window too. The menu is not
     // being dismissed by the user in that case, so it must survive — dropping

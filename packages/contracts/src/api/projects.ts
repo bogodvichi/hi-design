@@ -1,3 +1,4 @@
+import type { WorkspaceOverviewFileMove } from './workspace-overview.js';
 import type { ChatMessage, ChatRunStatus, ChatSessionMode } from './chat.js';
 import type { OrchestratorWorkspace } from './workspaces.js';
 import type {
@@ -198,7 +199,123 @@ export interface DesignSystemReviewEntry {
   agentTask?: DesignSystemReviewAgentTask;
 }
 
+/**
+ * Default git branch the user pinned for this project's sessions. Stored in
+ * project metadata (not per-conversation) so every new session in the project
+ * starts from the same branch until the user actively clears it.
+ */
+export interface ProjectDefaultGitBranch {
+  /** Git repository URL from the team's configured git refs. */
+  repositoryUrl: string;
+  /** Branch name within {@link ProjectDefaultGitBranch.repositoryUrl}. */
+  branch: string;
+  /** Canonical HDW git-ref row UUID the branch was picked from, when known. */
+  gitRefId?: string;
+  /**
+   * `pending` keeps legacy project output at the outer task root until the
+   * next conversation activates its managed Git worktree. `switching` keeps
+   * the existing worktree and its outputs while the next conversation moves
+   * the admin path to the newly selected repository and branch. Absent state
+   * means the pre-existing `active` behavior for backward compatibility.
+   */
+  worktreeState?: ProjectGitWorktreeState;
+}
+
+export type ProjectGitWorktreeState = 'pending' | 'switching' | 'active';
+
+export interface ProjectGitPullResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  upstreamCommit: string;
+  fetchedAt: string;
+}
+
+export interface ProjectGitCommitRequest {
+  message: string;
+}
+
+export interface ProjectGitCommitResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  commit: string;
+  changedFiles: number;
+}
+
+export type ProjectGitPushRequest = Record<string, never>;
+
+export interface ProjectGitPushResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  commit: string;
+  pushed: boolean;
+}
+
+export interface ProjectGitMergeRequestRequest {
+  /** Description for the merge request. Committing belongs to `/git/commit`. */
+  description: string;
+  /** One-time GitLab personal access token. Never returned by the daemon. */
+  token?: string;
+  /** Persist a successfully validated one-time token for this GitLab host. */
+  saveToken?: boolean;
+}
+
+export interface ProjectGitMergeRequestReadinessRequest {
+  /** Set to false when the selected upstream ref has just been fetched. */
+  fetchRemote?: boolean;
+}
+
+export interface ProjectGitMergeRequestResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  commit: string | null;
+  changedFiles: number;
+  pushed: boolean;
+  mergeRequestCreated: boolean;
+  mergeRequestUrl: string | null;
+}
+
+export type ProjectGitMergeRequestReadinessState = 'ready' | 'already-merged' | 'needs-commit';
+
+export interface ProjectGitMergeRequestReadinessResponse {
+  projectId: string;
+  branch: string;
+  selectedBranch: string;
+  targetCommit: string;
+  state: ProjectGitMergeRequestReadinessState;
+  hasUncommittedChanges: boolean;
+  committedMessage: string | null;
+  aheadCommitCount: number;
+}
+
+export type ProjectGitLabTokenSource = 'stored' | 'environment' | 'git-credential';
+
+export interface ProjectGitLabTokenStatusResponse {
+  configured: boolean;
+  source: ProjectGitLabTokenSource | null;
+}
+
+export interface ProjectGitLabTokenRequest {
+  token: string;
+}
+
+export interface ProjectGitCommitMessageDraftResponse {
+  content: string;
+}
+
 export interface ProjectMetadata {
+  overviewFileMoves?: WorkspaceOverviewFileMove[];
+  /** Source-tracked copies of project-library materials already brought into this session. */
+  libraryReferences?: import('./workspace-library.js').WorkspaceLibraryReference[];
+  /** Daemon-owned locks on task-staged resources; never accepted through generic metadata writes. */
+  runtimeDependencies?: import('./task-dependencies.js').TaskDependencyBinding[];
+  /** Daemon-owned generation context locks. Bytes live outside business directories. */
+  contextSources?: import('./task-context.js').TaskContextBinding[];
+  /** Daemon-owned preview rollout. Absence preserves a historical task's origin/storage. */
+  applicationPreviewVersion?: 1;
   kind: ProjectKind;
   // `live-artifact`: the data-backed live dashboard flow (drives the
   // live-artifact skill/system-prompt path). `web-clone`: website reproduction
@@ -286,6 +403,8 @@ export interface ProjectMetadata {
   promptTemplate?: PromptTemplateMetadata;
   // Absolute paths to local code folders the agent can read via --add-dir.
   linkedDirs?: string[];
+  /** Default git branch selected for new sessions in this project. */
+  defaultGitBranch?: ProjectDefaultGitBranch | null;
   // Batch/API-created projects can opt out of the initial discovery form so
   // the first agent turn builds immediately from the submitted brief.
   skipDiscoveryBrief?: boolean;
@@ -443,6 +562,7 @@ export interface ProjectTabsState {
 }
 
 export interface Conversation {
+  executionSelection?: import('./model-connections.js').ConversationExecutionSelection | null;
   id: string;
   projectId: string;
   title: string | null;

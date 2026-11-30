@@ -62,6 +62,28 @@ describe('memory extraction media-provider fallback', () => {
     await writeFile(file, JSON.stringify(config), 'utf8');
   }
 
+  it('isolates API Memory models and follows chat after clearing one connection', async () => {
+    await writeMemoryConfig(dataDir, { extraction: { provider: 'openai', executionSelection: { kind: 'api', connectionId: 'a', model: 'legacy-a' } } });
+    await Promise.all(['a', 'b'].map(id => writeMemoryConfig(dataDir, { connectionModel: { kind: 'api', id, model: `memory-${id}` } })));
+    const calls: { url: string; model: string; key: unknown }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      calls.push({ url: String(url), model: JSON.parse(init.body).model, key: init.headers.authorization });
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"entries":[]}' } }] }), { status: 200 });
+    }));
+    const extract = (id: string) => extractWithLLM(dataDir, { userMessage: `Preference ${id}`, assistantMessage: 'Noted.' }, {
+      projectRoot, chatAgentId: 'opencode', chatProvider: { connectionId: id, provider: 'openai', apiKey: `key-${id}`, baseUrl: `https://${id}.test/v1`, model: `chat-${id}` },
+    });
+    await extract('a'); await extract('b');
+    await writeMemoryConfig(dataDir, { connectionModel: { kind: 'api', id: 'a', model: null } });
+    await extract('a'); await extract('b');
+    expect(calls).toEqual([
+      { url: 'https://a.test/v1/chat/completions', model: 'memory-a', key: 'Bearer key-a' },
+      { url: 'https://b.test/v1/chat/completions', model: 'memory-b', key: 'Bearer key-b' },
+      { url: 'https://a.test/v1/chat/completions', model: 'chat-a', key: 'Bearer key-a' },
+      { url: 'https://b.test/v1/chat/completions', model: 'memory-b', key: 'Bearer key-b' },
+    ]);
+  });
+
   it('uses a saved MiniMax media key for LLM memory extraction', async () => {
     await writeMediaConfig({
       providers: {

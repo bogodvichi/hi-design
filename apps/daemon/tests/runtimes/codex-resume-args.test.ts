@@ -175,10 +175,13 @@ describe('codex buildArgs session resume', () => {
     expect(includeOnly).toContain('"OD_HYPERFRAMES_BIN"');
     expect(includeOnly).toContain('"OD_BIN"');
     expect(includeOnly).toContain('"OD_DAEMON_URL"');
+    expect(includeOnly).toContain('"OD_DEVTOOLS_CONTEXT"');
     expect(includeOnly).toContain('"OD_TOOL_TOKEN"');
     expect(includeOnly).toContain('"OD_DATA_DIR"');
     expect(includeOnly).toContain('"OD_PROJECT_ID"');
     expect(includeOnly).toContain('"OD_PROJECT_DIR"');
+    expect(includeOnly).toContain('"OD_PROCESS_DIR"');
+    expect(includeOnly).toContain('"OD_PROCESS_RELATIVE_DIR"');
     expect(includeOnly).toContain('"OD_TASK_INPUT_DIR"');
     expect(includeOnly).not.toContain('OPENAI_API_KEY');
     expect(includeOnly).not.toContain('OD_API_TOKEN');

@@ -880,7 +880,7 @@ describe('ChatComposer /search command', () => {
     );
   });
 
-  it('omits a dismissed current file for one send and restores it for the next turn', async () => {
+  it('keeps a dismissed current file excluded across subsequent sends', async () => {
     const onSend = vi.fn();
     render(
       <ChatComposer
@@ -895,20 +895,36 @@ describe('ChatComposer /search command', () => {
       />,
     );
 
-    fireEvent.click(screen.getByLabelText('Exclude current file from this message'));
+    fireEvent.click(screen.getByLabelText('Stop referencing current file'));
     expect(screen.queryByTestId('composer-active-file')).toBeNull();
     await typeAndSettle('What day is it?');
     fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
     expect(onSend.mock.calls[0]?.slice(1)).toEqual([[], [], undefined]);
-    await waitFor(() => expect(screen.getByTestId('composer-active-file')).toBeTruthy());
+    expect(screen.queryByTestId('composer-active-file')).toBeNull();
 
     await typeAndSettle('Change the title');
     fireEvent.click(screen.getByTestId('chat-send'));
     await waitFor(() => expect(onSend).toHaveBeenCalledTimes(2));
-    expect(onSend.mock.calls[1]?.slice(1)).toEqual([
-      [], [], { context: { currentFile: 'site/index.html' } },
-    ]);
+    expect(onSend.mock.calls[1]?.slice(1)).toEqual([[], [], undefined]);
+  });
+
+  it('restores an excluded file when it is added through the attachment file picker', async () => {
+    const onSend = vi.fn();
+    const attachment = { path: 'Explicit.md', name: 'Explicit.md', kind: 'file' as const, size: 12 };
+    mockedUploadProjectFiles.mockResolvedValue({ uploaded: [attachment], failed: [] });
+    render(<ChatComposer projectId="project-1" projectFiles={[]} streaming={false}
+      activeWorkspaceContext={{ id: 'file:Explicit.md', kind: 'file', label: 'Explicit.md', path: 'Explicit.md' }}
+      onEnsureProject={async () => 'project-1'} onSend={onSend} onStop={vi.fn()} />);
+    fireEvent.click(screen.getByLabelText('Stop referencing current file'));
+    fireEvent.change(screen.getByTestId('chat-file-input'), { target: { files: [new File(['Reference'], 'Explicit.md', { type: 'text/markdown' })] } });
+    expect(await screen.findByLabelText('Remove Explicit.md')).toBeTruthy();
+    await typeAndSettle('Use this attachment');
+    fireEvent.click(screen.getByTestId('chat-send'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend.mock.calls[0]?.[1]).toEqual([expect.objectContaining(attachment)]);
+    expect(onSend.mock.calls[0]?.[3]?.context?.currentFile).toBeUndefined();
+    await waitFor(() => expect(screen.getByTestId('composer-active-file').textContent).toContain('Explicit.md'));
   });
 
   it('keeps a manually referenced current file only in the explicit attachment list', async () => {
@@ -977,7 +993,7 @@ describe('ChatComposer /search command', () => {
     );
     const view = render(composer('first.md'));
     expect((screen.getByTestId('chat-send') as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByLabelText('Exclude current file from this message'));
+    fireEvent.click(screen.getByLabelText('Stop referencing current file'));
     view.rerender(composer('second.md'));
     expect(screen.getByTestId('composer-active-file').textContent).toContain('second.md');
     await typeAndSettle('Summarize this');

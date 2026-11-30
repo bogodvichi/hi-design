@@ -1,3 +1,4 @@
+import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort } from '@open-design/contracts';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
@@ -87,6 +88,8 @@ export function CloudMcpList({
  memberRole,
  scope,
  searchQuery = '',
+ communityRange = 'all',
+  sort = null,
  picker = false,
  onBusyChange,
 }: {
@@ -98,13 +101,18 @@ export function CloudMcpList({
  memberRole?: 'owner' | 'admin' | 'member' | 'guest';
  scope?: string;
  searchQuery?: string;
+ communityRange?: 'all' | 'department';
+  sort?: CommunitySkillSort | null;
  picker?: boolean;
  onBusyChange?: (busy: boolean) => void;
 }) {
   const t = useT();
   const { locale } = useI18n();
   const titleId = useId();
+  const pendingInstall = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingInstall.current?.abort(), []);
   const [templates, setTemplates] = useState<CloudMcpItem[]>([]);
+  const catalogReadGeneration = useRef(0);
   const [localTemplateIds, setLocalTemplateIds] = useState<Set<string>>(new Set());
   const localReadGeneration = useRef(0);
   const [loading, setLoading] = useState(true);
@@ -129,8 +137,9 @@ export function CloudMcpList({
       if (!res.ok) return;
       const body = await res.json();
      const ids = new Set<string>(
-       ((body.servers ?? []) as Array<{ cloudResourceId?: string; cloudHomeWorkspaceId?: string; workspaceId?: string; ownerMemberId?: string }>)
-         .filter((s) => s.cloudResourceId && s.workspaceId === workspaceId && s.ownerMemberId === workspaceMemberId)
+       ((body.servers ?? []) as Array<{ cloudResourceId?: string; cloudHomeWorkspaceId?: string; enabled?: boolean; workspaceId?: string; ownerMemberId?: string }>)
+         .filter((s) => s.cloudResourceId && s.enabled !== false)
+         .filter((s) => mode !== 'team' || s.workspaceId !== workspaceId || !s.ownerMemberId || s.ownerMemberId === workspaceMemberId)
          .map((s) => cloudInstallKey(s.cloudHomeWorkspaceId, s.cloudResourceId!)),
      );
       // Ignore reads begun before a confirmed connection mutation.
@@ -138,7 +147,7 @@ export function CloudMcpList({
     } catch {
       // leave the previous set intact
     }
-  }, [workspaceId, workspaceMemberId]);
+  }, [workspaceId, workspaceMemberId, mode]);
 
   const applyConnectionState = useCallback((key: string, connected: boolean) => {
     ++localReadGeneration.current;
@@ -151,6 +160,7 @@ export function CloudMcpList({
   }, []);
 
   const loadTemplates = useCallback(async () => {
+    const generation = ++catalogReadGeneration.current;
     // ── Design intent (do not change) ──────────────────────────────
     // Personal MCPs are cloud resources owned by the current user,
     // stored in the shared HDW space — NOT local on-disk files. The
@@ -192,7 +202,7 @@ export function CloudMcpList({
           sharedByDisplayname: r.sharedByDisplayname ?? null,
           homeWorkspaceId: r.homeWorkspaceId ?? '',
         }));
-        setTemplates(list);
+        if (generation === catalogReadGeneration.current) setTemplates(list);
       } catch (err: any) {
         setError(userFacingError(err, t, 'feedback.loadMcpFailed', t('feedback.objectMcp')));
       } finally {
@@ -264,7 +274,7 @@ export function CloudMcpList({
           teamLocal: !existing,
         });
       }
-      setTemplates([...merged.values()]);
+      if (generation === catalogReadGeneration.current) setTemplates([...merged.values()]);
       return;
     }
    const params = new URLSearchParams();
@@ -274,21 +284,26 @@ export function CloudMcpList({
    const ownerFilter = ownerMemberId ?? (mode === 'personal' ? workspaceMemberId : null);
    if (ownerFilter) params.set('owner_member_id', ownerFilter);
    if (scope) params.set('scope', scope);
+   if (scope === 'community') params.set('range', communityRange);
     const headers = workspaceHeaders(workspaceId, workspaceMemberId, workspaceType);
     const response = await fetch('/api/workspace/mcp/cloud?' + params, { cache: 'no-store', headers });
     if (!response.ok) throw await responseError(response);
     const body = await response.json();
+    if (generation !== catalogReadGeneration.current) return;
     // Ownership comes from the cloud catalog. Local connections only supply
     // installed state through loadLocalServers; they never add owned records.
     setTemplates(((body.templates ?? []) as CloudMcpResponseItem[]).map((template) => ({
       ...template, logoKey: normalizeLogoKey(template.logoKey),
     })));
   } catch (err: any) {
-     setError(userFacingError(err, t, 'feedback.loadMcpFailed', t('feedback.objectMcp')));
+     if (generation === catalogReadGeneration.current) {
+       if (scope === 'community') setTemplates([]);
+       setError(userFacingError(err, t, 'feedback.loadMcpFailed', t('feedback.objectMcp')));
+     }
    } finally {
-     setLoading(false);
+     if (generation === catalogReadGeneration.current) setLoading(false);
    }
- }, [workspaceId, workspaceMemberId, workspaceType, ownerMemberId, mode, scope]);
+ }, [workspaceId, workspaceMemberId, workspaceType, ownerMemberId, mode, scope, communityRange]);
 
  useEffect(() => {
    void Promise.all([loadTemplates(), loadLocalServers()]);
@@ -313,6 +328,8 @@ export function CloudMcpList({
   }, [titleId, workspaceId, workspaceMemberId, applyConnectionState, loadTemplates, loadLocalServers]);
 
   async function handleInstall(tpl: CloudMcpItem) {
+    const controller = new AbortController();
+    pendingInstall.current = controller;
     setInstallingId(tpl.resourceId);
     setError(null);
     try {
@@ -321,7 +338,9 @@ export function CloudMcpList({
       const res = await fetch(installUrl, {
         method: 'POST',
         headers: workspaceHeaders(workspaceId, workspaceMemberId, workspaceType),
+        signal: controller.signal,
       });
+      controller.signal.throwIfAborted();
       if (!res.ok) {
         throw await responseError(res);
       }
@@ -330,7 +349,7 @@ export function CloudMcpList({
       window.dispatchEvent(new CustomEvent('personal:mcp-refresh', {
         detail: { source: 'cloud-mcp-list', instanceId: titleId, action: 'install', installKey, workspaceId, workspaceMemberId },
       }));
-      if (mode === 'square' && scope === 'public') {
+      if (mode === 'square' && (scope === 'public' || scope === 'community')) {
         // Metrics are best-effort and must not hold the button in a busy state.
         void recordCommunityStat({
           resourceType: 'mcp',
@@ -351,6 +370,7 @@ export function CloudMcpList({
       }
       notifyToast({ message: t('feedback.connected'), tone: 'success' });
     } catch (err: any) {
+      if (controller.signal.aborted) return;
       notifyToast({ message: userFacingError(err, t, 'feedback.connectFailed', t('feedback.objectMcp')), tone: 'error' });
     } finally {
       setInstallingId(null);
@@ -361,8 +381,10 @@ export function CloudMcpList({
    setUninstallingId(tpl.resourceId);
    setError(null);
    try {
+       const homeWorkspaceId = tpl.previousHomeWorkspaceId && localTemplateIds.has(cloudInstallKey(tpl.previousHomeWorkspaceId, tpl.resourceId))
+         ? tpl.previousHomeWorkspaceId : tpl.homeWorkspaceId;
        const uninstallUrl = '/api/workspace/mcp/cloud/' + encodeURIComponent(tpl.resourceId) + '/uninstall'
-         + (tpl.homeWorkspaceId ? '?home_workspace_id=' + encodeURIComponent(tpl.homeWorkspaceId) : '');
+         + (homeWorkspaceId ? '?home_workspace_id=' + encodeURIComponent(homeWorkspaceId) : '');
        const res = await fetch(uninstallUrl, {
          method: 'DELETE',
          headers: workspaceHeaders(workspaceId, workspaceMemberId, workspaceType),
@@ -370,7 +392,7 @@ export function CloudMcpList({
        if (!res.ok) {
          throw await responseError(res);
        }
-     const installKey = cloudInstallKey(tpl.homeWorkspaceId || workspaceId, tpl.resourceId);
+     const installKey = cloudInstallKey(homeWorkspaceId || workspaceId, tpl.resourceId);
      applyConnectionState(installKey, false);
      window.dispatchEvent(new CustomEvent('personal:mcp-refresh', {
         detail: { source: 'cloud-mcp-list', instanceId: titleId, action: 'uninstall', installKey, workspaceId, workspaceMemberId },
@@ -461,7 +483,7 @@ export function CloudMcpList({
     }
   }
 
-  const visibleTemplates = searchQuery.trim()
+  const searchedTemplates = searchQuery.trim()
     ? templates.filter((tpl) => communityTextMatchesQuery([
         tpl.label,
         tpl.id,
@@ -475,6 +497,7 @@ export function CloudMcpList({
         tpl.publisherName,
       ], searchQuery))
     : templates;
+  const visibleTemplates = sort ? sortCommunityResources(searchedTemplates, sort) : searchedTemplates;
 
   if (loading) {
     return (
@@ -519,14 +542,14 @@ export function CloudMcpList({
         <DialogDescription>
           {confirmAction.type === 'unpublish'
             ? locale.startsWith('zh')
-              ? `取消发布后，「${confirmAction.item.label}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' || confirmAction.item.communitySourceResourceId ? '个人或团队中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
+              ? `取消发布后，「${confirmAction.item.label}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' || confirmAction.item.communitySourceResourceId ? '个人或项目中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
               : `Unpublishing removes "${confirmAction.item.label}" from Community and My Publications. Existing local connections remain. To publish again, choose the source again.`
             : mode === 'square'
               ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.label })
               : mode === 'team'
                 ? locale.startsWith('zh')
-                  ? `确定删除团队 MCP「${confirmAction.item.label}」吗？团队成员已有的连接及项目引用可能受到影响。`
-                  : `Delete team MCP "${confirmAction.item.label}"? Existing connections and project references may stop working.`
+                  ? `确定删除项目 MCP「${confirmAction.item.label}」吗？项目成员已有的连接及任务引用可能受到影响。`
+                  : `Delete project MCP "${confirmAction.item.label}"? Existing connections and task references may stop working.`
                 : t('personalScope.cloudMcpDeleteConfirmDesc' as any)}
         </DialogDescription>
       </DialogBody>
@@ -564,7 +587,8 @@ export function CloudMcpList({
       <div className={styles.cloudSkillGrid}>
         {visibleTemplates.map((tpl) => {
           // Cloud identity includes the source workspace; equal slugs can belong to different users.
-          const isInstalled = tpl.teamLocal || localTemplateIds.has(cloudInstallKey(tpl.homeWorkspaceId || workspaceId, tpl.resourceId));
+          const isInstalled = tpl.teamLocal || localTemplateIds.has(cloudInstallKey(tpl.homeWorkspaceId || workspaceId, tpl.resourceId))
+            || !!(tpl.previousHomeWorkspaceId && localTemplateIds.has(cloudInstallKey(tpl.previousHomeWorkspaceId, tpl.resourceId)));
           const isResourceOwner = tpl.canManage ?? tpl.ownerMemberId === workspaceMemberId;
           const hasCloudRecord = !tpl.resourceId.startsWith('local:');
           const isTeamManager = mode === 'team' && (memberRole === 'owner' || memberRole === 'admin');

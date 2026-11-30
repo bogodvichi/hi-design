@@ -861,37 +861,18 @@
   color: var(--text-muted);
 }
 
-/* Hover-revealed footer below the user bubble: time + copy (Lobe style) */
+/* Hover-revealed copy action below the user bubble. */
 .msg.user .user-actions {
   display: flex;
   align-items: center;
   gap: 4px;
   margin-top: 4px;
-  min-height: 20px;
   opacity: 0;
   transition: opacity 140ms var(--ease-out);
 }
 .msg.user .user-text-wrap:hover .user-actions,
 .msg.user .user-text-wrap:focus-within .user-actions {
   opacity: 1;
-}
-.msg.user .user-copy-btn {
-  padding: 4px;
-  border: none;
-  background: none;
-  border-radius: var(--radius-sm);
-  color: var(--text-soft);
-  cursor: pointer;
-  display: inline-flex;
-  transition: color 120ms var(--ease-out), background 120ms var(--ease-out);
-}
-.msg.user .user-copy-btn:hover {
-  color: var(--text);
-  background: var(--bg-subtle);
-}
-.msg.user .user-copy-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
 }
 @media (hover: none) {
   .msg.user .user-actions {
@@ -1297,16 +1278,10 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--bg-panel) 94%, var(--bg-subtle));
   transition:
     background-color 140ms cubic-bezier(0.23, 1, 0.32, 1),
     border-color 140ms cubic-bezier(0.23, 1, 0.32, 1);
-}
-.composer-input-wrap:focus-within {
-  background: var(--bg-panel);
-  border-color: color-mix(in srgb, var(--selected) 28%, var(--border));
 }
 /* The wrapper that owns scroll + max-height (Lexical's ContentEditable is
    the inner [contenteditable] element). */

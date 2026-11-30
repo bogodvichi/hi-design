@@ -1,3 +1,7 @@
+import type { McpServerConfig } from '@open-design/contracts';
+
+const MCP_AUTHORIZATION_GUIDANCE = 'Call relevant MCP tools directly using supplied credentials. Configuration or selection alone does not require an authorization step or connection test. Only if actual MCP use reports that authentication or additional authorization is needed, explain the server, intended action, requested access and available authorization method in this conversation. Ask through <question-form> and wait for the user to decide before starting authorization. For a provider that requires OAuth, only after explicit consent run `od mcp authorize <server-id> --json` and share the returned authorizeUrl here. Do not collect API keys or tokens in chat. A generic 403 or network failure is not proof that OAuth is required.';
+
 const WORKSPACE_CONTEXT_KINDS = new Set([
   'design-files',
   'design-system',
@@ -296,6 +300,7 @@ export function renderRunContextPrompt(selection: unknown, metadata: unknown) {
       '### Project MCP bindings',
       'These MCP servers are available to this project. They are capabilities, not a requirement to call them on every turn. Use them only when relevant, explicitly selected for this turn, or required by the task.',
       formatContextRefList(projectMcpIds, metadataRecord.contextMcpServers, 'label'),
+      MCP_AUTHORIZATION_GUIDANCE,
     );
   }
 
@@ -327,6 +332,7 @@ function selectedMcpContextLines(
     '### Selected MCP servers',
     'The user explicitly selected these MCP servers for this turn. Use a selected server when it is relevant to the request, and prefer it over general knowledge or local fallback for information/actions that server is intended to provide. Do not make a no-op tool call merely to satisfy the selection. If a needed selected-server tool call fails, report the failure clearly rather than silently substituting another source.',
     formatContextRefList(serverIds, metadata.contextMcpServers, 'label'),
+    MCP_AUTHORIZATION_GUIDANCE,
   ];
 }
 
@@ -338,6 +344,7 @@ function requiredMcpContextLines(
     '### Required MCP servers',
     'The current task explicitly requires these MCP servers. Before answering, make at least one relevant tool call to each required server. If a required server is unavailable or its tool call fails, report that failure clearly; do not silently substitute local files or general knowledge unless the user asks for a fallback.',
     formatContextRefList(serverIds, metadata.contextMcpServers, 'label'),
+    MCP_AUTHORIZATION_GUIDANCE,
   ];
 }
 
@@ -368,4 +375,21 @@ export function renderSelectedMcpRunContextPrompt(selection: unknown, metadata: 
       ? requiredMcpContextLines(requiredMcpIds, metadataRecord)
       : []),
   ].join('\n');
+}
+
+/** Project history never creates a connection; resolve references against this account's acquisitions. */
+export function resolveProjectMcpReferences(metadata: unknown, servers: readonly McpServerConfig[]) {
+  const record = isRecord(metadata) ? metadata : {};
+  const refs = Array.isArray(record.contextMcpServers) ? record.contextMcpServers : [];
+  const missing: string[] = [];
+  const resolved = refs.flatMap((ref) => {
+    if (!isRecord(ref) || typeof ref.id !== 'string') return [];
+    const server = servers.find((candidate) => candidate.enabled && (typeof ref.cloudResourceId === 'string'
+      ? candidate.cloudResourceId === ref.cloudResourceId
+      : candidate.id === ref.id || candidate.cloudResourceId === ref.id));
+    if (!server) { missing.push(ref.id); return []; }
+    return [{ id: server.id, label: server.label || server.id,
+      ...(server.cloudResourceId ? { cloudResourceId: server.cloudResourceId } : {}) }];
+  });
+  return { metadata: { ...record, contextMcpServers: resolved }, missing };
 }

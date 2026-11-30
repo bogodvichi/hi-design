@@ -1,5 +1,6 @@
-import { Fragment, memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { TodoCard, ToolCard } from "./ToolCard";
+import { Fragment, memo, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { TodoCard, ToolCard, TOOL_CATEGORY_ICON, summarizeToolActivity } from "./ToolCard";
+import { ChatDisclosure } from "./ChatDisclosure";
 import { FileOpsSummary } from "./FileOpsSummary";
 import {
   renderMarkdown,
@@ -46,6 +47,8 @@ import {
 } from "../artifacts/question-form";
 import {
   hasOdCard,
+  latestFileWriteFailed,
+  latestToolPermissionDenied,
   splitOnOdCards,
   stripTrailingOpenOdCard,
   type OdCard,
@@ -77,10 +80,11 @@ import { Icon, type IconName } from "./Icon";
 import { UserActionCard } from "./UserActionCard";
 import { NextStepActions, type NextStepActionsVariant } from "./NextStepActions";
 import type { DesignToolboxActionId } from "../runtime/design-toolbox";
-import { copyToClipboard } from "../lib/copy-to-clipboard";
+import { MessageCopyButton } from "./MessageCopyButton";
 import { useI18n, useT } from "../i18n";
 import { completionTime } from "../utils/chatTime";
 import { deriveFileOps, type FileOpEntry } from "../runtime/file-ops";
+import { restoreOpenCodeCompactionEvents } from "../runtime/opencode-compaction";
 import { dedupeToolUsesById } from "../runtime/tool-events";
 import {
   continuableUnfinishedTodos,
@@ -92,6 +96,7 @@ import { agentDisplayName, exactAgentDisplayName } from "../utils/agentLabels";
 import { isApiProtocolAgentId } from "../utils/apiProtocol";
 import styles from "./AssistantMessage.module.css";
 import { filterImplicitProducedFiles } from "../produced-files";
+import { DevelopmentResults } from './DevelopmentResults';
 import type {
   AgentEvent,
   ChatAttachment,
@@ -341,6 +346,7 @@ function SkillPluginCandidateCard({
 
 interface Props {
   message: ChatMessage;
+  inputPaths?: readonly string[] | undefined;
   streaming: boolean;
   // Live-only streaming tool-input partials keyed by tool-use id (raw,
   // mid-token JSON accumulated from `input_json_delta`). Used to render an
@@ -362,6 +368,7 @@ interface Props {
   // `resolveChatFileLink`.
   projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
+  onRequestOpenPreview?: (url: string) => void;
   // Client-side action for a <od-card type="brand-browser-assist"> button: open
   // or focus the Browser tab so the user can clear verification. Excluded from
   // the memo comparison (routed through ChatPane's stable callbacks ref).
@@ -443,6 +450,7 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
   'projectFileNames',
   'projectResolvedDir',
   'onRequestOpenFile',
+  'onRequestOpenPreview',
   'onRequestPluginFolderAgentAction',
   'activePluginActionPaths',
   'hiddenPluginActionPaths',
@@ -474,6 +482,8 @@ const ASSISTANT_MESSAGE_COMPARED_PROPS: Array<keyof Props> = [
 ];
 
 function areAssistantMessagePropsEqual(prev: Props, next: Props): boolean {
+  if (prev.inputPaths?.length !== next.inputPaths?.length ||
+      prev.inputPaths?.some((path, index) => path !== next.inputPaths?.[index])) return false;
   for (const key of ASSISTANT_MESSAGE_COMPARED_PROPS) {
     if (!Object.is(prev[key], next[key])) return false;
   }
@@ -498,6 +508,7 @@ export const AssistantMessage = memo(AssistantMessageImpl, areAssistantMessagePr
  */
 function AssistantMessageImpl({
   message,
+  inputPaths,
   streaming,
   liveToolInput,
   projectId = null,
@@ -508,6 +519,7 @@ function AssistantMessageImpl({
   projectFileNames,
   projectResolvedDir,
   onRequestOpenFile,
+  onRequestOpenPreview,
   onBrandBrowserAssistConfirm,
   onRequestPluginFolderAgentAction,
   activePluginActionPaths = new Set(),
@@ -567,7 +579,9 @@ function AssistantMessageImpl({
       : message.content.trim()
         ? ([{ kind: "text", text: message.content }] satisfies AgentEvent[])
         : [];
-  const displayEvents = useMemo(() => dedupeToolUsesById(events), [events]);
+  const displayEvents = useMemo(() => dedupeToolUsesById(
+    restoreOpenCodeCompactionEvents(events, message.agentId, message.id),
+  ), [events, message.agentId, message.id]);
   // ChatPane renders the canonical TodoWrite card above the composer, so the
   // per-message flow must not render the same task list again.
   const settledUseIds = useMemo(
@@ -594,24 +608,34 @@ function AssistantMessageImpl({
       stripEmptyThinkingBlocks(suppressDuplicateQuestionForms(rawBlocks)),
     );
   }, [displayEvents, liveCodeBlocks]);
-  // A task gets one execution-record disclosure. This keeps answer prose
-  // readable when an agent has alternated between many tools, while retaining
-  // every command, file operation, and streaming code preview for review.
+  // Keep the model's execution commentary next to the tools it accompanies.
   // TodoWrite has already been removed because ChatPane owns the single
   // conversation-level progress card outside message history.
   const { contentBlocks, taskActivity } = useMemo(
-    () => splitTaskActivity(blocks),
-    [blocks],
-  );
-  const hasConclusion = contentBlocks.some(
-    (block) => block.kind === "text" && block.text.trim().length > 0,
+    () => splitTaskActivity(blocks, streaming, message.sessionMode === "chat"),
+    [blocks, message.sessionMode, streaming],
   );
   const fileOps = useMemo(() => deriveFileOps(displayEvents), [displayEvents]);
-  const produced = message.producedFiles ?? [];
+  const isOutputFile = useMemo(() => {
+    const inputs = new Set((inputPaths ?? []).map(normalizeTouchedPath));
+    return (file: ProjectFile) => {
+      if (!inputs.has(normalizeTouchedPath(file.path || file.name))) return true;
+      return isFileMtimeInsideRun(file, message, 0) || fileOps.some((entry) =>
+        entry.status === 'done' && (entry.ops.includes('write') || entry.ops.includes('edit')) &&
+        producedFileOpMatchScore(entry, file) > 1,
+      );
+    };
+  }, [fileOps, inputPaths, message]);
+  const produced = useMemo(() => (message.producedFiles ?? []).filter(isOutputFile), [message.producedFiles, isOutputFile]);
   const displayedProduced = useMemo(
     () => {
+      // A handoff can refer to input files the agent plans to revisit. Recover
+      // deliverable links from the actual answer once that node is separated.
+      const outputContent = displayEvents.some((event) => event.kind === 'context_compaction')
+        ? contentBlocks.flatMap((block) => block.kind === 'text' ? [block.text] : []).join('\n')
+        : message.content;
       const linkedFiles = recoverLinkedProjectFilesFromContent(
-        message.content,
+        outputContent,
         projectFiles,
         projectId,
         message,
@@ -626,9 +650,9 @@ function AssistantMessageImpl({
               fileOps,
               streaming,
             });
-      return mergeProjectFiles(baseFiles, linkedFiles);
+      return mergeProjectFiles(baseFiles, linkedFiles).filter(isOutputFile);
     },
-    [blocks, fileOps, message, produced, projectFiles, projectId, streaming],
+    [blocks, contentBlocks, displayEvents, fileOps, isOutputFile, message, produced, projectFiles, projectId, streaming],
   );
   const turnFileOps = useMemo(
     () => mergeProducedFilesIntoFileOps(fileOps, displayedProduced),
@@ -732,6 +756,14 @@ function AssistantMessageImpl({
   const hasResultDeliveryFailure =
     message.resultDeliveryState === "no_result" ||
     message.resultDeliveryState === "delivery_failed";
+  const fileWriteIncomplete = useMemo(
+    () => !streaming &&
+      (message.runStatus === "succeeded" || (!message.runStatus && !!message.endedAt)) &&
+      !message.strategyTaskDelivered &&
+      message.resultDeliveryState !== "delivered" &&
+      (latestFileWriteFailed(events) || latestToolPermissionDenied(events)),
+    [streaming, message.runStatus, message.endedAt, message.strategyTaskDelivered, message.resultDeliveryState, events],
+  );
   const isBrandBrowserAssistMessage =
     isBrandExtractionNextStepVariant(nextStepVariant) &&
     (message.content.includes('<od-card type="brand-browser-assist"') ||
@@ -756,6 +788,7 @@ function AssistantMessageImpl({
   const runSucceeded =
     !streaming &&
     !hasResultDeliveryFailure &&
+    !fileWriteIncomplete &&
     (
       message.runStatus === "succeeded" ||
       (!message.runStatus && !!message.endedAt) ||
@@ -765,6 +798,7 @@ function AssistantMessageImpl({
   const copyMarkdown = message.content.trim().length > 0 ? message.content : undefined;
   const showFeedback =
     !!onFeedback &&
+    !fileWriteIncomplete &&
     isFeedbackEligible({
       streaming,
       message,
@@ -849,13 +883,17 @@ function AssistantMessageImpl({
     ? t("assistant.workingLabel")
     : message.runStatus === "canceled"
       ? t("assistant.canceledLabel")
-      : message.runStatus === "failed" || hasResultDeliveryFailure || (!message.runStatus && events.some((e) => e.kind === "status" && e.label === "error"))
+      : message.runStatus === "failed" || (!message.runStatus && events.some((e) => e.kind === "status" && e.label === "error"))
         ? t("critiqueTheater.failedHeading")
-        : hasEmptyResponse
-          ? t("assistant.emptyResponseLabel")
-          : unfinishedTodos.length > 0
-            ? t("assistant.unfinishedLabel")
-            : t("assistant.doneLabel");
+        : fileWriteIncomplete
+          ? t(latestToolPermissionDenied(events) ? "assistant.permissionIncompleteLabel" : "assistant.fileWriteIncompleteLabel")
+          : hasResultDeliveryFailure
+            ? t("critiqueTheater.failedHeading")
+            : hasEmptyResponse
+              ? t("assistant.emptyResponseLabel")
+              : unfinishedTodos.length > 0
+                ? t("assistant.unfinishedLabel")
+                : t("assistant.doneLabel");
   const footerMetadata = (
     <>
       {!streaming && message.endedAt ? (
@@ -877,6 +915,31 @@ function AssistantMessageImpl({
     }
   }
 
+  const renderProse = (text: string, showStreamCursor = false, key?: number) => (
+    <ProseBlock
+      key={key}
+      text={text}
+      hideRecoveredHtmlFallback={(message.agentId === "grok-build" || message.agentId === "claude") && !streaming}
+      assistantMessageId={message.id}
+      isLastAssistant={!!isLast}
+      streaming={streaming}
+      showStreamCursor={showStreamCursor}
+      nextUserContent={nextUserContent}
+      suppressDirectionForms={suppressDirectionForms}
+      onSubmitQuestionForm={onSubmitQuestionForm}
+      questionFormSubmitDisabled={questionFormSubmitDisabled || strategyBlockedNotice !== null}
+      strategyBlockedNotice={strategyBlockedNotice}
+      visualStyleContext={visualStyleContextForProjectKind(projectKind)}
+      projectId={projectId}
+      conversationId={conversationId}
+      runId={message.runId ?? null}
+      projectFileNames={projectFileNames}
+      projectResolvedDir={projectResolvedDir}
+      onRequestOpenFile={onRequestOpenFile}
+      onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
+    />
+  );
+
   return (
     <div
       id={`assistant-message-${message.id}`}
@@ -885,15 +948,15 @@ function AssistantMessageImpl({
       tabIndex={-1}
     >
       <div className="assistant-flow">
-        {taskActivity ? (
+        {taskActivity || streaming ? (
           <TaskActivityCard
-            entries={taskActivity.entries}
-            trailingThinking={taskActivity.trailingThinking}
-            hasConclusion={hasConclusion}
+            entries={taskActivity?.entries ?? []}
+            trailingBlockKind={taskActivity?.trailingBlockKind}
             runStreaming={streaming}
             runSucceeded={runSucceeded}
             terminalRunSucceeded={message.runStatus === "succeeded"}
             runCanceled={message.runStatus === "canceled"}
+            runIncomplete={fileWriteIncomplete}
             runFailed={
               !streaming &&
               (message.runStatus === "failed" ||
@@ -907,36 +970,11 @@ function AssistantMessageImpl({
             projectFileNames={projectFileNames}
             onRequestOpenFile={onRequestOpenFile}
             onThinkingLinkClick={thinkingLinkClick}
+            renderNarration={renderProse}
           />
         ) : null}
         {contentBlocks.map((b, i) => {
-          if (b.kind === "text")
-            return (
-              <ProseBlock
-                key={i}
-                text={b.text}
-                hideRecoveredHtmlFallback={(message.agentId === "grok-build" || message.agentId === "claude") && !streaming}
-                assistantMessageId={message.id}
-                isLastAssistant={!!isLast}
-                streaming={streaming}
-                showStreamCursor={streaming && i === lastTextBlockIndex}
-                nextUserContent={nextUserContent}
-                suppressDirectionForms={suppressDirectionForms}
-                onSubmitQuestionForm={onSubmitQuestionForm}
-                questionFormSubmitDisabled={
-                  questionFormSubmitDisabled || strategyBlockedNotice !== null
-                }
-                strategyBlockedNotice={strategyBlockedNotice}
-                visualStyleContext={visualStyleContextForProjectKind(projectKind)}
-                projectId={projectId}
-                conversationId={conversationId}
-                runId={message.runId ?? null}
-                projectFileNames={projectFileNames}
-                projectResolvedDir={projectResolvedDir}
-                onRequestOpenFile={onRequestOpenFile}
-                onBrandBrowserAssistConfirm={onBrandBrowserAssistConfirm}
-              />
-            );
+          if (b.kind === "text") return renderProse(b.text, streaming && i === lastTextBlockIndex, i);
           if (b.kind === "thinking")
             // Thinking is only "in progress" while this is the trailing block.
             // Once any block (prose / tools) lands after it, the model has
@@ -1033,6 +1071,10 @@ function AssistantMessageImpl({
             projectId={projectId}
             onRequestOpenFile={onRequestOpenFile}
           />
+        ) : null}
+        {projectId && conversationId && message.runId && message.developmentResults?.length ? (
+          <DevelopmentResults message={message} taskId={projectId} conversationId={conversationId} streaming={streaming} active={isLast}
+            onOpenFile={onRequestOpenFile} onOpenPreview={onRequestOpenPreview} />
         ) : null}
         {!streaming && projectId && pluginActionFolders.length > 0 ? (
           <PluginActionPanel
@@ -1181,16 +1223,22 @@ function inferProducedFilesFromTurn({
   if (!message.startedAt || !message.endedAt) return [];
   if (blocks.some((block) => block.kind === "text" || block.kind === "tool-group")) return [];
   if (fileOps.length > 0) return [];
-  const start = message.startedAt - 1_000;
-  const end = message.endedAt + 60_000;
   return filterImplicitProducedFiles(
     projectFiles.filter((file) => {
       if (file.type === "dir") return false;
       if (!file.name || file.name.startsWith(".")) return false;
       if (file.name.includes("/.")) return false;
-      return file.mtime >= start && file.mtime <= end;
+      return isFileMtimeInsideRun(file, message);
     }),
   ).sort((a, b) => b.mtime - a.mtime);
+}
+
+export function hasDeliveredProjectFiles(message: ChatMessage, projectFiles: ProjectFile[], projectId?: string | null): boolean {
+  const linked = recoverLinkedProjectFilesFromContent(message.content, projectFiles, projectId, message)
+    .filter((file) => isFileMtimeInsideRun(file, message));
+  return [...(message.producedFiles ?? []), ...linked].some(
+    (file) => file.type !== "dir" && file.name && !file.name.split("/").some((segment) => segment.startsWith(".")),
+  );
 }
 
 function mergeProducedFilesIntoFileOps(
@@ -1373,15 +1421,13 @@ function shouldRecoverReferencedFile(
   file: ProjectFile,
   message?: ChatMessage,
 ): boolean {
-  if (isFileMtimeInsideRun(file, message)) return true;
+  if (message?.startedAt && message.endedAt) return isFileMtimeInsideRun(file, message);
   return contentHasOutputHintForFile(content, rawRef, file);
 }
 
-function isFileMtimeInsideRun(file: ProjectFile, message?: ChatMessage): boolean {
+function isFileMtimeInsideRun(file: ProjectFile, message?: ChatMessage, completionGraceMs = 60_000): boolean {
   if (!message?.startedAt || !message.endedAt) return false;
-  const start = message.startedAt - 1_000;
-  const end = message.endedAt + 60_000;
-  return file.mtime >= start && file.mtime <= end;
+  return file.mtime >= message.startedAt && file.mtime <= message.endedAt + completionGraceMs;
 }
 
 function contentHasOutputHintForFile(
@@ -1403,7 +1449,7 @@ function contentHasOutputHintForFile(
 }
 
 function lineHasOutputFileHint(line: string): boolean {
-  return /(?:\b(?:add(?:ed)?|built|chang(?:e|ed)|creat(?:e|ed)|deliverable|edit(?:ed)?|file(?:s)?|generat(?:e|ed)|modif(?:y|ied)|output|produc(?:e|ed)|sav(?:e|ed)|updat(?:e|ed)|writ(?:e|ten|ing)|wrote)\b|产物|创建|生成|交付|输出|保存|文件|新增|更新|修改|完成|已创建|已生成|已写入|写入)/i.test(line);
+  return /(?:\b(?:add(?:ed)?|built|chang(?:e|ed)|creat(?:e|ed)|deliverable|edit(?:ed)?|generat(?:e|ed)|modif(?:y|ied)|output|produc(?:e|ed)|sav(?:e|ed)|updat(?:e|ed)|writ(?:e|ten|ing)|wrote)\b|产物|创建|生成|交付|输出|保存|新增|更新|修改|已写入|写入)/i.test(line);
 }
 
 function lineContainsFileReference(line: string, ref: string): boolean {
@@ -1599,7 +1645,9 @@ function AssistantFooter({
     >
       {copyMarkdown || onFork || feedbackControls ? (
         <span className={`assistant-footer-controls ${styles.footerControls}`}>
-          {copyMarkdown ? <AssistantMarkdownCopyButton markdown={copyMarkdown} /> : null}
+          {copyMarkdown ? (
+            <MessageCopyButton text={copyMarkdown} labelKey="assistant.copyMarkdown" testId="assistant-copy-markdown" />
+          ) : null}
           {onFork ? (
             <AssistantForkButton
               disabled={forking}
@@ -1628,7 +1676,7 @@ function AssistantForkButton({
   return (
     <button
       type="button"
-      className="assistant-copy-button od-tooltip"
+      className={`assistant-copy-button od-tooltip ${styles.forkButton}`}
       disabled={disabled}
       data-testid="assistant-fork-button"
       data-tooltip={label}
@@ -1638,48 +1686,6 @@ function AssistantForkButton({
       title={label}
     >
       <Icon name={disabled ? "spinner" : "fork"} size={13} />
-    </button>
-  );
-}
-
-function AssistantMarkdownCopyButton({ markdown }: { markdown: string }) {
-  const t = useT();
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-
-  async function handleCopy() {
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    const ok = await copyToClipboard(markdown);
-    if (!ok) return;
-    setCopied(true);
-    copyTimerRef.current = setTimeout(() => {
-      setCopied(false);
-      copyTimerRef.current = undefined;
-    }, 2000);
-  }
-
-  const label = copied ? t("chat.copyDone") : t("assistant.copyMarkdown");
-  return (
-    <button
-      type="button"
-      className="assistant-copy-button od-tooltip"
-      data-testid="assistant-copy-markdown"
-      data-copied={copied ? "true" : "false"}
-      data-tooltip={label}
-      data-tooltip-placement="top"
-      onClick={() => {
-        void handleCopy();
-      }}
-      aria-label={label}
-      title={label}
-    >
-      <Icon name={copied ? "check" : "copy"} size={13} />
     </button>
   );
 }
@@ -2073,7 +2079,7 @@ function AssistantFeedback({
           <div className="assistant-feedback-actions">
             <button
               type="button"
-              className="assistant-feedback-submit"
+              className="primary assistant-feedback-submit"
               disabled={!canSubmit}
               onClick={submitReasons}
             >
@@ -2273,7 +2279,7 @@ function PluginActionPanel({
               <div className="plugin-action-card__actions">
                 <button
                   type="button"
-                  className="plugin-action-button plugin-action-button--primary"
+                  className="primary plugin-action-button plugin-action-button--primary"
                   data-testid={`assistant-plugin-install-${folder.path}`}
                   disabled={actionBusy || busyKey !== null || !onRequestPluginFolderAgentAction}
                   onClick={() => void runAction(folder, "install")}
@@ -3272,7 +3278,7 @@ function ThinkingBlock({
       : t("assistant.thought");
   return (
     <div className="thinking-block">
-      <button className="thinking-toggle" onClick={() => setOpen((o) => !o)}>
+      <button type="button" className="thinking-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <span className={`thinking-status${isThinking ? ' op-status-running' : open ? ' thinking-status-active' : ''}`} aria-hidden>
           {isThinking
             ? <Icon name="spinner" size={14} />
@@ -3286,11 +3292,9 @@ function ThinkingBlock({
           <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
-          <div className="thinking-body">{renderMarkdown(text, { onLinkClick })}</div>
-        </div>
-      </div>
+      <ChatDisclosure open={open}>
+        {() => <div className="thinking-body">{renderMarkdown(text, { onLinkClick })}</div>}
+      </ChatDisclosure>
     </div>
   );
 }
@@ -3313,6 +3317,38 @@ function StatusPill({
       <span className="status-label">{displayLabel}</span>
       {detail ? <span className="status-detail">{renderStatusDetail(detail)}</span> : null}
     </div>
+  );
+}
+
+function ContextCompactionRow({
+  entry,
+  streaming,
+  onLinkClick,
+}: {
+  entry: ContextCompactionBlock;
+  streaming: boolean;
+  onLinkClick?: MarkdownLinkClickHandler;
+}) {
+  const t = useT();
+  const summary = entry.phase === "completed" ? entry.summary : "";
+  const label = entry.phase === "completed"
+    ? t("chat.compact.completed")
+    : entry.phase === "failed"
+      ? t("chat.compact.failed")
+      : streaming ? t("chat.compact.busy") : t("chat.compact.interrupted");
+  return (
+    <TaskActivitySummary
+      icon="layers-filled"
+      title={label}
+      meta={entry.resumed ? t("chat.compact.resumed") : undefined}
+      testId="task-activity-compaction-toggle"
+      renderDetails={summary.trim() ? () => (
+        <div className={styles.compactionSummary} aria-label={t("chat.compact.summary")} role="group">
+          <div className={styles.compactionMeta}>{t("chat.compact.summary")}</div>
+          <div className="prose-block">{renderMarkdown(summary, { onLinkClick })}</div>
+        </div>
+      ) : undefined}
+    />
   );
 }
 
@@ -3484,35 +3520,55 @@ function StreamingCodeCard({
   titleLabel,
   metaLabel,
   code,
+  activity = false,
 }: {
   icon: IconName;
   titleLabel: string;
   metaLabel?: string;
   code: string;
+  activity?: boolean;
 }) {
   const preRef = useRef<HTMLPreElement | null>(null);
+  const [open, setOpen] = useState(false);
   // Keep the latest streamed line in view as code grows.
   useEffect(() => {
     const el = preRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [code]);
+  }, [code, open]);
+  const heading = (
+    <>
+      <span className="op-status op-status-category op-status-running" aria-hidden>
+        <Icon name={icon} size={14} />
+      </span>
+      <span className={`op-title${activity ? "" : " shimmer-text"}`}>{titleLabel}</span>
+      {activity && metaLabel ? " " : null}
+      {metaLabel ? <span className="op-meta">{metaLabel}</span> : null}
+    </>
+  );
+  const codeBody = code ? (
+    <pre className="live-code-pre" ref={preRef}>
+      <code>
+        {code}
+        <span className="live-code-caret" aria-hidden />
+      </code>
+    </pre>
+  ) : null;
   return (
     <div className="op-card op-file live-code-box">
-      <div className="op-card-head live-code-head">
-        <span className="op-status op-status-category op-status-running" aria-hidden>
-          <Icon name={icon} size={14} />
-        </span>
-        <span className="op-title shimmer-text">{titleLabel}</span>
-        {metaLabel ? <span className="op-meta">{metaLabel}</span> : null}
-      </div>
-      {code ? (
-        <pre className="live-code-pre" ref={preRef}>
-          <code>
-            {code}
-            <span className="live-code-caret" aria-hidden />
-          </code>
-        </pre>
-      ) : null}
+      {activity ? (
+        <>
+          <button type="button" className="op-card-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            {heading}
+            <span className="op-expand-chev" aria-hidden><Icon name={open ? "chevron-down" : "chevron-right"} size={14} /></span>
+          </button>
+          <ChatDisclosure open={open}>{() => codeBody}</ChatDisclosure>
+        </>
+      ) : (
+        <>
+          <div className="op-card-head live-code-head">{heading}</div>
+          {codeBody}
+        </>
+      )}
     </div>
   );
 }
@@ -3527,7 +3583,7 @@ function LiveCodeBox({ name, raw }: { name: string; raw: string }) {
     extractStreamingJsonString(raw, "filePath") ??
     extractStreamingJsonString(raw, "path") ??
     "";
-  const baseName = file ? file.split("/").pop() ?? file : "";
+  const baseName = file.split(/[\\/]/).pop() ?? file;
   const code =
     extractStreamingJsonString(raw, "content") ??
     extractStreamingJsonString(raw, "new_string") ??
@@ -3536,9 +3592,10 @@ function LiveCodeBox({ name, raw }: { name: string; raw: string }) {
   return (
     <StreamingCodeCard
       icon={isEdit ? "pencil" : "file-code"}
-      titleLabel={isEdit ? t("tool.edit") : t("tool.write")}
+      titleLabel={isEdit ? t("tool.editFile") : t("tool.writeFile")}
       metaLabel={baseName || undefined}
       code={code}
+      activity
     />
   );
 }
@@ -3617,8 +3674,8 @@ function ToolGroupCard({
           <Icon name={open ? "chevron-down" : "chevron-right"} size={11} />
         </span>
       </button>
-      <div className={`accordion-collapsible${open ? ' open' : ''}`}>
-        <div className="accordion-collapsible-inner">
+      <ChatDisclosure open={open}>
+        {() => (
           <div className="action-card-body">
             {items.map((it, i) => (
               <ToolCard
@@ -3632,25 +3689,25 @@ function ToolGroupCard({
               />
             ))}
           </div>
-        </div>
-      </div>
+        )}
+      </ChatDisclosure>
     </div>
   );
 }
 
 /**
- * One compact, per-turn audit trail for thinking and every non-progress tool.
+ * One per-turn audit trail for narration, thinking, and non-progress tools.
  * The default view keeps the overall run state above the answer; opening it
  * restores the chronological evidence with a semantic icon for each activity.
  */
 function TaskActivityCard({
   entries,
-  trailingThinking,
-  hasConclusion,
+  trailingBlockKind,
   runStreaming,
   runSucceeded,
   terminalRunSucceeded,
   runCanceled,
+  runIncomplete,
   runFailed,
   startedAt,
   endedAt,
@@ -3659,14 +3716,15 @@ function TaskActivityCard({
   projectFileNames,
   onRequestOpenFile,
   onThinkingLinkClick,
+  renderNarration,
 }: {
   entries: TaskActivityEntry[];
-  trailingThinking: boolean;
-  hasConclusion: boolean;
+  trailingBlockKind: Block["kind"] | undefined;
   runStreaming: boolean;
   runSucceeded: boolean;
   terminalRunSucceeded: boolean;
   runCanceled: boolean;
+  runIncomplete: boolean;
   runFailed: boolean;
   startedAt: number | undefined;
   endedAt: number | undefined;
@@ -3675,8 +3733,10 @@ function TaskActivityCard({
   projectFileNames?: Set<string>;
   onRequestOpenFile?: (name: string) => void;
   onThinkingLinkClick?: MarkdownLinkClickHandler;
+  renderNarration: (text: string, showStreamCursor: boolean) => ReactNode;
 }) {
   const t = useT();
+  const panelId = useId();
   const [open, setOpen] = useState(runStreaming);
   const [userToggled, setUserToggled] = useState(false);
   useEffect(() => {
@@ -3690,9 +3750,29 @@ function TaskActivityCard({
   const visibleEntries = entries.filter(
     (entry) => entry.kind !== "tool" || visibleTools.has(entry.item),
   );
-  const currentIndex = visibleEntries.length - 1;
-  const currentEntry = currentIndex >= 0 ? visibleEntries[currentIndex] : undefined;
+  const steps = groupTaskActivity(visibleEntries);
+  const currentEntry = visibleEntries.at(-1);
+  const hasActivity = visibleEntries.length > 0;
   const running = runStreaming;
+  let previewNarration: Extract<TaskActivityEntry, { kind: "text" }> | undefined;
+  let previewActions: TaskActivityAction[] | undefined;
+  if (running && !open) {
+    for (let index = steps.length - 1; index >= 0; index--) {
+      const step = steps[index]!;
+      if (!previewActions) {
+        for (let rowIndex = step.rows.length - 1; rowIndex >= 0; rowIndex--) {
+          const row = step.rows[rowIndex]!;
+          if (row.kind !== "actions") continue;
+          previewActions = row.actions;
+          break;
+        }
+      }
+      if (!step.narration) continue;
+      previewNarration = step.narration;
+      break;
+    }
+  }
+  const showNarrationCursor = running && trailingBlockKind === "text";
   const hasError =
     !runStreaming &&
     (runFailed ||
@@ -3700,142 +3780,206 @@ function TaskActivityCard({
         settledItems.some(
           (item) => item.result?.isError || (!item.result && !runSucceeded),
         )));
-  const stateLabel = !running && runCanceled
-      ? t("assistant.canceledLabel")
-      : hasError
-        ? t("critiqueTheater.failedHeading")
-        : statusLabel;
+  const stateLabel = hasError && !runCanceled && !runIncomplete
+    ? t("critiqueTheater.failedHeading")
+    : statusLabel;
   const runState = running
     ? "running"
     : runCanceled
       ? "canceled"
-      : hasError
-        ? "error"
-        : "completed";
-  const elapsed = useLiveElapsed(runStreaming, startedAt, endedAt, durationMs);
-
-  if (running && !hasConclusion && currentEntry) {
+      : runIncomplete
+        ? "incomplete"
+        : hasError
+          ? "error"
+          : "completed";
+  const renderActions = (actions: TaskActivityAction[]) => (
+    <TaskActivityActions
+      key={activityActionId(actions[0]!, 0)}
+      actions={actions}
+      runStreaming={runStreaming}
+      runSucceeded={runSucceeded}
+      projectFileNames={projectFileNames}
+      onRequestOpenFile={onRequestOpenFile}
+    />
+  );
+  const renderRow = (row: TaskActivityRow, index: number) => {
+    if (row.kind === "actions") return renderActions(row.actions);
+    if (row.kind === "size_recovery") {
+      return <TaskActivitySummary key={`size-recovery-${index}`} icon="refresh" title={t(row.limit === "request"
+        ? "chat.runRecovery.requestSizeRecovered" : "chat.runRecovery.contextSizeRecovered")} testId="task-activity-size-recovery" />;
+    }
+    if (row.kind === "context_compaction") {
+      return <ContextCompactionRow key={row.id} entry={row} streaming={runStreaming} onLinkClick={onThinkingLinkClick} />;
+    }
     return (
-      <div
-        className="action-card task-activity task-activity-current"
-        data-run-state="running"
-        data-testid="task-activity-current"
-        aria-live="polite"
-        aria-atomic="true"
-      >
-        <div
-          key={taskActivityEntryKey(currentEntry, currentIndex)}
-          className="task-activity-current-row"
-        >
-          <CurrentTaskActivityRow
-            entry={currentEntry}
-            projectFileNames={projectFileNames}
-            onRequestOpenFile={onRequestOpenFile}
-            onThinkingLinkClick={onThinkingLinkClick}
-          />
-        </div>
-      </div>
+      <ThinkingBlock
+        key={`thinking-${index}`}
+        text={row.text}
+        streaming={running && trailingBlockKind === "thinking" && row === currentEntry}
+        onLinkClick={onThinkingLinkClick}
+      />
     );
-  }
+  };
+
+  const activity = (
+    <div className={`action-card task-activity${hasActivity && open ? " is-open" : ""}`}>
+      <div className={styles.activityHeader}>
+        <button
+          type="button"
+          className={`action-card-toggle task-state-${runState}${running ? " running" : ""}`}
+          onClick={() => {
+            setUserToggled(true);
+            setOpen((value) => !value);
+          }}
+          disabled={!hasActivity}
+          aria-expanded={hasActivity ? open : undefined}
+          aria-controls={hasActivity ? panelId : undefined}
+          data-run-state={runState}
+          data-testid="task-activity-toggle"
+        >
+          <span className={`summary${running ? " shimmer-text" : ""}`} aria-live="polite">{stateLabel}</span>
+          <TaskActivityElapsed streaming={runStreaming} startedAt={startedAt} endedAt={endedAt} durationMs={durationMs} />
+          {hasActivity ? (
+            <span className="chev" aria-hidden>
+              <Icon name="chevron-down" size={13} />
+            </span>
+          ) : null}
+        </button>
+      </div>
+      {hasActivity ? (
+        <ChatDisclosure id={panelId} open={open}>
+          {() => (
+            <div className="action-card-body">
+              {steps.map(({ narration, rows }, index) => narration === null
+                ? <Fragment key={index}>{rows.map(renderRow)}</Fragment>
+                : (
+                  <div key={index} className={styles.activityStep} role="group" aria-labelledby={`${panelId}-step-${index}`}>
+                    <div id={`${panelId}-step-${index}`} className={styles.activityNarration}>
+                      {renderNarration(narration.text, showNarrationCursor && narration === currentEntry)}
+                    </div>
+                    {rows.map(renderRow)}
+                  </div>
+                ))}
+            </div>
+          )}
+        </ChatDisclosure>
+      ) : null}
+    </div>
+  );
 
   return (
-    <div className={`action-card task-activity${open ? " is-open" : ""}`}>
-      <button
-        type="button"
-        className={`action-card-toggle task-state-${runState}${running ? " running" : ""}`}
-        onClick={() => {
-          setUserToggled(true);
-          setOpen((value) => !value);
-        }}
-        aria-expanded={open}
-        data-run-state={runState}
-        data-testid="task-activity-toggle"
-      >
-        <span className={`summary${running ? " shimmer-text" : ""}`}>{stateLabel}</span>
-        {elapsed ? <span className="task-activity-elapsed">{elapsed}</span> : null}
-        <span className="chev" aria-hidden>
-          <Icon name="chevron-down" size={13} />
-        </span>
-      </button>
-      <div className={`accordion-collapsible${open ? " open" : ""}`}>
-        <div className="accordion-collapsible-inner">
-          <div className="action-card-body">
-            {visibleEntries.map((entry, index) => {
-              if (entry.kind === "thinking") {
-                return (
-                  <ThinkingBlock
-                    key={`thinking-${index}`}
-                    text={entry.text}
-                    streaming={runStreaming && trailingThinking && index === visibleEntries.length - 1}
-                    onLinkClick={onThinkingLinkClick}
-                  />
-                );
-              }
-              if (entry.kind === "live-tool") {
-                return <LiveCodeBox key={entry.id} name={entry.name} raw={entry.raw} />;
-              }
-              return (
-                <ToolCard
-                  key={entry.item.use.id || index}
-                  use={entry.item.use}
-                  result={entry.item.result}
-                  runStreaming={runStreaming}
-                  runSucceeded={runSucceeded}
-                  projectFileNames={projectFileNames}
-                  onRequestOpenFile={onRequestOpenFile}
-                />
-              );
-            })}
-          </div>
+    <>
+      {activity}
+      {previewNarration || previewActions ? (
+        <div className={styles.activityPreview} data-testid="task-activity-preview">
+          {previewNarration ? (
+            <div className={styles.activityNarration}>
+              {renderNarration(previewNarration.text, showNarrationCursor && previewNarration === currentEntry)}
+            </div>
+          ) : null}
+          {previewActions ? renderActions(previewActions) : null}
         </div>
-      </div>
+      ) : null}
+    </>
+  );
+}
+
+function activityActionId(entry: TaskActivityAction, index: number): string {
+  return `action-${(entry.kind === "live-tool" ? entry.id : entry.item.use.id) || index}`;
+}
+
+function TaskActivitySummary({
+  icon,
+  title,
+  meta,
+  testId,
+  renderDetails,
+}: {
+  icon: React.ComponentProps<typeof Icon>["name"];
+  title: string;
+  meta?: string | undefined;
+  testId: string;
+  renderDetails?: (() => ReactNode) | undefined;
+}) {
+  const panelId = useId();
+  const [open, setOpen] = useState(false);
+  const heading = (
+    <>
+      <Icon name={icon} size={14} aria-hidden />
+      <span className={styles.activityActionsTitle}>{title}</span>
+      {meta ? <span className={styles.activityActionsCount}>{` · ${meta}`}</span> : null}
+    </>
+  );
+  return (
+    <div className={styles.activityActions}>
+      {renderDetails ? (
+        <>
+          <button
+            type="button"
+            className={styles.activityActionsToggle}
+            aria-expanded={open}
+            aria-controls={panelId}
+            data-testid={testId}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {heading}
+            <Icon className={styles.activityActionsChevron} name={open ? "chevron-down" : "chevron-right"} size={12} aria-hidden />
+          </button>
+          <ChatDisclosure id={panelId} open={open}>
+            {() => <div className={styles.activityActionDetails}>{renderDetails()}</div>}
+          </ChatDisclosure>
+        </>
+      ) : <div className={styles.activityActionsToggle} role="status" data-testid={testId}>{heading}</div>}
     </div>
   );
 }
 
-function taskActivityEntryKey(entry: TaskActivityEntry, index: number): string {
-  if (entry.kind === "thinking") return `thinking-${index}`;
-  if (entry.kind === "live-tool") return `live-${entry.id}`;
-  return `tool-${entry.item.use.id || index}`;
-}
-
-function CurrentTaskActivityRow({
-  entry,
+function TaskActivityActions({
+  actions,
+  runStreaming,
+  runSucceeded,
   projectFileNames,
   onRequestOpenFile,
-  onThinkingLinkClick,
 }: {
-  entry: TaskActivityEntry;
+  actions: TaskActivityAction[];
+  runStreaming: boolean;
+  runSucceeded: boolean;
   projectFileNames?: Set<string>;
   onRequestOpenFile?: (name: string) => void;
-  onThinkingLinkClick?: MarkdownLinkClickHandler;
 }) {
-  if (entry.kind === "thinking") {
-    // The compact running view keeps one current row (#5667), but thinking
-    // must stay expandable mid-run: a user parked on a long "Thinking…" (or a
-    // hung provider, incident recvqgLmAkUM6G) needs to open the streamed
-    // reasoning to judge progress. ThinkingBlock is the same disclosure the
-    // settled card uses, so the affordance matches before and after the run
-    // completes.
-    return (
-      <ThinkingBlock
-        text={entry.text}
-        streaming
-        onLinkClick={onThinkingLinkClick}
-      />
-    );
-  }
-  if (entry.kind === "live-tool") {
-    return <LiveCodeBox name={entry.name} raw={entry.raw} />;
-  }
+  const t = useT();
+  const { locale } = useI18n();
+  const items = actions.map((action) => ({
+    action,
+    summary: action.kind === "live-tool"
+      ? summarizeToolActivity(action.name)
+      : summarizeToolActivity(action.item.use.name, action.item.use.input),
+  }));
+  const categories = [...new Set(items.map(({ summary }) => summary.category))];
+  const labels = [...new Set(items.flatMap(({ summary }) => summary.labels))];
+  const title = new Intl.ListFormat(locale).format(labels.map((label) => t(label)));
+  const count = actions.length > 1 ? t("tool.activityCount", { n: actions.length }) : undefined;
+  const icon = categories.length === 1 ? TOOL_CATEGORY_ICON[categories[0]!] : "blocks";
   return (
-    <ToolCard
-      use={entry.item.use}
-      result={entry.item.result}
-      runStreaming
-      runSucceeded={false}
-      projectFileNames={projectFileNames}
-      onRequestOpenFile={onRequestOpenFile}
+    <TaskActivitySummary
+      icon={icon}
+      title={title}
+      meta={count}
+      testId="task-activity-actions-toggle"
+      renderDetails={() => items.map(({ action, summary }, index) => action.kind === "live-tool" ? (
+        <LiveCodeBox key={activityActionId(action, index)} name={action.name} raw={action.raw} />
+      ) : (
+        <ToolCard
+          key={activityActionId(action, index)}
+          use={action.item.use}
+          result={action.item.result}
+          runStreaming={runStreaming}
+          runSucceeded={runSucceeded}
+          projectFileNames={projectFileNames}
+          onRequestOpenFile={onRequestOpenFile}
+          activity={summary}
+        />
+      ))}
     />
   );
 }
@@ -3930,9 +4074,12 @@ function lastStateLabel(verbs: string[], t: (k: keyof Dict) => string): string {
   return verbs[verbs.length - 1] ?? "";
 }
 
+type ContextCompactionBlock = Extract<AgentEvent, { kind: "context_compaction" }> & { resumed?: boolean };
+
 type Block =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
+  | ContextCompactionBlock
   | { kind: "tool-group"; items: ToolItem[] }
   | { kind: "live-tool"; id: string; name: string; raw: string }
   | {
@@ -3943,27 +4090,71 @@ type Block =
       confidence?: number | undefined;
       draftPath?: string | null | undefined;
     }
-  | { kind: "status"; label: string; detail?: string | undefined };
+  | { kind: "status"; label: string; detail?: string | undefined }
+  | { kind: "size_recovery"; limit: "request" | "context" };
 
-type TaskActivityEntry =
+type TaskActivityAction = Extract<Block, { kind: "live-tool" }> | { kind: "tool"; item: ToolItem };
+
+type TaskActivityRow =
   | Extract<Block, { kind: "thinking" }>
-  | Extract<Block, { kind: "live-tool" }>
-  | { kind: "tool"; item: ToolItem };
+  | Extract<Block, { kind: "size_recovery" }>
+  | ContextCompactionBlock
+  | { kind: "actions"; actions: TaskActivityAction[] };
+
+type TaskActivityEntry = TaskActivityAction | Exclude<TaskActivityRow, { kind: "actions" }> | Extract<Block, { kind: "text" }>;
 
 type TaskActivity = {
   entries: TaskActivityEntry[];
-  trailingThinking: boolean;
+  trailingBlockKind: Block["kind"] | undefined;
 };
 
-function splitTaskActivity(blocks: Block[]): {
+function groupTaskActivity(entries: TaskActivityEntry[]) {
+  type Step = { narration: Extract<TaskActivityEntry, { kind: "text" }> | null; rows: TaskActivityRow[] };
+  let step: Step = { narration: null, rows: [] };
+  const steps = [step];
+  for (const entry of entries) {
+    if (entry.kind === "text") {
+      step = { narration: entry, rows: [] };
+      steps.push(step);
+    } else if (entry.kind === "context_compaction") {
+      step = { narration: null, rows: [] };
+      steps.push({ narration: null, rows: [entry] }, step);
+    } else if (entry.kind === "thinking" || entry.kind === "size_recovery") {
+      step.rows.push(entry);
+    } else {
+      const previous = step.rows.at(-1);
+      if (previous?.kind === "actions") previous.actions.push(entry);
+      else step.rows.push({ kind: "actions", actions: [entry] });
+    }
+  }
+  return steps;
+}
+
+function splitTaskActivity(blocks: Block[], streaming: boolean, chatMode: boolean): {
   contentBlocks: Block[];
   taskActivity: TaskActivity | null;
 } {
   const contentBlocks: Block[] = [];
   const entries: TaskActivityEntry[] = [];
+  let lastToolIndex = blocks.length - 1;
+  while (lastToolIndex >= 0) {
+    const kind = blocks[lastToolIndex]?.kind;
+    if (kind === "tool-group" || kind === "live-tool") break;
+    lastToolIndex--;
+  }
+  const showTextInTimeline = streaming && (!chatMode || lastToolIndex >= 0);
 
-  for (const block of blocks) {
-    if (block.kind === "thinking") {
+  for (const [index, block] of blocks.entries()) {
+    // Streaming text can still be followed by a tool. Keep it in the timeline
+    // until the run settles and the trailing reply can be identified.
+    if (
+      block.kind === "text" && (showTextInTimeline || index < lastToolIndex) && block.text.trim() &&
+      !/<(?:question-form|od-card|artifact)\b/i.test(block.text)
+    ) {
+      entries.push(block);
+      continue;
+    }
+    if (block.kind === "thinking" || block.kind === "context_compaction" || block.kind === "size_recovery") {
       entries.push(block);
       continue;
     }
@@ -3988,7 +4179,7 @@ function splitTaskActivity(blocks: Block[]): {
   return {
     contentBlocks,
     taskActivity: entries.length > 0
-      ? { entries, trailingThinking: blocks.at(-1)?.kind === "thinking" }
+      ? { entries, trailingBlockKind: blocks.at(-1)?.kind }
       : null,
   };
 }
@@ -4041,6 +4232,8 @@ function suppressDuplicateQuestionForms(blocks: Block[]): Block[] {
 
 function buildBlocks(events: AgentEvent[]): Block[] {
   const out: Block[] = [];
+  const compactionIndices = new Map<string, number>();
+  let completedCompaction: ContextCompactionBlock | undefined;
   const resultByToolId = new Map<
     string,
     Extract<AgentEvent, { kind: "tool_result" }>
@@ -4049,6 +4242,22 @@ function buildBlocks(events: AgentEvent[]): Block[] {
     if (ev.kind === "tool_result") resultByToolId.set(ev.toolUseId, ev);
   }
   for (const ev of events) {
+    if (ev.kind === "context_compaction") {
+      const index = compactionIndices.get(ev.id);
+      const block = { ...ev };
+      if (index === undefined) {
+        compactionIndices.set(ev.id, out.length);
+        out.push(block);
+      } else {
+        out[index] = block;
+      }
+      completedCompaction = block.phase === "completed" ? block : undefined;
+      continue;
+    }
+    if (completedCompaction && (ev.kind === "tool_use" || (ev.kind === "text" && ev.text.trim()))) {
+      completedCompaction.resumed = true;
+      completedCompaction = undefined;
+    }
     if (ev.kind === "text") {
       const last = out[out.length - 1];
       if (last && last.kind === "text") last.text += ev.text;
@@ -4090,6 +4299,10 @@ function buildBlocks(events: AgentEvent[]): Block[] {
       continue;
     }
     if (ev.kind === "status") {
+      if (ev.label === "request_size_recovered" || ev.label === "context_size_recovered") {
+        out.push({ kind: "size_recovery", limit: ev.label === "request_size_recovered" ? "request" : "context" });
+        continue;
+      }
       if (
         ev.label === "streaming" ||
         ev.label === "starting" ||
@@ -4168,25 +4381,30 @@ function splitSystemReminders(input: string): ProseSegment[] {
     .filter((seg) => seg.kind === "reminder" || seg.text.trim().length > 0);
 }
 
-function useLiveElapsed(
-  streaming: boolean,
-  startedAt: number | undefined,
-  endedAt: number | undefined,
-  fixedDurationMs: number | undefined,
-): string {
+function TaskActivityElapsed({
+  streaming,
+  startedAt,
+  endedAt,
+  durationMs,
+}: {
+  streaming: boolean;
+  startedAt: number | undefined;
+  endedAt: number | undefined;
+  durationMs: number | undefined;
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!streaming) return;
     const id = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(id);
   }, [streaming]);
-  if (!streaming && endedAt === undefined && typeof fixedDurationMs === "number") {
-    return formatElapsedMs(fixedDurationMs);
+  if (!streaming && endedAt === undefined && typeof durationMs === "number") {
+    return <span className="task-activity-elapsed">{formatElapsedMs(durationMs)}</span>;
   }
-  if (!startedAt || (!streaming && endedAt === undefined)) return "";
+  if (!startedAt || (!streaming && endedAt === undefined)) return null;
   const end = streaming ? now : endedAt;
   const ms = Math.max(0, (end ?? now) - startedAt);
-  return formatElapsedMs(ms);
+  return <span className="task-activity-elapsed">{formatElapsedMs(ms)}</span>;
 }
 
 function formatElapsedMs(ms: number): string {

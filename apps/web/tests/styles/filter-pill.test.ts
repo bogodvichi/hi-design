@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { readExpandedIndexCss } from '../helpers/read-expanded-css';
 
-const indexCss = readExpandedIndexCss();
+const indexCss = readExpandedIndexCss() + readFileSync(
+  new URL('../../../../packages/components/src/filter-chip.module.css', import.meta.url), 'utf8',
+);
 
 function cssBlock(selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -63,20 +66,21 @@ function contrastRatio(foreground: string, background: string): number {
 describe('filter pill hover contrast', () => {
   it('keeps hover labels readable in light and dark themes', () => {
     const rootVars = {
-      '--bg-muted': cssVar(cssBlock(':root'), '--bg-muted'),
+      '--bg-panel': cssVar(cssBlock(':root'), '--bg-panel'),
+      '--bg-subtle': cssVar(cssBlock(':root'), '--bg-subtle'),
       '--text': cssVar(cssBlock(':root'), '--text'),
+      '--text-strong': cssVar(cssBlock(':root'), '--text-strong'),
     };
     const darkVars = {
-      '--bg-muted': cssVar(cssBlock('[data-theme="dark"]'), '--bg-muted'),
+      '--bg-panel': cssVar(cssBlock('[data-theme="dark"]'), '--bg-panel'),
+      '--bg-subtle': cssVar(cssBlock('[data-theme="dark"]'), '--bg-subtle'),
       '--text': cssVar(cssBlock('[data-theme="dark"]'), '--text'),
+      '--text-strong': cssVar(cssBlock('[data-theme="dark"]'), '--text-strong'),
     };
-    const hover = cssBlock('button.filter-pill:hover:not(:disabled)');
-    const activeHover = cssBlock('button.filter-pill.active:hover:not(:disabled)');
-    const countHover = cssBlock('button.filter-pill:hover:not(:disabled) .filter-pill-count,\n.filter-pill.active .filter-pill-count');
+    const hover = cssBlock('.chip.chip:hover:not(:disabled)');
+    const activeHover = cssBlock(".chip.chip[aria-pressed='true']:hover:not(:disabled)");
 
     for (const block of [hover, activeHover]) {
-      expect(ruleValue(block, 'background')).toBe('var(--bg-muted)');
-      expect(ruleValue(block, 'color')).toBe('var(--text)');
       expect(contrastRatio(
         resolveVar(ruleValue(block, 'color'), rootVars),
         resolveVar(ruleValue(block, 'background'), rootVars),
@@ -87,7 +91,6 @@ describe('filter pill hover contrast', () => {
       )).toBeGreaterThanOrEqual(4.5);
     }
 
-    expect(ruleValue(countHover, 'color')).toBe('currentColor');
-    expect(ruleValue(countHover, 'opacity')).toBe('0.9');
+    expect(ruleValue(cssBlock(".chip.chip[data-selected='true'] .count"), 'color')).toBe('currentColor');
   });
 });

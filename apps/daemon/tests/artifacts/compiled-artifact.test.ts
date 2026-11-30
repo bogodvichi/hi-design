@@ -1,0 +1,63 @@
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import JSZip from 'jszip';
+import { expect, it } from 'vitest';
+import { beginCompiledArtifact, completeCompiledArtifact, failCompiledArtifact, readCompiledArtifact, resolveCompiledDelivery } from '../../src/artifacts/compiled-artifact.js';
+import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
+import { createProjectArchiveStream } from '../../src/projects.js';
+
+it('captures build inputs at preparation, supports an existing custom HTML path and rejects changes during compilation', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-input-'));
+  try {
+    await writeFile(path.join(root, 'source.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'review.html'), '<button onclick="this.textContent=1">0</button>');
+    const pending = await beginCompiledArtifact(root, 'conversation');
+    await expect(completeCompiledArtifact(root, 'conversation', pending.id, 'review.html', 'source.html')).rejects.toThrow('begin-build');
+    const input = { file: 'review.html', sourceFile: 'source.html', buildId: pending.id };
+    const captured = await beginCompiledArtifact(root, 'conversation', input);
+    expect(captured.id).toBe(pending.id);
+    expect(captured.inputCaptured).toBe(true);
+    await writeFile(path.join(root, 'main.ts'), 'changed while compiling');
+    await expect(completeCompiledArtifact(root, 'conversation', captured.id, 'review.html', 'source.html')).rejects.toThrow('inputs changed');
+    const next = await beginCompiledArtifact(root, 'conversation', input);
+    expect((await completeCompiledArtifact(root, 'conversation', next.id, 'review.html', 'source.html')).status).toBe('ready');
+    expect((await resolveCompiledDelivery(root, 'source.html'))?.file).toBe('review.html');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('persists build status/path/version across daemon restarts and makes HTML reviews consume the compiled bytes', async () => {
+  const parent = await mkdtemp(path.join(tmpdir(), 'compiled-artifact-')), root = path.join(parent, 'task');
+  await mkdir(path.join(root, 'preview-dist'), { recursive: true });
+  try {
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.0' } }));
+    await writeFile(path.join(root, 'index.html'), '<script type="module" src="/main.ts"></script>');
+    await writeFile(path.join(root, 'main.ts'), 'export const sourceVersion = 1');
+    await expect(resolveCompiledDelivery(root, 'index.html')).rejects.toThrow('Compile the Vue');
+    const build = await beginCompiledArtifact(root, 'conversation', { file: 'preview-dist/index.html', sourceFile: 'index.html' });
+    expect((await createDeveloperToolsService().status('conversation', root)).build?.status).toBe('building');
+    const html = '<!doctype html><title>Compiled Vue</title><button onclick="this.textContent=1">0</button>';
+    await writeFile(path.join(root, 'preview-dist/index.html'), html);
+    const ready = await completeCompiledArtifact(root, 'conversation', build.id, 'preview-dist/index.html');
+    expect(ready.status).toBe('ready');
+    expect(ready.sourceDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect((await createDeveloperToolsService().status('conversation', root)).build?.outputFile).toBe('preview-dist/index.html');
+    expect((await resolveCompiledDelivery(root, 'index.html'))?.buffer.toString()).toBe(html);
+    expect((await resolveCompiledDelivery(root))?.file).toBe('preview-dist/index.html');
+    const { stream } = await createProjectArchiveStream(parent, 'task', '', undefined, { format: 'html-review', entryFile: 'index.html' });
+    const chunks: Buffer[] = []; for await (const chunk of new Readable().wrap(stream)) chunks.push(Buffer.from(chunk));
+    const archive = await JSZip.loadAsync(Buffer.concat(chunks));
+    expect(Object.keys(archive.files)).toEqual(['index.html']);
+    expect(await archive.file('index.html')!.async('string')).toBe(html);
+    await writeFile(path.join(root, 'main.ts'), 'export const sourceVersion = 2');
+    expect((await readCompiledArtifact(root, 'conversation'))?.status).toBe('stale');
+    await expect(resolveCompiledDelivery(root, 'index.html')).rejects.toThrow('stale');
+    await expect(createProjectArchiveStream(parent, 'task', '', undefined, { format: 'html-review', entryFile: 'index.html' })).rejects.toThrow('stale');
+    const retry = await beginCompiledArtifact(root, 'conversation');
+    await expect(completeCompiledArtifact(root, 'conversation', build.id, 'preview-dist/index.html')).rejects.toThrow('no longer current');
+    await failCompiledArtifact(root, 'conversation', retry.id, 'Compiler reported an error');
+    expect((await readCompiledArtifact(root, 'conversation'))?.error).toBe('Compiler reported an error');
+    expect(JSON.parse(await readFile(path.join(root, '.od-compiled-artifacts.json'), 'utf8')).builds.conversation.status).toBe('failed');
+  } finally { await rm(parent, { recursive: true, force: true }); }
+});

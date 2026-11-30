@@ -29,10 +29,12 @@ export interface RegisterHdwRoutesDeps {
   db?: SqliteDb;
   /** Environment override used by tests and embedded launchers. */
   env?: NodeJS.ProcessEnv;
+  /** Called after a successful upstream HDW workspace mutation. */
+  onWorkspaceMutation?: (result: unknown) => Promise<void> | void;
 }
 
 export function registerHdwRoutes(app: Express, deps: RegisterHdwRoutesDeps): void {
-  const { sendApiError, dataDir, db, env } = deps;
+  const { sendApiError, dataDir, db, env, onWorkspaceMutation } = deps;
   app.get('/api/hdw/runtime-config', (_req, res) => {
     const body: HdwRuntimeConfigResponse = {
       sharePublicBase: resolveHdwSharePublicBase(env),
@@ -40,7 +42,36 @@ export function registerHdwRoutes(app: Express, deps: RegisterHdwRoutesDeps): vo
     res.setHeader('Cache-Control', 'no-store');
     res.json(body);
   });
-  app.use('/api/hdw/api', createHdwProxyHandler(sendApiError, dataDir, undefined, db));
+  app.use('/api/hdw/api', createHdwProxyHandler(
+    sendApiError,
+    dataDir,
+    undefined,
+    db,
+    onWorkspaceMutation
+      ? [
+          {
+            path: '/api/team/add',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+          {
+            path: '/api/team/change-irdms',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+          {
+            path: '/api/team/link-irdms',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+          {
+            path: '/api/team/unlink-irdms',
+            method: 'POST',
+            onMutation: onWorkspaceMutation,
+          },
+        ]
+      : undefined,
+  ));
   // Public share-link viewer: /api/hdw/share/:token -> HDW /hdw/share/:token
   app.use('/api/hdw/share', createHdwProxyHandler(sendApiError, dataDir, '/share'));
 }
@@ -63,6 +94,11 @@ function createHdwProxyHandler(
   dataDir?: string,
   pathSuffix?: string,
   db?: SqliteDb,
+  workspaceMutations?: Array<{
+    path: string;
+    method: string;
+    onMutation?: (result: unknown) => Promise<void> | void;
+  }>,
 ) {
  return (req: any, res: any) => {
    // Express app.use('/api/hdw/api', ...) 剥掉 mount 前缀后，req.url 形如
@@ -72,15 +108,15 @@ function createHdwProxyHandler(
     // Default pathSuffix is '' (HDW_BASE already ends with /api).
     // For share-link viewer, pathSuffix is '/share' so the target becomes
     // .../hdw/share/:token instead of .../hdw/api/:token.
-    const suffix = pathSuffix || '';
-    const targetPath = `${basePath}${suffix}${req.url}`;
+    const mount = pathSuffix ? basePath.replace(/\/api$/, '') + pathSuffix : basePath;
+    const targetPath = `${mount}${req.url}`;
    const targetUrl = new URL(targetPath, base.origin);
    // Intercept share-link/generate to inject project comments as extra data.
     if (db && req.url === '/share-link/generate' && (req.method === 'POST' || req.method === 'PUT')) {
       injectCommentsAndProxy(req, res, targetUrl, sendApiError, dataDir, db);
       return;
     }
-    proxyToUpstream(req, res, targetUrl, sendApiError, dataDir);
+    proxyToUpstream(req, res, targetUrl, sendApiError, dataDir, workspaceMutations);
   };
 }
 /**
@@ -124,6 +160,11 @@ function proxyToUpstream(
   targetUrl: URL,
   sendApiError: (...args: any[]) => any,
   dataDir?: string,
+  workspaceMutations?: Array<{
+    path: string;
+    method: string;
+    onMutation?: (result: unknown) => Promise<void> | void;
+  }>,
 ): void {
   const doReq = (u: URL, redirects: number) => {
     if (u.origin !== targetUrl.origin) {
@@ -168,6 +209,7 @@ function proxyToUpstream(
 
     const handleResponse = (resp: any) => {
       const status = resp.statusCode ?? 0;
+      const preservePreviewHeaders = /\/(?:workspaces\/[^/]+\/overview\/references|hdw\/share)\//u.test(u.pathname);
       // 3xx 重定向：跟随 Location。
       if (status >= 300 && status < 400 && resp.headers.location) {
         const next = new URL(String(resp.headers.location), u);
@@ -186,10 +228,28 @@ function proxyToUpstream(
       if (isText) {
         const chunks: Buffer[] = [];
         resp.on('data', (c: Buffer) => chunks.push(c));
-        resp.on('end', () => {
+        resp.on('end', async () => {
           const body = Buffer.concat(chunks).toString('utf8');
+          const workspaceMutation = workspaceMutations?.find(mutation =>
+            mutation.onMutation
+            && method === mutation.method
+            && targetUrl.pathname.replace(/\/+$/, '').endsWith(mutation.path),
+          );
+          if (workspaceMutation?.onMutation) {
+            try {
+              const payload = JSON.parse(body) as {
+                code?: number;
+                data?: unknown;
+              } | null;
+              if (status >= 200 && status < 300 && payload?.code === 0) {
+                await workspaceMutation.onMutation?.(payload.data);
+              }
+            } catch (error) {
+              console.warn('HDW workspace mutation refresh failed:', error);
+            }
+          }
           if (!res.headersSent) {
-            copyResponseHeaders(resp, res);
+            copyResponseHeaders(resp, res, preservePreviewHeaders);
             res.status(status);
             res.send(body);
           }
@@ -202,7 +262,7 @@ function proxyToUpstream(
 
       // 二进制响应：逐块 pipe，不缓存。
       if (!res.headersSent) {
-        copyResponseHeaders(resp, res);
+        copyResponseHeaders(resp, res, preservePreviewHeaders);
         res.status(status);
       }
       resp.pipe(res);
@@ -270,7 +330,7 @@ function proxyToUpstream(
 }
 
 /** 把上游响应头里需要透传的字段复制给客户端响应。 */
-function copyResponseHeaders(upstreamResp: any, res: any): void {
+function copyResponseHeaders(upstreamResp: any, res: any, preservePreviewHeaders = false): void {
   const passthrough = [
     'content-type',
     'content-disposition',
@@ -278,6 +338,7 @@ function copyResponseHeaders(upstreamResp: any, res: any): void {
     'etag',
     'last-modified',
     'expires',
+    ...(preservePreviewHeaders ? ['content-security-policy', 'x-content-type-options', 'referrer-policy', 'access-control-allow-origin'] : []),
   ];
   for (const key of passthrough) {
     const val = upstreamResp.headers[key];

@@ -4,6 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ConversationExecutionSelection } from '@open-design/contracts';
 
 import { startServer } from '../src/server.js';
 import { writeMcpConfig } from '../src/mcp-config.js';
@@ -76,6 +77,226 @@ describe('codex native session resume', () => {
     }
   });
 
+  it('rebuilds selected CLI context from persisted cross-provider history instead of the client transcript', async () => {
+    binDir = await mkdtemp(path.join(os.tmpdir(), 'od-cross-provider-bin-'));
+    const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-handoff');
+    clearTelemetryEnv();
+    started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    await putConfig(started.url, { agentId: 'codex', agentCliEnv: { codex: { CODEX_BIN: bin, CODEX_HOME: binDir } } });
+    const encoded = await createConversation(started.url);
+    const [taskId, conversationId] = encoded.split('::');
+    const selection = { kind: 'cli', agentId: 'codex' };
+    const first = await sendRunAndWait(started.url, encoded, 'Original requirement: BLUE background.', 'codex', { executionSelection: selection, userMessageId: `user_${randomUUID()}` });
+    expect(first.status).toBe('succeeded');
+    for (const message of [
+      { id: `user_${randomUUID()}`, role: 'user', content: 'Correction: GREEN background.' },
+      { id: `api_${randomUUID()}`, role: 'assistant', content: 'Lanz confirmed GREEN.', agentId: 'openai-api', runStatus: 'succeeded' },
+    ]) {
+      const saved = await fetch(`${started.url}/api/projects/${taskId}/conversations/${conversationId}/messages/${message.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...message, createdAt: Date.now() }) });
+      expect(saved.ok).toBe(true);
+    }
+    const second = await sendRunAndWait(started.url, encoded, 'Continue with the corrected requirement.', 'codex', { executionSelection: selection, userMessageId: `user_${randomUUID()}` });
+    expect(second.status).toBe('succeeded');
+    const calls = await readChatTurnExecs(logPath, encoded);
+    const last = calls.at(-1)!;
+    expect(last.argv).not.toContain('resume');
+    expect(last.stdin).toContain('Original requirement: BLUE');
+    expect(last.stdin).toContain('Correction: GREEN');
+    expect(last.stdin).toContain('Lanz confirmed GREEN');
+    expect(last.stdin.match(/Continue with the corrected requirement/g)).toHaveLength(1);
+  });
+
+  it('keeps turns and request parameters separate when switching models and connections in one conversation', async () => {
+    process.env.OD_PROMPT_CORE = 'native';
+    binDir = await mkdtemp(path.join(os.tmpdir(), 'od-execution-switch-'));
+    const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-switch');
+    const apiLog = path.join(binDir, 'api-turns.jsonl');
+    const apiBin = await writeFakeExecutable(binDir, 'opencode-switch', `#!/usr/bin/env node
+const fs = require('node:fs');
+const argv = process.argv.slice(2);
+if (argv.includes('--help')) { console.log('opencode run [message..]'); process.exit(0); }
+if (argv[0] !== 'run') { console.log('1.17.7'); process.exit(0); }
+let stdin = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', chunk => { stdin += chunk; });
+process.stdin.on('end', () => {
+  const provider = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}').provider?.['open-design-byok'];
+  fs.appendFileSync(${JSON.stringify(apiLog)}, JSON.stringify({ argv, stdin, provider }) + '\\n');
+  const reply = 'Reply from ' + argv[argv.indexOf('-m') + 1];
+  console.log(JSON.stringify({ type: 'text', part: { type: 'text', text: reply } }));
+  console.log(JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', reason: 'stop' } }));
+});
+`);
+    clearTelemetryEnv();
+    started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    const { url } = started;
+    await putConfig(url, {
+      agentId: 'codex',
+      agentCliEnv: {
+        codex: { CODEX_BIN: bin, CODEX_HOME: binDir },
+        opencode: { OPENCODE_BIN: apiBin },
+      },
+    });
+    for (const connection of [
+      { id: 'switch-openai', protocol: 'openai', baseUrl: 'https://openai.example.test/v1', model: 'mock-a' },
+      { id: 'switch-anthropic', protocol: 'anthropic', baseUrl: 'https://anthropic.example.test/v1', model: 'mock-b' },
+    ]) {
+      const { id, ...body } = connection;
+      const limits = body.protocol === 'openai'
+        ? { contextWindow: 32000, maxOutputTokens: 1024 }
+        : { contextWindow: 64000 };
+      const response = await fetch(`${url}/api/model-connections/${id}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...body,
+          name: id,
+          apiKey: 'mock-key',
+          maxTokens: 2048,
+          models: [{ id: body.model, label: body.model, ...limits }],
+        }),
+      });
+      expect(response.status, await response.text()).toBe(200);
+    }
+    const encoded = await createConversation(url);
+    const [projectId, conversationId] = encoded.split('::');
+    const conversationUrl = `${url}/api/projects/${projectId}/conversations/${conversationId}`;
+    const turns: { selection: ConversationExecutionSelection; prompt: string }[] = [
+      { selection: { kind: 'cli', agentId: 'codex', model: 'gpt-5.5', reasoning: 'low', serviceTier: 'priority' }, prompt: 'Start with the blue palette.' },
+      { selection: { kind: 'cli', agentId: 'codex', model: 'gpt-5.5', reasoning: 'high' }, prompt: 'Correct the palette to green.' },
+      { selection: { kind: 'api', connectionId: 'switch-openai', model: 'mock-a' }, prompt: 'Keep the green palette for variant A.' },
+      { selection: { kind: 'api', connectionId: 'switch-anthropic', model: 'mock-b' }, prompt: 'Make variant B use the same palette.' },
+      { selection: { kind: 'cli', agentId: 'codex', model: 'gpt-5.4', reasoning: 'invalid-effort', serviceTier: 'invalid-tier' }, prompt: 'Return to Codex with the updated plan.' },
+    ];
+    for (const { selection, prompt } of turns) {
+      const response = await fetch(conversationUrl, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ executionSelection: selection }),
+      });
+      expect(response.status).toBe(200);
+      const saved = await response.json() as { conversation: { executionSelection: ConversationExecutionSelection } };
+      expect(saved.conversation.executionSelection).toEqual(selection);
+      const accepted = await fetch(`${url}/api/runs`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ projectId, conversationId, message: prompt, currentPrompt: prompt, locale: 'zh-CN',
+          userMessageId: `user_${randomUUID()}`, assistantMessageId: `assistant_${randomUUID()}` }),
+      });
+      const result = await accepted.text();
+      expect(accepted.status, result).toBe(202);
+      const { runId } = JSON.parse(result) as { runId: string };
+      const stream = await fetch(`${url}/api/runs/${runId}/events`, { signal: AbortSignal.timeout(18_000) });
+      expect(stream.status).toBe(200);
+      const events = await stream.text().catch(async (error: unknown) => {
+        const status = await (await fetch(`${url}/api/runs/${runId}`)).json() as RunStatus;
+        const eventKinds = (await readRunEvents(status.eventsLogPath)).map(event => event.event);
+        throw new Error(`Stream did not finish for ${prompt} (${status.status}) after ${eventKinds.join(', ')}`, { cause: error });
+      });
+      expect(events).toContain('text_delta');
+      expect(events.match(/event: end\r?\n/g)).toHaveLength(1);
+      const run = await (await fetch(`${url}/api/runs/${runId}`)).json() as RunStatus;
+      expect(run.status, `${prompt}: ${run.errorCode ?? ''} ${run.error ?? ''}`).toBe('succeeded');
+    }
+
+    const cliCalls = await readChatTurnExecs(logPath, encoded);
+    expect(cliCalls).toHaveLength(3);
+    const [first, second, last] = cliCalls;
+    expect(first!.argv).toContain('gpt-5.5');
+    expect(first!.argv.join(' ')).toMatch(/model_reasoning_effort="?low.*service_tier="?priority/);
+    expect(second!.argv).toContain('resume');
+    expect(second!.argv.join(' ')).toMatch(/model_reasoning_effort="?high/);
+    expect(second!.argv.join(' ')).not.toContain('service_tier=');
+    expect(second!.stdin).not.toContain(turns[0]!.prompt);
+    expect(last!.argv).toContain('gpt-5.4');
+    expect(last!.argv).not.toContain('resume');
+    expect(last!.argv.join(' ')).not.toMatch(/model_reasoning_effort=|service_tier=/);
+
+    const apiCalls = (await readFile(apiLog, 'utf8')).trim().split('\n').map(
+      line => JSON.parse(line) as Pick<ExecInvocation, 'argv' | 'stdin'> & { provider: unknown },
+    );
+    expect(apiCalls).toHaveLength(2);
+    const [apiA, apiB] = apiCalls as [typeof apiCalls[number], typeof apiCalls[number]];
+    expect(apiA.argv).toContain('open-design-byok/mock-a');
+    expect(apiA.provider).toMatchObject({ npm: '@ai-sdk/openai-compatible',
+      options: { baseURL: 'https://openai.example.test/v1' },
+      models: { 'mock-a': { limit: { context: 32000, output: 1024 } } },
+    });
+    expect(apiA.stdin).toContain(turns[1]!.prompt);
+    expect(apiA.stdin).toContain('## Reply language');
+    expect(apiA.stdin).toContain('interface locale (zh-CN, Simplified Chinese)');
+    expect(apiB.argv).toContain('open-design-byok/mock-b');
+    expect(apiB.provider).toMatchObject({ npm: '@ai-sdk/anthropic',
+      options: { baseURL: 'https://anthropic.example.test/v1' },
+      models: { 'mock-b': { limit: { context: 64000, output: 2048 } } },
+    });
+    expect(apiB.stdin).toContain('Reply from open-design-byok/mock-a');
+    expect(apiB.stdin).toContain('interface locale (zh-CN, Simplified Chinese)');
+    expect(last!.stdin).toContain('Reply from open-design-byok/mock-b');
+    for (const [stdin, prompt] of [[apiA.stdin, turns[2]!.prompt], [apiB.stdin, turns[3]!.prompt], [last!.stdin, turns[4]!.prompt]] as const) {
+      expect(stdin.split(prompt).length - 1).toBe(1);
+    }
+    const { messages } = await (await fetch(`${conversationUrl}/messages`)).json() as {
+      messages: { role: string; content: string; runStatus?: string }[];
+    };
+    expect(messages.filter(m => m.role === 'user').map(m => m.content)).toEqual(turns.map(t => t.prompt));
+    expect(messages.filter(m => m.role === 'assistant').map(m => m.runStatus)).toEqual(turns.map(() => 'succeeded'));
+
+    const historyId = `user_${randomUUID()}`;
+    const savedHistory = await fetch(`${conversationUrl}/messages/${historyId}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: historyId, role: 'user', content: '保存历史。'.repeat(8_000), createdAt: Date.now() }),
+    });
+    expect(savedHistory.status).toBe(200);
+    const tooLarge = await sendRunAndWait(url, encoded, 'Continue on the smaller API model.', 'codex', {
+      executionSelection: turns[2]!.selection,
+      userMessageId: `user_${randomUUID()}`,
+    });
+    expect(tooLarge.status).toBe('failed');
+    expect(tooLarge.errorCode).toBe('AGENT_PROMPT_TOO_LARGE');
+    expect(tooLarge.error).toContain('30976 tokens');
+    expect((await readFile(apiLog, 'utf8')).trim().split('\n')).toHaveLength(2);
+  // Five sequential turns exercise actual process launch and SSE completion.
+  }, 45_000);
+
+  it('continues an unchanged native selection even when its saved history exceeds the handoff budget', async () => {
+    binDir = await mkdtemp(path.join(os.tmpdir(), 'od-long-native-resume-'));
+    const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-long-resume');
+    clearTelemetryEnv();
+    started = (await startServer({ port: 0, returnServer: true })) as StartedServer;
+    const { url } = started;
+    await putConfig(url, { agentId: 'codex', agentCliEnv: { codex: { CODEX_BIN: bin, CODEX_HOME: binDir } } });
+    const encoded = await createConversation(url);
+    const [projectId, conversationId] = encoded.split('::');
+    const executionSelection = { kind: 'cli', agentId: 'codex', model: 'gpt-5.5' };
+    const first = await sendRunAndWait(url, encoded, 'First turn.', 'codex', {
+      executionSelection, userMessageId: `user_${randomUUID()}`,
+    });
+    expect(first.status).toBe('succeeded');
+
+    // Expand the first user turn without changing the captured assistant cursor.
+    const messagesUrl = `${url}/api/projects/${projectId}/conversations/${conversationId}/messages`;
+    const { messages } = await (await fetch(messagesUrl)).json() as {
+      messages: { id: string; role: string; createdAt: number }[];
+    };
+    const firstUser = messages.find(message => message.role === 'user')!;
+    const saved = await fetch(`${messagesUrl}/${firstUser.id}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...firstUser, content: 'Saved history. '.repeat(45_000) }),
+    });
+    expect(saved.status).toBe(200);
+
+    const next = await sendRunAndWait(url, encoded, 'Continue the same task.', 'codex', {
+      executionSelection, userMessageId: `user_${randomUUID()}`,
+    });
+    expect(next.status, next.error ?? undefined).toBe('succeeded');
+    const calls = await readChatTurnExecs(logPath, encoded);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.argv).toContain('resume');
+    expect(calls[1]?.stdin).toContain('Continue the same task.');
+    expect(calls[1]?.stdin).not.toContain('Saved history.');
+  });
+
   it('captures the thread id on turn 1 and resumes it (without resending history) on turn 2', async () => {
     binDir = await mkdtemp(path.join(os.tmpdir(), 'od-codex-resume-bin-'));
     const { bin, logPath } = await writeCapturingCodex(binDir, 'codex-capture');
@@ -142,15 +363,22 @@ describe('codex native session resume', () => {
 
     const conversationId = await createConversation(started.url);
 
+    const selection = { kind: 'cli', agentId: 'codex', model: 'gpt-5.5' };
     // Turn 1 creates + persists the thread.
-    const turn1 = await sendRunAndWait(started.url, conversationId, 'first request');
+    const turn1 = await sendRunAndWait(started.url, conversationId, 'first request', 'codex', {
+      executionSelection: selection,
+      userMessageId: `user_${randomUUID()}`,
+    });
     expect(turn1.status).toBe('succeeded');
 
     // Turn 2 resumes, but the rollout is gone (`no rollout found`). The daemon
     // must NOT surface an error: it clears the dead thread and TRANSPARENTLY
     // re-runs the same turn as a fresh `exec` (full transcript), within this one
     // run. The user sees a succeeded turn — no "resend" prompt, no turn 3.
-    const turn2 = await sendRunAndWait(started.url, conversationId, 'second request');
+    const turn2 = await sendRunAndWait(started.url, conversationId, 'second request', 'codex', {
+      executionSelection: selection,
+      userMessageId: `user_${randomUUID()}`,
+    });
     expect(turn2.status).toBe('succeeded');
 
     const events = await readRunEvents(turn2.eventsLogPath);
@@ -172,7 +400,10 @@ describe('codex native session resume', () => {
     ];
     expect(create.argv).not.toContain('resume');
     expect(deadResume.argv.slice(0, 2)).toEqual(['exec', 'resume']);
+    expect(deadResume.stdin).not.toContain('Created reply.');
     expect(fresh.argv).not.toContain('resume');
+    expect(fresh.stdin).toContain('Created reply.');
+    expect(fresh.stdin.match(/second request/g)).toHaveLength(1);
   });
 
   it('starts fresh on turn 2 when turn 1 succeeds without a captured thread id', async () => {
@@ -478,6 +709,7 @@ setTimeout(finish, 1500);
 
 function snapshotEnv(): Record<string, string | undefined> {
   return {
+    OD_PROMPT_CORE: process.env.OD_PROMPT_CORE,
     LANGFUSE_PUBLIC_KEY: process.env.LANGFUSE_PUBLIC_KEY,
     LANGFUSE_SECRET_KEY: process.env.LANGFUSE_SECRET_KEY,
     LANGFUSE_BASE_URL: process.env.LANGFUSE_BASE_URL,
@@ -537,6 +769,7 @@ async function sendRunAndWait(
   encoded: string,
   message: string,
   agentId = 'codex',
+  extra: Record<string, unknown> = {},
 ): Promise<RunStatus> {
   const [projectId, conversationId] = encoded.split('::');
   const assistantMessageId = `assistant_codex_${randomUUID()}`;
@@ -556,6 +789,7 @@ async function sendRunAndWait(
       agentId,
       message,
       currentPrompt: message,
+      ...extra,
     }),
   });
   expect(runResponse.status).toBe(202);

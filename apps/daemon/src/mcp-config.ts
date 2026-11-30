@@ -20,6 +20,8 @@ import { realpathSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { resolveHdwAddress } from './http/hdw-constants.js';
+import { clearToken } from './mcp-tokens.js';
+import { accountResourceScope } from './services/account-resources.js';
 
 // Wire-level MCP types. Mirrors `packages/contracts/src/api/mcp.ts` — the
 // daemon and web import-from-contracts side both round-trip the same JSON
@@ -32,9 +34,12 @@ export type McpTransport = 'stdio' | 'sse' | 'http';
 export type McpAuthMode = 'none' | 'oauth';
 
 export interface McpServerConfig {
+  connection?: import('@open-design/contracts').McpConnectionResult;
+  connectionAttemptId?: string;
   id: string;
   label?: string;
   templateId?: string;
+  ownerAccountId?: string;
   cloudResourceId?: string;
   cloudHomeWorkspaceId?: string;
   ownerMemberId?: string;
@@ -197,12 +202,19 @@ export function sanitizeMcpServer(raw: unknown): McpServerConfig | null {
     if (typeof raw.templateId === 'string') next.templateId = raw.templateId;
     if (typeof raw.label === 'string') next.label = raw.label;
   }
-  // Preserve workspace ownership metadata for scope filtering in the
-  // composer "+" menu ("Mine" / "Team" tabs). Written during cloud install.
+  if (isPlainObject(raw.connection) && ['ready', 'auth-required', 'failed'].includes(String(raw.connection.status))
+    && typeof raw.connection.checkedAt === 'string') {
+    next.connection = { status: raw.connection.status as NonNullable<McpServerConfig['connection']>['status'], checkedAt: raw.connection.checkedAt,
+      ...(typeof raw.connection.toolCount === 'number' ? { toolCount: raw.connection.toolCount } : {}),
+      ...(['MCP_AUTH_REQUIRED', 'MCP_CONNECTION_TIMEOUT', 'MCP_NO_TOOLS', 'MCP_CONNECTION_FAILED'].includes(String(raw.connection.error))
+        ? { error: raw.connection.error as NonNullable<NonNullable<McpServerConfig['connection']>['error']> } : {}),
+    };
+  }
+  // Preserve legacy installation provenance while ownership is account scoped.
   if (typeof raw.ownerMemberId === 'string' && raw.ownerMemberId.trim()) {
     next.ownerMemberId = raw.ownerMemberId.trim();
   }
-  for (const key of ['cloudResourceId', 'cloudHomeWorkspaceId'] as const) {
+  for (const key of ['ownerAccountId', 'cloudResourceId', 'cloudHomeWorkspaceId', 'connectionAttemptId'] as const) {
     if (typeof raw[key] === 'string' && raw[key].trim()) next[key] = raw[key].trim();
   }
   if (typeof raw.workspaceId === 'string' && raw.workspaceId.trim()) {
@@ -250,7 +262,7 @@ export function sanitizeMcpConfig(raw: unknown): McpConfig {
   return { servers: out };
 }
 
-export async function readMcpConfig(dataDir: string): Promise<McpConfig> {
+async function readAllMcpConfig(dataDir: string): Promise<McpConfig> {
   try {
     const raw = await readFile(configFile(dataDir), 'utf8');
     const parsed: unknown = JSON.parse(raw);
@@ -266,14 +278,28 @@ export async function readMcpConfig(dataDir: string): Promise<McpConfig> {
   }
 }
 
+function ownsMcpServer(account: ReturnType<typeof accountResourceScope>, server: McpServerConfig): boolean {
+  if (server.ownerAccountId) return server.ownerAccountId === account?.workspaceId;
+  if (!account) return !server.ownerMemberId;
+  return account.ownsLegacy(server.workspaceId ?? '', server.ownerMemberId);
+}
+
+/** Every consumer, including agent wiring and OAuth, sees only this account's connections. */
+export async function readMcpConfig(dataDir: string): Promise<McpConfig> {
+  const account = accountResourceScope(dataDir);
+  const cfg = await readAllMcpConfig(dataDir);
+  return { servers: cfg.servers.filter((server) => ownsMcpServer(account, server)) };
+}
+
 const writeLocks = new Map<string, Promise<unknown>>();
 
 export async function writeMcpConfig(
   dataDir: string,
   body: unknown,
 ): Promise<McpConfig> {
+  const account = accountResourceScope(dataDir);
   const prev = writeLocks.get(dataDir) ?? Promise.resolve();
-  const task = prev.catch(() => {}).then(() => doWrite(dataDir, body));
+  const task = prev.catch(() => {}).then(() => doWrite(dataDir, body, account));
   writeLocks.set(dataDir, task);
   try {
     return await task;
@@ -282,12 +308,44 @@ export async function writeMcpConfig(
   }
 }
 
-async function doWrite(dataDir: string, body: unknown): Promise<McpConfig> {
+/** Read and update one account-owned entry inside the same configuration write lock. */
+export async function updateMcpServer(dataDir: string, id: string, update: (server: McpServerConfig) => McpServerConfig | null): Promise<McpServerConfig | null> {
+  const account = accountResourceScope(dataDir);
+  const previous = writeLocks.get(dataDir) ?? Promise.resolve();
+  const task = previous.catch(() => {}).then(async () => {
+    if (accountResourceScope(dataDir)?.workspaceId !== account?.workspaceId) return null;
+    const cfg = await readMcpConfig(dataDir);
+    const index = cfg.servers.findIndex(server => server.id === id);
+    if (index < 0) return null;
+    const server = update(cfg.servers[index]!);
+    if (!server) return null;
+    cfg.servers[index] = server;
+    const saved = await doWrite(dataDir, cfg, account);
+    return saved.servers.find(item => item.id === id) ?? null;
+  });
+  writeLocks.set(dataDir, task);
+  try { return await task; }
+  finally { if (writeLocks.get(dataDir) === task) writeLocks.delete(dataDir); }
+}
+
+async function doWrite(dataDir: string, body: unknown, account: ReturnType<typeof accountResourceScope>): Promise<McpConfig> {
+  const previous = await readAllMcpConfig(dataDir);
+  const otherAccounts = previous.servers.filter((server) => !ownsMcpServer(account, server));
   const next = sanitizeMcpConfig(body);
+  for (const server of next.servers) {
+    if (otherAccounts.some((other) => other.id === server.id)) throw new Error('MCP_SERVER_ID_CONFLICT');
+    if (account) server.ownerAccountId = account.workspaceId;
+    else delete server.ownerAccountId;
+  }
+  const nextIds = new Set(next.servers.map((server) => server.id));
+  for (const server of previous.servers) {
+    if (ownsMcpServer(account, server) && !nextIds.has(server.id)) await clearToken(dataDir, server.id);
+  }
+  const stored = { servers: [...otherAccounts, ...next.servers] };
   const file = configFile(dataDir);
   await mkdir(path.dirname(file), { recursive: true });
   const tmp = file + '.' + randomBytes(4).toString('hex') + '.tmp';
-  await writeFile(tmp, JSON.stringify(next, null, 2), 'utf8');
+  await writeFile(tmp, JSON.stringify(stored, null, 2), 'utf8');
   await rename(tmp, file);
   return next;
 }
@@ -617,7 +675,7 @@ export const MCP_TEMPLATES: McpTemplate[] = [
     id: 'higgsfield-openclaw',
     label: 'Higgsfield (OpenClaw)',
     description:
-      'Image and video generation MCP from higgsfield.ai. Exposes Soul, Nano Banana, Flux, Kling, Veo, Seedance, and 25+ other models. Endpoint is streamable HTTP at /mcp; click "Connect" after saving — HiDesign completes OAuth and stores the token server-side, so no terminal step is needed and the connection survives across chat turns and cloud deployments.',
+      'Image and video generation MCP from higgsfield.ai. Exposes Soul, Nano Banana, Flux, Kling, Veo, Seedance, and 25+ other models. Configure it once and use it from a conversation. If an actual tool call requires authorization, the assistant explains the required access and asks for your decision in that conversation.',
     transport: 'http',
     authMode: 'oauth',
     category: 'image-generation',

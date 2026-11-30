@@ -87,7 +87,7 @@ function teamContext(): WorkspaceCollabContext {
 
 async function confirmSelection(projectName = 'Reference Project') {
   await screen.findByText(projectName);
-  fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 }
 
 afterEach(() => {
@@ -139,8 +139,8 @@ describe('ProjectReferenceModal', () => {
   it('shows a load error instead of an empty state when project loading fails', async () => {
     renderModal({ listError: new Error('daemon unavailable') });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Could not load projects');
-    expect(screen.queryByText('No other projects yet')).toBeNull();
+    expect((await screen.findByRole('alert')).textContent).toContain('Could not load tasks');
+    expect(screen.queryByText('No other tasks yet')).toBeNull();
   });
 
   it('does not select a project when detail loading fails', async () => {
@@ -150,6 +150,20 @@ describe('ProjectReferenceModal', () => {
     await confirmSelection();
 
     await screen.findByRole('alert');
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert').textContent).toContain('Could not load tasks');
+  });
+
+  it('reports a permission failure without claiming the reference directory is missing', async () => {
+    const { onSelect } = renderModal();
+    vi.mocked(getProjectDetail).mockRejectedValue(Object.assign(new Error('workspace project read is not allowed'), {
+      code: 'WORKSPACE_PROJECT_PERMISSION_DENIED', status: 403,
+    }));
+
+    await confirmSelection();
+
+    expect((await screen.findByRole('alert')).textContent).toContain('You do not have access');
+    expect(screen.getByRole('alert').textContent).not.toContain('folder');
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -196,7 +210,7 @@ describe('ProjectReferenceModal', () => {
     await waitFor(() => {
       expect(getProjectDetail).toHaveBeenCalledWith(
         'project-ref',
-        { ensureDir: true },
+        { ensureDir: true, throwOnError: true },
         context,
       );
     });
@@ -237,7 +251,7 @@ describe('ProjectReferenceModal', () => {
 
     await screen.findByText('Reference Project');
     fireEvent.click(screen.getByText('Second Project'));
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(onSelect).toHaveBeenCalledWith([
@@ -341,7 +355,7 @@ describe('ProjectReferenceModal', () => {
     expect(screen.getByRole('button', { name: /Team Space/ })).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Members Folder' }));
     fireEvent.click(await screen.findByText('Folder Project'));
-    fireEvent.click(screen.getByRole('button', { name: 'Reference project' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reference task' }));
 
     await waitFor(() => {
       expect(onSelect).toHaveBeenCalledWith([

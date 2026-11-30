@@ -1,20 +1,23 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
-import { useId, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useId, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import {
+  Button,
   DialogHeader,
   DialogBody,
   Dialog,
   DialogFooter,
   DialogTitle,
 } from '@open-design/components';
-import type { TeamProject, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
+import type { CollabMemberRole, TeamProject, WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
 import { createPortal } from 'react-dom';
 import { getStoredUsername } from '../auth/auth';
+import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { getTeamMemberId } from '../utils/deterministicId';
 import { Icon, type IconName } from './Icon';
+import { RemixIcon } from './RemixIcon';
 import { CenteredLoader } from './Loading';
 import { useT } from '../i18n';
 import type { Dict } from '../i18n/types';
@@ -22,15 +25,21 @@ import { currentUserDirectoryEntry, useTeamMembers } from '../collab/useTeamMemb
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 import { FolderCardMenu } from './FolderCardMenu';
 import { ShareFolderDialog } from './ShareFolderDialog';
+import { ProjectConfigDialog } from './ProjectConfigDialog';
+import { openIrdmsProject } from './irdmsLaunch';
+import { NewTeamModal, type NewTeamCreatedResult } from './NewTeamModal';
 import { FolderSelectionCheck } from './FolderSelectionCheck';
 import { MoveToTeamTreeDialog, type TeamTreeSelection } from './MoveToTeamTreeDialog';
 import { RecentProjectsStrip } from './RecentProjectsStrip';
+import { WorkspaceOverviewPanel } from './WorkspaceOverviewPanel';
+import { WorkspaceOverviewShare } from './WorkspaceOverviewShare';
+import { ReviewAddModal } from './ReviewAddModal';
+import { WorkspaceLibraryPanel } from './WorkspaceLibraryPanel';
 import { useProjectFolderDrop } from './useProjectFolderDrop';
-import { AddSkillDialog } from './AddSkillDialog';
-import { AddMcpDialog } from './AddMcpDialog';
-import { CloudSkillList } from './CloudSkillList';
-import { CloudMcpList } from './CloudMcpList';
 import {
+  invalidateWorkspaceDirectory,
+  notifyTeamProjectsChanged,
+  notifyWorkspaceContextRefresh,
   readWorkspaceDirectoryForCurrentGeneration,
   workspaceContextFromDirectoryItem,
 } from '../collab/useWorkspaceContext';
@@ -41,14 +50,7 @@ import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
 import { projectCollectionTitleHint } from './project-collection-context';
 import styles from './TeamSpaceView.module.css';
 
-const FOLDER_CONTEXT_KEY = 'od:home-folder-context';
-
-function buildDisplayPath(names: string[]): string {
-  if (names.length <= 2) return names.join(' / ');
-  return `${names[0]} / ... / ${names[names.length - 1]}`;
-}
-
-type TeamTab = 'projects' | 'members' | 'skill' | 'mcp';
+type TeamTab = 'projects' | 'library' | 'deliverables' | 'members';
 
 interface TabDef {
   id: TeamTab;
@@ -57,10 +59,10 @@ interface TabDef {
 }
 
 const TABS: TabDef[] = [
-  { id: 'projects', icon: 'folder', labelKey: 'teamSpace.tabProjects' },
+  { id: 'projects', icon: 'quill-pen-ai', labelKey: 'teamSpace.tabTasks' },
+  { id: 'library', icon: 'file', labelKey: 'teamSpace.tabLibrary' },
+  { id: 'deliverables', icon: 'layers-filled', labelKey: 'teamSpace.tabDeliverables' },
   { id: 'members', icon: 'users', labelKey: 'teamSpace.tabMembers' },
-  { id: 'skill', icon: 'sparkles', labelKey: 'teamSpace.tabSkill' },
-  { id: 'mcp', icon: 'terminal', labelKey: 'teamSpace.tabMcp' },
 ];
 
 type MemberRole = 'owner' | 'admin' | 'member' | 'guest';
@@ -93,9 +95,16 @@ function formatJoinedDate(dateStr: string): string {
 }
 
 interface Props {
+ active?: boolean;
  teamId?: string;
  tab?: string;
  onInvite?: () => void;
+ onCreateTask?: (
+   workspaceId: string,
+   folderId: string | null,
+   folderPath?: string,
+   workspaceName?: string,
+ ) => void;
  designSystems?: DesignSystemSummary[];
  onOpenProject?: (
    id: string,
@@ -111,10 +120,14 @@ interface Props {
   ) => Promise<void> | void;
 }
 
-export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
+export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: Props) {
   const t = useT();
-  const routeTab = tab === 'members' || tab === 'skill' || tab === 'mcp' ? tab : 'projects';
+  const routeTab = tab === 'library' || tab === 'deliverables' || tab === 'members' ? tab : 'projects';
   const [activeTab, setActiveTab] = useState<TeamTab>(routeTab);
+
+  useEffect(() => {
+    if (tab === 'skill' || tab === 'mcp') navigate({ kind: 'home', view: 'square', tab }, { replace: true });
+  }, [tab]);
 
   // Keep the local tab in sync with the URL when the browser back/forward
   // (or an external deep link) changes the route.
@@ -127,10 +140,35 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
   const [operator, setOperator] = useState<OperatorInfo | null>(null);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [typeTabsEl, setTypeTabsEl] = useState<HTMLDivElement | null>(null);
-  const [skillDialogOpen, setSkillDialogOpen] = useState(false);
-  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
+  const [libraryActionsEl, setLibraryActionsEl] = useState<HTMLDivElement | null>(null);
+  const [libraryControlsEl, setLibraryControlsEl] = useState<HTMLDivElement | null>(null);
+  const [overviewCommentActionsEl, setOverviewCommentActionsEl] = useState<HTMLDivElement | null>(null);
+  const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
-  const [teamWorkspaceType, setTeamWorkspaceType] = useState<string | null>(null);
+  const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
+  const [overviewActor, setOverviewActor] = useState<{ teamId: string; role: CollabMemberRole } | null>(null);
+  const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
+  const [showProjectSettings, setShowProjectSettings] = useState(false);
+  const [projectConfigRefreshKey, setProjectConfigRefreshKey] = useState(0);
+  const [projectMutationMode, setProjectMutationMode] = useState<'change' | 'link' | null>(null);
+  const [irdmsOpening, setIrdmsOpening] = useState(false);
+  const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
+  const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
+  const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
+
+  useEffect(() => {
+    const header = libraryHeaderRef.current;
+    const section = header?.parentElement;
+    if (activeTab !== 'library' || loading || !header || !section) return;
+    const measure = () => section.style.setProperty('--library-header-height', `${header.getBoundingClientRect().height}px`);
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(header);
+    return () => {
+      observer?.disconnect();
+      section.style.removeProperty('--library-header-height');
+    };
+  }, [activeTab, loading]);
 
   // Resolve the team name from the workspace directory by id. The directory
   // is the same source the left rail tree uses, so the title always matches
@@ -143,14 +181,13 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
+       setWorkspaceDirectoryItems(body.items ?? []);
        const match = body.items?.find((item) => item.workspaceId === teamId);
        setTeamName(match?.workspaceName ?? null);
        if (match) {
          setTeamWorkspaceContext(workspaceContextFromDirectoryItem(match));
-         setTeamWorkspaceType(match.workspaceType ?? null);
        } else {
          setTeamWorkspaceContext(null);
-         setTeamWorkspaceType(null);
        }
        if (!match) {
           navigate({ kind: 'home', view: 'home' }, { replace: true });
@@ -170,14 +207,73 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
  useEffect(() => {
    if (!teamId) return;
    function onTeamRenamed(e: Event) {
-     const detail = (e as CustomEvent).detail;
-     if (detail?.teamId === teamId && detail?.newName) {
-       setTeamName(detail.newName);
+     const detail = (e as CustomEvent<{
+       teamId?: unknown;
+       newName?: unknown;
+       workspaceKind?: unknown;
+     }>).detail;
+     const newName = typeof detail?.newName === 'string' ? detail.newName.trim() : '';
+     const workspaceKind =
+       detail?.workspaceKind === 'irdms' || detail?.workspaceKind === 'normal'
+         ? detail.workspaceKind
+         : undefined;
+     if (detail?.teamId === teamId && (newName || workspaceKind)) {
+       if (newName) setTeamName(newName);
+       if (workspaceKind) {
+         setTeamWorkspaceContext((current) => (
+           current ? { ...current, workspaceKind } : current
+         ));
+       }
+       setWorkspaceDirectoryItems((items) => items.map((item) => (
+         item.workspaceId === teamId
+           ? {
+               ...item,
+               ...(newName ? { workspaceName: newName } : {}),
+               ...(workspaceKind ? { workspaceKind } : {}),
+             }
+           : item
+       )));
      }
    }
    window.addEventListener('hdw:team-renamed', onTeamRenamed);
    return () => window.removeEventListener('hdw:team-renamed', onTeamRenamed);
  }, [teamId]);
+
+  // Browser-native fullscreen handles Esc itself. This listener keeps the
+  // React class and action label in step when the user leaves fullscreen.
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setDeliverablesFullscreen(document.fullscreenElement === deliverablesPanelRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  useEffect(() => {
+    if (!deliverablesFullscreen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (deliverablesPanelRef.current?.querySelector('[role="dialog"], [role="menu"]')) return;
+      if (document.fullscreenElement === deliverablesPanelRef.current) {
+        if (typeof document.exitFullscreen === 'function') {
+          void document.exitFullscreen().catch(() => undefined);
+        }
+        return;
+      }
+      setDeliverablesFullscreen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [deliverablesFullscreen]);
+
+  // Match FileViewer: the Esc affordance is a brief confirmation, not
+  // persistent chrome that competes with the preview content.
+  useEffect(() => {
+    if (!deliverablesFullscreen) return;
+    setShowDeliverablesEscHint(true);
+    const id = window.setTimeout(() => setShowDeliverablesEscHint(false), 3600);
+    return () => window.clearTimeout(id);
+  }, [deliverablesFullscreen]);
 
  // Fetch the current user's operator info (member ID + role) via the
   // dedicated single-member endpoint instead of filtering the full member
@@ -212,11 +308,180 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
     return () => { cancelled = true; };
   }, [teamId]);
 
+  // The directory projection carries the IRDMS classification, but the bound
+  // project number lives on the team detail payload. Fetch it only for IRDMS
+  // workspaces so the subtitle can expose the copy affordance.
+  useEffect(() => {
+    if (!teamId || teamWorkspaceContext?.workspaceKind !== 'irdms') return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(`/api/hdw/api/team/${encodeURIComponent(teamId)}`, { cache: 'no-store' });
+        const body = await res.json().catch(() => null) as {
+          code?: unknown;
+          data?: { irdms_project_id?: unknown };
+        } | null;
+        if (cancelled || !res.ok || body?.code !== 0) return;
+        const irdmsProjectId = typeof body.data?.irdms_project_id === 'string'
+          ? body.data.irdms_project_id.trim()
+          : '';
+        if (!irdmsProjectId || cancelled) return;
+        setTeamWorkspaceContext((current) => (
+          current && current.workspaceId === teamId
+            ? { ...current, irdmsProjectId }
+            : current
+        ));
+      } catch {
+        // The number is an enhancement; keep the subtitle usable if it cannot load.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [teamId, teamWorkspaceContext?.workspaceKind]);
+
+  async function refreshWorkspaceAfterProjectMutation(next: {
+    workspaceName?: string;
+    workspaceKind: 'irdms' | 'normal';
+    irdmsProjectId?: string | null;
+  }) {
+    if (!teamId) return;
+    invalidateWorkspaceDirectory();
+
+    let nextName = next.workspaceName?.trim() || teamName?.trim() || titleFallback();
+    let nextWorkspaceKind = next.workspaceKind;
+    let nextIrdmsProjectId = next.irdmsProjectId !== undefined
+      ? next.irdmsProjectId
+      : teamWorkspaceContext?.irdmsProjectId;
+    let nextContext: WorkspaceCollabContext | null = teamWorkspaceContext
+      ? {
+          ...teamWorkspaceContext,
+          workspaceName: nextName,
+          workspaceKind: nextWorkspaceKind,
+          irdmsProjectId: nextIrdmsProjectId,
+        }
+      : null;
+
+    try {
+      const body = await readWorkspaceDirectoryForCurrentGeneration({ fresh: true });
+      setWorkspaceDirectoryItems(body.items ?? []);
+      const match = body.items?.find((item) => item.workspaceId === teamId);
+      if (match) {
+        nextName = match.workspaceName;
+        nextWorkspaceKind = match.workspaceKind ?? nextWorkspaceKind;
+        nextContext = workspaceContextFromDirectoryItem(match);
+        if (nextIrdmsProjectId !== undefined) {
+          nextContext.irdmsProjectId = nextIrdmsProjectId;
+        }
+        setTeamName(match.workspaceName);
+        setTeamWorkspaceContext(nextContext);
+      }
+    } catch {
+      if (nextContext) {
+        setTeamName(nextName);
+        setTeamWorkspaceContext(nextContext);
+      }
+    }
+
+    if (nextContext) {
+      notifyWorkspaceContextRefresh({ context: nextContext });
+    } else {
+      notifyWorkspaceContextRefresh();
+    }
+    notifyTeamProjectsChanged();
+    window.dispatchEvent(new CustomEvent('hdw:team-renamed', {
+      detail: {
+        teamId,
+        newName: nextName,
+        workspaceKind: nextWorkspaceKind,
+      },
+    }));
+  }
+
+  async function handleProjectMutationCompleted(result: NewTeamCreatedResult) {
+    await refreshWorkspaceAfterProjectMutation({
+      workspaceName: result.workspace_name,
+      workspaceKind: result.workspace_kind ?? 'irdms',
+      irdmsProjectId: result.irdms_project_id ?? null,
+    });
+    setProjectConfigRefreshKey((current) => current + 1);
+    if (teamId && activeTab === 'members') {
+      window.dispatchEvent(new CustomEvent('hdw:members-updated', {
+        detail: { teamId },
+      }));
+    }
+  }
+
+  async function handleProjectUnlinked() {
+    await refreshWorkspaceAfterProjectMutation({
+      workspaceKind: 'normal',
+      irdmsProjectId: null,
+    });
+    setProjectConfigRefreshKey((current) => current + 1);
+  }
+
+  async function openProjectNumber() {
+    if (!projectNumber || irdmsOpening) return;
+    setIrdmsOpening(true);
+    try {
+      const opened = await openIrdmsProject(projectNumber);
+      if (!opened) {
+        notifyToast({ message: t('projectConfig.openProjectFailed'), tone: 'error' });
+      }
+    } catch {
+      notifyToast({ message: t('projectConfig.openProjectFailed'), tone: 'error' });
+    } finally {
+      setIrdmsOpening(false);
+    }
+  }
+
+  async function copyProjectNumber() {
+    if (!projectNumber) return;
+    const copied = await copyToClipboard(projectNumber);
+    notifyToast({
+      message: t(copied ? 'teamSpace.projectNumberCopied' : 'teamSpace.projectNumberCopyFailed'),
+      tone: copied ? 'success' : 'default',
+    });
+  }
+
+  function titleFallback() {
+    return t('teamSpace.defaultTitle');
+  }
+
  const title = teamName?.trim() || t('teamSpace.defaultTitle');
   const operatorRole = operator?.role ?? null;
   const canCreateWorkspaceContent =
     operatorRole === 'owner' || operatorRole === 'admin' || operatorRole === 'member';
   const canManageWorkspace = operatorRole === 'owner' || operatorRole === 'admin';
+  const canViewProjectConfig = Boolean(operator);
+  const overviewRole = overviewActor?.teamId === teamId ? overviewActor?.role
+    : teamWorkspaceContext?.workspaceId === teamId ? teamWorkspaceContext?.role : undefined;
+  const canReviewOverview = overviewRole === 'owner' || overviewRole === 'admin';
+  const deliverablesFullscreenLabel = deliverablesFullscreen
+    ? t('common.exitFullscreen')
+    : t('common.fullscreen');
+
+  function toggleDeliverablesFullscreen() {
+    const target = deliverablesPanelRef.current;
+    if (!target) return;
+    if (deliverablesFullscreen) {
+      if (document.fullscreenElement === target && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => undefined);
+        return;
+      }
+      setDeliverablesFullscreen(false);
+      return;
+    }
+    if (typeof target.requestFullscreen !== 'function') {
+      setDeliverablesFullscreen(true);
+      return;
+    }
+    setDeliverablesFullscreen(true);
+    void target.requestFullscreen().catch(() => setDeliverablesFullscreen(true));
+  }
+ const workspaceSubtitleKey =
+   teamWorkspaceContext?.workspaceKind === 'irdms' ? 'newTeam.tabIrdms' : 'newTeam.tabOther';
+ const projectNumber = teamWorkspaceContext?.workspaceKind === 'irdms'
+   ? teamWorkspaceContext.irdmsProjectId?.trim() ?? ''
+   : '';
 
  if (loading) {
     return (
@@ -227,35 +492,52 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
   }
 
   return (
-    <section className={styles.view} aria-labelledby="team-space-title">
+    <section className={activeTab === 'deliverables' ? `${styles.view} ${styles.overviewView}` : styles.view} aria-labelledby="team-space-title">
+     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
-         <h1 id="team-space-title" className={styles.title}>{title}</h1>
+          <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
          <span className={styles.subtitle}>
            <span className={styles.dot} aria-hidden />
-           {t('teamSpace.subtitle')}
+           {t(workspaceSubtitleKey)}
+           {projectNumber ? (
+             <span className={styles.projectNumberGroup}>
+               <button
+                 type="button"
+                 className={styles.projectNumberLink}
+                 onClick={() => void openProjectNumber()}
+                 disabled={irdmsOpening}
+                 aria-label={`${t('teamSpace.projectNumber')} ${projectNumber}`}
+               >
+                 {projectNumber}
+               </button>
+               <button
+                 type="button"
+                 className={styles.projectNumberCopyButton}
+                 onClick={() => void copyProjectNumber()}
+                 aria-label={t('teamSpace.copyProjectNumber')}
+                 title={t('teamSpace.copyProjectNumber')}
+               >
+                 <Icon name="copy" size={13} aria-hidden />
+               </button>
+             </span>
+           ) : null}
          </span>
        </div>
      <div className={styles.headerActions}>
-        {canCreateWorkspaceContent && (activeTab === 'projects' || activeTab === 'members') ? (
+        {activeTab === 'library' ? <div ref={setLibraryActionsEl} className={styles.headerActionSlot} /> : null}
+        {canCreateWorkspaceContent && activeTab === 'projects' ? (
           <button
             type="button"
             className={styles.solidBtn}
             onClick={() => {
-              if (teamId && title) {
-                localStorage.setItem(FOLDER_CONTEXT_KEY, JSON.stringify({
-                  workspaceId: teamId,
-                  workspaceName: title,
-                  folderId: null,
-                  folderPath: title,
-                }));
-                window.dispatchEvent(new Event('od:folder-context-changed'));
+              if (teamId) {
+                onCreateTask?.(teamId, null, undefined, teamName?.trim() || undefined);
               }
-              navigate({ kind: 'home', view: 'home' });
             }}
           >
             <Icon name="plus" size={16} aria-hidden />
-            <span>{t('entry.navNewProject')}</span>
+            <span>{t('teamSpace.newTask')}</span>
           </button>
         ) : null}
         {canCreateWorkspaceContent && activeTab === 'projects' ? (
@@ -265,10 +547,10 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             onClick={() => setShowCreateGroup(true)}
           >
             <Icon name="folder" size={16} aria-hidden />
-            <span>{t('teamSpace.newProjectGroup')}</span>
+            <span>{t('teamSpace.newTaskGroup')}</span>
           </button>
         ) : null}
-        {canManageWorkspace && (activeTab === 'projects' || activeTab === 'members') ? (
+        {canManageWorkspace && activeTab === 'members' ? (
           <button
             type="button"
             className={styles.outlineBtn}
@@ -278,55 +560,120 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             <span>{t('teamSpace.inviteMember')}</span>
           </button>
         ) : null}
-        {canCreateWorkspaceContent && activeTab === 'skill' ? (
+        {canViewProjectConfig ? (
           <button
             type="button"
             className={styles.outlineBtn}
-            onClick={() => setSkillDialogOpen(true)}
+            onClick={() => setShowProjectSettings(true)}
           >
-            <Icon name="sparkles" size={16} aria-hidden />
-            <span>{t('personalScope.addSkill')}</span>
-          </button>
-        ) : null}
-        {canCreateWorkspaceContent && activeTab === 'mcp' ? (
-          <button
-            type="button"
-            className={styles.outlineBtn}
-            onClick={() => setMcpDialogOpen(true)}
-          >
-            <Icon name="terminal" size={16} aria-hidden />
-            <span>{t('personalScope.addMcp')}</span>
+            <RemixIcon name="settings-line" size={16} />
+            <span>{t('teamSpace.projectSettings')}</span>
           </button>
         ) : null}
 
        </div>
      </header>
 
-      <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-           className={activeTab === tab.id ? styles.tabActive : styles.tab}
-            onClick={() => {
-              setActiveTab(tab.id);
-              navigate(
-                { kind: 'home', view: 'team-space', teamId, tab: tab.id === 'projects' ? undefined : tab.id },
-                { replace: true },
-              );
-            }}
-          >
-            <Icon name={tab.icon} size={16} aria-hidden />
-            <span>{t(tab.labelKey)}</span>
-          </button>
-        ))}
+      <div className={styles.typeTabsRow}>
+        <div ref={setTypeTabsEl} className={styles.typeTabs} role="tablist">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={activeTab === tab.id ? styles.tabActive : styles.tab}
+              onClick={() => {
+                setActiveTab(tab.id);
+                navigate(
+                  { kind: 'home', view: 'team-space', teamId, tab: tab.id === 'projects' ? undefined : tab.id },
+                  { replace: true },
+                );
+              }}
+            >
+              <Icon name={tab.icon} size={16} aria-hidden />
+              <span>{t(tab.labelKey)}</span>
+            </button>
+          ))}
+        </div>
+        {activeTab === 'library' ? <div ref={setLibraryControlsEl} className={styles.typeTabsActions} /> : null}
+        {activeTab === 'deliverables' ? (
+          <div className={styles.typeTabsActions}>
+            <div ref={setOverviewCommentActionsEl} />
+            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
+              onClick={() => {
+                if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
+                else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
+              }}><RemixIcon name="draft-line" size={16} /></Button>
+            {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
+              key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
+              onClose={() => setReviewWorkspaceId(null)} />}
+            {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
+            <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
+            <Button
+              variant="ghost"
+              size="icon"
+              className="od-tooltip"
+              aria-label={deliverablesFullscreenLabel}
+              title={deliverablesFullscreenLabel}
+              data-tooltip={deliverablesFullscreenLabel}
+              data-tooltip-placement="bottom"
+              aria-pressed={deliverablesFullscreen}
+              onClick={toggleDeliverablesFullscreen}
+            >
+              <Icon name={deliverablesFullscreen ? 'minimize' : 'maximize'} size={16} aria-hidden />
+            </Button>
+          </div>
+        ) : null}
       </div>
 
+     </div>
       <div className={styles.content} role="tabpanel">
         {activeTab === 'projects' ? (
           <ProjectsPanel controlsPortalTarget={typeTabsEl} teamId={teamId} workspaceName={title} workspaceContext={teamWorkspaceContext} operator={operator} showCreateGroup={showCreateGroup} onShowCreateGroupChange={setShowCreateGroup} designSystems={designSystems} onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
+        ) : null}
+        {activeTab === 'library' && teamId ? <WorkspaceLibraryPanel workspaceId={teamId} context={teamWorkspaceContext} headerActionsTarget={libraryActionsEl} controlsTarget={libraryControlsEl} /> : null}
+        {activeTab === 'deliverables' ? (
+          <div
+            ref={deliverablesPanelRef}
+            data-overview-surface=""
+            className={deliverablesFullscreen
+              ? `${styles.deliverablesSurface} ${styles.deliverablesSurfaceFullscreen}`
+              : styles.deliverablesSurface}
+          >
+            {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
+              commentActionsTarget={deliverablesFullscreen ? null : overviewCommentActionsEl}
+              onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
+              onOpenSource={(taskId, name, file) => {
+                if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
+                void onOpenProject?.(taskId, file, {
+                  name, workspaceId: teamId, workspaceMemberId: teamWorkspaceContext.workspaceMemberId,
+                  authoritative: true, workspaceContext: teamWorkspaceContext,
+                });
+              }}
+            /> : null}
+            {deliverablesFullscreen ? (
+              <>
+                {showDeliverablesEscHint ? (
+                  <div className={styles.fullscreenEscHint} role="status">
+                    {t('teamSpace.fullscreenEscHint')}
+                  </div>
+                ) : null}
+                <div data-preview-overlay-toolbar="">
+                  <button
+                    type="button"
+                    className={styles.fullscreenExitButton}
+                    data-preview-overlay-button=""
+                    onClick={toggleDeliverablesFullscreen}
+                    title={t('common.exitFullscreen')}
+                    aria-label={t('common.exitFullscreen')}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
         ) : null}
         {activeTab === 'members' ? (
           <MembersTable
@@ -335,52 +682,38 @@ export function TeamSpaceView({ teamId, tab, onInvite, designSystems = [], onOpe
             workspaceContext={teamWorkspaceContext}
           />
         ) : null}
-        {activeTab === 'skill' ? (
-          <CloudSkillList
-            workspaceId={teamId ?? null}
-            workspaceMemberId={operator?.memberId ?? null}
-            workspaceType={teamWorkspaceType}
-            mode="team"
-            memberRole={operator?.role ?? undefined}
-          />
-        ) : null}
-        {activeTab === 'mcp' ? (
-          <CloudMcpList
-            workspaceId={teamId ?? null}
-            workspaceMemberId={operator?.memberId ?? null}
-            workspaceType={teamWorkspaceType}
-            mode="team"
-            memberRole={operator?.role ?? undefined}
-          />
-        ) : null}
       </div>
-      {activeTab === 'skill' ? (
-        <AddSkillDialog
-          open={skillDialogOpen}
-          onClose={() => setSkillDialogOpen(false)}
+      {showProjectSettings && teamId ? (
+        <ProjectConfigDialog
+          onClose={() => setShowProjectSettings(false)}
+          teamId={teamId}
+          title={title}
           workspaceContext={teamWorkspaceContext}
+          operator={operator}
+          nestedDialogOpen={projectMutationMode != null}
+          refreshKey={projectConfigRefreshKey}
+          onChangeProject={() => {
+            setProjectMutationMode('change');
+          }}
+          onLinkProject={() => {
+            setProjectMutationMode('link');
+          }}
+          onUnlinked={handleProjectUnlinked}
         />
       ) : null}
-      {activeTab === 'mcp' ? (
-        <AddMcpDialog
-          open={mcpDialogOpen}
-          onClose={() => setMcpDialogOpen(false)}
-          workspaceContext={teamWorkspaceContext}
+      {teamId ? (
+        <NewTeamModal
+          open={projectMutationMode != null}
+          mode={projectMutationMode ?? 'change'}
+          workspaceId={teamId}
+          currentName={title}
+          operatorMemberId={operator?.memberId}
+          stacked
+          onClose={() => setProjectMutationMode(null)}
+          onCreated={handleProjectMutationCompleted}
         />
       ) : null}
     </section>
-  );
-}
-
-function PlaceholderPanel({ icon, label, note }: { icon: IconName; label: string; note: string }) {
-  return (
-    <div className={styles.panel}>
-      <span className={styles.panelIcon} aria-hidden>
-        <Icon name={icon} size={32} />
-      </span>
-      <h2 className={styles.panelTitle}>{label}</h2>
-      <p className={styles.panelNote}>{note}</p>
-    </div>
   );
 }
 
@@ -1207,7 +1540,7 @@ function ProjectsPanel({
           selectedLabels: folders.filter((folder) => selectedFolderIds.has(folder.folderId)).map((folder) => folder.folderName),
           blocksDelete: selectedFolderIds.size > 0 && (!bulkDeleteImpact || bulkDeleteImpact === 'error'),
           deleteConfirmDescription: bulkDeleteImpact && bulkDeleteImpact !== 'error' && selectedFolderIds.size > 0
-            ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个项目，全部将同步删除。`
+            ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个任务，全部将同步删除。`
             : undefined,
           hideDelete: folders.some((folder) => selectedFolderIds.has(folder.folderId) && !(canManage || (isTeamFolderEmpty(folder) && operatorMemberId === folder.ownerMemberId))),
           onMoveSelected: moveSelectedFolders,
@@ -1227,7 +1560,7 @@ function ProjectsPanel({
               <button type="button" className={styles.confirmClose} onClick={() => onShowCreateGroupChange(false)} aria-label={t('common.close')}>
                 <Icon name="close" size={14} />
               </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newProjectGroup')}</h3>
+              <h3 className={styles.confirmTitle}>{t('teamSpace.newTaskGroup')}</h3>
               <label className={styles.createLabel}>
                 {t('teamSpace.newGroupNameLabel')}
                 <input
@@ -1268,7 +1601,7 @@ function ProjectsPanel({
                 : removeImpact === 'error'
                   ? '无法确认文件夹内容，请重试。'
                   : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个项目，可能影响其他成员，请确认。`
+                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
                     : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
               <div className={styles.confirmActions}>
                 <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)}>
@@ -1660,6 +1993,12 @@ function MembersTable({
 // ---------------------------------------------------------------------------
 
 interface FolderViewProps {
+  onCreateTask?: (
+    workspaceId: string,
+    folderId: string | null,
+    folderPath?: string,
+    workspaceName?: string,
+  ) => void;
   teamId?: string;
   folderId?: string;
   designSystems?: DesignSystemSummary[];
@@ -1677,7 +2016,7 @@ interface FolderViewProps {
   ) => Promise<void> | void;
 }
 
-export function FolderView({ teamId, folderId, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: FolderViewProps) {
+export function FolderView({ teamId, folderId, onCreateTask, designSystems = [], onOpenProject, onDeleteProject, onRenameProject, onDuplicateProject, onCopyProject }: FolderViewProps) {
   const t = useT();
   const [breadcrumb, setBreadcrumb] = useState<BreadcrumbItem[]>([]);
   const [teamName, setTeamName] = useState<string | null>(null);
@@ -1758,9 +2097,22 @@ export function FolderView({ teamId, folderId, designSystems = [], onOpenProject
  useEffect(() => {
    if (!teamId) return;
    function onTeamRenamed(e: Event) {
-     const detail = (e as CustomEvent).detail;
-     if (detail?.teamId === teamId && detail?.newName) {
-       setTeamName(detail.newName);
+     const detail = (e as CustomEvent<{
+       teamId?: unknown;
+       newName?: unknown;
+       workspaceKind?: unknown;
+     }>).detail;
+     const newName = typeof detail?.newName === 'string' ? detail.newName.trim() : '';
+     const workspaceKind =
+       detail?.workspaceKind === 'irdms' || detail?.workspaceKind === 'normal'
+         ? detail.workspaceKind
+         : undefined;
+     if (detail?.teamId !== teamId || (!newName && !workspaceKind)) return;
+     if (newName) setTeamName(newName);
+     if (workspaceKind) {
+       setTeamWorkspaceContext((current) => (
+         current ? { ...current, workspaceKind } : current
+       ));
      }
    }
    window.addEventListener('hdw:team-renamed', onTeamRenamed);
@@ -1824,28 +2176,29 @@ export function FolderView({ teamId, folderId, designSystems = [], onOpenProject
       ]} />
       <header className={`${styles.header} ${styles.secondaryHeader}`}>
         <div className={styles.titleBlock}>
-          <h1 id="folder-view-title" className={styles.title}>{title}</h1>
+          <h1 id="folder-view-title" className={styles.title} title={title}>{title}</h1>
       </div>
     <div className={styles.headerActions}>
+       {teamId ? <button type="button" className={styles.outlineBtn} onClick={() => navigate({ kind: 'home', view: 'team-space', teamId, tab: 'deliverables' })}>
+         <Icon name="layers-filled" size={16} aria-hidden />
+         <span>{t('workspaceOverview.title')}</span>
+       </button> : null}
        {canCreateProjects ? (
           <button
             type="button"
             className={styles.solidBtn}
             onClick={() => {
               if (teamId && folderId) {
-                const names = breadcrumb.map((b) => b.folderName).filter(Boolean);
-                const displayPath = teamName?.trim()
-                  ? buildDisplayPath([teamName.trim(), ...names])
-                  : buildDisplayPath(names);
-                localStorage.setItem(FOLDER_CONTEXT_KEY, JSON.stringify({
-                  workspaceId: teamId,
-                  workspaceName: teamName?.trim() || '',
+                onCreateTask?.(
+                  teamId,
                   folderId,
-                  folderPath: displayPath,
-                }));
-                window.dispatchEvent(new Event('od:folder-context-changed'));
+                  breadcrumb
+                    .map((item) => item.folderName.trim())
+                    .filter(Boolean)
+                    .join(' / '),
+                  teamName?.trim() || undefined,
+                );
               }
-              navigate({ kind: 'home', view: 'home' });
             }}
           >
             <Icon name="plus" size={16} aria-hidden />
@@ -2443,7 +2796,7 @@ function FoldersPanel({
             selectedLabels: folders.filter((folder) => selectedFolderIds.has(folder.folderId)).map((folder) => folder.folderName),
             blocksDelete: selectedFolderIds.size > 0 && (!bulkDeleteImpact || bulkDeleteImpact === 'error'),
             deleteConfirmDescription: bulkDeleteImpact && bulkDeleteImpact !== 'error' && selectedFolderIds.size > 0
-              ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个项目，全部将同步删除。`
+              ? `确定删除所选 ${selectedFolderIds.size} 个文件夹吗？其下还有 ${bulkDeleteImpact.folderCount} 个子文件夹、${bulkDeleteImpact.projectCount} 个任务，全部将同步删除。`
               : undefined,
             hideDelete: folders.some((folder) => selectedFolderIds.has(folder.folderId) && !(canManage || (isTeamFolderEmpty(folder) && operatorMemberId === folder.ownerMemberId))),
             onMoveSelected: moveSelectedFolders,
@@ -2503,7 +2856,7 @@ function FoldersPanel({
                 : removeImpact === 'error'
                   ? '无法确认文件夹内容，请重试。'
                   : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个项目，可能影响其他成员，请确认。`
+                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
                     : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
               <div className={styles.confirmActions}>
                 <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)} disabled={removing}>

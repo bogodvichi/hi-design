@@ -3,14 +3,19 @@ import type {
   AiResearchLaunchResponse,
   GetCurrentUserAvatarResponse,
   HiMindLaunchResponse,
+  IrdmsLaunchRequest,
+  IrdmsLaunchResponse,
   LoginRequest,
   LoginResponse,
   LogoutResponse,
+  ShareReviewDesktopRequest,
+  ShareReviewDesktopResponse,
   UedroLaunchRequest,
   UedroLaunchResponse,
 } from '@open-design/contracts';
 import type { Cookie } from '../http/http.js';
-import { hdwSessionIdentity } from '../http/hdw-session.js';
+import { hdwSessionHeaders, hdwSessionIdentity } from '../http/hdw-session.js';
+import { resolveHdwAddress } from '../http/hdw-constants.js';
 import {
   readSsoConfigFile,
   writeSsoConfigFile,
@@ -20,6 +25,10 @@ import {
   hicooValidate,
   type SsoSession,
 } from '../http/hik_logins/hicoo.js';
+import {
+  createIrdmsLaunchUrl,
+  IrdmsUnauthorizedError,
+} from '../http/hik_logins/irdms.js';
 import {
   createUedroLaunchUrl,
   normalizeUedroLaunchTarget,
@@ -60,6 +69,7 @@ export interface RegisterAuthRoutesDeps {
   createHiMindLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createAiResearchLaunch?: () => Promise<{ launchUrl: string; expiresIn: number } | null>;
   createUedroLaunch?: (targetUrl: string) => Promise<{ launchUrl: string; expiresIn: number } | null>;
+  createIrdmsLaunch?: (projectNumber: string) => Promise<{ launchUrl: string; expiresIn: number } | null>;
   fetchUplusAvatar?: (username: string, password: string) => Promise<UplusAvatarResult>;
   syncCommunityAvatar?: (dataDir: string, username: string, avatarUrl: string) => Promise<boolean>;
 }
@@ -223,6 +233,48 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
     }
   });
 
+  app.post('/api/auth/share-review/desktop', requireLocalDaemonRequest, async (req, res) => {
+    const { token, challenge, page } = (req.body ?? {}) as Partial<ShareReviewDesktopRequest>;
+    if (typeof token !== 'string' || !/^[a-z0-9]{20}$/i.test(token)
+      || typeof challenge !== 'string' || !/^[\w-]{43}$/.test(challenge)
+      || typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'Invalid share review handoff');
+    }
+    const session = getSsoCookie();
+    if (!session?.username || !session.cookies?.length) {
+      return sendApiError(res, 401, 'UNAUTHORIZED', 'OA login is required');
+    }
+    const { baseUrl, pathPrefix } = resolveHdwAddress(env);
+    const share = new URL(pathPrefix.replace(/\/$/, '') + '/share/' + token, baseUrl);
+    if (share.protocol !== 'https:' || share.origin !== new URL(baseUrl).origin) {
+      return sendApiError(res, 503, 'UPSTREAM_UNAVAILABLE', 'Share review is unavailable');
+    }
+    try {
+      const response = await fetch(share.href + '/review/desktop', {
+        method: 'POST',
+        headers: { ...hdwSessionHeaders(session), 'content-type': 'application/json' },
+        body: JSON.stringify({ challenge }),
+        signal: AbortSignal.timeout(12_000),
+        redirect: 'error',
+      });
+      if (response.status === 401 || response.status === 403) {
+        return sendApiError(res, response.status, 'UNAUTHORIZED', 'Share review access denied');
+      }
+      if (!response.ok) throw new Error('Share review unavailable');
+      const { ticket } = await response.json() as { ticket?: unknown };
+      if (typeof ticket !== 'string' || !/^[\w-]{1,1024}\.[\w-]{43}$/.test(ticket)) {
+        throw new Error('Invalid share review response');
+      }
+      share.searchParams.set('page', String(page));
+      share.hash = new URLSearchParams({ review_ticket: ticket }).toString();
+      const payload: ShareReviewDesktopResponse = { returnUrl: share.href };
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(payload);
+    } catch {
+      return sendApiError(res, 503, 'UPSTREAM_UNAVAILABLE', 'Share review is unavailable');
+    }
+  });
+
   app.post('/api/auth/logout', async (req, res) => {
     try {
       const session = getSsoCookie();
@@ -298,6 +350,46 @@ export function registerAuthRoutes(app: Express, deps: RegisterAuthRoutesDeps): 
     } catch (err) {
       console.warn('UEDRO SSO launch failed:', err instanceof Error ? err.message : String(err));
       return sendApiError(res, 502, 'BAD_GATEWAY', 'UEDRO login ticket could not be issued');
+    }
+  });
+
+  app.post('/api/auth/irdms/launch', requireLocalDaemonRequest, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = (req.body ?? {}) as Partial<IrdmsLaunchRequest>;
+    const projectNumber = typeof body.projectNumber === 'string' ? body.projectNumber.trim() : '';
+    if (!projectNumber || projectNumber.length > 128 || /[\u0000-\u001f\u007f]/.test(projectNumber)) {
+      return sendApiError(res, 400, 'BAD_REQUEST', 'valid projectNumber is required');
+    }
+
+    const session = readSsoConfigFile(dataDir);
+    if (!session?.cookies?.length) {
+      return sendApiError(res, 401, 'UNAUTHORIZED', 'OA login is required');
+    }
+    const cookies = session.cookies;
+
+    try {
+      const launch = await (
+        deps.createIrdmsLaunch
+        ?? ((project: string) => createIrdmsLaunchUrl(cookies, project).then((launchUrl) => ({
+          launchUrl,
+          expiresIn: 60,
+        })))
+      )(projectNumber);
+      if (!launch) {
+        return sendApiError(res, 502, 'BAD_GATEWAY', 'IRDMS login ticket could not be issued');
+      }
+      const response: IrdmsLaunchResponse = {
+        ok: true,
+        launchUrl: launch.launchUrl,
+        expiresIn: launch.expiresIn,
+      };
+      return res.json(response);
+    } catch (err) {
+      if (err instanceof IrdmsUnauthorizedError) {
+        return sendApiError(res, 401, 'UNAUTHORIZED', err.message);
+      }
+      console.warn('IRDMS SSO launch failed:', err instanceof Error ? err.message : String(err));
+      return sendApiError(res, 502, 'BAD_GATEWAY', 'IRDMS login ticket could not be issued');
     }
   });
 

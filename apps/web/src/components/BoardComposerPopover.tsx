@@ -1,15 +1,17 @@
-import type { ChangeEvent, ClipboardEvent, CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Button, Textarea } from '@open-design/components';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react';
 
 import type { PreviewCommentSnapshot } from '../comments';
 import type { Dict } from '../i18n/types';
+import { COMMENT_POPOVER_MAX_HEIGHT_RATIO } from '../runtime/comment-appearance';
 import type { PreviewComment, PreviewCommentMember, PreviewCommentStatus } from '../types';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
 import { isImeComposing } from '../utils/imeComposing';
 import { relativeTimeLong } from '../utils/chatTime';
 
 import { Icon } from './Icon';
+import { RemixIcon } from './RemixIcon';
 
 type TranslateFn = (key: keyof Dict, vars?: Record<string, string | number>) => string;
 
@@ -59,6 +61,33 @@ function commentAuthorInitial(name: string | undefined): string {
   return (first ?? '?').toUpperCase();
 }
 
+function CommentPopoverAvatar({ name, url, reply = false }: {
+  name: string;
+  url?: string | null;
+  reply?: boolean;
+}) {
+  return (
+    <span
+      className={reply ? 'comment-popover-reply-avatar' : 'comment-popover-meta-avatar'}
+      style={{ background: avatarColorForDisplayName(name) }}
+      aria-hidden="true"
+    >
+      {commentAuthorInitial(name)}
+      {url ? (
+        <img
+          key={url}
+          className="comment-user-avatar-image"
+          src={url}
+          alt=""
+          hidden
+          onError={(event) => { event.currentTarget.hidden = true; }}
+          onLoad={(event) => { event.currentTarget.hidden = false; }}
+        />
+      ) : null}
+    </span>
+  );
+}
+
 type AnnotationStyleRow = { label: string; value: string; swatch?: string };
 type PopoverBounds = { width: number; height: number; scrollLeft?: number; scrollTop?: number };
 type PopoverOffset = { x: number; y: number };
@@ -74,7 +103,6 @@ const POPOVER_PAD = 14;
 const POPOVER_DEFAULT_WIDTH = 320;
 const POPOVER_EXPANDED_ESTIMATED_HEIGHT = 320;
 const POPOVER_COLLAPSED_ESTIMATED_HEIGHT = 112;
-const POPOVER_MIN_VISIBLE_HEIGHT = 120;
 
 function annotationStyleRows(target: PreviewCommentSnapshot): AnnotationStyleRow[] {
   const rows: AnnotationStyleRow[] = [];
@@ -112,17 +140,15 @@ function clampPopoverRange(value: number, min: number, max: number): number {
 
 function popoverSizeForPositioning(
   expanded: boolean,
-  measuredSize?: PopoverSize,
+  measuredSize: PopoverSize | undefined,
+  previewHeight: number | undefined,
 ): PopoverSize {
+  const height = measuredSize?.height || (
+    expanded ? POPOVER_EXPANDED_ESTIMATED_HEIGHT : POPOVER_COLLAPSED_ESTIMATED_HEIGHT
+  );
   return {
-    width: measuredSize?.width && measuredSize.width > 0
-      ? measuredSize.width
-      : POPOVER_DEFAULT_WIDTH,
-    height: measuredSize?.height && measuredSize.height > 0
-      ? measuredSize.height
-      : expanded
-        ? POPOVER_EXPANDED_ESTIMATED_HEIGHT
-        : POPOVER_COLLAPSED_ESTIMATED_HEIGHT,
+    width: measuredSize?.width || POPOVER_DEFAULT_WIDTH,
+    height: previewHeight ? Math.min(height, previewHeight * COMMENT_POPOVER_MAX_HEIGHT_RATIO) : height,
   };
 }
 
@@ -131,7 +157,6 @@ function clampPopoverPositionStyle(
   top: number,
   bounds: PopoverBounds | undefined,
   size: PopoverSize,
-  maxHeightLimit?: number,
 ): CSSProperties {
   if (!bounds?.width || bounds.width <= 0) {
     return {
@@ -146,25 +171,13 @@ function clampPopoverPositionStyle(
   const minLeft = viewportLeft + POPOVER_PAD;
   const minTop = viewportTop + POPOVER_PAD;
   const maxLeft = Math.max(minLeft, viewportRight - size.width - POPOVER_PAD);
-  const effectiveHeight = typeof maxHeightLimit === 'number' && Number.isFinite(maxHeightLimit)
-    ? Math.min(size.height, Math.max(POPOVER_MIN_VISIBLE_HEIGHT, Math.floor(maxHeightLimit)))
-    : size.height;
   const maxTop = Number.isFinite(viewportBottom)
-    ? Math.max(minTop, viewportBottom - effectiveHeight - POPOVER_PAD)
+    ? Math.max(minTop, viewportBottom - size.height - POPOVER_PAD)
     : top;
-  const clampedTop = clampPopoverRange(top, minTop, maxTop);
-  const style: CSSProperties = {
+  return {
     left: clampPopoverRange(left, minLeft, maxLeft),
-    top: clampedTop,
+    top: clampPopoverRange(top, minTop, maxTop),
   };
-  if (Number.isFinite(viewportBottom)) {
-    const visibleHeight = Math.floor(viewportBottom - clampedTop - POPOVER_PAD);
-    const limitedHeight = typeof maxHeightLimit === 'number' && Number.isFinite(maxHeightLimit)
-      ? Math.min(visibleHeight, Math.floor(maxHeightLimit))
-      : visibleHeight;
-    style.maxHeight = Math.max(POPOVER_MIN_VISIBLE_HEIGHT, limitedHeight);
-  }
-  return style;
 }
 
 function numericStyleValue(style: CSSProperties, key: 'left' | 'top'): number | null {
@@ -178,10 +191,9 @@ function numericStyleValue(style: CSSProperties, key: 'left' | 'top'): number | 
 function popoverAnchorStyle(
   target: PreviewCommentSnapshot,
   scale: number,
+  measured: PopoverSize,
   bounds?: PopoverBounds,
   offset: PopoverOffset = { x: 0, y: 0 },
-  expanded = true,
-  measuredSize?: PopoverSize,
 ): CSSProperties {
   const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
   const anchor = target.hoverPoint ?? {
@@ -197,7 +209,6 @@ function popoverAnchorStyle(
     const viewportTop = Math.max(0, bounds.scrollTop ?? 0);
     const viewportRight = viewportLeft + bounds.width;
     const viewportBottom = bounds.height ? viewportTop + bounds.height : Number.POSITIVE_INFINITY;
-    const measured = popoverSizeForPositioning(expanded, measuredSize);
     // The popover should visually attach to the comment marker itself, not to
     // the bounds of the annotated element. Align the card edge with the marker
     // point and only add a small gap so the relationship remains obvious.
@@ -250,24 +261,13 @@ function popoverAnchorStyle(
       );
     const best = ranked[0];
     if (best) {
-      const availableHeight = Number.isFinite(best.availableHeight)
-        ? Math.floor(best.availableHeight)
-        : measured.height;
-      const nextHeightLimit = best.fits
-        ? measured.height
-        : Math.max(POPOVER_MIN_VISIBLE_HEIGHT, availableHeight);
-      return clampPopoverPositionStyle(
-        best.left,
-        best.top,
-        bounds,
-        measured,
-        nextHeightLimit,
-      );
+      return clampPopoverPositionStyle(best.left, best.top, bounds, measured);
     }
     const fallbackLeft = anchorX + POPOVER_PAD + measured.width <= viewportRight - POPOVER_PAD
       ? anchorX + POPOVER_PAD
       : anchorX - measured.width - POPOVER_PAD;
-    return clampPopoverPositionStyle(fallbackLeft, anchorY + POPOVER_PAD, bounds, measured);  }
+    return clampPopoverPositionStyle(fallbackLeft, anchorY + POPOVER_PAD, bounds, measured);
+  }
   return {
     left: preferredLeft,
     top: preferredTop,
@@ -418,6 +418,13 @@ export function AnnotationHoverPopover({
   );
 }
 
+export interface BoardComposerDraft {
+  editingComment: boolean;
+  reply: string;
+  editingReplyKey: string | null;
+  replyEdit: string;
+}
+
 export function BoardComposerPopover({
   target,
   existing,
@@ -432,12 +439,7 @@ export function BoardComposerPopover({
   onRemoveMember,
   onHoverMember,
   onDeleteComment,
-  onViewAllComments,
-  images = [],
   existingImages = [],
-  onAttachImages,
-  onRemoveImage,
-  onPreviewImage,
   sending,
   queueOnSend = false,
   sendDisabled = false,
@@ -449,7 +451,6 @@ export function BoardComposerPopover({
   onChangeCommentStatus,
   canReplyComment = false,
   onReplyComment,
-  onPreviewReplyImage,
   canEditReplyComment,
   canDeleteReplyComment,
   onEditReplyComment,
@@ -462,6 +463,7 @@ export function BoardComposerPopover({
  currentAuthorDisplayName,
  currentAuthorAvatarUrl,
  currentAuthorMemberId,
+ resolveReplyAuthor,
  allowSendToChat = true,
   t,
   scale = 1,
@@ -469,6 +471,8 @@ export function BoardComposerPopover({
   offset,
   docked = false,
   commenting = true,
+  initialDraft,
+  draftReaderRef,
 }: {
   target: PreviewCommentSnapshot;
   existing: PreviewComment | null;
@@ -485,14 +489,8 @@ export function BoardComposerPopover({
   onDeleteComment?: (commentId: string) => void | Promise<boolean | void>;
   /** Opens the all-comments side panel without closing this popover. */
   onViewAllComments?: (returnFocusTarget?: HTMLElement | null) => void;
-  /** Object-URL thumbnails for images the user attached to this comment. */
-  images?: { file: File; url: string }[];
   /** Already-saved attachment thumbnails (read-only) for a re-opened comment. */
   existingImages?: { url: string; name: string }[];
-  onAttachImages?: (files: File[]) => void;
-  onRemoveImage?: (index: number) => void;
-  onPreviewImage?: (index: number) => void;
-  onPreviewReplyImage?: (url: string, name: string) => void;
   sending: boolean;
   queueOnSend?: boolean;
   sendDisabled?: boolean;
@@ -504,8 +502,8 @@ export function BoardComposerPopover({
    * comment the caller sets these from the comment's author vs. the current
    * member + project owner:
    *  - `canEditComment`  — only the author may edit their own note (hides the
-   *    save CTA, add-note, attach-image, and makes the textarea read-only).
-   *  - `canDeleteComment` — author OR project owner (hides the trash button,
+   *    save CTA and add-note action, and makes the textarea read-only).
+   *  - `canDeleteComment` — author only (hides the trash button,
    *    falling back to a plain close button).
    *  - `canSendToAgent`  — author OR project owner (hides the send-to-chat CTA).
    * The B lane enforces the same rules server-side; hiding here just keeps a
@@ -521,7 +519,7 @@ export function BoardComposerPopover({
   canReplyComment?: boolean;
   /** Reply is a project-owner action in the popover header. `replyText` lets
   *  the parent persist the appended reply. */
-  onReplyComment?: (comment: PreviewComment, replyText: string, images?: File[]) => void | Promise<void> | Promise<PreviewComment | null>;
+  onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
   /** Team-collab gate: which replies the viewer may edit. Defaults to true (single-user). */
   canEditReplyComment?: (reply: PreviewComment) => boolean;
   /** Team-collab gate: which replies the viewer may delete. Defaults to true (single-user). */
@@ -542,6 +540,7 @@ export function BoardComposerPopover({
  currentAuthorDisplayName?: string;
  currentAuthorAvatarUrl?: string | null;
  currentAuthorMemberId?: string | null;
+ resolveReplyAuthor?: (memberId: string | null | undefined) => { displayName?: string; avatarUrl?: string | null } | null;
  allowSendToChat?: boolean;
   t: TranslateFn;
   scale?: number;
@@ -549,26 +548,30 @@ export function BoardComposerPopover({
   offset?: PopoverOffset;
   docked?: boolean;
   commenting?: boolean;
+  initialDraft?: BoardComposerDraft;
+  draftReaderRef?: Ref<() => BoardComposerDraft>;
 }) {
   const pendingCount = notes.length + (draft.trim() ? 1 : 0);
   const podMembers = target.podMembers ?? [];
   const composingRef = useRef(false);
-  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLSpanElement | null>(null);
   const [popoverSize, setPopoverSize] = useState<PopoverSize | undefined>(undefined);
   const [manualPosition, setManualPosition] = useState<PopoverPosition | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [editingExistingComment, setEditingExistingComment] = useState(false);
+  const [editingExistingComment, setEditingExistingComment] = useState(initialDraft?.editingComment ?? false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [replyDraft, setReplyDraft] = useState('');
-  const [replyImages, setReplyImages] = useState<{ file: File; url: string }[]>([]);
-  const replyImageInputRef = useRef<HTMLInputElement | null>(null);
-  const replyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [replyDraft, setReplyDraft] = useState(initialDraft?.reply ?? '');
   const [localReplies, setLocalReplies] = useState<LocalReplyItem[]>([]);
-  const [editingReplyKey, setEditingReplyKey] = useState<string | null>(null);
-  const [replyEditDraft, setReplyEditDraft] = useState('');
-  const replyExpanded = Boolean(replyDraft.trim()) || replyImages.length > 0;
+  const [editingReplyKey, setEditingReplyKey] = useState<string | null>(initialDraft?.editingReplyKey ?? null);
+  const [replyEditDraft, setReplyEditDraft] = useState(initialDraft?.replyEdit ?? '');
+  const replyThreadIdRef = useRef(existing?.id);
+  useImperativeHandle(draftReaderRef, () => () => ({
+    editingComment: editingExistingComment || Boolean(existing && draft.trim() !== existing.note.trim()),
+    reply: replyDraft,
+    editingReplyKey,
+    replyEdit: replyEditDraft,
+  }), [editingExistingComment, existing, draft, replyDraft, editingReplyKey, replyEditDraft]);
   const targetPlacementKey = [
     target.filePath,
     target.elementId,
@@ -591,23 +594,13 @@ export function BoardComposerPopover({
     setManualPosition(null);
   }, [targetPlacementKey, docked]);
   useEffect(() => {
+    if (replyThreadIdRef.current === existing?.id) return;
+    replyThreadIdRef.current = existing?.id;
     setReplyDraft('');
+    setEditingReplyKey(null);
+    setReplyEditDraft('');
     setLocalReplies([]);
   }, [existing?.id]);
-  // Revoke object URLs for reply images when they are removed or the comment
-  // changes, so we don't leak blob URLs.
-  useEffect(() => {
-    return () => {
-      replyImages.forEach((img) => URL.revokeObjectURL(img.url));
-    };
-  }, [replyImages]);
-  // Auto-resize the reply textarea to fit its content.
-  useLayoutEffect(() => {
-    const el = replyTextareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight - 8}px`;
-  }, [replyDraft, replyExpanded]);
   useLayoutEffect(() => {
     const node = popoverRef.current;
     if (!node) return;
@@ -633,19 +626,15 @@ export function BoardComposerPopover({
     // ResizeObserver itself, so listing draft/images/notes here only churned a
     // teardown + re-observe + synchronous getBoundingClientRect on every keystroke.
   }, [commenting]);
-  const measuredPopover = popoverSizeForPositioning(commenting, popoverSize);
+  const measuredPopover = popoverSizeForPositioning(commenting, popoverSize, bounds?.height);
   const autoStyle = docked
     ? undefined
-    : popoverAnchorStyle(target, scale, bounds, offset, commenting, popoverSize);
+    : popoverAnchorStyle(target, scale, measuredPopover, bounds, offset);
   const popoverStyle = docked
     ? undefined
     : manualPosition
       ? clampPopoverPositionStyle(manualPosition.left, manualPosition.top, bounds, measuredPopover)
       : autoStyle;
-  const popoverTop = numericStyleValue(popoverStyle ?? {}, 'top');
-  const popoverStyleWithTop = popoverStyle
-    ? { ...popoverStyle, '--comment-popover-top': `${popoverTop ?? 0}px` } as CSSProperties
-    : undefined;
   const startPopoverDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (docked) return;
     event.preventDefault();
@@ -693,26 +682,41 @@ export function BoardComposerPopover({
   };
   const trimmedDraft = draft.trim();
   const existingNote = existing?.note.trim() ?? '';
-  const hasFreshImage = images.length > 0;
   const isExistingComment = Boolean(existing);
   const existingResolved = existing?.status === 'resolved';
   const composeVisible = commenting || (isExistingComment && editingExistingComment);
   const canSaveComment = canEditComment && (!isExistingComment || editingExistingComment);
   const isEditingComposer = !isExistingComment || editingExistingComment;
- const authorLabel = authorDisplayName?.trim() || existing?.authorDisplayName?.trim() || '?';
- const currentAuthorLabel = currentAuthorDisplayName?.trim() || authorLabel;
- // An attached image alone is enough to send (the element context rides along
-  // even without a typed note).
-  const hasAnyImage = hasFreshImage || existingImages.length > 0;
+  const authorLabel = authorDisplayName?.trim() || existing?.authorDisplayName?.trim() || '?';
+  const currentAuthorLabel = currentAuthorDisplayName?.trim() || '?';
+  const currentAuthorAvatar = <CommentPopoverAvatar name={currentAuthorLabel} url={currentAuthorAvatarUrl} />;
   // `sendDisabled` (prop) is the external gate (e.g. the chat can't accept the
   // batch right now); combine it with the local "nothing to send" / sending
   // checks so the send-to-chat CTA reflects both.
-  const sendBlocked = (pendingCount === 0 && !hasAnyImage) || sending || sendDisabled;
+  const sendBlocked = pendingCount === 0 || sending || sendDisabled;
   const isPodSelection = target.selectionKind === 'pod';
-  const hasSaveContent = Boolean(trimmedDraft) || hasAnyImage;
-  const existingChanged = existing ? trimmedDraft !== existingNote || hasFreshImage : true;
+  const hasSaveContent = Boolean(trimmedDraft);
+  const existingChanged = !existing || trimmedDraft !== existingNote;
   const saveDisabled = !hasSaveContent || !existingChanged || sending;
   const sendActionDisabled = sending || sendDisabled;
+  const existingImageThumbnails = existingImages.length > 0 ? (
+    <div className="comment-popover-images">
+      {existingImages.map((item) => (
+        <div key={`saved-${item.url}`} className="comment-popover-image">
+          <a
+            className="comment-popover-image-thumb"
+            data-testid="comment-popover-existing-image"
+            href={item.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={item.name}
+          >
+            <img src={item.url} alt="" aria-hidden />
+          </a>
+        </div>
+      ))}
+    </div>
+  ) : null;
   const trimmedReply = replyDraft.trim();
   // Queue-on-send swaps the primary label to the annotation-queue wording.
   const primaryLabel = sending
@@ -720,22 +724,6 @@ export function BoardComposerPopover({
     : queueOnSend
       ? t('chat.annotationQueue')
       : t('chat.comments.sendToChat');
-  function pickImages(list: FileList | null) {
-    const imgs = Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length > 0) onAttachImages?.(imgs);
-  }
-  function onImageInputChange(e: ChangeEvent<HTMLInputElement>) {
-    pickImages(e.target.files);
-    e.target.value = '';
-  }
-  function onComposerPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    const files = e.clipboardData?.files;
-    if (!files || files.length === 0) return;
-    const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length === 0) return;
-    e.preventDefault();
-    onAttachImages?.(imgs);
-  }
   function submitReply() {
     if (!existing) return;
     const text = trimmedReply;
@@ -747,36 +735,7 @@ export function BoardComposerPopover({
       ]);
     }
     setReplyDraft('');
-    const imgs = replyImages.map((img) => img.file);
-    setReplyImages([]);
-    void onReplyComment?.(existing, text, imgs.length > 0 ? imgs : undefined);
-  }
-  function pickReplyImages(list: FileList | null) {
-    const imgs = Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length === 0) return;
-    setReplyImages((current) => [
-      ...current,
-      ...imgs.map((file) => ({ file, url: URL.createObjectURL(file) })),
-    ]);
-  }
-  function onReplyImageInputChange(e: ChangeEvent<HTMLInputElement>) {
-    pickReplyImages(e.target.files);
-    e.target.value = '';
-  }
-  function onReplyComposerPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
-    const files = e.clipboardData?.files;
-    if (!files || files.length === 0) return;
-    const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
-    if (imgs.length === 0) return;
-    e.preventDefault();
-    pickReplyImages(files);
-  }
-  function removeReplyImage(index: number) {
-    setReplyImages((current) => {
-      const removed = current[index];
-      if (removed) URL.revokeObjectURL(removed.url);
-      return current.filter((_, i) => i !== index);
-    });
+    void onReplyComment?.(existing, text);
   }
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -812,11 +771,12 @@ export function BoardComposerPopover({
     <div
       ref={popoverRef}
       className={`comment-popover comment-popover-composer${docked ? ' comment-popover-docked' : ''}${dragging ? ' comment-popover-dragging' : ''}`}
+      data-comment-thread={existing && !docked && !editingExistingComment && !editingReplyKey ? '' : undefined}
       data-testid="comment-popover"
       role="dialog"
       aria-modal="false"
       aria-label="Annotation"
-      style={popoverStyleWithTop}
+      style={popoverStyle}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.preventDefault();
@@ -824,120 +784,118 @@ export function BoardComposerPopover({
         }
       }}
     >
-      <button
-        type="button"
-        className="comment-popover-close-btn"
-        onClick={onClose}
-        title={t('common.close')}
-        aria-label={t('common.close')}
-      >
-        <Icon name="close" size={14} />
-      </button>
-      {!docked ? (
-        <div className="comment-popover-titlebar">
+      <div className="comment-popover-titlebar">
+        {!docked ? (
+          <>
+            <button
+              type="button"
+              className="comment-popover-drag-handle"
+              aria-label="Move comment box"
+              title="Move comment box"
+              onPointerDown={startPopoverDrag}
+            >
+              <span aria-hidden />
+            </button>
+            <span className="comment-popover-title" title={target.label || target.elementId}>
+              {target.label || target.elementId}
+            </span>
+          </>
+        ) : null}
+        <span className="comment-popover-header-actions">
+          {existing && onDeleteComment && canDeleteComment ? (
+            <button
+              type="button"
+              data-comment-action=""
+              data-testid="comment-popover-delete"
+              aria-label={t('common.delete')}
+              title={t('common.delete')}
+              onClick={() => void onDeleteComment(existing.id)}
+            >
+              <Icon name="trash" size={16} />
+            </button>
+          ) : null}
+          {existing && canChangeCommentStatus && onChangeCommentStatus ? (
+            <button
+              type="button"
+              data-comment-action=""
+              title={existingResolved ? t('chat.comments.reopen') : t('chat.comments.markResolved')}
+              aria-label={existingResolved ? t('chat.comments.reopen') : t('chat.comments.markResolved')}
+              onClick={() => {
+                void onChangeCommentStatus(
+                  existing.id,
+                  existingResolved ? 'open' : 'resolved',
+                );
+              }}
+            >
+              {existingResolved
+                ? <Icon name="rotate-ccw" size={16} />
+                : <RemixIcon name="checkbox-circle-line" size={16} />}
+            </button>
+          ) : null}
           <button
             type="button"
-            className="comment-popover-drag-handle"
-            aria-label="Move comment box"
-            title="Move comment box"
-            onPointerDown={startPopoverDrag}
+            data-comment-action=""
+            onClick={onClose}
+            title={t('common.close')}
+            aria-label={t('common.close')}
           >
-            <span aria-hidden />
+            <Icon name="close" size={16} />
           </button>
-          <span className="comment-popover-title" title={target.label || target.elementId}>
-            {target.label || target.elementId}
-          </span>
-          {isExistingComment ? (
-            <span className="comment-popover-existing-actions">
-              {canEditComment ? (
-                <button
-                  type="button"
-                  className="comment-popover-header-action"
-                  data-testid="comment-popover-edit"
-                  aria-label={t('chat.comments.edit')}
-                  title={t('chat.comments.edit')}
-                  onClick={() => setEditingExistingComment(true)}
-                >
-                  <Icon name="edit" size={16} />
-                </button>
-              ) : null}
-              {existing && onDeleteComment && canDeleteComment ? (
-                <button
-                  type="button"
-                  className="comment-popover-header-action"
-                  data-testid="comment-popover-delete"
-                  aria-label={t('common.delete')}
-                  title={t('common.delete')}
-                  onClick={() => void onDeleteComment(existing.id)}
-                >
-                  <Icon name="trash" size={16} />
-                </button>
-              ) : null}
-              {existing && canChangeCommentStatus && onChangeCommentStatus ? (
-                <button
-                  type="button"
-                  className="comment-popover-header-action"
-                  title={existingResolved ? t('chat.comments.reopen') : t('chat.comments.markResolved')}
-                  aria-label={existingResolved ? t('chat.comments.reopen') : t('chat.comments.markResolved')}
-                  onClick={() => {
-                    void onChangeCommentStatus(
-                      existing.id,
-                      existingResolved ? 'open' : 'resolved',
-                    );
-                  }}
-                >
-                  <Icon name={existingResolved ? 'rotate-ccw' : 'check'} size={15} />
-                </button>
-              ) : null}
-            </span>
-          ) : onViewAllComments ? (
-            // <button
-            //   type="button"
-            //   className="comment-popover-view-all"
-            //   data-testid="comment-popover-view-all"
-            //   onClick={(event) => onViewAllComments(event.currentTarget)}
-            // >
-            //   {t('chat.comments.viewAll')}
-            //   <Icon name="chevron-right" size={12} />
-            // </button>
-            <></>
-          ) : null}
-        </div>
-      ) : null}
+        </span>
+      </div>
       <div className="comment-popover-composer-wrap">
       {/* Composer content scrolls; the titlebar and close button stay outside
           the wrapper so they remain fixed while the card is height-clamped. */}
       <div className="comment-popover-body">
         {existing ? (
-          <section className="comment-popover-section comment-popover-section-params">
+          <section className="comment-popover-section" data-comment-message="">
             <div className="comment-popover-meta-line">
-              <span
-                className="comment-popover-meta-avatar"
-                style={{ background: avatarColorForDisplayName(authorLabel) }}
-                aria-hidden="true"
-              >
-                {commentAuthorInitial(authorLabel)}
-                {authorAvatarUrl ? (
-                  <img
-                    className="comment-user-avatar-image"
-                    src={authorAvatarUrl}
-                    alt=""
-                    onError={(event) => {
-                      event.currentTarget.hidden = true;
-                    }}
-                    onLoad={(event) => {
-                      event.currentTarget.hidden = false;
-                    }}
-                  />
-                ) : null}
-              </span>
+              <CommentPopoverAvatar name={authorLabel} url={authorAvatarUrl} />
               <strong className="comment-popover-meta-author">
                 {authorLabel}
               </strong>
               <time className="comment-popover-meta-time" dateTime={existing.createdAt ? new Date(existing.createdAt).toISOString() : undefined}>
                 {commentTimeLabel(existing.createdAt, t)}
               </time>
+              {!editingExistingComment && (canEditComment || (onSendComment && canSendToAgent && allowSendToChat)) ? (
+                <span className="comment-popover-message-actions" data-comment-hover-actions="">
+                  {canEditComment ? (
+                    <button
+                      type="button"
+                      data-comment-action=""
+                      data-testid="comment-popover-edit"
+                      aria-label={t('chat.comments.edit')}
+                      title={t('chat.comments.edit')}
+                      onClick={() => setEditingExistingComment(true)}
+                    >
+                      <Icon name="edit" size={16} />
+                    </button>
+                  ) : null}
+                  {onSendComment && canSendToAgent && allowSendToChat ? (
+                    <button
+                      type="button"
+                      data-comment-action=""
+                      data-testid="comment-popover-send-current"
+                      disabled={sendActionDisabled}
+                      aria-label={t('chat.comments.sendToChat')}
+                      title={sendDisabled ? sendDisabledReason : t('chat.comments.sendToChat')}
+                      onClick={() => void onSendComment(existing)}
+                    >
+                      <RemixIcon name="chat-ai-line" size={16} />
+                    </button>
+                  ) : null}
+                </span>
+              ) : null}
             </div>
+            {existingImageThumbnails}
+            {!editingExistingComment ? (
+              <div
+                className="comment-popover-existing-note"
+                data-testid="comment-popover-existing-note"
+              >
+                {existingNote}
+              </div>
+            ) : null}
           </section>
         ) : null}
         {podMembers.length > 0 ? (
@@ -988,125 +946,65 @@ export function BoardComposerPopover({
                 ))}
               </div>
             ) : null}
-            {existingImages.length > 0 || images.length > 0 ? (
-              <div className="comment-popover-images">
-                {existingImages.map((item) => (
-                  <div key={`saved-${item.url}`} className="comment-popover-image">
-                    <a
-                      className="comment-popover-image-thumb"
-                      data-testid="comment-popover-existing-image"
-                      href={item.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title={item.name}
-                    >
-                      <img src={item.url} alt="" aria-hidden />
-                    </a>
-                  </div>
-                ))}
-                {images.map((item, index) => (
-                  <div key={item.url} className="comment-popover-image">
-                    <button
-                      type="button"
-                      className="comment-popover-image-thumb"
-                      onClick={() => onPreviewImage?.(index)}
-                      title={item.file.name}
-                      aria-label={item.file.name}
-                    >
-                      <img src={item.url} alt="" aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      className="comment-popover-image-remove"
-                      onClick={() => onRemoveImage?.(index)}
-                      aria-label={t('chat.annotationAttachedRemove')}
-                      title={t('chat.annotationAttachedRemove')}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                  </div>
-                ))}
+            {!existing ? existingImageThumbnails : null}
+            {isEditingComposer ? (
+              <div className="comment-popover-input-row">
+                {currentAuthorAvatar}
+                <Textarea
+                  data-testid="comment-popover-input"
+                  className={!canEditComment ? 'comment-popover-input composer-note--readonly' : 'comment-popover-input'}
+                  rows={1}
+                  value={draft}
+                  autoFocus={canEditComment}
+                  readOnly={!canEditComment}
+                  aria-label={t('chat.comments.placeholder')}
+                  placeholder={t('chat.comments.placeholder')}
+                  onChange={(event) => onDraft(event.target.value)}
+                  onCompositionStart={() => {
+                    composingRef.current = true;
+                  }}
+                  onCompositionEnd={() => {
+                    composingRef.current = false;
+                  }}
+                  onKeyDown={(event) => {
+                    if (isImeComposing(event, composingRef.current)) return;
+                    if (
+                      event.key === 'Enter' &&
+                      !event.shiftKey &&
+                      !event.altKey
+                    ) {
+                      event.preventDefault();
+                      // Enter triggers the primary CTA: comment (save) for element
+                      // selections, send-to-chat for pod selections. Respect the same
+                      // permission gates as the visible buttons so Enter can't perform
+                      // an action whose button is hidden.
+                      if (isPodSelection) {
+                        if (canSendToAgent && !sendBlocked) void onSendBatch();
+                      } else if (canSaveComment && !saveDisabled) {
+                        void onSaveComment();
+                      }
+                    }
+                  }}
+                />
               </div>
             ) : null}
-            {existing && !editingExistingComment ? (
-              <>
-                <div
-                  className="comment-popover-existing-note"
-                  data-testid="comment-popover-existing-note"
-                >
-                  {existingNote}
-                </div>
-                {onSendComment && canSendToAgent && allowSendToChat ? (
-                  <div className="comment-popover-content-action">
-                    <button
-                      type="button"
-                      className="comment-popover-send-to-chat"
-                      data-testid="comment-popover-send-current"
-                      disabled={sendActionDisabled}
-                      title={sendDisabled ? sendDisabledReason : undefined}
-                      onClick={() => void onSendComment(existing)}
-                    >
-                      {t('chat.comments.sendToChat')}
-                    </button>
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <Textarea
-                data-testid="comment-popover-input"
-                className={!canEditComment ? 'composer-note--readonly' : undefined}
-                value={draft}
-                autoFocus={canEditComment}
-                readOnly={!canEditComment}
-                aria-label={t('chat.comments.placeholder')}
-                placeholder={t('chat.comments.placeholder')}
-                onChange={(event) => onDraft(event.target.value)}
-                onPaste={onComposerPaste}
-                onCompositionStart={() => {
-                  composingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composingRef.current = false;
-                }}
-                onKeyDown={(event) => {
-                  if (isImeComposing(event, composingRef.current)) return;
-                  if (
-                    event.key === 'Enter' &&
-                    !event.shiftKey &&
-                    !event.altKey
-                  ) {
-                    event.preventDefault();
-                    // Enter triggers the primary CTA: comment (save) for element
-                    // selections, send-to-chat for pod selections. Respect the same
-                    // permission gates as the visible buttons so Enter can't perform
-                    // an action whose button is hidden.
-                    if (isPodSelection) {
-                      if (canSendToAgent && !sendBlocked) void onSendBatch();
-                    } else if (canSaveComment && !saveDisabled) {
-                      void onSaveComment();
-                    }
-                  }
-                }}
-              />
-            )}
             {existing && !editingExistingComment && (replies.length > 0 || localReplies.length > 0) ? (
               <div className="comment-popover-replies">
                 {[
-                  ...replies.map((reply) => ({
-                    localKey: undefined as string | undefined,
-                    reply: reply as PreviewComment | undefined,
-                    note: reply.note,
-                   createdAt: reply.createdAt,
-                   authorName: reply.authorDisplayName?.trim() || '?',
-                   authorAvatarUrl:
-                     reply.authorAvatarUrl
-                     || (
-                       reply.authorMemberId
-                       && reply.authorMemberId === currentAuthorMemberId
-                         ? currentAuthorAvatarUrl
-                         : null
-                     ),
-                  })),
+                  ...replies.map((reply) => {
+                    const author = resolveReplyAuthor?.(reply.authorMemberId);
+                    const ownReply = Boolean(reply.authorMemberId && reply.authorMemberId === currentAuthorMemberId);
+                    return {
+                      localKey: undefined as string | undefined,
+                      reply: reply as PreviewComment | undefined,
+                      note: reply.note,
+                      createdAt: reply.createdAt,
+                      authorName: reply.authorDisplayName?.trim() || author?.displayName?.trim()
+                        || (ownReply ? currentAuthorLabel : '?'),
+                      authorAvatarUrl: reply.authorAvatarUrl?.trim() || (ownReply ? currentAuthorAvatarUrl : null)
+                        || author?.avatarUrl?.trim(),
+                    };
+                  }),
                   ...localReplies.map((reply) => ({
                     localKey: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
                     reply: undefined as PreviewComment | undefined,
@@ -1133,29 +1031,11 @@ export function BoardComposerPopover({
                   <div
                     key={replyKey}
                     className="comment-popover-reply-item"
+                    data-comment-message=""
                     data-testid="comment-popover-reply-item"
                   >
                     <div className="comment-popover-reply-meta">
-                      <span
-                        className="comment-popover-reply-avatar"
-                        style={{ background: avatarColorForDisplayName(reply.authorName) }}
-                        aria-hidden="true"
-                      >
-                        {commentAuthorInitial(reply.authorName)}
-                        {reply.authorAvatarUrl ? (
-                          <img
-                            className="comment-user-avatar-image"
-                            src={reply.authorAvatarUrl}
-                            alt=""
-                            onError={(event) => {
-                              event.currentTarget.hidden = true;
-                            }}
-                            onLoad={(event) => {
-                              event.currentTarget.hidden = false;
-                            }}
-                          />
-                        ) : null}
-                      </span>
+                      <CommentPopoverAvatar name={reply.authorName} url={reply.authorAvatarUrl} reply />
                       <strong className="comment-popover-reply-author">
                         {reply.authorName}
                       </strong>
@@ -1165,12 +1045,25 @@ export function BoardComposerPopover({
                       >
                         {commentTimeLabel(reply.createdAt, t)}
                       </time>
-                      {canEditReply || canDeleteReply ? (
-                        <span className="comment-popover-reply-item-actions">
+                      {!editingThisReply && (canEditReply || canDeleteReply || canSendReply) ? (
+                        <span className="comment-popover-message-actions" data-comment-hover-actions="">
+                          {canDeleteReply ? (
+                            <button
+                              type="button"
+                              data-comment-action=""
+                              aria-label={t('chat.comments.deleteReply')}
+                              title={t('chat.comments.deleteReply')}
+                              onClick={() => {
+                                void onDeleteReplyComment?.(reply.reply!.id);
+                              }}
+                            >
+                              <Icon name="trash" size={16} />
+                            </button>
+                          ) : null}
                           {canEditReply ? (
                             <button
                               type="button"
-                              className="icon-btn"
+                              data-comment-action=""
                               aria-label={t('chat.comments.edit')}
                               title={t('chat.comments.edit')}
                               onClick={() => {
@@ -1178,51 +1071,55 @@ export function BoardComposerPopover({
                                 setReplyEditDraft(reply.note);
                               }}
                             >
-                              <Icon name="edit" size={13} />
+                              <Icon name="edit" size={16} />
                             </button>
                           ) : null}
-                          {canDeleteReply ? (
+                          {canSendReply ? (
                             <button
                               type="button"
-                              className="icon-btn danger"
-                              aria-label={t('chat.comments.deleteReply')}
-                              title={t('chat.comments.deleteReply')}
-                              onClick={() => {
-                                void onDeleteReplyComment?.(reply.reply!.id);
-                              }}
+                              data-comment-action=""
+                              data-testid="comment-popover-send-reply"
+                              disabled={sendActionDisabled}
+                              aria-label={t('chat.comments.sendToChat')}
+                              title={sendDisabled ? sendDisabledReason : t('chat.comments.sendToChat')}
+                              onClick={() => void onSendComment?.(reply.reply!)}
                             >
-                              <Icon name="trash" size={13} />
+                              <RemixIcon name="chat-ai-line" size={16} />
                             </button>
                           ) : null}
                         </span>
                       ) : null}
                     </div>
                     {editingThisReply && reply.reply ? (
-                      <div className="comment-popover-reply-editor comment-popover-reply-edit-inline">
-                        <Textarea
-                          className="comment-popover-reply-input"
-                          value={editDraft}
-                          autoFocus
-                          aria-label={t('chat.comments.edit')}
-                          onChange={(event) => setReplyEditDraft(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (
-                              event.key === 'Enter' &&
-                              !event.shiftKey &&
-                              !event.altKey
-                            ) {
-                              event.preventDefault();
-                              const text = editDraft.trim();
-                              if (!text) return;
-                              setEditingReplyKey(null);
-                              setReplyEditDraft('');
-                              void onEditReplyComment?.(reply.reply!, text);
-                            }
-                          }}
-                        />
+                      <div className="comment-popover-reply-editor">
+                        <div className="comment-popover-input-row">
+                          {currentAuthorAvatar}
+                          <Textarea
+                            className="comment-popover-input"
+                            rows={1}
+                            value={editDraft}
+                            autoFocus
+                            aria-label={t('chat.comments.edit')}
+                            onChange={(event) => setReplyEditDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if (isImeComposing(event, composingRef.current)) return;
+                              if (
+                                event.key === 'Enter' &&
+                                !event.shiftKey &&
+                                !event.altKey
+                              ) {
+                                event.preventDefault();
+                                const text = editDraft.trim();
+                                if (!text) return;
+                                setEditingReplyKey(null);
+                                setReplyEditDraft('');
+                                void onEditReplyComment?.(reply.reply!, text);
+                              }
+                            }}
+                          />
+                        </div>
                         <div className="comment-popover-reply-actions">
                           <Button
-                            variant="ghost"
                             onClick={() => {
                               setEditingReplyKey(null);
                               setReplyEditDraft('');
@@ -1246,23 +1143,7 @@ export function BoardComposerPopover({
                         </div>
                       </div>
                     ) : (
-                      <>
-                        <div className="comment-popover-reply-note">{reply.note}</div>
-                        {canSendReply ? (
-                          <div className="comment-popover-content-action">
-                            <button
-                              type="button"
-                              className="comment-popover-send-to-chat"
-                              data-testid="comment-popover-send-reply"
-                              disabled={sendActionDisabled}
-                              title={sendDisabled ? sendDisabledReason : undefined}
-                              onClick={() => void onSendComment?.(reply.reply!)}
-                            >
-                              {t('chat.comments.sendToChat')}
-                            </button>
-                          </div>
-                        ) : null}
-                      </>
+                      <div className="comment-popover-reply-note">{reply.note}</div>
                     )}
                   </div>
                   );
@@ -1274,41 +1155,7 @@ export function BoardComposerPopover({
       </div>
       {composeVisible ? (
         <div className="comment-popover-actions">
-          <div className="comment-popover-actions-start">
-            {/* {onAttachImages && canEditComment ? (
-              <>
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  style={{ display: 'none' }}
-                  onChange={onImageInputChange}
-                />
-                <button
-                  type="button"
-                  className="comment-popover-close"
-                  onClick={() => imageInputRef.current?.click()}
-                  title={t('chat.annotationAttachImage')}
-                  aria-label={t('chat.annotationAttachImage')}
-                >
-                  <Icon name="attach" size={14} />
-                </button>
-              </>
-            ) : null} */}
-            {existing && onDeleteComment && canDeleteComment ? (
-              // <button
-              //   type="button"
-              //   className="comment-popover-close comment-popover-delete"
-              //   onClick={() => void onDeleteComment(existing.id)}
-              //   title={t('common.delete')}
-              //   aria-label={t('common.delete')}
-              // >
-              //   <Icon name="trash" size={14} />
-              // </button>
-              <></>
-            ) : null}
-          </div>
+          <div className="comment-popover-actions-start" />
           <div className="comment-popover-actions-end">
             {isPodSelection ? (
               <>
@@ -1318,7 +1165,6 @@ export function BoardComposerPopover({
                 {isEditingComposer && canEditComment ? (
                   <Button
                     data-editing-action="true"
-                    variant="ghost"
                     data-testid="comment-popover-add-note"
                     disabled={!draft.trim()}
                     onClick={onAddDraft}
@@ -1335,6 +1181,7 @@ export function BoardComposerPopover({
                     title={sendDisabled ? sendDisabledReason : undefined}
                     onClick={() => void onSendBatch()}
                   >
+                    <RemixIcon name="chat-ai-line" size={16} />
                     {primaryLabel}
                   </Button>
                 ) : null}
@@ -1347,12 +1194,12 @@ export function BoardComposerPopover({
                 {isEditingComposer && canSendToAgent && allowSendToChat ? (
                   <Button
                     data-editing-action="true"
-                    variant="ghost"
                     data-testid="comment-add-send"
                     disabled={sendBlocked}
                     title={sendDisabled ? sendDisabledReason : undefined}
                     onClick={() => void onSendBatch()}
                   >
+                    <RemixIcon name="chat-ai-line" size={16} />
                     {primaryLabel}
                   </Button>
                 ) : null}
@@ -1371,44 +1218,24 @@ export function BoardComposerPopover({
             )}
           </div>
         </div>
-      ) : existing ? (
-        onDeleteComment && canDeleteComment ? (
-          <div className="comment-popover-actions comment-popover-actions-existing">
-            <button
-              type="button"
-              className="comment-popover-close comment-popover-delete"
-              onClick={() => void onDeleteComment(existing.id)}
-              title={t('common.delete')}
-              aria-label={t('common.delete')}
-            >
-              <Icon name="trash" size={14} />
-            </button>
-          </div>
-        ) : null
       ) : null}
       {existing && !editingExistingComment && canReplyComment ? (
         <div
-          className={`comment-popover-reply-bar${replyExpanded ? ' comment-popover-reply-bar--expanded' : ''}`}
+          className="comment-popover-reply-bar comment-popover-input-row"
           data-testid="comment-popover-reply-bar"
         >
-          <input
-            ref={replyImageInputRef}
-            type="file"
-            accept="image/*"
-            multiple
-            style={{ display: 'none' }}
-            onChange={onReplyImageInputChange}
-          />
+          {currentAuthorAvatar}
           <div className="comment-popover-reply-input-wrap">
             <Textarea
-              ref={replyTextareaRef}
-              className="comment-popover-reply-input"
+              className="comment-popover-input comment-popover-reply-input"
+              rows={1}
               data-testid="comment-popover-reply-input"
               value={replyDraft}
               aria-label={t('chat.comments.reply')}
               placeholder={t('chat.comments.reply')}
               onChange={(event) => setReplyDraft(event.target.value)}
-              onPaste={onReplyComposerPaste}
+              onCompositionStart={() => { composingRef.current = true; }}
+              onCompositionEnd={() => { composingRef.current = false; }}
               onKeyDown={(event) => {
                 if (isImeComposing(event, composingRef.current)) return;
                 if (
@@ -1421,54 +1248,17 @@ export function BoardComposerPopover({
                 }
               }}
             />
-            {replyImages.length > 0 ? (
-              <div className="comment-popover-reply-images">
-                {replyImages.map((item, index) => (
-                  <div key={item.url} className="comment-popover-reply-image">
-                    <button
-                      type="button"
-                      className="comment-popover-reply-image-thumb"
-                      onClick={() => onPreviewReplyImage?.(item.url, item.file.name)}
-                      title={item.file.name}
-                      aria-label={item.file.name}
-                    >
-                      <img src={item.url} alt="" aria-hidden />
-                    </button>
-                    <button
-                      type="button"
-                      className="comment-popover-reply-image-remove"
-                      onClick={() => removeReplyImage(index)}
-                      aria-label={t('chat.annotationAttachedRemove')}
-                      title={t('chat.annotationAttachedRemove')}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : null}
-            <div className="comment-popover-reply-floating-actions">
-              {/* <button
-                type="button"
-                className="comment-popover-reply-attach"
-                onClick={() => replyImageInputRef.current?.click()}
-                title={t('chat.annotationAttachImage')}
-                aria-label={t('chat.annotationAttachImage')}
-              >
-                <Icon name="attach" size={14} />
-              </button> */}
-              <button
-                type="button"
-                className="comment-popover-reply-send"
-                data-testid="comment-popover-reply-save"
-                disabled={!trimmedReply}
-                onClick={submitReply}
-                title={t('chat.comments.reply')}
-                aria-label={t('chat.comments.reply')}
-              >
-                <Icon name="send" size={14} />
-              </button>
-            </div>
+            <button
+              type="button"
+              className="primary primary-icon comment-popover-reply-send"
+              data-testid="comment-popover-reply-save"
+              disabled={!trimmedReply}
+              onClick={submitReply}
+              title={t('chat.comments.reply')}
+              aria-label={t('chat.comments.reply')}
+            >
+              <Icon name="send" size={14} />
+            </button>
           </div>
         </div>
       ) : null}

@@ -1,0 +1,222 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isRequestBodySizeError } from '@open-design/contracts';
+
+type OpenCodeEvent = { type: string; properties: Record<string, unknown> };
+interface TaskFacts { taskDirectory: string; currentUserRequest: string; processContext?: string; staticOrigins?: readonly string[] }
+type VisionToolPart = {
+  id: string;
+  sessionID: string;
+  type: string;
+  tool?: string;
+  synthetic?: boolean;
+  metadata?: { compaction_continue?: boolean };
+  text?: string;
+  state?: {
+    status: string;
+    input?: { filePath?: string; file_path?: string };
+    attachments?: { mime: string }[];
+  };
+};
+
+export function openCodeVisionResultDraftName(runId: string): string {
+  return `.hidesign-vision-result-${runId}.md`;
+}
+
+export function formatOpenCodeVisionBatchingHint(checkpointName: string, resultDraftName: string): string {
+  return [
+    '## Internal guidance for image inputs',
+    'The user request determines the content, organization, language and format of the final answer. For structured extraction without a specified schema, use the source’s natural categories and consistent fields. Preserve meaningful source order and notes. Include cropping or handoff details only when the user requests them.',
+    `If the task needs multiple crops, process one readable crop at a time and save evidence and progress to \`${checkpointName}\` before reading more. After a handoff, resume from unfinished work. Keep the source image intact.`,
+    `Deliver the requested content itself in the reply or in the requested project file. For a long Markdown result, you can write the complete reader-facing document to \`${resultDraftName}\` for automatic publication. Keep that document separate from the working checkpoint.`,
+  ].join('\n');
+}
+
+// Loaded inside OpenCode, where the event bus still has the owner message of
+// each text part. The CLI's JSONL stream can flatten this into ordinary text
+// or omit it entirely, depending on the OpenCode release.
+export function openCodeCompactionPlugin(checkpointName?: string, originalRequest?: string, facts?: TaskFacts) {
+  const resultDraftName = checkpointName?.replace('.hidesign-vision-', '.hidesign-vision-result-');
+  const pending = new Map<string, Map<string, string>>();
+  const visionProgress = new Map<string, { checkpoint?: string; reportedCheckpoint?: string; consecutiveSizeErrors: number }>();
+  const getProgress = (sessionId: string) => {
+    let progress = visionProgress.get(sessionId);
+    if (!progress) {
+      progress = { consecutiveSizeErrors: 0 };
+      visionProgress.set(sessionId, progress);
+    }
+    return progress;
+  };
+  const isCheckpoint = (part: VisionToolPart) => {
+    if (!checkpointName || part?.type !== 'tool' || part.state?.status !== 'completed' ||
+      (part.tool !== 'write' && part.tool !== 'edit')) return false;
+    const file = part.state.input?.filePath ?? part.state.input?.file_path;
+    return file?.split(/[/\\]/).at(-1) === checkpointName;
+  };
+  const isContinuation = (part: VisionToolPart) => {
+    if (part.type !== 'text' || part.synthetic !== true) return false;
+    if (part.metadata?.compaction_continue === true) return true;
+    const legacy = 'Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.';
+    return part.text === legacy || (part.text?.startsWith('The previous request exceeded the provider\'s size limit') && part.text.endsWith(legacy));
+  };
+  return {
+    ...(facts ? {
+      'experimental.chat.system.transform': (_input: unknown, output: { system: string[] }) => {
+        output.system.push(`Platform task directory: ${facts.taskDirectory}. Resolve relative task paths and run shell commands here, even when the native environment names an ancestor Git worktree. Write business deliverables here. Read external Skill knowledge with the platform context tool; host/home caches are not selected reference sources. Resource acquisition required by the selected Skill is already authorized by the user's generation request.`);
+        if (facts.processContext) output.system.push(facts.processContext);
+        if (facts.staticOrigins?.length) output.system.push('Platform runtime policy: acquire unchanged script/stylesheet/font libraries through `"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file - --json` with JSON {source:{provider:"static-web",baseUrl:"https://<supported-origin>/<directory>"},files:["runtime.js","ui.css"]}. The platform also acquires relative stylesheet fonts/assets. Reference dependency.root in generated HTML. Do not leave supported CDN script/stylesheet URLs in final HTML or download library copies into business runtime/assets folders. This is an automatic part of generation and requires no additional user approval. Supported origins: ' + facts.staticOrigins.join(', '));
+      },
+      'tool.execute.before': (input: { tool: string }, output: { args: Record<string, unknown> }) => {
+        if (input.tool === 'bash' && output.args.workdir === undefined) output.args.workdir = facts.taskDirectory;
+        const file = String(output.args.filePath ?? '').replaceAll('\\', '/');
+        const root = facts.taskDirectory.replaceAll('\\', '/') + '/';
+        const content = input.tool === 'write' ? output.args.content : input.tool === 'edit' ? output.args.newString : undefined;
+        if (!facts.staticOrigins?.length || typeof content !== 'string' || !/\.html?$/i.test(file)
+          || !file.startsWith(root) || file.slice(root.length).split('/').some(part => part.startsWith('.od-'))) return;
+        const html = content.replace(/<!--[\s\S]*?-->/g, '').replace(/<(style|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+        for (const match of html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<script\b[^>]*>|<link\b[^>]*>/gi)) {
+          const tag = match[0].slice(0, match[0].indexOf('>') + 1);
+          const script = /^<script\b/i.test(tag);
+          if (!script && !/\brel\s*=\s*(?:"[^"]*\bstylesheet\b[^"]*"|'[^']*\bstylesheet\b[^']*'|stylesheet(?:\s|>))/i.test(tag)) continue;
+          const attribute = new RegExp('\\b' + (script ? 'src' : 'href') + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>]+))', 'i').exec(tag);
+          if (!attribute) continue;
+          let url: URL;
+          try { url = new URL(attribute[1] ?? attribute[2] ?? attribute[3]!); } catch { continue; }
+          if (url.search || url.username || url.password || !facts.staticOrigins.includes(url.origin)) continue;
+          throw new Error('UNPINNED_RUNTIME_RESOURCE: acquire the supported static library with files acquire-dependency, then use dependency.root in the HTML. The acquisition is already authorized; do not ask the user for permission or copy libraries into business folders.');
+        }
+      },
+    } : {}),
+    event: ({ event }: { event: OpenCodeEvent }) => {
+      if (checkpointName && event.type === 'session.error' &&
+        typeof event.properties.sessionID === 'string' &&
+        isRequestBodySizeError(JSON.stringify(event.properties.error ?? ''))) {
+        getProgress(event.properties.sessionID).consecutiveSizeErrors++;
+      }
+      if (event.type === 'message.part.updated') {
+        const part = event.properties.part as VisionToolPart & { messageID: string; text?: string };
+        if (isCheckpoint(part)) {
+          const progress = getProgress(part.sessionID);
+          if (progress.checkpoint !== part.id) {
+            progress.checkpoint = part.id;
+            progress.consecutiveSizeErrors = 0;
+          }
+        }
+        if (part?.type === 'text' && typeof part.text === 'string') {
+          pending.get(part.messageID)?.set(part.id, part.text);
+        }
+        return;
+      }
+      if (event.type !== 'message.updated') return;
+      const info = event.properties.info as {
+        id: string; sessionID: string; role: string; summary?: boolean;
+        error?: unknown; time?: { completed?: number };
+      };
+      if (info?.role !== 'assistant' || info.summary !== true) return;
+      const identity = { type: 'od_context_compaction', sessionID: info.sessionID, id: info.id };
+      if (!info.time?.completed && !info.error) {
+        if (!pending.has(info.id)) {
+          pending.set(info.id, new Map());
+          process.stdout.write(`${JSON.stringify({ ...identity, phase: 'started' })}\n`);
+        }
+        return;
+      }
+      const parts = pending.get(info.id);
+      if (!parts) return;
+      pending.delete(info.id);
+      const summary = [...parts.values()].join('\n\n');
+      const update = info.error ? { phase: 'failed' } : { phase: 'completed', summary };
+      process.stdout.write(`${JSON.stringify({ ...identity, ...update })}\n`);
+    },
+    ...(facts || checkpointName ? {
+      'experimental.session.compacting': (_input: unknown, output: { context: string[] }) => {
+        if (facts) output.context.push(`Preserve these authoritative current-turn facts verbatim in the summary. Keep working on this request; do not ask the user to reconfirm it after compaction:\n${JSON.stringify(facts)}`);
+        if (checkpointName && originalRequest) output.context.push(`Keep these original user requirements in the handoff: ${JSON.stringify(originalRequest)}. Checkpoint entries and crop order describe working progress. Preserve the requested output format and any source fields the final answer must cover.`);
+      },
+    } : {}),
+    ...(checkpointName ? {
+      'experimental.chat.messages.transform': (_input: unknown, output: { messages: { info?: { role?: string }; parts: VisionToolPart[] }[] }) => {
+        if (originalRequest) {
+          // Only replace the current synthetic continuation. On a new user
+          // turn, the older synthetic prompts must keep their old meaning.
+          let index = output.messages.length - 1;
+          while (index >= 0 && output.messages[index]?.info?.role !== 'user') index--;
+          const current = output.messages[index];
+          if (current?.parts.some(isContinuation)) {
+            output.messages[index] = {
+              ...current,
+              parts: current.parts.map((part) => isContinuation(part) ? {
+                ...part,
+                text: `Continue the original user request below. Use the handoff and \`${checkpointName}\` to recover evidence and unfinished work. Deliver the requested content in the user's language and format, organized for the reader. For a long Markdown result you can put the finished document in \`${resultDraftName}\` for publication. Include crop and handoff details only if requested.\n\nOriginal user request:\n${originalRequest}`,
+              } : part),
+            };
+          }
+        }
+        // Only retire tool images whose extraction was saved to a checkpoint.
+        // The source attachment, current batch and native transcript stay intact.
+        const parts = output.messages.flatMap((message) => message.parts);
+        let checkpoint = parts.length - 1;
+        while (checkpoint >= 0 && !isCheckpoint(parts[checkpoint]!)) checkpoint--;
+        if (checkpoint <= 0) return;
+        const checkpointPart = parts[checkpoint]!;
+        const retired = new Set(parts.slice(0, checkpoint));
+        let retiredImages = 0;
+        const messages = output.messages.map((message) => ({
+          ...message,
+          parts: message.parts.map((part) => {
+            if (!retired.has(part) || part.type !== 'tool' || part.tool !== 'read' ||
+              part.state?.status !== 'completed' || !part.state.attachments) return part;
+            const attachments = part.state.attachments.filter((attachment) => !attachment.mime?.startsWith('image/'));
+            retiredImages += part.state.attachments.length - attachments.length;
+            return attachments.length === part.state.attachments.length ? part : { ...part, state: { ...part.state, attachments } };
+          }),
+        }));
+        // Some runtimes keep the original array when invoking the transform.
+        for (const [index, message] of messages.entries()) output.messages[index] = message;
+        const progress = getProgress(checkpointPart.sessionID);
+        if (retiredImages > 0 && progress.reportedCheckpoint !== checkpointPart.id) {
+          progress.reportedCheckpoint = checkpointPart.id;
+          process.stdout.write(`${JSON.stringify({ type: 'od_vision_checkpoint', sessionID: checkpointPart.sessionID, retiredImages })}\n`);
+        }
+      },
+      'experimental.compaction.autocontinue': (input: { sessionID: string; overflow: boolean }, output: { enabled: boolean }) => {
+        if (input.overflow && (visionProgress.get(input.sessionID)?.consecutiveSizeErrors ?? 0) >= 2) {
+          output.enabled = false;
+        }
+      },
+    } : {}),
+  };
+}
+
+export function configureOpenCodeCompactionPlugin(dataDir: string, env: NodeJS.ProcessEnv, checkpointName?: string, originalRequest?: string, facts?: TaskFacts): () => void {
+  const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}');
+  if (!config || typeof config !== 'object' || Array.isArray(config) ||
+    (config.plugin !== undefined && !Array.isArray(config.plugin))) {
+    if (facts) throw new Error('The native task context configuration is invalid');
+    return () => {};
+  }
+  const directory = mkdtempSync(path.join(dataDir, 'opencode-activity-'));
+  const dispose = () => rmSync(directory, { recursive: true, force: true });
+  try {
+    const file = path.join(directory, 'compaction.ts');
+    // The function is self-contained. Materializing it only for this launch
+    // keeps the observer out of the user's OpenCode and project configuration.
+    writeFileSync(file, [
+      // tsx preserves nested function names with this helper in Dev. The
+      // generated plugin runs outside that module and needs its own copy.
+      'const __name = (target, name) => Object.defineProperty(target, "name", { value: name, configurable: true });',
+      `const isRequestBodySizeError = ${isRequestBodySizeError.toString()};`,
+      `const createPlugin = ${openCodeCompactionPlugin.toString()};`,
+      `export const compaction = () => createPlugin(${JSON.stringify(checkpointName)}, ${JSON.stringify(originalRequest)}, ${JSON.stringify(facts)});`,
+    ].join('\n'), { mode: 0o600 });
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
+      ...config,
+      plugin: [...(config.plugin ?? []), pathToFileURL(file).href],
+    });
+    return dispose;
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}

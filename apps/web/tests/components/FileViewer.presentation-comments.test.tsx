@@ -1,14 +1,19 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
+import { useAuth } from '../../src/auth/LoginGate';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
 import { FileViewer } from '../../src/components/FileViewer';
 import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { resetSharedCancellableGet } from '../../src/lib/shared-cancellable-get';
 import type { PreviewComment, ProjectFile } from '../../src/types';
 import { workspaceContextFixture } from '../helpers/workspace-context';
+
+vi.mock('../../src/auth/LoginGate', () => ({
+  useAuth: vi.fn(),
+}));
 
 const WORKSPACE_CONTEXT = workspaceContextFixture({
   workspaceId: 'ws-presentation-comments',
@@ -40,8 +45,8 @@ function collabValue(): CollabContextValue {
   };
 }
 
-function Wrap({ children }: { children: ReactNode }) {
-  return <CollabProvider value={collabValue()}>{children}</CollabProvider>;
+function Wrap({ children, collab }: { children: ReactNode; collab?: Partial<CollabContextValue> }) {
+  return <CollabProvider value={{ ...collabValue(), ...collab }}>{children}</CollabProvider>;
 }
 
 function pageFile(): ProjectFile {
@@ -58,18 +63,22 @@ function pageFile(): ProjectFile {
 
 const PAGE_HTML = '<html><body><main data-od-id="hero">Hero</main></body></html>';
 
-function installFetchMock(projectId: string) {
+function installFetchMock(projectId: string, file = pageFile(), html = PAGE_HTML) {
   const filesUrl = `/api/projects/${encodeURIComponent(projectId)}/files`;
-  const rawUrl = `/api/projects/${encodeURIComponent(projectId)}/raw/page.html`;
+  const rawUrl = `/api/projects/${encodeURIComponent(projectId)}/raw/${file.name}`;
+  const textPreviewUrl = `/api/projects/${encodeURIComponent(projectId)}/text-preview/${file.name}`;
   vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
     const url = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
     if (url.split('?')[0] === filesUrl) {
       return new Response(
-        JSON.stringify({ files: [pageFile()] }),
+        JSON.stringify({ files: [file] }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
-    if (url.startsWith(rawUrl)) return new Response(PAGE_HTML, { status: 200 });
+    if (url.startsWith(rawUrl)) return new Response(html, { status: 200 });
+    if (url.startsWith(textPreviewUrl)) {
+      return Response.json({ text: html, poweredPreview: { required: false, reasons: [] } });
+    }
     return new Response('', { status: 404 });
   }));
 }
@@ -87,11 +96,11 @@ function presentationFrame(): HTMLIFrameElement {
 }
 
 async function enterPresentation(mode: 'tab' | 'fullscreen' = 'tab') {
-  const trigger = document.querySelector('.present-trigger');
+  const trigger = document.querySelector('button[aria-label="More"]');
   if (!(trigger instanceof HTMLButtonElement)) throw new Error('present trigger not rendered');
   fireEvent.click(trigger);
   const menuItem = await screen.findByRole('menuitem', {
-    name: mode === 'tab' ? /In this tab|在当前标签页/i : /Fullscreen|全屏/i,
+    hidden: true, name: /Fullscreen preview|全屏预览/i,
   });
   fireEvent.click(menuItem);
   await waitFor(() => expect(document.querySelector('.present-overlay')).not.toBeNull());
@@ -109,6 +118,34 @@ function commentTarget(elementId: string, label = elementId) {
     style: {},
     selectionKind: 'element',
   };
+}
+
+async function openAnchoredComment(card: HTMLElement, frame: HTMLIFrameElement, comment: PreviewComment) {
+  const source = frame.contentWindow;
+  if (!source) throw new Error('comment preview iframe has no window');
+  const postMessage = vi.spyOn(source, 'postMessage');
+
+  fireEvent.click(card);
+  expect(screen.queryByTestId('comment-popover')).toBeNull();
+  const requestId = await waitFor(() => {
+    const request = postMessage.mock.calls.find(([message]) =>
+      message?.type === 'od:comment-focus' && message.elementId === comment.elementId,
+    )?.[0];
+    expect(request?.requestId).toBeTypeOf('string');
+    return request.requestId;
+  });
+
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      source,
+      data: {
+        ...commentTarget(comment.elementId, comment.label),
+        type: 'od:comment-focus-result',
+        requestId,
+      },
+    }));
+  });
+  return screen.getByTestId('comment-popover');
 }
 
 function savedComment(): PreviewComment {
@@ -159,6 +196,7 @@ function otherPageComment(): PreviewComment {
 
 beforeEach(() => {
   resetSharedCancellableGet();
+  vi.mocked(useAuth).mockReturnValue({ username: null, userInfo: null });
 });
 
 afterEach(() => {
@@ -168,28 +206,276 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
-  it('opens comment mode from the presentation overlay and switches URL-load HTML to the bridge-enabled srcdoc', async () => {
+  it('returns to the same large HTML URL document after focusing a saved comment', async () => {
+    const projectId = 'project-url-preview-comment-focus';
+    const comment = savedComment();
+    const file = { ...pageFile(), size: 3 * 1024 * 1024 };
+    installFetchMock(projectId, file, `<html><body>${comment.htmlHint}</body></html>`);
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={file}
+          onManualEditExitHandlerChange={() => {}} previewComments={[comment]} />
+      </Wrap>,
+    );
+
+    const urlFrame = await waitFor(() => {
+      const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+      expect(frame).toHaveAttribute('data-od-render-mode', 'url-load');
+      expect(frame.src).toContain('odPreviewBridge=selection');
+      return frame;
+    });
+    const url = urlFrame.src;
+    const urlWindow = urlFrame.contentWindow;
+    // Large raw documents skip bridge injection at the daemon.
+    fireEvent.load(urlFrame);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+
+    const fullBridgeFrame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    expect(fullBridgeFrame).toHaveAttribute('data-od-render-mode', 'srcdoc');
+    const card = await screen.findByTestId('comment-side-item');
+    const popover = await openAnchoredComment(card, fullBridgeFrame, comment);
+
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(fullBridgeFrame);
+    expect(card).toHaveAttribute('aria-current', 'true');
+    expect(popover).toHaveTextContent(comment.note);
+    const pin = screen.getByRole('button', { name: /open comment for/i });
+    expect(pin).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(pin);
+    expect(screen.queryByTestId('comment-popover')).toBeNull();
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(fullBridgeFrame);
+
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    expect(screen.getByTestId('artifact-preview-frame')).toBe(urlFrame);
+    expect(urlFrame.src).toBe(url);
+    expect(urlFrame.contentWindow).toBe(urlWindow);
+  });
+
+  it('uses the signed-in account avatar in the reply field when the workspace has no avatar', async () => {
+    const projectId = 'project-reply-account-avatar';
+    const accountAvatar = 'https://example.test/account-avatar.png';
+    vi.mocked(useAuth).mockReturnValue({
+      username: 'reviewer',
+      userInfo: { displayName: 'Reviewer', avatarUrl: accountAvatar },
+    });
+    installFetchMock(projectId);
+    const comment = savedComment();
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          liveHtml={PAGE_HTML} previewComments={[comment]} />
+      </Wrap>,
+    );
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    const card = await screen.findByTestId('comment-side-item');
+    await openAnchoredComment(card, screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame'), comment);
+    expect(screen.getByTestId('comment-popover-reply-bar').querySelector('img')).toHaveAttribute('src', accountAvatar);
+  });
+
+  it('resizes the docked comment panel and remembers the width after reopening it', () => {
+    const projectId = 'project-comment-dock-resize';
+    const storageKey = `open-design:comment-dock-width:${projectId}`;
+    installFetchMock(projectId);
+    let viewportWidth = 900;
+    const getRect = Element.prototype.getBoundingClientRect;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.classList.contains('viewer-body')
+        ? new DOMRect(0, 0, viewportWidth, 700)
+        : getRect.call(this);
+    });
+    try {
+      render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} liveHtml={PAGE_HTML} /></Wrap>);
+      const toggle = screen.getByTestId('chrome-comment-panel-toggle');
+      fireEvent.click(toggle);
+
+      const resizeHandle = () => screen.getByRole('separator', { name: 'Resize comments panel' });
+      const layout = screen.getByTestId('comment-preview-layout');
+      const activeFrame = screen.getByTestId('artifact-preview-frame');
+      const handle = resizeHandle();
+      const pointer = (type: string, clientX: number) => {
+        fireEvent(handle, Object.assign(
+          new MouseEvent(type, { bubbles: true, cancelable: true, clientX }),
+          { pointerId: 1 },
+        ));
+      };
+      const capturePointer = vi.fn();
+      handle.setPointerCapture = capturePointer;
+
+      expect(handle).toHaveAttribute('aria-valuenow', '320');
+      expect(handle).toHaveAttribute('aria-valuemax', '620');
+      pointer('pointerdown', 580);
+      expect(capturePointer).toHaveBeenCalledWith(1);
+      vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+      try {
+        pointer('pointermove', 440);
+        act(() => vi.advanceTimersToNextFrame());
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(handle).toHaveAttribute('aria-valuenow', '460');
+      expect(layout.style.getPropertyValue('--comment-side-dock-width')).toBe('460px');
+      expect(screen.getByTestId('artifact-preview-frame')).toBe(activeFrame);
+      pointer('pointercancel', 440);
+      expect(handle).toHaveAttribute('aria-valuenow', '320');
+
+      pointer('pointerdown', 580);
+      pointer('pointerup', 440);
+      fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+      expect(handle).toHaveAttribute('aria-valuenow', '476');
+      fireEvent.click(toggle);
+      fireEvent.click(toggle);
+      expect(resizeHandle()).toHaveAttribute('aria-valuenow', '476');
+
+      viewportWidth = 575;
+      fireEvent(window, new Event('resize'));
+      expect(layout).toHaveClass('comment-preview-layer-side-dock-stacked');
+      expect(screen.queryByRole('separator')).toBeNull();
+      viewportWidth = 900;
+      fireEvent(window, new Event('resize'));
+      expect(resizeHandle()).toHaveAttribute('aria-valuenow', '476');
+    } finally {
+      window.sessionStorage.removeItem(storageKey);
+    }
+  });
+
+  it.each([
+    { role: 'read-only author', isOwner: false, writer: false, ownsComment: true },
+    { role: 'member with file write access', isOwner: false, writer: true, ownsComment: false },
+    { role: 'conversation owner', isOwner: true, writer: true, ownsComment: false },
+  ])('shares comment action permissions across the sidebar and popover for a $role', async ({ isOwner, writer, ownsComment }) => {
+    const projectId = 'project-comment-action-permissions';
+    installFetchMock(projectId);
+    const comment = {
+      ...savedComment(),
+      authorMemberId: ownsComment ? WORKSPACE_CONTEXT.workspaceMemberId : 'other-member',
+    };
+    const removeComment = vi.fn(async () => true);
+    const changeStatus = vi.fn();
+    render(
+      <Wrap collab={{
+        enabled: true,
+        member: { memberId: WORKSPACE_CONTEXT.workspaceMemberId!, role: 'member' },
+        isOwner,
+        viewerOnly: !writer,
+        writerAuthority: writer ? 'allowed' : 'denied',
+      }}>
+        <FileViewer
+          projectId={projectId}
+          projectKind="prototype"
+          file={pageFile()}
+          previewComments={[comment]}
+          viewerOnly={!writer}
+          onRemovePreviewComment={removeComment}
+          onChangeCommentStatus={changeStatus}
+        />
+      </Wrap>,
+    );
+
+    fireEvent.click(await screen.findByTestId('chrome-comment-panel-toggle'));
+    const card = await screen.findByTestId('comment-side-item');
+    const sidebarResolve = within(card).queryByRole('button', { name: 'Mark as resolved' });
+    const sidebarDelete = within(card).queryByRole('button', { name: 'Delete comment' });
+    const frame = screen.getByTestId<HTMLIFrameElement>('artifact-preview-frame');
+    const popover = await openAnchoredComment(card, frame, comment);
+    const popoverResolve = within(popover).queryByRole('button', { name: 'Mark as resolved' });
+    const popoverDelete = within(popover).queryByTestId('comment-popover-delete');
+
+    const canManage = isOwner || ownsComment;
+    expect(Boolean(sidebarResolve)).toBe(canManage);
+    expect(Boolean(sidebarDelete)).toBe(ownsComment);
+    expect(Boolean(popoverResolve)).toBe(canManage);
+    expect(Boolean(popoverDelete)).toBe(ownsComment);
+    expect(Boolean(within(popover).queryByTestId('comment-popover-edit'))).toBe(ownsComment);
+    expect(within(popover).getByTestId('comment-popover-reply-bar')).toBeInTheDocument();
+    if (!canManage) return;
+
+    fireEvent.click(sidebarResolve!);
+    fireEvent.click(popoverResolve!);
+    expect(changeStatus.mock.calls).toEqual([[comment.id, 'resolved'], [comment.id, 'resolved']]);
+
+    if (!ownsComment) return;
+    fireEvent.click(sidebarDelete!);
+    await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(comment.id));
+  });
+
+  it('only offers deletion on the viewer’s own reply inside the presentation overlay', async () => {
+    const projectId = 'project-presentation-reply-deletion';
+    installFetchMock(projectId);
+    const comment = savedComment();
+    const reply = {
+      ...replyComment({
+        id: 'other-author-reply',
+        note: 'My review feedback',
+        authorDisplayName: 'Collaborator',
+        authorAvatarUrl: '',
+        createdAt: 20,
+      }),
+      authorMemberId: 'other-member',
+    };
+    const ownReply = {
+      ...reply,
+      id: 'own-reply',
+      note: 'My reply',
+      authorMemberId: WORKSPACE_CONTEXT.workspaceMemberId,
+    };
+    const removeComment = vi.fn(async () => true);
+    render(
+      <Wrap collab={{ enabled: true, isOwner: true }}>
+        <FileViewer
+          projectId={projectId}
+          projectKind="prototype"
+          file={pageFile()}
+          previewComments={[comment, reply, ownReply]}
+          onRemovePreviewComment={removeComment}
+        />
+      </Wrap>,
+    );
+
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
+    await enterPresentation();
+    fireEvent.click(screen.getByTestId('present-comment-toggle'));
+    const card = await screen.findByTestId('comment-side-item');
+    const popover = await openAnchoredComment(card, presentationFrame(), comment);
+    expect(overlay()).toContainElement(popover);
+    const [otherReplyItem, ownReplyItem] = within(popover).getAllByTestId('comment-popover-reply-item');
+    expect(within(otherReplyItem!).queryByRole('button', { name: 'Delete reply' })).toBeNull();
+    fireEvent.click(within(ownReplyItem!).getByRole('button', { name: 'Delete reply' }));
+    await waitFor(() => expect(removeComment).toHaveBeenCalledExactlyOnceWith(ownReply.id));
+  });
+
+  it.each([0, 1])('shares the toolbar comment icon and count (%i), opens comment mode and switches URL-load HTML to bridge-enabled srcdoc', async (count) => {
     const projectId = 'project-presentation-comments-render-mode';
     installFetchMock(projectId);
 
     render(
       <Wrap>
-        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} />
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+          previewComments={count === 0 ? [] : [
+            savedComment(), otherPageComment(), { ...savedComment(), id: 'resolved', status: 'resolved' }, replyComment({
+            id: 'reply-count', note: 'Reply is not counted', createdAt: 20,
+            authorDisplayName: 'Reply author', authorAvatarUrl: '',
+          })]} />
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
 
     const buttons = overlay().querySelectorAll('button');
     expect(buttons[0]).toHaveClass('present-exit-btn');
     expect(buttons[1]).toHaveClass('present-comment-toggle');
+    expect(buttons[0]).toHaveAttribute('data-preview-overlay-button');
+    expect(buttons[1]).toHaveAttribute('data-preview-overlay-button');
     expect(presentationFrame()).toHaveAttribute('data-od-render-mode', 'url-load');
     const commentToggle = screen.getByTestId('present-comment-toggle');
-    expect(commentToggle.querySelector('svg.od-icon path')).toHaveAttribute(
+    expect(commentToggle.querySelector('svg path')).toHaveAttribute(
       'd',
-      REMIX_ICON_PATHS['chat-1-line'],
+      REMIX_ICON_PATHS['question-answer-line'],
     );
+    const toolbarCommentToggle = screen.getByTestId('chrome-comment-panel-toggle');
+    expect(commentToggle.textContent).toBe(count > 0 ? String(count) : '');
+    expect(commentToggle.textContent).toBe(toolbarCommentToggle.textContent);
+    expect(commentToggle.getAttribute('aria-label')).toBe(toolbarCommentToggle.getAttribute('aria-label'));
+    expect(commentToggle).toHaveAttribute('title', 'Open comments');
 
     fireEvent.click(commentToggle);
 
@@ -198,6 +484,7 @@ describe('FileViewer presentation comments', () => {
       expect(document.querySelector('.present-overlay [data-testid="comment-side-dock"]')).not.toBeNull();
     });
     expect(commentToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(commentToggle).toHaveAttribute('title', 'Close comments');
 
     const postMessage = vi.spyOn(presentationFrame().contentWindow!, 'postMessage');
     fireEvent.load(presentationFrame());
@@ -216,9 +503,37 @@ describe('FileViewer presentation comments', () => {
     expect(commentToggle).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('keeps an unsent comment draft across presentation comment toggles', async () => {
+    const projectId = 'project-presentation-comment-draft';
+    installFetchMock(projectId);
+    render(
+      <Wrap>
+        <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} />
+      </Wrap>,
+    );
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
+    await enterPresentation();
+    const toggle = screen.getByTestId('present-comment-toggle');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(presentationFrame()).toHaveAttribute('data-od-render-mode', 'srcdoc'));
+    window.dispatchEvent(new MessageEvent('message', {
+      source: presentationFrame().contentWindow,
+      data: commentTarget('hero', 'Hero'),
+    }));
+    fireEvent.change(await screen.findByTestId('comment-popover-input'), {
+      target: { value: 'Continue this draft' },
+    });
+
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('comment-popover-input')).toBeNull();
+    expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(toggle);
+    expect(await screen.findByTestId('comment-popover-input')).toHaveValue('Continue this draft');
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it.each([
     ['in-tab', 'tab'],
-    ['fullscreen', 'fullscreen'],
   ] as const)(
     'renders %s presentation targets, locks current-page filtering, and ignores competing messages from the background preview',
     async (_modeName, mode) => {
@@ -260,7 +575,7 @@ describe('FileViewer presentation comments', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation(mode);
     fireEvent.click(screen.getByTestId('present-comment-toggle'));
 
@@ -287,10 +602,8 @@ describe('FileViewer presentation comments', () => {
     expect(overlay().contains(dock)).toBe(true);
     const inlineReply = dock.querySelector('.comment-card-user-inline');
     expect(inlineReply).not.toBeNull();
-    const inlineReplyAvatar = inlineReply?.querySelector('.avatar');
-    expect(inlineReplyAvatar).not.toBeNull();
-    expect(inlineReplyAvatar?.querySelector('img')).toHaveAttribute('src', 'https://example.test/latest.png');
-    expect(inlineReplyAvatar?.textContent).toContain('L');
+    expect(inlineReply).toHaveTextContent('3 replies');
+    expect(inlineReply?.querySelector('.avatar')).toBeNull();
     expect(within(dock).queryByText('Hidden other page comment')).toBeNull();
     expect(dock.querySelectorAll('[data-testid="comment-side-item"]')).toHaveLength(1);
     expect(dock.querySelector('.comment-side-unresolved-count')).toHaveTextContent('1 unresolved');
@@ -342,12 +655,12 @@ describe('FileViewer presentation comments', () => {
       </Wrap>,
     );
 
-    await waitFor(() => expect(document.querySelector('.present-trigger')).not.toBeNull());
+    await waitFor(() => expect(document.querySelector('button[aria-label="More"]')).not.toBeNull());
     await enterPresentation();
     fireEvent.click(screen.getByTestId('present-comment-toggle'));
     await waitFor(() => expect(screen.getByTestId('comment-side-dock')).toBeTruthy());
 
-    const exit = within(overlay()).getAllByRole('button')[0]!;
+    const exit = within(overlay()).getByRole('button', { name: 'Exit presentation' });
     fireEvent.click(exit);
 
     await waitFor(() => {

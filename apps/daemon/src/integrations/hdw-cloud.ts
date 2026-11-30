@@ -1,3 +1,4 @@
+import type { WorkspaceOverviewFileMove } from '@open-design/contracts';
 import { hdwSessionHeaders, type HdwSession } from '../http/hdw-session.js';
 import { readSsoConfigFile } from '../http/hik_logins/hicoo.js';
 // hdw cloud HTTP client — the transport layer for the hdw ResourceHub service.
@@ -189,6 +190,7 @@ export function createHdwCloudClient(options: HdwCloudClientOptions = {}) {
         ref?: string;
         ownerMemberId?: string;
         scope?: string;
+        updateOnly?: boolean;
       },
     ): Promise<HdwPublishResult> {
       const { payload } = await request<HdwPublishResult>(
@@ -257,7 +259,9 @@ export function createHdwCloudClient(options: HdwCloudClientOptions = {}) {
     /** Upload a single blob by digest (raw body). */
     async uploadBlob(workspaceId: string, digest: string, data: Buffer): Promise<void> {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), timeoutMs);
+      // Large blobs get one extra second per MiB; explicit caller timeouts stay authoritative.
+      const uploadTimeoutMs = options.timeoutMs ?? timeoutMs + Math.ceil(data.byteLength / (1024 * 1024)) * 1000;
+      const timeout = setTimeout(() => controller.abort(), uploadTimeoutMs);
       try {
       const response = await fetchImpl(
         new URL(
@@ -518,6 +522,7 @@ export interface HdwManifestEntry {
 
 export interface HdwManifest {
   entries: HdwManifestEntry[];
+  overviewFileMoves?: WorkspaceOverviewFileMove[];
 }
 
 export interface HdwPublishResult {
@@ -539,6 +544,8 @@ export interface HdwPullResult {
 }
 
 export interface HdwResourceRecord {
+  previousHomeWorkspaceId?: string;
+  previousOwnerMemberId?: string;
   id: string;
   kind: string;
   ownerMemberId: string;

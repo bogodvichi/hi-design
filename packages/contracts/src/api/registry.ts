@@ -18,6 +18,9 @@ export interface AgentModelOption {
   inputPriceUsdPerMillion?: number;
   /** USD price per 1M output tokens when reported by the provider/catalog. */
   outputPriceUsdPerMillion?: number;
+  /** Model-advertised context and output capacities, in tokens. */
+  contextWindow?: number;
+  maxOutputTokens?: number;
   /** Provider/catalog-owned model picker metadata. */
   metadata?: ModelMetadata;
   /** Raw Codex `additional_speed_tiers` values, when the CLI catalog exposes them. */
@@ -246,6 +249,8 @@ export interface SkillSummary {
   workspaceId?: string;
   /** Cloud source binding used to refresh installation state without reloading the catalog. */
   cloudResourceId?: string;
+  /** Published version currently materialized on this device, when known. */
+  installedCloudVersionId?: string;
 }
 
 // Body shape for POST /api/skills/import. The daemon turns this into a

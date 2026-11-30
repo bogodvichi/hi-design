@@ -1,8 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { Button } from '@open-design/components';
 import { useAuth } from './auth/LoginGate';
+import { configForExecution, migrateLegacyModelConnections, preserveModelSwitchRollbackConfig, refreshModelConnections, useModelConnections } from './state/model-connections';
+import type { ConversationExecutionSelection } from '@open-design/contracts';
 import { applyLanzAccountConfig, scopeLanzAccountConfig } from './state/lanz-account';
 import { reportAgentDetectDiagnostics } from './analytics/agent-detect';
 import { useAnalytics } from './analytics/provider';
@@ -49,6 +51,7 @@ import { Toast } from './components/Toast';
 import { notifyToast } from './components/toast-context';
 import { userFacingError } from './utils/userFacingError';
 import { CenteredLoader } from './components/Loading';
+import appStyles from './App.module.css';
 import type {
   ProjectRenameFenceToken,
   ProjectNameAuthorityResolution,
@@ -77,6 +80,7 @@ import {
   IframeKeepAliveProvider,
   useIframeKeepAlivePool,
 } from './components/IframeKeepAlivePool';
+import { PUBLISHED_READONLY_PREVIEW_KEY } from './components/published-readonly-preview';
 import type { SettingsSection, SettingsHighlight } from './components/SettingsDialog';
 import { switchApiProtocolConfig, updateCurrentApiProtocolConfig } from './state/apiProtocolConfig';
 import { PrivacyConsentModal } from './components/PrivacyConsentModal';
@@ -121,6 +125,7 @@ import {
   currentWorkspaceAccountGeneration,
   notifyTeamProjectsChanged,
   notifyWorkspaceContextRefresh,
+  readCachedBoundProjectWorkspaceContext,
   readWorkspaceDirectoryForCurrentGeneration,
   resolveBoundProjectWorkspaceContext,
   resolveCurrentWorkspaceContextReadWitness,
@@ -129,20 +134,26 @@ import {
   workspaceIdentityCacheKey,
   workspaceResourceReadContext,
 } from './collab/useWorkspaceContext';
+import { invalidateHtmlSourceSnapshotProject } from './components/html-source-snapshot-cache';
+import { useProjectRouteWorkspaceContext } from './collab/useProjectRouteWorkspaceContext';
 import {
-  projectResourceReadsCanStart,
-  useProjectRouteWorkspaceContext,
-} from './collab/useProjectRouteWorkspaceContext';
+  fetchProjectWorkspaceScope,
+  projectWorkspaceContext,
+  ProjectWorkspaceScopeFetchError,
+} from './collab/useProjectWorkspaceScope';
 import { resolvePlanTier } from './collab/team-plan';
 import { deriveTabIdentityScope, UNSET_ACCOUNT_BUCKET } from './collab/tab-scope';
 import { CommunityView } from './components/CommunityView';
 import { COMMUNITY_UI_VISIBLE } from './features/communityUi';
 import { seedHomeComposerPrompt } from './components/HomeView';
+import { materializeLibraryReferences } from './components/workspace-library-api';
+import { queueLibraryAttachments } from './components/workspace-library-handoff';
+import type { PendingLibraryFiles } from './components/workspace-library-model';
 import {
   createPluginUseHandoff,
   stashHomePromptHandoff,
 } from './components/home-hero/plugin-authoring';
-import { navigate, useRoute, type Route } from './router';
+import { navigate, parseRoute, useRoute, type Route } from './router';
 import {
   fetchDaemonConfig,
   DEFAULT_CONFIG,
@@ -203,6 +214,7 @@ import {
 } from './state/projects';
 import { useModalWindowDragGuard } from './hooks/useModalWindowDragGuard';
 import { resumeThumbnailLoads, suspendThumbnailLoads } from './lib/thumbnail-load-gate';
+import { notifyProjectDeleted } from './lib/project-events';
 import {
   recordRecentlyOpenedProject,
   recentlyOpenedSharedWithMeWorkspaceId,
@@ -248,6 +260,7 @@ type AppCreateProjectInput = Omit<CreateInput, 'metadata'> & {
   amrGatePrecheckWitness?: AmrBalanceGateScope;
   requestId?: string;
   pendingFiles?: File[];
+  pendingLibraryFiles?: PendingLibraryFiles;
   userWorkingDirToken?: string;
   linkedDirs?: string[] | null;
   onboardingEntry?: OnboardingEntry;
@@ -412,6 +425,7 @@ function clearStaleAmrModelChoiceOnProfileChange(
 export function resetExecutionConfigAfterSignOut(config: AppConfig): AppConfig {
   return {
     ...config,
+    executionSelection: undefined,
     onboardingCompleted: true,
     mode: DEFAULT_CONFIG.mode,
     agentId: null,
@@ -781,6 +795,20 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface RouteProjectSnapshot {
+  project: Project;
+  accountGeneration: number;
+  capturedAfterListGeneration: number;
+  workspaceScope?: ProjectWorkspaceScope;
+  resolvedDir?: string | null;
+  folderId?: string | null;
+  workspaceContext?: WorkspaceCollabContext;
+  awaitingFirstMaterialization?: boolean;
+  restoredTabContext?: WorkspaceCollabContext;
+}
+
+const MAX_RECENT_PROJECT_TAB_SNAPSHOTS = 5;
+
 export type DeepLinkedProjectResolution =
   | { kind: 'found'; project: Project }
   // The hub confirmed team membership at least once during the retry window:
@@ -955,6 +983,7 @@ export function App() {
 }
 
 function AppInner() {
+  const modelConnections = useModelConnections();
   const { username, lanzAccount } = useAuth();
   const { t } = useI18n();
   const iframeKeepAlivePool = useIframeKeepAlivePool();
@@ -1103,6 +1132,7 @@ function AppInner() {
   const [deepLinkResolutionFailure, setDeepLinkResolutionFailure] = useState<{
     projectId: string;
     failure: 'missing' | 'materialization-failed' | 'access-revoked';
+    restoredTab?: boolean;
   } | null>(null);
   const [deepLinkRetryRevision, setDeepLinkRetryRevision] = useState(0);
   const [settingsWelcome, setSettingsWelcome] = useState(false);
@@ -1152,6 +1182,7 @@ function AppInner() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [pendingProjectCreation, setPendingProjectCreation] =
     useState<PendingProjectCreation | null>(null);
+  const newTaskChatEntryRef = useRef<string | null>(null);
   const [appliedProjectListWitness, setAppliedProjectListWitness] = useState<{
     scopeKey: string;
     generation: number;
@@ -1173,7 +1204,8 @@ function AppInner() {
           || previous.customInstructions !== project.customInstructions
         )
       ) {
-        iframeKeepAlivePool.evictProject(project.id, { includeActive: true });
+        iframeKeepAlivePool.evictMatching(entry => entry.projectId === project.id
+          && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
       }
     }
   }, [iframeKeepAlivePool, projects]);
@@ -1398,6 +1430,9 @@ function AppInner() {
     saveConfig(next);
     setConfig(next);
   }, [daemonConfigLoaded, username, lanzAccount]);
+  useEffect(() => {
+    if (daemonConfigLoaded) void refreshModelConnections().catch(() => {});
+  }, [daemonConfigLoaded, username]);
   // True only when GET /api/app-config returned a real config object. Gates
   // features that need to know the daemon-backed config has actually landed
   // rather than treating a failed/null fetch as "no preference yet".
@@ -1414,6 +1449,13 @@ function AppInner() {
   const route = useRoute();
   const routeRef = useRef(route);
   routeRef.current = route;
+  const layoutRouteProjectId = route.kind === 'project' ? route.projectId : null;
+  useEffect(() => {
+    // This hint belongs to the first creation visit, not later task opens.
+    if (newTaskChatEntryRef.current !== layoutRouteProjectId) {
+      newTaskChatEntryRef.current = null;
+    }
+  }, [layoutRouteProjectId]);
   const projectReturnRouteRef = useRef<Route>(
     route.kind === 'project' ? { kind: 'home', view: 'home' } : route,
   );
@@ -1429,7 +1471,9 @@ function AppInner() {
       && previousRoute.kind !== 'external'
       && !(previousRoute.kind === 'home' && previousRoute.view === 'settings')
     ) {
-      projectReturnRouteRef.current = previousRoute;
+      projectReturnRouteRef.current = previousRoute.kind === 'new-task'
+        ? parseRoute(previousRoute.sourcePath)
+        : previousRoute;
     }
     previousRouteForProjectReturnRef.current = route;
   }, [route]);
@@ -1445,6 +1489,7 @@ function AppInner() {
     entryKeepAliveMountedRef.current = false;
   }
   const settingsReturnTargetRef = useRef<SettingsReturnTarget | null>(null);
+  const settingsTabsRightInsetRef = useRef('');
   const workspaceProjectView = workspaceProjectListViewForRoute(route);
   // Read-only mirror for the boot effect. The boot pass needs to know which
   // project list to seed, but it must NOT restart when that answer changes:
@@ -2137,9 +2182,10 @@ function AppInner() {
   // context. This runs at the app level (not just inside EntryShell) so it
   // also fires for non-home routes like /community — the context switches
   // underneath, but the route itself never changes.
-  const routeTeamId = route.kind === 'home' ? route.teamId : undefined;
+  const workspaceRoute = route.kind === 'new-task' ? parseRoute(route.sourcePath) : route;
+  const routeTeamId = workspaceRoute.kind === 'home' ? workspaceRoute.teamId : undefined;
   const isTeamRoute =
-    route.kind === 'home' && (route.view === 'team-space' || route.view === 'team-folder');
+    workspaceRoute.kind === 'home' && (workspaceRoute.view === 'team-space' || workspaceRoute.view === 'team-folder');
   // Track whether the folder-context stash (set by the team "New Project"
   // button) still names a team workspace. While it does, the workspace
   // context must stay on the team so the project is created and run under
@@ -2175,7 +2221,7 @@ function AppInner() {
     // stash still names a team workspace (team "New Project" flow).
     // Once the stash is cleared, the effect re-runs via the state
     // dependency and reverts to the default workspace.
-    if (!isTeamRoute && folderContextWorkspaceId) return;
+    if (!isTeamRoute && folderContextWorkspaceId && route.kind !== 'new-task') return;
     void (async () => {
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
@@ -2204,7 +2250,7 @@ function AppInner() {
       }
     })();
     return () => { cancelled = true; };
-  }, [isTeamRoute, routeTeamId, folderContextWorkspaceId]);
+  }, [isTeamRoute, routeTeamId, folderContextWorkspaceId, route.kind]);
 
   // Bootstrap — detect daemon, then fan out independent fetches so each
   // entry-view tab can render the moment its own data lands. Earlier this
@@ -2772,9 +2818,38 @@ function AppInner() {
     [],
   );
 
+  const connectionMigrationStarted = useRef(false);
+  useEffect(() => {
+    if (!daemonConfigLoaded || !modelConnections.length || connectionMigrationStarted.current) return;
+    connectionMigrationStarted.current = true;
+    void migrateLegacyModelConnections(latestPersistedConfigRef.current).catch(error => { connectionMigrationStarted.current = false; console.error(error); });
+  }, [daemonConfigLoaded, modelConnections]);
+  const defaultExecutionSelectionOrder = useRef({ requested: 0, saved: 0 });
+  const handleDefaultExecutionSelectionChange = useCallback((
+    selection: ConversationExecutionSelection,
+    conversationSaved?: Promise<boolean>,
+  ) => {
+    const order = defaultExecutionSelectionOrder.current;
+    const request = ++order.requested;
+    const accountGeneration = currentWorkspaceAccountGeneration();
+    const remember = () => {
+      if (request <= order.saved || accountGeneration !== currentWorkspaceAccountGeneration()) return;
+      preserveModelSwitchRollbackConfig();
+      const next = configForExecution(latestPersistedConfigRef.current, selection, modelConnections);
+      latestPersistedConfigRef.current = next;
+      saveConfig(next);
+      order.saved = request;
+      setConfig(next);
+    };
+    if (conversationSaved) {
+      void conversationSaved.then((saved) => { if (saved) remember(); });
+    } else {
+      remember();
+    }
+  }, [modelConnections]);
   const handleModeChange = useCallback(
     (mode: AppConfig['mode']) => {
-      const next = { ...latestPersistedConfigRef.current, mode };
+      const next = { ...latestPersistedConfigRef.current, executionSelection: undefined, mode };
       latestPersistedConfigRef.current = next;
       saveConfig(next);
       setConfig(next);
@@ -2784,7 +2859,7 @@ function AppInner() {
 
   const handleAgentChange = useCallback(
     (agentId: string) => {
-      const next = { ...latestPersistedConfigRef.current, agentId };
+      const next = { ...latestPersistedConfigRef.current, executionSelection: undefined, agentId };
       latestPersistedConfigRef.current = next;
       saveConfig(next);
       void syncConfigToDaemon(next);
@@ -3004,6 +3079,7 @@ function AppInner() {
               : {}),
           };
           rememberLocalProject(optimisticProjectId);
+          newTaskChatEntryRef.current = optimisticProjectId;
           flushSync(() => {
             setPendingProjectCreation({
               projectId: optimisticProjectId!,
@@ -3228,6 +3304,28 @@ function AppInner() {
               : {}),
           });
         }
+        let libraryAttachmentError: string | null = null;
+        const libraryFiles = input.pendingLibraryFiles;
+        if (!workingDirHandoffFailed && libraryFiles?.items.length) {
+          try {
+            if (!createWorkspaceContext
+              || createWorkspaceContext.workspaceId !== libraryFiles.workspaceId
+              || project.workspaceId !== libraryFiles.workspaceId) {
+              throw new Error('WORKSPACE_MISMATCH');
+            }
+            const referenced = await materializeLibraryReferences(createWorkspaceContext, project.id, libraryFiles.items);
+            firstMessageAttachments = [...firstMessageAttachments, ...referenced.attachments];
+            if (referenced.failed.length) {
+              libraryAttachmentError = `${t('workspaceLibrary.requestFailed')} ${referenced.failed.join('、')}`;
+            }
+          } catch {
+            libraryAttachmentError = t('workspaceLibrary.requestFailed');
+          }
+          if (libraryAttachmentError) {
+            queueLibraryAttachments(project.id, result.conversationId, firstMessageAttachments);
+            setProjectCreateError(libraryAttachmentError);
+          }
+        }
         trackProjectCreateResult(
           analytics.track,
           {
@@ -3250,6 +3348,7 @@ function AppInner() {
         // reload after the run has started does not refire.
         if (
           !workingDirHandoffFailed &&
+          !libraryAttachmentError &&
           input.autoSendFirstMessage &&
           (derivedPendingPrompt !== undefined || firstMessageAttachments.length > 0)
         ) {
@@ -3353,6 +3452,7 @@ function AppInner() {
       // backed out while creation finished, reopening the project would steal
       // focus. Non-optimistic creation paths retain the existing navigation.
      if (!optimisticProjectId) {
+       newTaskChatEntryRef.current = project.id;
        openWorkspaceTab(projectRoute);
        navigate(projectRoute);
      }
@@ -3361,7 +3461,7 @@ function AppInner() {
       recordRecentlyOpenedProject(project);
      return true;
    },
-   [analytics.track, clearLocalProject, rememberLocalProject],
+   [analytics.track, clearLocalProject, rememberLocalProject, t],
  );
 
  const resolveSourceProjectWorkspaceContext = useCallback(async (
@@ -4279,6 +4379,7 @@ if (fetchedProject) {
     if (route.kind === 'project' && route.projectId === id) {
       navigate({ kind: 'home', view: 'home' });
     }
+    notifyProjectDeleted(id);
     return true;
   }, [clearLocalProject, iframeKeepAlivePool, route]);
 
@@ -4460,7 +4561,8 @@ if (fetchedProject) {
     navigate(returnRoute, {
       onCommit: () => {
         if (!currentProjectId) return;
-        iframeKeepAlivePool.evictProject(currentProjectId, { includeActive: true });
+        iframeKeepAlivePool.evictMatching(entry => entry.projectId === currentProjectId
+          && !entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY), { includeActive: true });
       },
     });
   }, [iframeKeepAlivePool, route]);
@@ -4612,6 +4714,7 @@ if (fetchedProject) {
       void fetchDesignTemplates().then((list) => setDesignTemplates(list));
       iframeKeepAlivePool.evictMatching(
         (entry) => {
+          if (entry.fileName.includes(PUBLISHED_READONLY_PREVIEW_KEY)) return false;
           const proj = projectsRef.current.find((p) => p.id === entry.projectId);
           if (!proj) return false;
           if (affectedSkillId) return proj.skillId === affectedSkillId;
@@ -4655,16 +4758,55 @@ if (fetchedProject) {
   // project is not ambient: retain its persisted row independently so that
   // clearing/replacing the Home catalog cannot tear down ProjectView, lose the
   // exact A authority, or reinterpret the same route under B.
-  const routeProjectSnapshotRef = useRef<{
-    project: Project;
-    accountGeneration: number;
-    capturedAfterListGeneration: number;
-    workspaceScope?: ProjectWorkspaceScope;
-    resolvedDir?: string | null;
-    folderId?: string | null;
-    workspaceContext?: WorkspaceCollabContext;
-    awaitingFirstMaterialization?: boolean;
-  } | null>(null);
+  const routeProjectSnapshotRef = useRef<RouteProjectSnapshot | null>(null);
+  const recentProjectTabSnapshotsRef = useRef(new Map<string, RouteProjectSnapshot>());
+  const departingProjectTabRef = useRef<RouteProjectSnapshot | null>(null);
+  const shouldRetainTaskPreview = useCallback((projectId: string) => {
+    const departing = departingProjectTabRef.current;
+    if (departing?.project.id !== projectId) return false;
+    departingProjectTabRef.current = null;
+    return departing.accountGeneration === currentWorkspaceAccountGeneration();
+  }, []);
+  const restoreProjectTab = useCallback((projectId: string) => {
+    const previousRoute = routeRef.current;
+    const departing = previousRoute.kind === 'project' && previousRoute.projectId !== projectId
+      ? recentProjectTabSnapshotsRef.current.get(previousRoute.projectId)
+      : undefined;
+    departingProjectTabRef.current = departing?.workspaceContext
+      && workspaceIdentityCacheKey(departing.workspaceContext)
+        === workspaceIdentityCacheKey(projectRouteWorkspaceContextRef.current)
+      ? departing : null;
+
+    const saved = recentProjectTabSnapshotsRef.current.get(projectId);
+    if (
+      !saved?.workspaceContext
+      || saved.accountGeneration !== currentWorkspaceAccountGeneration()
+      || workspaceContextStateRef.current.identityChangePending
+      || locallyDeletedProjectIdsRef.current.has(projectId)
+    ) return;
+    const { workspaceId } = saved.workspaceContext;
+    const listedProject = projectsRef.current.find((project) => project.id === projectId);
+    if (listedProject && listedProject.workspaceId !== workspaceId) return;
+    const ambient = workspaceContextRef.current;
+    const context = ambient?.workspaceId === workspaceId
+      ? ambient
+      : readCachedBoundProjectWorkspaceContext(workspaceId);
+    if (
+      !context
+      || context.workspaceMemberId !== saved.workspaceContext.workspaceMemberId
+      || context.memberStatus !== 'active'
+      || context.lifecycleState === 'deleted'
+      || context.role === 'guest'
+    ) return;
+    // Keep the row and file position visible while independently rechecking the
+    // workspace binding. Historical scopes must not short-circuit that check.
+    routeProjectSnapshotRef.current = {
+      ...saved,
+      workspaceScope: undefined,
+      workspaceContext: undefined,
+      restoredTabContext: context,
+    };
+  }, []);
   const [, setRouteProjectSnapshotRevision] = useState(0);
   const activeAccountGeneration = currentWorkspaceAccountGeneration();
   let loadedActiveProject: Project | null = null;
@@ -4701,6 +4843,9 @@ if (fetchedProject) {
           : exactOpeningContext
             ? { workspaceContext: exactOpeningContext }
             : {}),
+        ...(preservesBootstrapWitness && previous.restoredTabContext
+          ? { restoredTabContext: previous.restoredTabContext }
+          : {}),
         ...((preservesBootstrapWitness && previous.awaitingFirstMaterialization)
           || listedProject.metadata?.sharedProjectPlaceholderAt != null
           ? { awaitingFirstMaterialization: true }
@@ -4720,6 +4865,7 @@ if (fetchedProject) {
           === routeProjectSnapshotRef.current.project.workspaceId
       )
     ) {
+      recentProjectTabSnapshotsRef.current.delete(route.projectId);
       routeProjectSnapshotRef.current = null;
     }
     loadedActiveProject =
@@ -4748,9 +4894,104 @@ if (fetchedProject) {
   // start from two headerless 400 waves plus a scoped retry into one scoped
   // wave. Unbound local projects still mount as soon as their real row lands.
   const activeProject = loadedActiveProject;
+  const restoredTabContext = routeProjectSnapshotRef.current?.restoredTabContext;
   const activeProjectWorkspaceContext = activeProject
     ? projectRouteWorkspaceContext.context
+      ?? (projectRouteWorkspaceContext.loading || projectRouteWorkspaceContext.failure === 'unavailable'
+        ? restoredTabContext ?? null
+        : null)
     : null;
+  // A list-created snapshot can precede its exact route identity. Retain that
+  // verified identity so later mutations can update the snapshot even after
+  // the ambient workspace list has switched away from this open project.
+  const routeSnapshot = routeProjectSnapshotRef.current;
+  if (
+    projectRouteWorkspaceContext.context
+    && routeSnapshot
+    && routeSnapshot.project.id === activeProject?.id
+    && routeSnapshot.accountGeneration === activeAccountGeneration
+    && routeSnapshot.project.workspaceId === projectRouteWorkspaceContext.context.workspaceId
+  ) {
+    routeProjectSnapshotRef.current = {
+      ...routeSnapshot,
+      workspaceContext: projectRouteWorkspaceContext.context,
+    };
+  }
+  const routeProjectId = route.kind === 'project' ? route.projectId : null;
+  const activeRouteProjectId = activeProject?.id;
+  const activeProjectRouteFailure = deepLinkResolutionFailure?.projectId === routeProjectId
+    ? deepLinkResolutionFailure?.failure
+    : undefined;
+  const activeProjectAccessRevoked = activeProjectRouteFailure === 'access-revoked';
+  useEffect(() => {
+    setDeepLinkResolutionFailure((current) =>
+      current?.restoredTab && current.projectId !== routeProjectId ? null : current,
+    );
+  }, [routeProjectId]);
+  useEffect(() => {
+    if (!activeRouteProjectId || !restoredTabContext) return;
+    const controller = new AbortController();
+    const discardRestoredTask = () => {
+      if (
+        controller.signal.aborted
+        || currentWorkspaceAccountGeneration() !== activeAccountGeneration
+        || routeProjectSnapshotRef.current?.project.id !== activeRouteProjectId
+        || routeProjectSnapshotRef.current.restoredTabContext !== restoredTabContext
+      ) return;
+      recentProjectTabSnapshotsRef.current.delete(activeRouteProjectId);
+      routeProjectSnapshotRef.current = null;
+      invalidateHtmlSourceSnapshotProject(activeRouteProjectId);
+      iframeKeepAlivePool.evictProject(activeRouteProjectId, { includeActive: true });
+      setDeepLinkResolutionFailure({
+        projectId: activeRouteProjectId, failure: 'access-revoked', restoredTab: true,
+      });
+    };
+    // ProjectView joins this scoped read. It also refreshes files and tabs
+    // independently of the route, with its own cancellation on navigation.
+    void fetchProjectWorkspaceScope(activeRouteProjectId, controller.signal, {
+      workspaceAuthority: restoredTabContext,
+      workspaceIdentityKey: workspaceIdentityCacheKey(restoredTabContext),
+    }).then((scope) => {
+      if (scope.workspaceId !== restoredTabContext.workspaceId) {
+        discardRestoredTask();
+      } else if (scope.kind !== 'unavailable'
+        && projectWorkspaceContext(scope)?.workspaceMemberId !== restoredTabContext.workspaceMemberId
+      ) {
+        discardRestoredTask();
+      }
+    }, (error: unknown) => {
+      if (
+        error instanceof ProjectWorkspaceScopeFetchError
+        && (error.failure === 'forbidden' || error.status === 401 || error.status === 404)
+      ) discardRestoredTask();
+    });
+    return () => controller.abort();
+  }, [activeRouteProjectId, activeAccountGeneration, restoredTabContext, iframeKeepAlivePool]);
+
+  useEffect(() => {
+    if (
+      !activeRouteProjectId
+      || !projectRouteWorkspaceContext.context
+      || projectRouteWorkspaceContext.context.role === 'guest'
+      || projectRouteWorkspaceContext.failure
+      || activeProjectRouteFailure
+      || recentlyOpenedSharedWithMeWorkspaceId(activeRouteProjectId) !== null
+    ) return;
+    const snapshot = routeProjectSnapshotRef.current;
+    if (!snapshot?.workspaceContext || snapshot.awaitingFirstMaterialization) return;
+    const snapshots = recentProjectTabSnapshotsRef.current;
+    snapshots.delete(activeRouteProjectId);
+    snapshots.set(activeRouteProjectId, snapshot);
+    if (snapshots.size > MAX_RECENT_PROJECT_TAB_SNAPSHOTS) {
+      snapshots.delete(snapshots.keys().next().value!);
+    }
+  }, [
+    activeProject,
+    activeRouteProjectId,
+    activeProjectRouteFailure,
+    projectRouteWorkspaceContext.context,
+    projectRouteWorkspaceContext.failure,
+  ]);
   projectRouteWorkspaceContextRef.current = activeProjectWorkspaceContext;
   // Card clicks already record the full project. This catches deep links and
   // later re-entries into the same project route, where only the open time
@@ -4861,7 +5102,7 @@ if (fetchedProject) {
   // fall through to the not-found/navigate-home path for this project — only
   // a hub-confirmed absence does.
   useEffect(() => {
-    if (route.kind !== 'project') return;
+    if (route.kind !== 'project' || activeProjectAccessRevoked) return;
     if (loadedActiveProject) return;
     if (projects.some((p) => p.id === route.projectId)) return;
     let cancelled = false;
@@ -5038,6 +5279,7 @@ if (fetchedProject) {
     projectsLoading,
     daemonLive,
     deepLinkRetryRevision,
+    activeProjectAccessRevoked,
     beginProjectListRequest,
     listCurrentWorkspaceProjects,
     reconcileFetchedProjects,
@@ -5060,6 +5302,12 @@ if (fetchedProject) {
       return;
     }
     const currentRoute = routeRef.current;
+    if (currentRoute.kind !== 'home' || currentRoute.view !== 'settings') {
+      // Keep the outgoing tab strip's width when Settings unmounts the controls.
+      settingsTabsRightInsetRef.current = document.documentElement.style.getPropertyValue(
+        '--workspace-tabs-right-safe-area',
+      );
+    }
     settingsReturnTargetRef.current =
       currentRoute.kind === 'project' && identityScopeKey !== null
         ? {
@@ -5188,6 +5436,8 @@ if (fetchedProject) {
   };
 
   const handleActiveCloudSignOut = useCallback(async () => {
+    const order = defaultExecutionSelectionOrder.current;
+    order.saved = ++order.requested;
     const next = resetExecutionConfigAfterSignOut(latestPersistedConfigRef.current);
     latestPersistedConfigRef.current = next;
     saveConfig(next);
@@ -5242,15 +5492,17 @@ if (fetchedProject) {
   // EntryView / ProjectView split so the discovery surface stays
   // independent of any active project.
   let appMain: ReactNode;
+  const settingsPageActive = route.kind === 'home' && route.view === 'settings';
   const pendingFirstRunOnboardingRoute =
     route.kind === 'home' &&
     route.view === 'home' &&
     config.onboardingCompleted !== true &&
     !daemonConfigLoaded;
   const entrySurfaceRouteActive =
-    route.kind === 'home' && route.view !== 'settings';
+    (route.kind === 'home' && !settingsPageActive) || route.kind === 'new-task';
   const entrySurfaceColdLoading =
     entrySurfaceRouteActive
+    && route.kind === 'home'
     && route.view !== 'onboarding'
     && !entryKeepAliveMountedRef.current
     && (
@@ -5292,6 +5544,7 @@ if (fetchedProject) {
       integrationInitialTab={integrationInitialTab}
       composioConfigLoading={composioConfigLoading}
       daemonLive={daemonLive}
+      onExecutionSelectionChange={handleDefaultExecutionSelectionChange}
       onModeChange={handleModeChange}
       onAgentChange={handleAgentChange}
       onAgentModelChange={handleAgentModelChange}
@@ -5471,7 +5724,7 @@ if (fetchedProject) {
         }}
       />
     );
-  } else if (route.kind === 'home' && route.view === 'settings') {
+  } else if (settingsPageActive) {
     appMain = renderSettingsSurface('page');
   } else if (route.kind === 'project') {
     const pendingCreation =
@@ -5482,10 +5735,7 @@ if (fetchedProject) {
       projectsLoading,
       hasActiveProject: activeProject !== null,
       daemonLive,
-      resolutionFailure:
-        deepLinkResolutionFailure?.projectId === route.projectId
-          ? deepLinkResolutionFailure.failure
-          : undefined,
+      resolutionFailure: activeProjectRouteFailure,
     });
     if (pendingCreation && activeProject) {
       // Same `div.app` element as the ProjectView branch below, deliberately.
@@ -5495,7 +5745,7 @@ if (fetchedProject) {
       // lives ~150ms, shorter than the 180ms animation, so a second mount read
       // as the project frame flashing twice).
       appMain = (
-        <div className="app">
+        <div className={`app ${appStyles.taskSurface}`}>
           <ProjectCreationPendingView
             project={activeProject}
             prompt={pendingCreation.prompt}
@@ -5509,22 +5759,20 @@ if (fetchedProject) {
       || routeSurfaceState === 'resolving-deep-link'
       || (
         activeProject
-        && !projectResourceReadsCanStart(
-          activeProject.workspaceId,
-          projectRouteWorkspaceContext,
-        )
+        && activeProject.workspaceId?.trim()
+        && !activeProjectWorkspaceContext
         && projectRouteWorkspaceContext.loading
       )
     ) {
       appMain = (
-        <div className="entry-shell entry-shell--no-header">
+        <div className={`app ${appStyles.taskSurface}`}>
           <CenteredLoader label={t('entry.loadingWorkspace')} />
         </div>
       );
     } else if (routeSurfaceState !== 'ready') {
       const canRetry = routeSurfaceState === 'materialization-failed';
       appMain = (
-        <div className="entry-shell entry-shell--no-header">
+        <div className={`app ${appStyles.taskSurface}`}>
           <div className="centered-loader">
             <span role="alert">
               {routeSurfaceState === 'missing'
@@ -5554,7 +5802,7 @@ if (fetchedProject) {
       )
     ) {
       appMain = (
-        <div className="entry-shell entry-shell--no-header">
+        <div className={`app ${appStyles.taskSurface}`}>
           <div className="centered-loader">
             <span role="alert">
               {projectRouteWorkspaceContext.failure === 'forbidden'
@@ -5569,7 +5817,7 @@ if (fetchedProject) {
       );
     } else if (activeProject) {
       appMain = (
-        <div className="app">
+        <div className={`app ${appStyles.taskSurface}`}>
         <Suspense fallback={<CenteredLoader label={t('entry.loadingWorkspace')} />}>
         <ProjectView
             designSystems={[]}
@@ -5578,6 +5826,8 @@ if (fetchedProject) {
             activeProject.workspaceId,
          )}
           project={activeProject}
+          shouldRetainTaskPreview={shouldRetainTaskPreview}
+          initialDesignFilesCollapsed={newTaskChatEntryRef.current === activeProject.id}
           initialSharedWithMe={
             recentlyOpenedSharedWithMeWorkspaceId(activeProject.id) !== null
           }
@@ -5631,6 +5881,7 @@ if (fetchedProject) {
           onProviderModelsCacheChange={setProviderModelsCache}
           onApiProtocolChange={handleApiProtocolChange}
           onApiModelChange={handleApiModelChange}
+          onNewConversationExecutionSelectionChange={handleDefaultExecutionSelectionChange}
           onOpenSettings={openSettings}
           onOpenAmrSettings={openAmrSettings}
           onOpenMcpSettings={openMcpSettings}
@@ -5673,7 +5924,11 @@ if (fetchedProject) {
       <div
         className={`workspace-shell workspace-shell--${clientType}`}
         data-client-type={clientType}
+        data-settings-page={settingsPageActive ? '' : undefined}
         data-host-platform={hostPlatform}
+        style={settingsPageActive && settingsTabsRightInsetRef.current
+          ? { '--workspace-tabs-right-safe-area': settingsTabsRightInsetRef.current } as CSSProperties
+          : undefined}
       >
         <WorkspaceTabsBar
           route={route}
@@ -5682,9 +5937,19 @@ if (fetchedProject) {
           // Supply only that route-owned row to chrome; never insert it into
           // the ambient Home catalogue.
           projects={
-            activeProject && !projects.some((project) => project.id === activeProject.id)
+            (activeProject && !projects.some((project) => project.id === activeProject.id)
               ? [...projects, activeProject]
-              : projects
+              : projects).map((project) => {
+              const context = project.id === activeProject?.id
+                ? activeProjectWorkspaceContext
+                : workspaceContext;
+              const name = context && project.workspaceId === context.workspaceId
+                ? authoritativeProjectNames[projectViewAuthorizationLifetimeKey(project.id, context)]
+                : undefined;
+              // Local list/snapshot refreshes may lag a verified catalog rename.
+              // Chrome must use the same scoped title authority as ProjectView.
+              return name ? { ...project, name } : project;
+            })
           }
           activeProjectWorkspaceId={
             route.kind === 'project' && activeProject
@@ -5693,13 +5958,14 @@ if (fetchedProject) {
           }
           onboardingCompleted={config.onboardingCompleted === true}
           identityScopeKey={workspaceTabsIdentityScopeKey}
+          onActivateProjectTab={restoreProjectTab}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right
             corner over the tabs chrome) while a project or tool tab is open. EntryShell
             now remains mounted as a hidden Home keep-alive, but its active prop
             suppresses the rail-owned updater/account overlays; the visible
             project/tool route therefore owns the one top-right cluster on screen. */}
-        {route.kind === 'project' || route.kind === 'external' ? (
+        {route.kind === 'project' || route.kind === 'external' || route.kind === 'new-task' ? (
           <WorkspaceTopRightAccountCluster
             onOpenSettings={openSettings}
             onSignedOut={handleActiveCloudSignOut}
@@ -5745,7 +6011,7 @@ if (fetchedProject) {
           />
         </div>
       </div>
-      {route.kind === 'project' ? null : (
+      {route.kind === 'project' || route.kind === 'new-task' ? null : (
         <>
           <BackToTopButton key={JSON.stringify(route)} />
           <FeedbackFab />

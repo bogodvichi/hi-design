@@ -10,25 +10,17 @@
 // (`GET /api/hdw/api/folder/list?workspace_id=<teamId>`) and refreshed
 // when a create/delete dispatches the `hdw:folders-updated` event.
 
-import { useState, useRef, useEffect, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useState, useRef, useEffect, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
 import { Icon } from './Icon';
 import { Skeleton } from './Loading';
+import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { useT } from '../i18n';
 import type { FolderDropProps } from './useProjectFolderDrop';
 import styles from './TeamTreeSection.module.css';
-
-/** Distinct palette for team icons — each workspace gets a deterministic pick. */
-const TEAM_ICON_COLORS = [
-  '#8AB4FF', '#A78BFA', '#6EE7B7', '#FCA5A5',
-  '#FDBA74', '#67E8F9', '#A5B4FC', '#F9A8D4',
-  '#86EFAC', '#FCD34D', '#7DD3FC', '#C4B5FD',
-];
-const colorCache = new Map<string, string>();
-const claimedPaletteSlots = new Set<number>();
 
 /** localStorage key for a team's expanded/collapsed state. */
 const TEAM_EXPANDED_KEY = (workspaceId: string) => `open-design:team-expanded:${workspaceId}`;
@@ -49,45 +41,6 @@ function saveExpanded(workspaceId: string, expanded: boolean): void {
   }
 }
 
-function teamIconColor(workspaceId: string): string {
-  const cached = colorCache.get(workspaceId);
-  if (cached) return cached;
-  let hash = 0;
-  for (let i = 0; i < workspaceId.length; i++) {
-    hash = ((hash << 5) - hash + workspaceId.charCodeAt(i)) | 0;
-  }
-  const absHash = Math.abs(hash);
-  const paletteIndex = absHash % TEAM_ICON_COLORS.length;
-  let color: string;
-  if (!claimedPaletteSlots.has(paletteIndex)) {
-    // Claim a curated palette slot for this workspace.
-    claimedPaletteSlots.add(paletteIndex);
-    color = TEAM_ICON_COLORS[paletteIndex] ?? '#8AB4FF';
-  } else {
-    // All palette slots are taken — generate a random HSL color
-    // so every team beyond the 12th still gets a distinct shade.
-    const hue = absHash % 360;
-    const sat = 45 + (absHash % 15);
-    const light = 68 + (absHash % 10);
-    color = `hsl(${hue}, ${sat}%, ${light}%)`;
-  }
-  colorCache.set(workspaceId, color);
-  return color;
-}
-
-/** Team avatar icon — a person silhouette in a rounded square, tinted per workspace. */
-function TeamIcon({ workspaceId, className }: { workspaceId: string; className?: string }) {
-  const fill = teamIconColor(workspaceId);
-  return (
-    <svg className={className} width="16" height="16" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path
-        d="M0.000205 113.868959v796.262082A113.663955 113.663955 0 0 0 113.868959 1023.999795h796.262082A114.073554 114.073554 0 0 0 1023.999795 910.131041V113.868959A114.073554 114.073554 0 0 0 910.131041 0.000205H113.868959A113.663955 113.663955 0 0 0 0.000205 113.868959z m682.598127 227.532709A170.598332 170.598332 0 1 1 512 170.598537a170.393532 170.393532 0 0 1 170.598332 170.803131z m-511.999795 455.065418c0-113.868754 227.532709-176.332729 341.401463-176.332729s341.401463 61.439975 341.401463 176.332729v56.934377H170.598537v-56.934377z"
-        fill={fill}
-      />
-    </svg>
-  );
-}
-
 /** A folder under a team workspace. */
 export interface TeamFolder {
   id: string;
@@ -97,6 +50,7 @@ export interface TeamFolder {
 }
 
 interface Props {
+  taskNavigation?: ReactNode;
   /** Workspace directory items (teams). Falls back to a mock entry when empty. */
   workspaceItems: readonly WorkspaceDirectoryItem[];
   /** The active team id (from route or context), for highlight state. */
@@ -471,7 +425,7 @@ function TeamNode({
       >
         {editing ? (
           <div className={styles.teamLabel}>
-            <TeamIcon workspaceId={team.workspaceId} className={styles.teamIcon} />
+            <WorkspaceProjectIcon workspaceId={team.workspaceId} workspaceKind={team.workspaceKind} className={styles.teamIcon} />
             <input
               ref={inputRef}
               className={styles.editInput}
@@ -513,7 +467,7 @@ function TeamNode({
                   />
                 </button>
               )}
-              <TeamIcon workspaceId={team.workspaceId} className={styles.teamIcon} />
+              <WorkspaceProjectIcon workspaceId={team.workspaceId} workspaceKind={team.workspaceKind} className={styles.teamIcon} />
               <span className={styles.teamName}>{team.workspaceName}</span>
             </div>
            <span className={styles.actions}>
@@ -693,6 +647,7 @@ function SkeletonRow() {
 }
 
 export function TeamTreeSection({
+  taskNavigation,
   workspaceItems,
   activeTeamId,
   activeFolderId,
@@ -706,6 +661,7 @@ export function TeamTreeSection({
   onRetry,
 }: Props) {
   const t = useT();
+  const [directoryScrolled, setDirectoryScrolled] = useState(false);
   // Only show team workspaces in the tree.
   const teamItems = workspaceItems.filter(
     (item) => item.workspaceType === 'team' && !item.isDefaultTeam
@@ -714,37 +670,44 @@ export function TeamTreeSection({
   const showSkeleton = loading && items.length === 0;
 
   return (
-    <div className={styles.container} data-testid="team-tree-section">
+    <div className={styles.container} data-testid="team-tree-section" data-scrolled={directoryScrolled ? 'true' : 'false'}>
       {unavailable && !loading ? (
         <div className={styles.syncError} role="status">
           <span>{t('feedback.workspaceSyncFailed')}</span>
           {onRetry ? <Button variant="ghost" onClick={onRetry}>{t('feedback.retry')}</Button> : null}
         </div>
       ) : null}
-      {showSkeleton ? (
-        <div className={styles.tree} role="status" aria-live="polite">
-          <SkeletonRow />
-          <SkeletonRow />
-          <SkeletonRow />
-        </div>
-      ) : (
-        items.length > 0 ? (
-          <div className={styles.tree}>
-            {items.map((team) => (
-              <TeamNode
-                key={team.workspaceId}
-                team={team}
-                activeTeamId={activeTeamId}
-                activeFolderId={activeFolderId}
-                onRenameTeam={onRenameTeam}
-                onDeleteTeam={onDeleteTeam}
-                activeProjectDropId={activeProjectDropId}
-                getProjectDropProps={getProjectDropProps}
-              />
-            ))}
+      <div
+        className={styles.tree}
+        data-testid="entry-nav-directory-scroll"
+        onScroll={(event) => setDirectoryScrolled(event.currentTarget.scrollTop > 0)}
+      >
+        {taskNavigation ? (
+          <>
+            <h3 className={styles.sectionTitle}>{t('entry.navTaskSection')}</h3>
+            {taskNavigation}
+          </>
+        ) : null}
+        <h3 className={styles.sectionTitle}>{t('entry.navProjectSection')}</h3>
+        {showSkeleton ? (
+          <div role="status" aria-live="polite">
+            <SkeletonRow />
+            <SkeletonRow />
+            <SkeletonRow />
           </div>
-        ) : null
-      )}
+        ) : items.map((team) => (
+          <TeamNode
+            key={team.workspaceId}
+            team={team}
+            activeTeamId={activeTeamId}
+            activeFolderId={activeFolderId}
+            onRenameTeam={onRenameTeam}
+            onDeleteTeam={onDeleteTeam}
+            activeProjectDropId={activeProjectDropId}
+            getProjectDropProps={getProjectDropProps}
+          />
+        ))}
+      </div>
       <div className={styles.footer}>
         <button
           type="button"
@@ -754,7 +717,7 @@ export function TeamTreeSection({
           <span className="entry-nav-rail__btn-icon" aria-hidden>
             <Icon name="plus" size={18} />
           </span>
-          <span className="entry-nav-rail__btn-label">{t('workspaceSwitcher.createTeam')}</span>
+          <span className="entry-nav-rail__btn-label">{t('workspaceSwitcher.createProject')}</span>
         </button>
       </div>
     </div>

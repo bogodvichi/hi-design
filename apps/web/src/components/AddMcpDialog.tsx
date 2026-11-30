@@ -4,9 +4,10 @@ import { createPortal } from 'react-dom';
 import { Icon } from './Icon';
 import { notifyToast } from './toast-context';
 import { useT } from '../i18n';
-import { useWorkspaceContext } from '../collab/useWorkspaceContext';
+import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import type { WorkspaceCollabContext } from '@open-design/contracts';
 import type { McpTransport } from '@open-design/contracts';
+import type { InstallCloudMcpRequest } from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { McpConfigForm, type McpConfigSelection } from './McpConfigForm';
 import styles from './PersonalResourceView.module.css';
@@ -22,7 +23,10 @@ interface Props {
 
 export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: overrideContext }: Props & { workspaceContext?: WorkspaceCollabContext | null }) {
   const t = useT();
-  const { context: hookContext } = useWorkspaceContext();
+  const pendingProbe = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingProbe.current?.abort(), []);
+  const [savedTemplate, setSavedTemplate] = useState<{ id?: string; resourceId?: string; label?: string; transport?: string } | null>(null);
+  const { context: hookContext } = useCommunityWorkspaceContext();
   const workspaceContext = overrideContext ?? hookContext;
 
   const confirmRef = useRef<{ canConfirm: boolean; onConfirm: () => void }>({
@@ -35,9 +39,10 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
   useEffect(() => {
     if (open) {
       setBusy(false);
-
+      setSavedTemplate(null);
       setCanConfirm(false);
     }
+    return () => pendingProbe.current?.abort();
   }, [open]);
 
   function closeDialog() {
@@ -46,11 +51,14 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
   }
 
   async function handleSubmit(selection: McpConfigSelection) {
-    if (busy) return;
+    if (busy || !workspaceContext) return;
     const trimmedLabel = selection.label.trim();
     if (!trimmedLabel) return;
 
     setBusy(true);
+    const controller = new AbortController();
+    pendingProbe.current = controller;
+    let sourceSaved = savedTemplate !== null;
     try {
       let parsedConfig: Record<string, unknown> = {};
       try {
@@ -63,7 +71,9 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
 
       const rawType = parsedConfig.type as string | undefined;
       const transport = rawType === 'sse' || rawType === 'http' ? rawType : 'stdio';
-
+      const submitHeaders = workspaceProjectHeaders(workspaceContext);
+      let tpl = savedTemplate;
+      if (!tpl) {
       // Check for duplicate label via dedicated cloud check endpoint.
       try {
         const headers = workspaceContext
@@ -71,7 +81,7 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
           : {};
         const checkRes = await fetch(
           `/api/workspace/mcp/cloud/check?label=${encodeURIComponent(trimmedLabel)}`,
-          { cache: 'no-store', headers },
+          { cache: 'no-store', headers, signal: controller.signal },
         );
         if (checkRes.ok) {
           const checkBody = await checkRes.json();
@@ -85,6 +95,7 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
         // If the check fails, proceed and let the server reject.
       }
 
+      controller.signal.throwIfAborted();
       const template: Record<string, unknown> = {
         label: trimmedLabel,
         description: selection.description.trim(),
@@ -120,11 +131,9 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
         if (headerFields.length > 0) template.headerFields = headerFields;
       }
 
-      const submitHeaders = workspaceContext
-        ? workspaceProjectHeaders(workspaceContext)
-        : {};
       const res = await fetch('/api/workspace/mcp/cloud', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           ...submitHeaders,
@@ -139,7 +148,10 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
        const data = await res.json().catch(() => null) as {
          template?: { id?: string; resourceId?: string; label?: string; transport?: string };
        } | null;
-       const tpl = data?.template;
+       tpl = data?.template ?? null;
+       controller.signal.throwIfAborted();
+       if (tpl?.resourceId) { setSavedTemplate(tpl); sourceSaved = true; }
+      }
        // Cloud creation alone does not connect the MCP to the local runtime.
        // The server ID returned by install is the one the composer can use.
        if (!tpl?.resourceId || !workspaceContext) {
@@ -148,23 +160,31 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
        }
        const installRes = await fetch(
          `/api/workspace/mcp/cloud/${encodeURIComponent(tpl.resourceId)}/install?home_workspace_id=${encodeURIComponent(workspaceContext.workspaceId)}`,
-         { method: 'POST', headers: submitHeaders },
+         { method: 'POST', headers: { ...submitHeaders, 'Content-Type': 'application/json' }, signal: controller.signal,
+           body: JSON.stringify({ credentials: {
+             ...(parsedConfig.env ? { env: parsedConfig.env as Record<string, string> } : {}),
+             ...(parsedConfig.headers ? { headers: parsedConfig.headers as Record<string, string> } : {}),
+           } } satisfies InstallCloudMcpRequest),
+         },
        );
        const installed = await installRes.json().catch(() => ({})) as { installed?: boolean; serverId?: string; message?: string; error?: string };
+       controller.signal.throwIfAborted();
        window.dispatchEvent(new CustomEvent('personal:mcp-refresh'));
        if (!installRes.ok || installed.installed !== true || !installed.serverId) {
          throw new Error(`MCP 已保存，但自动连接失败：${installed.message || installed.error || '请在个人所有列表中手动连接'}`);
        }
-       onAdded?.({
+       const server = {
          id: installed.serverId,
          label: tpl.label ?? tpl.id ?? installed.serverId,
          transport: (tpl.transport === 'sse' || tpl.transport === 'http' ? tpl.transport : 'stdio') as McpTransport,
-       });
-       notifyToast({ message: t('personalScope.mcpFormSuccess'), tone: 'success' });
+       };
+       onAdded?.(server);
+       notifyToast({ message: t('feedback.connected'), tone: 'success' });
        onClose();
     } catch (err: any) {
+      if (controller.signal.aborted) return;
       notifyToast({
-        message: userFacingError(err, t, 'feedback.saveFailed', t('feedback.objectMcp')),
+        message: sourceSaved ? t('mcpConnection.savedConnectFailed') : userFacingError(err, t, 'feedback.saveFailed', t('feedback.objectMcp')),
         tone: 'error',
       });
     } finally {
@@ -203,12 +223,13 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
           </button>
         </header>
         <div data-dialog-part="body" className={styles.dialogBody}>
-          <McpConfigForm
+          <fieldset className={styles.savedMcpFields} disabled={busy || savedTemplate !== null}><McpConfigForm
             confirmRef={confirmRef}
             onCanConfirmChange={setCanConfirm}
             onSubmit={(selection) => void handleSubmit(selection)}
-          />
+          /></fieldset>
         </div>
+
         <footer data-dialog-part="footer" className={styles.dialogFooter}>
           <button type="button" className={styles.cancelBtn} onClick={closeDialog} disabled={busy}>
             {t('common.cancel')}

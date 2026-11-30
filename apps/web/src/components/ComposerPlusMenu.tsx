@@ -16,7 +16,6 @@ import type {
 } from '@open-design/contracts';
 import { useI18n, useT } from '../i18n';
 import { localizeSkillName } from '../i18n/content';
-import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
 import { resolveFlyoutSide } from './composer-flyout-placement';
 import { skillMatchesQuery } from '../runtime/design-toolbox';
 import { Icon, type IconName } from './Icon';
@@ -174,48 +173,23 @@ export interface ComposerPlusMenuProps {
   /** Enabled MCP servers shown under the "MCP" submenu. */
   mcpServers: McpServerConfig[];
   onPickMcp: (server: McpServerConfig) => void;
- /** Opens MCP settings; omit to hide the add row. */
- onAddMcp?: () => void;
-  /** Opens the MCP management surface (/personal-all/mcp). */
+  /** Opens Community to discover and manage acquisitions. */
   onManageMcp?: () => void;
 
  /** Installed skills shown under the "Skills" submenu. */
   skills?: SkillSummary[];
   onPickSkill?: (skill: SkillSummary) => void;
-  /** Opens the add-skill dialog; omit to hide the row. */
-  onAddSkill?: () => void;
-  /** Opens the skill management surface (/personal-all/skill). */
+  /** Opens Community to discover and manage acquisitions. */
   onManageSkills?: () => void;
-
-  /** Current user's member id in the shared (personal) workspace. Used to
-   * filter the "Mine" tab: skills/MCPs whose `ownerMemberId` matches. */
-  personalMemberId?: string;
-  /** The current user's personal/shared workspace id. Skill ownership is
-   * marker-driven: unclaimed and personal-workspace claims are "Mine"; every
-   * other workspace claim is "Team". */
-  personalWorkspaceId?: string;
- /** Team workspaces the current directory says this user may access. The
-  * "Team" tab never infers access from the resource itself. */
- teamWorkspaceIds?: string[];
- /** Skill ids accumulated across all conversations in this project. Drives
-  * the "历史" (history) tab — shows skills the project has used
-  * before, even if they're not currently staged. Skills not found locally
-  * are auto-installed from the cloud on conversation entry. */
-  usedSkillIds?: string[];
-  /** MCP server ids accumulated across all conversations in this project.
-   * Drives the "历史" (history) tab for MCP servers — they are
-   * auto-enabled (connected to local) on load but NOT auto-staged
-   * as composer chips. */
- usedMcpIds?: string[];
 
   /** Triggers file attachment (opens the native picker). */
   onAttachFiles: () => void;
   attachLoading?: boolean;
 
- /** Fired when the Skills submenu opens or its scope tab changes (All / Mine / Team). */
-  onSkillTabChange?: (tab: 'all' | 'mine' | 'team' | 'recent') => void;
- /** Fired when the user switches the MCP scope tab (All / Mine / Team). */
-  onMcpTabChange?: (tab: 'all' | 'mine' | 'team' | 'recent') => void;
+ /** Refresh the account Skill list when opened. */
+  onSkillsOpen?: () => void;
+ /** Refresh the account MCP list when opened. */
+  onMcpOpen?: () => void;
 
  /** Opens the reference-project picker. */
   onReferenceProject?: () => void;
@@ -223,8 +197,9 @@ export interface ComposerPlusMenuProps {
   /** Opens a native folder picker and stages the folder as local code context. */
   onLinkLocalCode?: () => void;
 
-  /** Opens the "Select from library" picker; omit to hide the row. */
-  onSelectFromLibrary?: () => void;
+  /** Opens the current project’s materials picker. */
+  onAttachLibraryFiles?: () => void;
+  attachLibraryPending?: boolean;
 
   /** Opens the "Import from Figma" dialog (offline .fig decode or a Figma
    *  URL → webpage); omit to hide the row. */
@@ -316,24 +291,18 @@ export function ComposerPlusMenu({
   hidePluginsRow,
   skills = [],
   onPickSkill,
-  onAddSkill,
   onManageSkills,
   mcpServers,
   onPickMcp,
-  onAddMcp,
   onManageMcp,
-  personalMemberId,
- personalWorkspaceId,
- teamWorkspaceIds = [],
-  usedSkillIds = [],
-  usedMcpIds = [],
  onAttachFiles,
   attachLoading,
   onReferenceProject,
-  onSkillTabChange,
-  onMcpTabChange,
+  onSkillsOpen,
+  onMcpOpen,
   onLinkLocalCode,
-  onSelectFromLibrary,
+  onAttachLibraryFiles,
+  attachLibraryPending,
   onImportFigma,
   renderToolbox,
   toolboxLabel,
@@ -349,8 +318,6 @@ export function ComposerPlusMenu({
   const [open, setOpen] = useState(false);
   const [submenu, setSubmenu] = useState<PlusMenuSubmenu | null>(null);
   const [query, setQuery] = useState('');
-  const [skillTab, setSkillTab] = useState<'all' | 'mine' | 'team' | 'recent'>('all');
-  const [mcpTab, setMcpTab] = useState<'all' | 'mine' | 'team' | 'recent'>('all');
   const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
   const [flyoutPlacement, setFlyoutPlacement] = useState<PlusMenuFlyoutPlacement>('right');
   const [flyoutVerticalPlacement, setFlyoutVerticalPlacement] = useState<PlusMenuFlyoutVerticalPlacement>('down');
@@ -372,8 +339,6 @@ export function ComposerPlusMenu({
   // otherwise show the empty state even when servers exist.
   useEffect(() => {
     setQuery('');
-    setSkillTab('all');
-    setMcpTab('all');
     searchUsedRef.current = false;
   }, [submenu]);
 
@@ -447,7 +412,8 @@ export function ComposerPlusMenu({
     cancelSubmenuClose();
     updateFlyoutGeometry(row);
     if (submenu !== next) {
-      if (next === 'skills') onSkillTabChange?.('all');
+      if (next === 'skills') onSkillsOpen?.();
+      if (next === 'mcp') onMcpOpen?.();
       onSubmenuOpen?.(next);
     }
     setSubmenu(next);
@@ -544,46 +510,10 @@ export function ComposerPlusMenu({
   }, [open, submenu, placementPreference, contentHeight]);
 
   const needle = query.trim().toLowerCase();
-  // Skills use the materialization marker's workspace claim. The personal
-  // workspace is the boundary between "Mine" and "Team"; do not narrow this
-  // to the currently active workspace.
- const personalSkillWorkspaceId = personalWorkspaceId?.trim();
- const permittedTeamWorkspaceIds = new Set(teamWorkspaceIds);
-  const usedSkillIdSet = new Set(usedSkillIds);
-  const usedMcpIdSet = new Set(usedMcpIds);
- const selectableSkills = skills.filter((skill) => !skill.parentSkillId);
- const tabSkills =
-   skillTab === 'mine'
-     ? selectableSkills.filter((skill) => (
-         !skill.workspaceId?.trim()
-         || skill.workspaceId === personalSkillWorkspaceId
-       ))
-     : skillTab === 'team'
-       ? selectableSkills.filter((skill) => (
-           Boolean(skill.workspaceId?.trim())
-           && skill.workspaceId !== personalSkillWorkspaceId
-         ))
-       : skillTab === 'recent'
-         ? selectableSkills.filter((skill) => usedSkillIdSet.has(skill.id))
-       : selectableSkills;
- const filteredSkills = needle
-   ? tabSkills.filter((skill) => skillMatchesQuery(skill, needle))
-   : tabSkills;
- const tabMcpServers =
-   mcpTab === 'mine'
-     ? mcpServers.filter((server) => (
-         server.ownerMemberId && server.ownerMemberId === personalMemberId
-       ))
-     : mcpTab === 'team'
-       ? mcpServers.filter((server) => (
-           server.workspaceId && permittedTeamWorkspaceIds.has(server.workspaceId)
-         ))
-       : mcpTab === 'recent'
-         ? mcpServers.filter((server) => usedMcpIdSet.has(server.id))
-       : mcpServers;
- const filteredMcp = needle
-   ? tabMcpServers.filter((server) => mcpMatches(server, needle))
-   : tabMcpServers;
+  // Both lists are account acquisitions supplied by the daemon, never community catalog entries.
+  const selectableSkills = skills.filter((skill) => !skill.parentSkillId);
+  const filteredSkills = needle ? selectableSkills.filter((skill) => skillMatchesQuery(skill, needle)) : selectableSkills;
+  const filteredMcp = mcpServers.filter((server) => server.enabled && (!needle || mcpMatches(server, needle)));
   const popupStyle = menuStyle
     ? ({
         ...menuStyle,
@@ -640,8 +570,25 @@ export function ComposerPlusMenu({
               size={15}
               className="plus-menu__item-icon"
             />
-            <span>{t('chat.attachAria')}</span>
+            <span>{t('chat.plus.attachFiles')}</span>
           </button>
+          {onAttachLibraryFiles || attachLibraryPending ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="plus-menu__item"
+              data-testid="composer-plus-library"
+              disabled={!onAttachLibraryFiles}
+              aria-busy={attachLibraryPending || undefined}
+              onClick={() => {
+                close();
+                onAttachLibraryFiles?.();
+              }}
+            >
+              <Icon name="file" size={15} className="plus-menu__item-icon" />
+              <span>{t('chat.plus.attachLibraryFiles')}</span>
+            </button>
+          ) : null}
           {onReferenceProject ? (
             <button
               type="button"
@@ -668,7 +615,7 @@ export function ComposerPlusMenu({
                 onLinkLocalCode();
               }}
             >
-              <Icon name="folder" size={15} className="plus-menu__item-icon" />
+              <Icon name="file-code" size={15} className="plus-menu__item-icon" />
               <span>{t('chat.plus.linkLocalCode')}</span>
             </button>
           ) : null}
@@ -682,21 +629,6 @@ export function ComposerPlusMenu({
             >
               {renderToolbox(close)}
             </PlusSubmenuRow>
-          ) : null}
-          {LIBRARY_UI_VISIBLE && onSelectFromLibrary ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="plus-menu__item"
-              data-testid="composer-plus-library"
-              onClick={() => {
-                close();
-                onSelectFromLibrary();
-              }}
-            >
-              <Icon name="layers-filled" size={15} className="plus-menu__item-icon" />
-              <span>{t('chat.selectFromLibrary')}</span>
-            </button>
           ) : null}
           <PlusSubmenuRow
            label={t('homeHero.selectSkill')}
@@ -715,46 +647,7 @@ export function ComposerPlusMenu({
                aria-label={t('homeHero.skills')}
              />
            </div>
-            <div className="plus-menu__skill-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={skillTab === 'all'}
-              className={`plus-menu__skill-tab${skillTab === 'all' ? ' is-active' : ''}`}
-             onClick={() => { setSkillTab('all'); onSkillTabChange?.('all'); }}
-           >
-             {t('homeHero.skillTabAll')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={skillTab === 'mine'}
-              className={`plus-menu__skill-tab${skillTab === 'mine' ? ' is-active' : ''}`}
-              onClick={() => { setSkillTab('mine'); onSkillTabChange?.('mine'); }}
-            >
-              {t('homeHero.skillTabMine')}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={skillTab === 'team'}
-              className={`plus-menu__skill-tab${skillTab === 'team' ? ' is-active' : ''}`}
-             onClick={() => { setSkillTab('team'); onSkillTabChange?.('team'); }}
-           >
-             {t('homeHero.skillTabTeam')}
-           </button>
-            {usedSkillIds.length > 0 ? (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={skillTab === 'recent'}
-                className={`plus-menu__skill-tab${skillTab === 'recent' ? ' is-active' : ''}`}
-               onClick={() => { setSkillTab('recent'); onSkillTabChange?.('recent'); }}
-             >
-                 {t('homeHero.skillTabHistory')}
-              </button>
-            ) : null}
-          </div>
+
           <div className="plus-menu__list">
             {filteredSkills.length === 0 ? (
               <div className="plus-menu__empty">{t('homeHero.noSkills')}</div>
@@ -777,24 +670,10 @@ export function ComposerPlusMenu({
                 ))
               )}
             </div>
-            {onAddSkill || onManageSkills ? (
+            {onManageSkills ? (
               <>
                 <div className="plus-menu__divider" />
-                {onAddSkill ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="plus-menu__item"
-                    data-testid="composer-plus-add-skill"
-                    onClick={() => {
-                      close();
-                      onAddSkill();
-                    }}
-                  >
-                    <Icon name="plus" size={15} className="plus-menu__item-icon" />
-                    <span>{t('homeHero.addSkill')}</span>
-                  </button>
-                ) : null}
+
                 {onManageSkills ? (
                   <button
                     type="button"
@@ -807,14 +686,14 @@ export function ComposerPlusMenu({
                     }}
                   >
                     <Icon name="settings" size={15} className="plus-menu__item-icon" />
-                    <span>{t('homeHero.manageSkill')}</span>
+                    <span>{t('homeHero.browseCommunity')}</span>
                   </button>
                 ) : null}
               </>
             ) : null}
           </PlusSubmenuRow>
           <PlusSubmenuRow
-            label={t('homeHero.connectMcp')}
+            label={t('homeHero.selectMcp')}
             icon="link"
             open={submenu === 'mcp'}
             testId="composer-plus-mcp"
@@ -830,46 +709,7 @@ export function ComposerPlusMenu({
                 aria-label="MCP"
               />
             </div>
-            <div className="plus-menu__skill-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mcpTab === 'all'}
-                className={`plus-menu__skill-tab${mcpTab === 'all' ? ' is-active' : ''}`}
-                onClick={() => { setMcpTab('all'); onMcpTabChange?.('all'); }}
-              >
-                {t('homeHero.skillTabAll')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mcpTab === 'mine'}
-                className={`plus-menu__skill-tab${mcpTab === 'mine' ? ' is-active' : ''}`}
-                onClick={() => { setMcpTab('mine'); onMcpTabChange?.('mine'); }}
-              >
-                {t('homeHero.skillTabMine')}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mcpTab === 'team'}
-                className={`plus-menu__skill-tab${mcpTab === 'team' ? ' is-active' : ''}`}
-               onClick={() => { setMcpTab('team'); onMcpTabChange?.('team'); }}
-             >
-               {t('homeHero.skillTabTeam')}
-             </button>
-              {usedMcpIds.length > 0 ? (
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mcpTab === 'recent'}
-                  className={`plus-menu__skill-tab${mcpTab === 'recent' ? ' is-active' : ''}`}
-                 onClick={() => { setMcpTab('recent'); onMcpTabChange?.('recent'); }}
-               >
-                 {t('homeHero.mcpTabHistory')}
-               </button>
-             ) : null}
-          </div>
+
          <div className="plus-menu__list">
              {filteredMcp.length === 0 ? (
                <div className="plus-menu__empty">{t('homeHero.noMcp')}</div>
@@ -892,26 +732,10 @@ export function ComposerPlusMenu({
                 ))
               )}
             </div>
-           {onAddMcp ? (
-             <>
-               <div className="plus-menu__divider" />
-               <button
-                 type="button"
-                 role="menuitem"
-                 className="plus-menu__item"
-                 onClick={() => {
-                   close();
-                   onAddMcp();
-                 }}
-               >
-              <Icon name="plus" size={15} className="plus-menu__item-icon" />
-               <span>{t('personalScope.addMcp')}</span>
-               </button>
-             </>
-           ) : null}
+
             {onManageMcp ? (
               <>
-                {onAddMcp ? null : <div className="plus-menu__divider" />}
+                <div className="plus-menu__divider" />
                 <button
                   type="button"
                   role="menuitem"
@@ -922,7 +746,7 @@ export function ComposerPlusMenu({
                   }}
                 >
                   <Icon name="settings" size={15} className="plus-menu__item-icon" />
-                  <span>{t('homeHero.manageMcp')}</span>
+                  <span>{t('homeHero.browseCommunity')}</span>
                 </button>
               </>
             ) : null}

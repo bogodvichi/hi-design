@@ -7,7 +7,7 @@ import {
   type CSSProperties,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Button } from '@open-design/components';
+import { FilterChip, FilterChipCount, Button, ConfigurationCard } from '@open-design/components';
 import { Icon, type IconName } from './Icon';
 import { ConnectorLogo, useResolvedTheme } from './ConnectorLogo';
 import { useT } from '../i18n';
@@ -1639,7 +1639,7 @@ export function MemorySection({
                   <button
                     key={id}
                     type="button"
-                    className="filter-pill"
+                    className="memory-reference-chip"
                     onClick={() => openPreview(id)}
                     title={id}
                   >
@@ -1669,8 +1669,8 @@ export function MemorySection({
 
   return (
     <>
-      <section
-        className={`settings-section settings-section-card memory-create-section${enabled ? '' : ' is-disabled'}`}
+      <ConfigurationCard as="section"
+        className={`settings-section memory-create-section${enabled ? '' : ' is-disabled'}`}
       >
       <div className="section-head memory-control-head">
         <div className="memory-control-copy">
@@ -1934,7 +1934,7 @@ export function MemorySection({
                             <button
                               key={starter.nameKey}
                               type="button"
-                              className="filter-pill"
+                              className="memory-reference-chip"
                               onClick={() =>
                                 setEditing({
                                   id: editing.id,
@@ -2366,11 +2366,11 @@ export function MemorySection({
       modalHost,
       ) : null}
 
-      </section>
+      </ConfigurationCard>
 
       {topTab === 'memories' ? (
       <>
-      <section ref={recordsRef} className="settings-section settings-section-card memory-records-section">
+      <ConfigurationCard as="section" ref={recordsRef} className="settings-section memory-records-section">
         <div className="memory-management-panel">
           <div className="memory-subsection-head">
             <div>
@@ -2395,29 +2395,29 @@ export function MemorySection({
 
           <div className="library-toolbar is-row">
             <div className="library-filters">
-              <button
+              <FilterChip selected={filter === 'all'}
                 type="button"
                 className={`filter-pill${filter === 'all' ? ' active' : ''}`}
                 onClick={() => setFilter('all')}
               >
                 {t('settings.memoryAll')}
-                <span className="filter-pill-count">
+                <FilterChipCount>
                   {entries.length + visibleExtractions.length}
-                </span>
-              </button>
+                </FilterChipCount>
+              </FilterChip>
               {TYPES.map((type) => {
                 const count = entries.filter((e) => e.type === type).length;
                 if (count === 0 && filter !== type) return null;
                 return (
-                  <button
+                  <FilterChip selected={filter === type}
                     key={type}
                     type="button"
                     className={`filter-pill${filter === type ? ' active' : ''}`}
                     onClick={() => setFilter(type)}
                   >
                     {TYPE_LABEL[type]}
-                    <span className="filter-pill-count">{count}</span>
-                  </button>
+                    <FilterChipCount>{count}</FilterChipCount>
+                  </FilterChip>
                 );
               })}
             </div>
@@ -2486,7 +2486,7 @@ export function MemorySection({
 	            )}
           </div>
         </div>
-      </section>
+      </ConfigurationCard>
 
       {modalHost && advancedModalOpen ? createPortal(
       <div data-dialog-backdrop=""

@@ -222,9 +222,7 @@ interface Props {
    *  'recent' (home). 'team' hides the per-card 共享 badge since every card
    *  there is already a team-shared project. */
   space?: SpaceKind;
-  /** Forces the top-left project badge without changing the space's ownership
-   *  or mutation behavior. Shared-with-me reuses team-series cards but every
-   *  item is still shared with the viewer. */
+  /** Shows the Shared badge on cards received through Shared with me. */
   badgeOverride?: 'shared';
   /** Shared-with-me rows can originate from different owner workspaces. Resolve
    *  each project's source workspace for link sharing without pretending the
@@ -995,7 +993,7 @@ const disabledKeys = useMemo(() => {
    }
    if (!projectWorkspaceId || (selection.workspaceId !== projectWorkspaceId && !teamTransfer && !transferToPersonal)
      || (isTeamProjectHome(project) && selection.isDefaultTeam && !transferToPersonal)) {
-     setMoveToast({ message: '不允许跨团队移动项目，请选择当前团队内的文件夹。', tone: 'error' });
+     setMoveToast({ message: '不允许跨项目移动任务，请选择当前项目内的文件夹。', tone: 'error' });
      return;
    }
    singleMovePendingRef.current = true;
@@ -1023,7 +1021,7 @@ const disabledKeys = useMemo(() => {
      && (extensionSelectedCount === 0 || (personalCollection && selectionExtension?.canMoveToPersonal === true));
    if (!selectedWorkspaces.length || selectedWorkspaces.some((source) => !source || (source !== selection.workspaceId && !teamTransfer && !transferToPersonal))
      || (!personalCollection && selection.isDefaultTeam && !transferToPersonal)) {
-     setMoveToast({ message: '不允许跨团队移动项目，请选择当前团队内的文件夹。', tone: 'error' });
+     setMoveToast({ message: '不允许跨项目移动任务，请选择当前项目内的文件夹。', tone: 'error' });
      return;
    }
    const action = selection.isDefaultTeam ? 'to-personal' : 'to-team';
@@ -2037,7 +2035,7 @@ function requestDelete(project: Project) {
            inviteTarget.kind !== 'unavailable' ? (
              <button
                type="button"
-               className="recent-projects__invite"
+               className="primary recent-projects__invite"
                onClick={() => {
                  trackCollection('invite_teammates');
                  if (inviteTarget.kind === 'vela') {
@@ -2428,7 +2426,6 @@ function requestDelete(project: Project) {
          // HDW team-series views always present cards as team-owned with the
          // person who created the project in the bottom-left owner pill.
          const isTeamSeriesView = space === 'team' && Boolean(operator);
-         const isSharedBadgeOverride = badgeOverride === 'shared';
          // Explicit self-ownership by the current workspace member always
          // reads as a personal project in this view, even if the project is
          // team-visible or shared with the current user.
@@ -2436,11 +2433,7 @@ function requestDelete(project: Project) {
            project.createdByWorkspaceMemberId &&
            project.createdByWorkspaceMemberId === selfMemberId,
          );
-         // Project type badge: determined solely by the project's workspaceId.
-         // workspaceId === sharedSpaceTeamId (or absent) -> personal workspace:
-         //   ownedBySelf -> "personal", otherwise -> "shared".
-         // workspaceId !== sharedSpaceTeamId -> team workspace -> "team".
-         const projectType = isSharedBadgeOverride
+         const projectType = isSharedWithMeCollection
            ? 'shared-with-me' as const
            : isTeamSeriesView
              ? 'team' as const
@@ -2449,6 +2442,12 @@ function requestDelete(project: Project) {
                : (project.workspaceId == null || project.workspaceId === sharedSpaceTeamId)
                  ? (creator.ownedBySelf ? 'personal' as const : 'shared-with-me' as const)
                  : 'team' as const;
+         const badge = projectType === 'team' ? null : (
+           <span className={`recent-projects__card-badge recent-projects__card-badge--${projectType}${view === 'list' ? ' recent-projects__card-badge--inline' : ''}`}>
+             <Icon name={projectType === 'personal' ? 'lock' : 'share'} size={11} />
+             {t(projectType === 'personal' ? 'recentProjects.personalBadge' : 'recentProjects.sharedBadge')}
+           </span>
+         );
          return (
            <div
              key={project.id}
@@ -2657,20 +2656,7 @@ function requestDelete(project: Project) {
                     >
                       <Icon name="spinner" size={18} />
                     </span>
-                 ) : projectType && view !== 'list' ? (
-                  // Grid's thumb has room for the badge as a floating overlay
-                  // (hover-revealed, see recent-projects.css); list view's
-                  // thumb is far too small (128x52) for it — the inline
-                  // variant next to the name below covers that case instead.
-                   <span className={`recent-projects__card-badge recent-projects__card-badge--${projectType}${isTeamSeriesView || isSharedBadgeOverride ? ' recent-projects__card-badge--always' : ''}`}>
-                     <Icon name={projectType === 'personal' ? 'lock' : projectType === 'team' ? 'users' : 'share'} size={11} />
-                     {projectType === 'personal'
-                       ? t('recentProjects.personalBadge')
-                       : projectType === 'team'
-                         ? t('recentProjects.teamBadge')
-                         : t('recentProjects.sharedBadge')}
-                   </span>
-                 ) : null}
+                 ) : view !== 'list' ? badge : null}
                </div>
                <div className="recent-projects__card-meta">
                  <div className="recent-projects__card-name-row">
@@ -2680,16 +2666,7 @@ function requestDelete(project: Project) {
                    >
                      {project.name}
                    </span>
-                   {projectType && view === 'list' ? (
-                     <span className={`recent-projects__card-badge recent-projects__card-badge--${projectType} recent-projects__card-badge--inline`}>
-                       <Icon name={projectType === 'personal' ? 'lock' : projectType === 'team' ? 'users' : 'share'} size={11} />
-                       {projectType === 'personal'
-                         ? t('recentProjects.personalBadge')
-                         : projectType === 'team'
-                           ? t('recentProjects.teamBadge')
-                           : t('recentProjects.sharedBadge')}
-                     </span>
-                   ) : null}
+                   {view === 'list' ? badge : null}
                  </div>
                 <div className="recent-projects__card-footer">
                   <div className="recent-projects__card-time">

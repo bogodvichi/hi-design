@@ -25,12 +25,14 @@ import type {
   InstalledPluginRecord,
   LocalCatalogScope,
   ProjectKind,
+  ProjectDefaultGitBranch,
  WorkspaceCollabContext,
  WorkspaceProjectSummary,
  AudioVoiceOption,
  WorkspaceContextItem,
  WorkspaceDirectoryItem,
 } from '@open-design/contracts';
+
 import {
   automaticStrategyTaskProfileForRouteId,
 } from '@open-design/contracts';
@@ -66,6 +68,7 @@ import {
 } from '../state/projects';
 import { FigmaImportModal } from './FigmaImportModal';
 import { fetchMcpServers } from '../state/mcp';
+import { pullProjectGitBranch } from '../state/project-git';
 import { takeHomeComposerAssetSeed } from '../state/libraryHandoff';
 import { useI18n, useT } from '../i18n';
 import {
@@ -117,6 +120,7 @@ import {
 import { homeHeroChipLabel } from './home-hero/chip-labels';
 import type { PlaceholderScenario } from './home-hero/placeholderScenarios';
 import { consumePendingHomeChip, HOME_CHIP_INTENT_EVENT } from '../runtime/home-intent';
+import { WORKSPACE_DELETED_EVENT } from '../lib/project-events';
 import { navigate } from '../router';
 import { setPendingDesignSystemCreateEntry } from '../analytics/ds-create-entry';
 import { workspaceContextLinkedDirs } from './workspace-context';
@@ -153,6 +157,7 @@ import {
 } from './CommunityTemplatePreview';
 import { SkillDetailsModal } from './SkillDetailsModal';
 import type { PluginLoopSubmit } from './PluginLoopHome';
+import type { PendingLibraryFiles } from './workspace-library-model';
 import { localizePluginTitle } from './plugins-home/localization';
 import type { PluginUseAction } from './plugins-home/useActions';
 import { examplePresetSeedPrompt } from './plugins-home/presetSeedPrompt';
@@ -284,8 +289,21 @@ const AUTHORING_DEFAULT_SCENARIO_INPUTS = {
   topic: 'packaging a reusable workflow as an HiDesign plugin',
 };
 
+const HOME_FOLDER_CONTEXT_KEY = 'od:home-folder-context';
+
 
 interface Props {
+  /** Unsent task: keep selections in memory and leave the Home draft untouched. */
+  taskDraft?: boolean;
+  /** The team explicitly targeted by this task draft; null means a personal draft. */
+  taskDraftWorkspaceId?: string | null;
+  /** Display name for the team targeted by this task draft. */
+  taskDraftWorkspaceName?: string | null;
+  /** Folder explicitly carried into this task draft, if the create button was inside a folder. */
+  taskDraftFolder?: {
+    folderId: string;
+    folderPath?: string;
+  } | null;
   isActive?: boolean;
   projects: Project[];
   projectsLoading?: boolean;
@@ -316,6 +334,7 @@ interface Props {
   // HomeView itself never imports them; EntryShell threads them
   // through so the dispatcher can stay declarative.
   onOpenNewProject?: (tab: 'template') => void;
+  onOpenNewTeam?: () => void;
   onStartBlankProject?: () => Promise<void> | void;
   promptHandoff?: HomePromptHandoff | null;
   /** The one shared-state answer for the home strip's cards. Owned by EntryShell
@@ -364,6 +383,34 @@ const EMPTY_DESIGN_SYSTEMS: DesignSystemSummary[] = [];
 const EMPTY_SKILLS: SkillSummary[] = [];
 const EMPTY_CONNECTORS: ConnectorDetail[] = [];
 const EMPTY_PROMPT_TEMPLATES: PromptTemplateSummary[] = [];
+
+function gitRepositoryName(repositoryUrl: string): string {
+  const input = repositoryUrl.trim();
+  if (!input) return '';
+  let normalized = input;
+  const scpLikeMatch = /^(?:([^/@\s]+)@)?([^/:@\s]+):([^/\\].*)$/.exec(input);
+  const scpHost = scpLikeMatch?.[2];
+  const scpPath = scpLikeMatch?.[3];
+  if (input.startsWith('ssh://')) {
+    normalized = input.replace(/^ssh:\/\//i, 'https://');
+  } else if (scpHost && scpPath?.includes('/')) {
+    normalized = `https://${scpHost}/${scpPath}`;
+  }
+  try {
+    const pathSegments = new URL(normalized).pathname.split(/[\\/]+/u).filter(Boolean);
+    const repositoryName = pathSegments.at(-1)?.replace(/\.git$/iu, '') ?? '';
+    if (repositoryName) return repositoryName;
+  } catch {
+    // Fall back to the last URL-independent path segment.
+  }
+  return input.split(/[\\/]+/u).filter(Boolean).at(-1)?.replace(/\.git$/iu, '') ?? '';
+}
+
+function taskNameForGitBranch(branch: ProjectDefaultGitBranch): string {
+  const selectedBranch = branch.branch.trim();
+  const repositoryName = gitRepositoryName(branch.repositoryUrl);
+  return repositoryName ? `${repositoryName}/${selectedBranch}` : selectedBranch;
+}
 
 // The Home composer lives inside EntryView, which App.tsx fully UNMOUNTS the
 // moment the user opens a project tab (the single `appMain` slot swaps
@@ -437,6 +484,7 @@ interface HomeComposerTransientDraft {
   communityReference: { title: string } | null;
   workingDir: string | null;
   workingDirToken: string | null;
+  defaultGitBranch: ProjectDefaultGitBranch | null;
 }
 
 // File objects and live catalogue records cannot safely round-trip through
@@ -470,6 +518,7 @@ function writeHomeComposerTransientDraft(draft: HomeComposerTransientDraft | nul
       || draft.stagedFiles.length > 0
       || draft.communityReference
       || draft.workingDir
+      || draft.defaultGitBranch
     )
   );
   homeComposerTransientDraft = hasSelection ? draft : null;
@@ -615,12 +664,16 @@ export function seedHomeComposerPrompt(prompt: string): void {
 }
 
 export function HomeView({
+  taskDraft = false,
   isActive = true,
   projects,
   projectsLoading,
   designSystems = EMPTY_DESIGN_SYSTEMS,
  designSystemsLoading = false,
  onSubmit,
+  taskDraftWorkspaceId = null,
+  taskDraftWorkspaceName = null,
+  taskDraftFolder = null,
   onOpenProject,
   onViewAllProjects,
   onDuplicateProject,
@@ -630,6 +683,7 @@ export function HomeView({
   onOpenIntegrations,
   onOpenMcp,
   onOpenNewProject,
+  onOpenNewTeam,
   onStartBlankProject,
   promptHandoff,
   isSharedProject,
@@ -777,7 +831,7 @@ export function HomeView({
   // system draft). Resolved into a full `active` binding by the restore
   // effect further down once the plugin catalog has loaded, then cleared.
   const [pendingChipRestore, setPendingChipRestore] = useState<HomeComposerChipDraft | null>(
-    () => readHomeComposerChipDraft(),
+    () => taskDraft ? null : readHomeComposerChipDraft(),
   );
   const [fallbackProjectKind, setFallbackProjectKind] = useState<ProjectKind | null>(null);
   const [fallbackProjectMetadata, setFallbackProjectMetadata] =
@@ -792,7 +846,7 @@ export function HomeView({
     text: string;
     chipId: string | null;
   } | null>(null);
-  const restoredTransientDraft = useRef(readHomeComposerTransientDraft()).current;
+  const restoredTransientDraft = useRef(taskDraft ? null : readHomeComposerTransientDraft()).current;
   const resourceOrder = useRef(createComposerResourceOrder(restoredTransientDraft?.resourceOrder)).current;
   // Legacy drafts may still carry a mode, but the mode feature has been
   // removed. New runs always use the single conversation path.
@@ -816,6 +870,8 @@ export function HomeView({
   const [contextWorkspaceItems, setContextWorkspaceItems] = useState<WorkspaceContextItem[]>(
     () => restoredTransientDraft?.contextWorkspaceItems ?? [],
   );
+  const [pendingLibraryFiles, setPendingLibraryFiles] = useState<PendingLibraryFiles | null>(null);
+  const [libraryWorkspaceId, setLibraryWorkspaceId] = useState(taskDraft ? taskDraftWorkspaceId : null);
   const [stagedFiles, setStagedFiles] = useState<File[]>(
     () => restoredTransientDraft?.stagedFiles ?? [],
   );
@@ -835,12 +891,17 @@ export function HomeView({
   const [workingDirToken, setWorkingDirToken] = useState<string | null>(
     () => restoredTransientDraft?.workingDirToken ?? null,
   );
+  // Default git branch picked beside the working-directory trigger. Rides
+  // into the created project's metadata so every new session starts there.
+  const [defaultGitBranch, setDefaultGitBranch] = useState<ProjectDefaultGitBranch | null>(
+    () => restoredTransientDraft?.defaultGitBranch ?? null,
+  );
   // Read the persisted composer draft exactly once per mount (see the module
   // note above). Restoring here is what makes the prompt survive a tab switch,
   // since the whole view is torn down on every switch.
   const restoredDraftRef = useRef<{ prompt: string; mentions: InlineMentionEntity[] } | null>(null);
   if (restoredDraftRef.current === null) {
-    const draftData = readHomeComposerDraftData(HOME_COMPOSER_PROMPT_KEY);
+    const draftData = taskDraft ? null : readHomeComposerDraftData(HOME_COMPOSER_PROMPT_KEY);
     restoredDraftRef.current = {
       prompt: draftData?.text ?? '',
       mentions: draftData?.mentions ?? [],
@@ -881,6 +942,7 @@ export function HomeView({
     setRecentDirs(persisted);
   }, []);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+  const [mcpAccountGeneration, setMcpAccountGeneration] = useState(currentWorkspaceAccountGeneration);
   const [mcpLoading, setMcpLoading] = useState(true);
   const [prompt, setPrompt] = useState(() => restoredDraft.prompt);
   // Treat a restored non-empty prompt as user-edited so the plugin/skill
@@ -898,9 +960,11 @@ export function HomeView({
   // a tab switch triggers (see the module note above). Empty values clear the
   // key rather than storing "".
   useEffect(() => {
+    if (taskDraft) return;
     writeHomeComposerDraftData(HOME_COMPOSER_PROMPT_KEY, { text: prompt, mentions: promptMentions });
-  }, [prompt, promptMentions]);
+  }, [taskDraft, prompt, promptMentions]);
   useEffect(() => {
+    if (taskDraft) return;
     writeHomeComposerTransientDraft({
       resourceOrder: resourceOrder.snapshot(),
       sessionMode,
@@ -915,8 +979,10 @@ export function HomeView({
       communityReference,
       workingDir,
       workingDirToken,
+      defaultGitBranch,
     });
   }, [
+    taskDraft,
     selectedSkills,
     activeSkillCatalogScope,
     communityReference,
@@ -928,12 +994,14 @@ export function HomeView({
     stagedFiles,
     workingDir,
     workingDirToken,
+    defaultGitBranch,
   ]);
   // Persist the active chip/plugin identity the same way — only the
   // serializable fields, not `active` itself (see the module note above).
   // Clearing on `active === null` covers the explicit-clear (×) and the
   // Ask-mode / skill-pick paths that reset `active` to null directly.
   useEffect(() => {
+    if (taskDraft) return;
     writeHomeComposerChipDraft(
       active
         ? {
@@ -948,13 +1016,14 @@ export function HomeView({
           }
         : null,
     );
-  }, [active]);
+  }, [taskDraft, active]);
   // Live counterpart to the draft-key restore above (see the
   // `HOME_COMPOSER_SEED_EVENT` module note) — picks up a `seedHomeComposerPrompt`
   // call that fires while this HomeView instance is already mounted, which is
   // the common case now that EntryShell keeps Home mounted across view
   // switches instead of tearing it down.
   useEffect(() => {
+    if (taskDraft) return;
     function onSeed(event: Event) {
       const prompt = (event as CustomEvent<{ prompt: string }>).detail?.prompt;
       if (typeof prompt !== 'string') return;
@@ -964,7 +1033,7 @@ export function HomeView({
     }
     window.addEventListener(HOME_COMPOSER_SEED_EVENT, onSeed);
     return () => window.removeEventListener(HOME_COMPOSER_SEED_EVENT, onSeed);
-  }, []);
+  }, [taskDraft]);
   const [figmaModalOpen, setFigmaModalOpen] = useState(false);
   const examplePromptInfoRef = useRef<ExamplePromptInfo | null>(null);
   const handleExamplePromptStatusChange = useCallback((info: ExamplePromptInfo | null) => {
@@ -1190,6 +1259,8 @@ export function HomeView({
 
   useEffect(() => {
     let cancelled = false;
+    setMcpServers([]);
+    setMcpAccountGeneration(pluginAccountGeneration);
     void fetchMcpServers().then((result) => {
       if (cancelled) return;
       setMcpServers(result?.servers ?? []);
@@ -1198,7 +1269,7 @@ export function HomeView({
     return () => {
       cancelled = true;
    };
- }, []);
+ }, [pluginAccountGeneration]);
 
   // Re-fetch MCP servers when a new MCP is created via the AddMcpDialog
   // (dispatched from AddMcpDialog on successful install).
@@ -1239,7 +1310,12 @@ export function HomeView({
  // The verified workspace directory is the authority for both personal
  // ownership and which team resource bindings this user may see.
   const [personalWorkspace, setPersonalWorkspace] = useState<WorkspaceDirectoryItem | null>(null);
-  const [teamWorkspaceIds, setTeamWorkspaceIds] = useState<string[]>([]);
+  const [teamWorkspaceItems, setTeamWorkspaceItems] = useState<WorkspaceDirectoryItem[]>([]);
+  const teamWorkspaceIds = useMemo(
+    () => teamWorkspaceItems.map((item) => item.workspaceId),
+    [teamWorkspaceItems],
+  );
+  const [teamWorkspaceIdsVerified, setTeamWorkspaceIdsVerified] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -1247,11 +1323,12 @@ export function HomeView({
       try {
         const body = await readWorkspaceDirectoryForCurrentGeneration();
         if (cancelled) return;
+        setTeamWorkspaceIdsVerified(true);
         const personal = body.items?.find((item) => item.isDefaultTeam === true);
         if (personal) {
           setPersonalWorkspace(personal);
         }
-        setTeamWorkspaceIds(
+        setTeamWorkspaceItems(
           (body.items ?? [])
             .filter((item) => (
               item.workspaceType === 'team'
@@ -1260,7 +1337,6 @@ export function HomeView({
               && item.memberStatus === 'active'
               && item.lifecycleState === 'active'
             ))
-            .map((item) => item.workspaceId),
         );
       } catch {
         // leave null -- tabs fall back to legacy client-side filtering
@@ -1272,6 +1348,86 @@ export function HomeView({
   const personalWorkspaceContext = personalWorkspace
     ? workspaceContextFromDirectoryItem(personalWorkspace)
     : null;
+
+  // Team "New task" starts the Home task draft in its explicitly targeted
+  // team workspace. The draft target wins while a stale context is still
+  // switching asynchronously, so the picker shows the intended project.
+  const defaultSelectedProject = taskDraft
+    && taskDraftWorkspaceId
+    && (!teamWorkspaceIdsVerified || teamWorkspaceIds.includes(taskDraftWorkspaceId))
+    ? {
+        workspaceId: taskDraftWorkspaceId,
+        workspaceName: taskDraftWorkspaceName
+          || workspaceContext?.workspaceName
+          || workspaceContext?.teamName
+          || workspaceContext?.teamId
+          || workspaceContext?.workspaceId
+          || taskDraftWorkspaceId,
+      }
+    : null;
+
+  // A personal draft must not inherit a team project stash from a previous
+  // task. Clearing it also lets App revert workspace authority to the default
+  // workspace instead of creating the personal task under the old team.
+  // Folder drafts rely on the same key so submit and the old green tag share
+  // one source of truth; EntryShell seeds the explicit team target.
+  useEffect(() => {
+    if (!taskDraft) return;
+    const taskDraftFolderId = taskDraftFolder?.folderId?.trim() ?? null;
+    if (taskDraftWorkspaceId || taskDraftFolderId) {
+      try {
+        if (localStorage.getItem(HOME_FOLDER_CONTEXT_KEY)) return;
+        localStorage.setItem(HOME_FOLDER_CONTEXT_KEY, JSON.stringify(
+          taskDraftWorkspaceId
+            ? {
+                workspaceId: taskDraftWorkspaceId,
+                ...(taskDraftWorkspaceName ? { workspaceName: taskDraftWorkspaceName } : {}),
+                folderId: taskDraftFolderId,
+                ...(taskDraftFolderId ? { folderPath: taskDraftFolder?.folderPath || '' } : {}),
+                ...(taskDraftFolderId ? {} : { suppressFolderTag: true }),
+              }
+            : {
+                folderId: taskDraftFolderId,
+                folderPath: taskDraftFolder?.folderPath || '',
+              },
+        ));
+      } catch { /* ignore */ }
+      window.dispatchEvent(new Event('od:folder-context-changed'));
+      return;
+    }
+    try {
+      localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+    } catch { /* ignore */ }
+    window.dispatchEvent(new Event('od:folder-context-changed'));
+    setDefaultGitBranch(null);
+  }, [
+    taskDraft,
+    taskDraftWorkspaceId,
+    taskDraftWorkspaceName,
+    taskDraftFolder?.folderId,
+    taskDraftFolder?.folderPath,
+  ]);
+
+  useEffect(() => {
+    if (!taskDraft || !taskDraftWorkspaceId) return;
+    function syncLibraryWorkspace() {
+      let workspaceId = taskDraftWorkspaceId;
+      try {
+        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+        const destination = raw ? JSON.parse(raw) as { workspaceId?: string; folderId?: string | null } : null;
+        workspaceId = destination?.workspaceId ?? (destination?.folderId ? null : taskDraftWorkspaceId);
+      } catch { /* use the project that opened the task draft */ }
+      setLibraryWorkspaceId(workspaceId);
+      setPendingLibraryFiles(current => current?.workspaceId === workspaceId ? current : null);
+    }
+    syncLibraryWorkspace();
+    window.addEventListener('od:folder-context-changed', syncLibraryWorkspace);
+    window.addEventListener('storage', syncLibraryWorkspace);
+    return () => {
+      window.removeEventListener('od:folder-context-changed', syncLibraryWorkspace);
+      window.removeEventListener('storage', syncLibraryWorkspace);
+    };
+  }, [taskDraft, taskDraftWorkspaceId]);
 
  // Cloud-derived skill ID sets -- fetched the same way `/personal-all`
  // (owner_member_id filter) and `/team/xx` (mode=square, no owner filter)
@@ -1292,23 +1448,21 @@ export function HomeView({
 
 
 
- // Scope tabs only filter the already-authorized catalogue locally. Refresh
- // the complete catalogue so switching tabs cannot evict a staged choice.
-const handleSkillTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+ // Refresh account acquisitions when the Skill picker opens.
+const handleSkillsOpen = useCallback(() => {
     void onSkillsRefresh?.(true);
  }, [onSkillsRefresh]);
 
- // Re-fetch MCP servers and team cloud templates when the user switches
- // the MCP scope tab in ComposerPlusMenu.
-const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent') => {
+ // Refresh account connections when the MCP picker opens.
+const handleMcpOpen = useCallback(() => {
     void fetchMcpServers().then((result) => {
       setMcpServers(result?.servers ?? []);
     });
   }, [fetchMcpServers]);
 
   const enabledMcpServers = useMemo(
-    () => mcpServers.filter((server) => server.enabled),
-    [mcpServers],
+    () => mcpAccountGeneration === pluginAccountGeneration ? mcpServers.filter((server) => server.enabled) : [],
+    [mcpServers, mcpAccountGeneration, pluginAccountGeneration],
   );
 
 
@@ -2187,14 +2341,14 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
   // The seed uses the same silent, deferred-apply path as a user pick on a
   // create chip (no daemon apply until submit, textarea untouched) but skips
   // `pickChip` itself so no synthetic chat_composer click lands in analytics.
-  const defaultChipSeededRef = useRef(pendingChipRestore !== null);
+  const defaultChipSeededRef = useRef(taskDraft || pendingChipRestore !== null);
   // Keep Send locked during the one effect turn between a cold plugin-catalog
   // load and the default prototype binding. The heavier Home chrome can otherwise
   // make that turn user-visible: the composer accepts a click while `active`
   // is still null and routes the prompt through the generic fallback even
   // though Prototype becomes selected immediately afterwards.
   const [defaultChipSeedPending, setDefaultChipSeedPending] = useState(
-    pendingChipRestore === null,
+    !taskDraft && pendingChipRestore === null,
   );
   useEffect(() => {
     if (defaultChipSeededRef.current) return;
@@ -3012,10 +3166,26 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
     return () => window.removeEventListener(HOME_CHIP_INTENT_EVENT, bumpChipIntent);
   }, []);
   useEffect(() => {
+    function onWorkspaceDeleted(event: Event) {
+      const detail = (event as CustomEvent<{ workspaceId?: string }>).detail;
+      try {
+        const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
+        const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
+        if (!detail?.workspaceId || parsed?.workspaceId !== detail.workspaceId) return;
+        localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+      } catch { /* ignore */ }
+      setWorkingDir(null);
+      setWorkingDirToken(null);
+      setDefaultGitBranch(null);
+    }
+    window.addEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+    return () => window.removeEventListener(WORKSPACE_DELETED_EVENT, onWorkspaceDeleted);
+  }, []);
+  useEffect(() => {
     // Guard on the plugin catalog being loaded — chip dispatch resolves a
     // bundled plugin — and re-run when `plugins` arrives so an intent queued
     // before the catalog loaded is still honored once it does.
-    if (plugins.length === 0) return;
+    if (taskDraft || plugins.length === 0) return;
     const chipId = consumePendingHomeChip();
     if (!chipId) return;
     // A queued intent is a bare string from another surface, so it can still
@@ -3093,6 +3263,36 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingCarouselSubmit, prompt, active, sending]);
 
+  async function submitPullDefaultGitBranch() {
+    const branch = defaultGitBranch;
+    if (!branch || sending) return;
+    setError(null);
+    setSending(true);
+    try {
+      const { project } = await createProject({
+        name: taskNameForGitBranch(branch),
+        skillId: null,
+        designSystemId: null,
+        metadata: {
+          kind: 'prototype',
+          defaultGitBranch: branch,
+        },
+        workspaceContext: workspaceContextState.identityChangePending
+          ? null
+          : resolvedWorkspaceContextForWrite(
+              workspaceContextState,
+              { unavailablePolicy: 'unscoped' },
+            ),
+      });
+      await pullProjectGitBranch(project.id, workspaceContext);
+      setDefaultGitBranch(null);
+      onOpenProject(project.id);
+    } catch {
+      setError(t('homeGitBranch.pullFailed'));
+      setSending(false);
+    }
+  }
+
   async function submit() {
     // The send button disables itself while sending, but the Enter-to-send
     // path lands here directly — swallow re-entry during the in-flight window.
@@ -3106,7 +3306,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       || contextWorkspaceItems.length > 0
       || communityReference
     );
-    if (!trimmed && stagedFiles.length === 0 && !hasContextOnlyPayload) return;
+    if (!trimmed && stagedFiles.length === 0 && !pendingLibraryFiles?.items.length && !hasContextOnlyPayload) return;
     // P0 ui_click area=chat_composer element=send_button. Fires before the
     // async plugin-apply roundtrip so the click count reflects user intent
     // even when the run is rejected (missing inputs, apply failure). The
@@ -3214,8 +3414,8 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
           id: item.server.id,
           ...(item.server.label ? { label: item.server.label } : {}),
           ...(item.server.transport ? { transport: item.server.transport } : {}),
-          ...(item.server.url ? { url: item.server.url } : {}),
-          ...(item.server.command ? { command: item.server.command } : {}),
+          ...(item.server.cloudResourceId ? { cloudResourceId: item.server.cloudResourceId } : {}),
+          ...(item.server.cloudHomeWorkspaceId ? { cloudHomeWorkspaceId: item.server.cloudHomeWorkspaceId } : {}),
         }));
       const contextConnectors = selectedConnectorContexts
         .filter((item) => !item.inlineBacked || mentionTokenPresent(trimmed, item.connector.name))
@@ -3329,8 +3529,10 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             }
           : {}),
         attachments: stagedFiles,
+        ...(pendingLibraryFiles?.items.length ? { libraryFiles: pendingLibraryFiles } : {}),
         ...(workingDir ? { workingDir } : {}),
         ...(workingDirToken ? { workingDirToken } : {}),
+        ...(defaultGitBranch ? { defaultGitBranch } : {}),
         ...(contextLinkedDirs.length > 0 ? { linkedDirs: contextLinkedDirs } : {}),
         conversationMode: sessionMode,
         ...(examplePromptToSend ? { examplePromptContext: examplePromptToSend } : {}),
@@ -3347,7 +3549,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       // The draft has become a real run; drop it synchronously (before the
       // navigation unmounts us) so the sent prompt + pick don't reappear the
       // next time the Home tab mounts.
-      clearHomeComposerDraft();
+      if (!taskDraft) clearHomeComposerDraft();
       setPrompt("");
       setPromptMentions([]);
       // Only drop the staged contexts once the run actually started — a
@@ -3359,10 +3561,12 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
       setSelectedSkills([]);
       setActiveSkillCatalogScope(null);
       setStagedFiles([]);
+      setPendingLibraryFiles(null);
       resourceOrder.reset();
       setCommunityReference(null);
       setWorkingDir(null);
       setWorkingDirToken(null);
+      setDefaultGitBranch(null);
     } catch (err) {
       // A submit handler that throws (instead of resolving false) lands on
       // the same recovery path as a rejected creation.
@@ -3418,6 +3622,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
     || selectedConnectorContexts.length > 0
     || contextWorkspaceItems.length > 0
     || stagedFiles.length > 0
+    || pendingLibraryFiles?.items.length
     || communityReference
   );
 
@@ -3511,18 +3716,20 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
           document.body portal ignores. */}
       <DeepSeekV4FlashCampaign
         audience={deepSeekV4FlashCampaignAudience}
-        active={isActive}
+        active={isActive && !taskDraft}
         onUseCampaignModel={onDeepSeekV4FlashCampaignUseNow}
         metricsConsent={deepSeekV4FlashCampaignMetricsConsent}
         installationId={deepSeekV4FlashCampaignInstallationId}
       />
-      {isActive ? <AppWashKineticGrid clipBottomTo=".home-hero" /> : null}
+      {isActive && !taskDraft ? <AppWashKineticGrid clipBottomTo=".home-hero" /> : null}
       <HomeHero
+        taskDraft={taskDraft}
         getResourceOrder={resourceOrder.get}
         workspaceContext={workspaceContext}
+        defaultSelectedProject={defaultSelectedProject}
         ref={inputRef}
         active={isActive}
-        firstRunGuide={projectsLoading ? undefined : projects.length === 0}
+        firstRunGuide={taskDraft ? false : projectsLoading ? undefined : projects.length === 0}
         prompt={prompt}
         onPromptChange={handlePromptChange}
         restoredMentionEntities={restoredMentionEntities}
@@ -3576,6 +3783,27 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         stagedFiles={stagedFiles}
         onAddFiles={stageFiles}
         onRemoveFile={removeStagedFile}
+        libraryWorkspaceId={libraryWorkspaceId}
+        stagedLibraryFiles={pendingLibraryFiles?.items}
+        onAddLibraryFiles={(items) => {
+          if (!libraryWorkspaceId) return;
+          items.forEach(item => resourceOrder.get(`library-${item.id}`));
+          setPendingLibraryFiles(current => {
+            const staged = current?.workspaceId === libraryWorkspaceId ? current.items : [];
+            return {
+              workspaceId: libraryWorkspaceId,
+              items: [...new Map([...staged, ...items].map(item => [item.id, item])).values()],
+            };
+          });
+          setError(null);
+          focusPromptAtEnd();
+        }}
+        onRemoveLibraryFile={(id) => {
+          resourceOrder.remove(`library-${id}`);
+          setPendingLibraryFiles(current => current && {
+            ...current, items: current.items.filter(item => item.id !== id),
+          });
+        }}
         onImportFigma={() => setFigmaModalOpen(true)}
         pluginOptions={plugins}
         pluginsLoading={
@@ -3590,9 +3818,9 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         personalMemberId={personalWorkspace?.workspaceMemberId}
         personalWorkspaceId={personalWorkspace?.workspaceId}
         personalWorkspaceContext={personalWorkspaceContext}
-        teamWorkspaceIds={teamWorkspaceIds}
-        onSkillTabChange={handleSkillTabChange}
-        onMcpTabChange={handleMcpTabChange}
+        teamWorkspaceItems={teamWorkspaceItems}
+        onSkillsOpen={handleSkillsOpen}
+        onMcpOpen={handleMcpOpen}
         connectorOptions={connectors.filter((connector) => connector.status === 'connected')}
         pendingPluginId={pendingApplyId}
         pendingChipId={pendingChipId}
@@ -3622,6 +3850,10 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         error={error}
         workingDir={workingDir}
         recentDirs={recentDirs}
+        defaultGitBranch={defaultGitBranch}
+        onChangeDefaultGitBranch={setDefaultGitBranch}
+        onPullDefaultGitBranch={submitPullDefaultGitBranch}
+        onOpenNewTeam={() => onOpenNewTeam?.()}
         onPickWorkingDir={handlePickWorkingDir}
         onPickLocalCodeDir={handlePickLocalCodeDir}
         onSelectRecentWorkingDir={(dir) => {
@@ -3651,7 +3883,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         recommendationSlot={artifactUpgradeSlot}
       />
 
-      <RecentProjectsStrip
+      {!taskDraft ? <RecentProjectsStrip
         isActive={isActive}
         projects={projects}
         designSystems={designSystems}
@@ -3693,7 +3925,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
         sharedWithMeHomeWorkspaceId={recentSharedHomeWorkspaceId}
         {...(onDuplicateProject || onCopySharedProject ? { onDuplicate: duplicateAndOpenRecentProject } : {})}
         {...(onRenameProject ? { onRename: onRenameProject } : {})}
-      />
+      /> : null}
 
       <AnimatePresence>
         {detailsRecord && detailsTemplate ? (
@@ -3859,7 +4091,7 @@ const handleMcpTabChange = useCallback((_tab: 'all' | 'mine' | 'team' | 'recent'
             </button>
             <button
               type="button"
-              className="home-hero-confirm__primary"
+              className="primary home-hero-confirm__primary"
               onClick={() => {
                 trackPluginReplacementModalClick(analytics.track, {
                   page_name: 'home',

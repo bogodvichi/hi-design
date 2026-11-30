@@ -22,6 +22,20 @@ describe("findDeeplinkArg", () => {
 });
 
 describe("continueInviteFromUrl", () => {
+  it("returns share review to the HTTPS share URL with its page", async () => {
+    const token = "imhfx5spmiu6jx0c9m0l";
+    const challenge = "A".repeat(43);
+    const returnUrl = `https://pixso.hikvision.com.cn/hik-plugin/hidesign-web/hdw/share/${token}?page=3#review_ticket=example`;
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(200, { returnUrl }));
+    const openReviewReturnUrl = vi.fn(async () => {});
+    const result = await continueInviteFromUrl(
+      `opendesign://share/review?token=${token}&challenge=${challenge}&page=3`,
+      { resolveDaemonBaseUrl: async () => "http://127.0.0.1:17456", fetch: fetchImpl, openReviewReturnUrl },
+    );
+    expect(result).toEqual({ ok: true, reason: "share_review_handoff" });
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({ token, challenge, page: 3 });
+    expect(openReviewReturnUrl).toHaveBeenCalledWith(returnUrl);
+  });
   it("POSTs the nonce to the daemon and focuses on success", async () => {
     const fetchImpl = vi.fn(async () =>
       jsonResponse(200, { context: { workspaceMemberId: "wm-1" } }),

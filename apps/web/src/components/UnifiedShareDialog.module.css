@@ -1,3 +1,6 @@
+/* Primary appearance is owned by @open-design/components; local rules keep geometry/layout. */
+.footerAction { composes: primary from global; }
+
 .dialog {
   width: 520px;
   max-width: 90vw;
@@ -316,22 +319,5 @@
 }
 
 .footerAction {
-  padding: 8px 20px;
-  border: none;
   border-radius: 6px;
-  background: var(--text-strong, var(--color-text, #333));
-  color: var(--accent-contrast, #fff);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.footerAction:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--text-strong, var(--color-text, #333)) 88%, #fff);
-}
-
-.footerAction:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }

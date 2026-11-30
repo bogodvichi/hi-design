@@ -57,6 +57,7 @@ import {
   type TeamMirrorPullScope,
 } from '../src/routes/collab-sync.js';
 import { writeProjectManifest } from '../src/project-locations.js';
+import { beginCompiledArtifact, completeCompiledArtifact } from '../src/artifacts/compiled-artifact.js';
 import type { AuthorizedTeamProjectPullReceipt } from '../src/collab/authorized-team-project-pull.js';
 
 vi.mock('../src/collab/vela-cli-resource-adapter.js', async (importOriginal) => {
@@ -95,7 +96,7 @@ function fakeProjectStore(): PulledProjectStore & {
     },
     materializeTeamMirror(input: RegisterPulledProjectInput, scope: TeamMirrorPullScope) {
       const existing = projects.get(input.id);
-      const localRecordChanged = !existing || existing.name === '共享项目';
+      const localRecordChanged = !existing || ['共享任务', '共享项目'].includes(existing.name);
       if (localRecordChanged) projects.set(input.id, input);
       bindings.set(input.id, scope);
       return { localRecordChanged };
@@ -877,6 +878,29 @@ describe('collab sync routes', () => {
     expect((await api.json('/api/projects/revoked-share/collab/status')).status).toBe(403);
   });
 
+  it('revalidates the exact shared project without borrowing another project grant', async () => {
+    const shareScope = {
+      workspaceId: 'home-team', resourceTeamId: 'home-team',
+      viewerMemberId: 'recipient', ownerMemberId: 'owner',
+    };
+    const checkShare = vi.fn(async (_scope: TeamMirrorPullScope, projectId: string) =>
+      projectId === 'shared-exact');
+    const adapterPull = vi.fn(async () => ({ version: 5 }));
+    const api = await startSyncServer({ current: async () => null }, {
+      resolveShareAccess: async () => shareScope,
+      isShareAuthorizedScope: checkShare,
+      projectStore: fakeProjectStore(),
+      resolvePullDir: (id) => `/does/not/exist/${id}`,
+    }, { adapter: { publish: vi.fn(), pull: adapterPull } });
+    const result = await api.json('/api/projects/shared-exact/collab/pull', { method: 'POST' });
+    expect(result.status).toBe(200);
+    expect(result.body.version).toBe(5);
+    expect(checkShare).toHaveBeenCalledWith(shareScope, 'shared-exact');
+    const denied = await api.json('/api/projects/another-project/collab/pull', { method: 'POST' });
+    expect(denied.status).toBe(502);
+    expect(adapterPull).toHaveBeenCalledTimes(1);
+  });
+
   it('publishes on request and advances the published version monotonically', async () => {
     const context = teamContext('workspace-publish', 'member-publish');
     const api = await startSyncServer({ current: async () => context });
@@ -1367,7 +1391,7 @@ describe('collab sync routes', () => {
     const res = await api.json('/api/projects/shared-p/collab/status');
     expect(res.status).toBe(200);
     expect(projectStore.registerCalls).toBe(1);
-    expect(projectStore.projects.get('shared-p')?.name).toBe('共享项目');
+    expect(projectStore.projects.get('shared-p')?.name).toBe('共享任务');
     // Idempotent: subsequent polls do not re-register the now-known project.
     await api.json('/api/projects/shared-p/collab/status');
     expect(projectStore.registerCalls).toBe(1);
@@ -1666,7 +1690,7 @@ describe('collab sync routes', () => {
     });
     expect(res.status).toBe(200);
     expect(projectStore.registerCalls).toBe(1);
-    expect(projectStore.projects.get('shared-owned')?.name).toBe('共享项目');
+    expect(projectStore.projects.get('shared-owned')?.name).toBe('共享任务');
     // Idempotent: the now-known project is not re-registered on the next poll.
     await api.json('/api/projects/shared-owned/collab/status', { headers: ownerHeaders });
     expect(projectStore.registerCalls).toBe(1);
@@ -1817,7 +1841,7 @@ describe('collab sync routes', () => {
     expect(res.body.error).toBe('WORKSPACE_PROJECT_UNSHARE_DENIED');
   });
 
-  it('publishes a public file from a personal workspace, scoped by its workspace id', async () => {
+  it.each([false, true])('publishes a public file from a personal workspace with compiled Vue = %s', async (compiledVue) => {
     // The public-file routes require A workspace, not a TEAM workspace.
     //
     // They were briefly team-only, on the premise that a hub snapshot is keyed
@@ -1829,6 +1853,14 @@ describe('collab sync routes', () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'od-public-file-'));
     tempDirs.push(dir);
     await writeFile(path.join(dir, 'index.html'), '<h1>Published</h1>');
+    if (compiledVue) {
+      await writeFile(path.join(dir, 'index.html'), '<script type="module" src="/main.ts"></script>');
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.0' } }));
+      await mkdir(path.join(dir, 'preview-dist'));
+      await writeFile(path.join(dir, 'preview-dist/index.html'), '<h1>Published</h1>');
+      const build = await beginCompiledArtifact(dir, 'conversation', { file: 'preview-dist/index.html', sourceFile: 'index.html' });
+      await completeCompiledArtifact(dir, 'conversation', build.id, 'preview-dist/index.html');
+    }
     vi.mocked(readVelaControlApiContext).mockReturnValue({
       profile: 'test',
       apiUrl: 'https://hub.example.test',
@@ -1837,6 +1869,7 @@ describe('collab sync routes', () => {
       configMtimeMs: null,
     });
     vi.mocked(runVelaResourceCommand).mockImplementation(async (args) => {
+      if (args[0] === 'push') expect(await readFile(path.join(args[3]!, 'index.html'), 'utf8')).toBe('<h1>Published</h1>');
       if (args[0] === 'snapshot') {
         return JSON.stringify({
           slug: 'personal-slug',
@@ -1878,6 +1911,12 @@ describe('collab sync routes', () => {
       body: { slug: 'personal-slug' },
     });
     expect(unpublish.status).toBe(200);
+    if (compiledVue) {
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ dependencies: { vue: '3.5.1' } }));
+      const stale = await api.json('/api/projects/p1/files/index.html/publish-public', { method: 'POST' });
+      expect(stale.status).toBe(409);
+      expect(stale.body.error.code).toBe('COMPILED_ARTIFACT_REQUIRED');
+    }
   });
 
   it('keeps public file ownership reads on request workspace A while ambient workspace B is active', async () => {
@@ -2616,7 +2655,7 @@ describe('collab sync routes', () => {
     // The pull registered a local project record. With no manifest under the
     // (non-existent) pull dir, it falls back to the placeholder name.
     expect(store.has('shared-1')).toBe(true);
-    expect(store.projects.get('shared-1')?.name).toBe('共享项目');
+    expect(store.projects.get('shared-1')?.name).toBe('共享任务');
   });
 
   it('notifies notifyFilesChanged after a successful pull, so an open FileViewer refreshes without depending on chokidar surviving the pull\'s directory-replace (recvq6CIesNvWZ)', async () => {
@@ -3263,13 +3302,17 @@ describe('collab sync pull handle (daemon-internal proactive pull)', () => {
     ).toBe(false);
   });
 
-  it('uses the authorized staged transport only for a branded proactive invocation', async () => {
+  it.each([false, true])('uses the authorized staged transport only for a branded proactive invocation (invalid runtime=%s)', async (invalidRuntime) => {
     const root = await mkdtemp(path.join(tmpdir(), 'od-authorized-route-'));
     tempDirs.push(root);
     const liveDir = path.join(root, 'project');
     const stageDir = path.join(root, '.project.od-pull-stage-test');
     await mkdir(stageDir);
     await writeFile(path.join(stageDir, 'index.html'), '<title>Staged project</title>');
+    await writeProjectManifest(stageDir, {
+      schemaVersion: 1, id: 'authorized-fast', name: 'Staged project', createdAt: 1, updatedAt: 2,
+      runtime: { schema: invalidRuntime ? 'unsupported' : 'open-design.task-runtime.v1', applicationPreviewVersion: 1, dependencies: [] },
+    });
     const receipt = authorizedReceipt('authorized-fast', 5);
     const stage = vi.fn(async () => ({
       stageDir,
@@ -3319,6 +3362,14 @@ describe('collab sync pull handle (daemon-internal proactive pull)', () => {
       profileReceivedAtMs,
     );
 
+    if (invalidRuntime) {
+      expect(outcome).toEqual({ status: 'register_failed' });
+      expect(promote).not.toHaveBeenCalled();
+      expect(store.projects.has('authorized-fast')).toBe(false);
+      expect(adapterPull).not.toHaveBeenCalled();
+      return;
+    }
+
     expect(outcome).toEqual({ status: 'pulled', version: 5 });
     expect(stage).toHaveBeenCalledWith(expect.objectContaining({
       projectId: 'authorized-fast',
@@ -3329,6 +3380,9 @@ describe('collab sync pull handle (daemon-internal proactive pull)', () => {
     expect(promote).toHaveBeenCalledTimes(1);
     expect(adapterPull).not.toHaveBeenCalled();
     expect(store.projects.get('authorized-fast')?.name).toBe('Staged project');
+    expect(store.projects.get('authorized-fast')?.metadata).toMatchObject({
+      applicationPreviewVersion: 1, runtimeDependencies: [],
+    });
     expect(onPullTiming.mock.calls.map(([event]) => event.phase)).toEqual([
       'route-started',
       'authorized-stage-started',

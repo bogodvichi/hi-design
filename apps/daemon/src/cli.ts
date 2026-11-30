@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 // @ts-nocheck
-import { readFileSync } from 'node:fs';
+import { isCommunityPublicationScope, SKILL_UPLOAD_MAX_BYTES, SKILL_UPLOAD_MAX_MB } from '@open-design/contracts';
+import { openAsBlob, readFileSync } from 'node:fs';
+import { runModelConnectionCommand } from './services/model-connections-cli.js';
+import { runWorkspaceLibraryCli } from './services/workspace-library-cli.js';
+import { runWorkspaceOverviewCli } from './services/workspace-overview-cli.js';
+import { runDeveloperToolsCli } from './services/developer-tools-cli.js';
 import { basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runDaemonCliStartup, startDaemonRuntime } from './daemon-startup.js';
@@ -103,7 +108,7 @@ const MCP_BOOLEAN_FLAGS = new Set([
   'h',
 ]);
 
-const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url']);
+const AUTH_STRING_FLAGS = new Set(['daemon-url', 'target-url', 'token', 'challenge', 'page']);
 const AUTH_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
 
 // Hoisted next to MCP_*_FLAGS for the same TDZ reason as the MEDIA flags
@@ -250,7 +255,8 @@ const PROJECT_STRING_FLAGS = new Set([
   'daemon-url', 'name', 'skill', 'plugin', 'metadata-json',
   'pending-prompt', 'project', 'conversation', 'message', 'prompt',
   'prompt-file', 'task-execution', 'path', 'dir', 'as', 'url',
-  'client-request-id',
+  'client-request-id', 'description',
+  'token-file',
   'agent', 'model', 'service-tier', 'snapshot-id', 'inputs', 'grant-caps', 'editor',
   'title', 'label', 'against', 'seed-from', 'fork-after', 'mode',
   'source',
@@ -262,13 +268,16 @@ const PROJECT_RESOURCE_STRING_FLAGS = new Set([
   'skill-workspace',
   'skill-member',
 ]);
- const PROJECT_BOOLEAN_FLAGS = new Set(['help', 'h', 'json', 'follow', 'no-skip-discovery']);
+const PROJECT_BOOLEAN_FLAGS = new Set([
+  'help', 'h', 'json', 'follow', 'no-skip-discovery', 'save-token',
+]);
 const WORKSPACE_STRING_FLAGS = new Set([
   'daemon-url', 'workspace', 'view', 'visibility', 'owner', 'project',
   'member', 'role', 'email', 'app-user', 'lifecycle-state',
   'member-status', 'can-share-projects', 'can-write-synced-files',
   'workspace-type',
   'target-workspace', 'target-folder',
+  'name', 'description', 'irdms-project-id', 'irdms-project-num', 'members-json',
 ]);
 const WORKSPACE_BOOLEAN_FLAGS = new Set(['help', 'h', 'json']);
 // `od templates …` mirrors NewProjectPanel / ExamplesTab. Same surface,
@@ -385,6 +394,7 @@ const PLUGIN_LIST_BOOLEAN_FLAGS = new Set([
 ]);
 
 const SUBCOMMAND_MAP = {
+  'dev-tools': args => runDeveloperToolsCli(args, libraryDaemonUrl),
   auth: runAuth,
   agent: runAgent,
   artifacts: runArtifacts,
@@ -413,6 +423,7 @@ const SUBCOMMAND_MAP = {
   deploy: runDeploy,
   daemon: runDaemon,
   atoms: runAtoms,
+  community: runCommunity,
   skill: runSkills,
   skills: runSkills,
 
@@ -426,7 +437,10 @@ const SUBCOMMAND_MAP = {
   'whats-new': runWhatsNew,
   doctor: runDoctor,
   config: runConfig,
+  models: runModelConnections,
   library: runLibrary,
+  'project-overview': args => runWorkspaceOverviewCli(args, libraryDaemonUrl),
+  'project-library': args => runWorkspaceLibraryCli(args, libraryDaemonUrl),
  figma: runFigma,
  'shared-space': runSharedSpace,
 };
@@ -445,9 +459,10 @@ async function runAuth(args) {
     process.exitCode = 2;
     return;
   }
-  const supportedSubcommands = new Set(['himind', 'avatar', 'uedro-launch']);
+  const supportedSubcommands = new Set(['himind', 'avatar', 'uedro-launch', 'share-review']);
   if (flags.help || flags.h || (sub && !supportedSubcommands.has(sub))) {
-    const usage = 'Usage: od auth <himind|avatar|uedro-launch> [--target-url <url>] [--daemon-url <url>] [--json]';
+    const usage = 'Usage: od auth <himind|avatar|uedro-launch> [--target-url <url>] [--daemon-url <url>] [--json]\n'
+      + '       od auth share-review --token <token> --challenge <challenge> --page <n> [--daemon-url <url>] [--json]';
     if (sub && !supportedSubcommands.has(sub)) {
       console.error(`unknown subcommand: od auth ${sub}`);
       console.error(usage);
@@ -459,6 +474,23 @@ async function runAuth(args) {
   }
 
   const base = await resolveDaemonUrl({ flagUrl: flags['daemon-url'] });
+  if (sub === 'share-review') {
+    const response = await fetch(`${base}/api/auth/share-review/desktop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: flags.token, challenge: flags.challenge, page: Number(flags.page) }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || typeof body?.returnUrl !== 'string') {
+      const message = body?.error?.message || `Share review handoff failed (HTTP ${response.status})`;
+      if (flags.json) console.log(JSON.stringify({ ok: false, error: { message } }, null, 2));
+      else console.error(message);
+      process.exitCode = 1;
+    } else {
+      console.log(flags.json ? JSON.stringify(body, null, 2) : body.returnUrl);
+    }
+    return;
+  }
   const isAvatar = sub === 'avatar';
   const isUedroLaunch = sub === 'uedro-launch';
   const requestInit: RequestInit = isAvatar
@@ -1079,6 +1111,11 @@ function printRootHelp() {
   console.log(`Usage:
   od [--port <n>] [--host <addr>] [--no-open]
       Start the local daemon and open the web UI.
+
+  od project-overview <list|sources|save|preview|review|share <create|get|revoke>> --workspace <id> [--json]
+  od dev-tools <status|prompt-preview|prompt-build|start|stop|restart|attach-preview|begin-build|use-build|build-complete|build-failed> --task <id> --conversation <id> [--json]
+  od project-library <list|upload|mkdir|link|rename|move|delete|download|reference|revision|batch> --workspace <id> [--json]
+      Manage project materials and copy references into an existing or new conversation.
 
   od tools live-artifacts <create|list|update|refresh> [options]
       Manage live artifacts through daemon wrapper commands.
@@ -2414,6 +2451,9 @@ files folder so the FileViewer can preview them immediately.`);
 // ---------------------------------------------------------------------------
 
 async function runMcp(args) {
+  if (args[0] === 'authorize') return runMcpAuthorize(args.slice(1));
+  if (args[0] === 'probe') return runMcpProbe(args.slice(1));
+  if (['unpublish', 'update-publication'].includes(args[0])) return runCloudPublicationAction('mcp', args[0], args.slice(1));
   if (args[0] === 'publish' || args[0] === 'cloud') return runMcpCloud(args);
   if (args[0] === 'install') {
     return runMcpInstall(args.slice(1));
@@ -2453,9 +2493,16 @@ async function runMcp(args) {
 function printMcpHelp() {
   console.log(`Usage: od mcp [--daemon-url <url>]
 
-  od mcp cloud list [--mine] --workspace <id> --workspace-member <id> [--json]
+  od mcp authorize <server-id> [--json]
+  od mcp probe <server-id> [--prompt-file <path|->] [--json]
+  od mcp cloud unpublish <resource-id> --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud update-publication <resource-id> --workspace <id> --workspace-member <id> [--json]
+
+  od mcp cloud list [--range all|department] [--mine] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud connect <cloud-resource-id> [--home-workspace <id>] [--prompt-file <path|->] --workspace <id> --workspace-member <id> [--json]
+  od mcp cloud disconnect <cloud-resource-id> [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od mcp cloud delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
-  od mcp publish <cloud-resource-id> --workspace <id> --workspace-member <id> [--description <text>] [--logo <key>] [--json]
+  od mcp publish <cloud-resource-id> [--scope public|department:<id>] --workspace <id> --workspace-member <id> [--description <text>] [--logo <key>] [--json]
 
 Run a stdio MCP (Model Context Protocol) server that proxies project
 tool calls to a running HiDesign daemon. Wire it into a coding agent
@@ -2564,29 +2611,94 @@ function emitInstallResult(useJson, result) {
 }
 
 async function runMcpCloud(args) {
+  if (args[0] === 'cloud' && ['unpublish', 'update-publication'].includes(args[1])) return runCloudPublicationAction('mcp', args[1], args.slice(2));
   if (args[0] === 'cloud' && args[1] === 'delete') return runCloudResourceDelete('mcp', args.slice(2));
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'description', 'logo', 'range', 'home-workspace', 'scope', 'prompt-file']);
   const flags = parseFlags(args.slice(1), { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
   const positionals = positionalArgs(args.slice(1), stringFlags);
   if (flags.help || flags.h) return printMcpHelp();
   const publish = args[0] === 'publish';
-  if ((!publish && positionals[0] !== 'list') || (publish && !positionals[0])) {
+  const connectionAction = !publish && ['connect', 'disconnect'].includes(positionals[0]);
+  if ((!publish && positionals[0] !== 'list' && !connectionAction) || (publish && !positionals[0])) {
     printMcpHelp(); process.exit(2);
   }
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
-  const params = new URLSearchParams({ scope: 'public' });
+  if (flags.range !== undefined && !['all', 'department'].includes(flags.range)) { console.error('Range must be all or department.'); process.exit(2); }
+  if (connectionAction) {
+    const id = positionals[1];
+    if (!id) { printMcpHelp(); process.exit(2); }
+    const params = new URLSearchParams();
+    if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
+    const action = positionals[0] === 'connect' ? 'install' : 'uninstall';
+    const credentials = action === 'install' ? await readMemoryPromptFile(flags) : null;
+    const response = await fetch(`${base}/api/workspace/mcp/cloud/${encodeURIComponent(id)}/${action}?${params}`, {
+      method: action === 'install' ? 'POST' : 'DELETE', headers: { ...headers, 'content-type': 'application/json' },
+      ...(credentials ? { body: credentials } : {}),
+    });
+    if (!response.ok) return structuredHttpFailure(response);
+    const body = await response.json();
+    if (flags.json) process.stdout.write(JSON.stringify(body, null, 2) + '\n');
+    else console.log(`[${positionals[0]}] ${body.serverId || id}`);
+    return;
+  }
+  const params = new URLSearchParams({ scope: 'community', range: flags.range ?? 'all' });
   if (flags.mine) params.set('owner_member_id', flags['workspace-member']);
+  const publicationScope = flags.scope ?? 'public';
+  if (publish && !isCommunityPublicationScope(publicationScope)) { console.error('Invalid publication scope'); process.exit(2); }
   const path = publish ? `/api/workspace/mcp/cloud/${encodeURIComponent(positionals[0])}/publish` : `/api/workspace/mcp/cloud?${params}`;
   const resp = await fetch(base + path, { method: publish ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json', ...headers },
-    ...(publish ? { body: JSON.stringify({ ...(flags.description !== undefined ? { description: flags.description } : {}), ...(flags.logo ? { logoKey: flags.logo } : {}) }) } : {}),
+    ...(publish ? { body: JSON.stringify({ publicationScope, ...(flags.description !== undefined ? { description: flags.description } : {}), ...(flags.logo ? { logoKey: flags.logo } : {}) }) } : {}),
   });
   if (!resp.ok) return structuredHttpFailure(resp);
   const data = await resp.json();
   if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
   if (publish) console.log(`Published ${positionals[0]}`);
   else for (const template of data.templates ?? []) console.log(`${template.resourceId}\t${template.label}`);
+}
+
+async function runCloudPublicationAction(kind, action, rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, LIBRARY_STRING_FLAGS)[0];
+  if (!id) { console.error('A cloud resource ID is required'); process.exit(2); }
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const response = await fetch(`${base}/api/workspace/${kind}/cloud/${encodeURIComponent(id)}/${action}`, {
+    method: 'POST', headers: workspaceHeadersFromExplicitFlags(flags, true),
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  console.log(`${action}: ${id}`);
+}
+
+async function runMcpAuthorize(rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, LIBRARY_STRING_FLAGS)[0];
+  if (!id) { console.error('Usage: od mcp authorize <server-id> [--json]'); process.exit(2); }
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const response = await fetch(`${base}/api/mcp/oauth/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ serverId: id }) });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  else console.log(result.authorizeUrl);
+}
+
+async function runMcpProbe(rest) {
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'prompt-file']);
+  const flags = parseFlags(rest, { string: stringFlags, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const id = positionalArgs(rest, stringFlags)[0];
+  if (!id) { console.error('Usage: od mcp probe <server-id> [--prompt-file <path|->] [--json]'); process.exit(2); }
+  const input = await readMemoryPromptFile(flags);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const response = await fetch(`${base}/api/mcp/servers/${encodeURIComponent(id)}/probe`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: input ?? '{}',
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  else console.log(`${id}: ${result.status}`);
+  if (result.status !== 'ready') process.exitCode = 1;
 }
 
 async function runCloudResourceDelete(kind, rest) {
@@ -7325,6 +7437,25 @@ async function runProject(args) {
                     [--prompt "<text>" | --prompt-file <path|->] [--json]
   od project duplicate <id> [--name "<title>"] [--json]
                     Duplicate a project and copy its Design Files.
+  od project git pull <id> [--json]
+                    Fetch the task's selected upstream branch.
+  od project git commit <id> --message "<text>" [--json]
+                    Stage and commit task outputs without pushing.
+  od project git push <id> [--json]
+                    Push the committed task branch without creating a merge request.
+  od project git mr <id> --description "<text>" [--json]
+                    Ensure the task branch is pushed and create a merge request.
+                    Optional: --token-file <path|-> [--save-token].
+  od project git token-status <id> [--json]
+                    Show whether a GitLab token is available without printing it.
+  od project git token-set <id> --token-file <path|-> [--json]
+                    Validate and securely save a GitLab access token.
+  od project git token-clear <id> [--json]
+                    Remove the saved token for this GitLab host.
+  od project git mr-check <id> [--json]
+                    Check whether committed task outputs can be merged.
+  od project git commit-message <id> [--json]
+                    Draft a commit message from managed output changes.
   od project import <baseDir> [--name "<title>"]
   od project import-folder <path> [--name "<title>"] [--skill <id>] [--json]
   od project list                         List projects.
@@ -7375,6 +7506,101 @@ Common options:
   const explicitWorkspaceHeaders = workspaceHeadersFromExplicitFlags(flags);
   const workspaceHeaders = explicitWorkspaceHeaders ?? {};
   switch (sub) {
+    case 'git': {
+      const action = rest[0];
+      const projectId = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
+      const gitActionPaths = {
+        pull: 'pull',
+        commit: 'commit',
+        push: 'push',
+        mr: 'mr',
+        'mr-check': 'mr-check',
+        'commit-message': 'commit-message',
+        'token-status': 'mr-token/status',
+        'token-set': 'mr-token',
+        'token-clear': 'mr-token/clear',
+      } as const;
+      const actionPath = action && Object.hasOwn(gitActionPaths, action)
+        ? gitActionPaths[action as keyof typeof gitActionPaths]
+        : null;
+      const gitPath = projectId && actionPath
+        ? `/api/projects/${encodeURIComponent(projectId)}/git/${actionPath}`
+        : null;
+      if (
+        !projectId
+        || !actionPath
+        || !gitPath
+      ) {
+        console.error(
+          'Usage: od project git <pull|commit|push|mr|mr-check|commit-message|token-status|token-set|token-clear> <id>'
+          + (action === 'commit' ? ' --message "<text>"' : '')
+          + (action === 'mr' ? ' --description "<text>" [--token-file <path|->] [--save-token]' : '')
+          + (action === 'token-set' ? ' --token-file <path|->' : '')
+          + ' [--json]',
+        );
+        process.exit(2);
+      }
+      if (action === 'commit' && !(typeof flags.message === 'string' && flags.message.trim())) {
+        console.error('Usage: od project git commit <id> --message "<text>" [--json]');
+        process.exit(2);
+      }
+      if (action === 'mr' && !(typeof flags.description === 'string' && flags.description.trim())) {
+        console.error('Usage: od project git mr <id> --description "<text>" [--token-file <path|->] [--json]');
+        process.exit(2);
+      }
+      let token = '';
+      if (action === 'mr' || action === 'token-set') {
+        token = ((await readFileFlagOrStdin(flags['token-file'])) ?? '').trim();
+        if (action === 'token-set' && !token) {
+          console.error('Usage: od project git token-set <id> --token-file <path|-> [--json]');
+          process.exit(2);
+        }
+      }
+      const data = await postJsonToDaemon(
+        base,
+        gitPath,
+        action === 'commit'
+          ? { message: String(flags.message).trim() }
+          : action === 'mr'
+            ? {
+                description: String(flags.description).trim(),
+                ...(token ? { token, saveToken: flags['save-token'] === true } : {}),
+              }
+            : action === 'token-set'
+              ? { token }
+            : {},
+        workspaceHeaders,
+      );
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      if (action === 'pull') {
+        console.log(`[project] fetched ${data.selectedBranch} at ${data.upstreamCommit} for ${projectId}`);
+      } else if (action === 'commit') {
+        console.log(`[project] committed ${data.changedFiles} files at ${data.commit}`);
+      } else if (action === 'push') {
+        console.log(`[project] pushed ${data.branch} at ${data.commit}`);
+      } else if (action === 'mr-check') {
+        console.log(`[project] MR readiness: ${data.state}`);
+      } else if (action === 'commit-message') {
+        console.log(data.content);
+      } else if (action === 'token-status' || action === 'token-set' || action === 'token-clear') {
+        console.log(
+          data.configured
+            ? `[project] GitLab token configured (${data.source})`
+            : '[project] GitLab token not configured',
+        );
+      } else {
+        const mergeRequestState = data.mergeRequestCreated
+          ? 'created'
+          : data.mergeRequestUrl
+            ? 'already exists'
+            : 'not confirmed';
+        console.log(
+          `[project] MR ${mergeRequestState} `
+          + `${data.branch} -> ${data.selectedBranch}${data.mergeRequestUrl ? `: ${data.mergeRequestUrl}` : ''}`,
+        );
+      }
+      return;
+    }
     case 'set-skill': {
       const [projectId, skillId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
       if (!projectId || !skillId || Boolean(flags['skill-workspace']) !== Boolean(flags['skill-member'])) {
@@ -7718,6 +7944,9 @@ async function runWorkspace(args) {
   od workspace projects move <projectId> --workspace <id> --member <id> --visibility personal|team [--target-workspace <id>] [--target-folder <id|root>] [--json]
   od workspace projects batch-delete --workspace <id> --member <id> --project <id> [--project <id> ...] [--json]
   od workspace projects batch-move --workspace <id> --member <id> --visibility personal|team --project <id> [--project <id> ...] [--target-workspace <id>] [--target-folder <id|root>] [--json]
+  od workspace projects change-irdms --workspace <id> --member <id> --name <name> --irdms-project-id <id> [--irdms-project-num <num>] [--description <text>] [--members-json <json-array>] [--json]
+  od workspace projects link-irdms --workspace <id> --member <id> --name <name> --irdms-project-id <id> [--irdms-project-num <num>] [--description <text>] [--members-json <json-array>] [--json]
+  od workspace projects unlink-irdms --workspace <id> --member <id> [--json]
   od workspace members list --workspace <id> --member <id> [--json]
   od workspace billing [--workspace-type personal|team --workspace <id>] [--json]
 
@@ -7920,6 +8149,35 @@ Common options:
     }
     return data;
   }
+  function parseWorkspaceMembersJson() {
+    if (flags['members-json'] == null) return undefined;
+    try {
+      const members = JSON.parse(String(flags['members-json']));
+      if (!Array.isArray(members)) throw new Error('not an array');
+      return members;
+    } catch {
+      console.error('--members-json must be a JSON array');
+      process.exit(2);
+    }
+  }
+  async function hdwWorkspaceMutation(path, body) {
+    const resp = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || data?.code !== 0) {
+      const detail = typeof data?.error === 'string'
+        ? data.error
+        : typeof data?.msg === 'string'
+          ? data.msg
+          : JSON.stringify(data);
+      console.error(`POST ${path} failed: ${resp.status} ${detail}`);
+      process.exit(1);
+    }
+    return data;
+  }
   switch (sub) {
     case 'list': {
       const params = new URLSearchParams();
@@ -7988,6 +8246,42 @@ Common options:
       });
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       console.log(`[workspace] moved ${projectIds.length} project(s) to ${visibility}`);
+      return;
+    }
+    case 'change-irdms':
+    case 'link-irdms': {
+      const workspaceName = typeof flags.name === 'string' ? flags.name.trim() : '';
+      const irdmsProjectIdFlag =
+        typeof flags['irdms-project-id'] === 'string' ? flags['irdms-project-id'].trim() : '';
+      const irdmsProjectNumFlag =
+        typeof flags['irdms-project-num'] === 'string' ? flags['irdms-project-num'].trim() : '';
+      const irdmsProjectId = irdmsProjectIdFlag || irdmsProjectNumFlag;
+      const irdmsProjectNum = irdmsProjectNumFlag || irdmsProjectIdFlag;
+      if (!workspaceName || !irdmsProjectId) {
+        console.error(`Usage: od workspace projects ${sub} --workspace <id> --member <id> --name <name> --irdms-project-id <id> [--members-json <json-array>] [--json]`);
+        process.exit(2);
+      }
+      const members = parseWorkspaceMembersJson();
+      const data = await hdwWorkspaceMutation(`/api/hdw/api/team/${sub}`, {
+        workspace_id: workspaceId,
+        operator_member_id: workspaceMemberId,
+        workspace_name: workspaceName,
+        irdms_project_id: irdmsProjectId,
+        irdms_project_num: irdmsProjectNum,
+        description: typeof flags.description === 'string' ? flags.description.trim() : '',
+        ...(members === undefined ? {} : { members }),
+      });
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      console.log(`[workspace] ${sub === 'change-irdms' ? 'changed' : 'linked'} ${workspaceId} to IRDMS ${irdmsProjectId}`);
+      return;
+    }
+    case 'unlink-irdms': {
+      const data = await hdwWorkspaceMutation('/api/hdw/api/team/unlink-irdms', {
+        workspace_id: workspaceId,
+        operator_member_id: workspaceMemberId,
+      });
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      console.log(`[workspace] unlinked ${workspaceId} from IRDMS`);
       return;
     }
     default:
@@ -8499,7 +8793,23 @@ async function runFiles(args) {
   if (args.length === 0 || args[0] === 'help' || args.includes('--help') || args.includes('-h')) {
     console.log(`Usage:
   od files list   <projectId>                  List files in a project.
+  od files dependencies <taskId>              List pinned runtime resources and staged candidates.
+  od files context <taskId> --prompt-file <path|-> [--json]
+                                               Acquire, browse or read external Skill knowledge without local paths.
+      Acquire JSON: {operation:"acquire",source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",ref:"HEAD"}}
+      Browse JSON: {operation:"list",id:"<context.id>",path:"",page:1}
+      Read JSON: {operation:"read",id:"<context.id>",path:"manifest.yaml",startLine:1,lineCount:200}
+  od files acquire-dependency <taskId> --prompt-file <path|-> [--json]
+                                               Prepare fixed runtime files and return their immutable reference root.
+      JSON: {source:{provider:"enterprise-git",origin:"https://iris.hikvision.com.cn",repository:"group/repo",revision:"<40-character commit>"},files:["path/to/runtime.js"]}
+      Static JSON: {source:{provider:"static-web",baseUrl:"https://<approved-static-host>/<directory>"},files:["runtime.js","fonts/icons.woff"]}
+  od files bind-dependency <taskId> <root>     Bind an existing staged Skill or runtime resource without copying it.
+                                               Runtime roots require --prompt-file <path|-> with JSON {files:[...]}.
+  od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
+  od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
+  od files preview-vue <projectId> <entry.html>
+                                               Compile a Vue preview. Use --json to include source mappings.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
   od files patch  <projectId> <relpath> --prompt-file <path|->
@@ -8538,6 +8848,89 @@ Common options:
   const workspaceHeaders =
     workspaceHeadersFromExplicitFlags(flags) ?? {};
   switch (sub) {
+    case 'context': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files context <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request = safeReadJsonFile(flags['prompt-file']);
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/context`, {
+        method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'context-unavailable');
+      const result = await response.json();
+      // The subcommand dispatcher exits explicitly. Drain long UTF-8 output
+      // before it exits, including when this command is piped into a parser.
+      const output = !flags.json && result.operation === 'read' ? result.content + '\n' : JSON.stringify(result, null, 2) + '\n';
+      await new Promise<void>((resolve, reject) => process.stdout.write(output, error => error ? reject(error) : resolve()));
+      return;
+    }
+    case 'preview': {
+      const [taskId, file] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || !file) {
+        console.error('Usage: od files preview <taskId> <relpath> [--json]');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/preview-url?${new URLSearchParams({ file, runtime: 'application' })}`, { headers: workspaceHeaders });
+      if (!response.ok) return structuredHttpFailure(response, 'preview-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      console.log(new URL(result.application?.url ?? result.url, base).href);
+      return;
+    }
+    case 'acquire-dependency': {
+      const [taskId] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || typeof flags['prompt-file'] !== 'string') {
+        console.error('Usage: od files acquire-dependency <taskId> --prompt-file <path|-> [--json]');
+        process.exit(2);
+      }
+      const request = safeReadJsonFile(flags['prompt-file']);
+      if (!request || !request.source || !Array.isArray(request.files) || !request.files.length || request.files.some(file => typeof file !== 'string')) {
+        console.error('Expected --prompt-file JSON {source:{provider,...},files:["relative/runtime/file",...]}');
+        process.exit(2);
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/dependencies/acquire`, {
+        method: 'POST', headers: { ...workspaceHeaders, 'content-type': 'application/json', ...(process.env.OD_TOOL_TOKEN ? { authorization: `Bearer ${process.env.OD_TOOL_TOKEN}` } : {}) }, body: JSON.stringify(request),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'dependency-unavailable');
+      const result = await response.json();
+      if (flags.json) {
+        await new Promise<void>((resolve, reject) => process.stdout.write(JSON.stringify(result, null, 2) + '\n', error => error ? reject(error) : resolve()));
+        return;
+      }
+      console.log(result.dependency.root);
+      return;
+    }
+    case 'dependencies':
+    case 'bind-dependency':
+    case 'unbind-dependency': {
+      const [taskId, value] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!taskId || (sub !== 'dependencies' && !value)) {
+        console.error(`Usage: od files ${sub} <taskId>${sub === 'dependencies' ? '' : ' <root-or-id>'} [--json]`);
+        process.exit(2);
+      }
+      const method = sub === 'dependencies' ? 'GET' : sub === 'bind-dependency' ? 'POST' : 'DELETE';
+      let selection;
+      if (method === 'POST' && typeof flags['prompt-file'] === 'string') {
+        selection = safeReadJsonFile(flags['prompt-file']);
+        if (!selection || !Array.isArray(selection.files) || selection.files.some((file) => typeof file !== 'string')) {
+          console.error('Expected --prompt-file JSON {files:["relative/runtime/file", ...]}');
+          process.exit(2);
+        }
+      }
+      const response = await fetch(`${base}/api/projects/${encodeURIComponent(taskId)}/dependencies`, {
+        method,
+        headers: { ...workspaceHeaders, ...(method === 'GET' ? {} : { 'content-type': 'application/json' }) },
+        ...(method === 'GET' ? {} : { body: JSON.stringify(method === 'POST' ? { root: value, ...(selection ? { files: selection.files } : {}) } : { id: value }) }),
+      });
+      if (!response.ok) return structuredHttpFailure(response, 'dependency-unavailable');
+      const result = await response.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+      for (const binding of result.dependencies ?? []) console.log(`${binding.id}\t${binding.digest}\t${binding.files.length} files`);
+      if (sub === 'dependencies') for (const root of result.stagedRoots ?? []) console.log(`staged\t${root}`);
+      return;
+    }
     case 'list': {
       const id = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS)[0];
       if (!id) {
@@ -8552,6 +8945,22 @@ Common options:
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
       const files = Array.isArray(data?.files) ? data.files : [];
       for (const f of files) console.log(`${f.size}\t${f.name ?? f.path}`);
+      return;
+    }
+    case 'preview-vue': {
+      const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
+      if (!id || !entry) {
+        console.error('Usage: od files preview-vue <projectId> <entry.html> [--json]');
+        process.exit(2);
+      }
+      const query = new URLSearchParams({ file: entry });
+      const resp = await fetch(`${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue?${query}`, { headers: workspaceHeaders });
+      if (!resp.ok) return structuredHttpFailure(resp);
+      const data = await resp.json();
+      if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+      if (data?.html) return process.stdout.write(data.html);
+      console.error('The entry does not contain a Vue project.');
+      process.exitCode = 1;
       return;
     }
     case 'read': {
@@ -9916,6 +10325,31 @@ async function runLibraryList(name, args) {
   }
 }
 
+async function runCommunity(args) {
+  if (args[0] !== 'migrate' || !['plan', 'apply'].includes(args[1]) || args.includes('--help')) {
+    console.log('Usage: od community migrate plan [--json]\n       od community migrate apply --plan-id <id> [--json]\n       od community migrate apply --prompt-file <path|-> [--json]\n       --prompt-file accepts a JSON migration plan containing planId.');
+    process.exit(args.includes('--help') ? 0 : 2);
+  }
+  const flags = parseFlags(args.slice(2), { string: new Set(['daemon-url', 'plan-id', 'prompt-file']), boolean: new Set(['json']) });
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  let planId = flags['plan-id'];
+  if (args[1] === 'apply') {
+    const input = await readMemoryPromptFile(flags);
+    if (input !== undefined) planId = JSON.parse(input).planId;
+    if (typeof planId !== 'string' || !/^[a-f0-9]{64}$/.test(planId)) {
+      console.error('A valid planId from od community migrate plan is required.');
+      process.exit(2);
+    }
+  }
+  const response = await fetch(`${base}/api/community/resource-migrations`, args[1] === 'plan' ? undefined : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planId }),
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  console.log(args[1] === 'plan' ? `${result.readyCount} ready, ${result.blockedCount} blocked\n${JSON.stringify(result.items, null, 2)}\nPlan: ${result.planId}` : `Migrated: ${result.migratedCount}`);
+}
+
 // `od skills` lists; `od skills uninstall <id>` removes a user-installed skill.
 // The uninstall arm exists because the Extensions page grew a 卸载 action, and a
 // capability that only one surface can reach is not shippable (AGENTS.md,
@@ -9926,10 +10360,14 @@ async function runSkills(args) {
     console.log(`Usage:
   od skill install <https://github.com/owner/repo|github:owner/repo|https://…tar.gz|https://…tgz> [--json]
   od skill team <list|install|uninstall> [resource-id] --workspace <id> --workspace-member <id> [--json]
-  od skill hub list [--source hdw|all|maas-skillhub] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
-  od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
-  od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]
-  od skill publish <cloud-resource-id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
+  od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
+  od skill hub install <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub update <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od skill hub uninstall <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
+  od skill unpublish <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
+  od skill update <cloud-resource-id> <skill.zip|SKILL.md> --workspace <id> --workspace-member <id> [--json]
+  od skill update-publication <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
+  od skill publish <cloud-resource-id> --scope <public|department:id> --category <category> --workspace <id> --workspace-member <id> [--logo <key>] [--json]
   od skill delete <cloud-resource-id> --workspace <id> --workspace-member <id> [--json]
   od skill list
   od skill show <id>
@@ -9940,6 +10378,8 @@ async function runSkills(args) {
   }
   if (args[0] === 'team') return runTeamSkills(args.slice(1));
   if (args[0] === 'hub') return runSkillHub(args.slice(1));
+  if (['unpublish', 'update-publication'].includes(args[0])) return runCloudPublicationAction('skills', args[0], args.slice(1));
+  if (args[0] === 'update') return runSkillUpdate(args.slice(1));
   if (args[0] === 'publish') return runSkillPublish(args.slice(1));
   if (args[0] === 'delete') return runCloudResourceDelete('skills', args.slice(1));
   if (args[0] === 'install' || args[0] === 'add') return runSkillInstall(args.slice(1));
@@ -9947,8 +10387,43 @@ async function runSkills(args) {
   return runLibraryList('skills', args);
 }
 
+async function runSkillUpdate(rest) {
+  const flags = parseFlags(rest, { string: LIBRARY_STRING_FLAGS, boolean: LIBRARY_BOOLEAN_FLAGS });
+  const [id, file] = positionalArgs(rest, LIBRARY_STRING_FLAGS);
+  if (!id || !file || !/\.(zip|md)$/i.test(file)) {
+    console.error('Usage: od skill update <cloud-resource-id> <skill.zip|SKILL.md> --workspace <id> --workspace-member <id> [--json]');
+    process.exit(2);
+  }
+  const headers = workspaceHeadersFromExplicitFlags(flags, true);
+  const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
+  const form = new FormData();
+  const blob = await openAsBlob(file).catch(() => null);
+  if (!blob) {
+    console.error('Could not open the Skill package.');
+    process.exit(2);
+  }
+  if (blob.size > SKILL_UPLOAD_MAX_BYTES) {
+    console.error(`Skill upload exceeds ${SKILL_UPLOAD_MAX_MB} MB.`);
+    process.exit(2);
+  }
+  if (/\.zip$/i.test(file)) {
+    form.append('zip', blob, basename(file));
+  } else {
+    form.append('files', blob, 'SKILL.md');
+    form.append('paths', JSON.stringify(['SKILL.md']));
+  }
+  const params = new URLSearchParams({ resource_id: id });
+  const response = await fetch(`${base}/api/workspace/skills/cloud/upload?${params}`, {
+    method: 'POST', headers, body: form,
+  });
+  if (!response.ok) return structuredHttpFailure(response);
+  const result = await response.json();
+  if (flags.json) return process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+  console.log(`Updated ${result.title || id}`);
+}
+
 async function runSkillPublish(rest) {
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'category', 'logo']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'category', 'logo', 'scope']);
   const flags = parseFlags(rest, { string: stringFlags, boolean: LIBRARY_BOOLEAN_FLAGS });
   const id = positionalArgs(rest, stringFlags)[0];
   if (!id || !isSkillCategory(flags.category)) {
@@ -9957,7 +10432,9 @@ async function runSkillPublish(rest) {
   }
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
-  const resp = await fetch(`${base}/api/workspace/skills/${encodeURIComponent(id)}/share?scope=public`, {
+  const publicationScope = flags.scope ?? 'public';
+  if (!isCommunityPublicationScope(publicationScope)) { console.error('Invalid publication scope'); process.exit(2); }
+  const resp = await fetch(`${base}/api/workspace/skills/${encodeURIComponent(id)}/share?scope=${encodeURIComponent(publicationScope)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ category: flags.category, ...(flags.logo ? { logoKey: flags.logo } : {}) }),
@@ -9977,7 +10454,7 @@ async function runTeamSkills(rest) {
   }
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
   const headers = workspaceHeadersFromExplicitFlags(flags, true);
-  const endpoint = action === 'list' ? '/api/workspace/skills/team'
+  const endpoint = action === 'list' ? '/api/skills?scope=all'
     : `/api/workspace/skills/cloud/${encodeURIComponent(resourceId)}/${action}`;
   const response = await fetch(base + endpoint, {
     method: action === 'list' ? 'GET' : action === 'install' ? 'POST' : 'DELETE', headers,
@@ -9986,8 +10463,8 @@ async function runTeamSkills(rest) {
   const body = await response.json();
   if (flags.json) return process.stdout.write(JSON.stringify(body, null, 2) + '\n');
   if (action === 'list') {
-    for (const skill of body.resources ?? []) {
-      console.log(`${skill.resourceId}\t${skill.title}\t${skill.installation.status}`);
+    for (const skill of body.skills ?? []) {
+      if (!skill.parentSkillId) console.log(`${skill.id}\t${skill.name}\tinstalled`);
     }
   } else {
     console.log(`[${action}] ${body.localId ?? resourceId}`);
@@ -9995,26 +10472,29 @@ async function runTeamSkills(rest) {
 }
 
 async function runSkillHub(rest) {
-  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'source', 'sort']);
+  const stringFlags = new Set([...LIBRARY_STRING_FLAGS, 'source', 'sort', 'range', 'home-workspace']);
   const flags = parseFlags(rest, { string: stringFlags, boolean: new Set([...LIBRARY_BOOLEAN_FLAGS, 'mine']) });
   const positional = positionalArgs(rest, stringFlags);
   const action = positional[0];
   if (!action || action === 'help' || flags.help || flags.h) {
     console.log(`Usage:
-  od skill hub list [--source hdw|all|maas-skillhub] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
+  od skill hub list [--source hdw|all|maas-skillhub] [--range all|department] [--mine] [--query <text>] [--sort popular|updated] --workspace <id> --workspace-member <id> [--json]
   od skill hub install <id> --workspace <id> --workspace-member <id> [--json]
+  od skill hub update <id> [--source hdw|maas-skillhub] [--home-workspace <id>] --workspace <id> --workspace-member <id> [--json]
   od skill hub uninstall <id> --workspace <id> --workspace-member <id> [--json]`);
     process.exit(action ? 0 : 2);
   }
   const base = (await libraryDaemonUrl(flags)).replace(/\/$/, '');
   const workspaceHeaders = workspaceHeadersFromExplicitFlags(flags, true);
   if (action === 'list') {
-    const source = flags.source ?? (flags.mine ? 'hdw' : 'maas-skillhub');
+    const source = flags.source ?? (flags.mine || flags.range === 'department' ? 'hdw' : 'maas-skillhub');
     if (!['hdw', 'all', 'maas-skillhub'].includes(source) || (flags.mine && source !== 'hdw')) {
       console.error('Skill source must be hdw, all, or maas-skillhub; --mine requires hdw.');
       process.exit(2);
     }
-    const params = new URLSearchParams({ source, scope: 'public' });
+    if (flags.range !== undefined && !['all', 'department'].includes(flags.range)) { console.error('Range must be all or department.'); process.exit(2); }
+    if (flags.range === 'department' && source === 'maas-skillhub') { console.error('Department range requires hdw or all.'); process.exit(2); }
+    const params = new URLSearchParams({ source, scope: 'community', range: flags.range ?? 'all' });
     if (flags.sort !== undefined) {
       if (!isCommunitySkillSort(flags.sort)) {
         console.error('Skill sort must be popular or updated.');
@@ -10035,7 +10515,7 @@ async function runSkillHub(rest) {
     }
     return;
   }
-  if (action !== 'install' && action !== 'uninstall') {
+  if (action !== 'install' && action !== 'update' && action !== 'uninstall') {
     console.error(`unknown subcommand: od skill hub ${action}`);
     process.exit(2);
   }
@@ -10044,9 +10524,14 @@ async function runSkillHub(rest) {
     console.error(`Usage: od skill hub ${action} <id> --workspace <id> --workspace-member <id>`);
     process.exit(2);
   }
+  const source = flags.source ?? 'maas-skillhub';
+  if (!['hdw', 'maas-skillhub'].includes(source)) { console.error('Install source must be hdw or maas-skillhub.'); process.exit(2); }
+  const params = new URLSearchParams({ source });
+  if (flags['home-workspace']) params.set('home_workspace_id', flags['home-workspace']);
+  if (action === 'update') params.set('update', '1');
   const resp = await fetch(
-    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action}?source=maas-skillhub`,
-    { method: action === 'install' ? 'POST' : 'DELETE', headers: workspaceHeaders },
+    `${base}/api/workspace/skills/cloud/${encodeURIComponent(id)}/${action === 'update' ? 'install' : action}?${params}`,
+    { method: action === 'uninstall' ? 'DELETE' : 'POST', headers: workspaceHeaders },
   );
   if (!resp.ok) return structuredHttpFailure(resp);
   const body = await resp.json();
@@ -12197,4 +12682,15 @@ Options:
   if (flags.json) return process.stdout.write(JSON.stringify(data) + '\n');
   const url = data?.url ?? data?.deploymentUrl ?? '';
   console.log(`[deploy] ${data?.id ?? 'done'}${url ? ` → ${url}` : ''}`);
+}
+
+async function runModelConnections(args) {
+  const stringFlags = new Set(['daemon-url', 'file', 'task', 'conversation', 'agent', 'connection', 'model', 'reasoning', 'workspace', 'workspace-member']);
+  const flags = parseFlags(args.slice(1), {
+    string: stringFlags,
+    boolean: new Set(['json', 'help']),
+  });
+  const id = positionalArgs(args.slice(1), stringFlags)[0];
+  await runModelConnectionCommand(flags.help ? undefined : args[0], id, flags,
+    () => projectDaemonUrl(flags), workspaceHeadersFromExplicitFlags(flags) ?? {});
 }

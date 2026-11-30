@@ -289,6 +289,9 @@ export interface SharedWithMeResponse {
 // context in is a direct field pass-through. Field names mirror B verbatim.
 
 export type WorkspaceType = 'personal' | 'team';
+
+/** Classification of the IRDMS binding; separate from personal/team type. */
+export type WorkspaceKind = 'irdms' | 'normal';
 export type WorkspaceMemberStatus = 'active' | 'removed';
 export type WorkspaceLifecycleState =
   | 'active'
@@ -296,6 +299,61 @@ export type WorkspaceLifecycleState =
   | 'locked'
   | 'deleting'
   | 'deleted';
+
+export type IrdmsWorkspaceMemberRole = Exclude<CollabMemberRole, 'owner'>;
+
+export interface IrdmsWorkspaceMemberInput {
+  username: string;
+  displayname?: string | null;
+  email?: string | null;
+  role?: IrdmsWorkspaceMemberRole;
+}
+
+/** POST /api/hdw/api/team/change-irdms */
+export interface ChangeWorkspaceIrdmsRequest {
+  workspace_id: string;
+  workspace_name: string;
+  operator_member_id: string;
+  irdms_project_id: string;
+  irdms_project_num?: string | null;
+  description?: string | null;
+  members?: IrdmsWorkspaceMemberInput[];
+}
+
+export interface ChangeWorkspaceIrdmsResponse {
+  changed: true;
+  member_count: number;
+  irdms_project_id: string;
+  workspace_kind: 'irdms';
+}
+
+/** POST /api/hdw/api/team/link-irdms */
+export interface LinkWorkspaceIrdmsRequest {
+  workspace_id: string;
+  workspace_name: string;
+  operator_member_id: string;
+  irdms_project_id: string;
+  irdms_project_num?: string | null;
+  description?: string | null;
+  members?: IrdmsWorkspaceMemberInput[];
+}
+
+export interface LinkWorkspaceIrdmsResponse {
+  linked: true;
+  member_count: number;
+  irdms_project_id: string;
+  workspace_kind: 'irdms';
+}
+
+/** POST /api/hdw/api/team/unlink-irdms */
+export interface UnlinkWorkspaceIrdmsRequest {
+  workspace_id: string;
+  operator_member_id: string;
+}
+
+export interface UnlinkWorkspaceIrdmsResponse {
+  unlinked: true;
+}
 
 /**
  * How the workspace pays for model calls. `platform_credits` is the AMR/vela
@@ -424,6 +482,10 @@ export interface WorkspaceCollabContext {
   displayName?: string;
   /** Signed-in user's profile image for identity surfaces such as project bylines. */
   avatarUrl?: string | null;
+  /** IRDMS project reference bound at workspace creation; null when unbound. */
+  irdmsProjectId?: string | null;
+  /** IRDMS/normal classification derived from the bound reference. */
+  workspaceKind?: WorkspaceKind;
 }
 
 /**
@@ -458,6 +520,10 @@ export interface WorkspaceDirectoryItem {
    *  automatically a member. Projects are not stored in it — instead,
    *  they are projected via share references. */
   isSharedSpace?: boolean;
+  /** IRDMS/normal classification derived from the bound reference. */
+  workspaceKind?: WorkspaceKind;
+  /** Latest workspace or project activity, epoch milliseconds. */
+  updatedAt?: number;
 }
 
 /** GET /api/workspace/directory. OD's local workspace switcher data source. */

@@ -16,7 +16,9 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { hasOdCard, OD_NEXT_STRATEGY_ID, isContextSizeError, parseCompactCommand } from '@open-design/contracts';
+import styles from './ChatPane.module.css';
+import panelControls from './WorkspacePanelControls.module.css';
+import { hasOdCard, OD_NEXT_STRATEGY_ID, isContextSizeError, isRequestBodySizeError, parseCompactCommand } from '@open-design/contracts';
 import { useAnalytics } from '../analytics/provider';
 import { getResolvedDeviceId } from '../analytics/client';
 import {
@@ -44,11 +46,13 @@ import { isRetryableAssistantTerminalFailure } from '../runtime/design-delivery'
 import { isInternalStrategySnapshot } from '../runtime/strategy-turn-chrome';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
+import { MessageCopyButton } from './MessageCopyButton';
 import { useLiquidGlass } from '../hooks/useLiquidGlass';
 import { projectRawUrl } from '../providers/registry';
 import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { takeComposerSeedFor } from '../state/libraryHandoff';
+import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
@@ -74,7 +78,7 @@ import {
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, ChatMessage, ChatMessageFeedbackChange, Conversation, DesignSystemSummary, PreviewComment, Project, ProjectFile, ProjectMetadata, SkillSummary } from '../types';
 import { agentDisplayName } from '../utils/agentLabels';
 import { commentTargetDisplayName, commentsToAttachments, simplePositionLabel } from '../comments';
-import { AssistantMessage, type QuestionFormSubmitHandler } from './AssistantMessage';
+import { AssistantMessage, hasDeliveredProjectFiles, type QuestionFormSubmitHandler } from './AssistantMessage';
 import { TodoCard } from './ToolCard';
 import type { BrandBrowserAssistConfirm } from './OdCard';
 import {
@@ -117,6 +121,7 @@ import { listDesignArtifactCandidates } from './design-files/designArtifacts';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { Icon, type IconName } from './Icon';
 import { UserActionCard, type UserActionCardTone } from './UserActionCard';
+import { DevelopmentRequest } from './DevelopmentRequest';
 import { repoConnectCopy } from './design-system-github-evidence';
 import { isRenderableSketchJson, SketchPreview } from './SketchPreview';
 import type { SettingsSection } from './SettingsDialog';
@@ -523,6 +528,7 @@ function chatArtifactKindLabel(kind: ProjectFile['kind'], t: TranslateFn): strin
 
 interface Props {
   messages: ChatMessage[];
+  workspaceName?: string;
   /** The body-level composer must follow its pane's focus transition without
    * unmounting the editor or discarding an unsent draft. */
   composerVisible?: boolean;
@@ -602,6 +608,7 @@ interface Props {
   // produced-file chips all call this.
   onRequestOpenFile?: (name: string) => void;
   onRequestPluginDetails?: (pluginId: string) => void;
+  onRequestOpenPreview?: (url: string) => void;
   onRequestDesignSystemDetails?: (system: DesignSystemSummary) => void;
   onRequestPluginFolderAgentAction?: (
     relativePath: string,
@@ -723,10 +730,13 @@ interface Props {
   // "Import repo" CTA). The nonce lets the same text fire more than once.
   composerDraftSignal?: { text: string; nonce: number };
   projectMetadata?: ProjectMetadata;
+  /** Determines whether the project-level git branch choice is still editable. */
+  conversationStarted?: boolean;
   // Authoritative post-patch project from the daemon — see ChatComposer's
   // prop of the same name for the recency invariant.
   onProjectMetadataChange?: (updated: Project) => void;
   activeWorkspaceContext?: WorkspaceContextItem | null;
+  activeFileContextActivation?: { path: string; revision: number } | null;
   initialWorkspaceContexts?: WorkspaceContextItem[];
   workspaceContexts?: WorkspaceContextItem[];
   currentSkillId?: string | null;
@@ -751,6 +761,7 @@ interface Props {
   byokSpeechVoice?: string;
   onChangeByokSpeechVoice?: (voice: string) => void;
   composerFooterAccessory?: ReactNode;
+  composerWorkingDirRowAccessory?: ReactNode;
   // Slot rendered next to the composer's "+" menu (e.g. the working-dir pill).
   composerLeadingAccessory?: ReactNode;
   // Forwarded straight to the chat composer's mid-chat design-system
@@ -768,14 +779,9 @@ interface Props {
   // into the top of the chat pane. ProjectView owns the project record so it
   // renders these as slots rather than ChatPane re-deriving the data.
   onBack?: () => void;
-  /** Collapse the conversation pane into workspace-focused mode (#5517's
-   *  panel-left control). Takes precedence over onBack in the header. */
-  onCollapse?: () => void;
-  /** True when the collapse control renders OUTSIDE this pane (lifted into
-   *  the tabs dock row) — suppresses the header's collapse/back slot. */
-  collapseControlLifted?: boolean;
-  /** Keep the personal-project collapse control and divider in this header. */
-  personalProjectNavigation?: boolean;
+  designFilesControl?: ReactNode;
+  /** Center the transcript and composer when design files are hidden. */
+  centered?: boolean;
   backLabel?: string;
   projectHeader?: ReactNode;
   designSystemPicker?: ReactNode;
@@ -824,6 +830,8 @@ interface QueuedSendUpdate {
 
 // Gap left above the anchored user message when it is pinned to the top.
 const ANCHOR_TOP_PADDING = 12;
+const CHAT_FOLLOW_DISTANCE = 80;
+const CHAT_JUMP_DISTANCE = 120;
 
 /**
  * Fold an OD Next logical task into ONE conversation turn.
@@ -925,6 +933,7 @@ function hasVisibleBrandAssistantEvent(event: NonNullable<ChatMessage['events']>
     case 'thinking':
       return event.text.trim().length > 0;
     case 'tool_use':
+    case 'context_compaction':
     case 'live_artifact':
     case 'live_artifact_refresh':
     case 'plugin_candidate':
@@ -944,6 +953,7 @@ function hasVisibleBrandAssistantEvent(event: NonNullable<ChatMessage['events']>
 
 export function ChatPane({
   messages,
+  workspaceName,
   composerVisible = true,
   streaming,
   loading = false,
@@ -983,6 +993,7 @@ export function ChatPane({
   onReorderQueuedSends,
   onSendQueuedNow,
   onRequestOpenFile,
+  onRequestOpenPreview,
   onRequestPluginDetails,
   onRequestDesignSystemDetails,
   onRequestPluginFolderAgentAction,
@@ -1038,8 +1049,10 @@ export function ChatPane({
   createDesignSystemFromProjectBusy,
   composerDraftSignal,
   projectMetadata,
+  conversationStarted = false,
   onProjectMetadataChange,
   activeWorkspaceContext,
+  activeFileContextActivation,
   initialWorkspaceContexts = [],
   workspaceContexts = [],
   currentSkillId = null,
@@ -1059,20 +1072,21 @@ export function ChatPane({
   onChangeByokSpeechVoice,
   composerLeadingAccessory,
   composerFooterAccessory,
+  composerWorkingDirRowAccessory,
   currentDesignSystemId,
   onActiveDesignSystemChange,
   onShowToast,
   chatLogTray,
   onBack,
-  onCollapse,
-  collapseControlLifted,
-  personalProjectNavigation = false,
+  designFilesControl,
+  centered = false,
   backLabel,
   projectHeader,
   designSystemPicker,
   config,
 }: Props) {
   const { workspaceContext } = useProjectCollabContext();
+  const libraryCapture = useWorkspaceLibraryCapture(workspaceContext, projectId && activeConversationId ? { taskId: projectId, conversationId: activeConversationId } : undefined);
   const { t, locale } = useI18n();
   const analytics = useAnalytics();
   const compactPendingRef = useRef(false);
@@ -1102,6 +1116,23 @@ export function ChatPane({
     [messages, projectMetadata],
   );
   const amrProfile = config?.agentCliEnv?.amr?.[AMR_PROFILE_ENV_KEY] ?? null;
+  const activeConversationHasActivity = useMemo(() => {
+    if (streaming || queuedItems.length > 0) return true;
+    if (activeConversationId === null) return false;
+    if (messagesConversationId === activeConversationId) return displayMessages.length > 0;
+    const conversation = conversations.find((item) => item.id === activeConversationId);
+    return Boolean(conversation?.messageCount);
+  }, [
+    activeConversationId,
+    conversations,
+    displayMessages,
+    messagesConversationId,
+    queuedItems.length,
+    streaming,
+  ]);
+  const gitBranchLocked = conversationStarted
+    || activeConversationHasActivity
+    || projectMetadata?.defaultGitBranch?.worktreeState === 'active';
   const [inlineAmrLoginStatus, setInlineAmrLoginStatus] =
     useState<VelaLoginStatus | null>(null);
   const amrAuthRetrySignedOutWitnessRef =
@@ -1118,11 +1149,9 @@ export function ChatPane({
   const runFailedToastSurfaceKeysRef = useRef<Set<string>>(new Set());
   const runRecoverySurfaceKeysRef = useRef<Set<string>>(new Set());
   // Tracks whether the user is glued close enough to the bottom that
-  // streamed content should auto-follow. Distinct from the jump-button
-  // state below, which uses a wider threshold (120px) so the affordance
-  // stays visible for short scroll-ups. Auto-follow needs the tighter
-  // 80px cutoff: scrolling ~90px up is an intentional pause that
-  // shouldn't be yanked back the moment the next chunk streams in.
+  // streamed content should auto-follow. The tighter follow cutoff lets
+  // a short intentional scroll-up pause following before the jump button
+  // appears.
   const pinnedToBottomRef = useRef(true);
   const scrolledToFormRef = useRef<Set<string>>(new Set());
   const refreshInlineAmrLoginStatus = useCallback(async (options: { refresh?: boolean } = {}) => {
@@ -1163,9 +1192,8 @@ export function ChatPane({
   // composer's onSend; the messages effect promotes it to `active` once the
   // new user turn actually renders. A dynamic tail spacer reserves just
   // enough real, scrollable blank space below the turn so the message can
-  // reach the top even when the reply is short. The spacer is only resized
-  // while the message sits at its pinned position — once the user scrolls
-  // below it, the reserved blank stays put (no collapse, no jump).
+  // reach the top even when the reply is short. Release that space as soon
+  // as the user leaves the anchor or follows the latest content.
   const anchorPendingRef = useRef(false);
   const anchorActiveRef = useRef(false);
   const tailSpacerRef = useRef<HTMLDivElement | null>(null);
@@ -1226,9 +1254,9 @@ export function ChatPane({
       const log = logRef.current;
       if (!log) return;
       pinnedToBottomRef.current = false;
-      anchorActiveRef.current = false;
-      setScrolledFromBottom(true);
+      releaseAnchor();
       scrollChatLogToMessage(log, displayMessages, message.id, messageIndex);
+      syncJumpButton(log);
       setChatRailHighlightedMessageId(message.id);
       if (chatRailHighlightTimerRef.current) {
         clearTimeout(chatRailHighlightTimerRef.current);
@@ -1352,6 +1380,11 @@ export function ChatPane({
   const hasActiveRunMessage = displayMessages.some(
     (m) => m.role === 'assistant' && isActiveRunStatus(m.runStatus),
   );
+  const latestMessage = displayMessages.at(-1);
+  const revisionReady = latestMessage?.role === 'assistant' && (
+    latestMessage.runStatus === 'succeeded'
+    || (latestMessage.runStatus == null && Boolean(latestMessage.content.trim()))
+  );
   const retryAssistant = retryableAssistantMessage(displayMessages, lastAssistantId, streaming);
   // The failed run's error event lives on the (persisted) assistant message, so
   // the error card + AMR card survive a reload — unlike the ephemeral global
@@ -1369,12 +1402,12 @@ export function ChatPane({
   const runFailureUi = retryAssistant
     ? resolveRunFailureUi(
         failedRunErrorEvent?.code,
-        failedRunErrorEvent?.failureDetail,
+        failedRunErrorEvent?.failureDetail ?? failedRunErrorEvent?.failureCategory,
         retryAssistant.agentId,
         // The raw upstream sentence, so a failure whose copy names something the
         // gateway reported (the instant a model window reopens) can read it back
         // out. Same string the card renders under 「查看详情」.
-        failedRunErrorEvent?.detail,
+        failedRunErrorEvent?.detail ?? error,
       )
     : null;
   const hasInlineAmrAuthorizeFailure = Boolean(
@@ -1541,6 +1574,7 @@ export function ChatPane({
   // the resume_continue analytics), otherwise a plain `onSend` of the canonical
   // continue prompt (resumes the session without re-sending the original turn).
   const canResumeFailedRun =
+    runFailureUi?.titleKey !== 'chat.runError.title.requestTooLarge' &&
     !!retryAssistant?.resumable &&
     !!retryAssistant?.agentId &&
     retryAssistant.agentId === config?.agentId;
@@ -1564,6 +1598,13 @@ export function ChatPane({
   // string; otherwise keep a current pane-level error ahead of the persisted
   // failed-run detail. Historical run errors were already removed above.
   const rawError = currentGlobalError ?? failedRunErrorEvent?.detail ?? null;
+  const requestBodyTooLarge = runFailureUi?.titleKey === 'chat.runError.title.requestTooLarge'
+    || isRequestBodySizeError(rawError ?? '');
+  const contextLimitExceeded = !requestBodyTooLarge && (
+    runFailureUi?.titleKey === 'chat.runError.title.promptTooLarge' || isContextSizeError(rawError ?? '')
+  );
+  const partialDelivery = !!retryAssistant && (requestBodyTooLarge || contextLimitExceeded)
+    && hasDeliveredProjectFiles(retryAssistant, projectFiles, projectId);
   // Friendly agent name for {agent} interpolation in failure copy (e.g. the
   // sign-in messages). Falls back to a neutral word when unreadable, never null.
   const failedAgentLabel =
@@ -1600,7 +1641,7 @@ export function ChatPane({
     runFailureUi?.primaryAction === 'recharge' ||
     runFailureUi?.primaryAction === 'upgrade'
       ? 'brand'
-      : failedRunErrorEvent?.code === 'AGENT_CONNECTION_DROPPED'
+      : partialDelivery || failedRunErrorEvent?.code === 'AGENT_CONNECTION_DROPPED'
         ? 'warning'
         : 'danger';
   const [copiedErrorDiagnostic, setCopiedErrorDiagnostic] = useState(false);
@@ -1632,7 +1673,7 @@ export function ChatPane({
   // this no longer the last assistant — keep their pill so the error survives.
   const errorCardOwnerId =
     retryAssistant && failedRunErrorEvent ? retryAssistant.id : null;
-  // AMR promotion card payload (only the non-AMR model/auth/quota case).
+  // AMR promotion card payload for eligible non-AMR failures.
   const amrSwitchPayload =
     runFailureUi?.showSwitchCard
     && failedRunErrorEvent?.code !== 'UPSTREAM_UNAVAILABLE'
@@ -1648,9 +1689,9 @@ export function ChatPane({
         }
       : null;
   // A `primaryAction: 'none'` failure (e.g. a hard quota where retrying is
-  // futile) contributes no button of its own — it relies on the AMR switch card
-  // below. Only claim the actions row when a real control will render, so a
-  // no-action card doesn't leave an empty flex row (and a dangling column gap).
+  // futile) contributes no button of its own. Only claim the actions row when
+  // a real control will render, so a no-action card doesn't leave an empty flex
+  // row (and a dangling column gap).
   const runFailureHasAction = Boolean(
     retryAssistant &&
       onRetry &&
@@ -1663,7 +1704,7 @@ export function ChatPane({
   // no direct recovery action. AMR guidance remains visible whenever the
   // classifier asks for it, alongside a case-specific retry when applicable.
   const showByokRecoveryCta =
-    showByokRecoveryAction && Boolean(onSwitchToLocalCli) && !runFailureHasAction;
+    showByokRecoveryAction && Boolean(onSwitchToLocalCli) && !runFailureHasAction && !requestBodyTooLarge;
   const showErrorActions = showByokRecoveryCta || runFailureHasAction;
   const showAmrGuidance = Boolean(amrSwitchPayload);
   const visibleRecoveryActionTypes = useMemo(() => {
@@ -1785,6 +1826,8 @@ export function ChatPane({
     [projectFiles, projectMetadata?.entryFile, projectMetadata?.importedFrom],
   );
   const showImportedFolderArtifacts = projectMetadata?.importedFrom === 'folder';
+  const showEmptyWelcome = Boolean(workspaceName) && !viewerOnly && !streaming && !showImportedFolderArtifacts;
+  const [workspaceWelcomeBefore, workspaceWelcomeAfter] = t('chat.workspaceWelcome').split('{name}');
   const composerDraftStorageKey = projectId && activeConversationId
     ? `od:chat-composer:draft:${projectId}:${activeConversationId}`
     : undefined;
@@ -1812,18 +1855,14 @@ export function ChatPane({
   useEffect(() => {
     didInitialScrollRef.current = false;
     anchorPendingRef.current = false;
-    anchorActiveRef.current = false;
     prevLastUserIdRef.current = undefined;
-    resetTailSpacer();
+    releaseAnchor();
     // A new conversation should land at the bottom (its own initial
     // scroll), not inherit the previous conversation's saved position —
     // including any anchor-to-top reserve still held by the tail spacer, which
     // would otherwise strand the freshly opened conversation below a dead gap.
     savedChatScrollRef.current = null;
     scrolledToFormRef.current = new Set();
-    anchorActiveRef.current = false;
-    anchorPendingRef.current = false;
-    resetTailSpacer();
   }, [activeConversationId]);
 
   // ChatComposer's internal `seededRef` latches after the first
@@ -1902,8 +1941,8 @@ export function ChatPane({
           scrolledToFormRef.current.add(formEl.dataset.formId!);
           const distance = distanceFromBottomAfterAligningTop(el, formEl);
           formEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
-          pinnedToBottomRef.current = distance < 80;
-          setScrolledFromBottom(distance > 120);
+          pinnedToBottomRef.current = distance < CHAT_FOLLOW_DISTANCE;
+          setScrolledFromBottom(distance > CHAT_JUMP_DISTANCE);
           return;
         }
         // Already handled by the auto-scroll effect — don't bottom-scroll.
@@ -1932,14 +1971,9 @@ export function ChatPane({
   useEffect(() => {
     const was = prevStreamingRef.current;
     prevStreamingRef.current = streaming;
-    // The tail spacer only ever holds the anchor-to-top reserve for an actively
-    // streaming reply, so once the turn ends it must collapse unconditionally —
-    // even if a mid-turn scroll already cleared `anchorActiveRef` (which leaves
-    // the spacer sized). Collapsing it lets the bottom-anchored layout settle a
-    // finished short turn against the composer instead of below a dead gap.
     if (was && !streaming) {
-      anchorActiveRef.current = false;
-      resetTailSpacer();
+      releaseAnchor();
+      if (logRef.current) syncJumpButton(logRef.current);
     }
   }, [streaming]);
 
@@ -1959,7 +1993,7 @@ export function ChatPane({
     // next time content streams in. Issue #983.
 
     // A brand-new user turn from a local send: switch to "anchor to top"
-    // mode and smooth-scroll their message to the top of the viewport.
+    // mode and align their message to the top of the viewport.
     const lastUser = [...displayMessages].reverse().find((m) => m.role === 'user');
     const prevUserId = prevLastUserIdRef.current;
     prevLastUserIdRef.current = lastUser?.id;
@@ -1968,10 +2002,11 @@ export function ChatPane({
       resetTailSpacer();
       anchorActiveRef.current = true;
       pinnedToBottomRef.current = false;
-      setScrolledFromBottom(true);
       requestAnimationFrame(() => {
+        if (!anchorActiveRef.current || logRef.current !== el) return;
         sizeAnchorSpacer();
         scrollAnchorToTop();
+        syncJumpButton(el);
       });
       return;
     }
@@ -1979,7 +2014,11 @@ export function ChatPane({
     // it changes), so we only shrink the spacer as the reply grows — never
     // re-scroll. This is what keeps scrolling down and the final settle smooth.
     if (anchorActiveRef.current) {
-      requestAnimationFrame(sizeAnchorSpacer);
+      requestAnimationFrame(() => {
+        if (!anchorActiveRef.current || logRef.current !== el) return;
+        sizeAnchorSpacer();
+        syncJumpButton(el);
+      });
       return;
     }
 
@@ -1995,8 +2034,8 @@ export function ChatPane({
           scrolledToFormRef.current.add(formEl.dataset.formId!);
           const distance = distanceFromBottomAfterAligningTop(el, formEl);
           formEl.scrollIntoView({ block: 'start', behavior: 'smooth' });
-          pinnedToBottomRef.current = distance < 80;
-          setScrolledFromBottom(distance > 120);
+          pinnedToBottomRef.current = distance < CHAT_FOLLOW_DISTANCE;
+          setScrolledFromBottom(distance > CHAT_JUMP_DISTANCE);
           return;
         }
         // Form tag in content but the DOM element isn't ready yet (partial
@@ -2009,6 +2048,7 @@ export function ChatPane({
       // breaking auto-follow for subsequent chunks.
       el.scrollTop = el.scrollHeight;
     }
+    syncJumpButton(el);
   }, [displayMessages, error, streaming]);
 
   // Saved chat-log scroll state, preserved across tab switches. The
@@ -2063,18 +2103,15 @@ export function ChatPane({
         // bottom and returns to find new messages stacked underneath
         // would land hundreds of pixels above the latest turn while
         // scrolledFromBottom remained false until they scrolled.
-        const distance =
-          target.scrollHeight - target.scrollTop - target.clientHeight;
-        setScrolledFromBottom(distance > 120);
-        pinnedToBottomRef.current = distance < 80;
+        pinnedToBottomRef.current = !anchorActiveRef.current &&
+          distanceFromLatest(target) < CHAT_FOLLOW_DISTANCE;
+        syncJumpButton(target);
       });
     }
 
     function snapshot(target: HTMLDivElement) {
-      const distance =
-        target.scrollHeight - target.scrollTop - target.clientHeight;
       savedChatScrollRef.current =
-        distance < 50
+        !anchorActiveRef.current && distanceFromLatest(target) < 50
           ? { pinnedToBottom: true }
           : { pinnedToBottom: false, scrollTop: target.scrollTop };
     }
@@ -2082,40 +2119,47 @@ export function ChatPane({
     function onScroll() {
       const target = logRef.current;
       if (!target) return;
-      // A genuine user scroll (one that moves away from where the anchored
-      // message currently sits) releases the auto-resize behavior. We do NOT
-      // collapse the tail spacer: the reserved blank below stays as real,
-      // scrollable space so scrolling down feels natural instead of snapping.
       if (anchorActiveRef.current) {
         const pinnedTop = lastUserMsgTopInContent(target);
         if (
           pinnedTop !== null &&
-          Math.abs(target.scrollTop - (pinnedTop - ANCHOR_TOP_PADDING)) > 40
+          Math.abs(target.scrollTop - Math.max(0, pinnedTop - ANCHOR_TOP_PADDING)) > 40
         ) {
-          anchorActiveRef.current = false;
+          releaseAnchor();
         }
       }
       syncScrollable(target);
       markScrolling();
       snapshot(target);
-      const distance =
-        target.scrollHeight - target.scrollTop - target.clientHeight;
-      // Functional updater bails out when the value is unchanged so a flood
-      // of scroll events (e.g. programmatic scrollTop + ResizeObserver
-      // follow-up during streaming) does not schedule a re-render per tick
-      // and trip React's "Maximum update depth exceeded" guard.
-      const next = distance > 120;
-      setScrolledFromBottom((prev) => (prev === next ? prev : next));
-      pinnedToBottomRef.current = distance < 80;
+      pinnedToBottomRef.current = !anchorActiveRef.current &&
+        distanceFromLatest(target) < CHAT_FOLLOW_DISTANCE;
+      syncJumpButton(target);
     }
+
+    function onWheel(event: WheelEvent) {
+      // The anchor can already be at the scrollable limit with the latest
+      // message in view. A further downward wheel then emits no scroll event.
+      const target = logRef.current;
+      if (!target || event.ctrlKey || event.deltaY <= 0 || !anchorActiveRef.current ||
+          !tailSpacerRef.current?.offsetHeight || distanceFromLatest(target) > 1) return;
+      for (let child = event.target instanceof Element ? event.target : null; child && child !== el; child = child.parentElement) {
+        if (child.scrollHeight - child.clientHeight - child.scrollTop > 1 &&
+            /^(auto|scroll|overlay)$/.test(getComputedStyle(child).overflowY)) return;
+      }
+      releaseAnchor();
+      onScroll();
+    }
+
     syncScrollable(el);
     el.addEventListener('scroll', onScroll);
+    el.addEventListener('wheel', onWheel, { passive: true });
     return () => {
       // Capture final scroll state before unmount; the ref normally
       // tracks via onScroll, but programmatic scrolls or layout shifts
       // right before unmount can leave it stale.
       snapshot(el);
       el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
       if (chatLogScrollIdleTimerRef.current !== null) {
         window.clearTimeout(chatLogScrollIdleTimerRef.current);
         chatLogScrollIdleTimerRef.current = null;
@@ -2130,26 +2174,15 @@ export function ChatPane({
     if (!el) return;
 
     let followFrame: number | null = null;
-    const followLatestIfPinned = () => {
-      // While anchored, only shrink the tail spacer as the reply grows
-      // (resize-only, never scroll) so the user message stays put without
-      // fighting a manual scroll-down.
-      if (anchorActiveRef.current) {
-        if (followFrame !== null) return;
-        followFrame = requestAnimationFrame(() => {
-          followFrame = null;
-          if (!anchorActiveRef.current) return;
-          sizeAnchorSpacer();
-        });
-        return;
-      }
-      if (!pinnedToBottomRef.current || followFrame !== null) return;
+    const syncLatestAfterLayout = () => {
+      if (followFrame !== null) return;
       followFrame = requestAnimationFrame(() => {
         followFrame = null;
         const target = logRef.current;
-        if (!target || !pinnedToBottomRef.current) return;
-        target.scrollTop = target.scrollHeight;
-        setScrolledFromBottom(false);
+        if (target !== el) return;
+        if (anchorActiveRef.current) sizeAnchorSpacer();
+        else if (pinnedToBottomRef.current) target.scrollTop = target.scrollHeight;
+        syncJumpButton(target);
       });
     };
 
@@ -2162,15 +2195,18 @@ export function ChatPane({
               setChatLogScrollable((prev) => (prev === next ? prev : next));
               if (!next) setChatLogScrolling(false);
             }
-            followLatestIfPinned();
+            syncLatestAfterLayout();
           })
         : null;
+    // The composer reservation can resize the viewport without changing
+    // any message height. Keep the existing bottom/turn anchoring in sync.
+    resizeObserver?.observe(el);
     const observedChildren = new Set<Element>();
     const syncObservedChildren = () => {
       if (!resizeObserver) return;
       const currentChildren = new Set(Array.from(el.children));
       // The tail spacer's height is driven by the anchor logic; observing it
-      // would feed its own resize back into followLatestIfPinned.
+      // would feed its own resize back into syncLatestAfterLayout.
       if (tailSpacerRef.current) currentChildren.delete(tailSpacerRef.current);
       for (const child of currentChildren) {
         if (observedChildren.has(child)) continue;
@@ -2223,7 +2259,7 @@ export function ChatPane({
             syncObservedChildren();
             syncPinnedTodo();
             syncQueuedSendStrip();
-            followLatestIfPinned();
+            syncLatestAfterLayout();
           })
         : null;
     // childList + subtree only — NOT characterData. Auto-follow during
@@ -2285,6 +2321,24 @@ export function ChatPane({
     if (s) s.style.height = '0px';
   }
 
+  function releaseAnchor() {
+    anchorActiveRef.current = false;
+    resetTailSpacer();
+  }
+
+  function latestScrollTop(el: HTMLDivElement): number {
+    const reservedHeight = tailSpacerRef.current?.offsetHeight ?? 0;
+    return Math.max(0, el.scrollHeight - reservedHeight - el.clientHeight);
+  }
+
+  function distanceFromLatest(el: HTMLDivElement): number {
+    return Math.max(0, latestScrollTop(el) - el.scrollTop);
+  }
+
+  function syncJumpButton(el: HTMLDivElement) {
+    setScrolledFromBottom(distanceFromLatest(el) > CHAT_JUMP_DISTANCE);
+  }
+
   // Content offset (distance from the top of the scroll content) of the most
   // recent user message. Invariant to the current scrollTop, so it's safe to
   // call regardless of where the user has scrolled.
@@ -2294,7 +2348,7 @@ export function ChatPane({
     if (!msgEl) return null;
     const elRect = el.getBoundingClientRect();
     const msgRect = msgEl.getBoundingClientRect();
-    return el.scrollTop + (msgRect.top - elRect.top);
+    return el.scrollTop + msgRect.top - elRect.top - el.clientTop;
   }
 
   // Predicts the post-settle "distance from bottom" (same metric `onScroll`
@@ -2310,8 +2364,8 @@ export function ChatPane({
   function distanceFromBottomAfterAligningTop(el: HTMLDivElement, target: HTMLElement): number {
     const elRect = el.getBoundingClientRect();
     const targetRect = target.getBoundingClientRect();
-    const targetTopInContent = el.scrollTop + (targetRect.top - elRect.top);
-    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    const targetTopInContent = el.scrollTop + targetRect.top - elRect.top - el.clientTop;
+    const maxScrollTop = latestScrollTop(el);
     const predictedScrollTop = Math.min(Math.max(0, targetTopInContent), maxScrollTop);
     return Math.max(0, maxScrollTop - predictedScrollTop);
   }
@@ -2327,32 +2381,36 @@ export function ChatPane({
     if (!el || !spacer) return;
     const msgTopInContent = lastUserMsgTopInContent(el);
     if (msgTopInContent === null) return;
-    const spacerH = spacer.offsetHeight;
-    const contentBelow = el.scrollHeight - spacerH - msgTopInContent;
-    const needed = Math.max(0, el.clientHeight - contentBelow - ANCHOR_TOP_PADDING);
+    const anchorTop = Math.max(0, msgTopInContent - ANCHOR_TOP_PADDING);
+    // scrollHeight is at least the viewport's height, even when the actual
+    // transcript is shorter. The spacer's top gives the real content end.
+    const contentEnd = el.scrollTop + spacer.getBoundingClientRect().top
+      - el.getBoundingClientRect().top - el.clientTop
+      + (Number.parseFloat(getComputedStyle(el).paddingBottom) || 0);
+    const needed = anchorTop > 0 ? Math.max(0, anchorTop + el.clientHeight - contentEnd) : 0;
     spacer.style.height = `${needed}px`;
   }
 
-  // Smooth-scroll the anchored message to the top. Called ONCE per turn (on
-  // send). The message then stays at the top on its own as the reply streams
-  // below it, so we never re-scroll — re-scrolling each chunk is what caused
-  // the scroll-down fight and the settle jitter.
+  // Align once on send. A smooth scroll emits intermediate positions that
+  // look like the user left the anchor before the animation has landed.
   function scrollAnchorToTop() {
     const el = logRef.current;
     if (!el) return;
     const msgTopInContent = lastUserMsgTopInContent(el);
     if (msgTopInContent === null) return;
     const target = Math.max(0, msgTopInContent - ANCHOR_TOP_PADDING);
-    el.scrollTo({ top: target, behavior: 'smooth' });
+    el.scrollTop = target;
   }
 
   function jumpToBottom() {
     const el = logRef.current;
     if (!el) return;
-    anchorActiveRef.current = false;
+    anchorPendingRef.current = false;
+    releaseAnchor();
     pinnedToBottomRef.current = true;
-    resetTailSpacer();
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    el.scrollTop = el.scrollHeight;
+    savedChatScrollRef.current = { pinnedToBottom: true };
+    syncJumpButton(el);
   }
 
   useEffect(() => {
@@ -2413,34 +2471,28 @@ export function ChatPane({
     };
   }, [tab]);
 
-  useLayoutEffect(() => {
-    if (tab !== 'chat' || !composerVisible || !composerPortalTarget || !composerPortalRect) return;
+  const shouldPortalComposer =
+    tab === 'chat'
+    && composerPortalTarget !== null
+    && composerPortalRect !== null
+    && composerPortalRect.width > 0;
+
+  useEffect(() => {
+    if (!shouldPortalComposer || typeof ResizeObserver === 'undefined') return;
     const layer = composerLayerRef.current;
-    if (!layer || typeof window === 'undefined') return;
+    if (!layer) return;
 
-    let frame: number | null = null;
-    const updateHeight = () => {
-      frame = null;
-      const nextHeight = Math.ceil(layer.getBoundingClientRect().height);
-      setComposerSlotHeight((prev) => (prev === nextHeight ? prev : nextHeight));
-    };
-    const scheduleUpdate = () => {
-      if (frame !== null) return;
-      frame = window.requestAnimationFrame(updateHeight);
-    };
-
-    updateHeight();
-    const resizeObserver =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(scheduleUpdate)
-        : null;
-    resizeObserver?.observe(layer);
-
-    return () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      resizeObserver?.disconnect();
-    };
-  }, [composerPortalRect, composerPortalTarget, composerVisible, tab]);
+    // Keep the slot reserved while the fixed layer is hidden during a
+    // split transition. Browser-delivered sizes avoid a synchronous layout
+    // read on reveal or when only the layer's position changes.
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      const height = Math.ceil(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+      if (height > 0) setComposerSlotHeight((prev) => (prev === height ? prev : height));
+    });
+    resizeObserver.observe(layer, { box: 'border-box' });
+    return () => resizeObserver.disconnect();
+  }, [shouldPortalComposer, composerPortalTarget]);
 
   const composerNode = (
     <>
@@ -2493,8 +2545,7 @@ export function ChatPane({
         // the new user turn renders, pinning it to the top of the view.
         // Clear any stale reserve from the previous turn first so a resend
         // doesn't strand the new turn below a leftover gap (release #3653).
-        anchorActiveRef.current = false;
-        resetTailSpacer();
+        releaseAnchor();
         anchorPendingRef.current = true;
         const outcome = onSend(prompt, attachments, commentAttachments, meta);
         if (outcome instanceof Promise) {
@@ -2513,8 +2564,10 @@ export function ChatPane({
       onOpenConnectors={onOpenConnectors}
       researchAvailable={researchAvailable}
       projectMetadata={projectMetadata}
+      conversationStarted={gitBranchLocked}
       onProjectMetadataChange={onProjectMetadataChange}
       activeWorkspaceContext={activeWorkspaceContext}
+      activeFileContextActivation={activeFileContextActivation}
       initialWorkspaceContexts={initialWorkspaceContexts}
       workspaceContexts={workspaceContexts}
       byokApiProtocol={byokApiProtocol}
@@ -2530,51 +2583,36 @@ export function ChatPane({
       onProjectSkillChange={onProjectSkillChange}
       pinnedPluginId={activePluginSnapshot?.pluginId ?? null}
       footerAccessory={composerFooterAccessory}
+      workingDirRowAccessory={composerWorkingDirRowAccessory}
       leadingAccessory={composerLeadingAccessory}
       onShowToast={onShowToast}
     />
     </>
   );
-  const shouldPortalComposer =
-    tab === 'chat'
-    && composerPortalTarget !== null
-    && composerPortalRect !== null
-    && composerPortalRect.width > 0;
   const composerSlotStyle: CSSProperties | undefined = shouldPortalComposer
     ? { minHeight: composerSlotHeight > 0 ? composerSlotHeight : undefined }
     : undefined;
+  const historyTooltip = activeConversation?.title
+    ? `${t('chat.conversationsTitle')} · ${activeConversation.title}`
+    : t('chat.conversationsTitle');
+  const backTooltip = backLabel ?? t('project.backToProjects');
 
   return (
-    <div className="pane">
+    <div className={`pane${centered ? ` ${styles.centered}` : ''}`}>
       <div className="chat-project-header">
-        {(personalProjectNavigation || !collapseControlLifted) && onCollapse ? (
-          <>
-            <button
-              type="button"
-              className="chat-project-back od-tooltip"
-              onClick={onCollapse}
-              title={t('chat.collapsePane')}
-              aria-label={t('chat.collapsePane')}
-              data-tooltip={t('chat.collapsePane')}
-              data-tooltip-placement="bottom"
-              data-testid="chat-collapse-toggle"
-            >
-              <Icon name="panel-left" size={16} />
-            </button>
-            {personalProjectNavigation ? (
-              <span className="personal-project-header-divider" aria-hidden="true" />
-            ) : null}
-          </>
-        ) : collapseControlLifted ? null : onBack ? (
-          <button
-            type="button"
-            className="chat-project-back"
+        {onBack ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`chat-project-back ${panelControls.button} od-tooltip`}
             onClick={onBack}
-            title={backLabel}
-            aria-label={backLabel}
+            title={backTooltip}
+            aria-label={backTooltip}
+            data-tooltip={backTooltip}
+            data-tooltip-placement="bottom"
           >
             <Icon name="arrow-left" size={16} />
-          </button>
+          </Button>
         ) : null}
         {projectHeader ? (
           <span className="chat-project-header-title">{projectHeader}</span>
@@ -2583,15 +2621,14 @@ export function ChatPane({
           className={`chat-history-wrap chat-session-switcher${showConvList ? ' open' : ''}`}
           ref={historyWrapRef}
         >
-          <button
-            type="button"
-            className="chat-session-trigger icon-only"
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`chat-session-trigger ${panelControls.button} od-tooltip`}
             data-testid="conversation-history-trigger"
-            title={
-              activeConversation?.title
-                ? `${t('chat.conversationsTitle')} · ${activeConversation.title}`
-                : t('chat.conversationsTitle')
-            }
+            title={historyTooltip}
+            data-tooltip={historyTooltip}
+            data-tooltip-placement="bottom"
             aria-label={t('chat.conversationsAria')}
             aria-haspopup="menu"
             aria-expanded={showConvList}
@@ -2610,7 +2647,7 @@ export function ChatPane({
             }}
           >
             <Icon name="comment" size={16} />
-          </button>
+          </Button>
           {showConvList ? (
             <div className="chat-history-menu" role="menu" data-testid="conversation-history-menu">
               <div className="chat-history-menu-head">
@@ -2701,6 +2738,7 @@ export function ChatPane({
             </div>
           ) : null}
         </div>
+        {designFilesControl}
       </div>
       {tab === 'chat' ? (
         <>
@@ -2732,16 +2770,17 @@ export function ChatPane({
                 const toggle = (e.target as HTMLElement).closest(
                   '.thinking-toggle, .action-card-toggle, button.op-card-head, [aria-expanded]',
                 );
-                if (toggle && logRef.current?.contains(toggle)) {
+                const log = logRef.current;
+                if (toggle && log?.contains(toggle)) {
                   pinnedToBottomRef.current = false;
-                  anchorActiveRef.current = false;
-                  setScrolledFromBottom(true);
+                  releaseAnchor();
+                  syncJumpButton(log);
                 }
               }}
             >
               {loading ? <CenteredLoader label={t('common.loading')} /> : null}
               {displayMessages.length === 0 && !loading ? (
-                <div className="chat-empty-wrap">
+                <div className={`chat-empty-wrap${showEmptyWelcome ? ` ${styles.emptyWelcome}` : ''}`}>
                   {showImportedFolderArtifacts ? (
                     <ImportedFolderArtifacts
                       projectId={projectId}
@@ -2751,9 +2790,23 @@ export function ChatPane({
                     />
                   ) : (
                     <>
-                      {/* #5517 leaves the empty conversation pane clean — no
-                          "start a conversation" title or starter template
-                          cards; only the connect-repo note below survives. */}
+                      {showEmptyWelcome ? (
+                        <div className={styles.emptyWelcomeContent}>
+                          <img
+                            className={styles.emptyWelcomeMark}
+                            src="/hidesign-task-welcome.svg"
+                            width={56}
+                            height={56}
+                            alt="HiDesign"
+                            draggable={false}
+                          />
+                          <p className={styles.emptyWelcomeText}>
+                            {workspaceWelcomeBefore}
+                            <span className={styles.emptyWelcomeProjectName}>{workspaceName}</span>
+                            {workspaceWelcomeAfter}
+                          </p>
+                        </div>
+                      ) : null}
                       {connectRepoNeeded ? (
                         <div className="chat-connect-repo" role="note">
                           <span className="chat-connect-repo-icon" aria-hidden>
@@ -2795,6 +2848,7 @@ export function ChatPane({
                 projectFileNames={projectFileNames}
                 projectResolvedDir={projectResolvedDir}
                 onRequestOpenFile={onRequestOpenFile}
+                onRequestOpenPreview={onRequestOpenPreview}
                 onRequestPluginDetails={onRequestPluginDetails}
                 onRequestDesignSystemDetails={onRequestDesignSystemDetails}
                 onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
@@ -2838,15 +2892,24 @@ export function ChatPane({
                 scrollContainerRef={logRef}
                 highlightedUserMessageId={chatRailHighlightedMessageId}
               />
+              {!streaming && !hasActiveRunMessage && !displayError && revisionReady && libraryCapture.available && !viewerOnly ? (
+                <Button variant="ghost" onClick={libraryCapture.createRevision}>
+                  <Icon name="history" size={14} />
+                  {t('workspaceLibrary.revision')}
+                </Button>
+              ) : null}
+              {libraryCapture.dialog}
               {displayError ? (
                 <UserActionCard
                   dataKind="run-recovery"
                   icon="alert-triangle"
                   tone={runErrorTone}
                   title={
-                    runFailureUi
-                      ? t(runFailureUi.titleKey)
-                      : t('chat.runError.title.generic')
+                    partialDelivery
+                      ? t('chat.runError.title.partialDelivery')
+                      : runFailureUi
+                        ? t(runFailureUi.titleKey)
+                        : t('chat.runError.title.generic')
                   }
                   open={errorSourceOpen}
                   onOpenChange={setErrorSourceOpen}
@@ -2878,7 +2941,7 @@ export function ChatPane({
                       {showByokRecoveryCta ? (
                         <button
                           type="button"
-                          className="chat-error-action"
+                          className="primary chat-error-action"
                           onClick={onSwitchToLocalCli}
                         >
                           {t('avatar.useLocal')}
@@ -2930,7 +2993,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'launch-terminal-auth' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 onLaunchAntigravityOauth?.();
                               }}
@@ -2940,7 +3003,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'launch-terminal-switch-model' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 onLaunchAntigravityOauth?.();
                               }}
@@ -2950,7 +3013,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'recharge' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 const attribution = recordAmrEntry(
                                   analytics.track,
@@ -2990,7 +3053,7 @@ export function ChatPane({
                           ) : runFailureUi.primaryAction === 'upgrade' ? (
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() => {
                                 const attribution = recordAmrEntry(
                                   analytics.track,
@@ -3031,7 +3094,7 @@ export function ChatPane({
                             // re-sending Retry path, which would resume + repeat.
                             <button
                               type="button"
-                              className="chat-error-action"
+                              className="primary chat-error-action"
                               onClick={() =>
                                 {
                                   trackRecoveryClick(retryAssistant, 'resume_run');
@@ -3046,7 +3109,7 @@ export function ChatPane({
                             runFailureUi.secondaryRetry ? (
                             <button
                               type="button"
-                              className="chat-error-action chat-error-retry"
+                              className="primary chat-error-action chat-error-retry"
                               onClick={() => {
                                 trackRecoveryClick(retryAssistant, 'manual_retry');
                                 onRetry(retryAssistant, 'manual_retry');
@@ -3079,7 +3142,7 @@ export function ChatPane({
                   }}
                 />
               ) : null}
-              {displayError && !viewerOnly && (failedRunErrorEvent?.code === 'AGENT_PROMPT_TOO_LARGE' || failedRunErrorEvent?.failureCategory === 'prompt_too_large' || isContextSizeError(rawError ?? '')) ? (
+              {displayError && !viewerOnly && contextLimitExceeded ? (
                 <ContextRecoveryActions
                   onCompact={() => { void executeCompact(); }}
                   onNewConversation={onNewConversation}
@@ -3179,7 +3242,7 @@ export function ChatPane({
           {shouldPortalComposer && composerPortalTarget && composerPortalRect
             ? createPortal(
                 <div
-                  className="chat-composer-fixed-layer"
+                  className={`chat-composer-fixed-layer${centered ? ` ${styles.centered}` : ''}`}
                   ref={composerLayerRef}
                   hidden={!composerVisible}
                   style={{
@@ -3306,20 +3369,20 @@ function ChatMessageRail({
     let frame = 0;
     const updateActiveMessage = () => {
       frame = 0;
-      const visible = userMessages
-        .map((item) => {
-          const node = findChatMessageElement(log, item.message.id);
-          if (!node) return null;
-          return {
-            id: item.message.id,
-            distance: Math.abs(node.offsetTop - log.scrollTop),
-          };
-        })
-        .filter((item): item is { id: string; distance: number } => item != null)
-        .sort((a, b) => a.distance - b.distance)[0];
-
-      if (visible) {
-        setActiveMessageId(visible.id);
+      const nodes = log.querySelectorAll<HTMLElement>('.msg.user[data-chat-message-id]');
+      if (nodes.length > 0) {
+        const viewportTop = log.getBoundingClientRect().top;
+        let nearestId: string | null = null;
+        let nearestDistance = Infinity;
+        for (const node of nodes) {
+          // Viewport coordinates include the translation of virtual rows.
+          const distance = Math.abs(node.getBoundingClientRect().top - viewportTop);
+          if (distance < nearestDistance) {
+            nearestId = node.dataset.chatMessageId ?? null;
+            nearestDistance = distance;
+          }
+        }
+        setActiveMessageId(nearestId);
         return;
       }
 
@@ -3423,7 +3486,9 @@ function ChatMessageRail({
           role="tooltip"
         >
           <p>
-            {previewItem.message.content.trim() || t('chat.messageRail.empty')}
+            {previewItem.message.developmentAction
+              ? t(previewItem.message.developmentAction === 'build' ? 'developerTools.build' : 'developerTools.start')
+              : previewItem.message.content.trim() || t('chat.messageRail.empty')}
           </p>
         </div>
       ) : null}
@@ -3472,6 +3537,7 @@ type ChatRenderItem = {
   kind: 'message';
   key: string;
   message: ChatMessage;
+  inputPaths?: readonly string[];
 };
 
 type AppliedContextItem =
@@ -3492,6 +3558,7 @@ function ChatRows({
   projectFileNames,
   projectResolvedDir,
   onRequestOpenFile,
+  onRequestOpenPreview,
   onRequestPluginDetails,
   onRequestDesignSystemDetails,
   onRequestPluginFolderAgentAction,
@@ -3549,6 +3616,7 @@ function ChatRows({
   // positive-proof anchor for chat file-link routing (see AssistantMessage).
   projectResolvedDir?: string | null;
   onRequestOpenFile?: (name: string) => void;
+  onRequestOpenPreview?: (url: string) => void;
   onRequestPluginDetails?: (pluginId: string) => void;
   onRequestDesignSystemDetails?: (system: DesignSystemSummary) => void;
   onRequestPluginFolderAgentAction?: (relativePath: string, action: PluginFolderAgentAction) => void;
@@ -3703,6 +3771,7 @@ function ChatRows({
     return (
       <AssistantMessage
         message={m}
+        inputPaths={item.inputPaths}
         streaming={messageStreaming}
         // Only the streaming row consumes live tool input. Non-streaming rows
         // get a stable `undefined`, so adding `liveToolInput` to the memo
@@ -3716,6 +3785,7 @@ function ChatRows({
         projectFileNames={projectFileNames}
         projectResolvedDir={projectResolvedDir}
         onRequestOpenFile={onRequestOpenFile}
+        onRequestOpenPreview={onRequestOpenPreview}
         onRequestPluginFolderAgentAction={onRequestPluginFolderAgentAction}
         activePluginActionPaths={activePluginActionPaths}
         hiddenPluginActionPaths={hiddenPluginActionPaths}
@@ -3877,6 +3947,7 @@ function VirtualChatRow({
 
 function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
   const items: ChatRenderItem[] = [];
+  let inputPaths: readonly string[] | undefined;
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i]!;
     // Structured form answers are rendered as a compact summary on the
@@ -3885,10 +3956,16 @@ function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
     if (message.role === 'user' && /^\[form answers\b/i.test(message.content.trim())) {
       continue;
     }
+    if (message.role === 'user') {
+      inputPaths = (message.attachments ?? [])
+        .map((attachment) => attachment.path)
+        .filter((path) => typeof path === 'string' && path.length > 0);
+    }
     items.push({
       kind: 'message',
       key: `message:${message.id}`,
       message,
+      ...(message.role === 'assistant' && inputPaths?.length ? { inputPaths } : {}),
     });
   }
   return items;
@@ -3896,6 +3973,7 @@ function buildChatRenderItems(messages: ChatMessage[]): ChatRenderItem[] {
 
 function estimateChatRenderItemHeight(item: ChatRenderItem): number {
   const message = item.message;
+  if (message.role === 'user' && message.developmentAction) return 96;
   const contentLength = message.content?.length ?? 0;
   const attachmentCount = (message.attachments?.length ?? 0) + (message.commentAttachments?.length ?? 0);
   const eventCount = message.events?.length ?? 0;
@@ -4762,32 +4840,11 @@ function UserMessageImpl({
   const hasRunContext = Boolean(
     visibleWorkspaceItems.length > 0 || appliedContextItems.length > 0,
   );
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-
-  async function handleCopy() {
-    if (!message.content) return;
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    const ok = await copyToClipboard(message.content);
-    if (!ok) return;
-    setCopied(true);
-    copyTimerRef.current = setTimeout(() => {
-      setCopied(false);
-      copyTimerRef.current = undefined;
-    }, 2000);
-  }
-
   const isDesignSystemWorkspaceRequest = isDesignSystemWorkspacePrompt(message.content);
 
   return (
     <div
-      className={`msg user${highlighted ? ' is-chat-rail-highlighted' : ''}`}
+      className={`msg user${message.developmentAction ? ` ${styles.developmentMessage}` : ''}${highlighted ? ' is-chat-rail-highlighted' : ''}`}
       data-chat-message-id={message.id}
     >
       <span className="sr-only">{t('chat.you')}</span>
@@ -4858,7 +4915,11 @@ function UserMessageImpl({
           ))}
         </div>
       ) : null}
-      {message.content && isDesignSystemWorkspaceRequest ? (
+      {message.developmentAction ? (
+        <div className={`user-text-wrap ${styles.developmentRequest}`}>
+          <DevelopmentRequest action={message.developmentAction} instructions={message.content} />
+        </div>
+      ) : message.content && isDesignSystemWorkspaceRequest ? (
         <div className="user-text-wrap user-status-wrap">
           <div className="user-status-card design-system-generation-status">
             <span className="user-status-card__icon">
@@ -4874,15 +4935,7 @@ function UserMessageImpl({
         <div className="user-text-wrap">
           <div className="user-text user-bubble">{message.content}</div>
           <div className="user-actions">
-            <button
-              type="button"
-              className="ghost user-copy-btn"
-              onClick={handleCopy}
-              aria-label={copied ? t('chat.copyDone') : t('chat.copyPrompt')}
-              title={copied ? t('chat.copyDone') : t('chat.copyPrompt')}
-            >
-              <Icon name={copied ? 'check' : 'copy'} size={13} />
-            </button>
+            <MessageCopyButton text={message.content} labelKey="chat.copyPrompt" testId="user-copy-prompt" />
           </div>
         </div>
       ) : null}

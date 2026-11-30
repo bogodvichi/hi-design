@@ -13,6 +13,25 @@ function client(fetchImpl: typeof fetch) {
 }
 
 describe('remote HDW resource authority', () => {
+  it.each([undefined, 10])('gives large uploads time to transfer while respecting an explicit timeout (%s)', async timeoutMs => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('upload aborted')), { once: true });
+      }));
+      const cloud = createHdwCloudClient({ fetch: fetchImpl, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      const result = cloud.uploadBlob(workspace, 'digest', Buffer.alloc(60 * 1024 * 1024)).catch(error => error);
+      const signal = fetchImpl.mock.calls[0]?.[1]?.signal;
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(signal?.aborted).toBe(timeoutMs !== undefined);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(signal?.aborted).toBe(true);
+      expect(await result).toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uploads metadata, manifests and bytes to the same remote service', async () => {
     const bytes = Buffer.from('# Uploaded Skill');
     const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ version: 1, versionId: 'v1', missingBlobs: [] }));

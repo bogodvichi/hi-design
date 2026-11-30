@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { renderDevelopmentContract } from '../../prompts/development-contract.js';
 
 import {
   OD_NEXT_BUNDLE_ECHO_GUARD_V2,
@@ -28,7 +29,11 @@ import {
 } from '../../db.js';
 import { readMcpConfig, type McpServerConfig } from '../../mcp-config.js';
 import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
-import { resolveProjectDir } from '../../projects.js';
+import {
+  prepareProjectGitWorktree,
+  renderProjectGitWorktreeHint,
+} from '../../git-workspace.js';
+import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
 import { resolveOdNextStrategyRequestRecipeV2 } from '../../plugins/strategy-recipe.js';
 import { resolveExternalMcpServersForRun } from '../../run-tool-bundle.js';
@@ -37,7 +42,8 @@ import {
   resolveOdNextRequestUserPrompt,
   resolveResearchCommandContract,
 } from '../../runtimes/chat-prompt-inputs.js';
-import { renderRunContextPrompt } from '../../runtimes/chat-run-context.js';
+import { renderRunContextPrompt, resolveProjectMcpReferences, projectMetadataContextSelection } from '../../runtimes/chat-run-context.js';
+import { buildRunMcpPlan } from '../../runtimes/run-mcp-plan.js';
 import type { RunWorkspaceScope } from '../../runtimes/project-amr-trace-env.js';
 import type { RuntimeAgentDef } from '../../runtimes/types.js';
 import type { DetectedRuntimeVersions } from '../../runtimes/detection.js';
@@ -288,6 +294,23 @@ export function createOdNextInitialPromptBundleService(
     const projectRoot = projectId
       ? resolveProjectDir(deps.projectsDir, projectId, project?.metadata)
       : null;
+    let projectGitContextCheckoutPath: string | null = null;
+    if (project && projectId && usesProjectGitWorktree(project.metadata)) {
+      const preparedGitWorktree = await prepareProjectGitWorktree({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: deps.projectsDir,
+        dataDir: deps.runtimeDataDir,
+      });
+      projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
+    }
+    const projectGitWorktreeHint = project && projectId
+      ? renderProjectGitWorktreeHint(
+        project.metadata,
+        projectId,
+        projectGitContextCheckoutPath ?? undefined,
+      )
+      : '';
     const appliedPluginSnapshotId = stringValue(meta.appliedPluginSnapshotId);
     const userPrompt = resolveOdNextRequestUserPrompt({
       message,
@@ -351,7 +374,7 @@ export function createOdNextInitialPromptBundleService(
       taskInputSnapshot,
       path.join(deps.runtimeDataDir, 'od-next-task-inputs'),
     );
-    const runContextPrompt = renderRunContextPrompt(context, project?.metadata);
+    let runContextPrompt = renderRunContextPrompt(context, project?.metadata);
     const runtimeToolPrompt = deps.createAgentRuntimeToolPrompt(
       deps.daemonUrl,
       projectRoot && projectId ? { token: 'available' } : null,
@@ -394,6 +417,18 @@ export function createOdNextInitialPromptBundleService(
       runScopedServers: runScopedMcpServers(meta.toolBundle),
       sandboxMode: deps.sandboxEnabled,
     });
+    const acquiredProjectMcp = resolveProjectMcpReferences(project?.metadata, enabledPromptMcp);
+    runContextPrompt = [
+      renderRunContextPrompt(context, acquiredProjectMcp.metadata),
+      projectGitWorktreeHint,
+      projectId && conversationId ? renderDevelopmentContract({ taskId: projectId, conversationId, daemonUrl: deps.daemonUrl }) : '',
+    ].filter(Boolean).join('\n\n');
+    if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Connect them from Community before use; never restore connections from history.`;
+    const promptMcpPlan = buildRunMcpPlan({ context,
+      projectBindingIds: projectMetadataContextSelection(acquiredProjectMcp.metadata).mcpServerIds ?? [],
+      runScopedServerIds: runScopedMcpServers(meta.toolBundle).map((server) => server.id),
+    });
+    const promptMcpIds = new Set(promptMcpPlan.runtimeServerIds);
     const connectedPromptServerIds = new Set<string>();
     if (promptTokenServerIds.size > 0) {
       try {
@@ -413,7 +448,7 @@ export function createOdNextInitialPromptBundleService(
       }
     }
     const connectedExternalMcp = enabledPromptMcp
-      .filter((server) => connectedPromptServerIds.has(server.id))
+      .filter((server) => promptMcpIds.has(server.id) && connectedPromptServerIds.has(server.id))
       .map((server) => ({ id: server.id, label: server.label }));
     // The Bundle is a tree, so the recipe head, the frozen Skill roster, the
     // Skill bodies, and the attachment identities are four separate slots

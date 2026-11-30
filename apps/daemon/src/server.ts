@@ -1,15 +1,31 @@
 // @ts-nocheck
+import { isCommunityPublicationScope, LANZ_DEFAULT_MODEL, LANZ_OPENAI_BASE_URL } from '@open-design/contracts';
+import { refreshMcpAccessToken as refreshAndPersistToken } from './services/mcp-oauth-tokens.js';
 import { createTeamResourcePollBackoff } from './collab/team-resource-poll-backoff.js';
 import { readSharedTeamResourceListing } from './collab/team-resource-shared-reader.js';
+import { createTaskDependencyAccess } from './collab/task-dependency-authority.js';
+import { createEnterpriseGitResources } from './integrations/enterprise-git-resources.js';
+import { createStaticWebResources, STATIC_WEB_RESOURCE_ORIGINS } from './integrations/static-web-resources.js';
+import { acquireTaskDependency } from './artifacts/acquire-task-dependency.js';
+import { useTaskContext, taskContextPrompt } from './artifacts/task-context.js';
+import { prepareTaskProcessDirectory, taskProcessPrompt, taskProcessRelativeRoot, taskProcessRuntimeFact } from './runtimes/task-process-context.js';
+import { shouldUseVelaCliResourceTransport } from './collab/vela-cli-resource-adapter.js';
 import { shouldUseHdwHttpResourceTransport } from './collab/hdw-http-team-projects.js';
 import { configureHdwSession, hdwSessionIdentity } from './http/hdw-session.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
 import { activeClaudeCompactions } from './runtimes/claude-compact.js';
+import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, openCodeVisionResultDraftName } from './runtimes/opencode-compaction.js';
+import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
+import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
+import { renderDevelopmentContract } from './prompts/development-contract.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
 import express from 'express';
 import multer from 'multer';
+import { parseFrontmatter } from './design-systems/frontmatter.js';
+import type { CloudSkillInstallResponse, CloudSkillUploadResponse } from '@open-design/contracts';
+import { createSkillCloudUpload } from './skills/cloud-upload-middleware.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +53,7 @@ import {
   stopReasonIsTruncation,
   todoItemsFromTodoWriteInput,
 } from '@open-design/contracts';
+import type { ProjectMetadata } from '@open-design/contracts';
 import {
   loadOdNextTaskResourcesForSnapshot,
   materializeOdNextDeviceFrames,
@@ -62,6 +79,7 @@ import { resolveProjectRoot } from './project-root.js';
 import { setRuntimeDataDir, getDefaultTeamId, getSharedSpaceMemberId, getTeamMemberId, stripPrefixAndValidateId } from './ids.js';
 import { fetchHdwTeams, hdwPut, fetchAiResearchMcpToken, fetchHiMindMcpToken, fetchSharedSpaceInfo } from './http/hdw.js';
 import { getSsoUser } from './sso-user.js';
+import { accountResourceScope, accountOwnsLegacyResource } from './services/account-resources.js';
 import { OPEN_DESIGN_PLUGIN_ID } from './mcp-observability.js';
 import {
   resolveDaemonCliPath,
@@ -86,6 +104,12 @@ import {
 } from './plugins/plugin-preview-bakes.js';
 import { userFacingAgentLabel } from './user-facing-agent-label.js';
 import {
+  activateProjectGitWorktreeSelection,
+  prepareProjectGitWorktree,
+  renderProjectGitWorktreeHint,
+  removeProjectGitWorktree,
+} from './git-workspace.js';
+import {
   buildBrowserUseRunState,
   isBrowserUseRequested,
   renderBrowserUseUnavailablePrompt,
@@ -102,6 +126,7 @@ import {
   describeStablePromptCache,
   resolveResearchCommandContract,
   resolveSafeProjectAttachments,
+  resolveByokImageAttachments,
   resolveSafePromptImagePaths,
   resolveOdNextRequestUserPrompt,
   excludeAcpImagePathsAlreadyDeliveredAsResources,
@@ -127,6 +152,7 @@ import { assertOdNextSemanticRequestFactProducerCoverage } from './runtimes/od-n
 import {
   normalizeRunContextSelection,
   projectMetadataContextSelection,
+  resolveProjectMcpReferences,
   renderRunContextPrompt,
   renderSelectedMcpRunContextPrompt,
 } from './runtimes/chat-run-context.js';
@@ -168,6 +194,7 @@ import {
   spawnEnvForAgent,
 } from './agents.js';
 import {
+  findKnownModel,
   getRememberedLiveModels,
   preferFreshLiveModels,
   rememberLiveModels,
@@ -175,6 +202,7 @@ import {
   resolveModelForAgent,
   resolveModelForServiceTier,
 } from './runtimes/models.js';
+import { resolveModelTokenLimits } from './runtimes/model-token-limits.js';
 import { loadMmdRouteLaunchEnv } from './runtimes/mmd-routes.js';
 import { preflightCodexDefaultModel, resolveCodexDefaultCatalogConfig } from './runtimes/codex-model-preflight.js';
 import { CodexModelCatalog } from './runtimes/codex-model-catalog.js';
@@ -185,6 +213,10 @@ import {
   BYOK_OPENCODE_PROVIDER_REQUIRED_MESSAGE,
 } from './runtimes/byok-opencode.js';
 import {
+  configureOpenCodeProjectTemp,
+  WINDOWS_OPENCODE_FILE_SCRIPT_HINT,
+} from './runtimes/opencode-project-temp.js';
+import {
   extractPlainStreamArtifacts,
   persistPlainStreamArtifactList,
   plainStdoutFromRunEvents,
@@ -193,6 +225,7 @@ import {
   readVelaLoginStatus,
   resolveAmrProfile,
   readVelaControlApiContext,
+  readVelaCredentialRevision,
 } from './integrations/vela.js';
 import { projectResourceIdFor } from './integrations/vela-team-projects.js';
 import {
@@ -229,6 +262,7 @@ import {
   resolveSkillId,
 } from './skills.js';
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
+import { registerCommunityResourceMigrationRoutes } from './routes/community-resource-migration.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
 import { canInstallCloudResource, unpublishCommunityResource, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
 import {
@@ -246,7 +280,7 @@ import {
   workspaceTeamSkillBindingResourceId,
 } from './skills/workspace-team-binding.js';
 import { listTeamSkillCatalog } from './skills/team-catalog.js';
-import { uninstallCloudSkillFromWorkspace } from './skills/cloud-uninstall.js';
+import { uninstallCloudSkillFromWorkspace, uninstallCloudSkillFromAccount } from './skills/cloud-uninstall.js';
 import { validateLinkedDirs } from './linked-dirs.js';
 import { uninstallById } from './library-install.js';
 import {
@@ -352,6 +386,13 @@ import {
   createCodexAppServerVirtualChild,
   shutdownCodexAppServers,
 } from './runtimes/codex-app-server.js';
+import {
+  PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
+  PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
+  findProjectOutputContainmentViolation,
+  findProjectOutputDestructiveCommandViolation,
+  resolveProjectOutputContainmentRoot,
+} from './runtimes/project-output-containment.js';
 import {
   CODEX_PROJECT_CONTEXT_VERSION,
   codexNeedsDangerFullAccessSandbox,
@@ -484,7 +525,11 @@ import { importClaudeDesignZip, defaultBaseUrlForFinalizeProtocol, EmptyTranscri
 import { buildDocumentPreview } from './document-preview.js';
 import { lintArtifact, renderFindingsForAgent } from './lint-artifact.js';
 import { loadCraftSections, resolveCraftRequirements } from './craft.js';
-import { skillCwdAliasSegment, stageActiveSkill } from './cwd-aliases.js';
+import { skillCwdAliasSegment } from './cwd-aliases.js';
+import { beginTaskDependencyAccess, bindStagedTaskDependency, bindTaskDependency, checkTaskDependencyAccess, copyTaskDependencies, stageTaskSkillDependency, TaskDependencyError, withTaskDependencyLock } from './artifacts/task-dependencies.js';
+import { withTaskDependencyRecovery } from './artifacts/recover-task-dependency.js';
+import { taskRuntimeArchiveManifest } from './artifacts/task-dependency-archive.js';
+import { writeProjectManifest } from './project-locations.js';
 import { buildDesktopArtifactExportInput, buildDesktopPdfExportInput } from './pdf-export.js';
 import { generateMedia } from './media/index.js';
 import { resolveHyperFramesCliPath } from './media/hyperframes-runtime.js';
@@ -529,12 +574,10 @@ import {
 } from './run-tool-bundle.js';
 import {
   PendingAuthCache,
-  refreshAccessToken,
 } from './mcp-oauth.js';
 import {
   isTokenExpired,
   readAllTokens,
-  setToken,
 } from './mcp-tokens.js';
 import {
   agentCliEnvForAgent,
@@ -552,6 +595,7 @@ import { createDiagnosticsExportHandler } from './diagnostics-export.js';
 import { DIAGNOSTICS_EXPORT_PATH } from '@open-design/diagnostics';
 import {
   createProjectArchiveStream,
+  prepareProjectPublicationFiles,
   createBatchArchiveStream,
   createProjectFolder,
   decodeMultipartFilename,
@@ -572,15 +616,21 @@ import {
   renameProjectFile,
   removeProjectDir,
   resolveProjectDir,
+  resolveProjectWorktreeRoot,
+  usesProjectGitWorktree,
   SandboxImportedProjectError,
   sanitizeName,
   sanitizePath,
   searchProjectFiles,
+  stageProjectGitWorktreeOutput,
   stageProjectDirsForDelete,
   resolveProjectFilePath,
   writeProjectFile,
   reconcileHtmlArtifactManifest,
 } from './projects.js';
+import {
+  settlePulledProjectGitWorktree,
+} from './git-workspace.js';
 import { validateArtifactManifestInput } from './artifacts/manifest.js';
 import {
   appendMessageStatusEvent,
@@ -631,6 +681,7 @@ import {
   listUnboundProjects,
   listTeamWorkspaceProjectShares,
   listTeamWorkspaceResourceWorkspaceIds,
+  listWorkspaceActivity,
   listWorkspaceProjects,
   listWorkspaceResources,
   listRoutines,
@@ -693,6 +744,8 @@ import { registerConnectorRoutes } from './connectors/routes.js';
 import { registerActiveContextRoutes } from './routes/active-context.js';
 import { registerAutomationRoutes } from './routes/automation.js';
 import { registerAttributionRoutes } from './routes/attribution.js';
+import { registerModelConnectionRoutes } from './routes/model-connections.js';
+import { buildConversationHandoff, conversationHandoffBudgetError } from './prompts/conversation-transcript.js';
 import { registerDaemonRoutes } from './routes/daemon.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerLanzAccountRoutes } from './routes/auth-lanz.js';
@@ -700,6 +753,8 @@ import { registerHikUedroRoutes } from './routes/hik/_routes/uedro.js';
 import { registerHikHikkeRoutes } from './routes/hik/_routes/hikke.js';
 import { registerHikIrdmsRoutes } from './routes/hik/_routes/irdms.js';
 import { registerHdwRoutes } from './routes/hik/_routes/hdw.js';
+import { registerGitRemoteBranchRoutes } from './routes/git-remote-branches.js';
+import { registerSharedGitRepositoryRoutes } from './routes/git-repository-options.js';
 import { registerGenuiRoutes } from './routes/genui.js';
 import { registerHostToolsRoutes } from './routes/host-tools.js';
 import { registerPluginAssetRoutes } from './routes/plugins/assets.js';
@@ -712,6 +767,8 @@ import { registerAiResearchMcpRoutes, registerHiMindMcpRoutes } from './routes/h
 import { registerDeployRoutes, registerDeploymentCheckRoutes } from './routes/deploy.js';
 import { registerMediaRoutes } from './routes/media.js';
 import { registerProjectRoutes, registerProjectArtifactRoutes, registerProjectFileRoutes, registerProjectUploadRoutes, createEnforceWorkspaceProjectMutation } from './routes/project/index.js';
+import { createApplicationPreviews } from './artifacts/application-preview.js';
+import { shutdownApplicationBuilds } from './artifacts/application-build.js';
 import { registerVelaRoutes } from './routes/vela.js';
 import { registerVela2HideSignRoutes } from './routes/vela-hidesign.js';
 import { registerCollabContextHideSignRoutes } from './routes/collab-context-hidesign.js';
@@ -722,6 +779,8 @@ import { registerChatRoutes } from './routes/chat.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { registerStrategyRolloutRoutes } from './routes/strategy-rollout.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
+import { registerDeveloperToolsRoutes } from './routes/developer-tools.js';
+import { createDeveloperToolsService } from './services/developer-tools.js';
 import { registerBrowserSessionRoutes } from './routes/browser-sessions.js';
 import { registerFolderRoutes } from './routes/folders.js';
 import { createTerminalService } from './terminals.js';
@@ -945,6 +1004,8 @@ import {
   CHAT_TOOL_ENDPOINTS,
   CHAT_TOOL_OPERATIONS,
   PROJECT_EXPORT_TOOL_ENDPOINT,
+  PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT,
+  PROJECT_CONTEXT_TOOL_ENDPOINT,
   resolveChatToolTokenTtlMs,
   toolTokenRegistry,
 } from './tool-tokens.js';
@@ -980,6 +1041,9 @@ import {
   parseHostHeader,
 } from './origin-validation.js';
 import { registerLibraryRoutes } from './routes/library.js';
+import { registerWorkspaceLibraryReferenceRoutes } from './routes/project/library-references.js';
+import { registerLibraryRevisionDraftRoutes } from './routes/project/library-revision-draft.js';
+import { registerProjectGitRoutes } from './routes/project/git.js';
 import {
   libraryExtensionAllowedOrigins,
   seedLibraryExtensionOrigins,
@@ -1253,6 +1317,7 @@ const ARTIFACTS_DIR = path.join(RUNTIME_DATA_DIR, 'artifacts');
 // read path so project-membership, size, and CSP guards cannot be bypassed.
 const CRITIQUE_ARTIFACTS_DIR = path.join(RUNTIME_DATA_DIR, 'critique-artifacts');
 const PROJECTS_DIR = path.join(RUNTIME_DATA_DIR, 'projects');
+const pendingProjectGitWorktreeActivations = new Map<string, Promise<ProjectMetadata | null>>();
 const USER_SKILLS_DIR = path.join(RUNTIME_DATA_DIR, 'skills');
 const USER_DESIGN_SYSTEMS_DIR = path.join(RUNTIME_DATA_DIR, 'design-systems');
 // Brand metadata (brand.json + meta.json per brand) lives here; each brand
@@ -1329,48 +1394,6 @@ function getPublicBaseUrl(req) {
 
 function mcpOAuthCallbackUrl(req) {
   return `${getPublicBaseUrl(req)}/api/mcp/oauth/callback`;
-}
-
-/**
- * Refresh an expired token using the OAuth client context that the original
- * authorization-code exchange persisted alongside the token. Refresh tokens
- * are bound (RFC 6749 §6) to the client that received them, so we MUST
- * refresh against the same `tokenEndpoint` / `clientId` / `clientSecret`
- * pair — re-running discovery with a different redirect URI would risk
- * registering a new client_id that the upstream then rejects the refresh
- * for. Tokens persisted before that context was recorded can't be safely
- * refreshed; the caller treats `null` as "needs reconnect".
- */
-async function refreshAndPersistToken(dataDir, serverId, current) {
-  if (!current.refreshToken) return null;
-  if (!current.tokenEndpoint || !current.clientId) return null;
-  const tokenResp = await refreshAccessToken({
-    tokenEndpoint: current.tokenEndpoint,
-    clientId: current.clientId,
-    clientSecret: current.clientSecret,
-    refreshToken: current.refreshToken,
-    scope: current.scope,
-    resource: current.resourceUrl,
-  });
-  const next = {
-    accessToken: tokenResp.access_token,
-    refreshToken: tokenResp.refresh_token ?? current.refreshToken,
-    tokenType: tokenResp.token_type ?? 'Bearer',
-    scope: tokenResp.scope ?? current.scope,
-    expiresAt:
-      typeof tokenResp.expires_in === 'number'
-        ? Date.now() + tokenResp.expires_in * 1000
-        : undefined,
-    savedAt: Date.now(),
-    tokenEndpoint: current.tokenEndpoint,
-    clientId: current.clientId,
-    clientSecret: current.clientSecret,
-    authServerIssuer: current.authServerIssuer,
-    redirectUri: current.redirectUri,
-    resourceUrl: current.resourceUrl,
-  };
-  await setToken(dataDir, serverId, next);
-  return next;
 }
 
 const activeChatAgentEventSinks = new Map();
@@ -1746,11 +1769,13 @@ export function createOpenDesignToolEnv({
   hyperFramesBin = resolveHyperFramesCliPath(),
   projectDir,
   projectId,
+  runId,
 }: {
   daemonUrl: string;
   hyperFramesBin?: string;
   projectDir?: string | null;
   projectId?: string | null;
+  runId?: string | null;
 }): NodeJS.ProcessEnv {
   return {
     OD_BIN,
@@ -1758,6 +1783,8 @@ export function createOpenDesignToolEnv({
     OD_HYPERFRAMES_BIN: hyperFramesBin,
     OD_NODE_BIN,
     OD_DAEMON_URL: daemonUrl,
+    OD_PROCESS_DIR: projectDir && projectId && runId ? path.join(projectDir, taskProcessRelativeRoot(runId)) : '',
+    OD_PROCESS_RELATIVE_DIR: projectDir && projectId && runId ? taskProcessRelativeRoot(runId) : '',
     ...(typeof projectId === 'string' && projectId && projectDir
       ? {
           OD_PROJECT_ID: projectId,
@@ -2306,6 +2333,8 @@ const PROJECT_PREVIEW_SCOPE_TTL_MS = 60 * 60 * 1000;
 const PROJECT_PREVIEW_ASSET_PATH_RE = /^\/projects\/([^/]+)\/preview\/([^/]+)\/.+$/u;
 const PROJECT_RUN_SCOPED_EXPORT_PATH_RE =
   /^\/projects\/[^/]+\/export(?:\/(?:pptx|pdf-image|image))?$/u;
+const PROJECT_RUN_SCOPED_DEPENDENCY_PATH_RE = /^\/projects\/[^/]+\/dependencies\/acquire$/u;
+const PROJECT_RUN_SCOPED_CONTEXT_PATH_RE = /^\/projects\/[^/]+\/context$/u;
 
 function createProjectPreviewScopeRegistry() {
   const scopes = new Map();
@@ -2850,6 +2879,12 @@ export async function startServer({
   app.use(/^\/api\/projects\/[^/]+\/files\/?$/u, express.json({ limit: '32mb' }));
   app.use(express.json({ limit: '4mb' }));
   const projectPreviewScopes = createProjectPreviewScopeRegistry();
+  const applicationPreviews = createApplicationPreviews({
+    scopes: projectPreviewScopes,
+    daemonOrigin: () => daemonUrl,
+    ...(process.env.OD_APPLICATION_PREVIEW_ORIGIN ? { applicationOrigin: process.env.OD_APPLICATION_PREVIEW_ORIGIN } : {}),
+  });
+  app.use(applicationPreviews.middleware);
 
   // Plan §3.K1 — API-token middleware.
   //
@@ -2857,7 +2892,7 @@ export async function startServer({
   // Loopback origins skip the check (the desktop UI / local CLI never carry
   // credentials); every other request must present a matching bearer token
   // (CLI / proxy) or matching HTTP Basic credentials (browser UI). A currently
-  // valid run-scoped token may pass only an exact screenshot-export endpoint;
+  // valid run-scoped token may pass only its exact export/acquisition endpoint;
   // its route rechecks the operation and project. Health / readiness / version
   // remain open. Server-minted project preview asset scopes are also accepted
   // for GETs so sandboxed
@@ -2890,13 +2925,16 @@ export async function startServer({
       // UI which has no proxy in the path.
       if (isLoopbackPeerAddress(req.socket?.remoteAddress)) return next();
       if (apiTokenAuthorizationMatches(req.get('authorization'), apiToken)) return next();
+      const toolOperation = PROJECT_RUN_SCOPED_EXPORT_PATH_RE.test(req.path)
+        ? { endpoint: PROJECT_EXPORT_TOOL_ENDPOINT, operation: 'project:export' }
+        : PROJECT_RUN_SCOPED_DEPENDENCY_PATH_RE.test(req.path)
+          ? { endpoint: PROJECT_DEPENDENCY_ACQUIRE_TOOL_ENDPOINT, operation: 'project:acquire-dependency' }
+          : PROJECT_RUN_SCOPED_CONTEXT_PATH_RE.test(req.path)
+            ? { endpoint: PROJECT_CONTEXT_TOOL_ENDPOINT, operation: 'project:context' } : null;
       if (
         req.method === 'POST'
-        && PROJECT_RUN_SCOPED_EXPORT_PATH_RE.test(req.path)
-        && toolTokenRegistry.validate(bearerTokenFromRequest(req), {
-          endpoint: PROJECT_EXPORT_TOOL_ENDPOINT,
-          operation: 'project:export',
-        }).ok
+        && toolOperation
+        && toolTokenRegistry.validate(bearerTokenFromRequest(req), toolOperation).ok
       ) {
         return next();
       }
@@ -2929,6 +2967,8 @@ export async function startServer({
 
   const { listAllSkills, listAllDesignTemplates, listAllSkillLikeEntries, validateProjectSkillId } = createSkillServerServices({
     getDb: () => db,
+    account: { scope: () => accountResourceScope(RUNTIME_DATA_DIR),
+      ownsLegacy: (workspace, member) => accountOwnsLegacyResource(RUNTIME_DATA_DIR, workspace, member) },
     roots: { SKILL_ROOTS, DESIGN_TEMPLATE_ROOTS, ALL_SKILL_LIKE_ROOTS },
     skills: { listSkills, findSkillById },
   });
@@ -3057,6 +3097,44 @@ export async function startServer({
   } catch {
     // best-effort: a fresh db with no library_tokens is fine
   }
+  const isDeferredProjectGitWorktree = (metadata: ProjectMetadata | null | undefined) => {
+    const state = metadata?.defaultGitBranch?.worktreeState;
+    return state === 'pending' || state === 'switching';
+  };
+  const activateProjectGitWorktreeForRun = async (
+    projectId: string,
+    requestedMetadata: ProjectMetadata | null,
+  ): Promise<ProjectMetadata | null> => {
+    const previousActivation = pendingProjectGitWorktreeActivations.get(projectId)
+      ?? Promise.resolve(null);
+    const activation = (async () => {
+      await previousActivation.catch(() => null);
+      // The latest metadata wins when a queued run was superseded by a new
+      // branch/repository selection while an older activation was in flight.
+      const metadata = getProject(db, projectId)?.metadata ?? requestedMetadata;
+      if (!isDeferredProjectGitWorktree(metadata)) return metadata;
+      const activeMetadata = await activateProjectGitWorktreeSelection({
+        metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
+      const updatedProject = updateProject(db, projectId, {
+        metadata: activeMetadata,
+      });
+      if (!updatedProject) {
+        throw new Error('Project disappeared during Git worktree activation.');
+      }
+      return updatedProject.metadata;
+    })();
+    pendingProjectGitWorktreeActivations.set(projectId, activation);
+    activation.catch(() => undefined).finally(() => {
+      if (pendingProjectGitWorktreeActivations.get(projectId) === activation) {
+        pendingProjectGitWorktreeActivations.delete(projectId);
+      }
+    });
+    return activation;
+  };
   const pluginInstallation = createPluginInstallationHelpers({
     db,
     installFromLocalFolder,
@@ -3331,7 +3409,11 @@ export async function startServer({
       designSystemId: project.designSystemId ?? null,
       createdAt: project.createdAt,
       updatedAt: project.updatedAt,
-      ...(project.metadata ? { metadata: project.metadata } : {}),
+      ...(project.metadata ? { metadata: {
+        ...project.metadata,
+        ...(project.metadata.runtimeDependencies ? { runtimeDependencies:
+          taskRuntimeArchiveManifest(project.metadata).dependencies } : {}),
+      } } : {}),
     };
   };
   const activeWorkspace = createActiveWorkspaceSelectionStore(RUNTIME_DATA_DIR);
@@ -3405,6 +3487,7 @@ export async function startServer({
              workspaceName: t.workspace_name,
              workspaceType: 'team' as const,
              workspaceMemberId: t.workspace_member_id,
+             workspaceKind: t.workspace_kind ?? (t.irdms_project_id ? 'irdms' : 'normal'),
              displayName: ssoDisplayName,
              role: t.role,
              memberStatus: 'active' as const,
@@ -3420,6 +3503,8 @@ export async function startServer({
              memberStatus: 'active' as const,
              lifecycleState: 'active' as const,
              isDefaultTeam: true,
+             isSharedSpace: true,
+             workspaceKind: 'normal',
            }] : []),
           ];
           workspaceTypes.learn(items);
@@ -3622,7 +3707,8 @@ export async function startServer({
   const hdwCloudClient = createHdwCloudClientFromEnv(process.env, RUNTIME_DATA_DIR);
   const maasSkillhubClient = createMaasSkillhubClient(RUNTIME_DATA_DIR);
   const hdwTeamProjectCatalog = hdwCloudClient
-    ? createHdwHttpTeamProjectCatalogFromEnv(hdwCloudClient)
+    ? createHdwHttpTeamProjectCatalogFromEnv(hdwCloudClient, async () =>
+        (await import('./http/hdw.js')).fetchSharedWithMe(RUNTIME_DATA_DIR))
     : null;
   const hdwWorkspaceTeamProjectCatalog = hdwCloudClient
     ? createHdwHttpTeamProjectCatalogClientFromEnv(hdwCloudClient)
@@ -3833,6 +3919,7 @@ export async function startServer({
     _projectId: string,
     _workspaceId?: string,
   ): void => {};
+  let prepareRuntimePublication: ((projectId: string) => Promise<import('./collab/publish-scheduler.js').ProjectPublicationFiles | null>) | undefined;
   const collab = createCollabRuntime({
     workspaceContext: workspaceContextProvider,
     canPublishProjectContent: (projectId) =>
@@ -3843,6 +3930,18 @@ export async function startServer({
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
     resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    prepareProjectFiles: async projectId => {
+      const project = getProject(db, projectId);
+      const metadata = project?.metadata;
+      if (metadata?.baseDir || (metadata?.applicationPreviewVersion !== 1 && !metadata?.runtimeDependencies?.some(binding => binding.kind === 'runtime'))) return null;
+      if (!prepareRuntimePublication) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'Task publication preparation is not ready');
+      try {
+        return await prepareRuntimePublication(projectId);
+      } catch (error) {
+        if (metadata?.applicationPreviewVersion === 1 || !(error instanceof TaskDependencyError)) throw error;
+        return null;
+      }
+    },
    describeProject: describeCollabProject,
    // The uedro (羽点) review binding lives on the local `workspace_projects`
    // row. Team catalog upserts carry it, so publishing a personal project into
@@ -4952,6 +5051,16 @@ export async function startServer({
       return resolveProjectShareDir(PROJECTS_DIR, projectId, project, resolveProjectDir);
     },
     resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
+    settlePulledProjectGitWorktree: async (projectId) => {
+      const project = getProject(db, projectId);
+      if (!project || !usesProjectGitWorktree(project.metadata)) return;
+      await settlePulledProjectGitWorktree({
+        metadata: project.metadata,
+        projectId,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
+    },
     readMaterializedVersion: (projectId, scope) => {
       const authorized = getTeamProjectMaterialization(
         db,
@@ -5076,7 +5185,7 @@ export async function startServer({
      return null;
    }
  },
- isShareAuthorizedScope: async (scope) => {
+ isShareAuthorizedScope: async (scope, projectId) => {
    // A scope is share-authorized when a share record exists for the
    // project and the scope's ownerMemberId matches the share's owner.
    // The viewerMemberId is a Shared Space member ID (not a home workspace
@@ -5088,12 +5197,15 @@ export async function startServer({
      // fetchSharedWithMe already filters by the current user's
      // recipient_member_id, so every share returned is for this user.
      // Match on home workspace + owner to confirm the scope is valid.
-     const share = shares.find(
-       (s) => s.homeWorkspaceId === scope.workspaceId,
-     );
-     if (!share || !share.ownerMemberId || !share.homeWorkspaceId) return false;
-     return share.ownerMemberId === scope.ownerMemberId
-       && share.homeWorkspaceId === scope.workspaceId;
+     const { getSharedSpaceMemberId } = await import('./ids.js');
+     const { readSsoUsername } = await import('./http/hik_logins/hicoo.js');
+     const viewerMemberId = getSharedSpaceMemberId(readSsoUsername(RUNTIME_DATA_DIR));
+     return scope.viewerMemberId === viewerMemberId && shares.some((share) =>
+       share.projectId === projectId
+       && share.ownerMemberId === scope.ownerMemberId
+       && share.homeWorkspaceId === scope.workspaceId
+       && share.homeWorkspaceId === scope.resourceTeamId
+       && share.access.canView && !share.access.frozen);
    } catch {
      return false;
    }
@@ -5503,6 +5615,7 @@ export async function startServer({
    dataDir: RUNTIME_DATA_DIR,
    hdwTeamProjectCatalog: hdwTeamProjectCatalog,
    db: db,
+   readWorkspaceActivity: () => listWorkspaceActivity(db),
    requestTeamShare: collab.requestTeamShare.bind(collab),
    projectsDir: PROJECTS_DIR,
   });
@@ -5531,6 +5644,8 @@ export async function startServer({
     // workspace type it carries is memoized for the team-share invariant.
     listWorkspaceDirectory,
     fetchWorkspaceDirectory: fetchWorkspaceDirectoryForAccountSurface,
+    fetchFreshWorkspaceDirectory: workspaceDirectoryAuthority.fresh,
+    readWorkspaceActivity: () => listWorkspaceActivity(db),
     refreshWorkspaceDirectoryAfterMutation:
       workspaceDirectoryAuthority.refreshAfterMutation,
     // Reuse the shared team-projects lister (which holds the shared vela-cli
@@ -6587,20 +6702,21 @@ export async function startServer({
     scope: TeamResourceRequestScope,
     cloudInstall = false,
     homeWorkspaceId?: string,
-    communityInstall = false,
-  ): Promise<void> {
+    existingInstall?: { workspaceId: string; installerId: string },
+  ): Promise<string | undefined> {
     const dirId = stripPrefixAndValidateId(
       resource.id,
       resource.id.startsWith('user:') ? 'user:' : '',
     );
-    if (!dirId) return;
-    const targetDir = teamResourceMaterializationDir(
-      USER_SKILLS_DIR,
-      scope.principal.teamId,
-      resource.id,
-      dirId,
-    );
-    const workspaceId = scope.principal.teamId;
+    if (!dirId) {
+      if (cloudInstall) throw new Error('Invalid Skill installation identity');
+      return;
+    }
+    const accountScope = cloudInstall ? accountResourceScope(RUNTIME_DATA_DIR) : null;
+    const workspaceId = existingInstall?.workspaceId ?? accountScope?.workspaceId ?? scope.principal.teamId;
+    const installerId = existingInstall?.installerId ?? accountScope?.workspaceMemberId ?? scope.principal.memberId;
+    let installedVersionId = resource.versionId;
+    const targetDir = teamResourceMaterializationDir(USER_SKILLS_DIR, workspaceId, resource.id, dirId);
     const hubResourceId =
       resource.hubResourceId ??
       `skill-${workspaceId.replace(/[^a-zA-Z0-9_-]/g, '-')}-${resource.id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
@@ -6664,16 +6780,16 @@ export async function startServer({
         visibility: 'team',
         resourceState: 'active',
         createdByWorkspaceMemberId: resource.ownerMemberId ?? scope.principal.memberId,
-        updatedByWorkspaceMemberId: scope.principal.memberId,
+        updatedByWorkspaceMemberId: installerId,
         resourceHubResourceId: hubResourceId,
-        installationSource: communityInstall ? 'community' : null,
+        installationSource: cloudInstall ? 'community' : null,
       });
       updateWorkspaceResource(db, 'skill', workspaceId, bindingResourceId, {
         visibility: 'team',
         resourceState: 'active',
-        updatedByWorkspaceMemberId: scope.principal.memberId,
+        updatedByWorkspaceMemberId: installerId,
         resourceHubResourceId: hubResourceId,
-        installationSource: communityInstall ? 'community' : null,
+        installationSource: cloudInstall ? 'community' : null,
       });
       return true;
     }
@@ -6717,17 +6833,21 @@ export async function startServer({
         },
         pullInto: hdwInstall
           ? async (stagedFolder) => {
-              const result = await hdwCloudClient?.pullResource(homeWorkspaceId || workspaceId, hubResourceId, 'published');
+              const result = await hdwCloudClient?.pullResource(homeWorkspaceId || scope.principal.teamId, hubResourceId, 'published');
               if (!result) throw new Error('cloud skill not found on hub');
               for (const entry of result.manifest.entries) {
-                const normalized = entry.path.replaceAll('\\', '/').replace(/^\/+/u, '');
-                if (!normalized || normalized.split('/').some((s) => s === '..' || s === '.')) continue;
-                const blob = await hdwCloudClient?.downloadBlob(homeWorkspaceId || workspaceId, entry.digest);
-                if (!blob) continue;
+                const normalized = entry.path.replaceAll('\\', '/');
+                if (/^(?:\/|[a-zA-Z]:)/u.test(normalized) || normalized.split('/').some((s) => !s || s === '..' || s === '.')) {
+                  throw new Error('Skill package contains an invalid file path');
+                }
+                const blob = await hdwCloudClient.downloadBlob(homeWorkspaceId || scope.principal.teamId, entry.digest);
                 const filePath = path.join(stagedFolder, normalized);
                 await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
                 await fs.promises.writeFile(filePath, blob, { mode: entry.mode ?? 0o644 });
               }
+              const manifest = await fs.promises.readFile(path.join(stagedFolder, 'SKILL.md'), 'utf8');
+              if (!parseFrontmatter(manifest).body.trim()) throw new Error('Skill package has no workflow instructions');
+              installedVersionId = result.versionId;
             }
           : (stagedFolder) =>
               pullSharedTeamResource(workspaceId, 'skill', hubResourceId, stagedFolder, scope),
@@ -6757,14 +6877,15 @@ export async function startServer({
         });
         if (!activated) return;
       }
-      if (workspaceId && resource.versionId) {
+      if (workspaceId && installedVersionId) {
         await teamResourceVersions.set(
           workspaceId,
           'skill',
           resource.id,
-          resource.versionId,
+          installedVersionId,
         );
       }
+      return installedVersionId;
     } catch (error) {
       if (cloudInstall) throw error;
       console.warn(
@@ -6933,14 +7054,22 @@ export async function startServer({
   registerTeamResourceShareRoutes(app, {
     basePath: 'skills',
     resolveScope: resolveTeamResourceScope,
-    authorizeShare: (id, scope) => {
+    authorizeShare: async (id, scope) => {
+      const account = accountResourceScope(RUNTIME_DATA_DIR);
+      if (account) {
+        const directory = await fetchWorkspaceDirectoryForAccountSurface();
+        if (!directory.items.some((item) => item.isDefaultTeam && item.workspaceId === scope.principal.teamId
+          && item.workspaceMemberId === scope.principal.memberId)) return false;
+      }
       const binding = getWorkspaceResourceByResourceId(db, 'skill', id);
       return Boolean(
         binding
-        && binding.workspaceId === scope.principal.teamId
+        && (binding.workspaceId === (account?.workspaceId ?? scope.principal.teamId)
+          || accountOwnsLegacyResource(RUNTIME_DATA_DIR, String(binding.workspaceId), binding.createdByWorkspaceMemberId))
         && binding.visibility === 'personal'
         && binding.resourceState === 'active'
-        && binding.createdByWorkspaceMemberId === scope.principal.memberId
+        && (binding.createdByWorkspaceMemberId === (account?.workspaceMemberId ?? scope.principal.memberId)
+          || accountOwnsLegacyResource(RUNTIME_DATA_DIR, String(binding.workspaceId), binding.createdByWorkspaceMemberId))
       );
     },
     share: skillsTeamShare,
@@ -7050,7 +7179,7 @@ export async function startServer({
             versionId: hdwMatch.versionId ?? undefined,
             version: hdwMatch.version ?? undefined,
           };
-          await syncSharedTeamSkill(record, scope, true, workspaceId, hdwMatch.scope === 'public');
+          await syncSharedTeamSkill(record, scope, true, workspaceId);
           return res.json({ installed: true, localId });
         }
       }
@@ -7122,7 +7251,7 @@ export async function startServer({
        categoryCounts: counts,
      };
    };
-   const includeMaasSkillhub = sourceProvider === MAAS_SKILLHUB_PROVIDER || sourceProvider === 'all';
+   const includeMaasSkillhub = req.query.range !== 'department' && (sourceProvider === MAAS_SKILLHUB_PROVIDER || sourceProvider === 'all');
    let maasSkills: any[] = [];
    let maasSkillhubResolved = false;
    if (includeMaasSkillhub) {
@@ -7130,7 +7259,7 @@ export async function startServer({
        const { workspaceId: maasWorkspaceId, skills: resources } = await maasSkillhubClient.listSkills('');
        maasSkillhubResolved = true;
        const installedLocalIds = new Map<string, string>();
-       for (const binding of listWorkspaceResources(db, 'skill', workspaceId)) {
+       for (const binding of listWorkspaceResources(db, 'skill', accountResourceScope(RUNTIME_DATA_DIR)?.workspaceId ?? workspaceId)) {
          if (binding.resourceState === 'deleted' || binding.visibility !== 'personal') continue;
          const hubResourceId = typeof binding.resourceHubResourceId === 'string'
            ? binding.resourceHubResourceId
@@ -7188,6 +7317,7 @@ export async function startServer({
        workspace: { workspaceId, workspaceMemberId: scope.principal.memberId, workspaceType: 'team' },
        ownerMemberId,
        scope: resourceScope || undefined,
+       range: req.query.range === 'department' ? 'department' : 'all',
        readDirectory: fetchWorkspaceDirectoryForAccountSurface,
      });
        const skills = resources.map((r) => ({
@@ -7196,6 +7326,7 @@ export async function startServer({
         homeWorkspaceMemberId: r.homeWorkspaceMemberId,
         homeWorkspaceType: r.homeWorkspaceType,
         canManage: r.canManage,
+        communityPublicationResourceId: r.communityPublicationResourceId,
         localId: (r.metadata as any)?.localId ?? r.id,
         title: (r.metadata as any)?.title ?? r.id,
         description: (r.metadata as any)?.description ?? null,
@@ -7209,20 +7340,37 @@ export async function startServer({
         publisherName: (r.metadata as any)?.publisherName ?? r.ownerDisplayName ?? r.ownerMemberId ?? null,
         category: normalizeSkillCategory((r.metadata as any)?.category),
         logoKey: typeof (r.metadata as any)?.logoKey === 'string' ? (r.metadata as any).logoKey : null,
+        scope: r.scope,
         publicationSourceType: (r.metadata as any)?.publicationSourceType ?? ((r.metadata as any)?.communitySourceResourceId ? 'reference' : 'legacy'),
         communitySourceResourceId: (r.metadata as any)?.communitySourceResourceId ?? null,
          peopleCount: r.stats?.actionUserCount ?? 0,
          actionCount: r.stats?.actionCount ?? 0,
        })).filter((skill) => communitySkillMatchesQuery(skill, searchQuery));
-      res.json(finalizeSkillList([...maasSkills, ...skills]));
+      res.json(finalizeSkillList([...skills, ...maasSkills]));
     } catch (err: any) {
-      if (maasSkillhubResolved && resourceScope !== 'public') return res.json(finalizeSkillList(maasSkills));
+      if (maasSkillhubResolved && resourceScope !== 'public' && resourceScope !== 'community') return res.json(finalizeSkillList(maasSkills));
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill list failed' });
     }
   });
 
- app.post('/api/workspace/skills/cloud/:resourceId/install', async (req: any, res: any) => {
-   const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
+ const busyCloudSkillCopies = new Set<string>();
+ const withCloudSkillCopyMutation = (handler: express.RequestHandler): express.RequestHandler => async (req, res, next) => {
+   const source = req.query.source === MAAS_SKILLHUB_PROVIDER ? MAAS_SKILLHUB_PROVIDER : 'hdw';
+   const key = JSON.stringify([source, req.params.resourceId]);
+   if (busyCloudSkillCopies.has(key)) {
+     res.status(409).json({ error: 'SKILL_INSTALLATION_BUSY' });
+     return;
+   }
+   busyCloudSkillCopies.add(key);
+   try {
+     await handler(req, res, next);
+   } finally {
+     busyCloudSkillCopies.delete(key);
+   }
+ };
+
+ app.post('/api/workspace/skills/cloud/:resourceId/install', withCloudSkillCopyMutation(async (req: any, res: any) => {
+   const resourceId = typeof req.params.resourceId === 'string' ? req.params.resourceId : '';
    if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
    const resolution = await resolveTeamResourceScope(req);
    if (!resolution.ok) {
@@ -7230,7 +7378,16 @@ export async function startServer({
    }
    const scope = resolution.scope;
    const workspaceId = scope.principal.teamId;
+   const localOwner = accountResourceScope(RUNTIME_DATA_DIR) ?? { workspaceId, workspaceMemberId: scope.principal.memberId };
    const sourceProvider = typeof req.query.source === 'string' ? req.query.source : '';
+   const updating = req.query.update === '1';
+   const cloudId = sourceProvider === MAAS_SKILLHUB_PROVIDER ? `${MAAS_SKILLHUB_PROVIDER}:${resourceId}` : resourceId;
+   let existingSkill;
+   if (updating) {
+     const skills = await listAllSkills({ workspaceId, workspaceMemberId: scope.principal.memberId });
+     existingSkill = skills.find((skill) => !skill.parentSkillId && skill.cloudResourceId === cloudId);
+     if (!existingSkill?.workspaceId) return res.status(404).json({ error: 'CLOUD_SKILL_NOT_INSTALLED' });
+   }
    if (sourceProvider === MAAS_SKILLHUB_PROVIDER) {
      try {
        const preferredMaasWorkspaceId = typeof req.query.home_workspace_id === 'string'
@@ -7240,19 +7397,43 @@ export async function startServer({
          resourceId,
          preferredMaasWorkspaceId,
        );
-       if (!skill?.id) return res.status(404).json({ error: 'MAAS_SKILL_NOT_FOUND' });
+       if (skill?.id !== resourceId) return res.status(404).json({ error: 'MAAS_SKILL_NOT_FOUND' });
        const hubResourceId = `${MAAS_SKILLHUB_PROVIDER}:${skill.id}`;
-       const resourceBindings = listWorkspaceResources(db, 'skill', workspaceId)
+       const storageName = `maas-skill-${skill.id}`;
+       const download = (stagedFolder: string) => maasSkillhubClient.downloadSkillInto(maasWorkspaceId, skill.id, stagedFolder);
+       if (existingSkill) {
+         const localId = existingSkill.id;
+         const installedWorkspace = existingSkill.workspaceId;
+         const verify = async () => {
+           if (!await teamResourceScopeStillAuthorized(scope)) return false;
+           const binding = getWorkspaceResourceByResourceId(db, 'skill', localId);
+           return binding?.workspaceId === installedWorkspace && binding.visibility === 'personal'
+             && binding.resourceState !== 'deleted' && binding.resourceHubResourceId === hubResourceId
+             && (installedWorkspace === localOwner.workspaceId
+               ? binding.createdByWorkspaceMemberId === localOwner.workspaceMemberId
+               : accountOwnsLegacyResource(RUNTIME_DATA_DIR, installedWorkspace, binding.createdByWorkspaceMemberId));
+         };
+         if (existingSkill.dir !== path.join(USER_SKILLS_DIR, storageName)) {
+           return res.status(409).json({ error: 'SKILL_INSTALLATION_CHANGED' });
+         }
+         await installMaasSkillLocally(USER_SKILLS_DIR, storageName, localId, download, undefined, { localId, verify });
+         if (skill.skillVersion) await teamResourceVersions.set(installedWorkspace, 'skill', localId, skill.skillVersion);
+         else await teamResourceVersions.delete(installedWorkspace, 'skill', localId);
+         return res.json({ installed: true, localId, versionId: skill.skillVersion } satisfies CloudSkillInstallResponse);
+       }
+       const resourceBindings = listWorkspaceResources(db, 'skill', localOwner.workspaceId)
          .filter((binding) => binding.resourceHubResourceId === hubResourceId);
        const existingInstall = resourceBindings.find((binding) => binding.visibility === 'personal');
        if (existingInstall) {
-         const ownedByCaller = existingInstall.createdByWorkspaceMemberId === scope.principal.memberId;
+         const ownedByCaller = existingInstall.createdByWorkspaceMemberId === localOwner.workspaceMemberId;
          const installed = findSkillById(
            await listSkills(USER_SKILLS_DIR),
            existingInstall.resourceId,
          );
          if (ownedByCaller && existingInstall.resourceState !== 'deleted' && installed) {
-           return res.json({ installed: true, localId: existingInstall.resourceId });
+           return res.json({ installed: true, localId: existingInstall.resourceId,
+             versionId: teamResourceVersions.get(localOwner.workspaceId, 'skill', existingInstall.resourceId) ?? undefined,
+           } satisfies CloudSkillInstallResponse);
          }
          if (!ownedByCaller) {
            return res.status(409).json({
@@ -7265,30 +7446,26 @@ export async function startServer({
 
        const materialized = await installMaasSkillLocally(
          USER_SKILLS_DIR,
-         `maas-skill-${skill.id}`,
+         storageName,
          skill.skillName || maasSkillLocalId(skill),
-         (stagedFolder) => maasSkillhubClient.downloadSkillInto(
-           maasWorkspaceId,
-           skill.id,
-           stagedFolder,
-         ),
+         download,
          async (candidateId) => {
            if (getWorkspaceResourceByResourceId(db, 'skill', candidateId)) return false;
            return !findSkillById(await listSkills(USER_SKILLS_DIR), candidateId);
          },
        );
        const localId = materialized.localId;
-       const binding = ensureWorkspaceResource(db, 'skill', workspaceId, localId, {
+       const binding = ensureWorkspaceResource(db, 'skill', localOwner.workspaceId, localId, {
          visibility: 'personal',
          resourceState: 'active',
-         createdByWorkspaceMemberId: scope.principal.memberId,
-         updatedByWorkspaceMemberId: scope.principal.memberId,
+         createdByWorkspaceMemberId: localOwner.workspaceMemberId,
+         updatedByWorkspaceMemberId: localOwner.workspaceMemberId,
          resourceHubResourceId: hubResourceId,
        });
        if (
          !binding
-         || binding.workspaceId !== workspaceId
-         || binding.createdByWorkspaceMemberId !== scope.principal.memberId
+         || binding.workspaceId !== localOwner.workspaceId
+         || binding.createdByWorkspaceMemberId !== localOwner.workspaceMemberId
          || binding.resourceHubResourceId !== hubResourceId
        ) {
          await fs.promises.rm(materialized.dir, { recursive: true, force: true });
@@ -7310,13 +7487,16 @@ export async function startServer({
          deleteWorkspaceResourceByResourceId(db, 'skill', legacyBinding.resourceId);
          if (legacyLocalId) await teamResourceVersions.delete(workspaceId, 'skill', legacyLocalId);
        }
-       return res.json({ installed: true, localId });
+       if (skill.skillVersion) await teamResourceVersions.set(localOwner.workspaceId, 'skill', localId, skill.skillVersion);
+       else await teamResourceVersions.delete(localOwner.workspaceId, 'skill', localId);
+       return res.json({ installed: true, localId, versionId: skill.skillVersion } satisfies CloudSkillInstallResponse);
      } catch (err: any) {
        const message = err instanceof Error ? err.message : 'MAAS Skillhub install failed';
        return res.status(/already installed/iu.test(message) ? 409 : 502).json({ error: message });
      }
    }
    if (!shouldUseHdwHttpResourceTransport(process.env)) {
+     if (updating) return res.status(409).json({ error: 'CLOUD_SKILL_UPDATE_UNAVAILABLE' });
      try {
        const resources = await skillsTeamShare.sharedResources(scope, { authoritative: true });
        const resource = resources.find((item) => (item.hubResourceId ?? item.id) === resourceId);
@@ -7336,7 +7516,7 @@ export async function startServer({
     const homeWsId = typeof req.query.home_workspace_id === 'string' ? req.query.home_workspace_id : '';
     const lookupWsId = homeWsId || workspaceId;
     const cloudResource = await hdwCloudClient.getResource(lookupWsId, resourceId);
-    if (!cloudResource) {
+    if (!cloudResource || cloudResource.kind !== 'skill') {
       return res.status(404).json({ error: 'CLOUD_SKILL_NOT_FOUND' });
     }
     if (!canInstallCloudResource(cloudResource, {
@@ -7344,7 +7524,28 @@ export async function startServer({
     }, lookupWsId)) {
       return res.status(410).json({ error: 'COMMUNITY_PUBLICATION_UNAVAILABLE', message: '该发布已取消，无法新增接入或从社区更新' });
     }
-    const localId = (cloudResource.metadata as any)?.localId ?? cloudResource.id;
+    let localId = (cloudResource.metadata as any)?.localId ?? cloudResource.id;
+    let existingInstall;
+    if (existingSkill) {
+      localId = existingSkill.id;
+      const installedWorkspace = existingSkill.workspaceId;
+      const binding = getWorkspaceResourceByResourceId(db, 'skill', workspaceTeamSkillBindingResourceId(installedWorkspace, localId));
+      if (!binding || binding.visibility !== 'team' || binding.resourceState === 'deleted'
+        || binding.resourceHubResourceId !== resourceId) {
+        return res.status(409).json({ error: 'SKILL_INSTALLATION_CHANGED' });
+      }
+      existingInstall = { workspaceId: installedWorkspace,
+        installerId: binding.updatedByWorkspaceMemberId ?? localOwner.workspaceMemberId };
+    } else if (accountResourceScope(RUNTIME_DATA_DIR)) {
+      const installedBindings = listWorkspaceResources(db, 'skill', localOwner.workspaceId);
+      const previous = installedBindings.find((binding) => binding.resourceHubResourceId === resourceId);
+      const previousId = previous ? skillIdFromWorkspaceTeamBinding(localOwner.workspaceId, previous.resourceId) : null;
+      if (previousId) localId = previousId;
+      else if (installedBindings.some((binding) => binding.resourceId === workspaceTeamSkillBindingResourceId(localOwner.workspaceId, localId)
+        && binding.resourceHubResourceId !== resourceId)) {
+        localId += `-${createHash('sha256').update(resourceId).digest('hex').slice(0, 12)}`;
+      }
+    }
     const record: TeamResourceShareRecord = {
       id: localId,
       hubResourceId: resourceId,
@@ -7352,31 +7553,44 @@ export async function startServer({
       versionId: cloudResource.versionId ?? undefined,
       version: cloudResource.version ?? undefined,
     };
-   await syncSharedTeamSkill(record, scope, true, lookupWsId, cloudResource.scope === 'public');
-   res.json({ installed: true, localId });
+   const versionId = await syncSharedTeamSkill(record, scope, true, lookupWsId, existingInstall);
+   res.json({ installed: true, localId, versionId } satisfies CloudSkillInstallResponse);
   } catch (err: any) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill install failed' });
   }
-});
- app.delete('/api/workspace/skills/cloud/:resourceId/uninstall', async (req: any, res: any) => {
-   const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
+}));
+ app.delete('/api/workspace/skills/cloud/:resourceId/uninstall', withCloudSkillCopyMutation(async (req: any, res: any) => {
+   const resourceId = typeof req.params.resourceId === 'string' ? req.params.resourceId : '';
    if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
+   if (!isLocalSameOrigin(req, resolvedPort)) return res.status(403).json({ error: 'cross-origin request rejected' });
+   const account = accountResourceScope(RUNTIME_DATA_DIR);
+   if (account && req.query.source !== MAAS_SKILLHUB_PROVIDER) {
+     try {
+       const result = await uninstallCloudSkillFromAccount({ db, userSkillsDir: USER_SKILLS_DIR, resourceId,
+         accountWorkspaceId: account.workspaceId,
+         ownsLegacy: account.ownsLegacy,
+         deleteVersion: (workspace, kind, id) => teamResourceVersions.delete(workspace, kind, id),
+       });
+       return res.json({ ok: true, localId: result.localId });
+     } catch (error) { return res.status(500).json({ error: error instanceof Error ? error.message : 'cloud skill uninstall failed' }); }
+   }
    const resolution = await resolveTeamResourceScope(req);
    if (!resolution.ok) {
      return res.status(resolution.status).json({ error: resolution.code, message: resolution.message });
    }
    const scope = resolution.scope;
    const workspaceId = scope.principal.teamId;
+   const localOwner = accountResourceScope(RUNTIME_DATA_DIR) ?? { workspaceId, workspaceMemberId: scope.principal.memberId };
    const sourceProvider = typeof req.query.source === 'string' ? req.query.source : '';
    if (sourceProvider === MAAS_SKILLHUB_PROVIDER) {
      try {
        const hubResourceId = `${MAAS_SKILLHUB_PROVIDER}:${resourceId}`;
-       const binding = listWorkspaceResources(db, 'skill', workspaceId).find((item) => (
+       const binding = listWorkspaceResources(db, 'skill', localOwner.workspaceId).find((item) => (
          item.visibility === 'personal' && item.resourceHubResourceId === hubResourceId
        ));
        if (
          !binding
-         || binding.createdByWorkspaceMemberId !== scope.principal.memberId
+         || binding.createdByWorkspaceMemberId !== localOwner.workspaceMemberId
        ) {
          return res.status(404).json({ error: 'MAAS_SKILL_NOT_INSTALLED' });
        }
@@ -7384,6 +7598,7 @@ export async function startServer({
        const result = await uninstallById(localId, USER_SKILLS_DIR, SKILLS_DIR, 'skill');
        if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
        deleteWorkspaceResourceByResourceId(db, 'skill', localId);
+       await teamResourceVersions.delete(localOwner.workspaceId, 'skill', localId);
        return res.json({ ok: true, localId });
      } catch (err: any) {
        return res.status(502).json({ error: err instanceof Error ? err.message : 'MAAS Skillhub uninstall failed' });
@@ -7392,15 +7607,14 @@ export async function startServer({
     // Resolve installations by the exact cloud identity, even while offline.
     // Never fall back to deleting an unrelated personal source with the same slug.
     try {
-      const result = await uninstallCloudSkillFromWorkspace({
-        db, userSkillsDir: USER_SKILLS_DIR, workspaceId, resourceId,
+      const result = await uninstallCloudSkillFromWorkspace({ db, userSkillsDir: USER_SKILLS_DIR, workspaceId, resourceId,
         deleteVersion: (workspace, kind, id) => teamResourceVersions.delete(workspace, kind, id),
       });
       res.json({ ok: true, localId: result.localId });
     } catch (err: any) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill uninstall failed' });
     }
-  });
+  }));
  // Stop exposing a cloud skill in the public community while keeping its
  // cloud record available in the owner's personal scope.
 
@@ -7518,28 +7732,33 @@ export async function startServer({
  // (field name "files", with a "paths" JSON array giving each file's
  // relative path inside the skill folder). The daemon writes/extracts
  // to a temp directory, publishes via the HDW adapter, then cleans up.
- const skillCloudUpload = multer({
-   storage: multer.memoryStorage(),
-   limits: {
-     fileSize: 50 * 1024 * 1024,
-     files: 500,
-     fieldSize: 2 * 1024 * 1024,
-   },
- });
-  app.post('/api/workspace/skills/cloud/upload', skillCloudUpload.any(), async (req: any, res: any) => {
+ const skillCloudUpload = createSkillCloudUpload(RUNTIME_DATA_DIR);
+  app.post('/api/workspace/skills/cloud/upload', skillCloudUpload, async (req: any, res: any) => {
    const resolution = await resolveTeamResourceScope(req);
    if (!resolution.ok) {
      return res.status(resolution.status).json({ error: resolution.code, message: resolution.message });
     }
     const scope = resolution.scope;
+    const targetId = typeof req.query.resource_id === 'string' ? req.query.resource_id.trim() : '';
+    if (req.query.resource_id !== undefined && (!targetId || req.query.scope !== undefined)) {
+      return res.status(400).json({ error: 'INVALID_SKILL_UPDATE_TARGET' });
+    }
+    if (!targetId && accountResourceScope(RUNTIME_DATA_DIR)) {
+      const directory = await fetchWorkspaceDirectoryForAccountSurface();
+      if (!directory.items.some((item) => item.isDefaultTeam && item.workspaceId === scope.principal.teamId
+        && item.workspaceMemberId === scope.principal.memberId)) {
+        return res.status(403).json({ error: 'COMMUNITY_ACCOUNT_HOME_REQUIRED', message: 'Create Skill sources from your account Community space.' });
+      }
+    }
     const resourceScope = typeof req.query.scope === 'string' ? req.query.scope : undefined;
+    if (resourceScope !== undefined && !isCommunityPublicationScope(resourceScope)) return res.status(400).json({ error: 'INVALID_PUBLICATION_SCOPE' });
     const requestedCategory = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
     const logoCandidate = typeof req.body?.logoKey === 'string' ? req.body.logoKey.trim() : '';
     const requestedLogoKey = [
       'craft', 'code', 'flow', 'research', 'design',
       'data', 'automate', 'docs', 'think', 'agent',
     ].includes(logoCandidate) ? logoCandidate : '';
-    if (resourceScope === 'public' && !isSkillCategory(requestedCategory)) {
+    if (isCommunityPublicationScope(resourceScope) && !isSkillCategory(requestedCategory)) {
       return res.status(400).json({
         error: 'INVALID_SKILL_CATEGORY',
         message: 'category is required for community publishing',
@@ -7549,19 +7768,39 @@ export async function startServer({
     if (!hdwCloudClient) {
      return res.status(503).json({ error: 'HDW_CLOUD_NOT_CONFIGURED' });
    }
+   let existingSkill;
+   if (targetId) {
+     try {
+       const existing = await hdwCloudClient.getResource(scope.principal.teamId, targetId);
+       if (!existing || existing.kind !== 'skill') {
+         return res.status(404).json({ error: 'CLOUD_SKILL_NOT_FOUND' });
+       }
+       if (existing.ownerMemberId !== scope.principal.memberId || scope.principal.lifecycleState !== 'active'
+         || scope.principal.role === 'guest' || (isCommunityPublicationScope(existing.scope) && !scope.canShare)) {
+         return res.status(403).json({ error: 'WORKSPACE_RESOURCE_MANAGE_DENIED' });
+       }
+       if (existing.metadata?.communitySourceResourceId || existing.metadata?.publicationSourceType === 'reference') {
+         return res.status(409).json({ error: 'SKILL_REFERENCE_REQUIRES_SOURCE_UPDATE' });
+       }
+       existingSkill = existing;
+     } catch (err: any) {
+       if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
+       return res.status(500).json({ error: 'Skill update source could not be loaded' });
+     }
+   }
    const uploadedFiles = Array.isArray(req.files) ? req.files as Express.Multer.File[] : [];
    if (uploadedFiles.length === 0) {
      return res.status(400).json({ error: 'no files uploaded' });
    }
 
    // Temp directory under the daemon data root so it is cleaned on restart.
-   const tempRoot = path.join(RUNTIME_DATA_DIR, 'tmp', 'skill-upload', `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+   const tempRoot = path.join(req.skillUploadTempRoot, 'prepared');
    let prepared;
    try {
      await fs.promises.mkdir(tempRoot, { recursive: true });
      const zipFile = uploadedFiles.find((f) => f.fieldname === 'zip' || /\.zip$/i.test(f.originalname));
      if (zipFile) {
-       prepared = await prepareSkillFromZip(zipFile.buffer, tempRoot);
+       prepared = await prepareSkillFromZip(zipFile.path, tempRoot);
      } else {
        // Individual files with relative paths.
        let paths: string[] = [];
@@ -7573,41 +7812,54 @@ export async function startServer({
        }
        const fileEntries = uploadedFiles.map((f, i) => ({
          path: paths[i] ?? f.originalname,
-         body: f.buffer,
+         sourcePath: f.path,
        }));
        prepared = await prepareSkillFromFiles(fileEntries, tempRoot);
      }
    } catch (err: any) {
      await cleanupSkillTempDir(tempRoot).catch(() => {});
      const message = err instanceof Error ? err.message : 'skill preparation failed';
-     const status = /not found|no files|SKILL\.md/i.test(message) ? 400 : 500;
+     const status = /^Skill upload exceeds /i.test(message) ? 413
+       : /not found|no files|SKILL\.md|SKILL_MD_NOT_FOUND|MULTIPLE_SKILLS|invalid zip|encrypted zip|unsupported zip|zip entry exceeds|absolute zip|unsafe|path escapes|invalid file name|reserved project path/i.test(message) ? 400 : 500;
      return res.status(status).json({ error: message });
    }
 
    let communityImportId: string | null = null;
    try {
+     if (existingSkill) {
+       const manifest = await fs.promises.readFile(path.join(prepared.dir, 'SKILL.md'), 'utf8');
+       if (!parseFrontmatter(manifest).body.trim()) {
+         return res.status(400).json({ error: 'SKILL_PACKAGE_EMPTY', message: 'Skill package has no workflow instructions' });
+       }
+     }
+     const existingMetadata = existingSkill?.metadata;
+     const localId = existingMetadata?.localId ?? existingSkill?.id ?? prepared.slug;
+     const title = existingMetadata?.title ?? (existingSkill ? existingSkill.id : prepared.title);
+     const finalScope = existingSkill?.scope ?? resourceScope;
+     const metadata = existingSkill ? { ...existingMetadata, localId, title } : {
+       localId,
+       title,
+       category,
+       ...(isCommunityPublicationScope(resourceScope) ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
+       ...(prepared.description ? { description: prepared.description } : {}),
+       ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
+     };
      // Personal uploads preserve their stable logical-source ID. Each local
      // Community import gets a fresh publication identity, so repeating an
      // upload of the same name is rejected by HDW's global name registry
      // rather than silently overwriting an existing Community publication.
-     communityImportId = resourceScope === 'public' ? `community-import-skill-${randomUUID()}` : null;
+     communityImportId = isCommunityPublicationScope(resourceScope) ? `community-import-skill-${randomUUID()}` : null;
      const sanitizeResourceIdSegment = (value: string) => value.replace(/[^a-zA-Z0-9_-]/g, '-');
      const scopedIdPrefixFor = (principal?: { teamId?: string } | null) =>
        principal?.teamId ? `skill-${sanitizeResourceIdSegment(principal.teamId)}` : 'skill';
      const resourceIdFor = (id: string, principal?: { teamId?: string } | null) =>
-       communityImportId ?? `${scopedIdPrefixFor(principal)}-${sanitizeResourceIdSegment(id)}`;
+       targetId || communityImportId || `${scopedIdPrefixFor(principal)}-${sanitizeResourceIdSegment(id)}`;
      const adapter = createHdwHttpResourceAdapter({
        resolveProjectDir: async () => prepared!.dir,
-        describeProject: async () => ({
-          localId: prepared!.slug,
-          title: prepared!.title,
-          category,
-          ...(resourceScope === 'public' ? { publicationSourceType: 'local_import', publishedAt: new Date().toISOString(), publicationVersion: 1 } : {}),
-          ...(prepared!.description ? { description: prepared!.description } : {}),
-          ...(requestedLogoKey ? { logoKey: requestedLogoKey } : {}),
-        }),
+       describeProject: async () => metadata,
        resourceIdFor,
        kind: 'skill',
+       updateOnly: !!existingSkill,
        hasTeamIdentity: () => true,
        client: hdwCloudClient,
      });
@@ -7615,11 +7867,13 @@ export async function startServer({
        projectId: prepared.slug,
        principal: scope.principal,
        reason: 'share',
-       ...(resourceScope ? { resourceScope } : {}),
+       ...(finalScope ? { resourceScope: finalScope } : {}),
      });
      // Invalidate the cached team listing so the client's refetch sees it.
      skillsTeamList.invalidate(scope);
-      res.json({ shared: true, title: prepared.title, category, version: result?.version, resourceId: result?.resourceId, localId: prepared.slug });
+      res.json({ shared: true, title, category: metadata.category, version: result?.version,
+        resourceId: result?.resourceId, localId,
+      } satisfies CloudSkillUploadResponse & { category?: string });
    } catch (err: any) {
      // HDW's two-phase upload may have reserved a name before blobs arrived.
      // Roll back only this newly-generated community import on failure; never
@@ -8257,6 +8511,7 @@ const teamResourceListByKind = {
       supported: Boolean(baseOrigin),
       baseOrigin,
       pathPrefix: 'powered',
+      ...(process.env.OD_APPLICATION_PREVIEW_ORIGIN ? { applicationOrigin: new URL(process.env.OD_APPLICATION_PREVIEW_ORIGIN).origin } : {}),
     };
     res.json(body);
  });
@@ -8298,8 +8553,23 @@ const teamResourceListByKind = {
     sendApiError,
     dataDir: RUNTIME_DATA_DIR,
     db,
+    onWorkspaceMutation: workspaceDirectoryAuthority.refreshAfterMutation,
   });
 
+  registerGitRemoteBranchRoutes(app, {
+    http: { requireLocalDaemonRequest },
+  });
+
+  registerSharedGitRepositoryRoutes(app, {
+    db,
+    paths: { RUNTIME_DATA_DIR },
+    http: { requireLocalDaemonRequest },
+  });
+
+  registerModelConnectionRoutes(app, {
+    paths: { RUNTIME_DATA_DIR },
+    http: { requireLocalDaemonRequest },
+  });
   registerDaemonRoutes(app, {
     db,
     paths: {
@@ -8448,6 +8718,42 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
       },
     };
   };
+  const enterpriseGitResources = createEnterpriseGitResources(RUNTIME_DATA_DIR);
+  const staticWebResources = createStaticWebResources(RUNTIME_DATA_DIR);
+  const velaRuntimeAuthorityId = () => {
+    const session = readVelaControlApiContext(process.env, configuredAmrEnv());
+    if (!session) return null;
+    const endpoint = new URL(session.apiUrl);
+    return createHash('sha256').update(JSON.stringify([session.profile, endpoint.origin, endpoint.pathname])).digest('hex');
+  };
+  const taskDependencyAccess = createTaskDependencyAccess({
+    authorityId: velaRuntimeAuthorityId,
+    identity: () => {
+      const platformAccount = hdwSessionIdentity(readSsoConfigFile(RUNTIME_DATA_DIR));
+      const resourceAccount = readVelaCredentialRevision(process.env, configuredAmrEnv());
+      return platformAccount === 'hdw:signed-out' && !resourceAccount.loggedIn
+        ? null : JSON.stringify([platformAccount, resourceAccount.profile, resourceAccount.authSource, resourceAccount.userId, resourceAccount.credentialFingerprint, velaRuntimeAuthorityId()]);
+    },
+    readDirectory: fetchFreshMutationWorkspaceDirectory,
+    readResources: (workspaceId) => {
+      if (!shouldUseVelaCliResourceTransport(process.env)) throw new Error('Vela resource authority is unavailable');
+      return readSharedTeamResourceListing(workspaceId, null);
+    },
+    authorizeEnterpriseGit: enterpriseGitResources.authorize,
+    authorizeStaticWeb: staticWebResources.authorize,
+  });
+  const recoverDirectoryDependency = async (cwd: string, binding: import('@open-design/contracts').TaskDependencyBinding) => {
+    const id = path.basename(cwd);
+    const task = getProject(db, id);
+    if (!task || task.metadata?.baseDir || resolveProjectDir(PROJECTS_DIR, id, task.metadata) !== cwd) {
+      throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'The managed task is no longer available');
+    }
+    await withTaskDependencyRecovery({
+      cwd, name: `${binding.root}/${binding.files[0]?.path}`, dependencies: [binding],
+      currentBindings: () => getProject(db, id)?.metadata?.runtimeDependencies ?? null,
+      access: taskDependencyAccess, git: enterpriseGitResources, web: staticWebResources,
+    }, () => bindTaskDependency(cwd, binding.root, binding.files.map(file => file.path)));
+  };
   const projectFileDeps = {
     ensureProject,
     listFiles,
@@ -8455,9 +8761,90 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     createProjectFolder,
     deleteProjectFolder,
     searchProjectFiles,
-    readProjectFile,
+    readProjectFile: (root, id, name, metadata, signal?: AbortSignal) => withTaskDependencyRecovery({
+      cwd: resolveProjectDir(root, id, metadata), name,
+      dependencies: metadata?.baseDir ? [] : metadata?.runtimeDependencies,
+      currentBindings: () => getProject(db, id)?.metadata?.runtimeDependencies ?? null,
+      access: taskDependencyAccess, git: enterpriseGitResources, web: staticWebResources,
+      signal,
+    }, () => readProjectFile(root, id, name, metadata, taskDependencyAccess)),
     resolveProjectDir,
-    resolveProjectFilePath,
+    resolveProjectFilePath: (root, id, name, metadata, signal?: AbortSignal) => withTaskDependencyRecovery({
+      cwd: resolveProjectDir(root, id, metadata), name,
+      dependencies: metadata?.baseDir ? [] : metadata?.runtimeDependencies,
+      currentBindings: () => getProject(db, id)?.metadata?.runtimeDependencies ?? null,
+      access: taskDependencyAccess, git: enterpriseGitResources, web: staticWebResources,
+      signal,
+    }, () => resolveProjectFilePath(root, id, name, metadata, taskDependencyAccess)),
+    copyTaskDependencies: (source, target, dependencies) => copyTaskDependencies(source, target, dependencies,
+      taskDependencyAccess, binding => recoverDirectoryDependency(source, binding)),
+    beginTaskDependencyAccess: (metadata?: ProjectMetadata | null) => beginTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
+    checkTaskDependencyAccess: (metadata) => checkTaskDependencyAccess(metadata?.runtimeDependencies, taskDependencyAccess),
+    revokePreviewScope: (scope: string) => projectPreviewScopes.revoke(scope),
+    acquireTaskDependency: async (task, request, signal, authorizeTask) => {
+      let source = request.source;
+      let files = request.files;
+      if (source.provider === 'static-web' && !source.revision) {
+        const previous = getProject(db, task.id)?.metadata?.runtimeDependencies?.find(item => item.source?.provider === 'static-web'
+          && item.source.baseUrl === source.baseUrl
+          && request.files.every(file => item.files.some(entry => entry.path === file)));
+        source = previous?.source ?? await staticWebResources.resolve(source, request.files, signal);
+      }
+      if (source.provider === 'static-web') files = source.manifest.map(file => file.path);
+      if (source.provider === 'vela' && !source.authorityId) {
+        const authorityId = velaRuntimeAuthorityId();
+        if (!authorityId) throw new TaskDependencyError('DEPENDENCY_AUTHORITY_UNAVAILABLE', 'Vela resource authorization is unavailable');
+        source = { ...source, authorityId };
+      }
+      return acquireTaskDependency({
+        cwd: resolveProjectDir(PROJECTS_DIR, task.id, task.metadata),
+        source,
+        files,
+        access: taskDependencyAccess,
+        git: enterpriseGitResources,
+        web: staticWebResources,
+        signal,
+        readBindings: () => getProject(db, task.id)?.metadata?.runtimeDependencies ?? [],
+        retain: async (binding, assertIdentity) => {
+          if (!await authorizeTask()) throw new Error('Task write access is no longer granted');
+          db.transaction(() => {
+            assertIdentity();
+            const current = getProject(db, task.id);
+            if (!current) throw new Error('Task no longer exists');
+            const dependencies = current.metadata?.runtimeDependencies ?? [];
+            const existing = dependencies.find(item => item.root === binding.root);
+            if (!existing) {
+              updateProject(db, task.id, { metadata: { ...current.metadata, runtimeDependencies: [...dependencies, binding] } });
+            } else if (binding.requestedFiles && !existing.requestedFiles) {
+              if (existing.digest !== binding.digest || JSON.stringify(existing.files) !== JSON.stringify(binding.files)
+                || JSON.stringify(existing.source) !== JSON.stringify(binding.source)) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'The runtime binding changed during selection recovery');
+              updateProject(db, task.id, { metadata: { ...current.metadata,
+                runtimeDependencies: dependencies.map(item => item.root === binding.root ? { ...item, requestedFiles: binding.requestedFiles } : item) } });
+            }
+          })();
+        },
+      });
+    },
+    useTaskContext: (task, request, signal, authorizeTask) => useTaskContext({
+      dataDir: RUNTIME_DATA_DIR, request, signal, authorizeTask,
+      access: taskDependencyAccess, git: enterpriseGitResources,
+      readBindings: () => {
+        const current = getProject(db, task.id);
+        return current ? current.metadata?.contextSources ?? [] : null;
+      },
+      retain: async (binding, assertIdentity) => {
+        if (!await authorizeTask()) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Task access is no longer granted');
+        db.transaction(() => {
+          assertIdentity();
+          const current = getProject(db, task.id);
+          if (!current) throw new TaskDependencyError('DEPENDENCY_ACCESS_DENIED', 'Task no longer exists');
+          const bindings = current.metadata?.contextSources ?? [];
+          if (!bindings.some(item => item.id === binding.id)) {
+            updateProject(db, task.id, { metadata: { ...current.metadata, contextSources: [...bindings, binding] } });
+          }
+        })();
+      },
+    }),
     parseByteRange,
     renameProjectFile,
     deleteProjectFile,
@@ -8498,7 +8885,10 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   const projectEventDeps = { subscribeFileEvents, activeProjectEventSinks };
   const importDeps = { importClaudeDesignZip, projectDir, detectEntryFile };
   const projectExportDeps = {
-    createProjectArchiveStream,
+    createProjectArchiveStream: (root, id, dir, metadata, options) => createProjectArchiveStream(root, id, dir, metadata, {
+      ...options, dependencyAccess: taskDependencyAccess,
+      recoverDependency: binding => recoverDirectoryDependency(resolveProjectDir(root, id, metadata), binding),
+    }),
     createBatchArchiveStream,
     buildDesktopPdfExportInput,
     buildDesktopArtifactExportInput,
@@ -8507,6 +8897,28 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     desktopArtifactExporter,
     daemonUrlRef,
     sanitizeArchiveFilename,
+  };
+  prepareRuntimePublication = async projectId => {
+    const project = getProject(db, projectId);
+    if (!project) throw new TaskDependencyError('DEPENDENCY_SOURCE_UNAVAILABLE', 'The task no longer exists');
+    const prepared = await prepareProjectPublicationFiles(PROJECTS_DIR, projectId, project.metadata,
+      path.join(ARTIFACTS_DIR, 'task-publications'), {
+        dependencyAccess: taskDependencyAccess,
+        recoverDependency: binding => recoverDirectoryDependency(resolveProjectDir(PROJECTS_DIR, projectId, project.metadata), binding),
+      });
+    if (!prepared) return null;
+    try {
+      await writeProjectManifest(prepared.dir, {
+        schemaVersion: 1, id: project.id, name: project.name,
+        createdAt: project.createdAt, updatedAt: project.updatedAt,
+        skillId: project.skillId ?? null, designSystemId: project.designSystemId ?? null,
+        runtime: taskRuntimeArchiveManifest(project.metadata),
+      });
+      return prepared;
+    } catch (error) {
+      await prepared.dispose();
+      throw error;
+    }
   };
   const artifactDeps = {
     sanitizeSlug,
@@ -8636,6 +9048,7 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   };
 
  // External services
+ registerCommunityResourceMigrationRoutes(app, { http: httpDeps, hdwClient: hdwCloudClient });
  registerMcpRoutes(app, {
    http: httpDeps,
    paths: pathDeps,
@@ -8672,6 +9085,19 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
     auth: authDeps,
     fetchProjectCreationWorkspaceDirectory,
     enforceWorkspaceProjectMutation: enforceAuthoritativeProjectMutation,
+  });
+  registerWorkspaceLibraryReferenceRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
+    hdwClient: hdwCloudClient, enforceWorkspaceProjectMutation: enforceAuthoritativeProjectMutation,
+    onLibraryFilesChanged: projectId => collab.scheduler.notifyChanged(projectId, 'file-change'),
+  });
+  registerLibraryRevisionDraftRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps, projectFiles: projectFileDeps,
+    conversations: conversationDeps, validation: validationDeps, authorizeProjectRequest,
+  });
+  registerProjectGitRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
+    validation: validationDeps, authorizeProjectRequest,
   });
   app.post('/api/projects/:id/figma/import', (req, res) => {
     figmaUpload.single('file')(req, res, async (err) => {
@@ -8749,6 +9175,9 @@ const resolveShareAccess = async (projectId: string, _req: any) => {
 };
 const projectRouteResult = registerProjectRoutes(app, {
     db,
+    onLocalCommentsChanged: (projectId) => {
+      emitProjectEvent(projectId, { type: 'comment-changed', projectId, at: Date.now() });
+    },
     design,
     http: httpDeps,
     paths: pathDeps,
@@ -8997,6 +9426,11 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
+  const developerTools = createDeveloperToolsService();
+  registerDeveloperToolsRoutes(app, {
+    db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
+    projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
+  });
   registerTerminalRoutes(app, {
     db,
     http: httpDeps,
@@ -9038,6 +9472,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     verifyWorkspaceReadAuthority,
     verifyWorkspaceRequestAuthority,
     teamResources: collab.teamResources,
+    installedSkillVersion: (workspaceId, skillId) => teamResourceVersions.get(workspaceId, 'skill', skillId),
     resources: {
       listAllSkills,
       listAllDesignTemplates,
@@ -9130,6 +9565,11 @@ const projectRouteResult = registerProjectRoutes(app, {
     projectPreviewScopes,
   });
   registerProjectFileRoutes(app, {
+    applicationPreviews,
+    dependencyToolAuth: authDeps,
+    dependencyActorIdentity: taskDependencyAccess.identity,
+    authorizeProjectToolRequest,
+    isApiTokenAuthorization,
     db,
     http: httpDeps,
     paths: pathDeps,
@@ -9987,6 +10427,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       // skills/design-templates split. See specs/current/skills-and-design-templates.md.
       const allSkills = await loadAllSkills();
       const skill = findSkillById(allSkills, effectiveSkillId);
+      if (!skill) throw new Error(`Skill "${effectiveSkillId}" is not installed for this account. Add it from Community before using it.`);
       if (skill) {
         skillBody = skill.body;
         skillName = skill.name;
@@ -10014,7 +10455,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         if (seen.has(canonicalId)) continue;
         seen.add(canonicalId);
         const extra = findSkillById(allSkills, id);
-        if (!extra) continue;
+        if (!extra) throw new Error(`Skill "${id}" is not installed for this account. Add it from Community before using it.`);
         registerSkillDir(extra.dir);
         registerSkillMode(extra.mode);
         if (!effectiveCanonicalSkillId && adHocSkillIds.length === 1) {
@@ -10118,7 +10559,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const systemPromptInputs = {
         skillBody,
         skillName,
+        streamFormat,
+        locale: typeof locale === 'string' ? locale : undefined,
         promptCoreVariant,
+        htmlPrototypePages: sessionMode !== 'ask'
+          && (metadata?.kind === 'prototype' || effectiveCanonicalSkillId === 'od-default'),
       };
       return {
         prompt: composeSystemPrompt(systemPromptInputs),
@@ -10788,7 +11233,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     const {
       agentId,
       message,
-      currentPrompt,
+      currentPrompt: suppliedCurrentPrompt,
       priorTranscript,
       systemPrompt,
       imagePaths = [],
@@ -10812,6 +11257,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
      byokProvider,
      byokMediaDefaults,
    } = chatBody;
+    const usePersistedHandoff = !strategyTaskAtStart && !!chatBody.executionSelection
+      && !!(run.conversationId || conversationId);
+    const currentPrompt = usePersistedHandoff && typeof suppliedCurrentPrompt !== 'string'
+      ? String(message ?? '')
+      : suppliedCurrentPrompt;
     const nativePromptCore =
       resolvePromptCoreVariant(process.env.OD_PROMPT_CORE) === 'native';
    lifecycle.mark('prompt_build_start');
@@ -10996,6 +11446,47 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           return failRun('NOT_FOUND', 'Project not found.');
         }
         chatMeta = chatProject?.metadata ?? null;
+        if (
+          chatMeta?.defaultGitBranch
+          && (chatMeta.defaultGitBranch.worktreeState === 'pending'
+            || chatMeta.defaultGitBranch.worktreeState === 'switching')
+        ) {
+          try {
+            const activatedMetadata = await activateProjectGitWorktreeForRun(
+              projectId,
+              chatMeta,
+            );
+            if (activatedMetadata) chatMeta = activatedMetadata;
+          } catch (error) {
+            console.error(
+              `[project-git-worktree] activation failed for ${projectId}`,
+              error,
+            );
+            if (chatMeta?.defaultGitBranch?.worktreeState === 'pending') {
+              try {
+                dbDeleteProject(db, projectId);
+                await removeProjectGitWorktree({
+                  metadata: chatMeta,
+                  projectId,
+                  projectsRoot: PROJECTS_DIR,
+                  dataDir: RUNTIME_DATA_DIR,
+                }).catch(() => {});
+                await removeProjectDir(PROJECTS_DIR, projectId).catch(() => {});
+              } catch (rollbackError) {
+                console.error(
+                  `[project-git-worktree] rollback failed for ${projectId}`,
+                  rollbackError,
+                );
+              }
+            }
+            throw new Error(
+              `Git workspace activation failed: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+        
         // ensureProject/resolveProjectDir now resolve external baseDir folders
         // internally (and assertSandboxProjectRootAvailable rejects imported
         // folders with no managed copy in sandbox mode), so we pass chatMeta
@@ -11115,12 +11606,29 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       typeof projectId === 'string' && projectId
         ? getProject(db, projectId)
         : null;
+    let projectGitContextCheckoutPath: string | null = null;
+    if (projectRecord && usesProjectGitWorktree(projectRecord.metadata)) {
+      const preparedGitWorktree = await prepareProjectGitWorktree({
+        metadata: projectRecord.metadata,
+        projectId: projectRecord.id,
+        projectsRoot: PROJECTS_DIR,
+        dataDir: RUNTIME_DATA_DIR,
+      });
+      projectGitContextCheckoutPath = preparedGitWorktree?.contextCheckoutPath ?? null;
+    }
+    const projectGitWorktreeHint = projectRecord
+      ? renderProjectGitWorktreeHint(
+          projectRecord.metadata,
+          projectRecord.id,
+          projectGitContextCheckoutPath,
+        )
+      : '';
     const effectiveRunSkillId = resolveSkillId(
       typeof skillId === 'string' && skillId
         ? skillId
         : projectRecord?.skillId,
     );
-    const runContextPrompt = nativePromptCore
+    let runContextPrompt = nativePromptCore
       ? renderSelectedMcpRunContextPrompt(context, projectRecord?.metadata)
       : renderRunContextPrompt(context, projectRecord?.metadata);
    const linkedDirs = (() => {
@@ -11128,14 +11636,27 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       const v = validateLinkedDirs(projectRecord.metadata.linkedDirs);
       return v.dirs ?? [];
     })();
-    const cwdHint = !nativePromptCore && cwd
-     ? formatDesignFilesWorkspaceHint(cwd, existingProjectFiles, existingProjectFolders)
-     : '';
+    const windowsOpenCodeProject = process.platform === 'win32' && Boolean(cwd) &&
+      (def.id === 'opencode' || def.id === 'byok-opencode');
+    const cwdHint = [
+      !nativePromptCore && cwd
+        ? formatDesignFilesWorkspaceHint(cwd, existingProjectFiles, existingProjectFolders)
+        : '',
+      windowsOpenCodeProject ? WINDOWS_OPENCODE_FILE_SCRIPT_HINT : '',
+    ].filter(Boolean).join('\n\n');
    const linkedDirsHint = linkedDirs.length > 0
       ? `\n\n${nativePromptCore ? 'Linked directories' : 'Linked code folders (read-only reference code the user wants you to see)'}:\n${
          linkedDirs.map((d) => `- \`${d}\``).join('\n')
        }`
      : '';
+   const managedProjectGitRoot = projectRecord && usesProjectGitWorktree(projectRecord.metadata)
+      ? resolveProjectWorktreeRoot(
+        PROJECTS_DIR,
+        projectRecord.id,
+        projectRecord.metadata,
+      )
+      : null;
+   const linkedDirectoryReferences = linkedDirsHint;
     const attachmentHint = formatProjectAttachmentHint(safeAttachments);
     // Plan §3.A3 / spec §9: thread plugin context onto every tool token
     // so the connector execute route can re-validate the §5.3
@@ -11154,10 +11675,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }
     const inactivityTimeoutMs = resolveChatRunInactivityTimeoutMs(def.inactivityTimeoutMs);
     const toolTokenTtlMs = resolveChatToolTokenTtlMs(inactivityTimeoutMs);
+    const toolActorIdentity = taskDependencyAccess.identity();
     const toolTokenGrant = cwd && typeof projectId === 'string' && projectId
       ? toolTokenRegistry.mint({
           runId,
           projectId,
+          ...(toolActorIdentity ? { actorIdentity: toolActorIdentity } : {}),
           allowedEndpoints: CHAT_TOOL_ENDPOINTS,
           allowedOperations: CHAT_TOOL_OPERATIONS,
           ttlMs: toolTokenTtlMs,
@@ -11262,11 +11785,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         );
       }
     }
+    const acquiredProjectMcp = resolveProjectMcpReferences(projectRecord?.metadata, enabledExternalMcp);
+    runContextPrompt = [
+      nativePromptCore
+        ? renderSelectedMcpRunContextPrompt(context, acquiredProjectMcp.metadata)
+        : renderRunContextPrompt(context, acquiredProjectMcp.metadata),
+      projectGitWorktreeHint,
+      projectId && run.conversationId ? renderDevelopmentContract({ taskId: projectId, conversationId: run.conversationId, daemonUrl }) : '',
+    ].filter(Boolean).join('\n\n');
+    if (acquiredProjectMcp.missing.length > 0) runContextPrompt += `\nProject MCP references unavailable for this account: ${acquiredProjectMcp.missing.join(', ')}. Ask the user to connect them from Community; do not recreate connections or credentials from project history.`;
     const projectMetadataMcpServerIds = new Set(
-      projectMetadataContextSelection(projectRecord?.metadata).mcpServerIds ?? [],
+      projectMetadataContextSelection(acquiredProjectMcp.metadata).mcpServerIds ?? [],
     );
     let projectMcpServers = [];
-    if (cwd && def.externalMcpInjection === 'codex-run-bridge') {
+    if (cwd && !isManagedProjectCwd(cwd, PROJECTS_DIR) && def.externalMcpInjection === 'codex-run-bridge') {
       try {
         projectMcpServers = await readProjectMcpServerConfigs(cwd);
       } catch (err) {
@@ -11291,7 +11823,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         availableMcpServerIds,
       ),
     });
+    const unavailableSelectedMcp = runMcpPlan.explicitTurnSelectionIds.filter((id) => !externalMcpSelection.enabledServers.some((server) => server.id === id)
+      && !projectMcpServers.some((server) => server.id === id)
+      && !resolveManagedMcpBridgeServerIds(process.env).includes(id));
+    if (unavailableSelectedMcp.length > 0) return failRun('MCP_NOT_CONNECTED', `MCP is not connected for this account: ${unavailableSelectedMcp.join(', ')}. Connect it from Community before using it.`);
     const runtimeMcpServerIds = new Set(runMcpPlan.runtimeServerIds);
+    enabledExternalMcp = enabledExternalMcp.filter((server) => runtimeMcpServerIds.has(server.id));
     // Project-local entries are the materialized form of project bindings.
     // A bound/selected/required/mentioned/run-scoped id may activate one, while
     // a daemon-persisted server with the same id still wins so stale project
@@ -11447,7 +11984,6 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         frozenSkillPackage: undefined,
       });
     const {
-      prompt: daemonSystemPrompt,
       activeSkillDirs,
       critiqueShouldRun,
       designSystemSelection,
@@ -11455,6 +11991,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       stableSectionInputs,
       odNextStableContextPrompt,
     } = promptContext;
+    let daemonSystemPrompt = promptContext.prompt;
+    const pinTaskResource = async (
+      create: (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => Promise<import('@open-design/contracts').TaskDependencyBinding>,
+    ) => withTaskDependencyLock(cwd!, async () => {
+      const task = typeof projectId === 'string' ? getProject(db, projectId) : null;
+      if (!task) throw new Error('Task is unavailable while binding its resources');
+      const binding = await create(task.metadata?.runtimeDependencies ?? []);
+      const latest = getProject(db, task.id)!;
+      const dependencies = latest.metadata?.runtimeDependencies ?? [];
+      if (!dependencies.some((item) => item.id === binding.id && item.digest === binding.digest)) {
+        updateProject(db, task.id, { metadata: { ...latest.metadata, runtimeDependencies: [...dependencies, binding] } });
+      }
+      return binding;
+    });
 
     run.designSystemId = designSystemSelection?.id ?? null;
     run.designSystemRequestedId = designSystemSelection?.requestedId ?? null;
@@ -11489,9 +12039,25 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // `readDesignSystem`), so an agent never has to open them via the
     // filesystem.
     if (cwd && strategyTaskAtStart?.frozenSkillPackage) {
-      await materializeFrozenSkillPackage({
-        frozen: strategyTaskAtStart.frozenSkillPackage,
-        cwd,
+      await withTaskDependencyLock(cwd, async () => {
+        const task = getProject(db, projectId)!;
+        const dependencies = [...(task.metadata?.runtimeDependencies ?? [])];
+        const roots = await materializeFrozenSkillPackage({
+          frozen: strategyTaskAtStart.frozenSkillPackage,
+          cwd,
+          reuseRoot: async (root) => {
+            const prior = dependencies.find((binding) => binding.root === root);
+            if (!prior) return false;
+            const actual = await bindStagedTaskDependency(cwd, root);
+            if (actual.digest !== prior.digest) throw new Error('Pinned Skill bytes were modified');
+            return true;
+          },
+        });
+        for (const root of roots) {
+          if (!dependencies.some((binding) => binding.root === root)) dependencies.push(await bindStagedTaskDependency(cwd, root));
+        }
+        const latest = getProject(db, task.id)!;
+        updateProject(db, task.id, { metadata: { ...latest.metadata, runtimeDependencies: dependencies } });
       });
     }
     // OD Next task-profile resources (the handheld shells for prototype
@@ -11522,18 +12088,28 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }
     if (cwd && !strategyTaskAtStart?.frozenSkillPackage && activeSkillDirs.length > 0) {
       for (const skillDir of activeSkillDirs) {
-        const result = await stageActiveSkill(
-          cwd,
-          skillCwdAliasSegment(skillDir),
-          skillDir,
-          (msg) => console.warn(msg),
-        );
-        if (!result.staged) {
-          console.warn(
-            `[od] skill-stage skipped: ${result.reason ?? 'unknown reason'}; falling back to absolute paths`,
-          );
-        }
+        const folderName = skillCwdAliasSegment(skillDir);
+        const stage = (dependencies: import('@open-design/contracts').TaskDependencyBinding[]) => stageTaskSkillDependency({ cwd, folderName, sourceDir: skillDir, dependencies });
+        const binding = typeof projectId === 'string' && projectId
+          ? await pinTaskResource(stage) : await stage([]);
+        daemonSystemPrompt = daemonSystemPrompt.replaceAll(`.od-skills/${folderName}/`, `${binding.root}/`);
       }
+    }
+    if (cwd && (activeSkillDirs.length > 0 || strategyTaskAtStart?.frozenSkillPackage)) {
+      daemonSystemPrompt += `\n\n${taskContextPrompt()}\n`;
+      daemonSystemPrompt += '\n\n## Platform runtime resources\n'
+        + 'Read reference documents as generation context. For unchanged external runtime libraries, widgets or fonts, use '
+        + '`"$OD_NODE_BIN" "$OD_BIN" files acquire-dependency "$OD_PROJECT_ID" --prompt-file <path|-> --json` '
+        + 'with JSON {source,files}; `files` is the explicit runtime set, relative to the source snapshot. '
+        + 'For public static CDN libraries/fonts/images, use source {provider:"static-web",baseUrl:"https://<approved-static-host>/<directory>"} with relative files; the platform pins the actual content, reuses its cache, and returns the same hidden dependency.root. '
+        + 'Use `files --help` for supported fixed-version source descriptors. Import and load files directly below the returned `dependency.root`; '
+        + 'keep editable business code and overrides in ordinary task files. Do not curl/download unchanged libraries into business runtime/ or assets/ folders; acquire and reference them through this platform resource interface. Do not clone or copy reference projects into business folders. '
+        + 'If authorization or the pinned version is unavailable, retain business source and report the dependency failure; do not substitute latest versions or local Git credentials.\n';
+    }
+    const taskProcessEnabled = Boolean(cwd && typeof projectId === 'string' && projectId && !projectRecord?.metadata?.baseDir && !strategyTaskAtStart);
+    if (taskProcessEnabled) {
+      await prepareTaskProcessDirectory(cwd, run.id);
+      daemonSystemPrompt += `\n\n${taskProcessPrompt()}\n`;
     }
     // Resolve the agent's effective working directory once and use it
     // everywhere the agent could read it (buildArgs runtimeContext, spawn
@@ -11543,7 +12119,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // no-project runs (packaged daemons / service launches do not start
     // their working directory from the workspace root).
     const effectiveCwd = cwd ?? PROJECT_ROOT;
-    const agentContextVersion = def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
+    const projectOutputContainmentRoot = cwd && projectRecord
+      ? await resolveProjectOutputContainmentRoot({
+          projectsRoot: PROJECTS_DIR,
+          projectId: projectRecord.id,
+          metadata: projectRecord.metadata,
+          cwd,
+        })
+      : null;
+    const agentContextVersion = chatBody.executionSelection ? JSON.stringify([def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null, chatBody.executionSelection.kind, chatBody.executionSelection.connectionId ?? null, byokProvider?.baseUrl ?? null]) : def.id === 'codex' ? CODEX_PROJECT_CONTEXT_VERSION : null;
     // Start the project-artifact baseline immediately, but do not block the
     // prompt/session/MCP/runtime preparation that follows. We join this promise
     // immediately before the agent can execute, preserving the exact "before"
@@ -11595,6 +12179,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             : null;
       return requestPrompt ? { prompt: requestPrompt, promptSource: 'message' as const } : { prompt: null };
     };
+    let visionResultPath: string | undefined;
     const resolveRunArtifactOutcomeBeforeFinish = (afterSnapshot?: ReturnType<typeof snapshotProjectArtifacts>) => {
       if (!run?.id) return null;
       if (run.artifactOutcome) return run.artifactOutcome;
@@ -11637,6 +12222,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         } catch {
           outcome = fallbackOutcome();
         }
+      }
+      if (visionResultPath && !run.artifactPaths?.includes(visionResultPath)) {
+        run.artifactPaths = [...(run.artifactPaths ?? []), visionResultPath];
+        outcome.artifactCount += 1;
       }
       run.artifactCount = outcome.artifactCount;
       run.artifactOutcome = outcome;
@@ -11708,15 +12297,24 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       try {
         previousOnFinalize?.();
       } finally {
+        if (projectOutputContainmentRoot && projectRecord) {
+          void stageProjectGitWorktreeOutput(
+            PROJECTS_DIR,
+            projectRecord.id,
+            projectRecord.metadata,
+          );
+        }
         resolveRunArtifactOutcomeBeforeFinish();
       }
     };
-    const extraAllowedDirs = [
+   const extraAllowedDirs = [
       ...resolveChatExtraAllowedDirs({
         agentId,
         skillsDir: SKILLS_DIR,
         linkedDirs,
       }),
+      ...(managedProjectGitRoot ? [managedProjectGitRoot] : []),
+      ...(projectGitContextCheckoutPath ? [projectGitContextCheckoutPath] : []),
       ...(odNextTaskInputSnapshot
         ? [odNextTaskInputSnapshot.projectionAccessRoot]
         : []),
@@ -11731,7 +12329,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
               currentPrompt,
               hasCurrentPrompt: hasExplicitCurrentPrompt,
             })
-          : message,
+          : usePersistedHandoff ? currentPrompt : message,
       );
    // Resume-capable adapters continue their own upstream session so they
     // keep working memory across turns. Decide once per run; reuse for the
@@ -11915,6 +12513,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     });
     publishNativeSessionRecoveryMetadata();
     const agentResumePromptPolicy = resolveAgentResumePromptPolicy(agentResumeCtx);
+    let handoffMessage: string | null = null;
+    if (usePersistedHandoff && run.conversationId && agentResumePromptPolicy.requiresFullTranscript) {
+      // Native continuation already carries its context. Read and frame the
+      // stored turns only on a fresh attempt, including after a stale resume.
+      const history = listMessages(db, run.conversationId);
+      const assistantIndex = history.findIndex(turn => turn.id === run.assistantMessageId);
+      const priorTurns = assistantIndex >= 0 ? history.slice(0, assistantIndex) : history;
+      const userId = chatBody.userMessageId ?? priorTurns.findLast(turn => turn.role === 'user')?.id ?? null;
+      handoffMessage = buildConversationHandoff(priorTurns, userId, currentPrompt).message;
+    }
     const userRequestPrompt = isOdNextRequestStage
       ? resolveOdNextRequestUserPrompt({
           message,
@@ -11922,7 +12530,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           hasCurrentPrompt: hasExplicitCurrentPrompt,
         })
       : composeChatUserRequestForAgent(
-          message,
+          handoffMessage ?? message,
           currentPrompt,
           // Only trim to the latest turn when we are actually resuming an
           // existing session. A create turn still sends the full transcript so
@@ -12035,6 +12643,21 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       transportSourceImages,
       amrStagedImages,
     );
+    const byokImagePaths = byokOpenCodeProvider?.supportsImageInput
+      ? [...new Set([
+          ...resolveByokImageAttachments(
+            odNextTaskInputSnapshot?.projectionDir ?? cwd,
+            odNextTaskInputSnapshot?.attachmentPaths ?? safeAttachments,
+          ),
+          ...resolveByokImageAttachments(odNextTaskInputSnapshot?.projectionDir ?? UPLOAD_DIR, promptImagePaths),
+        ])]
+      : [];
+    const visionCheckpoint = !strategyTaskAtStart && byokImagePaths.length > 0
+      ? `.hidesign-vision-${run.id}.md`
+      : undefined;
+    const visionOriginalRequest = visionCheckpoint && typeof currentPrompt === 'string'
+      ? currentPrompt.trim()
+      : undefined;
     const acpPromptImagePaths = odNextTaskInputSnapshot
       ? excludeAcpImagePathsAlreadyDeliveredAsResources(
           promptImagePaths,
@@ -12055,6 +12678,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           odNextTaskInputSnapshot?.requestInputText ?? '',
         ].filter(Boolean).join('\n\n---\n\n')
       : '';
+    const requestWithProcessContext = taskProcessEnabled
+      ? `${userRequestPrompt}\n\n${taskProcessRuntimeFact(cwd, run.id)}`
+      : userRequestPrompt;
     const composedResult = strategyTaskAtStart
       ? {
           composedPrompt: persistedStrategyFinalText!,
@@ -12072,10 +12698,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       titleGenerationDirective: titleGenerationPrompt,
       clientSystemPrompt: includeStableForPayload && !nativePromptCore ? systemPrompt : '',
      cwdReference: cwdHint,
-      linkedDirectoryReferences: linkedDirsHint,
+      linkedDirectoryReferences,
       echoGuard: agentEchoGuard,
-      requestOrStageText: userRequestPrompt,
-      projectAttachmentReferences: attachmentHint,
+      requestOrStageText: requestWithProcessContext,
+      projectAttachmentReferences: visionCheckpoint
+        ? [attachmentHint, formatOpenCodeVisionBatchingHint(visionCheckpoint, openCodeVisionResultDraftName(run.id))].filter(Boolean).join('\n\n')
+        : attachmentHint,
       commentAttachmentReferences: commentHint,
       imageReferences: promptImagePaths.map((p) => `@${p}`).join(' '),
       strategyInputStage: strategyTaskAtStart?.inputStage ?? null,
@@ -12084,6 +12712,13 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       composedPrompt: composed,
       clientInstructionPrompt,
     } = composedResult;
+    if (handoffMessage !== null) {
+      const cliModel = byokOpenCodeProvider ? null : findKnownModel(def, safeModel, requestedLiveModelScope);
+      const limits = byokOpenCodeProvider?.limits
+        ?? resolveModelTokenLimits(cliModel?.contextWindow, cliModel?.maxOutputTokens);
+      const budgetError = conversationHandoffBudgetError(composed, limits);
+      if (budgetError) return failRun('AGENT_PROMPT_TOO_LARGE', budgetError);
+    }
     if (strategyTaskAtStart?.inputStage === 'request') {
       assertOdNextSemanticRequestFactProducerCoverage('request', {
         prior_transcript: typeof priorTranscript === 'string' ? priorTranscript : '',
@@ -12125,7 +12760,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             { kind: 'browserUsePromptGuard', content: browserUsePromptGuard },
            { kind: 'clientSystemPrompt', content: clientInstructionPrompt },
            { kind: 'echoGuard', content: echoGuard },
-           { kind: 'userRequest', content: userRequestPrompt },
+           { kind: 'userRequest', content: requestWithProcessContext },
             { kind: 'skillPrompt', content: promptTelemetryParts?.skillPrompt },
             {
               kind: 'designSystemPrompt',
@@ -12307,6 +12942,85 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       persistRunEventToAssistantMessage(db, run, event, data);
       design.runs.emit(run, event, data);
     };
+    if (byokOpenCodeProvider?.supportsImageInput
+      && byokProvider.protocol === 'openai'
+      && byokProvider.baseUrl?.trim().replace(/\/+$/, '') === LANZ_OPENAI_BASE_URL
+      && byokProvider.apiKey && model === LANZ_DEFAULT_MODEL
+      && !strategyTaskAtStart && !pendingNativeSessionContinue
+      && runSessionMode !== 'plan' && !effectiveRunSkillId
+      && byokImagePaths.length === 1 && safeAttachments.length <= 1 && safeCommentAttachments.length === 0
+      && run.projectId && run.statePath && typeof currentPrompt === 'string' && isPlainImageExtraction(currentPrompt)) {
+      const abort = new AbortController();
+      const finalize = run.onFinalize;
+      const abortOnFinalize = () => {
+        abort.abort();
+        finalize?.();
+      };
+      run.onFinalize = abortOnFinalize;
+      const chinese = /[\p{Script=Han}]/u.test(currentPrompt);
+      const startExtraction = () => {
+        if (run.status === 'running') return;
+        run.status = 'running';
+        run.updatedAt = Date.now();
+        send('start', { runId: run.id, agentId, bin: 'Lanz', model, projectId: run.projectId });
+      };
+      try {
+        const result = await extractLanzLongImage({
+          imagePath: byokImagePaths[0]!,
+          goal: currentPrompt,
+          apiKey: byokProvider.apiKey,
+          maxOutputTokens: byokOpenCodeProvider.limits.output,
+          checkpointPath: path.join(path.dirname(run.statePath), 'vision-extraction.json'),
+          signal: abort.signal,
+          onRequest: (trace) => send('diagnostic', { type: 'vision_extraction_request', ...trace }),
+          onProgress: (rowsRead, totalRows, itemCount) => {
+            startExtraction();
+            send('diagnostic', { type: 'vision_extraction_progress', rowsRead, totalRows, itemCount });
+          },
+        });
+        if (abort.signal.aborted) return;
+        if (result) {
+          startExtraction();
+          send('diagnostic', { type: 'vision_extraction_coverage', strategy: result.strategy,
+            sections: result.sections.length, items: result.items.length, verifiedLinks: result.links.length, missing: result.missing.length });
+          if (result.items.length || result.sections.length) {
+            const file = await writeProjectFile(PROJECTS_DIR, run.projectId, `image-extraction-${run.id}.md`,
+              renderLanzVisionResult(result, chinese), { overwrite: false }, projectRecord?.metadata);
+            visionResultPath = file.path || file.name;
+            if (abort.signal.aborted) return;
+            const title = chinese ? '查看整理结果' : 'View the extracted information';
+            const summary = result.issue
+              ? chinese ? '已整理可读取的内容，尚待核对的部分已在文档中标出。' : 'The document includes the readable content and marks what remains unverified.'
+              : chinese ? '已按图片内容整理成文档。' : 'The information from the image is available in the document.';
+            const unreadable = result.unreadableFields
+              ? chinese ? '原图缺失或无法辨认的内容已在表中标出。'
+                : ' Absent or unreadable text is marked in the table.'
+              : '';
+            send('agent', { type: 'text_delta', delta: `${summary}${unreadable}\n\n[${title}](${visionResultPath})` });
+          }
+          if (result.issue) {
+            const [code, warning] = result.issue === 'request_size'
+              ? ['PAYLOAD_TOO_LARGE', chinese ? '图片请求体超过提供商上限。' : 'The image request body exceeds the provider limit.']
+              : result.issue === 'context_size'
+                ? ['AGENT_PROMPT_TOO_LARGE', chinese ? '图片请求超过模型上下文窗口。' : 'The image request exceeds the model context window.']
+                : ['AGENT_EXECUTION_FAILED', result.issue === 'output_limit'
+                  ? chinese ? '模型达到输出上限，图片内容未能完整整理。' : 'The model reached its output limit before it finished extracting the image.'
+                  : chinese ? '模型未能返回完整的图片整理结果。' : 'The model did not return a complete extraction result.'];
+            send('error', createSseErrorPayload(code, warning, { retryable: false }));
+            return finishRun('failed', 1, null);
+          }
+          return finishRun('succeeded', 0, null);
+        }
+      } catch {
+        if (abort.signal.aborted) return;
+        send('error', createSseErrorPayload('AGENT_EXECUTION_FAILED',
+          chinese ? '图片提取未完成，无法保存当前批次或成果物。' : 'Image extraction could not save the current batch or result.',
+          { retryable: false }));
+        return finishRun('failed', 1, null);
+      } finally {
+        if (run.onFinalize === abortOnFinalize) run.onFinalize = finalize;
+      }
+    }
     const retryAnalyticsBase = (decision, failure, errorCode) => {
       const runProjectKind = resolveRunProjectKindForAnalytics({
         hintProjectKind: null,
@@ -12576,9 +13290,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         terminalTrigger: run.terminalTrigger ?? null,
         events: run.events,
       });
+      const sizeFailure = failure?.failure_category;
       if (
         result === 'failed' &&
-        failure?.failure_category === 'prompt_too_large' &&
+        (sizeFailure === 'prompt_too_large' || sizeFailure === 'request_too_large') &&
         def.resumesSessionViaAcpLoad === true &&
         agentResumeCtx.isResuming &&
         agentResumeCtx.resumeSessionId &&
@@ -12586,9 +13301,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       ) {
         clearAgentSession(db, run.conversationId, def.id);
         design.runs.emit(run, 'diagnostic', {
-          type: 'agent_session_cleared_after_prompt_too_large',
+          type: `agent_session_cleared_after_${sizeFailure}`,
           agent_id: def.id,
-          reason: 'prompt_too_large',
+          reason: sizeFailure,
           previous_session_id: agentResumeCtx.resumeSessionId,
           stale_session_cleared: true,
         });
@@ -13357,7 +14072,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         traceCodexResumeStart('after_runtime_capabilities');
         args = def.buildArgs(
           composed,
-          promptImagePaths,
+          byokOpenCodeProvider ? byokImagePaths : promptImagePaths,
           extraAllowedDirs,
           agentOptions,
           {
@@ -13724,6 +14439,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (
         type !== 'text_delta' &&
         type !== 'thinking_delta' &&
+        type !== 'context_compaction' &&
         type !== 'tool_use' &&
         type !== 'tool_result' &&
         type !== 'artifact' &&
@@ -13895,6 +14611,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       daemonUrl,
       projectDir: cwd,
       projectId: typeof projectId === 'string' ? projectId : null,
+      runId: taskProcessEnabled ? run.id : null,
     });
     await registerArtifactBaselineBeforeAgentStart();
     if (run.cancelRequested || design.runs.isTerminal(run.status)) {
@@ -14029,6 +14746,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         // unique environment variables. Those names are not part of Codex's
         // shell allowlist; only the matching MCP subprocess inherits each one.
         ...codexExternalMcpBridgeInjection.env,
+        // Every physical Run supplies its own identity, including resumed Skill workflows.
+        OD_DEVTOOLS_CONTEXT: JSON.stringify({ task: projectId, conversation: run.conversationId, runId: run.id,
+          daemonUrl,
+          ...chatBody.developmentWorkspaceContext }),
         // Daemon-owned resolver for task-input: references. Keep this last so
         // configured/BYOK/runtime env cannot redirect the Agent from the
         // verified Run projection back to mutable or canonical bytes.
@@ -14038,6 +14759,40 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }, agentLaunch);
       if (def.id === 'codex') {
         env.GIT_CEILING_DIRECTORIES = path.dirname(effectiveCwd);
+      }
+      if ((def.id === 'opencode' || def.id === 'byok-opencode') &&
+        !run.cancelRequested && !design.runs.isTerminal(run.status)) {
+        try {
+          const dispose = configureOpenCodeCompactionPlugin(RUNTIME_DATA_DIR, env, visionCheckpoint, visionOriginalRequest, taskProcessEnabled
+            ? { taskDirectory: effectiveCwd, currentUserRequest: message,
+              processContext: `${taskProcessPrompt()}\n${taskProcessRuntimeFact(effectiveCwd, run.id)}`,
+              ...(activeSkillDirs.length > 0 ? { staticOrigins: STATIC_WEB_RESOURCE_ORIGINS } : {}) } : undefined);
+          const finalize = run.onFinalize;
+          run.onFinalize = () => {
+            try {
+              finalize?.();
+            } finally {
+              try { dispose(); } catch { /* Optional observer cleanup. */ }
+            }
+          };
+        } catch (error) {
+          if (taskProcessEnabled) throw error;
+          // A launch without the optional observer still streams normal text.
+        }
+      }
+      if ((windowsOpenCodeProject || (taskProcessEnabled && (def.id === 'opencode' || def.id === 'byok-opencode')))
+        && !run.cancelRequested && !design.runs.isTerminal(run.status)) {
+        const removeProjectTemp = configureOpenCodeProjectTemp(effectiveCwd, env);
+        const finalize = run.onFinalize;
+        run.onFinalize = () => {
+          try {
+            finalize?.();
+          } finally {
+            void removeProjectTemp().catch((error) => {
+              console.warn('[opencode] could not clean the run temporary directory:', error);
+            });
+          }
+        };
       }
       spawnedAgentEnv = env;
       lifecycle.mark('launch_preflight_end');
@@ -14212,6 +14967,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       // The raw secret never enters the persisted run body; it is held only by
       // this run closure while the child is alive.
       const memoryChatProvider: {
+        connectionId?: string;
         provider?: string;
         apiKey?: string;
         baseUrl?: string;
@@ -14220,6 +14976,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         requiresApiKey?: boolean;
       } | null = byokProvider
         ? {
+            connectionId: chatBody.executionSelection?.kind === 'api' ? chatBody.executionSelection.connectionId : undefined,
             provider: (byokProvider as { protocol?: string }).protocol ?? undefined,
             apiKey: (byokProvider as { apiKey?: string }).apiKey,
             baseUrl: (byokProvider as { baseUrl?: string }).baseUrl,
@@ -14445,6 +15202,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // plain streams (most other CLIs) we forward raw chunks unchanged so
     // the browser can append them to the assistant's text buffer.
     let agentStreamError = null;
+    let openCodeSizeErrorRecovered = false;
     // Preserve whether a latched error predates a later cancel request. The
     // close handler runs after cancel() has already flipped cancelRequested,
     // so consulting only the current flag loses the ordering of those events.
@@ -14666,6 +15424,64 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       scheduleForcedChildShutdown();
     }
 
+    let outputContainmentAbortFired = false;
+    function abortForProjectOutputContainment(violation: {
+      requestedPath: string;
+      resolvedPath: string;
+    }) {
+      if (outputContainmentAbortFired) return;
+      outputContainmentAbortFired = true;
+      send(
+        'error',
+        createSseErrorPayload(
+          PROJECT_OUTPUT_CONTAINMENT_VIOLATION,
+          `Run terminated: deliverable path \`${violation.requestedPath}\` is outside ` +
+            'the managed task repository root. Write project outputs directly in ' +
+            'the task repository root or one of its subdirectories.',
+          { retryable: true },
+        ),
+      );
+      if (acpSession?.abort) {
+        try {
+          acpSession.abort();
+        } catch {
+          // ignore — best-effort
+        }
+      }
+      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
+      scheduleForcedChildShutdown();
+    }
+
+    let destructiveProjectCommandAbortFired = false;
+    function abortForDestructiveProjectCommand(violation: {
+      requestedCommand: string;
+      matchedOperation: string;
+    }) {
+      if (destructiveProjectCommandAbortFired) return;
+      destructiveProjectCommandAbortFired = true;
+      send(
+        'error',
+        createSseErrorPayload(
+          PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
+          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ` +
+            'Use git add, git commit, and git push only; do not clean, discard, or reset task output.',
+          {
+            details: { command: violation.requestedCommand },
+            retryable: true,
+          },
+        ),
+      );
+      if (acpSession?.abort) {
+        try {
+          acpSession.abort();
+        } catch {
+          // ignore — best-effort
+        }
+      }
+      if (child && !child.killed) design.runs.signalChild(run, 'SIGTERM');
+      scheduleForcedChildShutdown();
+    }
+
     // Feed a normalized agent event into the loop guard and act on a verdict.
     // Safe to call for every event; non-tool events are ignored. Emit the
     // `tool_loop` warning to the UI/CLI, and on a halt verdict tear the run
@@ -14697,6 +15513,20 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // follows the result that triggered it in the stream. (PR #3375 review:
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
+      const destructiveCommandViolation = projectOutputContainmentRoot
+        ? findProjectOutputDestructiveCommandViolation(ev)
+        : null;
+      if (destructiveCommandViolation) {
+        abortForDestructiveProjectCommand(destructiveCommandViolation);
+        return;
+      }
+      const containmentViolation = projectOutputContainmentRoot
+        ? findProjectOutputContainmentViolation(ev, projectOutputContainmentRoot, effectiveCwd)
+        : null;
+      if (containmentViolation) {
+        abortForProjectOutputContainment(containmentViolation);
+        return;
+      }
       // Fold work-completeness signals (TodoWrite snapshot / truncation) off the
       // stream BEFORE the send, so run.lastTodoSnapshot / run.truncatedMidTurn are
       // set by the time finish() derives run.endedWithUnfinishedWork (#1247/#1060).
@@ -14704,6 +15534,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       noteFirstOutputEvent(ev);
       send('agent', ev);
       observeToolEventForLoop(ev);
+      if (ev?.type === 'tool_result' && projectOutputContainmentRoot && projectRecord) {
+        // The project file API stages its own writes; this covers tools that
+        // create deliverables directly in the managed output directory.
+        void stageProjectGitWorktreeOutput(
+          PROJECTS_DIR,
+          projectRecord.id,
+          projectRecord.metadata,
+        );
+      }
     }
 
     const sendAgentEvent = (ev) => {
@@ -15276,6 +16115,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         sendAgentEvent,
         def.id === 'opencode'
           ? {
+              deferOpenCodeSizeErrors: true,
               openCodeChildEvidence: {
                 cliVersion:
                   run.preflightAgentCliVersion
@@ -15288,14 +16128,15 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
                 }),
               },
             }
-          : {},
+          : { deferOpenCodeSizeErrors: def.id === 'byok-opencode' },
       );
       jsonEventStreamHandler = handler;
       child.stdout.on('data', (chunk) => handler.feed(chunk));
       child.on('close', (code, signal) => {
         handler.flush();
+        openCodeSizeErrorRecovered = handler.finishOpenCodeTurn(code, signal, run.cancelRequested);
         publishRuntimeChildEvidenceCoverage(handler.childEvidenceCoverage(
-          code === 0 && signal === null && !run.cancelRequested && !agentStreamError,
+          (code === 0 || openCodeSizeErrorRecovered) && signal === null && !run.cancelRequested && !agentStreamError,
         ));
       });
     } else if (def.id === 'antigravity') {
@@ -15392,6 +16233,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     });
     child.on('close', async (code, signal) => {
       try {
+      if (openCodeSizeErrorRecovered && !agentStreamError) code = 0;
       clearInactivityWatchdog();
       clearFirstOutputWatchdog();
       clearForcedChildShutdown();
@@ -15630,7 +16472,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         markRpcCloseReason('empty_output');
         send('error', createSseErrorPayload(
           'AGENT_EXECUTION_FAILED',
-          'Agent completed without producing any output. The model or provider may have returned an empty response. Check the agent logs for upstream errors, then try re-authenticating the agent, checking quota, or switching models.',
+          'Agent completed without producing any output. Check the agent logs, then retry.',
           { retryable: true },
         ));
         return finishWithRetryDecision('failed', code, signal);
@@ -16053,6 +16895,35 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           }
         }
         try {
+          if (visionCheckpoint && run.projectId && !run.cancelRequested) {
+            const chineseReply = typeof locale === 'string' && locale.startsWith('zh');
+            try {
+              const result = await publishOpenCodeVisionResult({
+                projectsRoot: PROJECTS_DIR,
+                projectId: run.projectId,
+                metadata: projectRecord?.metadata,
+                runId: run.id,
+                startedAt: run.createdAt,
+                inputPaths: safeAttachments,
+                canPublish: () => attemptStillOwnsRun() && !run.cancelRequested,
+              });
+              if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+              if (result) {
+                visionResultPath = result.path || result.name;
+                const title = chineseReply ? '图片提取结果' : 'Image extraction result';
+                send('agent', { type: 'text_delta', delta: `\n\n[${title}](${visionResultPath})` });
+              }
+            } catch (error) {
+              if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+              console.warn('[opencode] could not publish the image extraction result:', error);
+              send('error', createSseErrorPayload(
+                'VISION_RESULT_PERSIST_FAILED',
+                chineseReply ? '图片提取结果未能发布到成果物。' : 'Could not publish the image extraction result.',
+              ));
+              finishStrategyAwarePhysicalRun('failed', 1, signal);
+              return;
+            }
+          }
           await snapshotAiHtmlVersionsBeforeSuccess();
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -16517,19 +17388,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       startedAt: now,
     });
 
+    let templatePrompt = renderOrbitTemplateSystemPrompt(template);
     if (template?.dir) {
       const cwd = await ensureProject(PROJECTS_DIR, projectId);
-      const result = await stageActiveSkill(
-        cwd,
-        skillCwdAliasSegment(template.dir),
-        template.dir,
-        (msg) => console.warn(msg),
-      );
-      if (!result.staged) {
-        console.warn(
-          `[od] orbit template skill-stage skipped: ${result.reason ?? 'unknown reason'}; falling back to prompt-embedded instructions`,
-        );
-      }
+      await withTaskDependencyLock(cwd, async () => {
+        const task = getProject(db, projectId)!;
+        const binding = await stageTaskSkillDependency({ cwd, folderName: skillCwdAliasSegment(template.dir), sourceDir: template.dir, dependencies: task.metadata?.runtimeDependencies ?? [] });
+        templatePrompt = templatePrompt.replaceAll(`.od-skills/${skillCwdAliasSegment(template.dir)}/`, `${binding.root}/`);
+        const current = getProject(db, projectId)!;
+        const dependencies = current.metadata?.runtimeDependencies ?? [];
+        if (!dependencies.some((item) => item.id === binding.id)) updateProject(db, projectId, { metadata: { ...current.metadata, runtimeDependencies: [...dependencies, binding] } });
+      });
     }
 
     const modelPrefs = appConfig.agentModels?.[agentId] ?? {};
@@ -16546,7 +17415,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       serviceTier: modelPrefs.serviceTier ?? null,
       message: prompt,
       systemPrompt: [
-        renderOrbitTemplateSystemPrompt(template),
+        templatePrompt,
         systemPrompt,
         'You are Orbit, an autonomous activity-summary agent inside HiDesign.',
         'You must discover connectors and connector tools yourself through the OD CLI; the daemon has not chosen tools for you.',
@@ -17201,10 +18070,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       if (daemonShutdownStarted) return;
       daemonShutdownStarted = true;
       daemonShuttingDown = true;
+      await shutdownApplicationBuilds(PROJECTS_DIR);
       clearTerminalTelemetryFallbackTimers();
       await design.runs.shutdownActive({ graceMs: resolveChatRunShutdownGraceMs() });
       shutdownCodexAppServers();
       await terminalService.shutdownActive();
+      await developerTools.shutdown();
       await browserSessionService.shutdownActive();
       await design.analytics.shutdown();
     };

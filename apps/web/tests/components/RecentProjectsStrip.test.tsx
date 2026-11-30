@@ -353,7 +353,7 @@ describe('RecentProjectsStrip', () => {
       ),
     ).toEqual(['opened-most-recently', 'opened-earlier']);
 
-    const sortTrigger = screen.getByRole('button', { name: 'Sort projects' });
+    const sortTrigger = screen.getByRole('button', { name: 'Sort tasks' });
     fireEvent.click(sortTrigger);
     expect(screen.getByRole('button', { name: 'Recently viewed' }).className).toContain('is-active');
     expect(sortTrigger.getAttribute('aria-expanded')).toBe('true');
@@ -549,14 +549,9 @@ describe('RecentProjectsStrip', () => {
       expect(owner?.getAttribute('title')).toBe('林晓');
       expect(owner?.querySelector('img')?.getAttribute('src')).toBe('https://example.com/lin-xiao.png');
     });
-
-    const badges = container.querySelectorAll('.recent-projects__card-badge');
-    expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Team');
-    expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 
-  it('shows Team badge and the other member name for non-self HDW team-series cards', async () => {
+  it('shows the other member name for non-self HDW team-series cards', async () => {
     Object.assign(recentWorkspaceState.context, {
       displayName: '林晓',
     });
@@ -579,11 +574,6 @@ describe('RecentProjectsStrip', () => {
       const owner = container.querySelector<HTMLElement>('.recent-projects__card-owner');
       expect(owner?.querySelector('.recent-projects__card-owner-name')?.textContent).toBe('Ally');
     });
-
-    const badges = container.querySelectorAll('.recent-projects__card-badge');
-    expect(badges.length).toBeGreaterThan(0);
-    expect(badges[0]?.textContent).toContain('Team');
-    expect(badges[0]?.classList.contains('recent-projects__card-badge--always')).toBe(true);
   });
 
   it('refreshes only the card named by team-project-content-ready', async () => {
@@ -1395,7 +1385,7 @@ describe('recvq5fpqrXzV1 — per-card move-to-team menu item', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
 
-    expect((screen.getByRole('menuitem', { name: 'Move project' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('menuitem', { name: 'Move task' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('shows the move item when collaboration is available', () => {
@@ -1411,16 +1401,14 @@ describe('recvq5fpqrXzV1 — per-card move-to-team menu item', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
 
-    expect(screen.getByRole('menuitem', { name: 'Move project' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Move task' })).toBeTruthy();
   });
 });
 
 describe('recvqabp2Uy23r — shared badge grid overlay vs list inline', () => {
   // The badge has two renderings (see recent-projects.css): a floating
-  // hover-revealed overlay inside the thumb (grid) and an always-visible
-  // inline pill next to the name (list, whose 128x52 thumb has no room for
-  // the overlay). Both must actually be wired to the shared card — a
-  // shared project rendering neither is exactly this bug.
+  // hover-revealed overlay inside the thumbnail in grid view and a
+  // hover-revealed pill next to the name in list view.
   it('renders the shared badge as a thumb overlay in grid view', () => {
     render(
       <RecentProjectsStrip
@@ -1517,10 +1505,10 @@ describe('recvqaRqM0dv2x — per-card Duplicate menu item', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }));
-    expect(screen.queryByText('Project copied successfully')).toBeNull();
+    expect(screen.queryByText('Task copied successfully')).toBeNull();
     rerender(<ToastProvider>{null}</ToastProvider>);
     await act(async () => complete());
-    expect(screen.getByRole('status').textContent).toContain('Project copied successfully');
+    expect(screen.getByRole('status').textContent).toContain('Task copied successfully');
   });
 
   it('reports a failed copy globally with actionable feedback', async () => {
@@ -1586,7 +1574,7 @@ describe('recvqaRqM0dv2x — per-card Duplicate menu item', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
 
     expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeTruthy();
-    expect(screen.queryByRole('menuitem', { name: 'Copy project to' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Copy task to' })).toBeNull();
   });
 });
 
@@ -1613,7 +1601,7 @@ describe('team-shared project with unresolved owner identity', () => {
 
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull();
-    expect(screen.queryByRole('menuitem', { name: 'Move project' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Move task' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Delete' })).toBeNull();
     expect(onRename).not.toHaveBeenCalled();
     expect(onDelete).not.toHaveBeenCalled();
