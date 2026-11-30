@@ -85,7 +85,7 @@ export function WorkbenchCampaignBadge({
       data-testid="deepseek-campaign-pricing-badge"
     >
       <span>{t('campaign.deepseekV4Flash.workbenchBadge')}</span>
-      <Icon name="arrow-right" size={13} />
+      <Icon name="arrow-right" size={14} />
     </button>
   );
 }

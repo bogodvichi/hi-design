@@ -222,7 +222,7 @@ export function AmrAccountControl({
           data-tooltip-placement={iconOnlySignOut ? 'bottom' : undefined}
         >
           {iconOnlySignOut ? (
-            <Icon name="log-out" size={15} strokeWidth={1.8} />
+            <Icon name="log-out" size={16} strokeWidth={1.8} />
           ) : (
             signOutLabel
           )}
@@ -246,7 +246,7 @@ export function AmrAccountControl({
           disabled={signInDisabled}
           onClick={onSignIn}
         >
-          {signInIcon ? <Icon name={signInIcon} size={15} aria-hidden /> : null}
+          {signInIcon ? <Icon name={signInIcon} size={16} aria-hidden /> : null}
           {signInLabel ?? t('settings.amrSignIn')}
         </button>
       ) : null}

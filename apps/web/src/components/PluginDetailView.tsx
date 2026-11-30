@@ -252,7 +252,7 @@ export function PluginDetailView(props: Props) {
       <section className="plugin-marketplace plugin-suite-detail" data-testid="plugin-detail">
         <header className="plugin-suite-detail__topbar">
           <Button variant="ghost" className="plugin-suite-detail__back" onClick={onBack}>
-            <Icon name="arrow-left" size={15} />
+            <Icon name="arrow-left" size={16} />
             {t('pluginDetail.backToList')}
           </Button>
         </header>
@@ -324,7 +324,7 @@ export function PluginDetailView(props: Props) {
     >
       <header className="plugin-suite-detail__topbar">
         <Button variant="ghost" className="plugin-suite-detail__back" onClick={onBack}>
-          <Icon name="arrow-left" size={15} />
+          <Icon name="arrow-left" size={16} />
           {t('pluginDetail.backToList')}
         </Button>
       </header>

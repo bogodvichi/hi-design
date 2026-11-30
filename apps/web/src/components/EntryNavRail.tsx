@@ -1043,7 +1043,7 @@ export function EntryTopRightCluster({
                         onOpenSettings?.();
                       }}
                     >
-                      <Icon name="settings" size={15} /> {t('entry.accountSettings')}
+                      <Icon name="settings" size={16} /> {t('entry.accountSettings')}
                     </button>
                     {canOpenDeveloperTools ? (
                       <button
@@ -1058,7 +1058,7 @@ export function EntryTopRightCluster({
                           });
                         }}
                       >
-                        <Icon name="terminal" size={15} /> {t('entry.developerTools')}
+                        <Icon name="terminal" size={16} /> {t('entry.developerTools')}
                       </button>
                     ) : null}
                     {canForceReload ? (
@@ -1074,7 +1074,7 @@ export function EntryTopRightCluster({
                           });
                         }}
                       >
-                        <Icon name="refresh" size={15} /> {t('entry.forceReload')}
+                        <Icon name="refresh" size={16} /> {t('entry.forceReload')}
                       </button>
                     ) : null}
                     {/* The Discord/X/mail social row used to sit here (#5517).
@@ -1094,7 +1094,7 @@ export function EntryTopRightCluster({
                         setConfirmSignOut(true);
                       }}
                     >
-                      <Icon name="log-out" size={15} /> {t('entry.accountSignOut')}
+                      <Icon name="log-out" size={16} /> {t('entry.accountSignOut')}
                     </button>
                   </div>
                 </>
@@ -1275,7 +1275,7 @@ function RailSocialRow({
         data-testid="entry-nav-rail-discord"
         onClick={() => track('discord')}
       >
-        <Icon name="discord" size={15} />
+        <Icon name="discord" size={16} />
       </a>
       <a
         className="entry-nav-rail__social-btn"
@@ -1294,7 +1294,7 @@ function RailSocialRow({
         title={t('entry.mailAria')}
         onClick={() => track('email')}
       >
-        <Icon name="mail" size={15} />
+        <Icon name="mail" size={16} />
       </a>
     </div>
   );
@@ -1775,7 +1775,7 @@ export function EntryNavRail({
             aria-label={t('common.search')}
             data-testid="entry-nav-search"
           >
-            <Icon name="search" size={14} />
+            <Icon name="search" size={16} />
             <span className="entry-nav-rail__search-placeholder">{t('common.search')}</span>
             <span className="entry-nav-rail__search-kbd" aria-hidden>{isMacPlatform() ? '⌘K' : 'Ctrl+K'}</span>
           </button>
@@ -1791,7 +1791,7 @@ export function EntryNavRail({
               window.dispatchEvent(new CustomEvent(ENTRY_RAIL_TOGGLE_EVENT));
             }}
           >
-            <Icon name="panel-left" size={15} />
+            <Icon name="panel-left" size={16} />
           </button>
         </div>
 

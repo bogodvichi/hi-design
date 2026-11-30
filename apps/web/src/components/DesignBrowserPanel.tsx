@@ -2434,7 +2434,7 @@ export function DesignBrowserPanel({
             disabled={isBlank}
             onClick={() => (isLoading ? stopLoading() : reload(false))}
           >
-            <Icon name={isLoading ? 'close' : 'reload'} size={isLoading ? 16 : 15} />
+            <Icon name={isLoading ? 'close' : 'reload'} size={isLoading ? 16 : 16} />
           </IconTooltipButton>
         </div>
         <form className="db-address-form" onSubmit={handleAddressSubmit}>
@@ -2516,7 +2516,7 @@ export function DesignBrowserPanel({
               disabled={isBlank || screenshotSaving}
               onClick={takeScreenshot}
             >
-              <RemixIcon name="screenshot-2-line" size={15} />
+              <RemixIcon name="screenshot-2-line" size={16} />
             </IconTooltipButton>
           ) : null}
           <IconTooltipButton
@@ -2529,7 +2529,7 @@ export function DesignBrowserPanel({
               setSuggestionsOpen(false);
             }}
           >
-            <Icon name="lightbulb" size={15} />
+            <Icon name="lightbulb" size={16} />
           </IconTooltipButton>
           {browserUseOpen ? (
             <BrowserUseMenu onPick={requestBrowserUsePrompt} />
@@ -2540,7 +2540,7 @@ export function DesignBrowserPanel({
             disabled={isBlank || briefSaving}
             onClick={savePageBrief}
           >
-            <Icon name="file-code" size={15} />
+            <Icon name="file-code" size={16} />
           </IconTooltipButton>
           <IconTooltipButton
             label={t('designBrowser.menu')}
@@ -2762,7 +2762,7 @@ function BrowserUseMenu({
         <small>{t('browserUse.summary', { count: BROWSER_USE_ACTION_TOTAL })}</small>
       </div>
       <label className="db-browser-use-search">
-        <Icon name="search" size={13} />
+        <Icon name="search" size={14} />
         <input
           type="search"
           value={query}
@@ -2787,7 +2787,7 @@ function BrowserUseMenu({
                 className="db-browser-use-action"
                 onClick={() => onPick(action)}
               >
-                <Icon name="sparkles" size={13} />
+                <Icon name="sparkles" size={14} />
                 <span className="db-browser-use-action-copy">
                   <span>{action.label}</span>
                   <small>{t(browserUseActionOutputKey(action))}</small>
@@ -3331,7 +3331,7 @@ function DesignBrowserStart({
         </div>
         <div className="db-reference-search">
           <span className="db-reference-search-icon" aria-hidden>
-            <Icon name="search" size={13} />
+            <Icon name="search" size={14} />
           </span>
           <input
             ref={searchRef}
@@ -3416,7 +3416,7 @@ function DesignBrowserStart({
                     <p>{localizedReferenceSiteDetail(site, t)}</p>
                     <div className="db-reference-actions">
                       <button type="button" onClick={() => openSite(site)}>
-                        <Icon name="globe" size={13} />
+                        <Icon name="globe" size={14} />
                         {t('designBrowser.reference.open')}
                       </button>
                     </div>
@@ -3447,7 +3447,7 @@ function BrowserSiteIcon({
       {cleanUrl && !failed ? (
         <img alt="" src={cleanUrl} onError={() => setFailed(true)} />
       ) : (
-        <Icon name={fallback} size={13} />
+        <Icon name={fallback} size={14} />
       )}
     </span>
   );

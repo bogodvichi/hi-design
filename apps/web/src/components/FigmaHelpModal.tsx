@@ -40,7 +40,7 @@ export function FigmaHelpModal({ onClose }: { onClose: () => void }) {
             onClick={onClose}
             aria-label={t('common.close')}
           >
-            <Icon name="close" size={17} />
+            <Icon name="close" size={18} />
           </button>
         </header>
         <div data-dialog-part="body" className={styles.body}>

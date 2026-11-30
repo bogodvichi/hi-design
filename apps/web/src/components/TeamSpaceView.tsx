@@ -518,7 +518,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
                  aria-label={t('teamSpace.copyProjectNumber')}
                  title={t('teamSpace.copyProjectNumber')}
                >
-                 <Icon name="copy" size={13} aria-hidden />
+                 <Icon name="copy" size={14} aria-hidden />
                </button>
              </span>
            ) : null}

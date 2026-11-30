@@ -289,7 +289,7 @@ export function DeepSeekV4FlashCampaign({
           aria-label={t('campaign.deepseekV4Flash.closeAria')}
           onClick={closeModal}
         >
-          <Icon name="close" size={17} strokeWidth={1.8} />
+          <Icon name="close" size={18} strokeWidth={1.8} />
         </Button>
       </div>
       <div data-dialog-part="body" className={styles.dialogBody}>

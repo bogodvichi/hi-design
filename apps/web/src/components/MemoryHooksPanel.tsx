@@ -70,7 +70,7 @@ export function MemoryHooksPanel({
     <div className={styles.panel} data-testid="memory-hooks-panel">
       <div className={styles.head}>
         <span className={styles.headIcon} aria-hidden>
-          <Icon name="sliders" size={15} />
+          <Icon name="sliders" size={16} />
         </span>
         <div>
           <h4 className={styles.title}>{t('settings.memoryHooksTitle')}</h4>

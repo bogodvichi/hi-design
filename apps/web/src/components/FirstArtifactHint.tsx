@@ -143,7 +143,7 @@ export function FirstArtifactHint() {
         onClick={dismiss}
         aria-label={t('studio.firstArtifactHint.dismiss')}
       >
-        <Icon name="close" size={15} />
+        <Icon name="close" size={16} />
       </button>
     </motion.div>
   );

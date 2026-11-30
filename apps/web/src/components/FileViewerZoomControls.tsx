@@ -8,7 +8,7 @@ export function FileViewerZoomControls({ value, label, onChange }: { value: numb
   const [draft, setDraft] = useState<string | null>(null);
   const commit = (next: number) => { if (Number.isFinite(next)) onChange(Math.max(25, Math.min(200, next))); };
   return <div className={styles.zoomRow} role="group" aria-label={t('fileViewer.zoom')}>
-    <span className={styles.zoomLabel}><RemixIcon name="zoom-in-line" size={15} /><span>{t('fileViewer.zoom')}</span></span>
+    <span className={styles.zoomLabel}><RemixIcon name="zoom-in-line" size={16} /><span>{t('fileViewer.zoom')}</span></span>
     <div className={styles.zoomControls}>
       <div className={styles.zoomStepper}>
         <button type="button" aria-label={t('fileViewer.zoomOut')} disabled={value <= 25}

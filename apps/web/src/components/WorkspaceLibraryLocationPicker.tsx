@@ -82,7 +82,7 @@ export function WorkspaceLibraryLocationPicker({ items, value, disabled, onChang
       <TreeView label={t('workspaceLibrary.uploadLocation')} items={treeItems} value={value} expanded={expanded} onExpandedChange={next => { setExpanded(next); cancelEditing(); }}
         onSelect={selected => { onChange(selected); close(true); }} expandLabel={name => t('workspaceLibrary.expandFolder', { name })} collapseLabel={name => t('workspaceLibrary.collapseFolder', { name })}
         renderIcon={() => <Icon name="folder" size={16} />} autoFocus
-        renderActions={item => <Button size="icon" variant="ghost" className={styles.rowAction} aria-label={t('workspaceLibrary.newFolderIn', { name: path(item.id) })} title={t('workspaceLibrary.newFolderIn', { name: path(item.id) })} onClick={() => startCreate(item.id)}><Icon name="plus" size={15} /></Button>}
+        renderActions={item => <Button size="icon" variant="ghost" className={styles.rowAction} aria-label={t('workspaceLibrary.newFolderIn', { name: path(item.id) })} title={t('workspaceLibrary.newFolderIn', { name: path(item.id) })} onClick={() => startCreate(item.id)}><Icon name="plus" size={16} /></Button>}
         renderChild={item => editing?.parentId === item.id ? <div className={styles.editor}>
           <div className={styles.editorRow}><Input autoFocus aria-label={t('workspaceLibrary.folderName')} placeholder={t('workspaceLibrary.folderName')} maxLength={200} value={editing.name}
             onChange={event => setEditing({ ...editing, name: event.target.value, error: '' })} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); create(); } }} />

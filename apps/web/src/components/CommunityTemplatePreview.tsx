@@ -224,7 +224,7 @@ export function TemplatePreviewModal({
             <p data-dialog-part="description">{template.meta}</p>
           </div>
           <button type="button" aria-label={t('community.closePreview')} onClick={onClose}>
-            <Icon name="close" size={17} />
+            <Icon name="close" size={18} />
           </button>
         </header>
         <iframe

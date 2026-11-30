@@ -2610,7 +2610,7 @@ export function WorkspaceTabsBar({
                   style={{ left: ix, top: iy }}
                   title={homeHeroChipLabel(slot.chip.id, t)}
                 >
-                  <Icon name={slot.chip.icon} size={17} />
+                  <Icon name={slot.chip.icon} size={18} />
                 </span>
               );
             })}

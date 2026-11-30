@@ -191,7 +191,7 @@ export function PersonalResourceView({ kind }: { kind: ResourceKind }) {
             onClick={closeDialog}
             disabled={busy !== null}
           >
-            <Icon name="close" size={15} aria-hidden />
+            <Icon name="close" size={16} aria-hidden />
           </button>
         </header>
         <div data-dialog-part="body" className={styles.dialogBody}>
@@ -247,7 +247,7 @@ export function PersonalResourceView({ kind }: { kind: ResourceKind }) {
                 disabled={busy !== null}
                 onClick={() => folderInputRef.current?.click()}
               >
-                <Icon name="folder" size={15} aria-hidden />
+                <Icon name="folder" size={16} aria-hidden />
                 {folderFiles.length > 0
                   ? t('pluginsView.filesSelected', { count: folderFiles.length })
                   : t('pluginsView.chooseFolder')}
@@ -286,7 +286,7 @@ export function PersonalResourceView({ kind }: { kind: ResourceKind }) {
             className={sharedStyles.inviteBtn}
             onClick={kind === 'skill' ? openDialog : undefined}
           >
-            <Icon name="plus" size={15} aria-hidden />
+            <Icon name="plus" size={16} aria-hidden />
             <span>{t(config.addKey)}</span>
           </button>
 

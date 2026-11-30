@@ -127,7 +127,7 @@ export function IntegrationsView({
           </p>
         </div>
         <div className="integrations-view__badge" aria-hidden="true">
-          <Icon name="link" size={15} />
+          <Icon name="link" size={16} />
           <span>{t('integrations.agentReady')}</span>
         </div>
       </header>

@@ -253,7 +253,7 @@ function PublicationStatusFilter({ value, onChange }: {
           aria-haspopup="menu" aria-expanded={open}
           onClick={() => setOpen((current) => !current)}>
           {value === 'all' ? t('squareScope.publicationFilter') : options.find((option) => option.value === value)?.label}
-          <Icon name="chevron-down" size={13} aria-hidden />
+          <Icon name="chevron-down" size={14} aria-hidden />
         </button>
         {open ? (
           <div className={`recent-projects__filter-menu ${publishStyles.filterMenu}`} role="menu" aria-label={t('squareScope.publicationFilter')}>
@@ -699,7 +699,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
                       void handleRemix(entry);
                     }}
                   >
-                    <Icon name="copy" size={13} aria-hidden />
+                    <Icon name="copy" size={14} aria-hidden />
                     {isRemixing ? t('squareScope.remixing') : t('squareScope.remix')}
                   </button>
                   <button
@@ -710,7 +710,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
                       handleReference(entry);
                     }}
                   >
-                    <Icon name="link" size={13} aria-hidden />
+                    <Icon name="link" size={14} aria-hidden />
                     {t('squareScope.reference')}
                   </button>
                 </div>

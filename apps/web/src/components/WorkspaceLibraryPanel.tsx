@@ -190,20 +190,20 @@ function LibraryContents({ scope, workspaceId, context, account, headerActionsTa
     {loadError && <p role="alert">{t('workspaceLibrary.loadError')}</p>}
     {selection.length > 0 ? <div className={styles.bulkbar} role="toolbar" aria-label={t('workspaceLibrary.selected', { count: selection.length })}><strong>{t('workspaceLibrary.selected', { count: selection.length })}</strong><div className={styles.inlineActions}>
       {selectedTaskFiles && <Button variant="ghost" onClick={() => openAction({ kind: 'task', ids: selection })}><Icon name="chat-ai" size={16} />{t('workspaceLibrary.addToTask')}</Button>}
-      {canMoveSelection && <Button variant="ghost" onClick={() => openAction({ kind: 'move', ids: selection })}><Icon name="move" size={15} />{t('workspaceLibrary.move')}</Button>}
+      {canMoveSelection && <Button variant="ghost" onClick={() => openAction({ kind: 'move', ids: selection })}><Icon name="move" size={16} />{t('workspaceLibrary.move')}</Button>}
       {canDeleteSelection && <Button variant="ghost" className={styles.dangerText} onClick={() => openAction({ kind: 'delete', ids: selection })}>{t('workspaceLibrary.delete')}</Button>}
       <Button variant="ghost" onClick={() => setSelection([])}>{t('workspaceLibrary.clear')}</Button>
     </div></div> : null}
     {scopedItems.length > 0 || q || category !== 'all' ? <div className={styles.tableScroll}>
       <table className={styles.table}><colgroup><col className={styles.checkColumn} /><col /><col className={styles.typeColumn} /><col className={styles.personColumn} /><col className={styles.dateColumn} /><col className={styles.sizeColumn} /><col className={styles.actionsColumn} /></colgroup><thead><tr>
         <th className={styles.checkboxCell}><input ref={checkRef} type="checkbox" aria-label={t('workspaceLibrary.selectAll')} checked={allChecked} disabled={!visible.length} onChange={() => setSelection(allChecked ? [] : visible.map(item => item.id))} /></th>
-        <th aria-sort={sort.key === 'name' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('name')}>{t('workspaceLibrary.name')}<Icon name="arrow-down-up" size={13} /></button></th>
+        <th aria-sort={sort.key === 'name' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('name')}>{t('workspaceLibrary.name')}<Icon name="arrow-down-up" size={14} /></button></th>
         <th><button ref={filterTrigger} type="button" className={`${styles.typeFilter} ${category !== 'all' ? styles.filterActive : ''}`} aria-label={t('workspaceLibrary.typeFilter')} aria-haspopup="menu" aria-expanded={Boolean(filterMenu)} onClick={event => {
           if (filterMenu) { setFilterMenu(null); return; }
           const rect = event.currentTarget.getBoundingClientRect();
           setMenu(null);
           setFilterMenu({ left: Math.max(8, Math.min(rect.left, window.innerWidth - 168)), top: Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 270)) });
-        }}><span>{t('workspaceLibrary.type')}{category !== 'all' ? ` · ${t(`workspaceLibrary.${category}`)}` : ''}</span><Icon name="sliders" size={14} /></button></th><th>{t('workspaceLibrary.updatedBy')}</th><th aria-sort={sort.key === 'updatedAt' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('updatedAt')}>{t('workspaceLibrary.updatedAt')}<Icon name="arrow-down-up" size={13} /></button></th><th>{t('workspaceLibrary.size')}</th><th>{t('workspaceLibrary.operations')}</th>
+        }}><span>{t('workspaceLibrary.type')}{category !== 'all' ? ` · ${t(`workspaceLibrary.${category}`)}` : ''}</span><Icon name="sliders" size={14} /></button></th><th>{t('workspaceLibrary.updatedBy')}</th><th aria-sort={sort.key === 'updatedAt' ? sort.descending ? 'descending' : 'ascending' : 'none'}><button onClick={() => sortBy('updatedAt')}>{t('workspaceLibrary.updatedAt')}<Icon name="arrow-down-up" size={14} /></button></th><th>{t('workspaceLibrary.size')}</th><th>{t('workspaceLibrary.operations')}</th>
       </tr></thead><tbody>
         {rows.map(({ item, depth }) => fileRow(item, depth))}
         {rows.length === 0 && <tr className={styles.emptyRow}><td colSpan={7} className={styles.emptyCell}><PageEmptyState title={t('workspaceLibrary.noResults')} search /></td></tr>}

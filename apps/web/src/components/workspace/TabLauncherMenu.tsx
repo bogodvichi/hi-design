@@ -253,7 +253,7 @@ export function TabLauncherMenu({
                       className={styles.rowIcon}
                       aria-hidden
                     >
-                      <Icon name={action.iconName} size={15} />
+                      <Icon name={action.iconName} size={16} />
                     </span>
                     <span className={styles.rowBody}>
                       <span className={styles.rowName}>{t(action.labelKey)}</span>
@@ -283,7 +283,7 @@ export function TabLauncherMenu({
                       data-testid="tab-launcher-result"
                     >
                       <span className={styles.rowIcon} aria-hidden>
-                        <Icon name={kindIconName(file.kind)} size={15} />
+                        <Icon name={kindIconName(file.kind)} size={16} />
                       </span>
                       {/* Name only — the kind/size/mtime meta line was dropped
                           (dogfood 2026-07-27): the icon and extension already

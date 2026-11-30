@@ -48,7 +48,7 @@ export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, shar
   const close = () => { onOpenChange(false); onSubmenuChange(null); };
   const openWithEntry: ActionMenuEntry | null = openWith ? {
     id: 'open-with', label: t('fileViewer.openWith'),
-    icon: <RemixIcon name="external-link-line" size={15} />, submenu: openWith(close),
+    icon: <RemixIcon name="external-link-line" size={16} />, submenu: openWith(close),
   } : null;
   const hasExport = groups.some(group => group.some(entry => entry.id === 'export'));
   const menuGroups = openWithEntry

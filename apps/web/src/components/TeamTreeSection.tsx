@@ -463,7 +463,7 @@ function TeamNode({
                 >
                   <Icon
                     name={expanded ? 'chevron-down' : 'chevron-right'}
-                    size={12}
+                    size={16}
                   />
                 </button>
               )}
@@ -479,7 +479,7 @@ function TeamNode({
                  aria-label="add folder"
                  tabIndex={-1}
                >
-                 <Icon name="plus" size={13} />
+                 <Icon name="plus" size={16} />
                </button>
              ) : null}
               {canManageTeam ? (
@@ -490,7 +490,7 @@ function TeamNode({
                  aria-label="delete"
                  tabIndex={-1}
                >
-                 <Icon name="trash" size={13} />
+                 <Icon name="trash" size={16} />
                </button>
              ) : null}
            </span>
@@ -500,7 +500,7 @@ function TeamNode({
       {showCreateFolder ? (
         <div className={styles.folderList}>
           <div className={styles.folderRow}>
-            <Icon name="folder-filled" size={13} className={styles.folderIcon} />
+            <Icon name="folder" size={16} className={styles.folderIcon} />
             <input
               ref={createFolderInputRef}
               className={styles.editInput}
@@ -518,7 +518,7 @@ function TeamNode({
         <div className={styles.folderList} role="group">
           <div className={styles.skeletonRow} aria-hidden>
             <span className={styles.skeletonChevron} />
-            <Skeleton width={13} height={13} radius={4} />
+            <Skeleton width={16} height={16} radius={4} />
             <Skeleton width="40%" height={13} radius={6} />
           </div>
        </div>
@@ -536,7 +536,7 @@ function TeamNode({
                  key={folder.id}
                  className={`${styles.folderRow}${isActiveFolder ? ` ${styles.isActive}` : ''}`}
                >
-                 <Icon name="folder-filled" size={13} className={styles.folderIcon} />
+                 <Icon name="folder" size={16} className={styles.folderIcon} />
                  <input
                    ref={folderInputRef}
                    className={styles.editInput}
@@ -566,7 +566,7 @@ function TeamNode({
                  }
                }}
              >
-               <Icon name="folder-filled" size={13} className={styles.folderIcon} />
+               <Icon name="folder" size={16} className={styles.folderIcon} />
                <span className={styles.folderName}>{folder.name}</span>
                  {canManageFolders && folder.projectCount === 0 && folder.subfolderCount === 0 ? (
                  <span className={styles.actions}>
@@ -577,7 +577,7 @@ function TeamNode({
                       aria-label="delete"
                       tabIndex={-1}
                     >
-                      <Icon name="trash" size={13} />
+                      <Icon name="trash" size={16} />
                     </button>
                   </span>
                 ) : null}
@@ -715,7 +715,7 @@ export function TeamTreeSection({
           onClick={() => onCreateTeam?.()}
         >
           <span className="entry-nav-rail__btn-icon" aria-hidden>
-            <Icon name="plus" size={18} />
+            <Icon name="plus" size={16} />
           </span>
           <span className="entry-nav-rail__btn-label">{t('workspaceSwitcher.createProject')}</span>
         </button>
