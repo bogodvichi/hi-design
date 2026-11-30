@@ -19,10 +19,8 @@ describe('MoveToTeamConfirmDialog', () => {
 
     const workspaceLayer = screen.getByTestId('workspace-stacking-context');
     const dialog = screen.getByRole('alertdialog', { name: 'Move to project' });
-    const backdrop = dialog.parentElement;
-
     expect(workspaceLayer).not.toContainElement(dialog);
-    expect(backdrop?.parentElement).toBe(document.body);
-    expect(backdrop).not.toHaveClass('modal-backdrop--no-blur');
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog).toHaveAttribute('open');
   });
 });

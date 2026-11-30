@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 // Composed Home view — the top-down layout the entry view renders
 // when the left nav rail's "Home" tab is active.
 //
@@ -8,13 +9,6 @@
 // textarea can live centered in the hero.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 import type {
   ApplyResult,
   ChatSessionMode,
@@ -4062,80 +4056,59 @@ const handleMcpOpen = useCallback(() => {
         ) : null}
       </AnimatePresence>
       {pendingReplacement ? (
-        <Dialog
-          backdropClassName="home-hero-confirm__backdrop"
-          className="home-hero-confirm"
-          includeChromeClassName={false}
-          ariaLabelledBy="home-hero-confirm-title"
-        >
-          <DialogHeader>
-            <DialogTitle id="home-hero-confirm-title">{t('homeHero.confirmReplaceTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <p>{t('homeHero.confirmReplaceBody', { title: pendingReplacement.title })}</p>
-          </DialogBody>
-          <DialogFooter className="home-hero-confirm__actions">
-            <button
-              type="button"
-              className="home-hero-confirm__secondary"
-              onClick={() => {
-                trackPluginReplacementModalClick(analytics.track, {
+        <Modal
+          title={t('homeHero.confirmReplaceTitle')}
+          description={t('homeHero.confirmReplaceBody', { title: pendingReplacement.title })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('homeHero.confirmReplace')}
+          onCancel={() => {
+            trackPluginReplacementModalClick(analytics.track, {
+              page_name: 'home',
+              area: 'plugin_replacement_modal',
+              element: 'cancel',
+            });
+            setPendingReplacement(null);
+          }}
+          onConfirm={() => {
+            trackPluginReplacementModalClick(analytics.track, {
+              page_name: 'home',
+              area: 'plugin_replacement_modal',
+              element: 'replace',
+            });
+            const pluginBefore = pendingReplacement.pluginBefore;
+            const pluginAfter = pendingReplacement.pluginAfter;
+            const action = pendingReplacement.confirm;
+            setPendingReplacement(null);
+            // `action()` now returns a promise that resolves when
+            // the underlying plugin apply finishes (or rejects on
+            // failure). Emitting the result event off the promise
+            // settle is the only way to capture real success /
+            // failure — the synchronous path used to mark every
+            // attempt as a success and never observed the catch
+            // branch.
+            void (async () => {
+              try {
+                await action();
+                trackPluginReplacementResult(analytics.track, {
                   page_name: 'home',
-                  area: 'plugin_replacement_modal',
-                  element: 'cancel',
+                  area: 'plugin_replacement',
+                  plugin_before: pluginBefore ?? '',
+                  plugin_after: pluginAfter,
+                  result: 'success',
                 });
-                setPendingReplacement(null);
-              }}
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="button"
-              className="primary home-hero-confirm__primary"
-              onClick={() => {
-                trackPluginReplacementModalClick(analytics.track, {
+              } catch (err) {
+                trackPluginReplacementResult(analytics.track, {
                   page_name: 'home',
-                  area: 'plugin_replacement_modal',
-                  element: 'replace',
+                  area: 'plugin_replacement',
+                  plugin_before: pluginBefore ?? '',
+                  plugin_after: pluginAfter,
+                  result: 'failed',
+                  error_code: err instanceof Error ? err.message : String(err),
                 });
-                const pluginBefore = pendingReplacement.pluginBefore;
-                const pluginAfter = pendingReplacement.pluginAfter;
-                const action = pendingReplacement.confirm;
-                setPendingReplacement(null);
-                // `action()` now returns a promise that resolves when
-                // the underlying plugin apply finishes (or rejects on
-                // failure). Emitting the result event off the promise
-                // settle is the only way to capture real success /
-                // failure — the synchronous path used to mark every
-                // attempt as a success and never observed the catch
-                // branch.
-                void (async () => {
-                  try {
-                    await action();
-                    trackPluginReplacementResult(analytics.track, {
-                      page_name: 'home',
-                      area: 'plugin_replacement',
-                      plugin_before: pluginBefore ?? '',
-                      plugin_after: pluginAfter,
-                      result: 'success',
-                    });
-                  } catch (err) {
-                    trackPluginReplacementResult(analytics.track, {
-                      page_name: 'home',
-                      area: 'plugin_replacement',
-                      plugin_before: pluginBefore ?? '',
-                      plugin_after: pluginAfter,
-                      result: 'failed',
-                      error_code: err instanceof Error ? err.message : String(err),
-                    });
-                  }
-                })();
-              }}
-            >
-              {t('homeHero.confirmReplace')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+              }
+            })();
+          }}
+        />
       ) : null}
     </div>
   );

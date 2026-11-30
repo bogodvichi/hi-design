@@ -3121,7 +3121,7 @@ test('[P1] home design card deletion supports cancel and confirm flows', async (
   await designCard.hover();
   await designCard.getByRole('button', { name: /more actions/i }).click();
   await page.getByRole('menuitem', { name: /^delete$/i }).click();
-  const confirmDialog = page.locator('.modal-confirm');
+  const confirmDialog = page.getByRole('alertdialog');
   await expect(confirmDialog).toBeVisible();
   await expect(confirmDialog).toContainText(projectName);
   await confirmDialog.getByRole('button', { name: /^cancel$/i }).click();
@@ -3132,7 +3132,7 @@ test('[P1] home design card deletion supports cancel and confirm flows', async (
   await designCard.hover();
   await designCard.getByRole('button', { name: /more actions/i }).click();
   await page.getByRole('menuitem', { name: /^delete$/i }).click();
-  const confirmDialog2 = page.locator('.modal-confirm');
+  const confirmDialog2 = page.getByRole('alertdialog');
   await expect(confirmDialog2).toBeVisible();
   await expect(confirmDialog2).toContainText(projectName);
   await confirmDialog2.getByRole('button', { name: /^delete$/i }).click();
@@ -3295,12 +3295,12 @@ test('[P1] projects grid card rename updates the card title and persists after r
   await card.getByRole('button', { name: /more actions/i }).click();
   await page.getByRole('menuitem', { name: /^rename$/i }).click();
 
-  const renameModal = page.locator('.modal-rename');
+  const renameModal = page.getByRole('dialog', { name: /rename/i });
   await expect(renameModal).toBeVisible();
   const renameInput = renameModal.getByRole('textbox');
   await expect(renameInput).toHaveValue(originalName);
   await renameInput.fill(renamedName);
-  await renameModal.locator('button.primary').click();
+  await renameModal.getByRole('button', { name: /^save$/i }).click();
 
   await expect(homeDesignCard(page, renamedName)).toBeVisible();
   await expect(homeDesignCard(page, originalName)).toHaveCount(0);
@@ -3349,8 +3349,8 @@ test('[P1] personal collection rename preserves the saved name on denial and sup
     await card.hover();
     await card.getByRole('button', { name: /more actions/i }).click();
     await page.getByRole('menuitem', { name: /^rename$/i }).click();
-    await page.locator('.modal-rename').getByRole('textbox').fill(renamedName);
-    await page.locator('.modal-rename button.primary').click();
+    await page.getByRole('dialog', { name: /rename/i }).getByRole('textbox').fill(renamedName);
+    await page.getByRole('dialog', { name: /rename/i }).getByRole('button', { name: /^save$/i }).click();
   }
   await rename();
   await expect(page.getByRole('alert').filter({ hasText: /access|permission/i })).toBeVisible();
@@ -3391,7 +3391,7 @@ test('[P1] projects select mode supports multi-select delete with cancel and con
   await expect(page.locator('.design-card.is-selected')).toHaveCount(2);
 
   await page.getByRole('button', { name: /Delete selected/i }).click();
-  const confirmDialog = page.locator('.modal-confirm');
+  const confirmDialog = page.getByRole('alertdialog');
   await expect(confirmDialog).toBeVisible();
   await confirmDialog.getByRole('button', { name: /^cancel$/i }).click();
   await expect(confirmDialog).toHaveCount(0);
@@ -3399,7 +3399,7 @@ test('[P1] projects select mode supports multi-select delete with cancel and con
   await expect(homeDesignCard(page, secondName)).toBeVisible();
 
   await page.getByRole('button', { name: /Delete selected/i }).click();
-  const confirmDialog2 = page.locator('.modal-confirm');
+  const confirmDialog2 = page.getByRole('alertdialog');
   await expect(confirmDialog2).toBeVisible();
   await confirmDialog2.getByRole('button', { name: /^delete/i }).click();
   await expect(homeDesignCard(page, firstName)).toHaveCount(0);
@@ -3440,13 +3440,13 @@ test('[P1] projects kanban cards open projects and support delete cancel and con
 
   const kanbanCardAgain = page.locator('.design-kanban-card', { hasText: projectName });
   await kanbanCardAgain.locator('.design-card-close').click();
-  const confirmDialog = page.locator('.modal-confirm');
+  const confirmDialog = page.getByRole('alertdialog');
   await expect(confirmDialog).toBeVisible();
   await confirmDialog.getByRole('button', { name: /^cancel$/i }).click();
   await expect(kanbanCardAgain).toBeVisible();
 
   await kanbanCardAgain.locator('.design-card-close').click();
-  const confirmDialog2 = page.locator('.modal-confirm');
+  const confirmDialog2 = page.getByRole('alertdialog');
   await expect(confirmDialog2).toBeVisible();
   await confirmDialog2.getByRole('button', { name: /^delete/i }).click();
   await expect(page.locator('.design-kanban-card', { hasText: projectName })).toHaveCount(0);

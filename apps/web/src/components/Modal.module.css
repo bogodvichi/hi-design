@@ -61,6 +61,27 @@
   overflow-wrap: anywhere;
 }
 
+.body > [data-dialog-field] {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.body > [data-dialog-field] input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 14px;
+}
+
 .actions {
   align-self: flex-end;
   display: grid;

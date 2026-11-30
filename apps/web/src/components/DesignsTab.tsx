@@ -1,13 +1,7 @@
 import type { CSSProperties } from "react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FilterChip,
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
 } from '@open-design/components';
 import type { WorkspaceCollabContext } from "@open-design/contracts";
 import { projectKindFromMetadataToTracking } from "@open-design/contracts/analytics";
@@ -40,6 +34,7 @@ import type {
 	SkillSummary,
 } from "../types";
 import { AnimatePresence } from "motion/react";
+import { Modal } from './Modal';
 import { Icon } from "./Icon";
 import {
 	isDesignSystemProject,
@@ -149,8 +144,7 @@ export function DesignsTab({
 	onRefresh,
 	isActive = true,
 }: Props) {
-	const renameTitleId = useId();
-	const confirmTitleId = useId();
+
 	const t = useT();
 	const analytics = useAnalytics();
 	const { context: workspaceContext, loading: workspaceContextLoading } = useWorkspaceContext();
@@ -196,7 +190,7 @@ export function DesignsTab({
 	const [confirmTarget, setConfirmTarget] = useState<{
 		title: string;
 		message: string;
-		confirmLabel: string;
+
 		onConfirm: () => Promise<boolean | void> | boolean | void;
 	} | null>(null);
 	const [confirmPending, setConfirmPending] = useState(false);
@@ -517,7 +511,7 @@ export function DesignsTab({
 		setConfirmTarget({
 			title: t("designs.deleteTitle"),
 			message: t("designs.deleteConfirm", { name: project.name }),
-			confirmLabel: t("designs.menuDelete"),
+
 			onConfirm: () => onDelete(project.id),
 		});
 	};
@@ -539,7 +533,7 @@ export function DesignsTab({
 		setConfirmTarget({
 			title: t("designs.deleteTitle"),
 			message: t("designs.deleteSelectedConfirm", { n: ids.length }),
-			confirmLabel: t("designs.deleteSelected"),
+
 			onConfirm: async () => {
 				const results = await Promise.all(
 					ids.map(async (id) => {
@@ -574,7 +568,7 @@ export function DesignsTab({
 		setConfirmTarget({
 			title: t("common.delete"),
 			message: `${t("common.delete")} "${artifact.title}"?`,
-			confirmLabel: t("designs.menuDelete"),
+
 			onConfirm: async () => {
 				const ok = await deleteLiveArtifact(projectId, artifact.id, workspaceContext);
 				if (!ok) return false;
@@ -1174,91 +1168,36 @@ export function DesignsTab({
 				</div>
 			)}
 			{renameTarget ? (
-				<Dialog
-      as="form"
-      className="modal-rename"
-      onClose={cancelRename}
-      closeOnEscape
-      ariaLabelledBy={renameTitleId}
-      onSubmit={(e) => {
-        e.preventDefault();
-        commitRename();
-      }}
-    >
-      <DialogHeader>
-        <DialogTitle id={renameTitleId}>{t('designs.renameTitle')}</DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <label data-dialog-field="">
-          {t('designs.renamePrompt', { name: renameTarget.original })}
-          <input
-            type="text"
-            value={renameInput}
-            autoFocus
-            onChange={(e) => setRenameInput(e.target.value)}
-          />
-        </label>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button type="button" onClick={cancelRename}>
-          {t('designs.renameCancel')}
-        </button>
-        <button
-          type="submit"
-          className="primary"
-          disabled={!renameInput.trim() || renameInput.trim() === renameTarget.original}
+				<Modal
+          title={t('designs.renameTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          confirmDisabled={!renameInput.trim() || renameInput.trim() === renameTarget.original}
+          onCancel={cancelRename}
+          onConfirm={commitRename}
         >
-          {t('designs.renameSave')}
-        </button>
-      </DialogFooter>
-    </Dialog>
+          <label data-dialog-field="">
+            {t('newproj.namePlaceholder')}
+            <input type="text" value={renameInput} onChange={(event) => setRenameInput(event.target.value)} />
+          </label>
+        </Modal>
 			) : null}
 			{confirmTarget ? (
-				<Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      onClose={() => {
-        if (confirmPending) return;
-        setConfirmTarget(null);
-        setConfirmError(null);
-      }}
-      ariaLabelledBy={confirmTitleId}
-    >
-      <DialogHeader>
-        <DialogTitle id={confirmTitleId}>{confirmTarget.title}</DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription className="modal-confirm-message">
-          {confirmTarget.message}
-        </DialogDescription>
-        {confirmError ? (
-          <p className="modal-confirm-error" role="alert">
-            {confirmError}
-          </p>
-        ) : null}
-      </DialogBody>
-      <DialogFooter className="row">
-        <button
-          type="button"
-          disabled={confirmPending}
-          onClick={() => {
+				<Modal
+          alert
+          title={confirmTarget.title}
+          description={confirmTarget.message}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          busy={confirmPending}
+          onCancel={() => {
             setConfirmTarget(null);
             setConfirmError(null);
           }}
+          onConfirm={commitConfirmTarget}
         >
-          {t('designs.renameCancel')}
-        </button>
-        <button
-          type="button"
-          className="primary danger"
-          autoFocus
-          disabled={confirmPending}
-          onClick={() => void commitConfirmTarget()}
-        >
-          {confirmTarget.confirmLabel}
-        </button>
-      </DialogFooter>
-    </Dialog>
+          {confirmError ? <p className="modal-confirm-error" role="alert">{confirmError}</p> : null}
+        </Modal>
 			) : null}
 			<AnimatePresence>
 				{designsToast ? (

@@ -59,7 +59,6 @@
 .rowActions button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; padding: 0; background: transparent; color: var(--blue); cursor: pointer; }
 .rowActions button:hover:not(:disabled) { background: transparent; }
 .dangerText { color: var(--red, #d74a49); }
-.danger { background: var(--red, #d74a49); border-color: var(--red, #d74a49); color: #fff; }
 
 /* Row actions share the task card menu visuals; only portal placement differs. */
 .rowMenu:global(.recent-projects__card-menu) { position: fixed; top: auto; right: auto; z-index: 1000; width: 144px; }

@@ -1,18 +1,23 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
 import { Icon } from './Icon';
 import styles from './Modal.module.css';
 
 interface ModalProps {
   title: string;
-  description?: string;
+  description?: ReactNode;
   children?: ReactNode;
   size?: 'small' | 'medium' | 'large';
   alert?: boolean;
   cancelLabel: string;
   confirmLabel: string;
   busy?: boolean;
+  busyLabel?: string;
   confirmDisabled?: boolean;
+  testId?: string;
+  cancelTestId?: string;
+  confirmTestId?: string;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -26,7 +31,11 @@ export function Modal({
   cancelLabel,
   confirmLabel,
   busy = false,
+  busyLabel,
   confirmDisabled = false,
+  testId,
+  cancelTestId,
+  confirmTestId,
   onCancel,
   onConfirm,
 }: ModalProps) {
@@ -41,23 +50,31 @@ export function Modal({
     return () => dialog.close();
   }, []);
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <dialog
       ref={dialogRef}
       className={`${styles.modal} ${styles[size]}`}
       data-modal-size={size}
+      data-testid={testId}
       role={alert ? 'alertdialog' : undefined}
       aria-modal="true"
       aria-labelledby={titleId}
       aria-describedby={description ? descriptionId : undefined}
       onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') event.stopPropagation();
+      }}
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         if (!busy) onCancel();
       }}
     >
       <form className={styles.form} onSubmit={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         if (!busy && !confirmDisabled) onConfirm();
       }}>
         <h2 id={titleId} className={styles.title}>{title}</h2>
@@ -66,13 +83,14 @@ export function Modal({
           {children}
         </div>
         <div className={styles.actions}>
-          <Button type="button" onClick={onCancel} disabled={busy}>{cancelLabel}</Button>
-          <Button type="submit" variant="primary" disabled={busy || confirmDisabled} aria-busy={busy}>
+          <Button type="button" onClick={onCancel} disabled={busy} data-testid={cancelTestId}>{cancelLabel}</Button>
+          <Button type="submit" variant="primary" disabled={busy || confirmDisabled} aria-busy={busy} data-testid={confirmTestId}>
             {busy ? <Icon name="spinner" size={16} aria-hidden /> : null}
-            {confirmLabel}
+            {busy && busyLabel ? busyLabel : confirmLabel}
           </Button>
         </div>
       </form>
-    </dialog>
+    </dialog>,
+    document.body,
   );
 }

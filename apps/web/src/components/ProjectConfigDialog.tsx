@@ -1,9 +1,9 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { Modal } from './Modal';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Dialog,
   DialogBody,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -1669,37 +1669,21 @@ function UnlinkIrdmsConfirmDialog({
   onConfirm: () => void;
 }) {
   const t = useT();
-  const titleId = useId();
-  const descriptionId = useId();
   return (
-    <Dialog
-      className="modal-confirm"
-      backdropClassName={styles.confirmBackdrop}
-      role="alertdialog"
-      onClose={onCancel}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-      ariaDescribedBy={descriptionId}
-      data-testid="unlink-irdms-confirm-dialog"
+    <Modal
+      alert
+      title={t('projectConfig.unlinkConfirmTitle')}
+      description={t('projectConfig.unlinkConfirmMessage')}
+      cancelLabel={t('common.back')}
+      confirmLabel={t('projectConfig.unlinkConfirmAction')}
+      busy={busy}
+      busyLabel={t('projectConfig.unlinking')}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+      testId="unlink-irdms-confirm-dialog"
     >
-      <DialogHeader>
-        <DialogTitle id={titleId}>{t('projectConfig.unlinkConfirmTitle')}</DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription id={descriptionId}>
-          {t('projectConfig.unlinkConfirmMessage')}
-        </DialogDescription>
-        {error ? <p className={styles.fieldError} role="alert">{error}</p> : null}
-      </DialogBody>
-      <DialogFooter className="row">
-        <button type="button" onClick={onCancel} disabled={busy}>
-          {t('newTeam.cancel')}
-        </button>
-        <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
-          {busy ? t('projectConfig.unlinking') : t('projectConfig.unlinkConfirmAction')}
-        </button>
-      </DialogFooter>
-    </Dialog>
+      {error ? <p className={styles.fieldError} role="alert">{error}</p> : null}
+    </Modal>
   );
 }
 
@@ -1711,35 +1695,16 @@ function ChangeIrdmsConfirmDialog({
   onConfirm: () => void;
 }) {
   const t = useT();
-  const titleId = useId();
-  const descriptionId = useId();
   return (
-    <Dialog
-      className="modal-confirm"
-      backdropClassName={styles.confirmBackdrop}
-      role="alertdialog"
-      onClose={onCancel}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-      ariaDescribedBy={descriptionId}
-      data-testid="change-irdms-confirm-dialog"
-    >
-      <DialogHeader>
-        <DialogTitle id={titleId}>{t('projectConfig.changeConfirmTitle')}</DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription id={descriptionId}>
-          {t('projectConfig.changeConfirmMessage')}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button type="button" onClick={onCancel}>
-          {t('newTeam.cancel')}
-        </button>
-        <button type="button" className="primary" onClick={onConfirm}>
-          {t('projectConfig.changeConfirmAction')}
-        </button>
-      </DialogFooter>
-    </Dialog>
+    <Modal
+      alert
+      title={t('projectConfig.changeConfirmTitle')}
+      description={t('projectConfig.changeConfirmMessage')}
+      cancelLabel={t('common.cancel')}
+      confirmLabel={t('projectConfig.changeConfirmAction')}
+      onCancel={onCancel}
+      onConfirm={onConfirm}
+      testId="change-irdms-confirm-dialog"
+    />
   );
 }

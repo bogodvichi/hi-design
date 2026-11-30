@@ -35,8 +35,8 @@ describe('public MCP catalog', () => {
     expect(screen.getByRole('menuitem', { name: '更新发布' })).toBeTruthy();
     fireEvent.click(screen.getByRole('menuitem', { name: '取消发布' }));
     const dialog = await screen.findByRole('alertdialog');
-    expect(within(dialog).getByText(/你可以在「我的发布」中再次发布/)).toBeTruthy();
-    fireEvent.click(within(dialog).getByRole('button', { name: '取消发布' }));
+    expect(within(dialog).getByText(/可在「我的发布」中重新发布/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: '下架' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/workspace/mcp/cloud/mcp-team/unpublish',
       expect.objectContaining({ method: 'POST', headers: expect.objectContaining({
         'x-od-workspace-id': 'team', 'x-od-workspace-member-id': 'team-member',

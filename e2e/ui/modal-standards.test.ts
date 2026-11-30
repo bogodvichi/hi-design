@@ -46,6 +46,11 @@ test('[P2] personal folders use the same compact Modal for create and delete', a
   const folder = { folder_id: 'modal-fixture', folder_name: '示例文件夹', project_count: 0, subfolder_count: 0 };
   await page.route('**/api/folders?*', (route) => route.fulfill({ json: { code: 0, data: { folders: [folder] } } }));
   await page.route('**/api/folders/root/projects?*', (route) => route.fulfill({ json: { code: 0, data: { projects: [] } } }));
+  await page.route('**/api/folders/modal-fixture?*', (route) => {
+    expect(route.request().method()).toBe('PATCH');
+    folder.folder_name = route.request().postDataJSON().folder_name;
+    return route.fulfill({ json: { code: 0, data: folder } });
+  });
   await page.goto('/personal-all');
 
   const trigger = page.getByRole('button', { name: '新建文件夹', exact: true });
@@ -79,6 +84,17 @@ test('[P2] personal folders use the same compact Modal for create and delete', a
   await remove.getByRole('button', { name: '取消' }).click();
   await expect(remove).toBeHidden();
   await expect(card).toBeVisible();
+
+  await card.hover();
+  await card.getByRole('button', { name: '更多操作' }).click();
+  await page.getByRole('menuitem', { name: '重命名' }).click();
+  const rename = page.getByRole('dialog', { name: /重命名/ });
+  await expectSmallModal(rename);
+  await expect(rename.getByRole('button', { name: '保存' })).toBeDisabled();
+  await rename.getByRole('textbox', { name: '名称' }).fill('改名后的文件夹');
+  await rename.getByRole('textbox', { name: '名称' }).press('Enter');
+  await expect(rename).toBeHidden();
+  await expect(page.locator('article[title="改名后的文件夹"]')).toBeVisible();
 });
 
 test('[P2] a published template opens the compact unpublish Modal', async ({ page }, testInfo) => {

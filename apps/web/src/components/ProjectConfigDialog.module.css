@@ -7,10 +7,6 @@
   height: 80dvh;
 }
 
-.confirmBackdrop:global(.modal-backdrop) {
-  z-index: 1800;
-}
-
 .toolbar {
   display: flex;
   flex-direction: column;

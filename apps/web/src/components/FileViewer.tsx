@@ -3,14 +3,10 @@ import { useAuth } from '../auth/LoginGate';
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
+import { Modal } from './Modal';
 import manualEditStyles from './ManualEditPanel.module.css';
 import {
   Button,
-  Dialog,
-  DialogBody,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
   Select,
   ViewModeSwitch,
@@ -19129,15 +19125,16 @@ async function openReviewListModal() {
         />,
         document.body,
      ) : null}
-    {pagePilotDiscardOpen && workspaceActive && typeof document !== 'undefined' ? createPortal(
-      <Dialog role="alertdialog" ariaLabel={t('pagePilot.discardTitle')} onClose={() => finishPagePilotDiscard(false)} closeOnEscape>
-        <DialogHeader><DialogTitle>{t('pagePilot.discardTitle')}</DialogTitle></DialogHeader>
-        <DialogBody>{t('pagePilot.discardDescription')}</DialogBody>
-        <DialogFooter>
-          <Button autoFocus onClick={() => finishPagePilotDiscard(false)}>{t('common.cancel')}</Button>
-          <Button variant="primary" onClick={() => finishPagePilotDiscard(true)}>{t('pagePilot.discard')}</Button>
-        </DialogFooter>
-      </Dialog>, document.body,
+    {pagePilotDiscardOpen && workspaceActive ? (
+      <Modal
+        alert
+        title={t('pagePilot.discardTitle')}
+        description={t('pagePilot.discardDescription')}
+        cancelLabel={t('common.back')}
+        confirmLabel={t('pagePilot.discard')}
+        onCancel={() => finishPagePilotDiscard(false)}
+        onConfirm={() => finishPagePilotDiscard(true)}
+      />
     ) : null}
     <ReviewAddModal open={reviewAddModalOpen} onClose={() => setReviewAddModalOpen(false)} projectId={projectId} entryFile={file?.name} workspaceContext={workspaceContext} />
     {unifiedShareOpen ? (
