@@ -1,5 +1,5 @@
 import type { LiveArtifactRefreshStatus } from '../api/live-artifacts.js';
-import type { ContextCompactionUpdate, RunFailureCategory, RunFailureDetail } from '../api/chat.js';
+import type { ContextCompactionUpdate, PersistedAgentEvent, RunFailureCategory, RunFailureDetail, ToolLoopWarning } from '../api/chat.js';
 import type { StrategyTaskProjectionV2 } from '../plugins/strategy-v2.js';
 import type { SseErrorPayload } from '../errors.js';
 import type { SseTransportEvent } from './common.js';
@@ -89,6 +89,7 @@ export interface ChatSseEndPayload {
   artifactCount?: number;
   /** Project-relative artifact paths created or modified by this run. */
   artifactPaths?: string[];
+  gitInputPaths?: string[];
   /** True when a `failed` run can be recovered by resuming the agent's CLI
    *  session (transient upstream drop / inactivity on a session-resuming
    *  runtime). Lets the chat offer a Continue affordance without a separate
@@ -145,15 +146,28 @@ export type DaemonAgentPayload =
   // the daemon terminated the run at the hard ceiling. `signature` is a
   // truncated, human-readable form of the repeated action; `count` is how many
   // times it failed (consecutive run, or repeats of this exact action).
-  | {
+  | ({
       type: 'tool_loop';
-      reason: 'consecutive-errors' | 'repeated-failure';
-      action: 'warn' | 'halt';
-      toolName: string;
       signature: string;
-      count: number;
-    }
+    } & ToolLoopWarning)
   | { type: 'raw'; line: string };
+
+export function toolLoopWarningStatus(data: { action?: unknown; reason?: unknown; toolName: string; count?: unknown }): Extract<PersistedAgentEvent, { kind: 'status' }> {
+  const toolLoop: ToolLoopWarning = {
+    action: data.action === 'halt' ? 'halt' : 'warn',
+    reason: data.reason === 'consecutive-errors' ? 'consecutive-errors' : 'repeated-failure',
+    toolName: data.toolName,
+    count: typeof data.count === 'number' ? data.count : 0,
+  };
+  const { action, reason, toolName, count } = toolLoop;
+  const failures = reason === 'consecutive-errors'
+    ? `${count} consecutive tool failures`
+    : `${count} repeated failures of ${toolName}`;
+  const detail = action === 'halt'
+    ? `Run stopped after ${failures}. Last tool: ${toolName}.`
+    : `Detected ${failures}. The run may be stuck.`;
+  return { kind: 'status', label: 'warning', detail, toolLoop };
+}
 
 /**
  * Out-of-band run diagnostics. The payload is discriminated by `type` and is

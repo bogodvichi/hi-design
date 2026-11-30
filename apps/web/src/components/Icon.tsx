@@ -74,6 +74,7 @@ export type IconName =
   | 'minus'
   | 'minus-circle'
   | 'move'
+  | 'more-circle'
   | 'more-horizontal'
   | 'orbit'
   | 'paint-bucket'
@@ -780,6 +781,15 @@ export function Icon({ name, size = 14, strokeWidth = 1.6, ...rest }: Props) {
       return (
         <svg {...common}>
           <path d="M5 12h14" />
+        </svg>
+      );
+    case 'more-circle':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="10" strokeWidth="2" />
+          <circle cx="7" cy="12" r="1.5" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+          <circle cx="17" cy="12" r="1.5" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'more-horizontal':

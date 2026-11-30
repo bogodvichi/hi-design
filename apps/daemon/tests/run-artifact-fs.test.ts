@@ -9,11 +9,42 @@ import {
   primaryArtifactChangeForRun,
   snapshotProjectArtifacts,
   snapshotProjectArtifactsAsync,
+  unchangedGitInputs,
 } from '../src/run-artifact-fs.js';
 
 function tmpProject(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'od-artifact-fs-'));
 }
+
+test('Git materialization excludes identical inputs and keeps edited or newly produced files', () => {
+  const root = tmpProject();
+  const checkout = tmpProject();
+  try {
+    const before = snapshotProjectArtifacts(root);
+    const files = {
+      'source/index.html': '<html>input</html>',
+      'source/App.vue': '<template>input</template>',
+      'source/style.css': 'body { color: red }',
+      'source/large.svg': 'x'.repeat(1_048_577),
+    };
+    for (const directory of [root, checkout]) {
+      fs.mkdirSync(path.join(directory, 'source'));
+      for (const [file, content] of Object.entries(files)) fs.writeFileSync(path.join(directory, file), content);
+    }
+    fs.writeFileSync(path.join(root, 'source/style.css'), 'body { color: tan }');
+    const artifact = path.join(root, 'preview.html');
+    fs.writeFileSync(artifact, '<html>output</html>');
+    const after = snapshotProjectArtifacts(root);
+    const inputs = unchangedGitInputs(root, checkout, new Set(Object.keys(files)), before, after);
+    assert.deepEqual([...inputs.values()].sort(), ['source/App.vue', 'source/index.html', 'source/large.svg']);
+    assert.deepEqual(diffRunArtifacts(before, after, inputs).touchedPaths, [artifact]);
+    assert.deepEqual(diffRunArtifacts(before, after, inputs).renderDependencyTouchedPaths, [path.join(root, 'source/style.css')]);
+    assert.equal(diffRunArtifacts(before, after, inputs).filesWritten, 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(checkout, { recursive: true, force: true });
+  }
+});
 
 test('the async snapshot preserves the synchronous snapshot contract', async () => {
   const root = tmpProject();

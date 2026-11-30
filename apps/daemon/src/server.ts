@@ -18,6 +18,10 @@ import { configureOpenCodeCompactionPlugin, formatOpenCodeVisionBatchingHint, op
 import { publishOpenCodeVisionResult } from './runtimes/opencode-vision-result.js';
 import { extractLanzLongImage, isPlainImageExtraction, renderLanzVisionResult } from './runtimes/lanz-vision-extraction.js';
 import { renderDevelopmentContract } from './prompts/development-contract.js';
+import { developmentDependencyFailure, developmentRunIsReady } from './services/development-run.js';
+import { developmentResultMessage } from './storage/development-results.js';
+import { listGitReferenceFiles } from './git-workspace.js';
+import { unchangedGitInputs } from './run-artifact-fs.js';
 import {
   SIDECAR_ENV,
 } from '@open-design/sidecar-proto';
@@ -765,6 +769,7 @@ import { registerPluginEventRoutes, registerPluginRoutes, registerProjectPluginR
 import { registerMcpRoutes } from './mcp-routes.js';
 import { registerXaiRoutes } from './routes/xai.js';
 import { registerLiveArtifactRoutes } from './routes/live-artifact.js';
+import { registerTaskProcessRoutes } from './routes/task-process.js';
 import { registerAiResearchMcpRoutes, registerHiMindMcpRoutes } from './routes/himind-mcp.js';
 import { registerDeployRoutes, registerDeploymentCheckRoutes } from './routes/deploy.js';
 import { registerMediaRoutes } from './routes/media.js';
@@ -9500,6 +9505,14 @@ const projectRouteResult = registerProjectRoutes(app, {
     authorizeProjectRequest,
     authorizeProjectToolRequest,
   });
+  registerTaskProcessRoutes(app, {
+    auth: authDeps,
+    http: httpDeps,
+    findActiveScope: (runId, projectId) => {
+      const scope = activeChatRunHandles.get(runId)?.processScope;
+      return scope?.projectId === projectId ? scope : undefined;
+    },
+  });
   registerHiMindMcpRoutes(app, {
     auth: authDeps,
     fetchToken: async runId => await fetchHiMindMcpToken(RUNTIME_DATA_DIR, runId),
@@ -12121,6 +12134,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // no-project runs (packaged daemons / service launches do not start
     // their working directory from the workspace root).
     const effectiveCwd = cwd ?? PROJECT_ROOT;
+    const developmentAction = chatBody.developmentAction === 'preview' || chatBody.developmentAction === 'build'
+      ? chatBody.developmentAction : null;
+    let dependencyFailure: string | undefined;
+    const gitReferenceFiles = projectGitContextCheckoutPath && cwd
+      ? await listGitReferenceFiles(projectGitContextCheckoutPath).catch(() => null)
+      : null;
     const projectOutputContainmentRoot = cwd && projectRecord
       ? await resolveProjectOutputContainmentRoot({
           projectsRoot: PROJECTS_DIR,
@@ -12198,10 +12217,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         outcome = fallbackOutcome();
       } else {
         try {
-          const diff = diffRunArtifacts(
-            artifactBaseline.before,
-            afterSnapshot ?? snapshotProjectArtifacts(artifactBaseline.cwd),
-          );
+          const after = afterSnapshot ?? snapshotProjectArtifacts(artifactBaseline.cwd);
+          const gitInputs = gitReferenceFiles && projectGitContextCheckoutPath
+            ? unchangedGitInputs(artifactBaseline.cwd, projectGitContextCheckoutPath, gitReferenceFiles, artifactBaseline.before, after)
+            : undefined;
+          if (gitInputs?.size) run.gitInputPaths = [...gitInputs.values()];
+          const diff = diffRunArtifacts(artifactBaseline.before, after, gitInputs);
           outcome = {
             artifactCount: diff.touched,
             artifactsCreated: diff.created,
@@ -12846,7 +12867,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // by the artifact finalizer (see the emit handler below). 8 MiB comfortably
     // covers realistic artifact-bearing runs while bounding per-run memory.
     const PLAIN_ARTIFACT_STDOUT_CAP = 8 * 1024 * 1024;
+    let projectOutputAbortErrorCode: string | null = null;
     const send = (event, data) => {
+      // Shutdown diagnostics must not replace the guard that terminated this
+      // attempt, either in the live stream or in persisted message/run state.
+      if (event === 'error' && projectOutputAbortErrorCode
+        && data?.error?.code !== projectOutputAbortErrorCode) return;
+      if (developmentAction && event === 'agent' && data?.type === 'tool_result'
+        && data.isError && typeof data.content === 'string') {
+        dependencyFailure = developmentDependencyFailure(data.content) ?? dependencyFailure;
+      }
       if (strategyProtocol && event === 'agent' && data?.type === 'tool_use') {
         strategyToolUseCount += 1;
       }
@@ -12944,6 +12974,31 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       persistRunEventToAssistantMessage(db, run, event, data);
       design.runs.emit(run, event, data);
     };
+    const validateDevelopmentCompletion = async (): Promise<'succeeded' | 'failed'> => {
+      if (!developmentAction) return 'succeeded';
+      let reason: string | undefined;
+      try {
+        if (cwd && run.conversationId) {
+          const { results } = developmentResultMessage(db, run.conversationId, run.id);
+          if (await developmentRunIsReady({
+            action: developmentAction, results, tools: developerTools, conversationId: run.conversationId, root: cwd,
+          })) return 'succeeded';
+          const build = results.find((result) => result.kind === 'build');
+          if (developmentAction === 'build' && build?.build.status === 'failed') reason = build.build.error ?? undefined;
+        }
+      } catch {
+        // The run cannot claim a result if its receipt or current state could not be verified.
+      }
+      const chinese = typeof locale === 'string' && locale.startsWith('zh');
+      const missing = developmentAction === 'preview'
+        ? chinese ? '预览启动未完成。本轮没有可访问的预览地址。' : 'Preview startup did not complete. This run has no reachable preview URL.'
+        : chinese ? '编译未完成。本轮没有通过校验的 HTML 成果物。' : 'Compilation did not complete. This run has no verified HTML output.';
+      const detail = dependencyFailure
+        ? chinese ? `依赖安装失败（${dependencyFailure}）。` : `Dependency installation failed (${dependencyFailure}).`
+        : reason;
+      send('error', createSseErrorPayload('DEVELOPER_TOOLS_FAILED', detail ? `${missing} ${detail}` : missing));
+      return 'failed';
+    };
     if (byokOpenCodeProvider?.supportsImageInput
       && byokProvider.protocol === 'openai'
       && byokProvider.baseUrl?.trim().replace(/\/+$/, '') === LANZ_OPENAI_BASE_URL
@@ -13011,7 +13066,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
             send('error', createSseErrorPayload(code, warning, { retryable: false }));
             return finishRun('failed', 1, null);
           }
-          return finishRun('succeeded', 0, null);
+          return finishRun(await validateDevelopmentCompletion(), 0, null);
         }
       } catch {
         if (abort.signal.aborted) return;
@@ -14557,7 +14612,12 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         noteFirstOutputEvent(payload);
         send('agent', payload);
       });
-      activeChatRunHandles.set(toolTokenGrant.runId, { noteArtifactRegistered });
+      activeChatRunHandles.set(toolTokenGrant.runId, {
+        noteArtifactRegistered,
+        ...(taskProcessEnabled && cwd ? {
+          processScope: { projectId, cwd, protectedOutputs: Boolean(projectOutputContainmentRoot) },
+        } : {}),
+      });
     }
     // If detection can't find the binary, surface a friendly SSE error
     // pointing at /api/agents instead of silently falling back to
@@ -15184,7 +15244,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           if (run.cancelRequested) {
             finishStrategyAwarePhysicalRun('canceled', 1, null);
           } else if (succeeded) {
-            finishRun('succeeded', 0, null);
+            finishRun(await validateDevelopmentCompletion(), 0, null);
           } else {
             finishStrategyAwarePhysicalRun('failed', 1, null);
           }
@@ -15433,6 +15493,10 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }) {
       if (outputContainmentAbortFired) return;
       outputContainmentAbortFired = true;
+      projectOutputAbortErrorCode = PROJECT_OUTPUT_CONTAINMENT_VIOLATION;
+      freezeProgressClock();
+      clearInactivityWatchdog();
+      clearFirstOutputWatchdog();
       send(
         'error',
         createSseErrorPayload(
@@ -15461,12 +15525,18 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     }) {
       if (destructiveProjectCommandAbortFired) return;
       destructiveProjectCommandAbortFired = true;
+      projectOutputAbortErrorCode = PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED;
+      freezeProgressClock();
+      clearInactivityWatchdog();
+      clearFirstOutputWatchdog();
+      const recovery = violation.matchedOperation === 'shell output truncation inside the managed output directory'
+        ? 'Use the platform dev-tools run-logged command to save diagnostics, or keep them in the tool response with 2>&1.'
+        : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
       send(
         'error',
         createSseErrorPayload(
           PROJECT_OUTPUT_DESTRUCTIVE_COMMAND_BLOCKED,
-          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ` +
-            'Use git add, git commit, and git push only; do not clean, discard, or reset task output.',
+          `Run terminated: ${violation.matchedOperation} can delete managed deliverables. ${recovery}`,
           {
             details: { command: violation.requestedCommand },
             retryable: true,
@@ -15515,6 +15585,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
     // follows the result that triggered it in the stream. (PR #3375 review:
     // Copilot and ACP bypassed the guard by calling send('agent', …) directly.)
     function emitAgentEvent(ev: any) {
+      if (projectOutputAbortErrorCode) return;
       const destructiveCommandViolation = projectOutputContainmentRoot
         ? findProjectOutputDestructiveCommandViolation(ev)
         : null;
@@ -16251,6 +16322,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       }
       revokeToolToken('child_exit');
       unregisterChatAgentEventSink();
+      if (projectOutputAbortErrorCode) {
+        return finishWithRetryDecision('failed', code, signal);
+      }
       if (
         def.id === 'codex' &&
         strategyTaskAtStart &&
@@ -16601,7 +16675,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
         typeof acpSession?.completedSuccessfully === 'function' &&
         acpSession.completedSuccessfully();
       const runArtifactSideEffects = runSideEffectsForRun(run);
-      const status = classifyChatRunCloseStatus({
+      let status = classifyChatRunCloseStatus({
         cancelRequested: !!run.cancelRequested,
         code,
         signal,
@@ -16612,6 +16686,11 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           runArtifactSideEffects.artifactWriteSeen ||
           runArtifactSideEffects.liveArtifactSeen,
       });
+      if (status === 'succeeded' && developmentAction) {
+        status = await validateDevelopmentCompletion();
+        if (!attemptStillOwnsRun() || finishCanceledIfRequested(code, signal)) return;
+        if (status === 'failed') return finishWithRetryDecision('failed', code, signal);
+      }
       // Skip the close-handler failure emit when the run is already
       // terminal: the inactivity watchdog (failForInactivity) finishes the
       // run — sending its error and clearing run.clients/eventsLogStream —

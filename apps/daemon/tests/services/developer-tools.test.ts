@@ -4,6 +4,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isProcessAlive } from '@open-design/platform';
 import { createDeveloperToolsService } from '../../src/services/developer-tools.js';
+import { developmentDependencyFailure, developmentRunIsReady } from '../../src/services/development-run.js';
+import { installProjectPnpmDependencies } from '../../src/services/developer-pnpm.js';
 import { developerToolsPrompt } from '../../src/prompts/developer-tools.js';
 import { createServer } from 'node:http';
 
@@ -21,6 +23,12 @@ it('connects a Skill-started local service without taking ownership or restartin
     await service.stop('c', root);
     expect(await fetch(url).then(r => r.text())).toBe('already running');
     const reattached = await service.attach('c', root, url);
+    const receipt = { kind: 'preview', url, generation: reattached.preview.generation,
+      ownership: 'external', instanceId: reattached.preview.instanceId! } as const;
+    const completion = { action: 'preview', root, conversationId: 'c', tools: service } as const;
+    await expect(developmentRunIsReady({ ...completion, results: [] })).resolves.toBe(false);
+    await expect(developmentRunIsReady({ ...completion, results: [{ ...receipt, generation: 0 }] })).resolves.toBe(false);
+    await expect(developmentRunIsReady({ ...completion, results: [receipt] })).resolves.toBe(true);
     await expect(service.stop('c', root, 'previous-instance')).rejects.toThrow('instance changed');
     expect((await service.status('c', root)).preview.instanceId).toBe(reattached.preview.instanceId);
     await service.shutdown();
@@ -90,7 +98,13 @@ describe('managed development tools', () => {
       await writeFile(path.join(root, file), '<html><script type="module" src="./app.js"></script></html>');
       await expect(service.completeBuild('build', root, file, buildId)).rejects.toThrow('inline');
       await writeFile(path.join(root, file), '<html><style>body{color:black}</style><button onclick="this.textContent=1">0</button></html>');
-      expect((await service.completeBuild('build', root, file, buildId)).build?.outputFile).toBe(file);
+      const build = (await service.completeBuild('build', root, file, buildId)).build!;
+      expect(build.outputFile).toBe(file);
+      const completion = { action: 'build', root, conversationId: 'build',
+        tools: service, results: [{ kind: 'build', build }] } as const;
+      await expect(developmentRunIsReady(completion)).resolves.toBe(true);
+      await writeFile(path.join(root, 'index.html'), '<script type="module" src="/src/changed.ts"></script>');
+      await expect(developmentRunIsReady(completion)).resolves.toBe(false);
       expect((await service.status('other', root)).build).toBeNull();
     } finally { await service.shutdown(); await rm(root, { recursive: true, force: true }); }
   });
@@ -110,5 +124,52 @@ it('uses existing mocks first and confines new mocks to removable adapters and e
   expect(preview).toContain('{port}');
   expect(preview).toContain('start --config-file');
   expect(build).toContain('file://');
+  expect(build).toContain('Vue 已挂载');
+  expect(build).toContain('run-logged --json --');
+  expect(build).toContain('2>&1');
   expect(build).toContain('build-complete --build-id');
+});
+
+it.each(['win32', 'linux'] as const)('uses injected CLI paths on %s for preview and build tasks', (platform) => {
+  for (const action of ['prompt-preview', 'prompt-build'] as const) {
+    const prompt = developerToolsPrompt({ action, platform, taskId: 'task', conversationId: 'conversation',
+      cwd: 'task-root', daemonUrl: 'http://127.0.0.1:1234', workspaceId: 'workspace', memberId: 'member',
+      workspaceType: 'team' });
+    const prefix = platform === 'win32'
+      ? '& $env:OD_NODE_BIN $env:OD_BIN dev-tools'
+      : '"$OD_NODE_BIN" "$OD_BIN" dev-tools';
+    expect(prompt).toContain(`${prefix} --task "task" --conversation "conversation"`);
+    expect(prompt).toContain('--workspace-type "team"');
+    expect(prompt).not.toContain('od dev-tools');
+    expect(prompt).toContain('稀疏');
+    expect(prompt).toContain(`${prefix} install-pnpm`);
+  }
+});
+
+it('preserves the dependency download failure without echoing registry credentials', () => {
+  expect(developmentDependencyFailure(
+    'ERR_PNPM_FETCH_404 GET https://user:secret@example.com/hui-plus/-/hui-plus-1.1.21.tgz: Not Found - 404',
+  )).toBe('HTTP 404 (hui-plus-1.1.21.tgz)');
+});
+
+it('checks the project registry with the selected pnpm executable before running install', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'developer-pnpm-'));
+  try {
+    await writeFile(path.join(root, 'package.json'), '{}');
+    await writeFile(path.join(root, 'pnpm-lock.yaml'), 'lockfileVersion: "9.0"');
+    await writeFile(path.join(root, '.npmrc'), 'registry=https://project.example/npm/');
+    const pnpm = path.join(root, 'pnpm.mjs');
+    const writeLauncher = (registry: string) => writeFile(pnpm, `
+      const args = process.argv.slice(2);
+      if (args.join(' ') === 'config get registry') console.log(${JSON.stringify(registry)});
+      else process.exitCode = args.join(' ') === 'install --frozen-lockfile' ? 7 : 9;
+    `);
+    await writeLauncher('https://registry.npmjs.org/');
+    await expect(installProjectPnpmDependencies({ cwd: root, pnpm })).rejects.toThrow('PNPM_REGISTRY_MISMATCH');
+    await writeLauncher('https://project.example/npm');
+    await expect(installProjectPnpmDependencies({ cwd: root, pnpm, checkOnly: true })).resolves.toBe(0);
+    await expect(installProjectPnpmDependencies({ cwd: root, pnpm })).resolves.toBe(7);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

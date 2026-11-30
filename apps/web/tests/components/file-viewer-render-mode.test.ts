@@ -370,6 +370,8 @@ describe('htmlNeedsFocusGuard', () => {
 });
 
 describe('htmlNeedsPoweredPreview', () => {
+  const inlineScript = (source: string) => htmlNeedsPoweredPreview(`<script>${source}</script>`);
+
   it('returns false for empty / null input', () => {
     expect(htmlNeedsPoweredPreview('')).toBe(false);
     expect(htmlNeedsPoweredPreview(null)).toBe(false);
@@ -377,35 +379,35 @@ describe('htmlNeedsPoweredPreview', () => {
   });
 
   it('matches SharedArrayBuffer (needs cross-origin isolation)', () => {
-    expect(htmlNeedsPoweredPreview('const b = new SharedArrayBuffer(16);')).toBe(true);
+    expect(inlineScript('const b = new SharedArrayBuffer(16);')).toBe(true);
   });
 
   it('matches Web Worker / SharedWorker construction', () => {
-    expect(htmlNeedsPoweredPreview("const w = new Worker('sort.js');")).toBe(true);
-    expect(htmlNeedsPoweredPreview('new SharedWorker(url)')).toBe(true);
-    expect(htmlNeedsPoweredPreview('new  Worker(blobUrl)')).toBe(true);
+    expect(inlineScript("const w = new Worker('sort.js');")).toBe(true);
+    expect(inlineScript('new SharedWorker(url)')).toBe(true);
+    expect(inlineScript('new  Worker(blobUrl)')).toBe(true);
   });
 
   it('matches importScripts inside a worker', () => {
-    expect(htmlNeedsPoweredPreview("importScripts('lib.js')")).toBe(true);
+    expect(inlineScript("importScripts('lib.js')")).toBe(true);
   });
 
   it('matches WASM streaming and .wasm references', () => {
-    expect(htmlNeedsPoweredPreview('WebAssembly.instantiateStreaming(fetch(u))')).toBe(true);
-    expect(htmlNeedsPoweredPreview('WebAssembly.compileStreaming(r)')).toBe(true);
-    expect(htmlNeedsPoweredPreview('fetch("engine.wasm")')).toBe(true);
+    expect(inlineScript('WebAssembly.instantiateStreaming(fetch(u))')).toBe(true);
+    expect(inlineScript('WebAssembly.compileStreaming(r)')).toBe(true);
+    expect(inlineScript('fetch("engine.wasm")')).toBe(true);
   });
 
   it('matches WebGL2 / OffscreenCanvas / WebGPU', () => {
-    expect(htmlNeedsPoweredPreview('canvas.getContext("webgl2")')).toBe(true);
-    expect(htmlNeedsPoweredPreview("el.getContext('webgl2', {})")).toBe(true);
-    expect(htmlNeedsPoweredPreview('new OffscreenCanvas(8, 8)')).toBe(true);
-    expect(htmlNeedsPoweredPreview('const a = navigator.gpu')).toBe(true);
+    expect(inlineScript('canvas.getContext("webgl2")')).toBe(true);
+    expect(inlineScript("el.getContext('webgl2', {})")).toBe(true);
+    expect(inlineScript('new OffscreenCanvas(8, 8)')).toBe(true);
+    expect(inlineScript('const a = navigator.gpu')).toBe(true);
   });
 
   it('does NOT match a plain WebGL1 canvas demo (runs fine in the opaque sandbox)', () => {
-    expect(htmlNeedsPoweredPreview("canvas.getContext('webgl')")).toBe(false);
-    expect(htmlNeedsPoweredPreview("canvas.getContext('2d')")).toBe(false);
+    expect(inlineScript("canvas.getContext('webgl')")).toBe(false);
+    expect(inlineScript("canvas.getContext('2d')")).toBe(false);
   });
 
   it('does NOT match unrelated prose that mentions the words', () => {

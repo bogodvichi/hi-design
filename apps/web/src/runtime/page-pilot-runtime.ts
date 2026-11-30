@@ -203,12 +203,22 @@ function runPilot(
     return state;
   }
 
-  function textSlot(el: HTMLElement, key: number, original: string) {
+  function textSlot(el: HTMLElement, key: number, original: string, tag: string) {
     const saved = baseline.get(el)?.texts.get(key);
-    if (saved?.node.parentNode === el && [saved.original, saved.applied].includes(saved.node.data)) return saved.node;
+    if (saved && el.contains(saved.node) && [saved.original, saved.applied].includes(saved.node.data)) return saved.node;
     const candidate = el.childNodes[key];
     if (candidate instanceof Text && candidate.data.trim() === original.trim()) return candidate;
-    const matches = [...el.childNodes].filter((node): node is Text => node instanceof Text && node.data.trim() === original.trim());
+    const sameText = (node: Node): node is Text => node instanceof Text && node.data.trim() === original.trim();
+    const matches = [...el.childNodes].filter(sameText);
+    if (matches.length === 0 && tag === 'el-button') {
+      // HUI renders a plain Vue button label inside an unmarked slot span.
+      // Never search through a separately mapped child or pick an ambiguous match.
+      for (const span of el.children) {
+        if (span.tagName === 'SPAN' && !span.hasAttribute(marker) && span.children.length === 0) {
+          matches.push(...[...span.childNodes].filter(sameText));
+        }
+      }
+    }
     return matches.length === 1 ? matches[0] : undefined;
   }
 
@@ -242,7 +252,8 @@ function runPilot(
     const node = config!.nodes[id]!;
     const state = nodeState(el);
     if (!node.boundStyle && !node.projection) for (const key of [...keys, 'display'] as const) {
-      const value = key === 'display' ? (after?.hidden && !node.protected ? 'none' : undefined) : after?.styles?.[key];
+      const value = key === 'display' ? (after?.hidden && !node.protected ? 'none' : undefined)
+        : node.interactionStates ? undefined : after?.styles?.[key];
       let original = state.styles.get(key);
       if (value === undefined) {
         if (!original) continue;
@@ -273,11 +284,11 @@ function runPilot(
       const next = after?.texts?.[key];
       const old = state.texts.get(key);
       if (next === undefined) {
-        if (old?.node.parentNode === el && old.node.data === old.applied) old.node.data = old.original;
+        if (old && el.contains(old.node) && old.node.data === old.applied) old.node.data = old.original;
         state.texts.delete(key);
         continue;
       }
-      const text = textSlot(el, key, source);
+      const text = textSlot(el, key, source, node.tag);
       if (!text) continue;
       const original = old?.node === text ? old.original : text.data;
       const applied = (original.match(/^\s*/)?.[0] ?? '') + next + (original.match(/\s*$/)?.[0] ?? '');
@@ -363,10 +374,12 @@ function runPilot(
             ? [key + ':' + value + '!important'] : []);
         if (declarations.length) rules.push(node.projectionSelector + '{' + declarations.join(';') + '}');
       }
-      const states = draft.elements[id]?.stateStyles;
-      if (states) for (const state of node.interactionStates ?? []) {
+      const element = draft.elements[id];
+      if (node.interactionStates && (element?.styles || element?.stateStyles)) for (const state of ['normal', ...node.interactionStates] as const) {
+        const styles = state === 'normal' ? element.styles : element.stateStyles?.[state];
+        if (!styles) continue;
         const declarations = keys.flatMap(key => {
-          const value = states[state]?.[key];
+          const value = styles[key];
           return value && CSS.supports(key, value) ? [key + ':' + value + '!important'] : [];
         });
         if (declarations.length) {
@@ -422,7 +435,8 @@ function runPilot(
         if (draftSheet) draftSheet.disabled = true;
         try {
           const target = node.tag === 'table-rows' ? (el.firstElementChild as HTMLElement | null) ?? el : el;
-          const original = layout.originalStyleValue(target, sourceStyles.get(id) ?? el, key, !node.projection && draft.elements[id]?.styles?.[key] !== undefined);
+          const inlineOverride = !node.projection && !node.interactionStates && draft.elements[id]?.styles?.[key] !== undefined;
+          const original = layout.originalStyleValue(target, sourceStyles.get(id) ?? el, key, inlineOverride);
           inspectBaseline.fields[key] = { original, resolved: '', fill: size ? layout.fillDimension(key, el) : undefined };
         } finally {
           if (draftSheet) draftSheet.disabled = false;
@@ -431,7 +445,7 @@ function runPilot(
       const computed = getComputedStyle(el);
       const resolved = node.tag === 'table-rows' && key === 'background-color'
         ? getComputedStyle(el.firstElementChild ?? el).getPropertyValue(key).trim() : computed.getPropertyValue(key).trim();
-      const readOnly = styleState !== 'normal' && sourceStyles.get(id)?.style.getPropertyPriority(key) === 'important';
+      const readOnly = Boolean(node.interactionStates) && sourceStyles.get(id)?.style.getPropertyPriority(key) === 'important';
       fields[key] = { ...inspectBaseline.fields[key]!, resolved, readOnly };
     }
     const computed = getComputedStyle(el);
@@ -450,7 +464,7 @@ function runPilot(
     const attributeHost = node.projection ? hosts.get(id)?.[0] : el;
     return {
       id, itemId, sortable, canHide, fields, version, styleState,
-      texts: node.texts.filter(({ key, value }) => textSlot(el, key, value)).map(({ key }) => key),
+      texts: node.texts.filter(({ key, value }) => textSlot(el, key, value, node.tag)).map(({ key }) => key),
       attributes: attributeHost ? (Object.keys(node.attributes) as PilotTextAttribute[]).filter(key => attributeTarget(attributeHost, node.tag, key)) : [],
       theme,
       variant: node.variant && !!componentFor(el, 'el-button'), size: node.size && !!componentFor(el, 'el-button'),
@@ -643,12 +657,12 @@ function runPilot(
           indexDirty = true;
           relevant = true;
         }
-        if (record.target instanceof Element && draft.elements[record.target.getAttribute(marker) ?? '']?.texts) {
+        if (record.target instanceof Element && draft.elements[record.target.closest(tagged)?.getAttribute(marker) ?? '']?.texts) {
           reapply = true;
           relevant = true;
         }
       } else if (record.type === 'characterData') {
-        if (draft.elements[record.target.parentElement?.getAttribute(marker) ?? '']?.texts) {
+        if (draft.elements[record.target.parentElement?.closest(tagged)?.getAttribute(marker) ?? '']?.texts) {
           reapply = true;
           relevant = true;
         }

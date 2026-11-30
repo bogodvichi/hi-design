@@ -3577,6 +3577,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.runError.title.partialDelivery': string;
   'chat.runRecovery.requestSizeRecovered': string;
   'chat.runRecovery.contextSizeRecovered': string;
+  'chat.execution.noUpdate': string;
+  'chat.execution.toolLoop.consecutive': string;
+  'chat.execution.toolLoop.repeated': string;
+  'chat.execution.toolLoop.stopped': string;
   'chat.runError.title.modelUnavailable': string;
   'chat.runError.title.upstreamUnavailable': string;
   'chat.runError.title.toolLoop': string;
@@ -3819,6 +3823,17 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'browserUse.added': string;
   // Design Browser
   'designBrowser.aria': string;
+  'designBrowser.aiEdit.title': string;
+  'designBrowser.aiEdit.pick': string;
+  'designBrowser.aiEdit.prompt': string;
+  'designBrowser.aiEdit.unavailable': string;
+  'designBrowser.aiEdit.sendFailed': string;
+  'designBrowser.aiEdit.sent': string;
+  'designBrowser.aiEdit.agentInstruction': string;
+  'designBrowser.pageEdit.entry': string;
+  'designBrowser.pageEdit.unavailable': string;
+  'designBrowser.pageEdit.unmapped': string;
+  'designBrowser.pageEdit.rebuildRequired': string;
   'designBrowser.goBack': string;
   'designBrowser.goForward': string;
   'designBrowser.reload': string;

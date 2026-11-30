@@ -2018,7 +2018,9 @@ test('[P1] Browser Inspiration page_info action seeds Browser tab context into t
     page.getByTestId('file-workspace').getByRole('tab', { name: /Browser/ }),
   ).toBeVisible();
 
-  await page.getByTestId('file-workspace').getByRole('button', { name: 'Inspiration' }).click();
+  await expect(page.getByTestId('file-workspace').getByRole('button', { name: 'Inspiration' })).toHaveCount(0);
+  await page.getByTestId('file-workspace').getByRole('button', { name: 'Browser menu' }).click();
+  await page.getByRole('menuitem', { name: 'Inspiration' }).click();
   await page.locator('.db-browser-use-action').filter({ hasText: /^page_info/ }).click();
 
   const input = page.getByTestId('chat-composer-input');
@@ -2054,7 +2056,8 @@ test('[P1] Browser Inspiration navigate action carries Browser operation contrac
     page.getByTestId('file-workspace').getByRole('tab', { name: /Browser/ }),
   ).toBeVisible();
 
-  await page.getByTestId('file-workspace').getByRole('button', { name: 'Inspiration' }).click();
+  await page.getByTestId('file-workspace').getByRole('button', { name: 'Browser menu' }).click();
+  await page.getByRole('menuitem', { name: 'Inspiration' }).click();
   await page.locator('.db-browser-use-action').filter({ hasText: /^navigate/ }).click();
 
   const input = page.getByTestId('chat-composer-input');
@@ -2094,7 +2097,8 @@ test('[P1] Browser Inspiration page_info carries the active Browser URL context 
   await address.press('Enter');
   await expect(page.locator('.db-address-display')).toContainText('/api/health');
 
-  await page.getByTestId('file-workspace').getByRole('button', { name: 'Inspiration' }).click();
+  await page.getByTestId('file-workspace').getByRole('button', { name: 'Browser menu' }).click();
+  await page.getByRole('menuitem', { name: 'Inspiration' }).click();
   await page.locator('.db-browser-use-action').filter({ hasText: /^page_info/ }).click();
 
   const input = page.getByTestId('chat-composer-input');
@@ -2145,7 +2149,8 @@ test('[P1] Browser Inspiration page_info carries a loaded page title into the ne
   await expect(page.locator('.db-address-display')).toContainText('/browser-title-fixture.html');
   await expect(page.locator('.db-address-display')).toContainText('Browser Fixture Title');
 
-  await page.getByTestId('file-workspace').getByRole('button', { name: 'Inspiration' }).click();
+  await page.getByTestId('file-workspace').getByRole('button', { name: 'Browser menu' }).click();
+  await page.getByRole('menuitem', { name: 'Inspiration' }).click();
   await page.locator('.db-browser-use-action').filter({ hasText: /^page_info/ }).click();
 
   const input = page.getByTestId('chat-composer-input');

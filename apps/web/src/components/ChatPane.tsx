@@ -5050,7 +5050,7 @@ function ActiveWorkspaceContextChip({
   if (!target || !onOpen) {
     return (
       <div
-        className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind}`}
+        className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind} ${styles.workspaceContextChip}`}
         data-testid="msg-workspace-context-chip"
         title={workspaceContextTitle(item)}
       >
@@ -5061,7 +5061,7 @@ function ActiveWorkspaceContextChip({
   return (
     <button
       type="button"
-      className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind} msg-plugin-chip--action`}
+      className={`msg-plugin-chip msg-plugin-chip--workspace msg-plugin-chip--workspace-${item.kind} msg-plugin-chip--action ${styles.workspaceContextChip}`}
       data-testid="msg-workspace-context-chip"
       title={workspaceContextTitle(item)}
       onClick={() => onOpen(target)}

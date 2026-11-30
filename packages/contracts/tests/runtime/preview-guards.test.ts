@@ -3,6 +3,7 @@ import {
   buildPreviewFocusGuard,
   buildPreviewRedirectGuard,
   buildPreviewSandboxShim,
+  createPoweredPreviewScanner,
   PREVIEW_URL_GUARD_MAX_HTML_BYTES,
   previewHtmlHasLoadTimeLocationNavigation,
   previewHtmlNeedsDocumentUrl,
@@ -37,5 +38,27 @@ describe('preview document guards', () => {
 
   it('keeps the URL injection limit aligned with the streaming boundary', () => {
     expect(PREVIEW_URL_GUARD_MAX_HTML_BYTES).toBe(2 * 1024 * 1024);
+  });
+});
+
+describe('powered preview scanning', () => {
+  it.each([
+    ['HTML comment', '<!-- <script>new Worker("demo.js")</script> -->', false],
+    ['static text and attributes', '<p title="navigator.gpu">OffscreenCanvas and demo.wasm</p>', false],
+    ['raw text and CSS', '<textarea><script>new Worker(a)</script></textarea><style>/* SharedArrayBuffer */</style>', false],
+    ['inert template', '<template><script>new Worker(a)</script></template>', false],
+    ['script data block', '<script type="application/json">{"name":"SharedArrayBuffer"}</script>', false],
+    ['longer identifier', '<script>const canvas = new OffscreenCanvasShim();</script>', false],
+    ['classic script', '<script>new Worker("runtime.js")</script>', true],
+    ['module after a comment', '<!-- demo.wasm --> <script type="module">const x = navigator.gpu</script>', true],
+    ['inline handler', '<button onclick="new&#32;Worker(\'runtime.js\')">Start</button>', true],
+    ['iframe load handler', '<iframe onload="new Worker(\'runtime.js\')"></iframe>', true],
+    ['WASM preload', '<link rel="preload" href="engine.wasm" as="fetch">', true],
+  ])('classifies %s consistently at every chunk boundary', (_name, source, expected) => {
+    for (let split = 0; split <= source.length; split++) {
+      const scanner = createPoweredPreviewScanner();
+      const result = scanner.write(source.slice(0, split)) || scanner.end(source.slice(split));
+      expect(result, `split at ${split}`).toBe(expected);
+    }
   });
 });
