@@ -25,6 +25,7 @@ const isReferencePublication = meta =>
   typeof meta.communitySourceResourceId === 'string' && Boolean(meta.communitySourceResourceId.trim());
 const isPublication = meta =>
   isReferencePublication(meta) || meta.publicationSourceType === 'local_import';
+const isCommunityScope = scope => scope === 'public' || (typeof scope === 'string' && scope.startsWith('department:'));
 
 /**
  * Global logical-source names are registered by resource_id and indexed by
@@ -72,18 +73,18 @@ async function validateResourceIdentity(trx, kind, id, metadata, options = {}) {
   if (reference) {
     // Serialize all community visibility ranges for the same source.
     const duplicate = await trx('resources')
-      .where({ kind }).whereRaw("(scope = ? OR scope LIKE ?)", ['public', 'department:_%']).whereNull('deleted_at')
+      .where({ kind }).whereRaw("(scope = ? OR scope LIKE ? OR scope = 'community-unpublished')", ['public', 'department:_%']).whereNull('deleted_at')
       .whereRaw("metadata ->> 'communitySourceResourceId' = ?", [metadata.communitySourceResourceId])
       .whereNot('id', id).first();
     if (duplicate) {
-      const error = new Error('This resource is already published');
+      const error = new Error('This resource already has a community publication. Manage it in My publications.');
       error.code = 'RESOURCE_ALREADY_PUBLISHED';
       throw error;
     }
     // Source row locking prevents concurrent deletion and new publication.
     const source = await trx('resources').where({ id: metadata.communitySourceResourceId })
       .whereNull('deleted_at').forUpdate().first();
-    if (!source || source.kind !== kind || isReferencePublication(metadataOf(source))
+    if (!source || source.kind !== kind || isReferencePublication(metadataOf(source)) || metadataOf(source).communityUnpublishedScope
       || (options.workspaceId && source.workspace_id !== options.workspaceId)
       || (options.ownerMemberId && source.owner_member_id !== options.ownerMemberId)) {
       const error = new Error('Source resource unavailable or not owned by publisher');
@@ -210,6 +211,13 @@ class ResourceController extends Controller {
         // Older clients may update an existing Skill version without resending
         // its metadata. Reuse the persisted logical-source name in that case.
         const effectiveMetadata = metadata ?? (existing ? metadataOf(existing) : {});
+        const unpublishedScope = metadataOf(existing).communityUnpublishedScope;
+        if (unpublishedScope) {
+          if (isCommunityScope(scope)) {
+            throw Object.assign(new Error('Manage this publication in My publications'), { code: 'RESOURCE_ALREADY_PUBLISHED' });
+          }
+          effectiveMetadata.communityUnpublishedScope = unpublishedScope;
+        }
         await validateResourceIdentity(trx, kind, resourceId, effectiveMetadata, { workspaceId, ownerMemberId });
         await trx('resources').insert({
           id: resourceId, workspace_id: workspaceId, kind,
@@ -318,6 +326,64 @@ class ResourceController extends Controller {
       ctx.logger.error('[hdw] publish error:', err);
       ctx.status = 500;
       ctx.body = { error: 'internal_error', message: err.message };
+    }
+  }
+
+  async setCommunityPublication() {
+    const { ctx } = this;
+    const { workspaceId, resourceId } = ctx.params;
+    const { kind, publicationStatus } = ctx.request.body || {};
+    if (!['skill', 'mcp', 'tool'].includes(kind) || !['published', 'unpublished'].includes(publicationStatus)) {
+      ctx.status = 400;
+      ctx.body = { error: 'INVALID_PUBLICATION_STATUS' };
+      return;
+    }
+
+    try {
+      await this.getKnex().transaction(async trx => {
+        const resource = trx('resources').where({ id: resourceId, workspace_id: workspaceId, kind }).whereNull('deleted_at');
+        const row = await resource.clone().forUpdate().first();
+        if (!row) throw Object.assign(new Error('RESOURCE_NOT_FOUND'), { status: 404 });
+        const owner = await trx('workspace_members').where({
+          workspace_id: workspaceId, workspace_member_id: row.owner_member_id, username: ctx.state.user.username,
+        }).first();
+        if (!owner || !['owner', 'admin', 'member'].includes(owner.role)) {
+          throw Object.assign(new Error('NOT_RESOURCE_OWNER'), { status: 403 });
+        }
+        const metadata = metadataOf(row);
+        const published = isCommunityScope(row.scope);
+        const previousScope = metadata.communityUnpublishedScope;
+        if (!published && !isCommunityScope(previousScope)) {
+          throw Object.assign(new Error('COMMUNITY_PUBLICATION_NOT_FOUND'), { status: 404 });
+        }
+        if (published === (publicationStatus === 'published')) return;
+
+        let scope;
+        if (publicationStatus === 'unpublished') {
+          metadata.communityUnpublishedScope = row.scope;
+          // Imported publications and snapshots have no workspace-facing source identity.
+          scope = kind === 'tool' || isPublication(metadata) ? 'community-unpublished' : null;
+        } else {
+          scope = previousScope;
+          const department = ctx.state.communityPublicationDepartment;
+          if (scope !== 'public' && (!department || scope !== `department:${department}`)) {
+            throw Object.assign(new Error('DEPARTMENT_SCOPE_FORBIDDEN'), { status: 403 });
+          }
+          delete metadata.communityUnpublishedScope;
+          delete metadata.legacyCommunityUnpublishedAt;
+        }
+        await resource.update({ scope, metadata: JSON.stringify(metadata), updated_at: trx.fn.now() });
+      });
+      ctx.body = { ok: true, publicationStatus };
+    } catch (err) {
+      if (err.status) {
+        ctx.status = err.status;
+        ctx.body = { error: err.message };
+        return;
+      }
+      ctx.logger.error('[hdw] community publication state error:', err);
+      ctx.status = 500;
+      ctx.body = { error: 'COMMUNITY_RESOURCE_OPERATION_FAILED' };
     }
   }
 
@@ -547,6 +613,13 @@ class ResourceController extends Controller {
           .where({ id: resourceId, workspace_id: workspaceId })
           .whereNull('deleted_at').forUpdate().first();
         if (!row) return 0;
+        const unpublishedScope = metadataOf(row).communityUnpublishedScope;
+        if (unpublishedScope) {
+          if (Object.prototype.hasOwnProperty.call(body, 'scope')) {
+            throw Object.assign(new Error('Manage this publication in My publications'), { code: 'RESOURCE_ALREADY_PUBLISHED' });
+          }
+          metadata.communityUnpublishedScope = unpublishedScope;
+        }
         await validateResourceIdentity(trx, row.kind, resourceId, metadata, {
           workspaceId, ownerMemberId: row.owner_member_id,
         });

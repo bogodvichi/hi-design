@@ -1273,6 +1273,7 @@ export const zhCN: Dict = {
   'squareScope.publishConfirmDesc': '确定要将「{title}」发布到社区吗？',
   'squareScope.unpublishConfirmTitle': '取消发布',
   'squareScope.unpublishConfirmDesc': '确定要取消发布「{title}」吗？',
+  'squareScope.unpublishResourceConfirmDesc': '取消发布后，「{title}」将从社区隐藏。你可以在「我的发布」中再次发布。',
   'squareScope.deleteConfirmTitle': '删除发布',
   'squareScope.deleteConfirmDesc': '确定要删除「{title}」吗？此操作无法撤销。',
   "publishDialog.title": "新建发布",

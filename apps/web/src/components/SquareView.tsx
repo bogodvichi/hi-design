@@ -29,7 +29,7 @@ import { CloudMcpList } from './CloudMcpList';
 import { CloudToolList } from './CloudToolList';
 import { CommunityResourceStats } from './CommunityResourceStats';
 import { communityOriginProjectId, communityOriginProjectName, projectFallbackVisual } from './project-cover';
-import { sortCommunitySkills as sortCommunityResources, type CommunitySkillSort, type MarketplacePluginEntry, type ProjectPublishCommunityResponse } from '@open-design/contracts';
+import { sortCommunitySkills as sortCommunityResources, type CommunityPublicationStatus, type CommunitySkillSort, type MarketplacePluginEntry, type ProjectPublishCommunityResponse } from '@open-design/contracts';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { useCommunityWorkspaceContext } from '../collab/useCommunityWorkspaceContext';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
@@ -57,12 +57,13 @@ import {
 } from './home-hero/plugin-authoring';
 import styles from './TeamSpaceView.module.css';
 import publishStyles from './MyPublishes.module.css';
+import { PublicationStatusBadge } from './PublicationStatusBadge';
 import { CommunityRangeFilter } from './community/CommunityRangeFilter';
 import { CommunitySortFilter } from './community/CommunitySortFilter';
 import communityStyles from './community/CommunityScope.module.css';
 import { publicationDepartmentFromUserInfo } from '../utils/community-publication-scope';
 
-export type ProjectPublicationStatus = 'published' | 'unpublished';
+export type ProjectPublicationStatus = CommunityPublicationStatus;
 /** Frontend view model; the owner-list adapter will supply unpublished records. */
 export interface PublishedProjectItem {
   entry: MarketplacePluginEntry;
@@ -716,17 +717,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
                 </div>
               </div>
             )}
-            {isMyPublishes ? (
-              <span
-                className={`${publishStyles.publicationBadge} ${
-                  publicationStatus === 'published' ? publishStyles['publicationBadge--published'] : ''
-                }`}
-              >
-                {publicationStatus === 'published'
-                  ? t('squareScope.published')
-                  : t('squareScope.unpublished')}
-              </span>
-            ) : null}
+            {isMyPublishes ? <PublicationStatusBadge status={publicationStatus} /> : null}
             {isMyPublishes || isOwner ? (
               <ProjectCardMenu
                 publicationStatus={publicationStatus}
@@ -1293,7 +1284,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
       </div>
           <div className={`recent-projects__controls ${communityStyles.controls}`} data-testid="community-resource-filters">
             <div className={communityStyles.filterChoices}>
-              {isMyPublishes && activeTab === 'projects' ? (
+              {isMyPublishes ? (
                 <PublicationStatusFilter value={publicationFilter} onChange={setPublicationFilter} />
               ) : null}
               {activeTab === 'skill' || activeTab === 'mcp' ? (
@@ -1352,6 +1343,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             workspaceMemberId={workspaceMemberId}
             workspaceType={workspaceType}
             ownerMemberId={isMyPublishes ? workspaceMemberId : null}
+            publicationFilter={isMyPublishes ? publicationFilter : undefined}
             sourceProvider={isMyPublishes ? null : COMMUNITY_SKILL_PROVIDERS}
             mode="square"
             scope="community"
@@ -1360,14 +1352,14 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
             externalSearchQuery={communitySearchQuery}
           />
      ) : activeTab === 'mcp' ? (
-         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="community" communityRange={isDepartmentRange ? 'department' : 'all'} searchQuery={communitySearchQuery} sort={resourceSort} />
+         <CloudMcpList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="community" publicationFilter={isMyPublishes ? publicationFilter : undefined} communityRange={isDepartmentRange ? 'department' : 'all'} searchQuery={communitySearchQuery} sort={resourceSort} />
      ) : activeTab === 'tool' ? (
        workspaceLoading ? (
          <div className={styles.folderEmpty}>
            <CenteredLoader label={t('personalScope.cloudToolLoading')} />
          </div>
        ) : (
-         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope="public" searchQuery={communitySearchQuery} sort={resourceSort} />
+         <CloudToolList workspaceId={workspaceId} workspaceMemberId={workspaceMemberId} workspaceType={workspaceType} ownerMemberId={isMyPublishes ? workspaceMemberId : null} mode="square" scope={isMyPublishes ? "community" : "public"} publicationFilter={isMyPublishes ? publicationFilter : undefined} searchQuery={communitySearchQuery} sort={resourceSort} />
        )
      ) : (
           <PlaceholderPanel

@@ -30,6 +30,7 @@ import {
   SKILL_CATEGORIES,
   sortCommunitySkills,
   type CommunitySkillSort,
+  type CommunityPublicationStatus,
   emptySkillCategoryCounts,
   normalizeSkillCategory,
   type SkillCategoryCounts,
@@ -119,6 +120,7 @@ export function CloudSkillList({
  workspaceMemberId,
  workspaceType,
  ownerMemberId,
+  publicationFilter,
  sourceProvider,
  mode = 'personal',
  memberRole,
@@ -133,6 +135,7 @@ export function CloudSkillList({
  workspaceMemberId: string | null;
  workspaceType: string | null;
  ownerMemberId?: string | null;
+  publicationFilter?: 'all' | CommunityPublicationStatus;
  sourceProvider?: string | null;
  mode?: 'personal' | 'shared' | 'square' | 'team';
  memberRole?: 'owner' | 'admin' | 'member' | 'guest';
@@ -154,7 +157,7 @@ export function CloudSkillList({
   const [error, setError] = useState<string | null>(null);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [uninstallingId, setUninstallingId] = useState<string | null>(null);
-  const [unpublishingId, setUnpublishingId] = useState<string | null>(null);
+  const [publicationBusyId, setPublicationBusyId] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -325,6 +328,7 @@ export function CloudSkillList({
       // still sent in the workspace headers for auth and delete checks.
       const ownerFilter = ownerMemberId ?? null;
       if (ownerFilter) params.set('owner_member_id', ownerFilter);
+      if (ownerMemberId) params.set('include_unpublished', 'true');
       if (scope) params.set('scope', scope);
       if (scope === 'community') params.set('range', communityRange);
       if (sourceProvider) params.set('source', sourceProvider);
@@ -637,11 +641,11 @@ useEffect(() => {
     }
   }
 
-  async function handleUnpublish(skill: CloudSkill) {
-    setUnpublishingId(skill.resourceId);
+  async function handlePublication(skill: CloudSkill, action: 'unpublish' | 'republish') {
+    setPublicationBusyId(skill.resourceId);
     try {
       const res = await fetch(
-        '/api/workspace/skills/cloud/' + encodeURIComponent(skill.resourceId) + '/unpublish',
+        '/api/workspace/skills/cloud/' + encodeURIComponent(skill.resourceId) + '/' + action,
         {
           method: 'POST',
           headers: workspaceHeaders(skill.homeWorkspaceId ?? workspaceId, skill.homeWorkspaceMemberId ?? workspaceMemberId, skill.homeWorkspaceType ?? workspaceType),
@@ -652,11 +656,11 @@ useEffect(() => {
       }
       invalidateCommunitySkillCatalog();
       await Promise.all([loadSkills(), loadLocalSkills()]);
-      notifyToast({ message: t('feedback.unpublished'), tone: 'success' });
+      notifyToast({ message: t(action === 'republish' ? 'feedback.published' : 'feedback.unpublished'), tone: 'success' });
     } catch (err: any) {
-      notifyToast({ message: userFacingError(err, t, 'feedback.unpublishFailed', t('feedback.objectSkill')), tone: 'error' });
+      notifyToast({ message: userFacingError(err, t, action === 'republish' ? 'feedback.publishFailed' : 'feedback.unpublishFailed', t('feedback.objectSkill')), tone: 'error' });
     } finally {
-      setUnpublishingId(null);
+      setPublicationBusyId(null);
       setConfirmAction(null);
     }
   }
@@ -667,7 +671,10 @@ useEffect(() => {
   const filteredSkills = useCommunityCatalog && activeCategory !== 'all'
     ? searchedSkills.filter((skill) => normalizeSkillCategory(skill.category) === activeCategory)
     : searchedSkills;
-  const visibleSkills = showCommunityControls && sort ? sortCommunitySkills(filteredSkills, sort) : filteredSkills;
+  const statusFilteredItems = publicationFilter && publicationFilter !== 'all'
+    ? filteredSkills.filter((skill) => (skill.publicationStatus ?? 'published') === publicationFilter)
+    : filteredSkills;
+  const visibleSkills = showCommunityControls && sort ? sortCommunitySkills(statusFilteredItems, sort) : statusFilteredItems;
   const sortOptions = [
     { value: null, label: t('communityScope.defaultSort') },
     { value: 'popular', label: t('communitySkills.sortPopular') },
@@ -858,9 +865,7 @@ useEffect(() => {
       <DialogBody>
         <DialogDescription>
           {confirmAction.type === 'unpublish'
-            ? locale.startsWith('zh')
-              ? `取消发布后，「${confirmAction.item.title}」将从社区和我的发布中移除。${confirmAction.item.publicationSourceType === 'reference' ? '个人或项目中的源资源保留。' : confirmAction.item.publicationSourceType === 'local_import' ? '本地导入的社区资源将被移除。' : '历史资源的源记录将安全保留。'}如需重新发布请从源路径重新选择。`
-              : `Unpublishing removes "${confirmAction.item.title}" from Community and My Publications. The original source, if any, is preserved. To publish again, choose the source again.`
+            ? t('squareScope.unpublishResourceConfirmDesc', { title: confirmAction.item.title })
             : mode === 'square'
               ? t('squareScope.deleteConfirmDesc' as any, { title: confirmAction.item.title })
               : mode === 'team'
@@ -874,20 +879,20 @@ useEffect(() => {
         <button
           type="button"
           onClick={() => setConfirmAction(null)}
-          disabled={!!uninstallingId || !!unpublishingId || !!deletingId}
+          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
         >
           {t('common.cancel' as any)}
         </button>
         <button
           type="button"
           className={confirmAction.type === 'delete' ? undefined : 'primary'}
-          disabled={!!uninstallingId || !!unpublishingId || !!deletingId}
+          disabled={!!uninstallingId || !!publicationBusyId || !!deletingId}
           onClick={() => {
-            if (confirmAction.type === 'unpublish') void handleUnpublish(confirmAction.item);
+            if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
             else void handleDelete(confirmAction.item);
           }}
         >
-          {unpublishingId || deletingId ? <Icon name="spinner" size={14} /> : null}
+          {publicationBusyId || deletingId ? <Icon name="spinner" size={14} /> : null}
           {confirmAction.type === 'unpublish'
             ? t('squareScope.unpublish' as any)
             : mode === 'square'
@@ -941,7 +946,9 @@ useEffect(() => {
           // In community/personal/team views only the resource owner can
           // grant new shares. Keep the existing shared-with-me forwarding
           // affordance; HDW still validates every attempted share.
-          const canShare = canManageCloudRecord && (isResourceOwner || mode === 'shared' || (mode === 'team' && memberRole != null && memberRole !== 'guest'));
+          const publicationStatus = mode === 'square' && ownerMemberId ? skill.publicationStatus ?? 'published' : undefined;
+          const isUnpublished = publicationStatus === 'unpublished';
+          const canShare = !isUnpublished && canManageCloudRecord && (isResourceOwner || mode === 'shared' || (mode === 'team' && memberRole != null && memberRole !== 'guest'));
           const showOriginalIcon = Boolean(skill.iconUrl) && !failedIconIds.has(skill.resourceId);
           const meta = mode === 'square'
             ? `${skill.publisherName?.trim() || 'HiDesign'}${skill.updatedAt ? ' · ' + formatRelativeDate(skill.updatedAt, t) : ''}`
@@ -978,6 +985,7 @@ useEffect(() => {
           }
           const openReplacement = () => setReplacement({ skill, identity: identityKey });
           return <ResourceCard key={cloudId} kind="skill" title={skill.title}
+            publicationStatus={publicationStatus}
             icon={showOriginalIcon ? (
               <img className={styles.cardCover} src={skill.iconUrl!} alt="" loading="lazy"
                 onError={() => setFailedIconIds((current) => new Set(current).add(skill.resourceId))} />
@@ -988,17 +996,19 @@ useEffect(() => {
             source={source}
             description={skill.description} installed={isInstalled} installing={installingId === skill.resourceId} uninstalling={uninstallingId === skill.resourceId}
             updating={updatingId === skill.resourceId}
-            busy={!!installingId || !!uninstallingId || !!unpublishingId || !!updatingId || !!deletingId}
+            busy={!!installingId || !!uninstallingId || !!publicationBusyId || !!updatingId || !!deletingId}
             onInstall={() => void handleInstall(skill)}
              canConnect={(!useCommunityCatalog || localSkillsReady) && (mode !== 'team' || (memberRole != null && memberRole !== 'guest'))}
             actions={picker ? {} : {
               ...(canShare ? { share: () => setShareItem(skill) } : {}),
               ...(isInstalled ? { uninstall: () => void handleUninstall(skill) } : {}),
-              ...(canDelete && mode === 'square' ? { unpublish: () => setConfirmAction({ type: 'unpublish', item: skill }) } : {}),
+              ...(canDelete && mode === 'square' ? isUnpublished
+                ? { publish: () => void handlePublication(skill, 'republish') }
+                : { unpublish: () => setConfirmAction({ type: 'unpublish', item: skill }) } : {}),
               ...(canDelete && mode === 'personal' && !isReference && !isDirectPublication ? { replaceContent: openReplacement } : {}),
-              ...(canDelete && ((mode === 'square' && (isReference || isDirectPublication)) || (mode === 'personal' && isDirectPublication))
+              ...(canDelete && !isUnpublished && ((mode === 'square' && (isReference || isDirectPublication)) || (mode === 'personal' && isDirectPublication))
                 ? { updatePublication: isReference ? () => void handleUpdatePublication(skill) : openReplacement } : {}),
-              ...(canUpdateInstallation ? { updateInstallation: () => void handleInstall(skill, true) } : {}),
+              ...(canUpdateInstallation && !isUnpublished ? { updateInstallation: () => void handleInstall(skill, true) } : {}),
               ...(canDelete && mode !== 'square' ? { delete: () => setConfirmAction({ type: 'delete', item: skill }) } : {}),
               ...(mode === 'shared' && skill.shareId ? { removeShare: () => setRemoveShareId(skill.shareId!) } : {}),
             }}

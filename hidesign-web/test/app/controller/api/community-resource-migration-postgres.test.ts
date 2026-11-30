@@ -102,10 +102,10 @@ test('isolated PostgreSQL migration: rollback, retry, ownership, snapshots and d
       if (id === '../../utils/community-resource-migration') return migration;
       throw new Error(id);
     } });
-    async function catalog(username: string, department: string, mine?: string) {
+    async function catalog(username: string, department: string, mine?: string, kind = 'skill', include_unpublished?: string) {
       const controller = new controllerModule.exports();
       controller.getKnex = () => k;
-      controller.ctx = { state: { user: { username }, oaUserInfo: { department, departmentCode: department } }, query: { kind: 'skill', range: 'department', mine }, logger: { error() {} } };
+      controller.ctx = { state: { user: { username }, oaUserInfo: { department, departmentCode: department } }, query: { kind, range: 'department', mine, include_unpublished }, logger: { error() {} } };
       await controller.list();
       return controller.ctx.body;
     }
@@ -115,5 +115,41 @@ test('isolated PostgreSQL migration: rollback, retry, ownership, snapshots and d
     const owned = (await catalog('bob', 'platform', 'true')).data.resources;
     assert.equal(owned[0].versionId, 'v1'); assert.equal(owned[0].canManage, true);
     assert.equal(owned[0].previousHomeWorkspaceId, 'team');
+
+    const ResourceController = require('../../../../app/controller/api/resource.js');
+    async function setPublication(username: string, department: string, kind: string, resourceId: string, publicationStatus: string) {
+      const controller = Object.create(ResourceController.prototype);
+      controller.ctx = {
+        params: { workspaceId: personal, resourceId }, request: { body: { kind, publicationStatus } },
+        state: { user: { username }, communityPublicationDepartment: department },
+        logger: { error(_label: string, error: Error) { throw error; } },
+      };
+      controller.getKnex = () => k;
+      await controller.setCommunityPublication();
+      return controller.ctx;
+    }
+    await k('resources').insert({
+      id: 'tool', kind: 'tool', workspace_id: personal, owner_member_id: ids.getSharedSpaceMemberId('bob'),
+      scope: 'department:platform', metadata: JSON.stringify({ label: 'Tool', url: 'https://example.test' }),
+    });
+    for (const kind of ['skill', 'mcp', 'tool']) {
+      const original = await k('resources').where({ id: kind }).first();
+      assert.equal((await setPublication('alice', 'platform', kind, kind, 'unpublished')).status, 403);
+      assert.equal((await setPublication('bob', 'platform', kind, kind, 'unpublished')).body.publicationStatus, 'unpublished');
+      assert.equal((await catalog('colleague', 'platform', undefined, kind, 'true')).data.resources.length, 0);
+      assert.equal((await catalog('bob', 'platform', 'true', kind)).data.resources.length, 0);
+      assert.equal((await catalog('alice', 'platform', 'true', kind, 'true')).data.resources.length, 0);
+      const withdrawn = (await catalog('bob', 'platform', 'true', kind, 'true')).data.resources;
+      assert.equal(withdrawn[0].id, kind);
+      assert.equal(withdrawn[0].publicationStatus, 'unpublished');
+      assert.equal((await setPublication('bob', 'other', kind, kind, 'published')).status, 403);
+      assert.equal((await setPublication('bob', 'platform', kind, kind, 'published')).body.publicationStatus, 'published');
+      assert.equal((await setPublication('bob', 'platform', kind, kind, 'published')).body.publicationStatus, 'published');
+      assert.equal((await catalog('colleague', 'platform', undefined, kind)).data.resources[0].id, kind);
+      const restored = await k('resources').where({ id: kind }).first();
+      assert.equal(restored.scope, original.scope);
+      assert.deepEqual(restored.metadata, original.metadata);
+    }
+    assert.equal((await k('resource_refs').where({ resource_id: 'skill' }).first()).version_id, 'v1');
   } finally { await k.destroy(); await db.close(); await rm(dir, { recursive: true, force: true }); }
 });

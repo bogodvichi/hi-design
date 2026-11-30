@@ -77,7 +77,7 @@ import {
 import { emittedRenderableQuestionForm } from './question-form-detect.js';
 import { resolveProjectRoot } from './project-root.js';
 import { setRuntimeDataDir, getDefaultTeamId, getSharedSpaceMemberId, getTeamMemberId, stripPrefixAndValidateId } from './ids.js';
-import { fetchHdwTeams, hdwPut, fetchAiResearchMcpToken, fetchHiMindMcpToken, fetchSharedSpaceInfo } from './http/hdw.js';
+import { fetchHdwTeams, fetchAiResearchMcpToken, fetchHiMindMcpToken, fetchSharedSpaceInfo } from './http/hdw.js';
 import { getSsoUser } from './sso-user.js';
 import { accountResourceScope, accountOwnsLegacyResource } from './services/account-resources.js';
 import { OPEN_DESIGN_PLUGIN_ID } from './mcp-observability.js';
@@ -264,7 +264,7 @@ import {
 import { resolveSkillCatalogScope } from './skill-catalog-scope.js';
 import { registerCommunityResourceMigrationRoutes } from './routes/community-resource-migration.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
-import { canInstallCloudResource, unpublishCommunityResource, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
+import { canInstallCloudResource, communityPublicationSourceType, setCommunityPublication, updateCommunityPublication, SourceSkillSnapshotUnavailableError } from './collab/community-resource-copy.js';
 import {
   prepareSkillFromZip,
   prepareSkillFromFiles,
@@ -7318,6 +7318,7 @@ export async function startServer({
        ownerMemberId,
        scope: resourceScope || undefined,
        range: req.query.range === 'department' ? 'department' : 'all',
+       includeUnpublished: req.query.include_unpublished === 'true',
        readDirectory: fetchWorkspaceDirectoryForAccountSurface,
      });
        const skills = resources.map((r) => ({
@@ -7327,6 +7328,7 @@ export async function startServer({
         homeWorkspaceType: r.homeWorkspaceType,
         canManage: r.canManage,
         communityPublicationResourceId: r.communityPublicationResourceId,
+        publicationStatus: r.publicationStatus,
         localId: (r.metadata as any)?.localId ?? r.id,
         title: (r.metadata as any)?.title ?? r.id,
         description: (r.metadata as any)?.description ?? null,
@@ -7634,7 +7636,8 @@ export async function startServer({
    }
  });
 
- app.post('/api/workspace/skills/cloud/:resourceId/unpublish', async (req: any, res: any) => {
+ app.post(['/api/workspace/skills/cloud/:resourceId/unpublish', '/api/workspace/skills/cloud/:resourceId/republish'], async (req: any, res: any) => {
+   if (!isLocalSameOrigin(req, resolvedPort)) return res.status(403).json({ error: 'cross-origin request rejected' });
    const resourceId = typeof req.params.resourceId === 'string' ? decodeURIComponent(req.params.resourceId) : '';
    if (!resourceId) return res.status(400).json({ error: 'invalid resource id' });
    const resolution = await resolveTeamResourceScope(req);
@@ -7654,17 +7657,12 @@ export async function startServer({
      if (cloudResource.ownerMemberId !== scope.principal.memberId) {
        return res.status(403).json({ error: 'NOT_RESOURCE_OWNER', message: 'you can only unpublish resources you own' });
      }
-     const type = await unpublishCommunityResource(hdwCloudClient, cloudResource, workspaceId, async (metadata) => {
-       const { readSsoConfigFile } = await import('./http/hik_logins/hicoo.js');
-       const data = await hdwPut(
-         `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
-         { metadata, scope: null }, readSsoConfigFile(RUNTIME_DATA_DIR)?.cookies ?? [],
-       );
-       if (!data) throw new Error('HDW cloud unpublish failed');
-     });
+     const result = await setCommunityPublication(hdwCloudClient, workspaceId, resourceId, 'skill',
+       req.path.endsWith('/republish') ? 'published' : 'unpublished');
      skillsTeamList.invalidate(scope);
-     res.json({ ok: true, sourceType: type });
+     res.json({ ...result, sourceType: communityPublicationSourceType(cloudResource.metadata, cloudResource.scope) });
    } catch (err: any) {
+     if (err instanceof HdwCloudError) return res.status(err.status).json({ error: err.code, message: err.message });
      res.status(500).json({ error: err instanceof Error ? err.message : 'cloud skill unpublish failed' });
    }
  });
@@ -7700,16 +7698,9 @@ export async function startServer({
      // Compatibility for stale Community clients: DELETE means unpublish;
      // never uninstall or remove the personal/team source in this branch.
      if (req.query.community === '1') {
-       const type = await unpublishCommunityResource(hdwCloudClient, cloudResource, workspaceId, async (metadata) => {
-         const { readSsoConfigFile } = await import('./http/hik_logins/hicoo.js');
-         const restored = await hdwPut(
-           `/workspaces/${encodeURIComponent(workspaceId)}/resources/${encodeURIComponent(resourceId)}`,
-           { metadata, scope: null }, readSsoConfigFile(RUNTIME_DATA_DIR)?.cookies ?? [],
-         );
-         if (!restored) throw new Error('HDW cloud community removal failed');
-       });
+       const result = await setCommunityPublication(hdwCloudClient, workspaceId, resourceId, 'skill', 'unpublished');
        skillsTeamList.invalidate(scope);
-       return res.json({ ok: true, sourceType: type });
+       return res.json({ ...result, sourceType: communityPublicationSourceType(cloudResource.metadata, cloudResource.scope) });
      }
      await hdwCloudClient.removeResource(workspaceId, resourceId);
     skillsTeamList.invalidate(scope);
