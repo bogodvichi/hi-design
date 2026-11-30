@@ -3,6 +3,8 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { UnifiedModelPicker } from '../../src/components/UnifiedModelPicker';
+import { configWithDefaultCli, selectionForConfig } from '../../src/state/model-connections';
+import type { AgentInfo } from '../../src/types';
 import { DEFAULT_CONFIG } from '../../src/state/config';
 vi.mock('../../src/i18n', () => {
   const t = (key: string) => key;
@@ -165,4 +167,35 @@ it('fits composer menus to their parent, with search for custom models and a pla
   fireEvent.change(search, { target: { value: 'private-cli-model' } });
   fireEvent.keyDown(search, { key: 'Enter' });
   expect(onChange).toHaveBeenCalledWith({ kind: 'cli', agentId: 'codex', model: 'private-cli-model', reasoning: undefined, serviceTier: undefined });
+});
+
+it('uses the detected CLI as the first-run selection after probing', () => {
+  const agents: AgentInfo[] = [
+    { id: 'codex', name: 'Codex', bin: 'codex', available: false },
+    {
+      id: 'claude',
+      name: 'Claude',
+      bin: 'claude',
+      available: true,
+      models: [{ id: 'sonnet', label: 'Sonnet', default: true }],
+    },
+    { id: 'gemini', name: 'Gemini', bin: 'gemini', available: true },
+  ];
+  const props = { agents, onChange: vi.fn(), onOpenSettings: vi.fn() };
+  const { rerender } = render(
+    <UnifiedModelPicker {...props} config={DEFAULT_CONFIG} agentsLoading />,
+  );
+  expect(screen.getByRole('button', { name: 'modelConnections.checking' })).toBeDisabled();
+  expect(selectionForConfig(DEFAULT_CONFIG)).toBeUndefined();
+
+  const config = configWithDefaultCli(DEFAULT_CONFIG, agents);
+  expect(selectionForConfig(config)).toEqual({ kind: 'cli', agentId: 'claude', model: 'sonnet' });
+  expect(configWithDefaultCli({ ...DEFAULT_CONFIG, agentId: 'codex' }, agents).agentId).toBe('claude');
+  const savedConfig = { ...DEFAULT_CONFIG, executionSelection: { kind: 'cli' as const, agentId: 'codex' } };
+  expect(configWithDefaultCli(savedConfig, agents)).toBe(savedConfig);
+  rerender(<UnifiedModelPicker {...props} config={config} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Sonnet' }));
+  fireEvent.click(screen.getByRole('combobox', { name: 'modelConnections.connection' }));
+  expect(screen.getByRole('option', { name: 'Claude' })).toHaveAttribute('aria-selected', 'true');
+  expect(screen.queryByRole('option', { name: /unavailable/i })).toBeNull();
 });
