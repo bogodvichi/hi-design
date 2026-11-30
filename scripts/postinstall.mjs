@@ -13,6 +13,7 @@ const buildTargets = [
   "packages/contracts",
   "packages/standalone",
   "packages/components",
+  "packages/preview-comments",
   "packages/platform",
   "packages/download",
   "packages/host",

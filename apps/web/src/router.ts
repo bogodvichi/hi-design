@@ -569,8 +569,13 @@ interface NavigationOptions {
 }
 
 function commitNavigation(route: Route, opts: NavigationOptions = {}): void {
-  const target = buildPath(route);
-  if (target === window.location.pathname) return;
+  const path = buildPath(route);
+  if (path === window.location.pathname) return;
+  const current = parseRoute(window.location.pathname);
+  const keepTaskPreview = route.kind === 'project' && current.kind === 'project'
+    && route.projectId === current.projectId && Boolean(route.fileName)
+    && new URLSearchParams(window.location.search).get('preview') === '1';
+  const target = keepTaskPreview ? path + '?preview=1' : path;
   const index = readHistoryIndex();
   // `replace` keeps the current depth (it swaps the entry in place); a push
   // adds one level so the entry we are leaving becomes the "previous layer".

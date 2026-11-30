@@ -154,6 +154,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const [irdmsOpening, setIrdmsOpening] = useState(false);
   const deliverablesPanelRef = useRef<HTMLDivElement | null>(null);
   const [deliverablesFullscreen, setDeliverablesFullscreen] = useState(false);
+  const [fullscreenCommentActions, setFullscreenCommentActions] = useState<HTMLDivElement | null>(null);
   const [showDeliverablesEscHint, setShowDeliverablesEscHint] = useState(false);
 
   useEffect(() => {
@@ -642,11 +643,12 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               : styles.deliverablesSurface}
           >
             {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
-              commentActionsTarget={deliverablesFullscreen ? null : overviewCommentActionsEl}
+              fullscreen={deliverablesFullscreen}
+              commentActionsTarget={deliverablesFullscreen ? fullscreenCommentActions : overviewCommentActionsEl}
               onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
               onOpenSource={(taskId, name, file) => {
                 if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
-                void onOpenProject?.(taskId, file, {
+                return onOpenProject?.(taskId, file, {
                   name, workspaceId: teamId, workspaceMemberId: teamWorkspaceContext.workspaceMemberId,
                   authoritative: true, workspaceContext: teamWorkspaceContext,
                 });

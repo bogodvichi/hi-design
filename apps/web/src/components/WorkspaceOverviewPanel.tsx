@@ -48,7 +48,8 @@ interface OverviewPanelProps {
   workspaceContext?: WorkspaceCollabContext | null;
   active?: boolean;
   commentActionsTarget?: HTMLElement | null;
-  onOpenSource?: (taskId: string, name: string, file?: string) => void;
+  fullscreen?: boolean;
+  onOpenSource?: (taskId: string, name: string, file?: string) => void | boolean | Promise<void | boolean>;
   onRole?: (role: CollabMemberRole) => void;
 }
 
@@ -57,7 +58,7 @@ export function WorkspaceOverviewPanel(props: OverviewPanelProps) {
   return <ConnectedOverview key={scope} {...props} />;
 }
 
-function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, commentActionsTarget, onOpenSource, onRole }: OverviewPanelProps) {
+function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspaceContext, active, commentActionsTarget, fullscreen, onOpenSource, onRole }: OverviewPanelProps) {
   const t = useT();
   const [state, setState] = useState<WorkspaceOverviewResponse | null>(null);
   const [error, setError] = useState(false);
@@ -116,7 +117,7 @@ function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspac
 
   return <OverviewContent
     workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind}
-    commentActionsTarget={commentActionsTarget}
+    commentActionsTarget={commentActionsTarget} fullscreen={fullscreen}
     active={active} workspaceContext={workspaceContext?.workspaceId === workspaceId && workspaceContext.role === state.role ? workspaceContext : null}
     data={{ items: state.items, folderSequence: state.folderSequence, sources: state.sources.map(overviewSourceToView), sourceNodes: [] }}
     canEdit={state.canEdit} canOpenSource={state.role !== 'guest'} onOpenSource={onOpenSource}
@@ -124,7 +125,7 @@ function ConnectedOverview({ workspaceId, workspaceName, workspaceKind, workspac
   />;
 }
 
-export function OverviewContent({ workspaceId, workspaceName, workspaceKind, workspaceContext, active = true, commentActionsTarget, data, canEdit, canOpenSource, onOpenSource, onCommit, loadCatalog }: OverviewPanelProps & {
+export function OverviewContent({ workspaceId, workspaceName, workspaceKind, workspaceContext, active = true, commentActionsTarget, fullscreen, data, canEdit, canOpenSource, onOpenSource, onCommit, loadCatalog }: OverviewPanelProps & {
   data: OverviewSession;
   canEdit: boolean;
   canOpenSource?: boolean;
@@ -433,6 +434,9 @@ export function OverviewContent({ workspaceId, workspaceName, workspaceKind, wor
                 && workspaceContext.lifecycleState === 'active' && workspaceContext.role !== 'guest'
                 ? <OverviewFileComments key={workspaceIdentityCacheKey(workspaceContext)} taskId={taskId} path={preview.path}
                     version={preview.source.publishedVersion} context={workspaceContext} actionsTarget={commentTarget}
+                    fullscreen={fullscreen} onOpenTask={onOpenSource
+                      ? () => onOpenSource(taskId, preview.source.conversation, preview.path)
+                      : undefined}
                     active={active && previewActive}>{content}</OverviewFileComments>
                 : content}
             </div>;

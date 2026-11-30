@@ -137,11 +137,35 @@ class CommentController extends Controller {
       if (!ctx.body?.comments) return;
       const comments = ctx.body.comments.filter(comment => filePaths.has(comment.filePath)
         || (comment.deleted && snapshotIds.has(comment.id)));
+      const publishedImages = new Map();
+      if (!overview && link.version_id && link.token
+        && comments.some(comment => Array.isArray(comment.attachments) && comment.attachments.length)) {
+        const version = await this.getKnex()('resource_versions').where({ id: link.version_id }).first('manifest_digest');
+        if (version?.manifest_digest) {
+          const manifest = JSON.parse((await blobStore.readBlob(version.manifest_digest)).toString('utf8'));
+          for (const entry of manifest.entries || []) {
+            if (typeof entry?.path === 'string' && /\.(png|jpe?g|gif|webp|avif)$/i.test(entry.path) && /^[0-9a-f]{64}$/.test(entry.digest)) {
+              publishedImages.set(entry.path, entry.digest);
+            }
+          }
+        }
+      }
       ctx.body = {
         comments: comments.map(comment => ({
           id: comment.id, memberId: comment.memberId, displayName: comment.displayName,
           avatarUrl: comment.avatarUrl, note: comment.note, text: comment.text,
           filePath: comment.filePath, position: comment.position, selector: comment.selector,
+          elementId: comment.elementId, label: comment.label, slideIndex: comment.slideIndex,
+          ...(publishedImages.size && Array.isArray(comment.attachments) ? {
+            previewAttachments: comment.attachments.flatMap(attachment => {
+              const digest = publishedImages.get(attachment?.path);
+              return digest ? [{
+                name: typeof attachment.name === 'string' ? attachment.name : '',
+                url: '../api/workspaces/' + encodeURIComponent(link.workspace_id) + '/blobs/' + digest
+                  + '?share_token=' + encodeURIComponent(link.token),
+              }] : [];
+            }),
+          } : {}),
           status: comment.status, parentId: comment.parentId, rootCommentId: comment.rootCommentId,
           createdAt: comment.createdAt, updatedAt: comment.updatedAt, deleted: comment.deleted,
           authoredByViewer: authoredByActor(comment.memberId, comment.username) || authoredByGuest(comment.memberId),
@@ -158,7 +182,7 @@ class CommentController extends Controller {
       return;
     }
 
-    const { action, nickname, id, filePath, note, position } = ctx.request.body || {};
+    const { action, nickname, id, filePath, note, position, selector, elementId, label } = ctx.request.body || {};
     if (action === 'desktopStart' || action === 'desktopFinish') {
       if (overview) ctx.throw(403, 'REVIEW_HANDOFF_UNAVAILABLE');
       if (!/^https:\/\//i.test(ctx.get('origin')) || !handoffSignature('')) ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
@@ -235,14 +259,25 @@ class CommentController extends Controller {
       if (!parent && (!anchor || ![anchor.x, anchor.y].every(
         value => Number.isFinite(value) && value >= 0 && value <= 10000000,
       ))) ctx.throw(400, 'INVALID_POSITION');
+      const commentId = crypto.randomUUID();
+      const anchored = !overview && !parent && typeof selector === 'string'
+        && selector.length > 0 && selector.length <= 1024
+        && [anchor.width, anchor.height, anchor.mx, anchor.my].every(value =>
+          Number.isFinite(value) && value >= 0 && value <= 10000000);
       ctx.request.body = { comment: {
-        id: crypto.randomUUID(), filePath: targetPath, note: text,
-        position: parent ? anchor : { x: anchor.x, y: anchor.y, width: 0, height: 0 },
-        selector: parent?.selector, elementId: parent?.element_id,
+        id: commentId, filePath: targetPath, note: text,
+        position: parent ? anchor : anchored
+          ? { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height, mx: anchor.mx, my: anchor.my }
+          : { x: anchor.x, y: anchor.y, width: 0, height: 0 },
+        selector: parent ? parent.selector : anchored ? selector : undefined,
+        elementId: parent ? parent.element_id : typeof elementId === 'string' && /^share-[0-9a-f-]{36}$/.test(elementId)
+          ? elementId : undefined,
+        label: parent ? parent.label : anchored && typeof label === 'string' ? label.slice(0, 120) : undefined,
         memberId: actor.id, displayName: actor.displayName, username: actor.username,
         parentId: parent?.id, rootCommentId: parent && (parent.root_comment_id || parent.parent_id || parent.id),
       } };
       await this.pushComment();
+      if (ctx.body?.seq != null) ctx.body = { ...ctx.body, id: commentId };
       return;
     }
 

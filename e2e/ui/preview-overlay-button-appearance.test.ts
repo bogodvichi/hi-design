@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { clusterTest as test, expect } from '@/playwright/suite';
-import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../packages/components/src/preview-overlay-styles.tsx';
+import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../packages/components/src/preview-overlay-css.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const css = (path: string) => readFileSync(resolve(root, path), 'utf8').replace(/@import[^;]+;/g, '');
@@ -145,12 +145,17 @@ for (const lateGlobals of [false, true]) {
       await page.setViewportSize({ width: 640, height: 640 });
       const dock = page.locator('.present-overlay .comment-side-dock');
       await dock.evaluate(element => {
-        element.parentElement!.style.height = '240px';
+        const overlay = element.parentElement!;
+        overlay.classList.add('comment-preview-layer-side-dock-stacked');
+        overlay.style.height = '420px';
+        overlay.style.display = 'flex';
+        element.style.height = '220px';
         element.removeAttribute('hidden');
       });
+      await expect(dock).toHaveCSS('border-top-width', '1px');
       const dockBounds = (await dock.boundingBox())!;
-      const commentBounds = (await page.locator('#presentation').boundingBox())!;
-      expect(dockBounds.y - (commentBounds.y + commentBounds.height)).toBe(8);
+      const stageBounds = (await page.locator('.present-stage').boundingBox())!;
+      expect(dockBounds.y).toBe(stageBounds.y + stageBounds.height);
     }
   });
 }

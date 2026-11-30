@@ -813,7 +813,7 @@ describe('new-tab comments wrapper', () => {
     expect(wrapper).toContain('function visibleComments()');
     expect(wrapper).toContain('function commentActivityAt(comment)');
     expect(wrapper).toContain('function commentMatchesSearch(comment, query)');
-    expect(wrapper).toContain('if (comment.filePath !== CONFIG.filePath) return false;');
+    expect(wrapper).toContain('if (onlyCurrentPage && comment.filePath !== CONFIG.filePath) return false;');
     expect(wrapper).toContain('function renderSortMenu()');
     expect(wrapper).toContain('"menuitemradio"');
     expect(wrapper).toContain('"menuitemcheckbox"');
@@ -821,7 +821,7 @@ describe('new-tab comments wrapper', () => {
       wrapper.indexOf('function unresolvedCount()'),
       wrapper.indexOf('function findComment(id)'),
     );
-    expect(unresolvedCounter).toContain('&& comment.filePath === CONFIG.filePath');
+    expect(unresolvedCounter).toContain('&& (!onlyCurrentPage || comment.filePath === CONFIG.filePath)');
     expect(wrapper).toContain('button.disabled = true;');
     expect(wrapper).toContain('button.setAttribute("aria-disabled", "true");');
     expect(wrapper).toContain('searchInput.addEventListener("input"');

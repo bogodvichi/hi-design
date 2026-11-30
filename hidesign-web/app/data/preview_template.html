@@ -110,7 +110,7 @@
     .comment-fab:is(:active, [aria-pressed="true"]) { transition: none; }
     .comment-fab svg { width: 20px; height: 20px; }
     .comment-fab-badge { font-variant-numeric: tabular-nums; }
-    .comment-fab-badge:empty { display: none; }
+    .comment-fab-badge:empty, .comment-fab[hidden], .comment-popup[hidden] { display: none; }
     .comment-popup {
       position: absolute; top: 88px; right: min(30px, 5vw); width: min(360px, 90%); max-height: min(70%, 540px); z-index: 1002;
       background: #fff; border: 1px solid #e5e5e5; border-radius: 10px;
@@ -135,6 +135,7 @@
     .comment-popup-header [data-comment-action] svg { width: 16px; height: 16px; }
     .comment-popup-header [data-comment-action]:focus-visible, .comment-fab:focus-visible { outline: 2px solid #666; outline-offset: 2px; }
     .comment-popup-list { flex: 1; overflow-y: auto; padding: 8px; }
+    /* REVIEW_IDENTITY_CSS_START */
     #reviewControls { padding: 12px; border-top: 1px solid #eee; color: #252525; }
     #reviewIdentity { margin: 0 0 10px; padding: 0; border: 0; }
     #reviewIdentity legend { margin-bottom: 8px; font-size: 13px; font-weight: 600; }
@@ -150,6 +151,10 @@
     #reviewControls #reviewLogin, #reviewControls #reviewSave { background: #222; color: #fff; border-color: #222; }
     #reviewGuestFields { margin-top: 8px; }
     #reviewStatus { font-size: 12px; }
+    [data-comment-panel] #reviewControls:has(#reviewIdentity:not([hidden])) {
+      position: absolute; inset: 0; z-index: 31; overflow: auto; background: var(--bg);
+    }
+    /* REVIEW_IDENTITY_CSS_END */
     .comment-popup-list::-webkit-scrollbar { width: 4px; }
     .comment-popup-list::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.15); border-radius: 2px; }
     .comment-empty {
@@ -253,6 +258,7 @@
     var MEMBER_AVATARS = /*MEMBER_AVATARS_DATA*/{};
     var LIVE_REVIEW = /*LIVE_REVIEW*/false;
     var OVERVIEW = /*OVERVIEW_DATA*/null;
+    var SHARED_COMMENTS = /*SHARED_COMMENTS*/null;
     (function() {
       var allComments = [];
       var currentFilePath = '';
@@ -301,6 +307,15 @@
       var reviewRequest = 0;
       var currentOverviewFile = null;
       var overviewScroll = null;
+      var sharedFrame = null;
+      var sharedPreview = null;
+      var sharedFocus = null;
+      var sharedPickReady = false;
+      var sharedRevision = '';
+      var openSharedOnReady = false;
+      var sharedReviewSettings = null;
+      var sharedReviewOperation = null;
+      var sharedReady = false;
       var overviewCommentLayer = document.getElementById('overviewCommentLayer');
 
      // Keep this display-name algorithm identical to
@@ -585,6 +600,10 @@
       }
 
       function syncCurrentCommentPinPositions() {
+        if (sharedPreview) {
+          postSharedPositions();
+          return;
+        }
         if (!currentIframe) return;
         try {
           var doc = currentIframe.contentDocument;
@@ -624,7 +643,7 @@
      }
 
      function normalizePath(p) {
-        if (!p) return '';
+        if (typeof p !== 'string') return '';
         return p.replace(/^\.\//, '').replace(/^\//, '').replace(/\/$/, '');
       }
 
@@ -742,6 +761,10 @@
       function loadPage(file, item) {
         var switchingOverviewFile = OVERVIEW && currentOverviewFile;
         if (LIVE_REVIEW) {
+          if (sharedReviewOperation) {
+            postShared('operation-result', { requestId: sharedReviewOperation.requestId, ok: false });
+            sharedReviewOperation = null;
+          }
           setReviewDraft(null);
           var url = new URL(location.href);
           if (OVERVIEW) url.searchParams.set('reference', file.referenceId);
@@ -755,6 +778,7 @@
           reviewRequest += 1;
           reviewRevision = '';
           reviewActor = null;
+          sharedReviewSettings = null;
           allComments = [];
           overviewCommentLayer.hidden = true;
           overviewCommentLayer.replaceChildren();
@@ -768,9 +792,9 @@
         focusRequest += 1;
         setSelectedComment(null);
         if (commentStateObserver) commentStateObserver.disconnect();
-        if (currentIframe) { currentIframe.remove(); currentIframe = null; }
+        if (currentIframe && !sharedPreview) { currentIframe.remove(); currentIframe = null; }
         if (emptyState) { emptyState.style.display = 'none'; }
-        var iframe = document.createElement('iframe');
+        var iframe = sharedPreview || document.createElement('iframe');
         if (OVERVIEW) {
           iframe.setAttribute('sandbox', 'allow-scripts');
           iframe.referrerPolicy = 'no-referrer';
@@ -778,6 +802,14 @@
         } else if (LIVE_REVIEW) {
           // A same-origin preview must not run artifact scripts beside the login form.
           iframe.setAttribute('sandbox', 'allow-same-origin');
+        }
+        currentIframe = iframe;
+        currentFilePath = file.filePath || '';
+        sharedPickReady = false;
+        if (sharedPreview) {
+          postShared('share-hover', {});
+          postSharedCommentState(true);
+          postSharedPositions();
         }
         iframe.addEventListener('load', function() {
           if (iframe !== currentIframe) return;
@@ -787,7 +819,11 @@
             overviewScroll = null;
             overviewCommentLayer.hidden = true;
             reviewAnchor.hidden = true;
-            if (file.interactive) iframe.contentWindow.postMessage({ type: 'overview-review-measure' }, '*');
+            if (file.interactive) {
+              var command = { type: 'overview-review-measure' };
+              if (sharedPreview) postShared('share-overview-command', { command: command });
+              else iframe.contentWindow.postMessage(command, '*');
+            }
             renderPageComments(iframe);
             return;
           }
@@ -809,11 +845,32 @@
               doc.addEventListener('toggle', scheduleCommentPinSync, true);
               doc.addEventListener('close', scheduleCommentPinSync, true);
               doc.addEventListener('transitionend', scheduleCommentPinSync, true);
+              doc.addEventListener('scroll', scheduleCommentPinSync, true);
+              if (sharedPreview) {
+                doc.addEventListener('pointerover', function(event) {
+                  var node = event.target;
+                  if (!sharedPickReady || !node?.getBoundingClientRect || node === doc.body || node === doc.documentElement) return;
+                  if (sharedFrame.contentDocument.getElementById('app').dataset.commentsOpen !== 'true') return;
+                  var rect = node.getBoundingClientRect();
+                  postShared('share-hover', { target: {
+                    selector: 'body', elementId: 'hover', label: node.getAttribute('aria-label') || node.localName,
+                    position: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
+                  } });
+                });
+                doc.addEventListener('pointerleave', function() { postShared('share-hover', {}); });
+                doc.addEventListener('click', function(event) {
+                if (sharedFrame.contentDocument.getElementById('app').dataset.commentsOpen !== 'true'
+                  || !sharedPickReady || !event.target?.getBoundingClientRect) return;
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                pickSharedComment(event.clientX, event.clientY, event.target);
+                }, true);
+              }
             }
             if (iframe.contentWindow) {
               iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);
             }
-            if (LIVE_REVIEW && doc) doc.addEventListener('click', function(event) {
+            if (LIVE_REVIEW && doc && !sharedPreview) doc.addEventListener('click', function(event) {
               if (!reviewPicking) return;
               event.preventDefault();
               event.stopImmediatePropagation();
@@ -825,17 +882,18 @@
             }, true);
           } catch (e) {}
           observeCommentIframeResize(iframe);
-          currentFilePath = file.filePath || '';
+          sharedPickReady = true;
           renderPageComments(iframe);
           scheduleCommentPinSync();
-        });
+          continueSharedFocus();
+        }, { once: true });
         if (OVERVIEW || file.url) {
+          iframe.removeAttribute('srcdoc');
           iframe.src = file.url;
         } else {
           iframe.srcdoc = file.content || file.path || '';
         }
-        iframeContainer.appendChild(iframe);
-        currentIframe = iframe;
+        if (!sharedPreview) iframeContainer.appendChild(iframe);
         if (activeItem) { activeItem.classList.remove('active'); }
         if (item) { item.classList.add('active'); activeItem = item; }
         if (switchingOverviewFile && file.interactive) refreshReview().catch(function() {});
@@ -928,6 +986,7 @@
         var data = await response.json();
         if (request !== reviewRequest || reviewEndpoint() !== endpoint) return;
         reviewActor = data.actor;
+        sharedReviewSettings = data;
         reviewAccountFields.hidden = !data.accountLoginAvailable;
         reviewDesktop.hidden = !data.desktopLoginAvailable;
         reviewGuestAvailable = data.guestAvailable;
@@ -943,7 +1002,7 @@
           merged.set(comment.id, Object.assign(comment, { live: true }));
         });
         allComments = Array.from(merged.values()).filter(function(comment) { return !comment.deleted; });
-        if (OVERVIEW) taskPinNumbers = buildTaskPinNumbers(allComments);
+        taskPinNumbers = buildTaskPinNumbers(allComments);
         updateSidebarBadges();
         if (currentIframe) renderPageComments(currentIframe);
       }
@@ -1033,6 +1092,9 @@
           var intent = reviewIntent;
           setReviewDraft(null);
           await refreshReview();
+          if (sharedReviewOperation && reviewActor && ['guest', 'login', 'desktopFinish'].includes(body.action)) {
+            submitSharedReview(sharedReviewOperation);
+          }
           if (reviewEndpoint() !== endpoint) return;
           if (intent && intent.resumeDraft && reviewActor) {
             setReviewDraft(intent.body, intent.note);
@@ -1084,11 +1146,278 @@
         return allComments.filter(function(c) { return normalizePath(c.filePath) === norm; });
       }
 
+      function postShared(type, payload) {
+        if (!sharedReady) return;
+        sharedFrame.contentWindow.postMessage(Object.assign({
+          type: type, token: SHARED_COMMENTS.token, channel: 'share-preview-comments', origin: location.origin
+        }, payload), location.origin);
+      }
+
+      function sharedComment(comment) {
+        return Object.assign({}, comment, {
+          filePath: normalizePath(comment.filePath),
+          targetType: commentTargetType(comment),
+          authorMemberId: comment.authorMemberId || comment.memberId,
+          authorDisplayName: commentDisplayName(comment),
+          authorAvatarUrl: commentAvatarUrl(comment),
+          taskPinNumber: taskPinNumbers.get(comment.id),
+          canEdit: Boolean(comment.live && comment.authoredByViewer),
+          canDelete: Boolean(comment.live && reviewActor && (comment.authoredByViewer || reviewActor.canModerate)),
+          canChangeStatus: Boolean(comment.live && comment.canChangeStatus)
+        });
+      }
+
+      function postSharedCommentState(reset) {
+        if (!sharedReady) return;
+        var account = sharedReviewSettings;
+        var canReview = Boolean(reviewEndpoint() && account &&
+          (reviewActor || account.guestAvailable || account.accountLoginAvailable || account.desktopLoginAvailable));
+        reviewControls.hidden = !reviewActor?.isGuest || (!account?.accountLoginAvailable && !account?.desktopLoginAvailable);
+        if (!reviewIdentity.hidden) reviewControls.hidden = false;
+        postShared('share-preview', {
+          filePath: normalizePath(currentFilePath), reset: reset, keepFocus: Boolean(sharedFocus),
+          open: openSharedOnReady, multipleFiles: !OVERVIEW && HTML_FILES.length > 1,
+          memberId: reviewActor?.id, author: { authorDisplayName: reviewActor?.displayName },
+          overlayPicking: Boolean(OVERVIEW)
+        });
+        openSharedOnReady = false;
+        var snapshot = {
+          comments: (OVERVIEW ? getCommentsForPage(currentFilePath) : allComments).map(sharedComment),
+          capabilities: {
+            canCreate: canReview && sharedPickReady,
+            canReply: canReview,
+            canDelete: Boolean(reviewActor),
+            canChangeStatus: Boolean(reviewActor),
+            canSend: false
+          }
+        };
+        var revision = JSON.stringify(snapshot);
+        if (reset || revision !== sharedRevision) {
+          sharedRevision = revision;
+          postShared('comments-snapshot', snapshot);
+        }
+        updateSidebarBadges();
+      }
+
+      function sharedScroll() {
+        if (OVERVIEW) return overviewScroll;
+        var view = currentIframe?.contentDocument?.defaultView;
+        return view ? { x: view.scrollX, y: view.scrollY } : null;
+      }
+
+      function postSharedPositions() {
+        var scroll = sharedScroll();
+        var doc = OVERVIEW ? null : currentIframe?.contentDocument;
+        var positions = [];
+        if (scroll && sharedPickReady) {
+          getCommentsForPage(currentFilePath).filter(isTopLevelComment).forEach(function(comment) {
+            if (doc && !commentAnchorIsVisible(comment, doc)) return;
+            var point = commentPinPoint(comment, doc);
+            if (point) positions.push([comment.id, { x: point.x - scroll.x, y: point.y - scroll.y }]);
+          });
+        }
+        postShared('share-positions', { positions: positions, scroll: scroll });
+      }
+
+      function continueSharedFocus() {
+        if (!sharedFocus) return;
+        var focus = sharedFocus;
+        var comment = focus.comment;
+        var doc = OVERVIEW ? null : currentIframe?.contentDocument;
+        if (!sharedPickReady) return;
+        if (doc && !focus.revealed) {
+          var hidden = commentStateSteps(comment, doc).find(function(step) { return !stateIsVisible(step); });
+          if (hidden) {
+            if (hidden.node && !focus.attempted.has(hidden.node)) {
+              focus.attempted.add(hidden.node);
+              openCommentState(hidden, doc);
+            }
+            if (Date.now() < focus.deadline) {
+              setTimeout(function() { if (sharedFocus === focus) continueSharedFocus(); }, 50);
+              return;
+            }
+          }
+          focus.revealed = commentAnchorIsVisible(comment, doc);
+          if (focus.revealed) {
+            var point = commentPinPoint(comment, doc);
+            if (point) doc.defaultView.scrollTo({
+              left: point.x - doc.defaultView.innerWidth / 2,
+              top: point.y - doc.defaultView.innerHeight / 2
+            });
+          }
+        } else if (OVERVIEW && overviewScroll && !focus.revealed) {
+          focus.revealed = true;
+          postShared('share-overview-command', { command: {
+            type: 'overview-review-goto', x: comment.position.x, y: comment.position.y
+          } });
+        } else if (OVERVIEW && !overviewScroll) return;
+        postSharedPositions();
+        postShared('share-focus', { requestId: focus.requestId, ok: Boolean(focus.revealed) });
+        sharedFocus = null;
+      }
+
+      function pickSharedComment(x, y, node) {
+        var scroll = sharedScroll();
+        if (!scroll || !sharedPickReady || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        var selector = '';
+        var label = '';
+        var position = { x: x + scroll.x, y: y + scroll.y, width: 0, height: 0 };
+        var rect = node?.getBoundingClientRect();
+        if (node && rect && rect.left + scroll.x >= 0 && rect.top + scroll.y >= 0
+          && node !== node.ownerDocument.body && node !== node.ownerDocument.documentElement) {
+          var parts = [];
+          for (var current = node; current?.parentElement; current = current.parentElement) {
+            if (current.id && current.ownerDocument.getElementById(current.id) === current) {
+              parts.unshift('#' + CSS.escape(current.id));
+              break;
+            }
+            var siblings = Array.from(current.parentElement.children).filter(function(sibling) {
+              return sibling.localName === current.localName;
+            });
+            parts.unshift(CSS.escape(current.localName) + ':nth-of-type(' + (siblings.indexOf(current) + 1) + ')');
+          }
+          selector = parts.join(' > ');
+          if (selector.length <= 1024) {
+            label = (node.getAttribute('aria-label') || node.textContent || node.localName).trim().slice(0, 120);
+            position = {
+              x: rect.left + scroll.x, y: rect.top + scroll.y,
+              width: rect.width, height: rect.height, mx: x - rect.left, my: y - rect.top
+            };
+          } else selector = '';
+        }
+        // The saved anchor uses document coordinates; the open composer uses viewport coordinates.
+        postShared('share-target', {
+          target: {
+            elementId: 'share-' + crypto.randomUUID(), selector: selector || 'body', label: label,
+            position: Object.assign({}, position, { x: position.x - scroll.x, y: position.y - scroll.y }),
+            hoverPoint: { x: x, y: y }, savedPosition: position, savedSelector: selector
+          }
+        });
+      }
+
+      async function submitSharedReview(operation) {
+        if (operation.endpoint !== reviewEndpoint()) {
+          postShared('operation-result', { requestId: operation.requestId, ok: false });
+          return;
+        }
+        var body = operation.body;
+        if (!reviewActor && (body.action === 'create' || body.action === 'reply')) {
+          sharedReviewOperation = operation;
+          reviewControls.hidden = false;
+          showReviewIdentity();
+          return;
+        }
+        sharedReviewOperation = null;
+        try {
+          var response = await fetch(operation.endpoint, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+          });
+          if (response.status === 401 && (body.action === 'create' || body.action === 'reply')) {
+            reviewActor = null;
+            if (operation.endpoint === reviewEndpoint()) {
+              sharedReviewOperation = operation;
+              reviewControls.hidden = false;
+              showReviewIdentity();
+              return;
+            }
+          }
+          if (!response.ok) throw new Error('评论操作未完成');
+          var result = await response.json();
+          if (operation.endpoint === reviewEndpoint()) {
+            await refreshReview().catch(function() {});
+          }
+          var saved = operation.endpoint === reviewEndpoint()
+            ? allComments.find(function(comment) { return comment.id === (result.id || body.id); })
+            : null;
+          postShared('operation-result', {
+            requestId: operation.requestId, ok: true, comment: saved ? sharedComment(saved) : null
+          });
+        } catch (_) {
+          postShared('operation-result', { requestId: operation.requestId, ok: false });
+        }
+      }
+
+      function mountSharedComments() {
+        sharedFrame = document.createElement('iframe');
+        sharedFrame.title = '分享预览';
+        sharedFrame.style.cssText = 'display:block;width:100%;height:100%;border:0';
+        // This document is application UI. Its separate artifact iframe retains the original sandbox.
+        sharedFrame.srcdoc = SHARED_COMMENTS.html;
+        window.addEventListener('message', function(event) {
+          var message = event.data;
+          if (event.source !== sharedFrame.contentWindow || event.origin !== location.origin
+            || !message || message.token !== SHARED_COMMENTS.token || message.channel !== 'share-preview-comments') return;
+          if (message.type === 'ready') {
+            if (!sharedReady) {
+              sharedPreview = sharedFrame.contentDocument.getElementById('preview');
+              sharedFrame.contentDocument.getElementById('review-identity-slot').appendChild(reviewControls);
+              commentFab.hidden = true;
+              commentPopup.hidden = true;
+              sharedReady = true;
+              loadPage(navigation.initial.file, navigation.initial.item);
+            } else postSharedCommentState();
+            postShared('ready-ack', {});
+            return;
+          }
+          if (message.type === 'share-pick' && OVERVIEW) pickSharedComment(message.x, message.y);
+          if (message.type === 'share-overview-scroll' && OVERVIEW) updateOverviewScroll(message);
+          if (message.type === 'share-overview-wheel' && OVERVIEW && overviewScroll
+            && Number.isFinite(message.x) && Number.isFinite(message.y)) {
+            postShared('share-overview-command', { command: {
+              type: 'overview-review-goto',
+              x: Math.max(0, overviewScroll.x + currentIframe.clientWidth / 2 + message.x),
+              y: Math.max(0, overviewScroll.y + currentIframe.clientHeight / 2 + message.y)
+            } });
+          }
+          if (message.type === 'share-frame' && message.command === 'od:comment-focus-cancel') sharedFocus = null;
+          if (message.type === 'share-frame' && message.command === 'od:comment-focus') {
+            var payload = message.payload;
+            var target = allComments.find(function(comment) { return comment.id === payload.commentId; });
+            if (!target) return postShared('share-focus', { requestId: payload.requestId, ok: false });
+            sharedFocus = { comment: target, requestId: payload.requestId, attempted: new Set(), deadline: Date.now() + 1600 };
+            if (normalizePath(target.filePath) !== normalizePath(currentFilePath)) {
+              var destination = !OVERVIEW && navigation.pages.find(function(page) {
+                return normalizePath(page.file.filePath) === normalizePath(target.filePath);
+              });
+              if (destination) return loadPage(destination.file, destination.item);
+            }
+            continueSharedFocus();
+          }
+          var action = {
+            'save-comment': 'create', 'reply-comment': 'reply', 'edit-comment': 'edit',
+            'remove-comment': 'delete', 'change-comment-status': message.status === 'resolved' ? 'resolve' : 'reopen'
+          }[message.type];
+          if (!action || typeof message.requestId !== 'string') return;
+          var endpoint = reviewEndpoint();
+          if (!endpoint) return postShared('operation-result', { requestId: message.requestId, ok: false });
+          var selected = message.target;
+          var body = { action: action, id: message.commentId, note: message.note };
+          if (action === 'create') {
+            if (!selected || selected.filePath !== normalizePath(currentFilePath)) {
+              return postShared('operation-result', { requestId: message.requestId, ok: false });
+            }
+            body.filePath = currentFilePath;
+            body.position = selected.savedPosition;
+            body.selector = selected.savedSelector;
+            body.elementId = selected.elementId;
+            body.label = selected.label;
+          }
+          submitSharedReview({ endpoint: endpoint, body: body, requestId: message.requestId });
+        });
+        emptyState.style.display = 'none';
+        iframeContainer.prepend(sharedFrame);
+      }
+
       function renderPageComments(iframe) {
         var comments = currentFilePath ? getCommentsForPage(currentFilePath) : [];
         comments.forEach(function(c) {
           c._hasPin = isTopLevelComment(c) && Boolean(c.position && typeof c.position === 'object');
         });
+        if (sharedPreview) {
+          postSharedCommentState();
+          postSharedPositions();
+          return;
+        }
         if (OVERVIEW) renderOverviewPins(comments);
         else renderCommentPins(iframe, comments);
         renderCommentList(comments);
@@ -1490,6 +1819,23 @@
         });
       }
 
+      function updateOverviewScroll(data) {
+        if (![data.x, data.y].every(function(value) {
+          return Number.isFinite(value) && value >= 0 && value <= 10000000;
+        })) return;
+        overviewScroll = { x: data.x, y: data.y };
+        if (sharedPreview) {
+          sharedPickReady = true;
+          postSharedCommentState();
+          postSharedPositions();
+          continueSharedFocus();
+        } else {
+          overviewCommentLayer.hidden = false;
+          reviewAnchor.hidden = false;
+          renderOverviewPins(getCommentsForPage(currentFilePath));
+        }
+      }
+
       var panelHeader = commentPopup.querySelector('.comment-popup-header');
       var panelDrag = null;
       var panelOffset = { x: 0, y: 0 };
@@ -1524,19 +1870,14 @@
         setCommentPanelOpen(false);
       });
       var navigation = mountPreviewNavigation(HTML_FILES, OVERVIEW, loadPage, LIVE_REVIEW);
-      if (navigation && navigation.initial) loadPage(navigation.initial.file, navigation.initial.item);
+      if (SHARED_COMMENTS && navigation?.initial) mountSharedComments();
+      else if (navigation && navigation.initial) loadPage(navigation.initial.file, navigation.initial.item);
       loadComments();
       if (OVERVIEW) {
         window.addEventListener('message', function(event) {
-          var data = event.data;
           if (!currentIframe || event.source !== currentIframe.contentWindow || event.origin !== 'null'
-            || !data || data.type !== 'overview-review-scroll' || ![data.x, data.y].every(function(value) {
-              return Number.isFinite(value) && value >= 0 && value <= 10000000;
-            })) return;
-          overviewScroll = { x: data.x, y: data.y };
-          overviewCommentLayer.hidden = false;
-          reviewAnchor.hidden = false;
-          renderOverviewPins(getCommentsForPage(currentFilePath));
+            || event.data?.type !== 'overview-review-scroll') return;
+          updateOverviewScroll(event.data);
         });
         overviewCommentLayer.addEventListener('click', function(event) {
           if (!reviewPicking || !overviewScroll || !currentOverviewFile) return;
@@ -1551,7 +1892,7 @@
         });
       }
       if (LIVE_REVIEW) {
-        if (!OVERVIEW) reviewControls.hidden = false;
+        if (!OVERVIEW && !SHARED_COMMENTS) reviewControls.hidden = false;
         function submitReviewLogin() {
           var password = reviewPassword.value;
           reviewPassword.value = '';
@@ -1608,6 +1949,10 @@
           showReviewIdentity();
         });
         reviewCancel.addEventListener('click', function() {
+          if (sharedReviewOperation) {
+            postShared('operation-result', {requestId: sharedReviewOperation.requestId, ok: false});
+            sharedReviewOperation = null;
+          }
           if (!reviewUpgrading) {
             setReviewDraft(null);
             return;
@@ -1633,7 +1978,10 @@
           var cleanUrl = new URL(location.href);
           cleanUrl.hash = '';
           history.replaceState(null, '', cleanUrl);
-          commentPopup.classList.add('visible');
+          if (SHARED_COMMENTS) {
+            openSharedOnReady = true;
+            postSharedCommentState();
+          } else commentPopup.classList.add('visible');
           try {
             var saved = JSON.parse(localStorage.getItem(reviewIntentKey) || 'null');
             localStorage.removeItem(reviewIntentKey);

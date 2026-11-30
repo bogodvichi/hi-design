@@ -325,7 +325,12 @@ class ShareLinkController extends Controller {
   async _livePreview({ files, comments = [], overview }) {
     let html = await fs.readFile(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), 'utf8');
     html = this._replaceTemplateMarker(html, /\/\*LIVE_REVIEW\*\/false/, 'true');
-    html = this._replaceTemplateMarker(html, /\/\*COMMENTS_DATA\*\/\[\]/, '/*COMMENTS_DATA*/' + scriptJson(comments));
+    const { makeShareCommentDocument } = require('../../utils/share-preview-comments.ts');
+    const identityCss = html.match(/\/\* REVIEW_IDENTITY_CSS_START \*\/([\s\S]*?)\/\* REVIEW_IDENTITY_CSS_END \*\//)?.[1] || '';
+    html = this._replaceTemplateMarker(html, /\/\*SHARED_COMMENTS\*\/null/, scriptJson(makeShareCommentDocument(identityCss)));
+    const sharedFiles = new Set(files.map(file => file.filePath));
+    const sharedComments = comments.filter(comment => comment && sharedFiles.has(comment.filePath));
+    html = this._replaceTemplateMarker(html, /\/\*COMMENTS_DATA\*\/\[\]/, '/*COMMENTS_DATA*/' + scriptJson(sharedComments));
     html = this._replaceTemplateMarker(html, /\/\*HTML_FILES_DATA\*\/\[\]/, '/*HTML_FILES_DATA*/' + scriptJson(files));
     return overview
       ? this._replaceTemplateMarker(html, /\/\*OVERVIEW_DATA\*\/null/, '/*OVERVIEW_DATA*/' + scriptJson(overview))

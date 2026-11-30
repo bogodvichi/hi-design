@@ -1,0 +1,56 @@
+import { randomUUID } from 'node:crypto';
+import {
+  buildPreviewCommentDocument, PREVIEW_COMMENT_ICONS,
+} from '../../../packages/preview-comments/src/document.ts';
+import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../../packages/components/src/preview-overlay-css.ts';
+
+export function makeShareCommentDocument(identityCss: string) {
+  const token = randomUUID();
+  const html = buildPreviewCommentDocument('', '分享预览', {
+    token, channelName: 'share-preview-comments', filePath: '', sharePreview: true,
+    labels: {
+      comments: '评论',
+      openComments: '打开评论',
+      closeComments: '关闭评论',
+      comment: '评论',
+      placeholder: '评论此元素…',
+      empty: '没有已保存的评论。',
+      showResolved: '已解决',
+      unresolved: '当前页面 · {n} 条未解决',
+      multiplePagesUnresolved: '多个页面 · {n} 条未解决',
+      searchPlaceholder: '搜索评论',
+      sortAndFilter: '排序与筛选',
+      sortNewest: '最新优先',
+      sortOldest: '最早优先',
+      showCurrentPage: '显示当前页面的',
+      filterResolved: '已解决',
+      filterMentioned: '与我相关',
+      nComments: '{n} 条评论',
+      resolved: '已解决',
+      markResolved: '解决',
+      reopen: '重新打开',
+      deleteComment: '删除评论',
+      deleteReply: '删除回复',
+      edit: '编辑',
+      save: '保存',
+      reply: '回复',
+      nReplies: '{n} 条回复',
+      saved: '评论已保存',
+      sending: '发送中…',
+      failed: '评论操作未完成',
+      close: '关闭',
+      cancel: '取消',
+      justNow: '刚刚',
+      minutesAgo: '{n} 分钟前',
+      hoursAgo: '{n} 小时前',
+      daysAgo: '{n} 天前',
+      anchorUnavailable: '无法在预览中定位这条评论',
+      resizePanel: '调整评论面板宽度',
+    },
+  }, {
+    overlayButtonCss: PREVIEW_OVERLAY_BUTTON_CSS,
+    icons: PREVIEW_COMMENT_ICONS,
+    identityCss,
+  });
+  return { token, html };
+}

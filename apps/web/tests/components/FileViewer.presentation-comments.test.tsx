@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { useAuth } from '../../src/auth/LoginGate';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
 import { FileViewer } from '../../src/components/FileViewer';
+import { TaskPreviewTabContext } from '../../src/components/TaskPreviewTabContext';
 import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { resetSharedCancellableGet } from '../../src/lib/shared-cancellable-get';
 import type { PreviewComment, ProjectFile } from '../../src/types';
@@ -206,6 +207,35 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
+  it.each([false, true])('uses original task comments and send permissions in a new tab (viewer only: %s)', async viewerOnly => {
+    const projectId = 'project-new-tab-comment-authority';
+    installFetchMock(projectId);
+    const send = vi.fn(async () => ({ status: 'queued' as const, commentIds: ['saved-hero'] }));
+    render(
+      <Wrap>
+        <TaskPreviewTabContext.Provider value={{
+          taskId: projectId, initialFile: pageFile().name, initialSlide: null, close: vi.fn(),
+        }}>
+          <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+            viewerOnly={viewerOnly} previewComments={[savedComment()]}
+            onSendBoardCommentAttachments={send} />
+        </TaskPreviewTabContext.Provider>
+      </Wrap>,
+    );
+    fireEvent.click(await screen.findByTestId('present-comment-toggle'));
+    const panel = within(await screen.findByTestId('comment-side-panel'));
+    const sendAction = panel.queryByRole('button', { name: 'Send to chat' });
+    if (viewerOnly) {
+      expect(sendAction).toBeNull();
+      expect(panel.queryByRole('checkbox', { name: 'Select all' })).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+      return;
+    }
+    expect(sendAction).toBeEnabled();
+    fireEvent.click(sendAction!);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  });
+
   it('returns to the same large HTML URL document after focusing a saved comment', async () => {
     const projectId = 'project-url-preview-comment-focus';
     const comment = savedComment();
@@ -614,7 +644,7 @@ describe('FileViewer presentation comments', () => {
     expect(sortAndFilterButton).not.toBeNull();
     fireEvent.click(sortAndFilterButton!);
     const currentPageFilter = screen.getByRole('menuitemcheckbox', {
-      name: /Only show current page|仅显示当前页面/i,
+      name: /Show current page only|显示当前页面的/i,
     });
     expect(currentPageFilter).toBeDisabled();
     expect(currentPageFilter).toHaveAttribute('aria-checked', 'true');

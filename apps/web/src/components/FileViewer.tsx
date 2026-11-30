@@ -1,6 +1,6 @@
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
@@ -201,10 +201,6 @@ import {
   type ExportProgress,
   type ImageExportFormat,
 } from '../runtime/exports';
-import {
-  createNewTabCommentSession,
-  type NewTabCommentSession,
-} from '../runtime/new-tab-comments';
 import { COMMENT_POPOVER_DISMISS_EXCLUSIONS } from '../runtime/comment-appearance';
 import { fetchAppVersionInfo } from '../providers/registry';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -262,6 +258,7 @@ import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
 import { artifactPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
+import { TaskPreviewTabContext } from './TaskPreviewTabContext';
 import { saveTemplate } from '../state/projects';
 import type {
   LiveArtifactEventItem,
@@ -1827,6 +1824,7 @@ function getPreviewDocumentEpoch(key: string): string {
 }
 
 interface OverviewCommentControls {
+  fullscreen?: boolean;
   actionsTarget: HTMLElement | null;
   publishedVersion?: number;
 }
@@ -1859,7 +1857,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
-  onOpenFile?: (name: string, commentId: string) => void;
+  onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   // Open `openName` as a tab (focusing it) and close `closeName` in one
   // atomic tab-state update. The React module pointer uses this to jump to the
   // HTML entry that renders a module and drop the dead-end module tab.
@@ -4883,7 +4881,7 @@ export function CommentSidePanel({
     scope: t(showMultiplePages ? 'chat.comments.multiplePages' : 'chat.comments.currentPage'),
     unresolved: t('chat.comments.unresolved', { n: unresolvedCount }),
   });
-  const canSend = canSendComment ?? (() => true);
+  const canSend = (comment: PreviewComment) => allowSendToChat && (canSendComment?.(comment) ?? true);
   const sendableIds = filteredComments.filter(canSend).map((comment) => comment.id);
   const visibleSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
   const selectedCount = visibleSelectedIds.size;
@@ -5135,7 +5133,7 @@ export function CommentSidePanel({
         </span>
       </div>
       <div className="comment-selection-toolbar">
-        <label>
+        {allowSendToChat ? <label>
           <input
             type="checkbox"
             data-comment-checkbox=""
@@ -5145,7 +5143,7 @@ export function CommentSidePanel({
             onChange={() => onSelectAll(sendableIds)}
           />
           {t('chat.comments.selectAll')}
-        </label>
+        </label> : null}
         <span>{t('chat.comments.nComments', { n: filteredComments.length })}</span>
       </div>
       <div
@@ -5425,7 +5423,7 @@ export function CommentSidePanel({
                     <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
                 ) : null}
-                <button
+                {allowSendToChat ? <button
                   type="button"
                   data-comment-action=""
                   aria-label={t('chat.comments.sendToChat')}
@@ -5438,7 +5436,7 @@ export function CommentSidePanel({
                   }}
                 >
                   <RemixIcon name="chat-ai-line" size={16} />
-                </button>
+                </button> : null}
               </footer>
             </article>
           );
@@ -7918,11 +7916,7 @@ function srcDocLoadRequiresFreshParseOnReturnToVisible(state: {
 }
 
 export interface PreviewCommentActivationRequest {
-  commentId: string;
-  nonce: number;
-}
-
-interface PendingPreviewCommentActivation {
+  present?: boolean;
   commentId: string;
   nonce: number;
 }
@@ -7995,7 +7989,7 @@ function HtmlViewer({
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
-  onOpenFile?: (name: string, commentId: string) => void;
+  onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   commentActivationRequest?: PreviewCommentActivationRequest | null;
   onCommentActivationConsumed?: () => void;
@@ -8875,7 +8869,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
      setShareAccessBusy(false);
    }
  }
- const [inTabPresent, setInTabPresent] = useState(false);
+ const taskPreviewTab = useContext(TaskPreviewTabContext);
+ const standalonePresentation = taskPreviewTab?.taskId === projectId;
+ const [presentRequested, setInTabPresent] = useState(false);
+ const inTabPresent = presentRequested || standalonePresentation;
   const [reloadKey, setReloadKey] = useState(0);
   const nextPreviewContentWidthCacheKey = `${previewContentWidthCacheBaseKey}:${reloadKey}`;
   // Set to true permanently once `source` has been populated for the first
@@ -8964,8 +8961,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [manualEditViewportWidth, setManualEditViewportWidth] = useState<number | null>(null);
   const [commentPortalHost, setCommentPortalHost] = useState<HTMLElement | null>(null);
   const [previewBodyRef, previewBodySize] = usePreviewCanvasSize<HTMLDivElement>();
-  const [presentStageRef, presentStageSize] =
-    usePreviewCanvasSize<HTMLDivElement>(inTabPresent);
   const [commentComposerHost, setCommentComposerHost] = useState<HTMLDivElement | null>(null);
   const [commentPreviewCanvasNode, setCommentPreviewCanvasNode] = useState<HTMLDivElement | null>(null);
   const [deckThumbnailCanvasSize, setDeckThumbnailCanvasSize] =
@@ -9803,7 +9798,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     activePreviewCommentIdRef.current = activePreviewCommentId;
   }, [activePreviewCommentId]);
   const [pendingPreviewCommentActivation, setPendingPreviewCommentActivation] =
-    useState<PendingPreviewCommentActivation | null>(null);
+    useState<PreviewCommentActivationRequest | null>(null);
   const [liveCommentTargets, setLiveCommentTargets] = useState<Map<string, PreviewCommentSnapshot>>(() => new Map());
   const liveCommentTargetsRef = useRef(liveCommentTargets);
   const [commentDraft, setCommentDraft] = useState('');
@@ -10116,11 +10111,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     () => htmlPreviewSlideState.get(previewStateKey) ?? null,
   );
   const presenterWindowRef = useRef<Window | null>(null);
-  const newTabCommentSessionRef = useRef<NewTabCommentSession | null>(null);
-  useEffect(() => {
-    newTabCommentSessionRef.current?.updateSnapshot(previewComments);
-  }, [previewComments]);
-  useEffect(() => () => newTabCommentSessionRef.current?.close(), []);
   const presentOverlayRef = useRef<HTMLDivElement | null>(null);
   const presentationCommentActivatedRef = useRef(false);
   // Brief "Press Esc to exit" hint shown in the main window whenever a
@@ -10469,6 +10459,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     typeof routingSource === 'string' &&
     routingSource.trim().length > 0;
   const artifactActionAvailable = source !== null || routingPreviewReady;
+  const [presentStageRef, presentStageSize] = usePreviewCanvasSize<HTMLDivElement>(
+    inTabPresent && workspaceActive && artifactActionAvailable,
+  );
   // Detect deck-shaped HTML even when the project's skill didn't declare
   // `mode: deck`. Freeform projects often produce a deck because the user
   // asked for one in plain prose; without this, prev/next and Present
@@ -10498,12 +10491,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
   const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
   const localCommentSideDockActive = commentPanelOpen;
-  const commentThumbnailRailWidth = showDeckThumbnailRail && !deckThumbnailsCollapsed
+  const commentThumbnailRailWidth = !inTabPresent && showDeckThumbnailRail && !deckThumbnailsCollapsed
     ? (previewViewport === 'desktop' ? 194 : 56)
     : 0;
+  const commentLayoutSize = inTabPresent && typeof window !== 'undefined'
+    ? { width: window.innerWidth, height: window.innerHeight }
+    : previewBodySize;
   const maxCommentDockWidth = Math.max(
     COMMENT_SIDE_DOCK_MIN_WIDTH,
-    Math.floor((previewBodySize?.width ?? COMMENT_SIDE_DOCK_WIDTH + COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH)
+    Math.floor((commentLayoutSize?.width ?? COMMENT_SIDE_DOCK_WIDTH + COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH)
       - commentThumbnailRailWidth - COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH),
   );
   const commentDockWidth = Math.min(draftCommentDockWidth ?? preferredCommentDockWidth, maxCommentDockWidth);
@@ -10515,10 +10511,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     thumbnailRailWidth: commentThumbnailRailWidth,
   };
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
-  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, commentLayout);
+  const boardSideDockStacked = usesStackedCommentSideDock(commentLayoutSize, commentLayout);
   const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
   const canResizeCommentDock = workspaceActive && commentPanelOpen && !commentSidePanelCollapsed
-    && !boardSideDockStacked && !inTabPresent && !manualEditMode && mode === 'preview';
+    && !boardSideDockStacked && !manualEditMode && mode === 'preview';
   useLayoutEffect(() => {
     if (!canResizeCommentDock) setDraftCommentDockWidth(null);
   }, [canResizeCommentDock]);
@@ -11937,7 +11933,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     () => (deckVisualSource && inTabPresent ? buildSrcdoc(deckVisualSource, {
       deck: effectiveDeck,
       baseHref: srcDocBaseHref,
-      initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
+      initialSlideIndex: standalonePresentation && taskPreviewTab?.initialFile === file.name
+        ? taskPreviewTab.initialSlide ?? 0
+        : htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
       hideDeckChrome: effectiveDeck,
       deckClickNavigation: effectiveDeck,
       selectionBridge: true,
@@ -11946,6 +11944,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     [
       deckVisualSource,
       inTabPresent,
+      standalonePresentation,
+      taskPreviewTab?.initialFile,
+      taskPreviewTab?.initialSlide,
+      file.name,
       effectiveDeck,
       projectId,
       file.name,
@@ -14897,7 +14899,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       const target = e.target as HTMLElement | null;
       if (target?.isContentEditable) return;
       const tag = target?.tagName;
@@ -14942,6 +14944,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [inTabPresent, workspaceActive]);
 
   function closeInTabPresentation() {
+    if (standalonePresentation) taskPreviewTab?.close();
     if (presentationCommentActivatedRef.current) {
       closeCommentMode();
     }
@@ -14974,43 +14977,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       elementId: activeCommentTarget?.elementId ?? null,
       selector: activeCommentTarget?.selector ?? '',
     }, '*');
-  }
-
-  function startBrowserCommentSession() {
-    newTabCommentSessionRef.current?.close();
-    const commentSession = createNewTabCommentSession({
-      filePath: file.name,
-      comments: previewComments,
-      resolveAuthor: (memberId) => {
-        const author = resolveCommentAuthor(memberId);
-        if (!author) return null;
-        return {
-          displayName: author.displayName,
-          avatarUrl: author.avatarUrl,
-        };
-      },
-      onSave: onSavePreviewComment
-        ? (target, note) => onSavePreviewComment(target, note, false)
-        : undefined,
-      onEdit: viewerOnly ? undefined : saveCommentEdit,
-      canEditComment: commentAuthoredByMe,
-      onReply: onReplyPreviewComment,
-      onRemove: onRemovePreviewComment,
-      canDeleteComment,
-      canChangeCommentStatus,
-      onChangeStatus: onChangeCommentStatus,
-      canSendComment: canSendCommentToAgent,
-      describeTarget: (comment) => commentDisplayLabel(comment, t),
-      onSendComments: !viewerOnly && onSendBoardCommentAttachments
-        ? async (comments) => {
-            if (commentSendDisabled) return false;
-            fireCommentPopoverClick('send_to_chat');
-            return commentSendSucceeded(await onSendBoardCommentAttachments(commentsToAttachments(comments)));
-          }
-        : undefined,
-    });
-    newTabCommentSessionRef.current = commentSession;
-    return commentSession;
   }
 
   // Snapshot this project as a reusable template. The daemon snapshots
@@ -15393,18 +15359,11 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     const conversationId = route.kind === 'project' && route.projectId === projectId
       ? route.conversationId
       : null;
-    // The desktop shell and external browser have separate BroadcastChannel partitions.
-    const session = !isOpenDesignHostAvailable() && typeof BroadcastChannel === 'function'
-      ? startBrowserCommentSession()
-      : null;
-    const href = artifactPreviewHref(projectId, file.name, effectiveDeck ? activeDeckSlideIndex : null, {
-      conversationId,
-      workspaceId: workspaceContext?.workspaceId,
-      commentToken: session?.token,
-    });
+    const href = artifactPreviewHref(
+      projectId, file.name, effectiveDeck ? activeDeckSlideIndex : null, { conversationId },
+    );
     const opened = await openArtifactPreview(href).catch(() => false);
     if (!opened) {
-      session?.close();
       setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
     }
   }
@@ -15770,7 +15729,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   async function sendBoardBatch() {
-    if (!activeCommentTarget || !onSendBoardCommentAttachments) return;
+    if (!allowCommentSend || commentSendDisabled || !activeCommentTarget || !onSendBoardCommentAttachments) return;
     const existingComment = currentActiveComposerComment();
     const sendingUnchangedSavedComment = Boolean(
       existingComment
@@ -16661,10 +16620,7 @@ async function openReviewListModal() {
   const activeSideCommentId = activePreviewCommentId;
   useEffect(() => {
     if (!workspaceActive || projectResourceReadBlocked || !commentActivationRequest) return;
-    setPendingPreviewCommentActivation({
-      commentId: commentActivationRequest.commentId,
-      nonce: commentActivationRequest.nonce,
-    });
+    setPendingPreviewCommentActivation(commentActivationRequest);
     onCommentActivationConsumed?.();
   }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
@@ -16673,9 +16629,13 @@ async function openReviewListModal() {
       (candidate) => candidate.id === pendingPreviewCommentActivation.commentId,
     );
     if (!comment) return;
+    if (pendingPreviewCommentActivation.present && !inTabPresent) {
+      setInTabPresent(true);
+      return;
+    }
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
+  }, [allSideComments, inTabPresent, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
   const activeCommentTargetOnPage = !activeCommentTarget?.position.pageId
     || activeCommentTarget.position.pageId === activeCommentPageId;
   const activeCommentTargetVisible = activeCommentTargetOnPage && commentTargetIntersectsPreview(
@@ -17191,10 +17151,9 @@ async function openReviewListModal() {
     Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
   const commentAuthoredByMe = (comment: PreviewComment | null): boolean =>
     !comment || canDeleteComment(comment);
-  const canSendCommentToAgent = (comment: PreviewComment): boolean =>
-    commentAuthoredByMe(comment) || iAmProjectOwner;
+  const allowCommentSend = Boolean(onSendBoardCommentAttachments) && (!viewerOnly || Boolean(overviewComments));
   const sendSingleCommentToChat = async (comment: PreviewComment) => {
-    if (!onSendBoardCommentAttachments || !canSendCommentToAgent(comment)) return;
+    if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
     fireCommentPopoverClick('send_to_chat');
     setSendingBoardBatch(true);
     try {
@@ -17223,7 +17182,6 @@ async function openReviewListModal() {
       }
     : undefined;
   const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
-  const canSendActiveComment = canEditActiveComment || iAmProjectOwner;
   const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
     Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
 
@@ -17307,7 +17265,7 @@ async function openReviewListModal() {
       existing={activeComposerComment}
       canEditComment={canEditActiveComment}
       canDeleteComment={canDeleteComment(activeComposerComment)}
-      canSendToAgent={canSendActiveComment}
+      canSendToAgent={allowCommentSend}
       canChangeCommentStatus={canChangeCommentStatus(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
       canReplyComment
@@ -17315,7 +17273,6 @@ async function openReviewListModal() {
       canEditReplyComment={commentAuthoredByMe}
       canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
-      canSendReplyComment={canSendCommentToAgent}
       onEditReplyComment={saveCommentEdit}
      onDeleteReplyComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
      replies={activeComposerComment
@@ -17360,9 +17317,8 @@ async function openReviewListModal() {
       onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly}
-      sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-      allowSendToChat={!viewerOnly}
+      sendDisabled={commentSendDisabled}
+      allowSendToChat={allowCommentSend}
       t={t}
       scale={commentOverlayScale}
       offset={
@@ -17397,7 +17353,7 @@ async function openReviewListModal() {
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     commentPagePaths={inTabPresent || enableOverviewComments ? undefined : commentPagePaths}
+     commentPagePaths={enableOverviewComments ? undefined : commentPagePaths}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -17425,20 +17381,18 @@ async function openReviewListModal() {
       }}
       onReply={(comment) => {
         if (comment.filePath !== file.name) {
-          onOpenFile?.(comment.filePath, comment.id);
+          if (inTabPresent && document.fullscreenElement === presentOverlayRef.current) {
+            void document.exitFullscreen().catch(() => undefined);
+          }
+          onOpenFile?.(comment.filePath, comment.id, inTabPresent);
           return;
         }
         activatePreviewComment(comment);
       }}
       onSendComment={sendSingleCommentToChat}
       onSendSelected={async (commentIds) => {
-        if (!onSendBoardCommentAttachments) return;
-        const selected = allProjectComments.filter(
-          (comment) => (
-            commentIds.has(comment.id)
-            && canSendCommentToAgent(comment)
-          ),
-        );
+        if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
+        const selected = allProjectComments.filter((comment) => commentIds.has(comment.id));
         if (selected.length === 0) return;
         fireCommentPopoverClick('send_to_chat');
         setSendingBoardBatch(true);
@@ -17461,13 +17415,11 @@ async function openReviewListModal() {
         }
       }}
       onCreateComment={savePanelComment}
-      canSendComment={canSendCommentToAgent}
       currentUser={commentAuthorSelf}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly || !onSendBoardCommentAttachments}
-      sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-      allowSendToChat={!viewerOnly}
+      sendDisabled={commentSendDisabled}
+      allowSendToChat={allowCommentSend}
       renderCreateForm
       t={t}
       composer={null}
@@ -17593,7 +17545,8 @@ async function openReviewListModal() {
     <div ref={viewerRootRef} className={`viewer html-viewer${inTabPresent ? ' is-tab-present' : ''}${viewerOnly ? ' html-viewer--viewer-only' : ''}`}>
       {workspaceActive && overviewComments?.actionsTarget && createPortal(
         <FileViewerCommentButton ref={commentPanelToggleRef}
-          className="viewer-action viewer-comment-toggle od-tooltip"
+          className={overviewComments.fullscreen ? 'present-comment-toggle' : 'viewer-action viewer-comment-toggle od-tooltip'}
+          data-preview-overlay-button={overviewComments.fullscreen ? '' : undefined}
           count={commentButtonCount} active={commentPanelOpen}
           aria-label={t(commentPanelOpen ? 'fileViewer.closeComments' : 'fileViewer.openComments')}
           onClick={event => toggleCommentMode(event.currentTarget)} />,
@@ -18376,7 +18329,8 @@ async function openReviewListModal() {
       {workspaceActive && inTabPresent && artifactActionAvailable && typeof document !== 'undefined' ? createPortal(
         <div
           ref={presentOverlayRef}
-          className="present-overlay"
+          className={`present-overlay${boardSideDockStacked ? ' comment-preview-layer-side-dock-stacked' : ''}`}
+          style={{ '--comment-side-dock-width': `${commentDockWidth}px` } as CSSProperties}
           role="dialog"
           aria-label={t('fileViewer.present')}
         >
