@@ -294,7 +294,7 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     }
   });
 
-  it('waits for prototype navigation and hides unscoped legacy pins on a known page', async () => {
+  it('keeps a shared comment on its own prototype page and retains its canvas marker', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<main data-od-page-id="home" data-od-page-active><h1 data-od-id="hero">Home</h1></main>'
       + '<main data-od-page-id="detail"><h1 data-od-id="hero">Detail</h1></main>',
@@ -319,22 +319,29 @@ describe('selection bridge — empty annotation surface (#890)', () => {
         new win.MessageEvent('message', { data, source: win.parent }),
       );
       const detailAnchor = { id: 'detail-comment', elementId: 'hero', selector: '[data-od-id="hero"]', pageId: 'detail' };
+      const shareAnchor = { ...detailAnchor, id: 'share-comment', elementId: 'share-11111111-1111-4111-8111-111111111111' };
       const homeAnchor = { ...detailAnchor, id: 'home-comment', pageId: 'home' };
       const legacy = { id: 'legacy-comment', elementId: 'pin-legacy', selector: '[data-od-pin="pin-legacy"]' };
-      fromHost({ type: 'od:comment-watch-anchors', comments: [homeAnchor, detailAnchor, legacy] });
+      fromHost({ type: 'od:comment-watch-anchors', comments: [homeAnchor, detailAnchor, shareAnchor, legacy] });
       win.document.dispatchEvent(new win.Event('od:preview-page-change'));
       expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
-        pageId: 'home', hiddenCommentIds: ['detail-comment', 'legacy-comment'],
+        pageId: 'home', hiddenCommentIds: ['detail-comment', 'share-comment', 'legacy-comment'],
       });
-      fromHost({ type: 'od:comment-focus', requestId: 'focus-detail', ...detailAnchor });
+      fromHost({ type: 'od:comment-focus', requestId: 'focus-detail', ...shareAnchor });
       await Promise.resolve();
       expect(navigate).toHaveBeenCalledWith('detail');
       expect(postedMessages(parentPostMessage, 'od:comment-focus-result')).toHaveLength(0);
       completeNavigation(true);
       const [focused] = await waitForPostedMessages(win, parentPostMessage, 'od:comment-focus-result');
-      expect(focused).toMatchObject({ requestId: 'focus-detail', text: 'Detail', position: { pageId: 'detail' } });
+      expect(focused).toMatchObject({
+        requestId: 'focus-detail', elementId: shareAnchor.elementId, text: 'Detail', position: { pageId: 'detail' },
+      });
       expect(postedMessages(parentPostMessage, 'od:comment-targets').at(-1)).toMatchObject({
         pageId: 'detail', hiddenCommentIds: ['home-comment', 'legacy-comment'],
+        targets: expect.arrayContaining([
+          expect.objectContaining({ elementId: detailAnchor.elementId, position: expect.objectContaining({ pageId: 'detail' }) }),
+          expect.objectContaining({ elementId: shareAnchor.elementId, position: expect.objectContaining({ pageId: 'detail' }) }),
+        ]),
       });
     } finally {
       win.close();

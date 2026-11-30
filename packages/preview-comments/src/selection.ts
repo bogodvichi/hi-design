@@ -621,6 +621,9 @@ function meaningfulDomFallbackTarget(el) {
   }
   var commentPageSelector = '[data-od-page-id]';
   var commentPageIdPattern = ${pageIdPattern};
+  function usesShareAnchorIdentity(comment){
+    return shareReview || /^share-[0-9a-f-]{36}$/.test(comment.elementId);
+  }
   function activeCommentPage(){
     var pages = document.querySelectorAll(commentPageSelector + '[data-od-page-active]');
     var page = pages.length === 1 ? pages[0] : null;
@@ -891,7 +894,7 @@ function meaningfulDomFallbackTarget(el) {
       await revealCommentAnchor(target, data.anchorOffset, request);
       var focused = activeCommentPage() === page && target.isConnected
         ? targetFrom(target, true, null, null, true, page) : null;
-      if (shareReview && focused) focused.elementId = data.elementId || focused.elementId;
+      if (focused && usesShareAnchorIdentity(data)) focused.elementId = data.elementId || focused.elementId;
       finish(focused);
     }
     apply();
@@ -1110,13 +1113,14 @@ function meaningfulDomFallbackTarget(el) {
     var pageMode = Boolean(page || document.querySelector(commentPageSelector) || typeof window.odShowPage === 'function');
     var hidden = watchedComments ? hiddenCommentAnchors(page, pageMode) : undefined;
     var targets = shareReview ? [] : allTargets(page);
-    if ((page || shareReview) && hidden) {
+    if (hidden) {
       var hiddenIds = new Set(hidden);
       watchedComments.forEach(function(comment){
-        if ((!shareReview && !comment.pageId) || hiddenIds.has(comment.id)) return;
+        var shareAnchor = usesShareAnchorIdentity(comment);
+        if ((!shareAnchor && (!page || !comment.pageId)) || hiddenIds.has(comment.id)) return;
         var payload = comment.elementId.startsWith('pin-') ? pagePinPayload(comment, page)
           : Array.isArray(comment.members) ? pagePodPayload(comment, page) : null;
-        if (shareReview && !payload) {
+        if (shareAnchor && !payload) {
           var target = commentFocusTarget(comment, page);
           payload = target && targetFrom(target, true, null, null, false, page);
           if (payload) payload.elementId = comment.elementId;
