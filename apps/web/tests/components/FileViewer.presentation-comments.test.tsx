@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { useAuth } from '../../src/auth/LoginGate';
 import { CollabProvider, type CollabContextValue } from '../../src/collab/collab-context';
 import { FileViewer } from '../../src/components/FileViewer';
+import { TaskPreviewTabContext } from '../../src/components/TaskPreviewTabContext';
 import { REMIX_ICON_PATHS } from '../../src/components/remix-icon-paths';
 import { resetSharedCancellableGet } from '../../src/lib/shared-cancellable-get';
 import type { PreviewComment, ProjectFile } from '../../src/types';
@@ -206,6 +207,35 @@ afterEach(() => {
 });
 
 describe('FileViewer presentation comments', () => {
+  it.each([false, true])('uses original task comments and send permissions in a new tab (viewer only: %s)', async viewerOnly => {
+    const projectId = 'project-new-tab-comment-authority';
+    installFetchMock(projectId);
+    const send = vi.fn(async () => ({ status: 'queued' as const, commentIds: ['saved-hero'] }));
+    render(
+      <Wrap>
+        <TaskPreviewTabContext.Provider value={{
+          taskId: projectId, initialFile: pageFile().name, initialSlide: null, close: vi.fn(),
+        }}>
+          <FileViewer projectId={projectId} projectKind="prototype" file={pageFile()}
+            viewerOnly={viewerOnly} previewComments={[savedComment()]}
+            onSendBoardCommentAttachments={send} />
+        </TaskPreviewTabContext.Provider>
+      </Wrap>,
+    );
+    fireEvent.click(await screen.findByTestId('present-comment-toggle'));
+    const panel = within(await screen.findByTestId('comment-side-panel'));
+    const sendAction = panel.queryByRole('button', { name: 'Send to chat' });
+    if (viewerOnly) {
+      expect(sendAction).toBeNull();
+      expect(panel.queryByRole('checkbox', { name: 'Select all' })).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+      return;
+    }
+    expect(sendAction).toBeEnabled();
+    fireEvent.click(sendAction!);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  });
+
   it('returns to the same large HTML URL document after focusing a saved comment', async () => {
     const projectId = 'project-url-preview-comment-focus';
     const comment = savedComment();
@@ -271,9 +301,8 @@ describe('FileViewer presentation comments', () => {
     expect(screen.getByTestId('comment-popover-reply-bar').querySelector('img')).toHaveAttribute('src', accountAvatar);
   });
 
-  it('resizes the docked comment panel and remembers the width after reopening it', () => {
-    const projectId = 'project-comment-dock-resize';
-    const storageKey = `open-design:comment-dock-width:${projectId}`;
+  it('keeps the comments dock fixed and stacks it on narrow previews', () => {
+    const projectId = 'project-comment-dock-fixed';
     installFetchMock(projectId);
     let viewportWidth = 900;
     const getRect = Element.prototype.getBoundingClientRect;
@@ -282,59 +311,25 @@ describe('FileViewer presentation comments', () => {
         ? new DOMRect(0, 0, viewportWidth, 700)
         : getRect.call(this);
     });
-    try {
-      render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} liveHtml={PAGE_HTML} /></Wrap>);
-      const toggle = screen.getByTestId('chrome-comment-panel-toggle');
-      fireEvent.click(toggle);
+    render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} liveHtml={PAGE_HTML} /></Wrap>);
+    fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
 
-      const resizeHandle = () => screen.getByRole('separator', { name: 'Resize comments panel' });
-      const layout = screen.getByTestId('comment-preview-layout');
-      const activeFrame = screen.getByTestId('artifact-preview-frame');
-      const handle = resizeHandle();
-      const pointer = (type: string, clientX: number) => {
-        fireEvent(handle, Object.assign(
-          new MouseEvent(type, { bubbles: true, cancelable: true, clientX }),
-          { pointerId: 1 },
-        ));
-      };
-      const capturePointer = vi.fn();
-      handle.setPointerCapture = capturePointer;
+    const dock = screen.getByTestId('comment-side-dock');
+    const heading = screen.getByText('Comments', { selector: '.comment-side-title span' });
+    const pointer = (type: string, clientX: number) => {
+      fireEvent(heading, Object.assign(new MouseEvent(type, { bubbles: true, clientX }), { pointerId: 1 }));
+    };
+    pointer('pointerdown', 700);
+    pointer('pointermove', 500);
+    pointer('pointerup', 500);
+    expect(dock).not.toHaveAttribute('data-comment-panel-moved');
+    expect(screen.queryByRole('separator', { name: 'Resize comments panel' })).toBeNull();
 
-      expect(handle).toHaveAttribute('aria-valuenow', '320');
-      expect(handle).toHaveAttribute('aria-valuemax', '620');
-      pointer('pointerdown', 580);
-      expect(capturePointer).toHaveBeenCalledWith(1);
-      vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
-      try {
-        pointer('pointermove', 440);
-        act(() => vi.advanceTimersToNextFrame());
-      } finally {
-        vi.useRealTimers();
-      }
-      expect(handle).toHaveAttribute('aria-valuenow', '460');
-      expect(layout.style.getPropertyValue('--comment-side-dock-width')).toBe('460px');
-      expect(screen.getByTestId('artifact-preview-frame')).toBe(activeFrame);
-      pointer('pointercancel', 440);
-      expect(handle).toHaveAttribute('aria-valuenow', '320');
-
-      pointer('pointerdown', 580);
-      pointer('pointerup', 440);
-      fireEvent.keyDown(handle, { key: 'ArrowLeft' });
-      expect(handle).toHaveAttribute('aria-valuenow', '476');
-      fireEvent.click(toggle);
-      fireEvent.click(toggle);
-      expect(resizeHandle()).toHaveAttribute('aria-valuenow', '476');
-
-      viewportWidth = 575;
-      fireEvent(window, new Event('resize'));
-      expect(layout).toHaveClass('comment-preview-layer-side-dock-stacked');
-      expect(screen.queryByRole('separator')).toBeNull();
-      viewportWidth = 900;
-      fireEvent(window, new Event('resize'));
-      expect(resizeHandle()).toHaveAttribute('aria-valuenow', '476');
-    } finally {
-      window.sessionStorage.removeItem(storageKey);
-    }
+    const layout = screen.getByTestId('comment-preview-layout');
+    expect(layout).not.toHaveClass('comment-preview-layer-side-dock-stacked');
+    viewportWidth = 575;
+    fireEvent(window, new Event('resize'));
+    expect(layout).toHaveClass('comment-preview-layer-side-dock-stacked');
   });
 
   it.each([
@@ -512,7 +507,7 @@ describe('FileViewer presentation comments', () => {
     const postMessage = vi.spyOn(presentationFrame().contentWindow!, 'postMessage');
     fireEvent.load(presentationFrame());
     expect(postMessage).toHaveBeenCalledWith(
-      { type: 'od:comment-mode', enabled: true, mode: 'inspect' },
+      { type: 'od:comment-mode', enabled: true, mode: 'inspect', altHint: 'Hold {key} to comment' },
       '*',
     );
 
@@ -607,6 +602,10 @@ describe('FileViewer presentation comments', () => {
     });
 
     const postMessage = vi.spyOn(presentationFrame().contentWindow!, 'postMessage');
+    fireEvent.keyDown(window, { key: 'Alt', altKey: true });
+    fireEvent.keyUp(window, { key: 'Alt' });
+    expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: true }, '*');
+    expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: false }, '*');
     window.dispatchEvent(new MessageEvent('message', {
       source: presentationFrame().contentWindow,
       data: {
@@ -637,7 +636,7 @@ describe('FileViewer presentation comments', () => {
     expect(sortAndFilterButton).not.toBeNull();
     fireEvent.click(sortAndFilterButton!);
     const currentPageFilter = screen.getByRole('menuitemcheckbox', {
-      name: /Show current page only|仅显示当前页面/i,
+      name: /Show current page only|显示当前页面的/i,
     });
     expect(currentPageFilter).toBeDisabled();
     expect(currentPageFilter).toHaveAttribute('aria-checked', 'true');

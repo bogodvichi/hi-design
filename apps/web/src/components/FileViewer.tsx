@@ -1,6 +1,6 @@
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
@@ -21,7 +21,6 @@ import { FileViewerCommentButton } from './FileViewerCommentButton';
 import presentHeaderStyles from './FileViewerPresentHeader.module.css';
 import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 import { PreviewPageSidebar } from './PreviewPageSidebar';
-import { CommentDockResizeHandle } from './CommentDockResizeHandle';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
 import {
@@ -266,6 +265,7 @@ import { useApplicationPreview } from '../runtime/use-application-preview';
 import { canUseScopedModulePreview } from '../runtime/preview-module-preloads';
 import { parseRoute } from '../router';
 import { artifactPreviewHref, liveArtifactBrowserPreviewHref, openArtifactPreview } from '../runtime/artifact-preview-link';
+import { TaskPreviewTabContext } from './TaskPreviewTabContext';
 import { saveTemplate } from '../state/projects';
 import type {
   LiveArtifactEventItem,
@@ -633,17 +633,10 @@ function previewViewportIcon(viewport: PreviewViewportId): string {
 
 const EXPORT_READY_NUDGE_STORAGE_PREFIX = 'open-design:export-ready-nudge:';
 const COMMENT_SIDE_DOCK_WIDTH = 320;
-const COMMENT_SIDE_DOCK_MIN_WIDTH = 280;
 const COMMENT_SIDE_DOCK_RAIL_WIDTH = 42;
 const COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH = 280;
 const COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT = 220;
 const COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT = 48;
-const commentDockWidths = new Map<string, number>();
-
-function commentDockWidthStorageKey(projectId: string) {
-  return `open-design:comment-dock-width:${projectId}`;
-}
-
 // The five basic style facets the inspect panel exposes. Kept narrow on
 // purpose — open-slide's design tokens panel only edits global tokens, so
 // the per-element delta is small + obvious + cheap to read back from
@@ -1841,6 +1834,7 @@ function getPreviewDocumentEpoch(key: string): string {
 }
 
 interface OverviewCommentControls {
+  fullscreen?: boolean;
   actionsTarget: HTMLElement | null;
   publishedVersion?: number;
 }
@@ -1873,7 +1867,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
-  onOpenFile?: (name: string, commentId: string) => void;
+  onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   // Open `openName` as a tab (focusing it) and close `closeName` in one
   // atomic tab-state update. The React module pointer uses this to jump to the
   // HTML entry that renders a module and drop the dead-end module tab.
@@ -4583,94 +4577,6 @@ function commentDisplayLabel(comment: PreviewComment, t: TranslateFn): string {
   return t('chat.comments.targetArea');
 }
 
-const commentPanelPositions = new Map<string, { x: number; y: number }>();
-
-function useCommentPanelDrag(projectId: string | undefined, collapsed: boolean) {
-  const panelRef = useRef<HTMLElement>(null);
-  const boundsRef = useRef<HTMLElement | null>(null);
-  const position = useRef({ x: 0, y: 0 });
-  const drag = useRef<{ pointerId: number; x: number; y: number; originX: number; originY: number } | null>(null);
-
-  const place = useCallback((x: number, y: number) => {
-    const host = boundsRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    const view = host.ownerDocument.documentElement;
-    const boundary = host.closest('.comment-preview-layer, .present-overlay')?.getBoundingClientRect();
-    const minX = Math.max(0, boundary?.left ?? 0);
-    const minY = Math.max(0, boundary?.top ?? 0);
-    const maxX = Math.min(view.clientWidth, boundary?.right ?? view.clientWidth);
-    const maxY = Math.min(view.clientHeight, boundary?.bottom ?? view.clientHeight);
-    const left = rect.left - position.current.x;
-    const top = rect.top - position.current.y;
-    const next = {
-      x: Math.max(minX - left, Math.min(maxX - rect.width - left, x)),
-      y: Math.max(minY - top, Math.min(maxY - rect.height - top, y)),
-    };
-    position.current = next;
-    host.style.setProperty('--comment-panel-offset-x', `${next.x}px`);
-    host.style.setProperty('--comment-panel-offset-y', `${next.y}px`);
-  }, []);
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    if (!panel || collapsed) return;
-    const host = panel.closest<HTMLElement>('.comment-float-host')
-      ?? panel.closest<HTMLElement>('.comment-side-dock');
-    if (!host) return;
-    boundsRef.current = host;
-    position.current = { x: 0, y: 0 };
-    const saved = projectId ? commentPanelPositions.get(projectId) : undefined;
-    if (saved) {
-      host.dataset.commentPanelMoved = 'true';
-      place(saved.x, saved.y);
-    }
-    const resize = () => place(position.current.x, position.current.y);
-    window.addEventListener('resize', resize);
-    return () => {
-      window.removeEventListener('resize', resize);
-      host.style.removeProperty('--comment-panel-offset-x');
-      host.style.removeProperty('--comment-panel-offset-y');
-      delete host.dataset.commentPanelMoved;
-      boundsRef.current = null;
-      drag.current = null;
-    };
-  }, [collapsed, place, projectId]);
-
-  function start(event: ReactPointerEvent<HTMLElement>) {
-    if (!boundsRef.current || event.button !== 0 || drag.current) return;
-    if (event.target instanceof Element && event.target.closest('button, input, select, a, [role="button"]')) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = {
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      originX: position.current.x,
-      originY: position.current.y,
-    };
-  }
-
-  function move(event: ReactPointerEvent<HTMLElement>) {
-    const start = drag.current;
-    const host = boundsRef.current;
-    if (!start || !host || start.pointerId !== event.pointerId) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4
-      && !host.dataset.commentPanelMoved) return;
-    host.dataset.commentPanelMoved = 'true';
-    place(start.originX + event.clientX - start.x, start.originY + event.clientY - start.y);
-    if (projectId) commentPanelPositions.set(projectId, position.current);
-  }
-
-  return {
-    panelRef,
-    headerEvents: {
-      onPointerDown: start,
-      onPointerMove: move,
-      onLostPointerCapture: () => { drag.current = null; },
-    },
-  };
-}
-
 interface CommentHoverProps {
   hoveredCommentId: string | null;
   onCommentHover: (commentId: string, hovered: boolean) => void;
@@ -4776,7 +4682,7 @@ export function CommentSidePanel({
   onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   const { workspaceContext } = useProjectCollabContext();
-  const { panelRef, headerEvents } = useCommentPanelDrag(projectId, collapsed);
+  const panelRef = useRef<HTMLElement>(null);
   const [newCommentDraft, setNewCommentDraft] = useState('');
   const [dragState, setDragState] = useState<CommentSideDragState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -4897,7 +4803,7 @@ export function CommentSidePanel({
     scope: t(showMultiplePages ? 'chat.comments.multiplePages' : 'chat.comments.currentPage'),
     unresolved: t('chat.comments.unresolved', { n: unresolvedCount }),
   });
-  const canSend = canSendComment ?? (() => true);
+  const canSend = (comment: PreviewComment) => allowSendToChat && (canSendComment?.(comment) ?? true);
   const sendableIds = filteredComments.filter(canSend).map((comment) => comment.id);
   const visibleSelectedIds = new Set(sendableIds.filter((id) => selectedIds.has(id)));
   const selectedCount = visibleSelectedIds.size;
@@ -5030,7 +4936,7 @@ export function CommentSidePanel({
         onDismiss();
       }}
     >
-      <div className="comment-side-header" {...headerEvents}>
+      <div className="comment-side-header">
         <div className="comment-side-heading">
           <div className="comment-side-title">
             <RemixIcon name="question-answer-line" size={16} />
@@ -5149,7 +5055,7 @@ export function CommentSidePanel({
         </span>
       </div>
       <div className="comment-selection-toolbar">
-        <label>
+        {allowSendToChat ? <label>
           <input
             type="checkbox"
             data-comment-checkbox=""
@@ -5159,7 +5065,7 @@ export function CommentSidePanel({
             onChange={() => onSelectAll(sendableIds)}
           />
           {t('chat.comments.selectAll')}
-        </label>
+        </label> : null}
         <span>{t('chat.comments.nComments', { n: filteredComments.length })}</span>
       </div>
       <div
@@ -5439,7 +5345,7 @@ export function CommentSidePanel({
                     <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
                 ) : null}
-                <button
+                {allowSendToChat ? <button
                   type="button"
                   data-comment-action=""
                   aria-label={t('chat.comments.sendToChat')}
@@ -5452,7 +5358,7 @@ export function CommentSidePanel({
                   }}
                 >
                   <RemixIcon name="chat-ai-line" size={16} />
-                </button>
+                </button> : null}
               </footer>
             </article>
           );
@@ -5552,8 +5458,6 @@ export function computeReorderedSortKey(
 }
 
 function CommentSideDock({
-  id,
-  resizeHandle,
   comments,
   projectId,
   selectedIds,
@@ -5592,11 +5496,9 @@ function CommentSideDock({
   onCommentHover,
   composer,
 }: CommentHoverProps & {
-  id?: string;
-  resizeHandle?: ReactNode;
   comments: PreviewComment[];
-  replyComments?: PreviewComment[];
   projectId?: string;
+  replyComments?: PreviewComment[];
   currentFilePath?: string;
   commentPagePaths?: ReadonlySet<string>;
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
@@ -5636,11 +5538,9 @@ function CommentSideDock({
 }) {
   return (
     <div
-      id={id}
       className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
       data-testid="comment-side-dock"
     >
-      {resizeHandle}
       <CommentSidePanel
        comments={comments}
        replyComments={replyComments}
@@ -7932,11 +7832,7 @@ function srcDocLoadRequiresFreshParseOnReturnToVisible(state: {
 }
 
 export interface PreviewCommentActivationRequest {
-  commentId: string;
-  nonce: number;
-}
-
-interface PendingPreviewCommentActivation {
+  present?: boolean;
   commentId: string;
   nonce: number;
 }
@@ -8011,7 +7907,7 @@ function HtmlViewer({
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onFileSaved?: () => Promise<void> | void;
   onBrandExtractionStopRequest?: () => void;
-  onOpenFile?: (name: string, commentId: string) => void;
+  onOpenFile?: (name: string, commentId: string, present?: boolean) => void;
   onOpenFileReplacing?: (openName: string, closeName: string) => void;
   presentation?: WorkspacePresentation;
   previewConversationId?: string | null;
@@ -8893,8 +8789,10 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
      setShareAccessBusy(false);
    }
  }
- const [localPresentationOpen, setInTabPresent] = useState(false);
-  const inTabPresent = presentation?.active ?? localPresentationOpen;
+  const taskPreviewTab = useContext(TaskPreviewTabContext);
+  const standalonePresentation = taskPreviewTab?.taskId === projectId;
+  const [localPresentationOpen, setInTabPresent] = useState(false);
+  const inTabPresent = standalonePresentation || (presentation?.active ?? localPresentationOpen);
   const presentPageSidebarId = useId();
   const [reloadKey, setReloadKey] = useState(0);
   const nextPreviewContentWidthCacheKey = `${previewContentWidthCacheBaseKey}:${reloadKey}`;
@@ -8984,8 +8882,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [manualEditViewportWidth, setManualEditViewportWidth] = useState<number | null>(null);
   const [commentPortalHost, setCommentPortalHost] = useState<HTMLElement | null>(null);
   const [previewBodyRef, previewBodySize] = usePreviewCanvasSize<HTMLDivElement>();
-  const [presentStageRef, presentStageSize] =
-    usePreviewCanvasSize<HTMLDivElement>(inTabPresent);
   const [commentComposerHost, setCommentComposerHost] = useState<HTMLDivElement | null>(null);
   const [commentPreviewCanvasNode, setCommentPreviewCanvasNode] = useState<HTMLDivElement | null>(null);
   const [deckThumbnailCanvasSize, setDeckThumbnailCanvasSize] =
@@ -9824,7 +9720,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
     activePreviewCommentIdRef.current = activePreviewCommentId;
   }, [activePreviewCommentId]);
   const [pendingPreviewCommentActivation, setPendingPreviewCommentActivation] =
-    useState<PendingPreviewCommentActivation | null>(null);
+    useState<PreviewCommentActivationRequest | null>(null);
   const [liveCommentTargets, setLiveCommentTargets] = useState<Map<string, PreviewCommentSnapshot>>(() => new Map());
   const liveCommentTargetsRef = useRef(liveCommentTargets);
   const [commentDraft, setCommentDraft] = useState('');
@@ -9852,6 +9748,7 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [queuedBoardNotes, setQueuedBoardNotes] = useState<string[]>([]);
   const [activeCommentExistingAttachments, setActiveCommentExistingAttachments] =
     useState<PreviewCommentAttachment[]>([]);
+  const [savingComment, setSavingComment] = useState(false);
  const [sendingBoardBatch, setSendingBoardBatch] = useState(false);
   const [commentSavedToast, setCommentSavedToast] = useState<string | null>(null);
   const [templateSavedToast, setTemplateSavedToast] = useState<string | null>(null);
@@ -9958,18 +9855,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [shareGuideToast, setShareGuideToast] = useState<string | null>(null);
   const [selectedSideCommentIds, setSelectedSideCommentIds] = useState<Set<string>>(() => new Set());
   const [commentSidePanelCollapsed, setCommentSidePanelCollapsed] = useState(false);
-  const commentDockId = useId();
-  const [preferredCommentDockWidth, setPreferredCommentDockWidth] = useState(COMMENT_SIDE_DOCK_WIDTH);
-  const [draftCommentDockWidth, setDraftCommentDockWidth] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    if (!workspaceActive || !commentPanelOpen) return;
-    let width = commentDockWidths.get(projectId) ?? COMMENT_SIDE_DOCK_WIDTH;
-    try {
-      const saved = Number(window.sessionStorage.getItem(commentDockWidthStorageKey(projectId)));
-      if (Number.isFinite(saved) && saved >= COMMENT_SIDE_DOCK_MIN_WIDTH) width = Math.round(saved);
-    } catch { /* Session storage may be unavailable. */ }
-    setPreferredCommentDockWidth(width);
-  }, [commentPanelOpen, projectId, workspaceActive]);
   const [commentPanelVisibleCommentIds, setCommentPanelVisibleCommentIds] =
     useState<ReadonlySet<string> | null>(null);
   const handleCommentPanelVisibleIdsChange = useCallback(
@@ -10491,6 +10376,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     typeof routingSource === 'string' &&
     routingSource.trim().length > 0;
   const artifactActionAvailable = source !== null || routingPreviewReady;
+  const [presentStageRef, presentStageSize] = usePreviewCanvasSize<HTMLDivElement>(
+    inTabPresent && workspaceActive && artifactActionAvailable,
+  );
   // Detect deck-shaped HTML even when the project's skill didn't declare
   // `mode: deck`. Freeform projects often produce a deck because the user
   // asked for one in plain prose; without this, prev/next and Present
@@ -10520,42 +10408,21 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   // (which unmounts DeckThumbnailRail entirely) still renders its toggle.
   const showDeckThumbnailRail = effectiveDeck && source !== null && deckSlideTotal > 0 && !manualEditMode;
   const localCommentSideDockActive = commentPanelOpen;
-  const commentThumbnailRailWidth = showDeckThumbnailRail && !deckThumbnailsCollapsed
+  const commentThumbnailRailWidth = !inTabPresent && showDeckThumbnailRail && !deckThumbnailsCollapsed
     ? (previewViewport === 'desktop' ? 194 : 56)
     : 0;
-  const maxCommentDockWidth = Math.max(
-    COMMENT_SIDE_DOCK_MIN_WIDTH,
-    Math.floor((previewBodySize?.width ?? COMMENT_SIDE_DOCK_WIDTH + COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH)
-      - commentThumbnailRailWidth - COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH),
-  );
-  const commentDockWidth = Math.min(draftCommentDockWidth ?? preferredCommentDockWidth, maxCommentDockWidth);
+  const commentLayoutSize = inTabPresent && typeof window !== 'undefined'
+    ? { width: window.innerWidth, height: window.innerHeight }
+    : previewBodySize;
   // Keep the CSS grid track and the preview's scale calculations in sync.
   const commentLayout = {
     boardMode: localCommentSideDockActive,
     sidePanelCollapsed: commentSidePanelCollapsed,
-    sidePanelWidth: commentDockWidth,
     thumbnailRailWidth: commentThumbnailRailWidth,
   };
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
-  const boardSideDockStacked = usesStackedCommentSideDock(previewBodySize, commentLayout);
+  const boardSideDockStacked = usesStackedCommentSideDock(commentLayoutSize, commentLayout);
   const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
-  const canResizeCommentDock = workspaceActive && commentPanelOpen && !commentSidePanelCollapsed
-    && !boardSideDockStacked && !inTabPresent && !manualEditMode && mode === 'preview';
-  useLayoutEffect(() => {
-    if (!canResizeCommentDock) setDraftCommentDockWidth(null);
-  }, [canResizeCommentDock]);
-
-  function finishCommentDockResize(width: number | null) {
-    setDraftCommentDockWidth(null);
-    if (width === null) return;
-    setPreferredCommentDockWidth(width);
-    try {
-      window.sessionStorage.setItem(commentDockWidthStorageKey(projectId), String(width));
-    } catch {
-      commentDockWidths.set(projectId, width);
-    }
-  }
-
   useEffect(() => {
     if (
       previewViewport !== 'desktop' ||
@@ -11897,6 +11764,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       active: workspaceActive && mode === 'preview',
     }, '*');
   }, [mode, workspaceActive]);
+  const commentAltHint = t('chat.comments.altClickHint');
   const replayPreviewBridgeModes = useCallback((target: HTMLIFrameElement | null) => {
     postPreviewObservabilityHostState(target);
     if (!workspaceActive) return;
@@ -11917,6 +11785,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       type: 'od:comment-mode',
       enabled: boardMode,
       mode: boardTool,
+      altHint: commentAltHint,
     }, '*');
     win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode }, '*');
     win.postMessage({
@@ -11937,6 +11806,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [
     boardMode,
     boardTool,
+    commentAltHint,
     inspectMode,
     liveSrcDocBaseHref,
     manualEditMode,
@@ -11959,7 +11829,9 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     () => (deckVisualSource && inTabPresent ? buildSrcdoc(deckVisualSource, {
       deck: effectiveDeck,
       baseHref: srcDocBaseHref,
-      initialSlideIndex: htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
+      initialSlideIndex: standalonePresentation && taskPreviewTab?.initialFile === file.name
+        ? taskPreviewTab.initialSlide ?? 0
+        : htmlPreviewSlideState.get(previewStateKey)?.active ?? 0,
       hideDeckChrome: effectiveDeck,
       deckClickNavigation: effectiveDeck,
       selectionBridge: true,
@@ -11968,6 +11840,10 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     [
       deckVisualSource,
       inTabPresent,
+      standalonePresentation,
+      taskPreviewTab?.initialFile,
+      taskPreviewTab?.initialSlide,
+      file.name,
       effectiveDeck,
       projectId,
       file.name,
@@ -13064,9 +12940,32 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         type: 'od:comment-mode',
         enabled: boardMode,
         mode: boardTool,
+        altHint: commentAltHint,
       }, '*');
     }
-  }, [boardMode, boardTool, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
+  }, [boardMode, boardTool, commentAltHint, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
+
+  useEffect(() => {
+    if (!workspaceActive || !boardMode || boardTool === 'pod' || inspectMode || mode !== 'preview') return;
+    // The toolbar or comment composer can keep keyboard focus while the pointer is over the iframe.
+    const send = (altKey: boolean) => {
+      const frame = inTabPresent ? presentIframeRef.current : iframeRef.current;
+      frame?.contentWindow?.postMessage({ type: 'od:comment-modifiers', altKey }, '*');
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') send(event.altKey);
+    };
+    const reset = () => send(false);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
+      window.removeEventListener('blur', reset);
+      reset();
+    };
+  }, [boardMode, boardTool, inTabPresent, inspectMode, mode, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -13373,7 +13272,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         blankArea?: boolean;
       }) | null;
       if (!data?.type) return;
-      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      const frame = inTabPresent ? presentIframeRef.current
+        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       if ((data.type === 'od:comment-targets' || data.type === 'od:comment-focus-result')
         && ev.source !== frame?.contentWindow) return;
       if (data.type === 'od:comment-focus-result') {
@@ -13574,7 +13474,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, publishedSrcDoc, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -14927,7 +14827,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
       if (presentOverlayRef.current?.querySelector('[data-present-share-dialog]')) return;
       const target = e.target as HTMLElement | null;
       if (target?.isContentEditable) return;
@@ -14978,6 +14878,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [inTabPresent, presentation?.host, workspaceActive]);
 
   function closeInTabPresentation() {
+    if (standalonePresentation) taskPreviewTab?.close();
     if (presentationCommentActivatedRef.current) {
       closeCommentMode();
     }
@@ -15009,6 +14910,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       type: 'od:comment-mode',
       enabled: boardMode,
       mode: boardTool,
+      altHint: commentAltHint,
     }, '*');
     win.postMessage({
       type: 'od:comment-active-target',
@@ -15040,7 +14942,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       canDeleteComment,
       canChangeCommentStatus,
       onChangeStatus: onChangeCommentStatus,
-      canSendComment: canSendCommentToAgent,
+      canSendComment: (comment) => commentAuthoredByMe(comment) || iAmProjectOwner,
       describeTarget: (comment) => commentDisplayLabel(comment, t),
       onSendComments: !viewerOnly && onSendBoardCommentAttachments
         ? async (comments) => {
@@ -15447,7 +15349,6 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     });
     const opened = await openArtifactPreview(href).catch(() => false);
     if (!opened) {
-      session?.close();
       setExportToast({ message: t('fileViewer.previewUnavailable'), tone: 'error' });
     }
   }
@@ -15813,7 +15714,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }
 
   async function sendBoardBatch() {
-    if (!activeCommentTarget || !onSendBoardCommentAttachments) return;
+    if (!allowCommentSend || commentSendDisabled || !activeCommentTarget || !onSendBoardCommentAttachments) return;
     const existingComment = currentActiveComposerComment();
     const sendingUnchangedSavedComment = Boolean(
       existingComment
@@ -15883,7 +15784,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     if (!activeCommentTarget || !onSavePreviewComment) return;
     if (!commentDraft.trim()) return;
     const isFreePin = activeCommentTarget.elementId.startsWith('pin-');
-    setSendingBoardBatch(true);
+    setSavingComment(true);
     try {
       const target = withDeckSlideIndex(targetFromSnapshot(activeCommentTarget));
       const saved = await onSavePreviewComment(
@@ -15904,7 +15805,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         setCommentSavedToast(isFreePin ? t('chat.comments.pinSavedToast') : t('chat.comments.savedToast'));
       }
     } finally {
-      setSendingBoardBatch(false);
+      setSavingComment(false);
     }
   }
 
@@ -15925,7 +15826,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
           htmlHint: '',
           selectionKind: 'element',
         };
-    setSendingBoardBatch(true);
+    setSavingComment(true);
     try {
       const saved = await onSavePreviewComment(target, cleanNote, false);
       if (saved) {
@@ -15934,7 +15835,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       }
       return Boolean(saved);
     } finally {
-      setSendingBoardBatch(false);
+      setSavingComment(false);
     }
   }
 
@@ -16704,10 +16605,7 @@ async function openReviewListModal() {
   const activeSideCommentId = activePreviewCommentId;
   useEffect(() => {
     if (!workspaceActive || projectResourceReadBlocked || !commentActivationRequest) return;
-    setPendingPreviewCommentActivation({
-      commentId: commentActivationRequest.commentId,
-      nonce: commentActivationRequest.nonce,
-    });
+    setPendingPreviewCommentActivation(commentActivationRequest);
     onCommentActivationConsumed?.();
   }, [commentActivationRequest, onCommentActivationConsumed, projectResourceReadBlocked, workspaceActive]);
   useEffect(() => {
@@ -16716,9 +16614,13 @@ async function openReviewListModal() {
       (candidate) => candidate.id === pendingPreviewCommentActivation.commentId,
     );
     if (!comment) return;
+    if (pendingPreviewCommentActivation.present && !inTabPresent) {
+      setInTabPresent(true);
+      return;
+    }
     activatePreviewComment(comment);
     setPendingPreviewCommentActivation(null);
-  }, [allSideComments, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
+  }, [allSideComments, inTabPresent, pendingPreviewCommentActivation, projectResourceReadBlocked, workspaceActive]);
   const activeCommentTargetOnPage = !activeCommentTarget?.position.pageId
     || activeCommentTarget.position.pageId === activeCommentPageId;
   const activeCommentTargetVisible = activeCommentTargetOnPage && commentTargetIntersectsPreview(
@@ -17237,10 +17139,9 @@ async function openReviewListModal() {
     Boolean(comment && isPreviewCommentAuthor(comment, myMemberId, sharedComments));
   const commentAuthoredByMe = (comment: PreviewComment | null): boolean =>
     !comment || canDeleteComment(comment);
-  const canSendCommentToAgent = (comment: PreviewComment): boolean =>
-    commentAuthoredByMe(comment) || iAmProjectOwner;
+  const allowCommentSend = Boolean(onSendBoardCommentAttachments) && (!viewerOnly || Boolean(overviewComments));
   const sendSingleCommentToChat = async (comment: PreviewComment) => {
-    if (!onSendBoardCommentAttachments || !canSendCommentToAgent(comment)) return;
+    if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
     fireCommentPopoverClick('send_to_chat');
     setSendingBoardBatch(true);
     try {
@@ -17269,7 +17170,6 @@ async function openReviewListModal() {
       }
     : undefined;
   const canEditActiveComment = commentAuthoredByMe(activeComposerComment);
-  const canSendActiveComment = canEditActiveComment || iAmProjectOwner;
   const canChangeCommentStatus = (comment: PreviewComment | null): boolean =>
     Boolean(comment && (commentAuthoredByMe(comment) || iAmProjectOwner));
 
@@ -17353,7 +17253,7 @@ async function openReviewListModal() {
       existing={activeComposerComment}
       canEditComment={canEditActiveComment}
       canDeleteComment={canDeleteComment(activeComposerComment)}
-      canSendToAgent={canSendActiveComment}
+      canSendToAgent={allowCommentSend}
       canChangeCommentStatus={canChangeCommentStatus(activeComposerComment)}
       onChangeCommentStatus={onChangeCommentStatus ? (id, status) => onChangeCommentStatus?.(id, status) : undefined}
       canReplyComment
@@ -17361,7 +17261,6 @@ async function openReviewListModal() {
       canEditReplyComment={commentAuthoredByMe}
       canDeleteReplyComment={canDeleteComment}
       onSendComment={sendSingleCommentToChat}
-      canSendReplyComment={canSendCommentToAgent}
       onEditReplyComment={saveCommentEdit}
      onDeleteReplyComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
      replies={activeComposerComment
@@ -17404,11 +17303,11 @@ async function openReviewListModal() {
         setCommentSidePanelCollapsed(false);
       }}
       onDeleteComment={onRemovePreviewComment ? deleteOwnedComment : undefined}
+      saving={savingComment}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly}
-      sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-      allowSendToChat={!viewerOnly}
+      sendDisabled={commentSendDisabled}
+      allowSendToChat={allowCommentSend}
       t={t}
       scale={commentOverlayScale}
       offset={
@@ -17427,23 +17326,11 @@ async function openReviewListModal() {
     : workspaceActive ? commentComposerNode : null;
  const commentSidePanel = workspaceActive && commentPanelOpen ? (
   <CommentSideDock
-    id={commentDockId}
-    resizeHandle={canResizeCommentDock ? (
-      <CommentDockResizeHandle
-        label={t('chat.comments.resizePanel')}
-        controls={commentDockId}
-        width={commentDockWidth}
-        minWidth={COMMENT_SIDE_DOCK_MIN_WIDTH}
-        maxWidth={maxCommentDockWidth}
-        onPreviewWidth={setDraftCommentDockWidth}
-        onFinishWidth={finishCommentDockResize}
-      />
-    ) : null}
      comments={allProjectTopLevelComments}
      replyComments={allProjectComments}
     projectId={projectId}
      currentFilePath={file.name}
-     commentPagePaths={inTabPresent || enableOverviewComments ? undefined : commentPagePaths}
+     commentPagePaths={enableOverviewComments ? undefined : commentPagePaths}
      onVisibleCommentIdsChange={handleCommentPanelVisibleIdsChange}
      selectedIds={selectedSideCommentIds}
       activeCommentId={activeSideCommentId}
@@ -17471,20 +17358,18 @@ async function openReviewListModal() {
       }}
       onReply={(comment) => {
         if (comment.filePath !== file.name) {
-          onOpenFile?.(comment.filePath, comment.id);
+          if (inTabPresent && document.fullscreenElement === presentOverlayRef.current) {
+            void document.exitFullscreen().catch(() => undefined);
+          }
+          onOpenFile?.(comment.filePath, comment.id, inTabPresent);
           return;
         }
         activatePreviewComment(comment);
       }}
       onSendComment={sendSingleCommentToChat}
       onSendSelected={async (commentIds) => {
-        if (!onSendBoardCommentAttachments) return;
-        const selected = allProjectComments.filter(
-          (comment) => (
-            commentIds.has(comment.id)
-            && canSendCommentToAgent(comment)
-          ),
-        );
+        if (!allowCommentSend || commentSendDisabled || !onSendBoardCommentAttachments) return;
+        const selected = allProjectComments.filter((comment) => commentIds.has(comment.id));
         if (selected.length === 0) return;
         fireCommentPopoverClick('send_to_chat');
         setSendingBoardBatch(true);
@@ -17507,13 +17392,11 @@ async function openReviewListModal() {
         }
       }}
       onCreateComment={savePanelComment}
-      canSendComment={canSendCommentToAgent}
       currentUser={commentAuthorSelf}
       sending={sendingBoardBatch}
       queueOnSend={commentQueueOnSend}
-      sendDisabled={commentSendDisabled || viewerOnly || !onSendBoardCommentAttachments}
-      sendDisabledReason={viewerOnly ? viewerOnlyDisabledTitle : undefined}
-      allowSendToChat={!viewerOnly}
+      sendDisabled={commentSendDisabled}
+      allowSendToChat={allowCommentSend}
       renderCreateForm
       t={t}
       composer={null}
@@ -17939,7 +17822,6 @@ async function openReviewListModal() {
             ref={manualEditMode ? undefined : setCommentComposerHostRef}
             style={{
               ...(localCommentSideDockActive ? {
-                '--comment-side-dock-width': `${commentDockWidth}px`,
                 '--comment-preview-main-tracks': `${commentThumbnailRailWidth ? `${commentThumbnailRailWidth}px ` : ''}minmax(0, 1fr)`,
               } : {}),
               ...previewViewportStyle(
@@ -18424,7 +18306,7 @@ async function openReviewListModal() {
       {workspaceActive && inTabPresent && typeof document !== 'undefined' ? createPortal(
         <div
           ref={presentOverlayRef}
-          className="present-overlay"
+          className={`present-overlay${boardSideDockStacked ? ' comment-preview-layer-side-dock-stacked' : ''}`}
           role="dialog"
           aria-label={t('fileViewer.present')}
         >

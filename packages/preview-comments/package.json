@@ -1,0 +1,27 @@
+{
+  "name": "@open-design/preview-comments",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Comment surface for standalone artifact previews.",
+  "files": ["dist"],
+  "exports": {
+    ".": {
+      "types": "./dist/document.d.ts",
+      "development": "./src/document.ts",
+      "default": "./dist/document.js"
+    },
+    "./selection": {
+      "types": "./dist/selection.d.ts",
+      "development": "./src/selection.ts",
+      "default": "./dist/selection.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

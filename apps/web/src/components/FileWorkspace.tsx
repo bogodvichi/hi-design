@@ -2327,11 +2327,12 @@ export function FileWorkspace({
     });
   }
 
-  function openFileForPreviewComment(name: string, commentId: string) {
+  function openFileForPreviewComment(name: string, commentId: string, present?: boolean) {
     previewCommentActivationNonceRef.current += 1;
     setPreviewCommentActivationRequest({
       commentId,
       nonce: previewCommentActivationNonceRef.current,
+      present,
     });
     openFile(name);
   }

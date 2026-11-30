@@ -4,6 +4,7 @@ import { userFacingError } from '../utils/userFacingError';
 import {
   startTransition,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -349,6 +350,8 @@ import { buildContinueInCliToast } from '../lib/build-continue-in-cli-toast';
 import { buildClipboardPrompt } from '../lib/build-clipboard-prompt';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { effectiveMaxTokens } from '../state/maxTokens';
+import { TaskPreviewTabContext } from './TaskPreviewTabContext';
+import { takeOverviewCommentSend } from './overview-comment-send';
 import { effectiveAgentModelChoice, effectiveAgentModelId } from './agentModelSelection';
 import { mediaExecutionPolicyForProjectMetadata } from '../media/execution-policy';
 import { mediaModelProviderId } from '../media/models';
@@ -2329,6 +2332,7 @@ export function ProjectView({
     workspaceContext: projectRunWorkspaceContext,
     workspaceContextLoading: projectWorkspaceScopeState.loading,
     initialMaterializationPending,
+    repositoryProject: Boolean(project?.metadata?.defaultGitBranch),
     presenceFilePath: project?.metadata?.entryFile ?? null,
   });
   // A Team-bound placeholder is safe to render and comment around, but its
@@ -2779,7 +2783,8 @@ export function ProjectView({
     || (teamTask && !projectCollab.isEffectiveOwner)
   );
   const readOnlyPreview = stableReadOnlyFocus || openingSharedPreview;
-  const workspaceFocused = readOnlyPreview || workspaceFocusRequested;
+  const standalonePreview = useContext(TaskPreviewTabContext)?.taskId === project.id;
+  const workspaceFocused = standalonePreview || readOnlyPreview || workspaceFocusRequested;
   const [collapsedDesignFilesProjectId, setCollapsedDesignFilesProjectId] = useState<string | null>(
     () => initialDesignFilesCollapsed ? project.id : null,
   );
@@ -9565,10 +9570,27 @@ const coalescedCoverRefresh = useCoalescedCallback(
         }
         queuedCommentIds.push(commentAttachment.id);
       }
+      notifyToast({ message: t('chat.comments.sentToast'), tone: 'success' });
       return { status: 'queued', commentIds: queuedCommentIds };
     },
-    [handleSend, currentConversationQueueDisabled],
+    [handleSend, currentConversationQueueDisabled, t],
   );
+  useEffect(() => {
+    if (!activeConversationId || !messagesInitialized || !projectRunWorkspaceContext || projectWorkspaceScopeState.loading) return;
+    const send = takeOverviewCommentSend(project.id, activeConversationId, projectRunWorkspaceContext);
+    if (!send) return;
+    if (projectViewerOnlyPresentation || currentConversationQueueDisabled) {
+      send.finish({ status: 'rejected', commentIds: [] });
+      return;
+    }
+    void handleSendBoardCommentAttachments(send.attachments).then(send.finish)
+      .catch(() => send.finish({ status: 'rejected', commentIds: [] }));
+  }, [
+    activeConversationId, currentConversationQueueDisabled, handleSendBoardCommentAttachments,
+    messagesInitialized, project.id, projectRunWorkspaceContext, projectViewerOnlyPresentation,
+    projectWorkspaceScopeState.loading,
+  ]);
+
   const commentQueueOnSend = currentConversationBusy && !currentConversationQueueDisabled;
 
   const handleContinueRemainingTasks = useCallback(
@@ -12165,7 +12187,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onRemovePreviewComment={removePreviewComment}
           onChangeCommentStatus={changePreviewCommentStatus}
           onReorderPreviewComment={reorderPreviewComment}
-          onSendBoardCommentAttachments={handleSendBoardCommentAttachments}
+          onSendBoardCommentAttachments={
+            projectViewerOnlyPresentation || projectMutationReadOnly ? undefined : handleSendBoardCommentAttachments
+          }
           onBrandExtractionStopRequest={projectIsProgrammaticBrandExtraction ? handleStop : undefined}
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
           onPluginFolderAgentAction={handlePluginFolderAgentAction}

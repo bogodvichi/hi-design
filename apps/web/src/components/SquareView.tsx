@@ -18,6 +18,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@open-design/components';
+import { Modal } from './Modal';
 import { PreviewModal } from './PreviewModal';
 import { PublishDialog, type PublishProjectSelection } from './PublishDialog';
 import type { PublishToolSelection } from './PublishDialog';
@@ -758,7 +759,24 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
       ) : null}
       </div>
 
-      {confirmAction ? (
+      {confirmAction?.type === 'unpublish' ? (
+        <Modal
+          alert
+          title={t('squareScope.unpublishConfirmTitle')}
+          description={t('squareScope.unpublishConfirmDesc', { title: confirmAction.title })}
+          cancelLabel={t('squareScope.unpublishConfirmBack')}
+          confirmLabel={t('squareScope.unpublishConfirmAction')}
+          busy={busyName === confirmAction.name}
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={async () => {
+            try {
+              await unpublishPlugin(confirmAction.name);
+            } finally {
+              setConfirmAction(null);
+            }
+          }}
+        />
+      ) : confirmAction ? (
         <Dialog
           className="modal-confirm"
           role="alertdialog"
@@ -770,18 +788,14 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
             <DialogTitle id={confirmTitleId}>
               {confirmAction.type === 'publish'
                 ? t('squareScope.publishConfirmTitle')
-                : confirmAction.type === 'unpublish'
-                  ? t('squareScope.unpublishConfirmTitle')
-                  : t('squareScope.deleteConfirmTitle')}
+                : t('squareScope.deleteConfirmTitle')}
             </DialogTitle>
           </DialogHeader>
           <DialogBody>
             <DialogDescription>
               {confirmAction.type === 'publish'
                 ? t('squareScope.publishConfirmDesc', { title: confirmAction.title })
-                : confirmAction.type === 'unpublish'
-                  ? t('squareScope.unpublishConfirmDesc', { title: confirmAction.title })
-                  : t('squareScope.deleteConfirmDesc', { title: confirmAction.title })}
+                : t('squareScope.deleteConfirmDesc', { title: confirmAction.title })}
             </DialogDescription>
           </DialogBody>
           <DialogFooter className="row">
@@ -801,7 +815,6 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
                 void (async () => {
                   try {
                     if (action.type === 'publish') await publishPlugin(action.name);
-                    else if (action.type === 'unpublish') await unpublishPlugin(action.name);
                     else await deletePlugin(action.name);
                   } finally {
                     setConfirmAction(null);
@@ -812,9 +825,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
               {busyName === confirmAction.name ? <Icon name="spinner" size={14} /> : null}
               {confirmAction.type === 'publish'
                 ? t('pluginCard.publish')
-                : confirmAction.type === 'unpublish'
-                  ? t('squareScope.unpublish')
-                  : t('common.delete')}
+                : t('common.delete')}
             </button>
           </DialogFooter>
         </Dialog>

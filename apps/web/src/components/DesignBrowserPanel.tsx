@@ -982,6 +982,7 @@ export function DesignBrowserPanel({
   const [activePreviewCommentId, setActivePreviewCommentId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
   const [queuedCommentNotes, setQueuedCommentNotes] = useState<string[]>([]);
+  const [savingComment, setSavingComment] = useState(false);
   const [sendingComment, setSendingComment] = useState(false);
   const [savingDomEdit, setSavingDomEdit] = useState(false);
   const [browserLiveCommentTargets, setBrowserLiveCommentTargets] = useState<Map<string, BrowserElementSnapshot>>(() => new Map());
@@ -2269,7 +2270,7 @@ export function DesignBrowserPanel({
     }
     const note = commentDraft.trim();
     if (!note) return;
-    setSendingComment(true);
+    setSavingComment(true);
     try {
       const saved = await onSavePreviewComment(
         browserTargetFromSnapshot(activeCommentTarget), note, false, activeSavedComment?.id,
@@ -2281,7 +2282,7 @@ export function DesignBrowserPanel({
         setStatusMessage(t('designBrowser.status.commentSaved'));
       }
     } finally {
-      setSendingComment(false);
+      setSavingComment(false);
     }
   }
 
@@ -2389,6 +2390,7 @@ export function DesignBrowserPanel({
         url: projectRawUrl(projectId, attachment.path, workspaceContext),
         name: attachment.name,
       }))}
+      saving={savingComment}
       sending={sendingComment}
       queueOnSend={sendDisabled && Boolean(onSendBoardCommentAttachments)}
       sendDisabled={!onSendBoardCommentAttachments || (Boolean(activeSavedComment) && sendDisabled)}

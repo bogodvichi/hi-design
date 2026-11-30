@@ -63,7 +63,7 @@ function context(overrides: Record<string, unknown> = {}) {
 }
 
 describe('createAuthorizeProjectRequest', () => {
-  it('keeps a first-open placeholder readable/commentable but blocks content writes', async () => {
+  it('keeps a first-open placeholder readable and conversation metadata writable, but blocks content writes', async () => {
     const row = {
       workspaceId: 'workspace-a',
       visibility: 'team',
@@ -88,6 +88,10 @@ describe('createAuthorizeProjectRequest', () => {
     await expect(authorize(req, response(), 'project-a', {
       mode: 'write',
       capability: 'comment',
+    })).resolves.toBe(true);
+    await expect(authorize(req, response(), 'project-a', {
+      mode: 'write',
+      capability: 'updateConversation',
     })).resolves.toBe(true);
     await expect(authorize(req, response(), 'project-a', {
       mode: 'write',
@@ -370,7 +374,7 @@ describe('createAuthorizeProjectRequest', () => {
     );
   });
 
-  it.each(['rename', 'delete', 'duplicate', 'writeFiles'] as const)(
+  it.each(['rename', 'delete', 'duplicate', 'writeFiles', 'updateConversation'] as const)(
     'keeps shared-project %s single-writer even for a Team workspace owner',
     async (capability) => {
       const row = {

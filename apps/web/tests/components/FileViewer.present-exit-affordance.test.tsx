@@ -171,6 +171,22 @@ describe('presentation overlay exit affordance (OPEND-2156)', () => {
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull();
   });
 
+  it('opens browser preview with a comment session when running in a browser', async () => {
+    const projectId = 'proj-preview-comment-session';
+    installFetchMock(projectId);
+    const replace = vi.fn();
+    vi.spyOn(window, 'open').mockReturnValue({ opener: window, location: { replace } } as unknown as Window);
+    render(<Wrap><FileViewer projectId={projectId} projectKind="prototype" file={pageFile()} /></Wrap>);
+
+    fireEvent.click(await screen.findByRole('button', { name: /^More$/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Open in browser' }));
+
+    expect(replace).toHaveBeenCalledOnce();
+    const url = new URL(replace.mock.calls[0]![0]);
+    expect(url.searchParams.get('task')).toBe(projectId);
+    expect(new URLSearchParams(url.hash.slice(1)).get('comments')).toBeTruthy();
+  });
+
   it('opens linked HTML files from the fullscreen preview frame', async () => {
     const projectId = 'proj-present-file-navigation';
     installFetchMock(projectId);

@@ -16,6 +16,7 @@ import { Button } from '@open-design/components';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
 import { Icon } from './Icon';
+import { Modal } from './Modal';
 import { Skeleton } from './Loading';
 import { WorkspaceProjectIcon } from './WorkspaceProjectIcon';
 import { useT } from '../i18n';
@@ -619,26 +620,16 @@ function TeamNode({
         )
       ) : null}
       {confirmDeleteFolder ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setConfirmDeleteFolder(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-               <p className={styles.confirmMsg}>{t('teamSpace.deleteFolderConfirmMsg', { name: confirmDeleteFolder.name })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setConfirmDeleteFolder(null)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={confirmDeleteFolderAction} disabled={deletingFolder}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={t('teamSpace.deleteFolderConfirmMsg', { name: confirmDeleteFolder.name })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={deletingFolder}
+          onCancel={() => setConfirmDeleteFolder(null)}
+          onConfirm={confirmDeleteFolderAction}
+        />
       ) : null}
     </div>
   );

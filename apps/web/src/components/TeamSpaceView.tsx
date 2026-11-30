@@ -17,6 +17,7 @@ import { getStoredUsername } from '../auth/auth';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import { getTeamMemberId } from '../utils/deterministicId';
 import { Icon, type IconName } from './Icon';
+import { Modal } from './Modal';
 import { RemixIcon } from './RemixIcon';
 import { CenteredLoader } from './Loading';
 import { useT } from '../i18n';
@@ -650,11 +651,12 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
               <PreviewHeaderButton icon="minimize" label={t('common.exitFullscreen')} onClick={toggleDeliverablesFullscreen} />
             </PreviewHeader> : null}
             {teamId ? <WorkspaceOverviewPanel workspaceId={teamId} workspaceName={title} workspaceKind={teamWorkspaceContext?.workspaceKind} workspaceContext={teamWorkspaceContext} active={active}
+              fullscreen={deliverablesFullscreen}
               commentActionsTarget={deliverablesFullscreen ? fullscreenCommentActionsEl : overviewCommentActionsEl}
               onRole={role => setOverviewActor(current => current?.teamId === teamId && current.role === role ? current : { teamId, role })}
               onOpenSource={(taskId, name, file) => {
                 if (!teamWorkspaceContext || teamWorkspaceContext.workspaceId !== teamId) return;
-                void onOpenProject?.(taskId, file, {
+                return onOpenProject?.(taskId, file, {
                   name, workspaceId: teamId, workspaceMemberId: teamWorkspaceContext.workspaceMemberId,
                   authoritative: true, workspaceContext: teamWorkspaceContext,
                 });
@@ -1585,32 +1587,23 @@ function ProjectsPanel({
       ) : null}
       {projectDropFeedback}
       {removeTarget ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{removeImpact === null
-                ? '正在检查文件夹包含的内容…'
-                : removeImpact === 'error'
-                  ? '无法确认文件夹内容，请重试。'
-                  : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
-                    : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemoveGroup} disabled={removing || !removeImpact || removeImpact === 'error'}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={removeImpact === null
+            ? '正在检查文件夹包含的内容…'
+            : removeImpact === 'error'
+              ? '无法确认文件夹内容，请重试。'
+              : removeImpact.folderCount || removeImpact.projectCount
+                ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
+                : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={removing}
+          confirmDisabled={!removeImpact || removeImpact === 'error'}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemoveGroup}
+        />
       ) : null}
       {renameFolderTarget ? (
         <Dialog
@@ -2806,66 +2799,46 @@ function FoldersPanel({
         />
      </div>
      {showCreateFolder ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => onShowCreateFolderChange(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.newSubFolder')}</h3>
-              <label className={styles.createLabel}>
-                {t('teamSpace.newFolderNameLabel')}
-                <input
-                  className={styles.createInput}
-                  value={newFolderName}
-                  disabled={creating}
-                  placeholder={t('teamSpace.newFolderNamePlaceholder')}
-                  onChange={(e) => { setNewFolderName(e.target.value); setCreateError(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void handleCreateFolder(); } }}
-                  autoFocus
-                />
-              </label>
-              {createError ? <p className={styles.roleError}>{createError}</p> : null}
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => onShowCreateFolderChange(false)} disabled={creating}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={handleCreateFolder} disabled={creating}>
-                  {t('teamSpace.createFolderBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          title={t('teamSpace.newSubFolder')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.createFolderBtn')}
+          busy={creating}
+          confirmDisabled={!newFolderName.trim()}
+          onCancel={() => onShowCreateFolderChange(false)}
+          onConfirm={handleCreateFolder}
+        >
+          <label className={styles.createLabel}>
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              className={styles.createInput}
+              value={newFolderName}
+              disabled={creating}
+              placeholder={t('teamSpace.newFolderNamePlaceholder')}
+              onChange={(event) => { setNewFolderName(event.target.value); setCreateError(null); }}
+            />
+          </label>
+          {createError ? <p className={styles.roleError}>{createError}</p> : null}
+        </Modal>
       ) : null}
       {removeTarget ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setRemoveTarget(null)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteFolderConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{removeImpact === null
-                ? '正在检查文件夹包含的内容…'
-                : removeImpact === 'error'
-                  ? '无法确认文件夹内容，请重试。'
-                  : removeImpact.folderCount || removeImpact.projectCount
-                    ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
-                    : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setRemoveTarget(null)} disabled={removing}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={`${styles.confirmOk} ${styles.confirmDanger}`} onClick={confirmRemoveFolder} disabled={removing || !removeImpact || removeImpact === 'error'}>
-                  {t('teamSpace.deleteFolder')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteFolderConfirmTitle')}
+          description={removeImpact === null
+            ? '正在检查文件夹包含的内容…'
+            : removeImpact === 'error'
+              ? '无法确认文件夹内容，请重试。'
+              : removeImpact.folderCount || removeImpact.projectCount
+                ? `删除「${removeTarget.folderName}」会同步删除 ${removeImpact.folderCount} 个子文件夹和 ${removeImpact.projectCount} 个任务，可能影响其他成员，请确认。`
+                : t('teamSpace.deleteFolderConfirmMsg', { name: removeTarget.folderName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('teamSpace.deleteFolder')}
+          busy={removing}
+          confirmDisabled={!removeImpact || removeImpact === 'error'}
+          onCancel={() => setRemoveTarget(null)}
+          onConfirm={confirmRemoveFolder}
+        />
       ) : null}
       {renameFolderTarget ? (
         <Dialog

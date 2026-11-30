@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom';
 import type { PreviewComment, PreviewCommentStatus, PreviewCommentTarget, ProjectFile, WorkspaceCollabContext } from '@open-design/contracts';
 import { projectKindFromMetadataToTracking, type TrackingProjectKind } from '@open-design/contracts/analytics';
-import { CollabClient } from '../collab/collab-client';
+import { CollabClient, fetchProjectCollabStatus } from '../collab/collab-client';
 import { CollabProvider, useProjectCollabContext } from '../collab/collab-context';
 import { workspaceIdentityCacheKey } from '../collab/workspace-identity';
 import { countUnresolvedPreviewCommentThreads, targetFromSnapshot } from '../comments';
@@ -12,6 +12,7 @@ import { deletePreviewComment, fetchPreviewComments, fetchProjectFiles, patchPre
 import { getProject, listConversations } from '../state/projects';
 import { FileViewer } from './FileViewer';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
+import { sendOverviewComments } from './overview-comment-send';
 import { notifyToast } from './toast-context';
 import styles from './WorkspaceOverviewPanel.module.css';
 
@@ -22,6 +23,8 @@ interface Props {
   context: WorkspaceCollabContext;
   actionsTarget: HTMLElement | null;
   active: boolean;
+  fullscreen?: boolean;
+  onOpenTask?: () => void | boolean | Promise<void | boolean>;
   children: ReactNode;
 }
 
@@ -32,11 +35,12 @@ interface CommentSource {
   isOwner: boolean;
 }
 
-export function OverviewFileComments({ taskId, path, version, context, actionsTarget, active, children }: Props) {
+export function OverviewFileComments({ taskId, path, version, context, actionsTarget, active, fullscreen = false, onOpenTask, children }: Props) {
   const t = useT();
   const [requested, setRequested] = useState(false);
   const [source, setSource] = useState<CommentSource | null>(null);
   const [commentRoute, setCommentRoute] = useState<string>();
+  const [writer, setWriter] = useState(false);
   const [comments, setComments] = useState<PreviewComment[]>([]);
   const readGeneration = useRef(0);
   const collab = useProjectCollabContext();
@@ -112,6 +116,28 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
     };
   }, [active, refresh]);
 
+  useEffect(() => {
+    setWriter(false);
+    if (!source || !fullscreen || !active || !context.permissions.canWriteSyncedFiles) return;
+    let cancelled = false;
+    const refreshWriter = async () => {
+      const status = await fetchProjectCollabStatus(taskId, { workspaceContext: context }).catch(() => null);
+      if (cancelled) return;
+      const owner = status?.ownerMemberId;
+      setWriter(Boolean(status && !status.awaitingFirstMaterialization && (
+        status.syncState === 'local_only' && owner == null || owner === context.workspaceMemberId
+      )));
+    };
+    void refreshWriter();
+    window.addEventListener('focus', refreshWriter);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', refreshWriter);
+    };
+    // Context fields are part of its stable request identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, fullscreen, active, taskId, contextKey]);
+
   const save = async (target: PreviewCommentTarget, note: string, _attach: boolean, id?: string, parentId?: string) => {
     if (!conversationId || target.filePath !== path) return null;
     const saved = await upsertPreviewComment(taskId, conversationId, { target, note, id, parentId }, context);
@@ -127,7 +153,9 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
   if (!source || !conversationId) return <>
     {children}
     {active && actionsTarget && createPortal(<FileViewerCommentButton
-      className="viewer-action viewer-comment-toggle od-tooltip" count={count}
+      className={fullscreen ? styles.fullscreenCommentButton : 'viewer-action viewer-comment-toggle od-tooltip'}
+      data-preview-overlay-button={fullscreen ? '' : undefined}
+      count={count}
       aria-label={t('fileViewer.openComments')}
       aria-busy={requested || undefined} disabled={requested}
       onClick={() => setRequested(true)}
@@ -146,7 +174,15 @@ export function OverviewFileComments({ taskId, path, version, context, actionsTa
     }}>
       <FileViewer projectId={taskId} projectKind={source.projectKind} file={source.file}
         isDeck={source.projectKind === 'slide_deck'} viewerOnly workspaceActive={active}
-        overviewComments={{ actionsTarget, publishedVersion: version }}
+        overviewComments={{ actionsTarget, publishedVersion: version, fullscreen }}
+        onSendBoardCommentAttachments={fullscreen && writer && onOpenTask
+          ? async attachments => {
+              if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
+              const result = await sendOverviewComments(taskId, conversationId, context, attachments, onOpenTask);
+              if (result.status === 'rejected') notifyToast({ message: t('project.previewCommentSaveFailed'), tone: 'error' });
+              return result;
+            }
+          : undefined}
         previewComments={comments} onSavePreviewComment={save}
         onReplyPreviewComment={(comment, note) => save({
           ...targetFromSnapshot(comment), anchoredVersion: comment.anchoredVersion,

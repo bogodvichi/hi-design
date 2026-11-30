@@ -273,6 +273,7 @@ export function createAuthorizeProjectRequest(deps: {
     if (
       options.mode !== 'read'
       && options.capability !== 'comment'
+      && options.capability !== 'updateConversation'
       && isProjectUnmaterializedPlaceholder?.(db, projectId)
     ) {
       sendApiError(

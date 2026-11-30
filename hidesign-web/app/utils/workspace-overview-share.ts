@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { WorkspaceOverviewItem, WorkspaceOverviewSource } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { buildShareCommentSelection } from './share-preview-comments.ts';
 
 export const overviewSharePath = (path: string) => path.split('/').map(part =>
   encodeURIComponent(part).replace(/['()*]/g, char => `%${char.charCodeAt(0).toString(16)}`)).join('/');
@@ -46,7 +47,8 @@ export function injectOverviewReviewBridge(html: string) {
   const script = `<script>(function(){
     if (window.parent === window) return;
     function reportScroll() {
-      window.parent.postMessage({type:'overview-review-scroll', x:window.scrollX, y:window.scrollY}, location.origin);
+      window.parent.postMessage({type:'overview-review-scroll', x:window.scrollX, y:window.scrollY,
+        anchorBridge:typeof window.__odScheduleCommentTargets === 'function'}, location.origin);
     }
     window.addEventListener('scroll', reportScroll, {passive:true});
     window.addEventListener('message', function(event) {
@@ -58,6 +60,7 @@ export function injectOverviewReviewBridge(html: string) {
       }
     });
   })();</script>`;
+  html += buildShareCommentSelection();
   const head = /<head(?:\s[^>]*)?>/i;
   if (head.test(html)) return html.replace(head, match => match + script);
   return html.replace(/^(\s*<!doctype[^>]*>)?/i, match => match + script);
