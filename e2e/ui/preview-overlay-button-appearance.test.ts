@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { PNG } from 'pngjs';
 import { clusterTest as test, expect } from '@/playwright/suite';
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../packages/components/src/preview-overlay-css.ts';
+import { COMMENT_APPEARANCE_CSS } from '../../packages/preview-comments/src/document.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const css = (path: string) => readFileSync(resolve(root, path), 'utf8').replace(/@import[^;]+;/g, '');
@@ -11,6 +13,77 @@ const globalCss = css('apps/web/src/styles/tokens.css')
 const surfaceCss = css('apps/web/src/styles/shell.css')
   + css('apps/web/src/styles/viewer/composio.css')
   + css('apps/web/src/components/TeamSpaceView.module.css');
+
+test('comment cards reveal their checkboxes on hover or keyboard focus and keep checked boxes visible', async ({ page }) => {
+  await page.setContent(`
+    <style>${COMMENT_APPEARANCE_CSS} .comment-card { position: relative; width: 240px; }</style>
+    <button type="button" id="outside">Outside</button>
+    ${['first', 'second'].map(id => `
+      <article id="${id}" class="comment-card" data-comment-card>
+        <p class="comment-card-copy">Comment</p>
+        <span data-comment-card-actions data-comment-hover-actions>
+          <input type="checkbox" aria-label="Select comment">
+        </span>
+      </article>
+    `).join('')}
+  `);
+  const outside = page.locator('#outside');
+  const first = page.locator('#first');
+  const checkbox = first.getByRole('checkbox');
+  const otherCheckbox = page.locator('#second').getByRole('checkbox');
+  await outside.hover();
+  await expect(checkbox).toHaveCSS('opacity', '0');
+  await expect(checkbox).toHaveCSS('pointer-events', 'none');
+
+  await first.hover();
+  await expect(checkbox).toHaveCSS('opacity', '1');
+  await expect(checkbox).toHaveCSS('pointer-events', 'auto');
+  await expect(otherCheckbox).toHaveCSS('opacity', '0');
+  await checkbox.click({ position: { x: 18, y: 6 } });
+  await expect(checkbox).toBeChecked();
+  await outside.click();
+  await expect(checkbox).toHaveCSS('opacity', '1');
+
+  await outside.press('Tab');
+  await expect(checkbox).toBeFocused();
+  await checkbox.press('Space');
+  await expect(checkbox).not.toBeChecked();
+  await expect(checkbox).toHaveCSS('opacity', '1');
+  await checkbox.press('Tab');
+  await expect(otherCheckbox).toBeFocused();
+  await expect(otherCheckbox).toHaveCSS('opacity', '1');
+  await expect(checkbox).toHaveCSS('opacity', '0');
+});
+
+test('presentation uses the comment panel surface behind its divider', async ({ page }) => {
+  await page.setContent(`
+    <style>${globalCss}${css('apps/web/src/styles/viewer/core.css')}${surfaceCss}</style>
+    <section class="present-overlay">
+      <div class="present-stage"><iframe title="Preview"></iframe></div>
+      <div class="comment-side-dock">
+        <aside class="comment-side-panel"><header class="comment-side-header">Comments</header></aside>
+      </div>
+    </section>
+  `);
+
+  const dock = page.locator('.comment-side-dock');
+  const header = page.locator('.comment-side-header');
+  const pixel = ({ data, width }: PNG, x: number, y: number) => {
+    const offset = (y * width + x) * 4;
+    return Array.from(data.subarray(offset, offset + 4));
+  };
+  for (const stacked of [false, true]) {
+    await page.locator('.present-overlay').evaluate((overlay, narrow) => {
+      overlay.classList.toggle('comment-preview-layer-side-dock-stacked', narrow);
+    }, stacked);
+    const divider = PNG.sync.read(await dock.screenshot({ scale: 'css' }));
+    const panelHeader = PNG.sync.read(await header.screenshot({ scale: 'css' }));
+    const dockEdge = stacked
+      ? pixel(divider, Math.floor(divider.width / 2), 0)
+      : pixel(divider, 0, Math.floor(divider.height / 2));
+    expect(dockEdge).toEqual(pixel(panelHeader, Math.floor(panelHeader.width / 2), panelHeader.height - 1));
+  }
+});
 
 test('excluding preview controls preserves ordinary button appearance and interactions', async ({ page }) => {
   const beforeExclusion = globalCss.replaceAll(':not(:where([data-preview-overlay-button]))', '');

@@ -6,6 +6,8 @@ const crypto = require('node:crypto');
 const blobStore = require('../../utils/blob-store.js');
 const { readPreviewData } = require('./share_link');
 const { verifyReviewPassword } = require('../../utils/share-review-oa');
+const { normalizePreviewCommentPageAnchor, normalizePreviewCommentInteractionSteps } =
+  require('../../../../packages/contracts/src/api/comments.ts');
 
 const VALID_ROLES = new Set(['owner', 'admin', 'member', 'guest']);
 const VALID_STATUSES = new Set(['open', 'resolved', 'archived']);
@@ -155,7 +157,7 @@ class CommentController extends Controller {
           id: comment.id, memberId: comment.memberId, displayName: comment.displayName,
           avatarUrl: comment.avatarUrl, note: comment.note, text: comment.text,
           filePath: comment.filePath, position: comment.position, selector: comment.selector,
-          elementId: comment.elementId, label: comment.label, slideIndex: comment.slideIndex,
+          elementId: comment.elementId, label: comment.label, htmlHint: comment.htmlHint, slideIndex: comment.slideIndex,
           ...(publishedImages.size && Array.isArray(comment.attachments) ? {
             previewAttachments: comment.attachments.flatMap(attachment => {
               const digest = publishedImages.get(attachment?.path);
@@ -182,7 +184,7 @@ class CommentController extends Controller {
       return;
     }
 
-    const { action, nickname, id, filePath, note, position, selector, elementId, label } = ctx.request.body || {};
+    const { action, nickname, id, filePath, note, position, selector, elementId, label, htmlHint } = ctx.request.body || {};
     if (action === 'desktopStart' || action === 'desktopFinish') {
       if (overview) ctx.throw(403, 'REVIEW_HANDOFF_UNAVAILABLE');
       if (!/^https:\/\//i.test(ctx.get('origin')) || !handoffSignature('')) ctx.throw(503, 'REVIEW_LOGIN_UNAVAILABLE');
@@ -260,19 +262,24 @@ class CommentController extends Controller {
         value => Number.isFinite(value) && value >= 0 && value <= 10000000,
       ))) ctx.throw(400, 'INVALID_POSITION');
       const commentId = crypto.randomUUID();
-      const anchored = !overview && !parent && typeof selector === 'string'
+      const anchored = !parent && typeof selector === 'string'
         && selector.length > 0 && selector.length <= 1024
         && [anchor.width, anchor.height, anchor.mx, anchor.my].every(value =>
           Number.isFinite(value) && value >= 0 && value <= 10000000);
+      const pageAnchor = parent ? {} : normalizePreviewCommentPageAnchor(anchor);
+      const interactionSteps = anchored && normalizePreviewCommentInteractionSteps(anchor.interactionSteps);
       ctx.request.body = { comment: {
         id: commentId, filePath: targetPath, note: text,
         position: parent ? anchor : anchored
-          ? { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height, mx: anchor.mx, my: anchor.my }
-          : { x: anchor.x, y: anchor.y, width: 0, height: 0 },
+          ? { x: anchor.x, y: anchor.y, width: anchor.width, height: anchor.height, mx: anchor.mx, my: anchor.my,
+            ...pageAnchor, ...(interactionSteps ? { interactionSteps } : {}) }
+          : { x: anchor.x, y: anchor.y, width: 0, height: 0, ...pageAnchor },
         selector: parent ? parent.selector : anchored ? selector : undefined,
-        elementId: parent ? parent.element_id : typeof elementId === 'string' && /^share-[0-9a-f-]{36}$/.test(elementId)
+        elementId: parent ? parent.element_id : typeof elementId === 'string'
+          && (/^share-[0-9a-f-]{36}$/.test(elementId) || (pageAnchor.pagePoint && /^pin-[0-9a-f-]{36}$/.test(elementId)))
           ? elementId : undefined,
         label: parent ? parent.label : anchored && typeof label === 'string' ? label.slice(0, 120) : undefined,
+        htmlHint: parent ? parent.html_hint : anchored && typeof htmlHint === 'string' ? htmlHint.slice(0, 180) : undefined,
         memberId: actor.id, displayName: actor.displayName, username: actor.username,
         parentId: parent?.id, rootCommentId: parent && (parent.root_comment_id || parent.parent_id || parent.id),
       } };

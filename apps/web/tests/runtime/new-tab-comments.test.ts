@@ -669,6 +669,10 @@ describe('new-tab comments wrapper', () => {
 
       const frame = document.querySelector<HTMLIFrameElement>('#preview')!;
       const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+      window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Alt', altKey: true }));
+      window.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Alt' }));
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od:comment-modifiers', altKey: false }, '*');
       document.querySelector<HTMLElement>('[data-comment-card][data-comment-id="thread"]')!.click();
       expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
         type: 'od:comment-focus',

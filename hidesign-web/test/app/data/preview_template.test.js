@@ -180,7 +180,7 @@ describe('test/app/data/preview_template.test.js', () => {
     const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
     const template = fs.readFileSync(templatePath, 'utf8');
 
-    assert.match(template, /window.addEventListener\('resize', function\(\) \{\s+scheduleCommentPinSync\(\)/);
+    assert.match(template, /window.addEventListener\('resize', scheduleCommentPinSync\)/);
     assert(template.includes("iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);"));
     assert(template.includes('new ResizeObserver(scheduleCommentPinSync)'));
     assert(template.includes('syncCommentPinPositions(doc, currentFilePath ? getCommentsForPage(currentFilePath) : []);'));

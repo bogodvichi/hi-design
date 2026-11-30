@@ -10,6 +10,11 @@
       "types": "./dist/document.d.ts",
       "development": "./src/document.ts",
       "default": "./dist/document.js"
+    },
+    "./selection": {
+      "types": "./dist/selection.d.ts",
+      "development": "./src/selection.ts",
+      "default": "./dist/selection.js"
     }
   },
   "scripts": {

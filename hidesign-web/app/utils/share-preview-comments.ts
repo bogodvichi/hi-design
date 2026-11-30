@@ -2,7 +2,16 @@ import { randomUUID } from 'node:crypto';
 import {
   buildPreviewCommentDocument, PREVIEW_COMMENT_ICONS,
 } from '../../../packages/preview-comments/src/document.ts';
+import { buildNativeScrollbarsScript } from '../../../packages/components/src/overlay-scrollbars-runtime.ts';
 import { PREVIEW_OVERLAY_BUTTON_CSS } from '../../../packages/components/src/preview-overlay-css.ts';
+import { PREVIEW_COMMENT_PAGE_ID_PATTERN } from '../../../packages/contracts/src/api/comments.ts';
+import { buildPreviewSelectionBridge, DEFAULT_COMMENT_ALT_HINT } from '../../../packages/preview-comments/src/selection.ts';
+export { COMMENT_POINTER_FACTORY } from '../../../packages/preview-comments/src/selection.ts';
+
+export function buildShareCommentSelection() {
+  const { style, script } = buildPreviewSelectionBridge(PREVIEW_COMMENT_PAGE_ID_PATTERN, { shareReview: true });
+  return style + script;
+}
 
 export function makeShareCommentDocument(identityCss: string) {
   const token = randomUUID();
@@ -11,6 +20,7 @@ export function makeShareCommentDocument(identityCss: string) {
     labels: {
       comments: '评论',
       openComments: '打开评论',
+      altHint: DEFAULT_COMMENT_ALT_HINT,
       closeComments: '关闭评论',
       comment: '评论',
       placeholder: '评论此元素…',
@@ -45,12 +55,12 @@ export function makeShareCommentDocument(identityCss: string) {
       hoursAgo: '{n} 小时前',
       daysAgo: '{n} 天前',
       anchorUnavailable: '无法在预览中定位这条评论',
-      resizePanel: '调整评论面板宽度',
     },
   }, {
     overlayButtonCss: PREVIEW_OVERLAY_BUTTON_CSS,
     icons: PREVIEW_COMMENT_ICONS,
     identityCss,
+    scrollbarsScript: buildNativeScrollbarsScript(),
   });
-  return { token, html };
+  return { token, html, selectionBridge: buildShareCommentSelection() };
 }

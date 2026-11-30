@@ -325,9 +325,10 @@ class ShareLinkController extends Controller {
   async _livePreview({ files, comments = [], overview }) {
     let html = await fs.readFile(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), 'utf8');
     html = this._replaceTemplateMarker(html, /\/\*LIVE_REVIEW\*\/false/, 'true');
-    const { makeShareCommentDocument } = require('../../utils/share-preview-comments.ts');
+    const { makeShareCommentDocument, COMMENT_POINTER_FACTORY } = require('../../utils/share-preview-comments.ts');
     const identityCss = html.match(/\/\* REVIEW_IDENTITY_CSS_START \*\/([\s\S]*?)\/\* REVIEW_IDENTITY_CSS_END \*\//)?.[1] || '';
     html = this._replaceTemplateMarker(html, /\/\*SHARED_COMMENTS\*\/null/, scriptJson(makeShareCommentDocument(identityCss)));
+    html = this._replaceTemplateMarker(html, /\/\*SHARE_COMMENT_POINTER\*\/null/, COMMENT_POINTER_FACTORY);
     const sharedFiles = new Set(files.map(file => file.filePath));
     const sharedComments = comments.filter(comment => comment && sharedFiles.has(comment.filePath));
     html = this._replaceTemplateMarker(html, /\/\*COMMENTS_DATA\*\/\[\]/, '/*COMMENTS_DATA*/' + scriptJson(sharedComments));

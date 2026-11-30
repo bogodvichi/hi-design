@@ -316,7 +316,7 @@
 }
 
 .present-overlay {
-  --comment-side-dock-width: min(320px, 34vw);
+  --comment-side-dock-width: 320px;
   --comment-side-dock-rail-width: 42px;
   --comment-side-dock-stacked-height: 220px;
   --comment-side-dock-stacked-rail-height: 48px;
@@ -435,6 +435,8 @@
 .present-overlay .comment-side-dock {
   flex: 0 0 auto;
   z-index: 1002;
+  /* The translucent divider shares the panel surface behind it. */
+  background-color: var(--comment-panel-bg);
 }
 .present-overlay .comment-side-dock > .comment-side-panel {
   box-shadow: none;

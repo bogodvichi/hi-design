@@ -1,6 +1,6 @@
 import { userFacingError } from '../utils/userFacingError';
 import { useAuth } from '../auth/LoginGate';
-import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useManualEditAutosave } from '../edit-mode/use-manual-edit-autosave';
 import manualEditStyles from './ManualEditPanel.module.css';
@@ -18,7 +18,6 @@ import {
 import toolbarStyles from './FileViewerToolbar.module.css';
 import { FileViewerActionBar, FileViewerActionsActiveContext } from './FileViewerActionBar';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
-import { CommentDockResizeHandle } from './CommentDockResizeHandle';
 import { FileViewerZoomControls } from './FileViewerZoomControls';
 import type { ActionMenuEntry } from '@open-design/components';
 import {
@@ -616,17 +615,10 @@ function previewViewportIcon(viewport: PreviewViewportId): string {
 
 const EXPORT_READY_NUDGE_STORAGE_PREFIX = 'open-design:export-ready-nudge:';
 const COMMENT_SIDE_DOCK_WIDTH = 320;
-const COMMENT_SIDE_DOCK_MIN_WIDTH = 280;
 const COMMENT_SIDE_DOCK_RAIL_WIDTH = 42;
 const COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH = 280;
 const COMMENT_SIDE_DOCK_STACKED_PANEL_HEIGHT = 220;
 const COMMENT_SIDE_DOCK_STACKED_RAIL_HEIGHT = 48;
-const commentDockWidths = new Map<string, number>();
-
-function commentDockWidthStorageKey(projectId: string) {
-  return `open-design:comment-dock-width:${projectId}`;
-}
-
 // The five basic style facets the inspect panel exposes. Kept narrow on
 // purpose — open-slide's design tokens panel only edits global tokens, so
 // the per-element delta is small + obvious + cheap to read back from
@@ -4567,94 +4559,6 @@ function commentDisplayLabel(comment: PreviewComment, t: TranslateFn): string {
   return t('chat.comments.targetArea');
 }
 
-const commentPanelPositions = new Map<string, { x: number; y: number }>();
-
-function useCommentPanelDrag(projectId: string | undefined, collapsed: boolean) {
-  const panelRef = useRef<HTMLElement>(null);
-  const boundsRef = useRef<HTMLElement | null>(null);
-  const position = useRef({ x: 0, y: 0 });
-  const drag = useRef<{ pointerId: number; x: number; y: number; originX: number; originY: number } | null>(null);
-
-  const place = useCallback((x: number, y: number) => {
-    const host = boundsRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    const view = host.ownerDocument.documentElement;
-    const boundary = host.closest('.comment-preview-layer, .present-overlay')?.getBoundingClientRect();
-    const minX = Math.max(0, boundary?.left ?? 0);
-    const minY = Math.max(0, boundary?.top ?? 0);
-    const maxX = Math.min(view.clientWidth, boundary?.right ?? view.clientWidth);
-    const maxY = Math.min(view.clientHeight, boundary?.bottom ?? view.clientHeight);
-    const left = rect.left - position.current.x;
-    const top = rect.top - position.current.y;
-    const next = {
-      x: Math.max(minX - left, Math.min(maxX - rect.width - left, x)),
-      y: Math.max(minY - top, Math.min(maxY - rect.height - top, y)),
-    };
-    position.current = next;
-    host.style.setProperty('--comment-panel-offset-x', `${next.x}px`);
-    host.style.setProperty('--comment-panel-offset-y', `${next.y}px`);
-  }, []);
-
-  useLayoutEffect(() => {
-    const panel = panelRef.current;
-    if (!panel || collapsed) return;
-    const host = panel.closest<HTMLElement>('.comment-float-host')
-      ?? panel.closest<HTMLElement>('.comment-side-dock');
-    if (!host) return;
-    boundsRef.current = host;
-    position.current = { x: 0, y: 0 };
-    const saved = projectId ? commentPanelPositions.get(projectId) : undefined;
-    if (saved) {
-      host.dataset.commentPanelMoved = 'true';
-      place(saved.x, saved.y);
-    }
-    const resize = () => place(position.current.x, position.current.y);
-    window.addEventListener('resize', resize);
-    return () => {
-      window.removeEventListener('resize', resize);
-      host.style.removeProperty('--comment-panel-offset-x');
-      host.style.removeProperty('--comment-panel-offset-y');
-      delete host.dataset.commentPanelMoved;
-      boundsRef.current = null;
-      drag.current = null;
-    };
-  }, [collapsed, place, projectId]);
-
-  function start(event: ReactPointerEvent<HTMLElement>) {
-    if (!boundsRef.current || event.button !== 0 || drag.current) return;
-    if (event.target instanceof Element && event.target.closest('button, input, select, a, [role="button"]')) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = {
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      originX: position.current.x,
-      originY: position.current.y,
-    };
-  }
-
-  function move(event: ReactPointerEvent<HTMLElement>) {
-    const start = drag.current;
-    const host = boundsRef.current;
-    if (!start || !host || start.pointerId !== event.pointerId) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < 4
-      && !host.dataset.commentPanelMoved) return;
-    host.dataset.commentPanelMoved = 'true';
-    place(start.originX + event.clientX - start.x, start.originY + event.clientY - start.y);
-    if (projectId) commentPanelPositions.set(projectId, position.current);
-  }
-
-  return {
-    panelRef,
-    headerEvents: {
-      onPointerDown: start,
-      onPointerMove: move,
-      onLostPointerCapture: () => { drag.current = null; },
-    },
-  };
-}
-
 interface CommentHoverProps {
   hoveredCommentId: string | null;
   onCommentHover: (commentId: string, hovered: boolean) => void;
@@ -4760,7 +4664,7 @@ export function CommentSidePanel({
   onReplyComment?: (comment: PreviewComment, replyText: string) => void | Promise<void> | Promise<PreviewComment | null>;
 }) {
   const { workspaceContext } = useProjectCollabContext();
-  const { panelRef, headerEvents } = useCommentPanelDrag(projectId, collapsed);
+  const panelRef = useRef<HTMLElement>(null);
   const [newCommentDraft, setNewCommentDraft] = useState('');
   const [dragState, setDragState] = useState<CommentSideDragState | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -5014,7 +4918,7 @@ export function CommentSidePanel({
         onDismiss();
       }}
     >
-      <div className="comment-side-header" {...headerEvents}>
+      <div className="comment-side-header">
         <div className="comment-side-heading">
           <div className="comment-side-title">
             <RemixIcon name="question-answer-line" size={15} />
@@ -5536,8 +5440,6 @@ export function computeReorderedSortKey(
 }
 
 function CommentSideDock({
-  id,
-  resizeHandle,
   comments,
   projectId,
   selectedIds,
@@ -5576,11 +5478,9 @@ function CommentSideDock({
   onCommentHover,
   composer,
 }: CommentHoverProps & {
-  id?: string;
-  resizeHandle?: ReactNode;
   comments: PreviewComment[];
-  replyComments?: PreviewComment[];
   projectId?: string;
+  replyComments?: PreviewComment[];
   currentFilePath?: string;
   commentPagePaths?: ReadonlySet<string>;
   onVisibleCommentIdsChange?: (commentIds: ReadonlySet<string>) => void;
@@ -5620,11 +5520,9 @@ function CommentSideDock({
 }) {
   return (
     <div
-      id={id}
       className={`comment-side-dock${collapsed ? ' collapsed' : ''}`}
       data-testid="comment-side-dock"
     >
-      {resizeHandle}
       <CommentSidePanel
        comments={comments}
        replyComments={replyComments}
@@ -9932,18 +9830,6 @@ const [reviewAddModalOpen, setReviewAddModalOpen] = useState(false);
   const [shareGuideToast, setShareGuideToast] = useState<string | null>(null);
   const [selectedSideCommentIds, setSelectedSideCommentIds] = useState<Set<string>>(() => new Set());
   const [commentSidePanelCollapsed, setCommentSidePanelCollapsed] = useState(false);
-  const commentDockId = useId();
-  const [preferredCommentDockWidth, setPreferredCommentDockWidth] = useState(COMMENT_SIDE_DOCK_WIDTH);
-  const [draftCommentDockWidth, setDraftCommentDockWidth] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    if (!workspaceActive || !commentPanelOpen) return;
-    let width = commentDockWidths.get(projectId) ?? COMMENT_SIDE_DOCK_WIDTH;
-    try {
-      const saved = Number(window.sessionStorage.getItem(commentDockWidthStorageKey(projectId)));
-      if (Number.isFinite(saved) && saved >= COMMENT_SIDE_DOCK_MIN_WIDTH) width = Math.round(saved);
-    } catch { /* Session storage may be unavailable. */ }
-    setPreferredCommentDockWidth(width);
-  }, [commentPanelOpen, projectId, workspaceActive]);
   const [commentPanelVisibleCommentIds, setCommentPanelVisibleCommentIds] =
     useState<ReadonlySet<string> | null>(null);
   const handleCommentPanelVisibleIdsChange = useCallback(
@@ -10497,39 +10383,15 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   const commentLayoutSize = inTabPresent && typeof window !== 'undefined'
     ? { width: window.innerWidth, height: window.innerHeight }
     : previewBodySize;
-  const maxCommentDockWidth = Math.max(
-    COMMENT_SIDE_DOCK_MIN_WIDTH,
-    Math.floor((commentLayoutSize?.width ?? COMMENT_SIDE_DOCK_WIDTH + COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH)
-      - commentThumbnailRailWidth - COMMENT_SIDE_DOCK_MIN_CANVAS_WIDTH),
-  );
-  const commentDockWidth = Math.min(draftCommentDockWidth ?? preferredCommentDockWidth, maxCommentDockWidth);
   // Keep the CSS grid track and the preview's scale calculations in sync.
   const commentLayout = {
     boardMode: localCommentSideDockActive,
     sidePanelCollapsed: commentSidePanelCollapsed,
-    sidePanelWidth: commentDockWidth,
     thumbnailRailWidth: commentThumbnailRailWidth,
   };
   const boardPreviewCanvasSize = commentPreviewCanvasSize(previewBodySize, commentLayout);
   const boardSideDockStacked = usesStackedCommentSideDock(commentLayoutSize, commentLayout);
   const boardPreviewScaleOptions = localCommentSideDockActive ? { canvasPadding: 0 } : undefined;
-  const canResizeCommentDock = workspaceActive && commentPanelOpen && !commentSidePanelCollapsed
-    && !boardSideDockStacked && !manualEditMode && mode === 'preview';
-  useLayoutEffect(() => {
-    if (!canResizeCommentDock) setDraftCommentDockWidth(null);
-  }, [canResizeCommentDock]);
-
-  function finishCommentDockResize(width: number | null) {
-    setDraftCommentDockWidth(null);
-    if (width === null) return;
-    setPreferredCommentDockWidth(width);
-    try {
-      window.sessionStorage.setItem(commentDockWidthStorageKey(projectId), String(width));
-    } catch {
-      commentDockWidths.set(projectId, width);
-    }
-  }
-
   useEffect(() => {
     if (
       previewViewport !== 'desktop' ||
@@ -11871,6 +11733,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       active: workspaceActive && mode === 'preview',
     }, '*');
   }, [mode, workspaceActive]);
+  const commentAltHint = t('chat.comments.altClickHint');
   const replayPreviewBridgeModes = useCallback((target: HTMLIFrameElement | null) => {
     postPreviewObservabilityHostState(target);
     if (!workspaceActive) return;
@@ -11891,6 +11754,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       type: 'od:comment-mode',
       enabled: boardMode,
       mode: boardTool,
+      altHint: commentAltHint,
     }, '*');
     win.postMessage({ type: 'od-edit-mode', enabled: manualEditMode }, '*');
     win.postMessage({
@@ -11911,6 +11775,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
   }, [
     boardMode,
     boardTool,
+    commentAltHint,
     inspectMode,
     liveSrcDocBaseHref,
     manualEditMode,
@@ -13036,9 +12901,32 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         type: 'od:comment-mode',
         enabled: boardMode,
         mode: boardTool,
+        altHint: commentAltHint,
       }, '*');
     }
-  }, [boardMode, boardTool, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
+  }, [boardMode, boardTool, commentAltHint, inTabPresent, srcDoc, useUrlLoadPreview, workspaceActive]);
+
+  useEffect(() => {
+    if (!workspaceActive || !boardMode || boardTool === 'pod' || inspectMode || mode !== 'preview') return;
+    // The toolbar or comment composer can keep keyboard focus while the pointer is over the iframe.
+    const send = (altKey: boolean) => {
+      const frame = inTabPresent ? presentIframeRef.current : iframeRef.current;
+      frame?.contentWindow?.postMessage({ type: 'od:comment-modifiers', altKey }, '*');
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') send(event.altKey);
+    };
+    const reset = () => send(false);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
+      window.removeEventListener('blur', reset);
+      reset();
+    };
+  }, [boardMode, boardTool, inTabPresent, inspectMode, mode, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive) return;
@@ -13345,7 +13233,8 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         blankArea?: boolean;
       }) | null;
       if (!data?.type) return;
-      const frame = inTabPresent ? presentIframeRef.current : srcDocPreviewIframeRef.current;
+      const frame = inTabPresent ? presentIframeRef.current
+        : publishedSrcDoc ? urlPreviewIframeRef.current : srcDocPreviewIframeRef.current;
       if ((data.type === 'od:comment-targets' || data.type === 'od:comment-focus-result')
         && ev.source !== frame?.contentWindow) return;
       if (data.type === 'od:comment-focus-result') {
@@ -13546,7 +13435,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
     }
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
+  }, [activeCommentTarget, activePreviewCommentId, boardMode, boardTool, cancelHoverCardDismiss, clearBoardComposer, commentCreateMode, commentPortalHost, file.name, inTabPresent, isCommentPreviewIframeSource, previewComments, publishedSrcDoc, scheduleHoverCardDismiss, t, watchedCommentAnchors, workspaceActive]);
 
   useEffect(() => {
     if (!workspaceActive || !boardMode) return;
@@ -14971,6 +14860,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       type: 'od:comment-mode',
       enabled: boardMode,
       mode: boardTool,
+      altHint: commentAltHint,
     }, '*');
     win.postMessage({
       type: 'od:comment-active-target',
@@ -17337,18 +17227,6 @@ async function openReviewListModal() {
     : workspaceActive ? commentComposerNode : null;
  const commentSidePanel = workspaceActive && commentPanelOpen ? (
   <CommentSideDock
-    id={commentDockId}
-    resizeHandle={canResizeCommentDock ? (
-      <CommentDockResizeHandle
-        label={t('chat.comments.resizePanel')}
-        controls={commentDockId}
-        width={commentDockWidth}
-        minWidth={COMMENT_SIDE_DOCK_MIN_WIDTH}
-        maxWidth={maxCommentDockWidth}
-        onPreviewWidth={setDraftCommentDockWidth}
-        onFinishWidth={finishCommentDockResize}
-      />
-    ) : null}
      comments={allProjectTopLevelComments}
      replyComments={allProjectComments}
     projectId={projectId}
@@ -17844,7 +17722,6 @@ async function openReviewListModal() {
             ref={manualEditMode ? undefined : setCommentComposerHostRef}
             style={{
               ...(localCommentSideDockActive ? {
-                '--comment-side-dock-width': `${commentDockWidth}px`,
                 '--comment-preview-main-tracks': `${commentThumbnailRailWidth ? `${commentThumbnailRailWidth}px ` : ''}minmax(0, 1fr)`,
               } : {}),
               ...previewViewportStyle(
@@ -18330,7 +18207,6 @@ async function openReviewListModal() {
         <div
           ref={presentOverlayRef}
           className={`present-overlay${boardSideDockStacked ? ' comment-preview-layer-side-dock-stacked' : ''}`}
-          style={{ '--comment-side-dock-width': `${commentDockWidth}px` } as CSSProperties}
           role="dialog"
           aria-label={t('fileViewer.present')}
         >

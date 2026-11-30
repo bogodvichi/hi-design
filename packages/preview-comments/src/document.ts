@@ -2,7 +2,7 @@ export interface NewTabCommentLabels {
   comments: string;
   openComments: string;
   anchorUnavailable?: string;
-  resizePanel?: string;
+  altHint?: string;
   closeComments: string;
   comment: string;
   placeholder: string;
@@ -81,6 +81,7 @@ export const COMMENT_APPEARANCE_CSS = `
 .comment-saved-pin {
   width: 36px;
   height: 36px;
+  cursor: pointer;
   transition: width 120ms ease, height 120ms ease;
 }
 .comment-saved-pin[data-comment-hovered] {
@@ -94,6 +95,16 @@ export const COMMENT_APPEARANCE_CSS = `
 }
 [data-comment-panel] {
   container-type: inline-size;
+}
+[data-comment-list] {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-block: 4px 12px;
 }
 [data-comment-list] > * {
   margin-inline: var(--comment-panel-inset);
@@ -157,12 +168,12 @@ export const COMMENT_APPEARANCE_CSS = `
   border: 0;
   border-top-right-radius: var(--radius);
   clip-path: polygon(0 0, 100% 0, 100% 100%);
-  background: var(--comment-selection-color);
+  background: var(--comment-selection-color) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m12.25 9 2.7 2.7 4.4-4.4' fill='none' stroke='white' stroke-opacity='.9' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 24px 24px no-repeat;
   cursor: pointer;
 }
 [data-comment-card-actions] > input[type="checkbox"]:checked {
   --comment-selection-color: var(--selected, #353535);
-  background: var(--comment-selection-color) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m12.25 9 2.7 2.7 4.4-4.4' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 24px 24px no-repeat;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m12.25 9 2.7 2.7 4.4-4.4' fill='none' stroke='white' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 [data-comment-checkbox] {
   appearance: none;
@@ -502,10 +513,9 @@ export function buildPreviewCommentDocument(
     #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; font-size:12px; line-height:1; cursor:pointer; }
     #comments-toggle svg { display:block; width:20px; height:20px; flex-shrink:0; }
     #comments-count { font-variant-numeric:tabular-nums; }
-    .panel { --comment-panel-inset:12px; position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg); box-shadow:none; }
+    .panel { --comment-panel-inset:12px; position:relative; z-index:25; flex:0 0 320px; min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg); box-shadow:none; }
     .panel:not([hidden]) { display:flex; flex-direction:column; }
-    .panel[data-moved] { height:min(100%,540px); border:1px solid var(--border); border-radius:var(--radius); box-shadow:var(--shadow-lg); }
-    .panel-head { cursor:grab; touch-action:none; user-select:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px var(--comment-panel-inset); border-bottom:1px solid var(--content-divider); }
+    .panel-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px var(--comment-panel-inset); border-bottom:1px solid var(--content-divider); }
     .panel-heading { display:flex; flex-direction:column; gap:2px; min-width:0; }
     .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:14px; font-weight:600; line-height:125%; }
     .panel-title svg { width:15px; height:15px; flex:0 0 auto; }
@@ -514,7 +524,7 @@ export function buildPreviewCommentDocument(
     .panel-close { display:inline-flex; width:26px; height:26px; flex:0 0 auto; align-items:center; justify-content:center; padding:0; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-muted); cursor:pointer; }
     .panel-close:hover { border-color:var(--border); background:var(--bg-subtle); color:var(--text); }
     .panel-close svg { width:14px; height:14px; }
-    .panel-controls { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:7px var(--comment-panel-inset); }
+    .panel-controls { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:8px var(--comment-panel-inset); }
     .panel-search { display:inline-flex; min-width:0; min-height:30px; flex:1 1 auto; align-items:center; gap:6px; padding:0 8px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg); }
     .panel-search-icon { display:inline-flex; flex:0 0 auto; align-items:center; color:var(--text-muted); }
     .panel-search-icon svg { width:15px; height:15px; }
@@ -533,10 +543,9 @@ export function buildPreviewCommentDocument(
     .panel-menu button svg { width:14px; height:14px; visibility:hidden; }
     .panel-menu button[aria-current="true"] svg { visibility:visible; }
     .panel-menu-sep { display:block; height:1px; margin:4px 0; background:var(--border); }
-    .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; min-height:30px; padding:6px var(--comment-panel-inset); border-bottom:1px solid var(--content-divider); color:var(--text-muted); font-size:11px; }
+    .panel-summary { display:flex; flex:0 0 auto; align-items:center; justify-content:space-between; padding:6px var(--comment-panel-inset); color:var(--text-muted); font-size:12px; }
     .panel-status { flex:0 0 auto; margin:8px var(--comment-panel-inset) 0; padding:6px 8px; border-radius:var(--radius-sm); background:var(--bg-subtle); font-size:12px; }
     .panel-status:empty { display:none; }
-    .list { flex:1 1 auto; min-height:0; overflow-y:auto; padding-block:12px; display:flex; flex-direction:column; gap:8px; }
     .empty { padding:28px 8px; text-align:center; color:var(--text-muted); font-size:13px; }
     .comment-card { position:relative; border:1px solid var(--border-soft); border-radius:var(--radius); color:var(--text); cursor:pointer; }
     .comment-card-header { display:flex; min-width:0; align-items:center; gap:8px; }
@@ -644,18 +653,13 @@ export function buildPreviewCommentDocument(
       box-shadow:0 10px 22px rgb(33 24 18 / 22%);
       transform:translate(-50%,-50%);
     }
-    .panel-splitter { position:absolute; z-index:2; inset:0 auto 0 0; width:5px; cursor:col-resize; touch-action:none; }
     .comment-preview-attachments { display:flex; flex-wrap:wrap; gap:8px; padding:6px 0; }
     .comment-preview-attachments img { display:block; width:64px; height:48px; object-fit:cover; border-radius:var(--radius-sm); }
     .comment-popover .comment-preview-attachments { padding-inline-start:32px; }
-    .panel-splitter[hidden] { display:none; }
-    .panel:not([data-moved]) { flex-basis:var(--comment-dock-width, 320px); }
     @media (max-width: 720px) {
       .app { flex-direction:column; }
       .stage { height:auto; min-height:0; }
       .panel { flex:0 0 min(220px, 44vh); width:100%; height:auto; border-left:0; border-top:1px solid var(--content-divider); }
-      .panel:not([data-moved]) { flex-basis:min(220px, 44vh); }
-      .panel-splitter { display:none; }
     }
   </style>
   <script data-od-preview-scrollbars>${assets.scrollbarsScript ?? ''}</script>
@@ -688,7 +692,6 @@ export function buildPreviewCommentDocument(
       </section>
     </section>
       <aside class="panel" id="panel" data-comment-panel hidden>
-      <div class="panel-splitter" id="panel-splitter" role="separator" aria-orientation="vertical" tabindex="0"></div>
       <header class="panel-head">
         <div class="panel-heading">
           <div class="panel-title">
@@ -771,6 +774,8 @@ export function buildPreviewCommentDocument(
     var selectedCommentIds = new Set();
     var currentTarget = null;
     var sharePositions = new Map();
+    var shareAnchorBridge = false;
+    var shareAnchorScroll = { x:0, y:0 };
     var shareOverlayPicking = false;
     var fileDrafts = new Map();
     var newDraft = "";
@@ -1007,19 +1012,25 @@ export function buildPreviewCommentDocument(
       if (CONFIG.sharePreview) {
         if (type === "od:comment-focus" || type === "od:comment-focus-cancel") {
           postHost("share-frame", { command:type, payload:payload });
+          return;
         }
-        return;
+        if (!shareAnchorBridge) {
+          if (type === "od:comment-mode" || type === "od:comment-modifiers") {
+            postHost("share-frame", { command:type, payload:payload });
+          }
+          return;
+        }
       }
       if (!frame.contentWindow) return;
       try { frame.contentWindow.postMessage(Object.assign({ type:type }, payload || {}), "*"); } catch (_) {}
     }
     function sendCommentMode() {
       watchCommentAnchors();
-      sendFrame("od:comment-mode", { enabled:commentMode, mode:"picker" });
+      sendFrame("od:comment-mode", { enabled:commentMode, mode:"picker", altHint:CONFIG.labels.altHint });
     }
     function watchCommentAnchors() {
       sendFrame("od:comment-watch-anchors", { comments:comments.filter(function(comment) {
-        return !comment.parentId;
+        return !comment.parentId && comment.filePath === CONFIG.filePath;
       }).map(function(comment) {
         return { id:comment.id, elementId:comment.elementId, selector:comment.selector, htmlHint:comment.htmlHint,
           pageId:comment.position.pageId, pagePoint:comment.position.pagePoint,
@@ -1031,7 +1042,10 @@ export function buildPreviewCommentDocument(
         requestId:focusRequest, commentId:comment.id, elementId:comment.elementId, selector:comment.selector, htmlHint:comment.htmlHint,
         anchorOffset:{ x:comment.position.mx || 0, y:comment.position.my || 0 },
         pageId:comment.position.pageId, pagePoint:comment.position.pagePoint,
-        interactionSteps:comment.position.interactionSteps
+        interactionSteps:comment.position.interactionSteps,
+        ...(CONFIG.sharePreview && !comment.position.pageId ? {
+          documentPoint:{ x:comment.position.x + (comment.position.mx || 0), y:comment.position.y + (comment.position.my || 0) }
+        } : {})
       });
     }
     function cancelCommentFocus() {
@@ -1539,7 +1553,7 @@ export function buildPreviewCommentDocument(
       popover.toggleAttribute("data-comment-thread", Boolean(comment));
       if (!comment && activeCommentId) activeCommentId = null;
       var target = comment || currentTarget;
-      var missingAnchor = CONFIG.sharePreview
+      var missingAnchor = CONFIG.sharePreview && !shareAnchorBridge
         ? comment && !savedMarkerPoint(comment)
         : (target?.position.pageId && target.position.pageId !== currentPageId)
           || (comment && (hiddenCommentIds.has(comment.id) || !markerPosition(comment)));
@@ -1726,8 +1740,8 @@ export function buildPreviewCommentDocument(
         || live?.position.pageId !== currentPageId)) return null;
       var current = live && live.position ? live.position : comment.position;
       var position = {
-        x:current.x,
-        y:current.y,
+        x:current.x - (shareAnchorBridge && !live ? shareAnchorScroll.x : 0),
+        y:current.y - (shareAnchorBridge && !live ? shareAnchorScroll.y : 0),
         width:current.width,
         height:current.height
       };
@@ -1739,7 +1753,7 @@ export function buildPreviewCommentDocument(
       return position;
     }
     function savedMarkerPoint(comment) {
-      if (CONFIG.sharePreview) return sharePositions.get(comment.id) || null;
+      if (CONFIG.sharePreview && !shareAnchorBridge) return sharePositions.get(comment.id) || null;
       var position = markerPosition(comment);
       if (!position) return null;
       return savedCommentHoverPoint(comment.position, position)
@@ -2008,8 +2022,25 @@ export function buildPreviewCommentDocument(
     }
     function handleFrameMessage(event) {
       if (event.source !== frame.contentWindow) return;
+      if (CONFIG.sharePreview && (!shareAnchorBridge || event.origin !== "null")) return;
       var data = event.data;
       if (!data || typeof data.type !== "string") return;
+      if (shareAnchorBridge && data.type === "od:preview-scroll" && finite(data.frameLeft) && finite(data.frameTop)) {
+        if (currentTarget?.savedPosition) {
+          var dx = data.frameLeft - shareAnchorScroll.x;
+          var dy = data.frameTop - shareAnchorScroll.y;
+          currentTarget.position.x -= dx;
+          currentTarget.position.y -= dy;
+          if (currentTarget.hoverPoint) {
+            currentTarget.hoverPoint.x -= dx;
+            currentTarget.hoverPoint.y -= dy;
+          }
+        }
+        shareAnchorScroll = { x:data.frameLeft, y:data.frameTop };
+        renderPins();
+        positionPopover();
+        return;
+      }
       if (data.type === "od:slide-state" && finite(data.active)) {
         currentSlideIndex = data.active;
         return;
@@ -2053,6 +2084,21 @@ export function buildPreviewCommentDocument(
         var target = safeTarget(data);
         if (!target || !commentMode || !capabilities.canCreate) return;
         if (!currentTarget || target.elementId !== currentTarget.elementId) newDraft = "";
+        if (shareAnchorBridge) {
+          var pin = target.elementId.startsWith("pin-");
+          var point = anchorPoint(target);
+          var anchored = !pin && target.position.x + shareAnchorScroll.x >= 0
+            && target.position.y + shareAnchorScroll.y >= 0;
+          target.savedSelector = anchored ? target.selector : "";
+          target.savedPosition = anchored ? Object.assign({}, target.position, {
+            x:target.position.x + shareAnchorScroll.x, y:target.position.y + shareAnchorScroll.y,
+            mx:Math.max(0, point.x - target.position.x), my:Math.max(0, point.y - target.position.y)
+          }) : {
+            x:Math.max(0, point.x + shareAnchorScroll.x), y:Math.max(0, point.y + shareAnchorScroll.y),
+            pageId:target.position.pageId, pagePoint:target.position.pagePoint
+          };
+          target.elementId = (pin && target.position.pagePoint ? "pin-" : "share-") + crypto.randomUUID();
+        }
         currentTarget = target;
         editDraft = null;
         activeCommentId = null;
@@ -2085,13 +2131,30 @@ export function buildPreviewCommentDocument(
             focusRequest = null;
           }
           sharePositions.clear();
+          shareAnchorScroll = { x:0, y:0 };
+          currentPageId = null;
+          hiddenCommentIds.clear();
+          liveTargets = Object.create(null);
         }
+        var anchorBridgeChanged = shareAnchorBridge !== (data.anchorBridge === true);
+        shareAnchorBridge = data.anchorBridge === true;
         shareOverlayPicking = data.overlayPicking === true;
         shareMultipleFiles = data.multipleFiles === true;
         if (!shareMultipleFiles) onlyCurrentPage = true;
         CONFIG.currentMemberId = data.memberId || null;
         CONFIG.currentAuthor = data.author || {};
         if (data.open && !commentMode) setCommentsOpen(true);
+        else if (anchorBridgeChanged && shareAnchorBridge) sendCommentMode();
+        return;
+      }
+      if (CONFIG.sharePreview && data.type === "share-anchor-focus") {
+        if (shareAnchorBridge && focusRequest === data.payload.requestId) {
+          frame.contentWindow?.postMessage(Object.assign({ type:"od:comment-focus" }, data.payload), "*");
+        }
+        return;
+      }
+      if (CONFIG.sharePreview && data.type === "share-anchor-focus-cancel") {
+        if (shareAnchorBridge) frame.contentWindow?.postMessage({ type:"od:comment-focus-cancel", requestId:data.requestId }, "*");
         return;
       }
       if (CONFIG.sharePreview && data.type === "share-overview-command") {
@@ -2178,29 +2241,6 @@ export function buildPreviewCommentDocument(
         setStatus(CONFIG.labels.failed, true);
       }
     }
-    var panelHead = panel.querySelector(".panel-head");
-    var panelDrag = null;
-    var panelOffset = { x:0, y:0 };
-    function positionPanel(x, y) {
-      var rect = panel.getBoundingClientRect();
-      var left = rect.left - panelOffset.x;
-      var top = rect.top - panelOffset.y;
-      panelOffset.x = Math.max(-left, Math.min(window.innerWidth - rect.width - left, x));
-      panelOffset.y = Math.max(-top, Math.min(window.innerHeight - rect.height - top, y));
-      panel.style.translate = panelOffset.x + "px " + panelOffset.y + "px";
-    }
-    panelHead.addEventListener("pointerdown", function(event) {
-      if (event.button !== 0 || event.target.closest("button")) return;
-      panelHead.setPointerCapture(event.pointerId);
-      panelDrag = { id:event.pointerId, x:event.clientX - panelOffset.x, y:event.clientY - panelOffset.y };
-    });
-    panelHead.addEventListener("pointermove", function(event) {
-      if (!panelDrag || event.pointerId !== panelDrag.id) return;
-      panel.dataset.moved = "true";
-      positionPanel(event.clientX - panelDrag.x, event.clientY - panelDrag.y);
-    });
-    panelHead.addEventListener("lostpointercapture", function() { panelDrag = null; });
-    window.addEventListener("resize", function() { if (!panel.hidden) positionPanel(panelOffset.x, panelOffset.y); });
     var dragState = null;
     function startDrag(event) {
       if (event.button !== undefined && event.button !== 0) return;
@@ -2291,15 +2331,15 @@ export function buildPreviewCommentDocument(
       if (!commentMode) return;
       var selected = findComment(activeCommentId);
       activateTarget(selected || currentTarget);
-      if (selected && focusRequest) sendCommentFocus(selected);
+      if (selected && focusRequest && !CONFIG.sharePreview) sendCommentFocus(selected);
     });
-    if (!CONFIG.sharePreview) window.addEventListener("message", handleFrameMessage);
+    window.addEventListener("message", handleFrameMessage);
     if (CONFIG.sharePreview) {
       window.addEventListener("message", handleChannelMessage);
       window.addEventListener("message", function(event) {
         if (event.source !== frame.contentWindow || event.origin !== "null"
           || event.data?.type !== "overview-review-scroll") return;
-        postHost("share-overview-scroll", { x:event.data.x, y:event.data.y });
+        postHost("share-overview-scroll", { x:event.data.x, y:event.data.y, anchorBridge:event.data.anchorBridge === true });
       });
       sharePicker.addEventListener("click", function(event) {
         postHost("share-pick", { x:event.offsetX, y:event.offsetY });
@@ -2310,27 +2350,13 @@ export function buildPreviewCommentDocument(
         postHost("share-overview-wheel", { x:event.deltaX * unit, y:event.deltaY * unit });
       }, { passive:true });
     }
-    var splitter = document.getElementById("panel-splitter");
-    var resizePointer = null;
-    function resizePanel(width) {
-      app.style.setProperty("--comment-dock-width", Math.max(280, Math.min(width, app.clientWidth - 280)) + "px");
-      positionPopover();
+    function relayCommentAlt(event) {
+      if (commentMode && event.key === "Alt") sendFrame("od:comment-modifiers", { altKey:event.altKey });
     }
-    splitter.setAttribute("aria-label", CONFIG.labels.resizePanel || CONFIG.labels.comments);
-    splitter.addEventListener("pointerdown", function(event) {
-      if (event.button !== 0) return;
-      event.stopPropagation();
-      resizePointer = event.pointerId;
-      splitter.setPointerCapture(event.pointerId);
-    });
-    splitter.addEventListener("pointermove", function(event) {
-      if (event.pointerId === resizePointer) resizePanel(app.getBoundingClientRect().right - event.clientX);
-    });
-    splitter.addEventListener("lostpointercapture", function() { resizePointer = null; });
-    splitter.addEventListener("keydown", function(event) {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      resizePanel(panel.offsetWidth + (event.key === "ArrowLeft" ? 16 : -16));
+    window.addEventListener("keydown", relayCommentAlt, true);
+    window.addEventListener("keyup", relayCommentAlt, true);
+    window.addEventListener("blur", function() {
+      if (commentMode) sendFrame("od:comment-modifiers", { altKey:false });
     });
     window.addEventListener("resize", positionPopover);
     window.addEventListener("pagehide", function() {
