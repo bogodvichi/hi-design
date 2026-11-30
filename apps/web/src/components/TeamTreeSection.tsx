@@ -100,6 +100,7 @@ function TeamNode({
   // null = not yet loaded; [] = loaded, no folders; [...] = loaded, has folders.
   const [folders, setFolders] = useState<TeamFolder[] | null>(null);
   const [foldersLoading, setFoldersLoading] = useState(false);
+  const hasExpandableFolders = folders === null || folders.length > 0;
   const isActiveTeam = activeTeamId === team.workspaceId;
   const isTeamSelected = isActiveTeam && !activeFolderId;
   const teamDropId = `workspace:${team.workspaceId}:root`;
@@ -278,6 +279,7 @@ function TeamNode({
   };
 
   const handleTeamClick = () => {
+    if (hasExpandableFolders) setExpanded((v) => !v);
     navigate({ kind: 'home', view: 'team-space', teamId: team.workspaceId });
   };
 
@@ -445,6 +447,8 @@ function TeamNode({
              title={team.workspaceName}
               role="button"
               tabIndex={0}
+              aria-label={team.workspaceName}
+              aria-expanded={hasExpandableFolders ? expanded : undefined}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -452,7 +456,7 @@ function TeamNode({
                 }
               }}
             >
-              {(folders === null || folders.length > 0) && (
+              {hasExpandableFolders && (
                 <button
                   type="button"
                   className={styles.expandBtn}
@@ -474,9 +478,11 @@ function TeamNode({
               {canManageFolders ? (
                <button
                  type="button"
-                 className={styles.deleteBtn}
+                 className={`${styles.deleteBtn} od-tooltip`}
                  onClick={(e) => { e.stopPropagation(); setShowCreateFolder(true); }}
-                 aria-label="add folder"
+                 aria-label={t('teamSpace.newSubFolder')}
+                 data-tooltip={t('teamSpace.newSubFolder')}
+                 data-tooltip-placement="bottom"
                  tabIndex={-1}
                >
                  <Icon name="plus" size={16} />
@@ -485,9 +491,11 @@ function TeamNode({
               {canManageTeam ? (
                <button
                  type="button"
-                 className={styles.deleteBtn}
+                 className={`${styles.deleteBtn} od-tooltip`}
                  onClick={(e) => { e.stopPropagation(); setConfirmDelete(true); }}
-                 aria-label="delete"
+                 aria-label={t('common.delete')}
+                 data-tooltip={t('common.delete')}
+                 data-tooltip-placement="bottom"
                  tabIndex={-1}
                >
                  <Icon name="trash" size={16} />
@@ -572,9 +580,11 @@ function TeamNode({
                  <span className={styles.actions}>
                     <button
                       type="button"
-                      className={styles.deleteBtn}
+                      className={`${styles.deleteBtn} od-tooltip`}
                       onClick={(e) => { e.stopPropagation(); setConfirmDeleteFolder(folder); }}
-                      aria-label="delete"
+                      aria-label={t('common.delete')}
+                      data-tooltip={t('common.delete')}
+                      data-tooltip-placement="bottom"
                       tabIndex={-1}
                     >
                       <Icon name="trash" size={16} />

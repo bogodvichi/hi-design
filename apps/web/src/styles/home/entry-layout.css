@@ -128,6 +128,9 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-surface);
 }
+.entry-nav-rail__panel .od-icon {
+  color: #5c5c5c;
+}
 /* Fall back to a solid search surface while preserving the sidebar color. */
 @media (prefers-reduced-transparency: reduce) {
   .entry-nav-rail__panel {
@@ -948,13 +951,12 @@
   border: 0;
   border-radius: var(--radius-large, 8px);
   background: transparent;
-  color: var(--text);
 }
 .entry-nav-rail__collapse:hover {
   background: var(--bg-fill-secondary);
-  color: var(--text);
 }
-.entry-nav-rail__search:hover {
+.entry-nav-rail__search:not(:disabled):is(:hover, :active) {
+  background: var(--rail-surface, #fff);
   border-color: var(--border-strong);
 }
 .entry-nav-rail__search:focus-visible {
@@ -970,7 +972,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-muted);
+  color: var(--text-faint);
   font-size: 13px;
 }
 /* Platform shortcut hint pinned to the right of the search box. Taller (24px in the

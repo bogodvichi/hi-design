@@ -730,6 +730,8 @@ test('[P1] home left rail opens by default and responds to the shell controls', 
   await expect(shell).toHaveClass(/entry--rail-open/);
   await expect(page.getByTestId('entry-nav-home')).toBeInViewport();
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
+  await expand.hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Home');
 
   await page.getByTestId('entry-rail-collapse').click();
   await expect(shell).not.toHaveClass(/entry--rail-open/);
@@ -740,6 +742,22 @@ test('[P1] home left rail opens by default and responds to the shell controls', 
   await expect(shell).toHaveClass(/entry--rail-open/);
   await expect(rail).not.toHaveAttribute('aria-hidden', 'true');
   await expect(expand).toHaveAttribute('aria-expanded', 'true');
+
+  const search = page.getByTestId('entry-nav-search');
+  const background = await search.evaluate(el => getComputedStyle(el).backgroundColor);
+  const waitForSearchTransitions = () => search.evaluate(el =>
+    Promise.allSettled(el.getAnimations().map(animation => animation.finished)));
+  await search.hover();
+  await waitForSearchTransitions();
+  await expect(search).toHaveCSS('background-color', background);
+  await page.mouse.down();
+  try {
+    await waitForSearchTransitions();
+    await expect(search).toHaveCSS('background-color', background);
+  } finally {
+    await page.mouse.up();
+  }
+  await expect(page.getByRole('dialog', { name: 'Search', exact: true })).toBeVisible();
 });
 
 test('[P1] home composer plus menu exposes attachment, connector, plugin, and MCP entries', async ({ page }) => {
