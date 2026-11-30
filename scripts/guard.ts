@@ -1045,6 +1045,8 @@ async function checkToolsLayout(): Promise<boolean> {
   const violations: string[] = [];
 
   for (const entry of entries) {
+    if (entry.name === ".DS_Store" && entry.isFile()) continue;
+
     const expected = toolsRootAllowlist.get(entry.name);
     const repositoryPath = `tools/${entry.name}${entry.isDirectory() ? "/" : ""}`;
 

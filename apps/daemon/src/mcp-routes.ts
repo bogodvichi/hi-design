@@ -13,7 +13,7 @@ import { beginAuth, exchangeCodeForToken, refreshAccessToken } from './mcp-oauth
 import { clearToken, getToken, isTokenExpired, readAllTokens, setToken } from './mcp-tokens.js';
 import { hdwPost, hdwPut, hdwDelete, hdwGetRaw } from './http/hdw.js';
 import { readSsoConfigFile } from './http/hik_logins/hicoo.js';
-import { HdwCloudError, type HdwCloudClient } from './integrations/hdw-cloud.js';
+import { HdwCloudError, type HdwCloudClient, type HdwResourceRecord } from './integrations/hdw-cloud.js';
 import type { RouteDeps } from './server-context.js';
 import { listCloudResourceRecords } from './collab/cloud-resource-catalog.js';
 import { publishCloudMcp, sanitizeCloudMcpMetadata } from './collab/cloud-mcp-publication.js';
@@ -992,7 +992,7 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
       if (ownerMemberId) params.owner_member_id = ownerMemberId;
       const scope = typeof req.query.scope === 'string' ? req.query.scope : '';
      if (scope) params.scope = scope;
-    const raw = await hdwGetRaw<{ resources: Array<Record<string, unknown>> }>(`/workspaces/${encodeURIComponent(workspaceId)}/resources`, params, getSsoCookies());
+    const raw = await hdwGetRaw<{ resources: HdwResourceRecord[] }>(`/workspaces/${encodeURIComponent(workspaceId)}/resources`, params, getSsoCookies());
      const tools = (raw?.resources ?? []).map((r) => ({
       resourceId: r.id as string,
         ownerMemberId: r.ownerMemberId as string,
@@ -1007,12 +1007,8 @@ app.delete('/api/workspace/mcp/cloud/:resourceId/uninstall', async (req, res) =>
               : (r.ownerMemberId as string),
         createdAt: r.createdAt as string,
         updatedAt: r.updatedAt as string,
-        peopleCount: typeof (r.stats as Record<string, unknown> | undefined)?.actionUserCount === 'number'
-          ? Number((r.stats as Record<string, unknown>).actionUserCount)
-          : 0,
-        actionCount: typeof (r.stats as Record<string, unknown> | undefined)?.actionCount === 'number'
-          ? Number((r.stats as Record<string, unknown>).actionCount)
-          : 0,
+        peopleCount: typeof r.stats?.actionUserCount === 'number' ? r.stats.actionUserCount : 0,
+        actionCount: typeof r.stats?.actionCount === 'number' ? r.stats.actionCount : 0,
       }));
       res.json({ tools });
     } catch (err) {
