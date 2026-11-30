@@ -1,6 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Button, Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-design/components';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   WorkspaceDirectoryItem,
   WorkspaceDirectoryResponse,
@@ -14,6 +12,7 @@ import {
   WORKSPACE_CONTEXT_REFRESH_EVENT,
 } from '../collab/useWorkspaceContext';
 import { Icon } from './Icon';
+import { Modal } from './Modal';
 import {
   fetchProjectFolderIndex,
   type ProjectFolderNode,
@@ -186,8 +185,6 @@ export function WorkingDirPicker({
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const switchTitleId = useId();
-  const switchDescriptionId = useId();
   const defaultSelectionRef = useRef<HomeFolderContext | null>(null);
   const defaultSelectionActiveRef = useRef(false);
 
@@ -427,16 +424,13 @@ export function WorkingDirPicker({
   function selectProjectLocation(location: ProjectLocation) {
     const currentWorkspaceId = selectedSpace?.workspaceId ?? taskDraftWorkspaceId;
     if (taskDraftWorkspaceId && location.workspaceId !== currentWorkspaceId) {
+      // Return focus to the picker when the native modal closes.
+      triggerRef.current?.focus();
       setPendingLocation(location);
       setOpen(false);
       return;
     }
     applyLocation(location);
-  }
-
-  function closeProjectSwitch() {
-    setPendingLocation(null);
-    triggerRef.current?.focus();
   }
 
   function selectSpace(item: WorkspaceDirectoryItem) {
@@ -811,37 +805,19 @@ export function WorkingDirPicker({
           ) : null}
         </div>
       ) : null}
-      {pendingLocation ? createPortal(
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          ariaLabelledBy={switchTitleId}
-          ariaDescribedBy={switchDescriptionId}
-          onClose={closeProjectSwitch}
-          closeOnEscape
-        >
-          <DialogHeader>
-            <DialogTitle id={switchTitleId}>{t('homeWorkingDir.switchProjectTitle')}</DialogTitle>
-            <Button size="icon" variant="ghost" data-dialog-part="close" aria-label={t('common.close')} onClick={closeProjectSwitch}>
-              <Icon name="close" size={16} />
-            </Button>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription id={switchDescriptionId}>
-              {t('homeWorkingDir.switchProjectDescription', { name: pendingLocation.workspaceName })}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter>
-            <Button autoFocus onClick={closeProjectSwitch}>{t('common.cancel')}</Button>
-            <Button variant="primary" onClick={() => {
-              applyLocation(pendingLocation);
-              closeProjectSwitch();
-            }}>
-              {t('homeWorkingDir.switchProjectConfirm')}
-            </Button>
-          </DialogFooter>
-        </Dialog>,
-        document.body,
+      {pendingLocation ? (
+        <Modal
+          alert
+          title={t('homeWorkingDir.switchProjectTitle')}
+          description={t('homeWorkingDir.switchProjectDescription', { name: pendingLocation.workspaceName })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('homeWorkingDir.switchProjectConfirm')}
+          onCancel={() => setPendingLocation(null)}
+          onConfirm={() => {
+            applyLocation(pendingLocation);
+            setPendingLocation(null);
+          }}
+        />
       ) : null}
     </div>
   );
