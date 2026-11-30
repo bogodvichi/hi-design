@@ -1300,6 +1300,9 @@
 .live-artifact-preview-layer.preview-viewport[data-active='false'] {
   display: none;
 }
+.live-artifact-preview-layer--present {
+  height: calc(100% - 40px - env(safe-area-inset-top, 0px));
+}
 .comment-preview-layer {
   --comment-side-dock-width: 320px;
   --comment-side-dock-rail-width: 42px;

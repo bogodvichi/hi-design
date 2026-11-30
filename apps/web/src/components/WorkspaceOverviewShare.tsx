@@ -8,11 +8,13 @@ import { ShareDialogHeader, ShareLinkPanel } from './ShareDialogParts';
 import { notifyToast } from './toast-context';
 import { generateOverviewShare, loadOverviewShare, revokeOverviewShare } from './workspace-overview-api';
 import styles from './UnifiedShareDialog.module.css';
+import headerStyles from './FileViewerPresentHeader.module.css';
 
-export function WorkspaceOverviewShare({ workspaceId, workspaceName, role }: {
+export function WorkspaceOverviewShare({ workspaceId, workspaceName, role, portalHost }: {
   workspaceId: string;
   workspaceName: string;
   role?: CollabMemberRole;
+  portalHost?: HTMLElement | null;
 }) {
   const t = useT();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -20,7 +22,7 @@ export function WorkspaceOverviewShare({ workspaceId, workspaceName, role }: {
   const canShare = role === 'owner' || role === 'admin' || role === 'member';
   const label = t('common.share');
   return <>
-    <Button ref={trigger} variant="ghost" size="icon" className="od-tooltip" aria-label={label} title={label}
+    <Button ref={trigger} variant="ghost" size="icon" className={portalHost ? headerStyles.icon : 'od-tooltip'} aria-label={label} title={label}
       data-tooltip={label} data-tooltip-placement="bottom" aria-disabled={!canShare}
       onClick={() => {
         if (canShare) setOpen(true);
@@ -28,18 +30,19 @@ export function WorkspaceOverviewShare({ workspaceId, workspaceName, role }: {
       }}>
       <RemixIcon name="share-forward-line" size={16} />
     </Button>
-    {open && canShare && <ShareDialog workspaceId={workspaceId} workspaceName={workspaceName} canRevoke={role === 'owner'} onClose={() => {
+    {open && canShare && <ShareDialog workspaceId={workspaceId} workspaceName={workspaceName} portalHost={portalHost} canRevoke={role === 'owner'} onClose={() => {
       setOpen(false);
       trigger.current?.focus();
     }} />}
   </>;
 }
 
-function ShareDialog({ workspaceId, workspaceName, canRevoke, onClose }: {
+function ShareDialog({ workspaceId, workspaceName, canRevoke, onClose, portalHost }: {
   workspaceId: string;
   workspaceName: string;
   canRevoke: boolean;
   onClose: () => void;
+  portalHost?: HTMLElement | null;
 }) {
   const t = useT();
   const [link, setLink] = useState<WorkspaceOverviewShareLink | null>();
@@ -113,6 +116,6 @@ function ShareDialog({ workspaceId, workspaceName, canRevoke, onClose }: {
         </>}
       </DialogFooter>
     </Dialog>,
-    document.body,
+    portalHost ?? document.body,
   );
 }

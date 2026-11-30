@@ -2313,7 +2313,7 @@ export function FileWorkspace({
   // dropped. Done atomically because calling openFile() then closeTab() would
   // each read the same stale `persistedTabs` prop and the second would clobber
   // the first.
-  function openFileReplacing(openName: string, closeName: string) {
+  function openFileReplacing(openName: string, closeName: string, present = false) {
     afterActiveManualEditSettles(() => {
       setUploadError(null);
       const currentTabs = tabsStateRef.current.tabs;
@@ -2322,6 +2322,7 @@ export function FileWorkspace({
         ? withoutClosed
         : [...withoutClosed, openName];
       commitTabsState(workspaceTabsState(nextTabs, openName));
+      if (present) setPresentedFile((current) => current && { ...current, name: openName });
       setActiveTab(openName);
     });
   }
@@ -3188,6 +3189,25 @@ export function FileWorkspace({
       ? activeFile
       : null;
   const activeHtmlViewerFile = activeViewerFile?.kind === 'html' ? activeViewerFile : null;
+  const [presentationHost, setPresentationHost] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    // The fullscreen target must outlive the file viewer mounted inside it.
+    const host = document.createElement('div');
+    document.body.append(host);
+    setPresentationHost(host);
+    return () => host.remove();
+  }, []);
+  const [presentedFile, setPresentedFile] = useState<{ projectId: string; name: string; pageMenuOpen: boolean } | null>(null);
+  const presentedName = !collapsed && presentedFile?.projectId === projectId
+    && presentedFile.name === activeHtmlViewerFile?.name ? presentedFile.name : null;
+  useEffect(() => {
+    if (!presentedFile || presentedName) return;
+    setPresentedFile(null);
+    if (presentationHost && document.fullscreenElement === presentationHost) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, [presentationHost, presentedFile, presentedName]);
+  const presentationFiles = useMemo(() => visibleFiles.filter((file) => file.kind === 'html'), [visibleFiles]);
   const htmlViewerFileSnapshotsRef = useRef<{
     projectId: string;
     files: Map<string, ProjectFile>;
@@ -3501,6 +3521,7 @@ export function FileWorkspace({
       projectKind={projectKind}
       file={file}
       previewProjectFiles={previewProjectFiles}
+      previewConversationId={conversationId}
       filesRefreshKey={filesRefreshKey}
       isDeck={isDeck}
       streaming={streaming}
@@ -3521,6 +3542,22 @@ export function FileWorkspace({
       onFileSaved={refreshFilesWithoutResult}
       onOpenFile={stableOpenFileForPreviewComment}
       onOpenFileReplacing={stableOpenFileReplacing}
+      presentation={presentationHost && file.kind === 'html' ? {
+        host: presentationHost,
+        active: presentedName === file.name,
+        files: presentationFiles,
+        onChange: (open) => setPresentedFile(open ? { projectId, name: file.name, pageMenuOpen: false } : null),
+        pageMenuOpen: presentedName === file.name && presentedFile?.pageMenuOpen === true,
+        onTogglePageMenu: () => setPresentedFile((current) => current && {
+          ...current,
+          pageMenuOpen: !current.pageMenuOpen,
+        }),
+        onNavigate: (name) => {
+          if (name !== file.name && presentationFiles.some((candidate) => candidate.name === name)) {
+            openFileReplacing(name, file.name, true);
+          }
+        },
+      } : undefined}
       commentActivationRequest={
         previewCommentActivationRequest?.commentId
         && previewComments.some((comment) => (

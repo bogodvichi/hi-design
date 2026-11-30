@@ -13434,7 +13434,7 @@ describe('LiveArtifactViewer', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /new tab/i }));
 
     expect(openMock).toHaveBeenCalledWith(
-      '/api/live-artifacts/la_1/preview?projectId=proj_1',
+      expect.stringMatching(/^\/artifact-preview\?task=proj_1&live=la_1&title=/),
       '_blank',
       'noopener,noreferrer',
     );
@@ -13462,7 +13462,7 @@ describe('LiveArtifactViewer', () => {
     );
 
     const openLink = await screen.findByRole('link', { name: /^open$/i });
-    expect(openLink.getAttribute('href')).toBe('/api/live-artifacts/la_1/preview?projectId=proj_1');
+    expect(openLink.getAttribute('href')).toMatch(/^\/artifact-preview\?task=proj_1&live=la_1&title=/);
     expect(openLink.getAttribute('target')).toBe('_blank');
     expect(openLink.getAttribute('rel')).toContain('noreferrer');
     expect(openLink.getAttribute('rel')).toContain('noopener');

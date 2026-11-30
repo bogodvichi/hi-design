@@ -72,7 +72,7 @@ describe('PreviewModal', () => {
     expect(markup).toContain('allow-popups-to-escape-sandbox');
   });
 
-  it('keeps sidebar access on the stage without rendering a header button', () => {
+  it('places the sidebar and fullscreen actions in the shared preview header', () => {
     const markup = renderToStaticMarkup(
       <PreviewModal
         title="Plugin preview"
@@ -86,8 +86,10 @@ describe('PreviewModal', () => {
       />,
     );
 
-    expect(markup).toContain('ds-modal-stage-handle is-expand');
+    expect(markup).toContain('data-preview-header');
+    expect(markup).not.toContain('ds-modal-stage-handle is-expand');
     expect(markup).toContain('aria-label="Show Plugin info"');
+    expect(markup).toContain('aria-label="Fullscreen"');
     expect(markup).not.toContain('>Plugin info</button>');
     expect(markup).not.toContain('aria-pressed=');
   });

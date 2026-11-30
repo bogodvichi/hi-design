@@ -109,6 +109,8 @@ describe('test/app/controller/api/share_link_static.test.js', () => {
       assert.strictEqual(css.includes('../fonts/font.woff2'), true);
 
       const shell = await readShareShell(insertedRows);
+      assert(shell.includes('[data-preview-page-sidebar].expanded { width: 260px;'));
+      assert(!shell.includes('/*PREVIEW_PAGE_SIDEBAR_STYLES*/'));
       const files = ShareLinkController.readPreviewData(shell).files;
       assert.deepStrictEqual(files.map(file => [ file.filePath, file.url ]), [
         [ 'pages/index.html', '../../public/webresources/projects/project-1/pages/index.html' ],

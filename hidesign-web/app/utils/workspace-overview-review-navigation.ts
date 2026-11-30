@@ -1,16 +1,15 @@
-import { readFile } from 'node:fs/promises';
 import { posix } from 'node:path';
 import type { WorkspaceOverviewItem } from '../../../packages/contracts/src/api/workspace-overview.ts';
+import { readPreviewTemplate } from './preview-template.ts';
 import { overviewPreviewData, overviewSharePath } from './workspace-overview-share.ts';
 
-const previewTemplate = new URL('../data/preview_template.html', import.meta.url);
 export type OverviewReviewNavigation = Awaited<ReturnType<typeof loadOverviewReviewNavigation>>;
 
 export async function loadOverviewReviewNavigation(
   items: WorkspaceOverviewItem[],
   pages: ReadonlyArray<{ itemId: string; path: string; archivePath: string }>,
 ) {
-  const template = await readFile(previewTemplate, 'utf8');
+  const template = await readPreviewTemplate();
   function fragment(name: string): string {
     // The share template keeps these fragments inline for the hosted page.
     const match = new RegExp(`PREVIEW_NAV_${name}_START (?:\\*/|-->)([\\s\\S]*?)(?:/\\*|<!--) PREVIEW_NAV_${name}_END`).exec(template);
