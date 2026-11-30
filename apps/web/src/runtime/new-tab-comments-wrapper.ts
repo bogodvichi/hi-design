@@ -102,7 +102,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .panel-head { cursor:grab; touch-action:none; user-select:none; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px var(--comment-panel-inset); border-bottom:1px solid var(--content-divider); }
     .panel-heading { display:flex; flex-direction:column; gap:2px; min-width:0; }
     .panel-title { display:inline-flex; min-width:0; align-items:center; gap:7px; color:var(--text); font-size:14px; font-weight:600; line-height:125%; }
-    .panel-title svg { width:15px; height:15px; flex:0 0 auto; }
+    .panel-title svg { width:16px; height:16px; flex:0 0 auto; }
     .panel-title span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .panel-unresolved { padding-inline-start:22px; color:var(--text-muted); font-size:11px; line-height:16px; overflow-wrap:anywhere; }
     .panel-close { display:inline-flex; width:26px; height:26px; flex:0 0 auto; align-items:center; justify-content:center; padding:0; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--text-muted); cursor:pointer; }
@@ -111,7 +111,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .panel-controls { display:flex; flex:0 0 auto; align-items:center; gap:6px; padding:7px var(--comment-panel-inset); }
     .panel-search { display:inline-flex; min-width:0; min-height:30px; flex:1 1 auto; align-items:center; gap:6px; padding:0 8px; border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--bg); }
     .panel-search-icon { display:inline-flex; flex:0 0 auto; align-items:center; color:var(--text-muted); }
-    .panel-search-icon svg { width:15px; height:15px; }
+    .panel-search-icon svg { width:16px; height:16px; }
     .panel-search input { min-width:0; flex:1 1 auto; padding:4px 0; border:0; outline:0; background:transparent; color:var(--text); font:inherit; font-size:12px; }
     .panel-search input::placeholder { color:var(--text-faint); }
     .panel-menu-wrap { position:relative; display:inline-flex; flex:0 0 auto; }

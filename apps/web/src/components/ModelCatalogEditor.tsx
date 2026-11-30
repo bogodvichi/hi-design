@@ -122,7 +122,7 @@ export function ModelCatalogEditor({ models, selectedModel, onChange, onReset, o
             return nextInputs;
           });
           onChange(next, nextDefault);
-        }}><Icon name="trash" size={15} /></button>
+        }}><Icon name="trash" size={16} /></button>
       </div>
       {expanded === index && <div className={styles.fields}>
         {tokenLimitFields.map(({ field, label }) => {

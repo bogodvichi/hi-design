@@ -5499,7 +5499,7 @@ function DesignSystemProjectPanel({
             onClick={() => toggleSection(instanceId)}
           />
           <span className="ds-project-section-title">
-            <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={13} />
+            <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} />
             <span>
               <strong>{section.title}</strong>
               <small>{section.subtitle}</small>
@@ -5530,7 +5530,7 @@ function DesignSystemProjectPanel({
                 setExpandedSections((current) => ({ ...current, [instanceId]: false }));
               }}
             >
-              <Icon name="check" size={13} />
+              <Icon name="check" size={14} />
               {t('ds.reviewLooksGood')}
             </button>
             <button
@@ -5539,7 +5539,7 @@ function DesignSystemProjectPanel({
               data-testid={`design-system-review-work-${slugForTestId(section.title)}`}
               onClick={() => openNeedsWorkFeedback(section.title, instanceId)}
             >
-              <Icon name="comment" size={13} />
+              <Icon name="comment" size={14} />
               {t('ds.reviewNeedsWorkEllipsis')}
             </button>
             {editableFile ? (
@@ -5550,7 +5550,7 @@ function DesignSystemProjectPanel({
                 title={t('ds.reviewEditFile', { file: editableFile.name })}
                 onClick={() => onOpenFile(editableFile.name)}
               >
-                <Icon name="edit" size={13} />
+                <Icon name="edit" size={14} />
                 {t('common.edit')}
               </button>
             ) : null}
@@ -5755,7 +5755,7 @@ function DesignSystemProjectPanel({
         role="status"
         data-testid="design-system-extraction-status"
       >
-        <Icon name={extractionRunning ? 'sparkles' : 'check'} size={15} />
+        <Icon name={extractionRunning ? 'sparkles' : 'check'} size={16} />
         <span>
           <strong>{extractionRunning ? t('ds.extractionRunningTitle') : t('ds.extractionCompleteTitle')}</strong>
           <small>
@@ -5805,12 +5805,12 @@ function DesignSystemProjectPanel({
               disabled={githubConnected === undefined}
               onClick={onConnectRepo}
             >
-              <Icon name="github" size={13} />
+              <Icon name="github" size={14} />
               {repoCopy.buttonLabel}
             </Button>
           ) : githubEvidence.hasSourceManifest ? (
             <Button variant="ghost" className="compact" onClick={() => onOpenFile('context/source-context.md')}>
-              <Icon name="file" size={13} />
+              <Icon name="file" size={14} />
               {t('ds.openSourceContext')}
             </Button>
           ) : null}
@@ -5834,7 +5834,7 @@ function DesignSystemProjectPanel({
           </span>
           {manifestFileName ? (
             <Button variant="ghost" className="compact" onClick={() => onOpenFile(manifestFileName)}>
-              <Icon name="file" size={13} />
+              <Icon name="file" size={14} />
               {t('ds.openManifest')}
             </Button>
           ) : null}
@@ -8382,7 +8382,7 @@ function PageCreatorDialog({
             data-tooltip={t('common.close')}
             aria-label={t('common.close')}
           >
-            <Icon name="close" size={15} />
+            <Icon name="close" size={16} />
           </button>
         </header>
         <div data-dialog-part="body" className="page-creator-body">
@@ -8410,7 +8410,7 @@ function PageCreatorDialog({
                   if (firstPreset) onPreviewChange(firstPreset.id);
                 }}
               >
-                <Icon name={item.icon} size={13} />
+                <Icon name={item.icon} size={14} />
                 <span>{t(item.labelKey)}</span>
                 <span className="page-creator-sidebar-count">{categoryCounts.get(item.id) ?? 0}</span>
               </button>
@@ -8519,7 +8519,7 @@ function PageCreatorDialog({
                             onClick={() => setModalPreviewId(preset.id)}
                             disabled={creating}
                           >
-                            <Icon name="eye" size={13} />
+                            <Icon name="eye" size={14} />
                             {t('workspace.pageCreatorPreview')}
                           </button>
                           <button
@@ -8577,7 +8577,7 @@ function PageCreatorDialog({
                 data-tooltip={t('common.close')}
                 aria-label={t('common.close')}
               >
-                <Icon name="close" size={15} />
+                <Icon name="close" size={16} />
               </button>
             </header>
             <iframe

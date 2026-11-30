@@ -392,7 +392,7 @@ const footerActionDisabled =
            className={`${styles.tab} ${activeTab === tab.id ? styles.tabActive : ''}`}
            onClick={() => setActiveTab(tab.id)}
          >
-           <RemixIcon name={tab.icon} size={15} />
+           <RemixIcon name={tab.icon} size={16} />
            <span>{tab.label}</span>
          </button>
        ))}

@@ -173,7 +173,7 @@ export function RecommendedStartRegion({ recommendation, onStart, onDismiss }: P
           title={t('home.recommendation.change')}
           aria-label={t('home.recommendation.change')}
         >
-          <Icon name="refresh" size={15} />
+          <Icon name="refresh" size={16} />
         </button>
       ) : null}
       <button

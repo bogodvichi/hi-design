@@ -32,6 +32,7 @@ import type { DesignSystemSummary, Project } from '../types';
 import type { ProjectMutationSource, ProjectTitleHint } from './EntryShell';
 import { projectCollectionTitleHint } from './project-collection-context';
 import { useT } from '../i18n';
+import { projectCardCoverUrl, useProjectCoverRefresh } from '../lib/project-cover-refresh';
 import styles from './TeamSpaceView.module.css';
 
 interface BreadcrumbItem {
@@ -44,7 +45,7 @@ interface PersonalFolderItem {
   folderName: string;
   projectCount: number;
   subfolderCount: number;
-  subfolderPreview: Array<{ name: string; kind: 'folder' | 'project'; projectId?: string | null }>;
+  subfolderPreview: Array<{ name: string; kind: 'folder' | 'project'; projectId?: string | null; coverDigest?: string | null }>;
   createdAt: string;
 }
 
@@ -242,6 +243,7 @@ function PersonalFoldersPanel({
  ) => Promise<void> | void;
 }) {
  const t = useT();
+ useProjectCoverRefresh();
  const [folders, setFolders] = useState<PersonalFolderItem[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsLoading, setProjectsLoading] = useState(false);
@@ -309,7 +311,7 @@ const renameFolderTitleId = useId();
             ? f.subfolder_preview.map((p: any) =>
                 typeof p === 'string'
                   ? { name: p, kind: 'folder' as const }
-                  : { name: p.name || '', kind: (p.kind === 'project' ? 'project' : 'folder') as 'folder' | 'project', projectId: p.projectId || null })
+                  : { name: p.name || '', kind: (p.kind === 'project' ? 'project' : 'folder') as 'folder' | 'project', projectId: p.projectId || null, coverDigest: p.coverDigest || null })
             : [],
           createdAt: f.created_at || '',
         })))
@@ -598,12 +600,13 @@ const renameFolderTitleId = useId();
                  return <div key={i} className={styles.gridCellEmpty} />;
                }
                 if (item.kind === 'project') {
-                 if (item.projectId) {
+                  const coverSrc = item.projectId ? projectCardCoverUrl(item.projectId, item.coverDigest, true) : null;
+                  if (coverSrc) {
                     return (
                       <div
                         key={i}
                         className={`${styles.gridCell} ${styles.gridCellCover}`}
-                        style={{ backgroundImage: `url(/api/projects/${encodeURIComponent(item.projectId)}/cover)` }}
+                        style={{ backgroundImage: `url(${coverSrc})` }}
                         title={item.name}
                       />
                     );

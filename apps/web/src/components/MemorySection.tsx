@@ -1743,7 +1743,7 @@ export function MemorySection({
             title={t('settings.memoryAddDisclosure')}
             aria-label={t('settings.memoryAddDisclosure')}
           >
-            <Icon name="plus" size={15} />
+            <Icon name="plus" size={16} />
           </button>
           <button
             type="button"
@@ -1755,7 +1755,7 @@ export function MemorySection({
             title={t('settings.advanced')}
             aria-label={t('settings.advanced')}
           >
-            <Icon name="settings" size={15} />
+            <Icon name="settings" size={16} />
           </button>
           <label
             className="toggle-switch"
@@ -1872,7 +1872,7 @@ export function MemorySection({
                 <div className="memory-tab-panel memory-manual-panel">
                   <div className="memory-source-summary">
                     <span className="memory-block-icon">
-                      <Icon name="edit" size={15} />
+                      <Icon name="edit" size={16} />
                     </span>
                     <div>
                       <h4>{t('memory.tabManual')}</h4>
@@ -2062,7 +2062,7 @@ export function MemorySection({
                 <div className="memory-tab-panel memory-connected-panel">
                   <div className="memory-source-summary memory-connected-summary">
                     <span className="memory-block-icon">
-                      <Icon name="link" size={15} />
+                      <Icon name="link" size={16} />
                     </span>
                     <div>
                       <h4>{t('memory.tabConnected')}</h4>

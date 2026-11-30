@@ -3587,7 +3587,7 @@ function OnboardingView({
              disabled={cloudBusy || amrLoginCancelPending || amrStatusResolving}
              aria-busy={cloudBusy || amrStatusResolving ? true : undefined}
            >
-             <Icon name="log-in" size={17} />
+             <Icon name="log-in" size={18} />
              <span>
                {cloudBusy
                  ? t('settings.amrSigningIn')
@@ -3693,7 +3693,7 @@ function OnboardingView({
                onKeyDown={(event) => handleModelSourceKeyDown(event, 'amr')}
              >
                <span className={onboardingSourceStyles.optionIcon}>
-                 <Icon name="sparkles" size={17} />
+                 <Icon name="sparkles" size={18} />
                </span>
                <span className={onboardingSourceStyles.optionCopy}>
                  <span className={onboardingSourceStyles.optionHeading}>
@@ -3725,7 +3725,7 @@ function OnboardingView({
                onKeyDown={(event) => handleModelSourceKeyDown(event, 'local')}
              >
                <span className={onboardingSourceStyles.optionIcon}>
-                 <Icon name="robot" size={17} />
+                 <Icon name="robot" size={18} />
                </span>
                <span className={onboardingSourceStyles.optionCopy}>
                  <strong className={onboardingSourceStyles.optionTitle}>
@@ -3752,7 +3752,7 @@ function OnboardingView({
                onKeyDown={(event) => handleModelSourceKeyDown(event, 'byok')}
              >
                <span className={onboardingSourceStyles.optionIcon}>
-                 <Icon name="key" size={17} />
+                 <Icon name="key" size={18} />
                </span>
                <span className={onboardingSourceStyles.optionCopy}>
                  <strong className={onboardingSourceStyles.optionTitle}>
@@ -3989,7 +3989,7 @@ function OnboardingCliSetupPanel({
      {scanning ? (
        <div className="onboarding-view__scan-copy" role="status">
          <p className="onboarding-view__scan-status">
-           <Icon name="spinner" size={13} className="icon-spin" />
+           <Icon name="spinner" size={14} className="icon-spin" />
            <span>{t('settings.rescanRunning')}</span>
          </p>
          <p className="onboarding-view__scan-hint">
@@ -4711,7 +4711,7 @@ export function OnboardingDropdown(props: OnboardingDropdownProps) {
                      </span>
                    ) : null}
                  </span>
-                 {selected ? <Icon name="check" size={15} /> : null}
+                 {selected ? <Icon name="check" size={16} /> : null}
                </button>
              );
            })}

@@ -670,16 +670,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 11px;
-  height: 11px;
-  flex: 0 0 11px;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
   border-radius: 3px;
   background: color-mix(in srgb, var(--text-muted) 10%, var(--bg-subtle));
   color: var(--text-muted);
 }
 .msg-plugin-chip__icon svg {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
 .msg-plugin-chip--workspace {
   gap: 3px;
@@ -751,8 +751,8 @@
   line-height: 12px;
 }
 .msg-plugin-context .context-chip-strip__icon svg {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
 }
 .msg-plugin-context .context-chip-strip__icon::before {
   width: 3px;

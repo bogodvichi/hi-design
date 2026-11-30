@@ -219,7 +219,7 @@ export function AddMcpDialog({ open, onClose, scope, onAdded, workspaceContext: 
             onClick={closeDialog}
             disabled={busy}
           >
-            <Icon name="close" size={17} aria-hidden />
+            <Icon name="close" size={18} aria-hidden />
           </button>
         </header>
         <div data-dialog-part="body" className={styles.dialogBody}>

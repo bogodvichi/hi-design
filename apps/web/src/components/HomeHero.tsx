@@ -2033,7 +2033,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               aria-label={submitting ? t('chat.comments.sending') : t('homeHero.run')}
               aria-busy={submitting}
             >
-              <Icon name={submitting ? 'spinner' : 'arrow-up'} size={17} />
+              <Icon name={submitting ? 'spinner' : 'arrow-up'} size={18} />
             </button>
           </div>
         </ComposerSurfaceFooter>
@@ -2902,7 +2902,7 @@ function FooterOptionIcon({
       className={`home-hero__footer-option-icon${compact ? ' home-hero__footer-option-icon--compact' : ''}`}
       aria-hidden
     >
-      <Icon name={name} size={13} />
+      <Icon name={name} size={14} />
     </span>
   );
 }
@@ -3338,7 +3338,7 @@ function SubTypeChip({
       role="tab"
       aria-selected={isActive}
     >
-      <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
+      <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
       <span className="home-hero__subtype-chip-label">
         {homeHeroSubChipLabel(sub, t)}
       </span>
@@ -3499,11 +3499,11 @@ function SubTypeRow({
                       onPickSubChip(sub);
                     }}
                   >
-                    <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
+                    <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
                     <span className="home-hero__subtype-chip-label">
                       {homeHeroSubChipLabel(sub, t)}
                     </span>
-                    {isActive ? <Icon name="check" size={13} /> : null}
+                    {isActive ? <Icon name="check" size={14} /> : null}
                   </button>
                 );
               })}
@@ -3519,7 +3519,7 @@ function SubTypeRow({
         </FilterChip>
         {subChips.map((sub) => (
           <FilterChip size="compact" tabIndex={-1} key={sub.slug} data-measure="chip">
-            <Icon name={sub.icon} size={13} className="home-hero__subtype-chip-icon" />
+            <Icon name={sub.icon} size={14} className="home-hero__subtype-chip-icon" />
             <span className="home-hero__subtype-chip-label">
               {homeHeroSubChipLabel(sub, t)}
             </span>

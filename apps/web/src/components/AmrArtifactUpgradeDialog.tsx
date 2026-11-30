@@ -195,7 +195,7 @@ export function AmrArtifactUpgradeDialog({
           onClick={onClose}
           data-testid="amr-artifact-upgrade-close"
         >
-          <Icon name="close" size={17} strokeWidth={1.8} />
+          <Icon name="close" size={18} strokeWidth={1.8} />
         </Button>
       </div>
       <div data-dialog-part="body" className={styles.dialogBody}>
@@ -236,7 +236,7 @@ export function AmrArtifactUpgradeDialog({
             {BENEFITS.map(({ key, icon }) => (
               <li key={key} className={styles.benefit}>
                 <span className={styles.benefitIcon} aria-hidden="true">
-                  <Icon name={icon} size={15} strokeWidth={1.8} />
+                  <Icon name={icon} size={16} strokeWidth={1.8} />
                 </span>
                 <span>{t(key)}</span>
               </li>

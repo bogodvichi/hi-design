@@ -4203,7 +4203,7 @@ function StagedCommentAttachments({
             data-tooltip={t('chat.comments.removeAttachment')}
             aria-label={t('chat.comments.removeAttachmentAria', { name: a.elementId })}
           >
-            <Icon name="close" size={11} />
+            <Icon name="close" size={12} />
           </button>
         </div>
       ))}
@@ -4270,7 +4270,7 @@ function StandalonePluginsPane({
                 onFocus={() => setHoveredPluginId(plugin.id)}
                 onClick={() => onPick(plugin)}
               >
-                <Icon name="sparkles" size={15} className="plus-menu__item-icon" />
+                <Icon name="sparkles" size={16} className="plus-menu__item-icon" />
                 <span>{localizePluginTitle(locale, plugin)}</span>
               </button>
             ))
@@ -4285,7 +4285,7 @@ function StandalonePluginsPane({
               className="plus-menu__item"
               onClick={onAdd}
             >
-              <Icon name="plus" size={15} className="plus-menu__item-icon" />
+              <Icon name="plus" size={16} className="plus-menu__item-icon" />
               <span>{t('homeHero.addPlugin')}</span>
             </button>
           </>
@@ -4671,7 +4671,7 @@ function DesignToolboxPanel({
         </div>
       </div>
       <div className="plus-menu__search">
-        <Icon name="search" size={13} />
+        <Icon name="search" size={14} />
         <input
           value={query}
           onChange={(e) => setQuery(e.currentTarget.value)}

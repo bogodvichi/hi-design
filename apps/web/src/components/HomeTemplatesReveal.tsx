@@ -95,7 +95,7 @@ export function HomeTemplatesReveal({ enabled, children }: Props) {
         >
           <Icon
             name="arrow-up"
-            size={15}
+            size={16}
             className="home-templates-reveal__hint-arrow"
           />
           <span>{t('homeHero.templatesScrollHint')}</span>

@@ -35,6 +35,7 @@
   color: var(--kind-tint, #475569);
   background: color-mix(in srgb, var(--kind-tint, #475569) 12%, transparent);
 }
+.headerSource { font-size: 12px; white-space: nowrap; }
 /* --- stage -------------------------------------------------------------- */
 .stage {
   position: relative;

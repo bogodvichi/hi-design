@@ -140,7 +140,7 @@ function WorkspaceTreeRow({
       {showDisclosure ? (
         <span className={styles.workspaceTreeDisclosure} aria-hidden>
           {hasChildren ? (
-            <Icon name={node.expanded ? 'chevron-down' : 'chevron-right'} size={13} />
+            <Icon name={node.expanded ? 'chevron-down' : 'chevron-right'} size={14} />
           ) : null}
         </span>
       ) : null}
@@ -1011,7 +1011,7 @@ function ProjectsTab({
                 />
                 {projectSearch ? (
                   <button type="button" onClick={() => setProjectSearch('')} aria-label={locale.startsWith('zh') ? '清空搜索' : 'Clear search'}>
-                    <Icon name="close" size={13} aria-hidden />
+                    <Icon name="close" size={14} aria-hidden />
                   </button>
                 ) : null}
               </div>
@@ -1054,7 +1054,7 @@ function ProjectsTab({
           </div>
         ) : stagedProjectSource ? (
           <div className={styles.externalPath}>
-            <Icon name={stagedProjectSource.kind === 'folder' ? 'folder' : 'file'} size={15} />
+            <Icon name={stagedProjectSource.kind === 'folder' ? 'folder' : 'file'} size={16} />
             <span style={{ flex: '1 1 auto', minWidth: 0 }}>{stagedProjectSource.label}</span>
             <button
               type="button"
@@ -1068,7 +1068,7 @@ function ProjectsTab({
               }}
               aria-label={locale.startsWith('zh') ? '删除已导入模板' : 'Remove imported template'}
             >
-              <Icon name="trash" size={15} />
+              <Icon name="trash" size={16} />
             </button>
           </div>
         ) : (
@@ -1332,7 +1332,7 @@ function McpTab({
               <Icon name="search" size={16} aria-hidden />
               <input type="search" value={search} onChange={(event) => setSearch(event.target.value)}
                 placeholder={localeText(locale, '搜索 MCP', 'Search MCPs')} aria-label={localeText(locale, '搜索 MCP', 'Search MCPs')} />
-              {search ? <button type="button" onClick={() => setSearch('')} aria-label={localeText(locale, '清空搜索', 'Clear search')}><Icon name="close" size={13} aria-hidden /></button> : null}
+              {search ? <button type="button" onClick={() => setSearch('')} aria-label={localeText(locale, '清空搜索', 'Clear search')}><Icon name="close" size={14} aria-hidden /></button> : null}
             </div>
         {workspaceLoading || (selectedWorkspace && loading) ? (
           <div className={styles.projectBrowserState}><span className={styles.loadingDot} /><span className={styles.loadingDot} /><span className={styles.loadingDot} /></div>
@@ -1357,7 +1357,7 @@ function McpTab({
                   onClick={() => { setSelectedId(server.resourceId); setDescription(server.description ?? '');
                     setLogoKey(MCP_LOGO_KEYS.some((key) => key === server.logoKey) ? server.logoKey as McpLogoKey : 'orbit'); }}
                 >
-                  <span className={styles.resourceLogo} aria-hidden><Icon name="terminal" size={17} /></span>
+                  <span className={styles.resourceLogo} aria-hidden><Icon name="terminal" size={18} /></span>
                   <span className={styles.projectOptionText}>
                     <strong>{server.label || server.id}{server.communityPublicationResourceId ? <span className={styles.publishedBadge}>{localeText(locale, '已发布', 'Published')}</span> : null}</strong>
                     <small>{server.transport === 'stdio' ? server.command || 'stdio' : server.url || server.transport}</small>
@@ -1889,7 +1889,7 @@ function SkillTab({
                 />
                 {skillSearch ? (
                   <button type="button" onClick={() => setSkillSearch('')} aria-label={locale.startsWith('zh') ? '清空搜索' : 'Clear search'}>
-                    <Icon name="close" size={13} aria-hidden />
+                    <Icon name="close" size={14} aria-hidden />
                   </button>
                 ) : null}
               </div>
@@ -2188,7 +2188,7 @@ export function PublishDialog({ onClose, onPublish, initialCategory }: Props) {
             }
             onClick={() => setActiveCategory(tab.id)}
           >
-            <Icon name={tab.icon} size={17} />
+            <Icon name={tab.icon} size={18} />
             {t(tab.labelKey)}
           </button>
         ))}

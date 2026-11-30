@@ -677,7 +677,7 @@ useEffect(() => {
 
   const fallbackSearchControl = sourceProvider === 'maas-skillhub' && !showCommunityControls ? (
     <label className={styles.searchBox}>
-      <Icon name="search" size={15} />
+      <Icon name="search" size={16} />
       <input
         type="search"
         value={searchQuery}
@@ -709,7 +709,7 @@ useEffect(() => {
           onClick={() => setOpenMenu((open) => open === 'category' ? null : 'category')}
         >
           <span className={communityStyles.filterLabel} title={`${skillCategoryButtonLabel(locale)}${locale.startsWith('zh') ? '：' : ': '}${skillCategoryLabel(activeCategory, locale)}`}>{skillCategoryButtonLabel(locale)}{locale.startsWith('zh') ? '：' : ': '}{skillCategoryLabel(activeCategory, locale)}</span>
-          <Icon name="chevron-down" size={13} />
+          <Icon name="chevron-down" size={14} />
         </Button>
         {openMenu === 'category' ? (
           <div
@@ -745,7 +745,7 @@ useEffect(() => {
           onClick={() => setOpenMenu((open) => open === 'sort' ? null : 'sort')}
         >
           <span className={communityStyles.filterLabel} title={`${t('communitySkills.sortAria')}${locale.startsWith('zh') ? '：' : ': '}${sortOptions.find((option) => option.value === sort)?.label}`}>{t('communitySkills.sortAria')}{locale.startsWith('zh') ? '：' : ': '}{sortOptions.find((option) => option.value === sort)?.label}</span>
-          <Icon name="chevron-down" size={13} />
+          <Icon name="chevron-down" size={14} />
         </Button>
         {openMenu === 'sort' ? (
           <div

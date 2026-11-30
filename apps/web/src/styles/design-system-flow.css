@@ -3012,8 +3012,8 @@ a.ds-source-link-open:focus-visible {
   line-height: 1;
 }
 .ds-project-publish-trigger > button svg {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   flex: none;
 }
 .ds-project-publish-trigger > button[aria-busy='true'] svg {

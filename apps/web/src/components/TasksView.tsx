@@ -756,7 +756,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
                 >
                   <div className="automation-row__main">
                     <span className="automation-row__icon">
-                      <Icon name={r.skillId ? 'sparkles' : 'history'} size={15} />
+                      <Icon name={r.skillId ? 'sparkles' : 'history'} size={16} />
                     </span>
                     <span className="automation-row__content">
                       <span className="automation-row__title">{r.name}</span>
@@ -896,7 +896,7 @@ export function TasksView({ skills = [], designTemplates = [], connectors = [] }
                     <span className="automation-row__icon">
                       <Icon
                         name={proposal.targetKind === 'design-system' ? 'sliders' : 'sparkles'}
-                        size={15}
+                        size={16}
                       />
                     </span>
                     <span className="automation-row__content">

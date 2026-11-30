@@ -218,7 +218,7 @@ function ElementPanel({ asset }: { asset: LibraryAsset }) {
   return (
     <div style={{ borderTop: '1px solid var(--border, #e5e7eb)', padding: '10px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <KindIcon kind="html" size={13} />
+        <KindIcon kind="html" size={14} />
         <code style={{ fontSize: 12, color: 'var(--text-strong, #111827)', background: 'var(--subtle, #f3f4f6)', padding: '2px 6px', borderRadius: 6 }}>
           {element.selector || element.tag}
         </code>
@@ -337,6 +337,11 @@ export function LibraryPreviewModal({
         aria-label={title}
       >
         <PreviewHeader title={title}>
+          <span className={styles.kindBadge} style={{ ['--kind-tint' as string]: kindTint(badgeKind(asset)) }}>
+            <KindIcon kind={badgeKind(asset)} size={14} />
+            {kindLabel(badgeKind(asset))}
+          </span>
+          {src ? <span className={styles.headerSource}>{SOURCE_LABELS[src]}</span> : null}
           <PreviewHeaderButton icon="close" label={t('feedback.closePreview')} onClick={onClose} />
         </PreviewHeader>
 
@@ -394,11 +399,6 @@ export function LibraryPreviewModal({
 
         <footer data-dialog-part="footer" className={styles.foot}>
           <div className={styles.facts}>
-            <span className={styles.kindBadge} style={{ ['--kind-tint' as string]: kindTint(badgeKind(asset)) }}>
-              <KindIcon kind={badgeKind(asset)} size={13} />
-              {kindLabel(badgeKind(asset))}
-            </span>
-            {src ? <span>{SOURCE_LABELS[src]}</span> : null}
             {dims ? <span>{dims}</span> : null}
             {size ? <span>{size}</span> : null}
             {asset.mime ? <span>{asset.mime}</span> : null}

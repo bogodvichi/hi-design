@@ -2070,7 +2070,7 @@ export function HeaderActionsMenu({
                   }}
                 >
                   <span className={styles.headerMenuItemIcon} aria-hidden>
-                    <Icon name={item.loading ? 'spinner' : item.icon} size={15} />
+                    <Icon name={item.loading ? 'spinner' : item.icon} size={16} />
                   </span>
                   <span className={styles.headerMenuItemLabel}>{item.label}</span>
                   {item.active ? (
@@ -2231,7 +2231,7 @@ function ValueChip({ label, value }: { label: string; value: string }) {
 
 function ExternalGlyph() {
   return (
-    <svg viewBox="0 0 16 16" width="11" height="11" fill="none" aria-hidden>
+    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden>
       <path
         d="M6 3.5h6.5V10M12.5 3.5L6.5 9.5M9 3.5H4.5a1 1 0 0 0-1 1V12a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V8"
         stroke="currentColor"
@@ -2253,7 +2253,7 @@ function CloseGlyph() {
 
 function ExpandGlyph() {
   return (
-    <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden>
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden>
       <path
         d="M9.5 2.5H13.5V6.5M6.5 13.5H2.5V9.5M13.5 2.5L9 7M2.5 13.5L7 9"
         stroke="currentColor"

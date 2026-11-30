@@ -107,7 +107,7 @@ export function ComposerContextChip({ item }: { item: ComposerContextChipItem })
           title={item.removeLabel}
           data-tooltip={item.removeLabel}
         >
-          <Icon name="close" size={11} />
+          <Icon name="close" size={12} />
         </button>
       ) : null}
     </div>
@@ -149,7 +149,7 @@ function ComposerAttachmentChip({
       ) : (
         <>
           <span className="staged-icon" aria-hidden>
-            <Icon name="file" size={13} />
+            <Icon name="file" size={14} />
           </span>
           <span className="staged-name" title={item.title ?? item.name}>{item.name}</span>
         </>
@@ -162,7 +162,7 @@ function ComposerAttachmentChip({
         title={item.removeLabel}
         data-tooltip={item.removeLabel}
       >
-        <Icon name="close" size={11} />
+        <Icon name="close" size={12} />
       </button>
     </div>
   );

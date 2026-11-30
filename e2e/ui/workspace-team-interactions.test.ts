@@ -230,8 +230,8 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
   })).toBeLessThan(1);
   const row = tree.getByText('Scroll Team 28', { exact: true }).locator('../..');
   await row.hover();
-  await row.getByRole('button', { name: 'add folder', exact: true }).click({ trial: true });
-  await expect.poll(() => row.getByRole('button', { name: 'delete', exact: true }).evaluate(button => {
+  await row.getByRole('button', { name: 'New folder', exact: true }).click({ trial: true });
+  await expect.poll(() => row.getByRole('button', { name: 'Delete', exact: true }).evaluate(button => {
     const tree = button.closest('[data-testid=team-tree-section]')!.firstElementChild!;
     const rect = tree.getBoundingClientRect();
     return button.getBoundingClientRect().right <= rect.left + tree.clientLeft + tree.clientWidth;
@@ -250,6 +250,53 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
     await expect.poll(() => main.evaluate(e => e.getBoundingClientRect().bottom)).toBeLessThanOrEqual(480);
     await expect.poll(() => tree.evaluate(e => e.scrollHeight > e.clientHeight)).toBe(true);
   }
+});
+
+test('[P1] project rows show press feedback, toggle folders and expose action tooltips', async ({ page }) => {
+  await wireWorkspaceMocks(page, TEAM_OWNER, [PERSONAL, TEAM_OWNER]);
+  await pinWindowWorkspace(page, TEAM_OWNER);
+  await page.route('**/api/hdw/api/folder/list?**', route => route.fulfill({
+    json: { code: 0, data: { folders: [{ id: 'atlas-folder', name: 'Atlas folder' }] } },
+  }));
+  await page.goto('/');
+  await ensureRailOpen(page);
+
+  const tree = page.getByTestId('entry-nav-directory-scroll');
+  const project = tree.getByText(TEAM_OWNER.workspaceName, { exact: true });
+  const label = tree.getByRole('button', { name: TEAM_OWNER.workspaceName, exact: true });
+  const folder = tree.getByText('Atlas folder', { exact: true });
+  await expect(label).toHaveAttribute('aria-expanded', 'false');
+  await project.hover();
+  await page.mouse.down();
+  await expect(label.locator('..')).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page).toHaveURL(new RegExp(`/team/${TEAM_OWNER.workspaceId}/?$`));
+  await expect(label.locator('..')).toHaveCSS('transform', 'none');
+  await expect(folder).toBeVisible();
+  await project.click();
+  await expect(label).toHaveAttribute('aria-expanded', 'false');
+  await expect(folder).toBeHidden();
+  await label.getByRole('button', { name: /expand/i }).click();
+  await expect(folder).toBeVisible();
+
+  await tree.getByRole('button', { name: 'New folder', exact: true }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText('New folder');
+  await tree.getByRole('button', { name: 'Delete', exact: true }).hover();
+  await expect(page.getByRole('tooltip')).toHaveText('Delete');
+
+  await folder.hover();
+  await page.mouse.down();
+  await expect(folder.locator('..')).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page).toHaveURL(new RegExp(`/team/${TEAM_OWNER.workspaceId}/folder/atlas-folder/?$`));
+  await expect(folder.locator('..')).toHaveCSS('transform', 'none');
+
+  const createProject = page.getByTestId('team-tree-section').getByRole('button', { name: 'Create project', exact: true });
+  await createProject.hover();
+  await page.mouse.down();
+  await expect(createProject).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page.getByRole('dialog', { name: 'Create project' })).toBeVisible();
 });
 
 test('[P1] short team lists do not overflow when the last row is hovered or selected', async ({ page }, testInfo) => {
@@ -272,6 +319,7 @@ test('[P1] short team lists do not overflow when the last row is hovered or sele
   const section = page.getByTestId('team-tree-section');
   const tree = section.locator('> div').filter({ has: page.getByText('Fit Team 4', { exact: true }) });
   const last = tree.getByText('Fit Team 4', { exact: true }).locator('..');
+  const folder = tree.getByText('Last folder', { exact: true });
   await expect(last).toBeVisible();
   const measurements = () => tree.evaluate(element => {
     const group = element.closest('.entry-nav-rail__group')!;
@@ -309,14 +357,13 @@ test('[P1] short team lists do not overflow when the last row is hovered or sele
   })).toBe(true);
   await last.click();
   await expect(last.locator('..')).toHaveClass(/isActiveRow/);
+  await expect(folder).toBeVisible();
   await fits();
   await last.focus();
   await fits();
   await last.hover();
-  await last.getByRole('button', { name: /expand/i }).click();
-  await expect(tree.getByText('Last folder', { exact: true })).toBeVisible();
   await fits();
-  await tree.getByText('Last folder', { exact: true }).click();
+  await folder.click();
   await fits();
   await page.setViewportSize({ width: 1100, height: 700 });
   await fits();
