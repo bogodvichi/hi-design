@@ -700,23 +700,27 @@ export function TeamTreeSection({
         ) : null}
         <h3 className={styles.sectionTitle}>{t('entry.navProjectSection')}</h3>
         {showSkeleton ? (
-          <div role="status" aria-live="polite">
+          <div className={styles.projectList} role="status" aria-live="polite">
             <SkeletonRow />
             <SkeletonRow />
             <SkeletonRow />
           </div>
-        ) : items.map((team) => (
-          <TeamNode
-            key={team.workspaceId}
-            team={team}
-            activeTeamId={activeTeamId}
-            activeFolderId={activeFolderId}
-            onRenameTeam={onRenameTeam}
-            onDeleteTeam={onDeleteTeam}
-            activeProjectDropId={activeProjectDropId}
-            getProjectDropProps={getProjectDropProps}
-          />
-        ))}
+        ) : items.length > 0 ? (
+          <div className={styles.projectList}>
+            {items.map((team) => (
+              <TeamNode
+                key={team.workspaceId}
+                team={team}
+                activeTeamId={activeTeamId}
+                activeFolderId={activeFolderId}
+                onRenameTeam={onRenameTeam}
+                onDeleteTeam={onDeleteTeam}
+                activeProjectDropId={activeProjectDropId}
+                getProjectDropProps={getProjectDropProps}
+              />
+            ))}
+          </div>
+        ) : null}
       </div>
       <div className={styles.footer}>
         <button
