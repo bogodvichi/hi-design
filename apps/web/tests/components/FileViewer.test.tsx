@@ -672,12 +672,13 @@ describe('FileViewer preview scale', () => {
     expect(css).toContain('.viewer-action');
   });
 
-  it('uses the shared circular loader for the initial preview loading state', () => {
+  it('keeps the initial preview background opaque while delaying the shared circular loader', () => {
     const css = readExpandedIndexCss();
+    const loadingSurface = css.match(/\.viewer-loading\s*\{[^}]+\}/)?.[0];
 
-    expect(css).toContain('.viewer-loading');
-    expect(css).toContain('.centered-loader');
-    expect(css).not.toContain('.viewer-loading-stage');
+    expect(loadingSurface).toContain('background: var(--bg)');
+    expect(loadingSurface).not.toContain('animation:');
+    expect(css).toMatch(/\.viewer-loading > \.centered-loader\s*\{[^}]*animation: od-fade-in/);
   });
 
   it('waits for exact Team authority before loading initial raw source', async () => {
