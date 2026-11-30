@@ -35,6 +35,7 @@ interface CommunityPublishResult {
 }
 
 interface UnifiedShareDialogProps {
+  portalHost?: HTMLElement | null;
   projectId: string;
   workspaceId: string;
   projectName: string;
@@ -74,6 +75,7 @@ function extractShareUrl(data: unknown, publicBase: string): string {
 }
 
 export function UnifiedShareDialog({
+  portalHost,
   projectId,
   workspaceId,
   projectName,
@@ -372,6 +374,7 @@ const footerActionDisabled =
 
   return createPortal(
    <Dialog
+     data-present-share-dialog={portalHost ? '' : undefined}
      onClose={onClose}
      closeOnEscape
      ariaLabel={t('share.dialogTitle', { name: projectName })}
@@ -483,6 +486,6 @@ const footerActionDisabled =
        ) : null}
      </DialogFooter>
    </Dialog>,
-    document.body,
+    portalHost ?? document.body,
   );
 }

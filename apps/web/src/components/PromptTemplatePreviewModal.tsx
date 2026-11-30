@@ -6,6 +6,7 @@ import type {
   PromptTemplateSummary,
 } from '../types';
 import { Icon } from './Icon';
+import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 
 interface Props {
   summary: PromptTemplateSummary;
@@ -86,21 +87,11 @@ export function PromptTemplatePreviewModal({ summary, onClose }: Props) {
       aria-modal="true"
     >
       <div data-dialog-surface="standard" className="prompt-template-modal">
-        <header data-dialog-part="header" className="prompt-template-modal-head">
-          <div className="prompt-template-modal-titles">
-            <h2 data-dialog-part="title">{summary.title}</h2>
-            <p data-dialog-part="description">{summary.summary}</p>
-          </div>
-          <button
-            data-dialog-part="close"
-            type="button"
-            className="ghost prompt-template-modal-close"
-            onClick={onClose}
-            aria-label={t('common.close')}
-          >
-            <Icon name="close" size={14} />
-          </button>
-        </header>
+        <PreviewHeader title={summary.title}>
+          {hasAsset ? <PreviewHeaderButton icon="maximize" label={fullscreenLabel} onClick={() => setLightboxOpen(true)} /> : null}
+          <PreviewHeaderButton icon="close" label={t('common.close')} onClick={onClose} />
+        </PreviewHeader>
+        <div className="prompt-template-modal-summary" data-dialog-part="description">{summary.summary}</div>
         <div className="prompt-template-modal-tags">
           <span className="prompt-template-category">{summary.category}</span>
           {(summary.tags ?? []).map((tag) => (
@@ -141,16 +132,6 @@ export function PromptTemplatePreviewModal({ summary, onClose }: Props) {
                   <img src={summary.previewImageUrl} alt={summary.title} loading="lazy" />
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="prompt-template-modal-asset-expand"
-                onClick={() => setLightboxOpen(true)}
-                aria-label={fullscreenLabel}
-                title={fullscreenLabel}
-              >
-                <Icon name="eye" size={14} />
-                <span>{fullscreenLabel}</span>
-              </button>
             </div>
           ) : null}
           <div className="prompt-template-modal-prompt">
@@ -191,6 +172,9 @@ export function PromptTemplatePreviewModal({ summary, onClose }: Props) {
         aria-modal="true"
         aria-label={fullscreenLabel}
       >
+        <PreviewHeader title={summary.title} className="prompt-template-lightbox-header">
+          <PreviewHeaderButton icon="minimize" label={closeFullscreenLabel} onClick={() => setLightboxOpen(false)} />
+        </PreviewHeader>
         {summary.previewVideoUrl ? (
           <video
             className="prompt-template-lightbox-media"
@@ -207,15 +191,6 @@ export function PromptTemplatePreviewModal({ summary, onClose }: Props) {
             alt={summary.title}
           />
         ) : null}
-        <button
-          type="button"
-          className="prompt-template-lightbox-close"
-          onClick={() => setLightboxOpen(false)}
-          aria-label={closeFullscreenLabel}
-          title={closeFullscreenLabel}
-        >
-          <Icon name="close" size={18} />
-        </button>
       </div>
     ) : null}
     </>

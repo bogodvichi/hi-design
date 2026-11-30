@@ -2417,6 +2417,7 @@ export async function fetchProjectPreviewDocument(
   projectId: string,
   name: string,
   signal?: AbortSignal,
+  workspaceContext?: WorkspaceCollabContext | null,
 ): Promise<(ProjectPreviewBaseScope & { documentUrl: string }) | null> {
   const params = new URLSearchParams({ file: name });
   const requestUrl =
@@ -2425,6 +2426,7 @@ export async function fetchProjectPreviewDocument(
     const response = await fetch(requestUrl, {
       cache: 'no-store',
       ...(signal ? { signal } : {}),
+      ...(workspaceContext ? { headers: workspaceProjectHeaders(workspaceContext) } : {}),
     });
     if (!response.ok) return null;
     const body = (await response.json()) as ProjectPreviewUrlResponse;

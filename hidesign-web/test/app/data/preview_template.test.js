@@ -6,6 +6,45 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 describe('test/app/data/preview_template.test.js', () => {
+  it('hands the page-list toggle to the embedding presentation toolbar', () => {
+    const template = fs.readFileSync(path.join(__dirname, '../../../app/data/preview_template.html'), 'utf8');
+    const script = template.split('/* PREVIEW_NAV_SCRIPT_START */')[1].split('/* PREVIEW_NAV_SCRIPT_END */')[0];
+    const messages = [];
+    const handlers = new Map();
+    const parent = { postMessage: message => messages.push(message) };
+    const elements = Object.fromEntries(['sidebar', 'fabBtn', 'collapseBtn', 'sidebarList'].map(id => {
+      const classes = new Set();
+      return [id, {
+        classes,
+        classList: { toggle: (name, active) => active ? classes.add(name) : classes.delete(name) },
+        addEventListener() {},
+        querySelector: () => ({}),
+      }];
+    }));
+    const context = {
+      URL,
+      location: { href: 'https://example.test/preview' },
+      document: { getElementById: id => elements[id], addEventListener() {} },
+      window: { parent, addEventListener: (type, handler) => handlers.set(type, handler) },
+    };
+    vm.runInNewContext(script, context);
+    context.mountPreviewNavigation([], { directory: [] }, () => {}, false);
+    assert(elements.sidebar.classes.has('expanded'));
+    assert(elements.fabBtn.classes.has('hidden'));
+    assert.strictEqual(elements.collapseBtn.hidden, false);
+
+    const send = (type, source = parent) => handlers.get('message')({ source, data: { type } });
+    send('od:preview-navigation-connect', {});
+    assert.strictEqual(messages.length, 0);
+    send('od:preview-navigation-connect');
+    assert.strictEqual(messages.at(-1).expanded, true);
+    assert.strictEqual(elements.collapseBtn.hidden, true);
+    send('od:preview-navigation-toggle');
+    assert.strictEqual(messages.at(-1).expanded, false);
+    assert(!elements.sidebar.classes.has('expanded'));
+    assert(elements.fabBtn.classes.has('hidden'));
+  });
+
   it('uses the same normalized display-name avatar color as the web app', () => {
     const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
     const template = fs.readFileSync(templatePath, 'utf8');
@@ -180,7 +219,7 @@ describe('test/app/data/preview_template.test.js', () => {
     const templatePath = path.join(__dirname, '../../../app/data/preview_template.html');
     const template = fs.readFileSync(templatePath, 'utf8');
 
-    assert.match(template, /window.addEventListener\('resize', function\(\) \{\s+scheduleCommentPinSync\(\)/);
+    assert(template.includes("window.addEventListener('resize', scheduleCommentPinSync);"));
     assert(template.includes("iframe.contentWindow.addEventListener('resize', scheduleCommentPinSync);"));
     assert(template.includes('new ResizeObserver(scheduleCommentPinSync)'));
     assert(template.includes('syncCommentPinPositions(doc, currentFilePath ? getCommentsForPage(currentFilePath) : []);'));

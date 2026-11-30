@@ -1546,6 +1546,9 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      navigate({ kind: 'home', view: 'onboarding' }, { replace: true });
      return 'blocked' as const;
    }
+   if (config.mode === 'daemon' && !config.agentId && agentsLoading) {
+     return 'blocked' as const;
+   }
    // HiDesign Cloud pre-run balance gate: hard blocks (empty wallet or
    // signed out) and the soft low-balance reminder both fire BEFORE the
    // project is created, so the dialog appears right here on the home page
@@ -1829,6 +1832,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      onProviderModelsCacheChange={activeSetProviderModelsCache}
      daemonLive={daemonLive}
      onExecutionSelectionChange={onExecutionSelectionChange}
+     agentsLoading={agentsLoading}
      onModeChange={onModeChange}
      onAgentChange={onAgentChange}
      onAgentModelChange={onAgentModelChange}

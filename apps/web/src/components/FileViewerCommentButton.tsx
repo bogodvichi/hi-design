@@ -27,7 +27,7 @@ export const FileViewerCommentButton = forwardRef<HTMLButtonElement, FileViewerC
         aria-expanded={active}
         data-tooltip={actionLabel}
         data-tooltip-placement="bottom"
-        title={props['data-preview-overlay-button'] !== undefined ? actionLabel : undefined}
+        title={props.title ?? (props['data-preview-overlay-button'] !== undefined ? actionLabel : undefined)}
         onClick={(event) => {
           event.stopPropagation();
           onClick?.(event);

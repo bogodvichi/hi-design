@@ -4876,6 +4876,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'fileViewer.presentFromCurrentSlide': string;
   'fileViewer.presenterMode': string;
   'fileViewer.exitPresentation': string;
+  'fileViewer.pageList': string;
+  'fileViewer.expandPageMenu': string;
+  'fileViewer.collapsePageMenu': string;
   'fileViewer.shareLabel': string;
   'fileViewer.shareMenuShareLink': string;
   'fileViewer.shareMenuPublishOnline': string;

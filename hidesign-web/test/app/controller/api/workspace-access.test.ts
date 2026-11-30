@@ -111,7 +111,9 @@ function reviewController(verifyReviewPassword = async (_username: string, _pass
       throw new Error(id);
     },
   });
-  return new controllerModule.exports();
+  const controller = new controllerModule.exports();
+  controller.reviewAvatar = async (username?: string) => username === 'alice' ? '/hdw/api/community/avatar/alice' : null;
+  return controller;
 }
 
 test('in-page account login exchanges verified credentials for a scoped review cookie', async () => {
@@ -199,6 +201,7 @@ test('signing in preserves same-browser guest edit rights and the original autho
   await controller.review();
   assert.equal(ctx.body.actor.id, 'alice');
   assert.equal(ctx.body.actor.isGuest, false);
+  assert.equal(ctx.body.actor.avatarUrl, '/hdw/api/community/avatar/alice');
   assert.equal(ctx.body.comments[0].authoredByViewer, true);
   assert.equal(ctx.body.comments[0].canChangeStatus, false);
   assert.equal(ctx.body.comments[0].displayName, 'Original guest');

@@ -10,6 +10,8 @@ const { URL } = require('node:url');
 const { WORKSPACE_OVERVIEW_SHARE_TARGET, workspaceOverviewPreparedHtmlPath } = require('../../../../packages/contracts/src/api/workspace-overview.ts');
 const { viewWorkspaceOverviewShare, serveWorkspaceOverviewShareFile } = require('../../utils/workspace-overview.ts');
 
+const { readPreviewTemplate } = require('../../utils/preview-template.ts');
+
 const Controller = require('egg').Controller;
 
 const SHARE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -322,11 +324,12 @@ class ShareLinkController extends Controller {
     return template.replace(marker, () => value);
   }
 
-  async _livePreview({ files, comments = [], overview }) {
-    let html = await fs.readFile(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'), 'utf8');
+  async _livePreview({ files, comments = [], overview, title = '' }) {
+    let html = await readPreviewTemplate(path.join(this.app.baseDir, 'app', 'data', 'preview_template.html'));
     html = this._replaceTemplateMarker(html, /\/\*LIVE_REVIEW\*\/false/, 'true');
     html = this._replaceTemplateMarker(html, /\/\*COMMENTS_DATA\*\/\[\]/, '/*COMMENTS_DATA*/' + scriptJson(comments));
     html = this._replaceTemplateMarker(html, /\/\*HTML_FILES_DATA\*\/\[\]/, '/*HTML_FILES_DATA*/' + scriptJson(files));
+    html = this._replaceTemplateMarker(html, /\/\*PREVIEW_TITLE\*\/''/, '/*PREVIEW_TITLE*/' + scriptJson(title));
     return overview
       ? this._replaceTemplateMarker(html, /\/\*OVERVIEW_DATA\*\/null/, '/*OVERVIEW_DATA*/' + scriptJson(overview))
       : html;
@@ -545,7 +548,7 @@ class ShareLinkController extends Controller {
 
       // 5. Load preview_template.html and inject HTML_FILES data.
       const templatePath = path.join(this.app.baseDir, 'app', 'data', 'preview_template.html');
-      let template = (await fs.readFile(templatePath, 'utf-8')).toString();
+      let template = await readPreviewTemplate(templatePath);
       // Escape all < and > in the JSON as \u003c / \u003e so that HTML
       // tags inside the embedded content (opening <script>, closing
       // </script>, <!-- comments, etc.) cannot break out of the
@@ -663,7 +666,7 @@ class ShareLinkController extends Controller {
       const data = await blobStore.readBlob(row.html_digest);
       let sourceHtml = data.toString('utf-8');
       const preview = readPreviewData(sourceHtml);
-      if (preview) sourceHtml = await this._livePreview(preview);
+      if (preview) sourceHtml = await this._livePreview({ ...preview, title: row.display_name || '' });
       sourceHtml = sourceHtml.replace(/(\/blobs\/[0-9a-f]{64})(?![0-9a-f])/g, '$1?share_token=' + encodeURIComponent(token));
       const memberIds = this._commentMemberIds(sourceHtml);
       const avatars = await this._memberAvatarMap(k, row.workspace_id, memberIds);

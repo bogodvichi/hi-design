@@ -16,7 +16,6 @@ import {
 } from '../../src/runtime/new-tab-comments';
 import { buildNewTabCommentsPreviewDocumentV2 } from '../../src/runtime/new-tab-comments-wrapper';
 import { avatarColorForDisplayName } from '../../src/utils/avatarColor';
-import { PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
 
 const FILE_PATH = 'pages/review.html';
 const OTHER_FILE_PATH = 'pages/other.html';
@@ -749,8 +748,8 @@ describe('new-tab comments wrapper', () => {
     );
 
     expect(wrapper).toContain('sandbox="allow-scripts"');
-    expect(wrapper).toContain(PREVIEW_OVERLAY_BUTTON_CSS);
-    expect(wrapper).toContain('id="comments-toggle" data-preview-overlay-button=""');
+    expect(wrapper).toContain('<header data-preview-header>');
+    expect(wrapper).toContain('id="comments-toggle" type="button"');
     expect(wrapper).not.toContain('allow-same-origin');
     expect(wrapper).toContain('data-od-new-tab-comments');
     expect(wrapper).toContain('"token":"token-1"');
@@ -791,9 +790,9 @@ describe('new-tab comments wrapper', () => {
       scriptEnd,
     ))).not.toThrow();
 
-    const toolbarStart = wrapper.indexOf('<div class="toolbar" data-preview-overlay-toolbar="">');
+    const toolbarStart = wrapper.indexOf('<header data-preview-header>');
     expect(toolbarStart).toBeGreaterThan(-1);
-    const toolbar = wrapper.slice(toolbarStart, wrapper.indexOf('</div>', toolbarStart) + 6);
+    const toolbar = wrapper.slice(toolbarStart, wrapper.indexOf('</header>', toolbarStart) + 9);
     expect(toolbar).toContain('id="comments-toggle"');
     expect(toolbar).toContain('aria-controls="panel"');
     expect(toolbar).not.toContain('resolved-toggle');

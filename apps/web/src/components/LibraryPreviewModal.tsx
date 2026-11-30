@@ -42,6 +42,7 @@ import {
   primarySource,
 } from './LibraryAssetMeta';
 import styles from './LibraryPreviewModal.module.css';
+import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 
 interface Props {
   asset: LibraryAsset;
@@ -335,39 +336,14 @@ export function LibraryPreviewModal({
         aria-modal="true"
         aria-label={title}
       >
-        <header data-dialog-part="header" className={styles.head}>
-          <span
-            className={styles.kindBadge}
-            style={{ ['--kind-tint' as string]: kindTint(badgeKind(asset)) }}
-          >
+        <PreviewHeader title={title}>
+          <span className={styles.kindBadge} style={{ ['--kind-tint' as string]: kindTint(badgeKind(asset)) }}>
             <KindIcon kind={badgeKind(asset)} size={14} />
             {kindLabel(badgeKind(asset))}
           </span>
-          <span data-dialog-part="title" className={styles.headTitle} title={title}>
-            {title}
-          </span>
-          {src ? <span className={styles.headSource}>{SOURCE_LABELS[src]}</span> : null}
-          <button
-            data-dialog-part="close"
-            type="button"
-            className={styles.closeBtn}
-            onClick={onClose}
-            aria-label={t('feedback.closePreview')}
-          >
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              aria-hidden
-            >
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </header>
+          {src ? <span className={styles.headerSource}>{SOURCE_LABELS[src]}</span> : null}
+          <PreviewHeaderButton icon="close" label={t('feedback.closePreview')} onClick={onClose} />
+        </PreviewHeader>
 
         <div data-dialog-part="body" className={styles.stage}>
           {hasPrev ? (

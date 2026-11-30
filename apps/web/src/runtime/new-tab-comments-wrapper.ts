@@ -1,4 +1,4 @@
-import { buildNativeScrollbarsScript, PREVIEW_OVERLAY_BUTTON_CSS } from '@open-design/components';
+import { buildNativeScrollbarsScript } from '@open-design/components';
 import { REMIX_ICON_PATHS } from '../components/remix-icon-paths';
 import {
   COMMENT_APPEARANCE_CSS,
@@ -6,6 +6,7 @@ import {
   COMMENT_POPOVER_MAX_HEIGHT_RATIO,
 } from './comment-appearance';
 import type { NewTabCommentWrapperOptions } from './new-tab-comments';
+import { PREVIEW_DOCUMENT_FULLSCREEN_SCRIPT, previewDocumentHeader, previewDocumentHeaderStyles } from './preview-document-header';
 
 function escapeHtmlAttribute(value: string): string {
   return value
@@ -34,6 +35,11 @@ export function buildNewTabCommentsPreviewDocumentV2(
   const parsedAvatarUrl = avatarUrl && typeof window !== 'undefined'
     ? URL.parse(avatarUrl, window.location.href)
     : null;
+  const commentsToggle = `<button id="comments-toggle" type="button" aria-pressed="false" aria-expanded="false" aria-controls="panel">
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="${REMIX_ICON_PATHS['question-answer-line']}" /></svg>
+    <span id="comments-count" aria-hidden="true" hidden></span>
+  </button>`;
+  const origin = typeof window === 'undefined' ? '' : window.location?.origin ?? '';
   const config = safeJson({
     token: options.token,
     channelName: options.channelName,
@@ -44,6 +50,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       authorAvatarUrl: parsedAvatarUrl?.href ?? avatarUrl,
     },
     labels: options.labels,
+    parentToolbar: options.parentToolbar ?? false,
   });
   return `<!doctype html>
 <html lang="en">
@@ -82,12 +89,12 @@ export function buildNewTabCommentsPreviewDocumentV2(
     * { box-sizing:border-box; }
     html,body { margin:0; width:100%; height:100%; overflow:hidden; color:var(--text); font:13px/1.45 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; background:#f5f4f2; }
     button,textarea { font:inherit; color:inherit; }
-    .app { position:relative; display:flex; width:100%; height:100%; overflow:hidden; }
+    body { display:flex; flex-direction:column; }
+    .app { position:relative; display:flex; flex:1; width:100%; min-height:0; overflow:hidden; }
     .stage { position:relative; flex:1 1 auto; min-width:0; height:100%; overflow:hidden; }
     iframe { display:block; width:100%; height:100%; border:0; background:#fff; }
-    .toolbar { z-index:45; }
-    #comments-toggle { display:inline-flex; min-width:40px; height:40px; align-items:center; justify-content:center; gap:6px; padding:0 8px; border-radius:20px; font-size:12px; line-height:1; cursor:pointer; }
-    #comments-toggle svg { display:block; width:20px; height:20px; flex-shrink:0; }
+    #comments-toggle { font-size:12px; line-height:1; }
+    #comments-toggle svg { display:block; width:16px; height:16px; flex-shrink:0; }
     #comments-count { font-variant-numeric:tabular-nums; }
     .panel { --comment-panel-inset:12px; position:relative; z-index:25; flex:0 0 min(320px,34vw); min-width:0; height:100%; overflow:hidden; border-left:1px solid var(--content-divider); border-radius:0; background:var(--bg); box-shadow:none; }
     .panel:not([hidden]) { display:flex; flex-direction:column; }
@@ -221,25 +228,20 @@ export function buildNewTabCommentsPreviewDocumentV2(
     .comment-popover button > svg { display:block; flex:0 0 auto; }
     .comment-popover-reply-send > svg { width:14px; height:14px; }
     @media (max-width:720px) {
-      .panel { position:absolute; top:calc(env(safe-area-inset-top, 0px) + var(--od-preview-overlay-top) + 40px + var(--od-preview-overlay-gap)); right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; border-top:1px solid var(--content-divider); }
+      .panel { position:absolute; top:0; right:0; bottom:0; width:min(320px,calc(100vw - 24px)); height:auto; flex-basis:auto; border-top:1px solid var(--content-divider); }
     }
     ${COMMENT_APPEARANCE_CSS}
-    ${PREVIEW_OVERLAY_BUTTON_CSS}
+    ${options.parentToolbar ? '' : previewDocumentHeaderStyles(`${origin}/`)}
   </style>
   <script data-od-preview-scrollbars>${buildNativeScrollbarsScript()}</script>
 </head>
 <body>
+  ${options.parentToolbar ? `<div hidden>${commentsToggle}</div>` : previewDocumentHeader(safeTitle, commentsToggle)}
   <main class="app" id="app" data-comments-open="false">
     <section class="stage" id="stage" aria-label="${safeTitle}">
       <iframe id="preview" title="${safeTitle}" sandbox="${sandbox}" srcdoc="${escapeHtmlAttribute(doc)}"></iframe>
       <div class="hover-box" id="hover-box"><div class="hover-label" id="hover-label"></div></div>
       <div class="pins" id="pins" hidden></div>
-      <div class="toolbar" data-preview-overlay-toolbar="">
-        <button id="comments-toggle" data-preview-overlay-button="" type="button" aria-pressed="false" aria-expanded="false" aria-controls="panel">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="${REMIX_ICON_PATHS['question-answer-line']}" /></svg>
-          <span id="comments-count" aria-hidden="true" hidden></span>
-        </button>
-      </div>
       <section class="comment-popover comment-popover-composer" id="comment-popover" role="dialog" aria-modal="false" hidden>
         <div class="comment-popover-titlebar">
           <button class="comment-popover-drag-handle" id="comment-popover-drag" type="button"><span aria-hidden="true"></span></button>
@@ -281,10 +283,14 @@ export function buildNewTabCommentsPreviewDocumentV2(
       <div class="comment-selection" id="comment-selection" hidden></div>
     </aside>
   </main>
+  ${options.parentToolbar ? '' : PREVIEW_DOCUMENT_FULLSCREEN_SCRIPT}
   <script data-od-new-tab-comments>
   (function(){
     "use strict";
     var CONFIG = ${config};
+    // about:srcdoc has an opaque URL origin even when the wrapper inherits
+    // its host's security origin and can join its BroadcastChannel.
+    var sessionOrigin = window.origin;
     var app = document.getElementById("app");
     var stage = document.getElementById("stage");
     var frame = document.getElementById("preview");
@@ -469,7 +475,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
       message.type = type;
       message.token = CONFIG.token;
       message.channel = CONFIG.channelName;
-      message.origin = location.origin;
+      message.origin = sessionOrigin;
       try { channel.postMessage(message); } catch (_) {}
     }
     function requestId() {
@@ -1349,6 +1355,9 @@ export function buildNewTabCommentsPreviewDocumentV2(
       toggle.title = commentMode ? CONFIG.labels.closeComments : CONFIG.labels.openComments;
       countEl.textContent = count > 0 ? String(count) : "";
       countEl.hidden = count === 0;
+      if (CONFIG.parentToolbar) {
+        window.parent.postMessage({ type: "od:preview-comments-state", open: commentMode, count: count }, sessionOrigin);
+      }
       panelTitle.textContent = CONFIG.labels.comments;
       panelTitleIcon.innerHTML = iconSvg("message");
       panelClose.innerHTML = iconSvg("close");
@@ -1561,7 +1570,7 @@ export function buildNewTabCommentsPreviewDocumentV2(
     }
     function handleChannelMessage(event) {
       var data = event.data;
-      if (!data || data.token !== CONFIG.token || data.channel !== CONFIG.channelName || data.origin !== location.origin) return;
+      if (!data || data.token !== CONFIG.token || data.channel !== CONFIG.channelName || data.origin !== sessionOrigin) return;
       if (data.type === "ready-ack") {
         connected = true;
         setStatus("", false);
@@ -1666,6 +1675,22 @@ export function buildNewTabCommentsPreviewDocumentV2(
       if (!connected) postHost("ready", {});
       setCommentsOpen(!commentMode);
     });
+    if (CONFIG.parentToolbar) {
+      window.addEventListener("message", function(event) {
+        if (event.source !== window.parent || event.origin !== sessionOrigin || !event.data) return;
+        if (event.data.type === "od:preview-comments-toggle") toggle.click();
+        if (event.data.type === "od:preview-navigation-connect" || event.data.type === "od:preview-navigation-toggle") {
+          frame.contentWindow.postMessage(event.data, "*");
+        }
+      });
+      window.addEventListener("message", function(event) {
+        if (event.source !== frame.contentWindow || event.data?.type !== "od:preview-navigation-state") return;
+        window.parent.postMessage(event.data, sessionOrigin);
+      });
+      frame.addEventListener("load", function() {
+        frame.contentWindow.postMessage({ type: "od:preview-navigation-connect" }, "*");
+      });
+    }
     searchInput.addEventListener("input", function() {
       searchQuery = searchInput.value;
       renderList();
