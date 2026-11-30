@@ -8,16 +8,8 @@ import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 // panel) and reuses TeamSpaceView.module.css so the surface stays
 // visually consistent across scope pages. Tabs: 模板 / Skill / MCP / 工具.
 
-import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 import { Modal } from './Modal';
 import { PreviewModal } from './PreviewModal';
 import { PublishDialog, type PublishProjectSelection } from './PublishDialog';
@@ -314,7 +306,7 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
     name: string;
     title: string;
   } | null>(null);
-  const confirmTitleId = useId();
+
   // Synchronous rapid-click guard: state writes are not synchronous, so a
   // burst of clicks before React re-renders all read the stale
   // `remixingName` and fire N duplicate POST /remix calls. The ref is
@@ -759,76 +751,29 @@ function ProjectsPanel({ refreshKey, onRefresh, username, isMyPublishes, publica
       ) : null}
       </div>
 
-      {confirmAction?.type === 'unpublish' ? (
+      {confirmAction ? (
         <Modal
           alert
-          title={t('squareScope.unpublishConfirmTitle')}
-          description={t('squareScope.unpublishConfirmDesc', { title: confirmAction.title })}
-          cancelLabel={t('squareScope.unpublishConfirmBack')}
-          confirmLabel={t('squareScope.unpublishConfirmAction')}
+          title={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmTitle'
+            : confirmAction.type === 'publish' ? 'squareScope.publishConfirmTitle' : 'squareScope.deleteConfirmTitle')}
+          description={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmDesc'
+            : confirmAction.type === 'publish' ? 'squareScope.publishConfirmDesc' : 'squareScope.deleteConfirmDesc',
+          { title: confirmAction.title })}
+          cancelLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmBack' : 'common.cancel')}
+          confirmLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmAction'
+            : confirmAction.type === 'publish' ? 'pluginCard.publish' : 'common.delete')}
           busy={busyName === confirmAction.name}
           onCancel={() => setConfirmAction(null)}
           onConfirm={async () => {
             try {
-              await unpublishPlugin(confirmAction.name);
+              if (confirmAction.type === 'unpublish') await unpublishPlugin(confirmAction.name);
+              else if (confirmAction.type === 'publish') await publishPlugin(confirmAction.name);
+              else await deletePlugin(confirmAction.name);
             } finally {
               setConfirmAction(null);
             }
           }}
         />
-      ) : confirmAction ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={() => setConfirmAction(null)}
-          closeOnEscape
-          ariaLabelledBy={confirmTitleId}
-        >
-          <DialogHeader>
-            <DialogTitle id={confirmTitleId}>
-              {confirmAction.type === 'publish'
-                ? t('squareScope.publishConfirmTitle')
-                : t('squareScope.deleteConfirmTitle')}
-            </DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription>
-              {confirmAction.type === 'publish'
-                ? t('squareScope.publishConfirmDesc', { title: confirmAction.title })
-                : t('squareScope.deleteConfirmDesc', { title: confirmAction.title })}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button
-              type="button"
-              onClick={() => setConfirmAction(null)}
-              disabled={busyName === confirmAction.name}
-            >
-              {t('common.cancel')}
-            </button>
-            <button
-              type="button"
-              className="primary"
-              disabled={busyName === confirmAction.name}
-              onClick={() => {
-                const action = confirmAction;
-                void (async () => {
-                  try {
-                    if (action.type === 'publish') await publishPlugin(action.name);
-                    else await deletePlugin(action.name);
-                  } finally {
-                    setConfirmAction(null);
-                  }
-                })();
-              }}
-            >
-              {busyName === confirmAction.name ? <Icon name="spinner" size={14} /> : null}
-              {confirmAction.type === 'publish'
-                ? t('pluginCard.publish')
-                : t('common.delete')}
-            </button>
-          </DialogFooter>
-        </Dialog>
       ) : null}
     </>
   );

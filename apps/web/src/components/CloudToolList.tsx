@@ -1,17 +1,9 @@
 import { sortCommunitySkills as sortCommunityResources, type CloudResourceWorkspaceContext, type CommunitySkillSort, type CommunityPublicationStatus } from '@open-design/contracts';
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { responseError, userFacingError } from '../utils/userFacingError';
 import { PageEmptyState } from './PageEmptyState';
-import { useCallback, useEffect, useId, useState } from 'react';
-import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
+import { useCallback, useEffect, useState } from 'react';
 import { Icon } from './Icon';
 import { PublicationStatusBadge } from './PublicationStatusBadge';
 import { CardActionMenu } from './CardActionMenu';
@@ -134,7 +126,7 @@ export function CloudToolList({
 }) {
   const t = useT();
   const { locale } = useI18n();
-  const titleId = useId();
+
   const [tools, setTools] = useState<CloudToolItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -325,62 +317,32 @@ export function CloudToolList({
   }
 
   const dialog = confirmAction ? (
-    <Dialog
-      className="modal-confirm"
-      role="alertdialog"
-      onClose={() => setConfirmAction(null)}
-      closeOnEscape
-      ariaLabelledBy={titleId}
-    >
-      <DialogHeader>
-        <DialogTitle id={titleId}>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishConfirmTitle' as any)
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmTitle' as any)
-              : t('personalScope.cloudToolDeleteConfirmTitle' as any)}
-        </DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription>
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublishResourceConfirmDesc', {
-                title: confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
-              })
-            : mode === 'square'
-              ? t('squareScope.deleteConfirmDesc' as any, {
-                  title:
-                    confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
-                })
-              : t('personalScope.cloudToolDeleteConfirmDesc' as any)}
-        </DialogDescription>
-      </DialogBody>
-      <DialogFooter className="row">
-        <button
-          type="button"
-          onClick={() => setConfirmAction(null)}
-          disabled={!!publicationBusyId || !!deletingId}
-        >
-          {t('common.cancel' as any)}
-        </button>
-        <button
-          type="button"
-          className={confirmAction.type === 'delete' ? undefined : 'primary'}
-          disabled={!!publicationBusyId || !!deletingId}
-          onClick={() => {
-            if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
-            else void handleDelete(confirmAction.item);
-          }}
-        >
-          {publicationBusyId || deletingId ? <Icon name="spinner" size={14} /> : null}
-          {confirmAction.type === 'unpublish'
-            ? t('squareScope.unpublish' as any)
-            : mode === 'square'
-              ? t('common.delete' as any)
-              : t('personalScope.cloudToolDelete' as any)}
-        </button>
-      </DialogFooter>
-    </Dialog>
+    <Modal
+      alert
+      title={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishConfirmTitle')
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmTitle')
+        : t('personalScope.cloudToolDeleteConfirmTitle')}
+      description={confirmAction.type === 'unpublish'
+      ? t('squareScope.unpublishResourceConfirmDesc', {
+          title: confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
+        })
+      : mode === 'square'
+        ? t('squareScope.deleteConfirmDesc', {
+            title:
+              confirmAction.item.name || confirmAction.item.label || confirmAction.item.url,
+          })
+        : t('personalScope.cloudToolDeleteConfirmDesc')}
+      cancelLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmBack' : 'common.cancel')}
+      confirmLabel={t(confirmAction.type === 'unpublish' ? 'squareScope.unpublishConfirmAction' : 'common.delete')}
+      busy={!!publicationBusyId || !!deletingId}
+      onCancel={() => setConfirmAction(null)}
+      onConfirm={() => {
+        if (confirmAction.type === 'unpublish') void handlePublication(confirmAction.item, 'unpublish');
+        else void handleDelete(confirmAction.item);
+      }}
+    />
   ) : null;
 
   return (
@@ -498,7 +460,7 @@ export function CloudToolList({
           );
         })}
       </div>
-      {typeof document !== 'undefined' && dialog ? createPortal(dialog, document.body) : dialog}
+      {dialog}
     </>
   );
 }

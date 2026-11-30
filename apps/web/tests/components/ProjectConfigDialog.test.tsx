@@ -891,9 +891,9 @@ describe('ProjectConfigDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消关联' }));
 
     const confirmDialog = await screen.findByTestId('unlink-irdms-confirm-dialog');
-    expect(confirmDialog.closest('[data-dialog-backdrop]')?.className).toContain('confirmBackdrop');
+    expect(confirmDialog).toHaveAttribute('open');
     expect(within(confirmDialog).getByText('取消关联 IRDMS 项目')).toBeTruthy();
-    const confirmButton = within(confirmDialog).getByRole('button', { name: '取消关联' });
+    const confirmButton = within(confirmDialog).getByRole('button', { name: '解除' });
     fireEvent.click(confirmButton);
 
     await waitFor(() => {
@@ -956,10 +956,10 @@ describe('ProjectConfigDialog', () => {
     await screen.findByText('IRDMS项目');
     fireEvent.click(screen.getByRole('button', { name: '取消关联' }));
     const confirmDialog = await screen.findByTestId('unlink-irdms-confirm-dialog');
-    fireEvent.click(within(confirmDialog).getByRole('button', { name: '取消关联' }));
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: '解除' }));
 
     expect(await within(confirmDialog).findByText('HDW 拒绝取消关联')).toBeTruthy();
-    expect(within(confirmDialog).getByRole('button', { name: '取消关联' })).not.toBeDisabled();
+    expect(within(confirmDialog).getByRole('button', { name: '解除' })).not.toBeDisabled();
     expect(onUnlinked).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });

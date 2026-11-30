@@ -70,7 +70,7 @@ it.each([
   expect((await card()).getByText('已发布')).toBeTruthy();
   fireEvent.click((await card()).getByRole('button', { name: '更多' }));
   fireEvent.click(screen.getByRole('menuitem', { name: '取消发布' }));
-  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '取消发布' }));
+  fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: '下架' }));
   expect(await screen.findByText('未发布')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /发布情况/ }));
   fireEvent.click(screen.getByRole('menuitemradio', { name: '未发布' }));

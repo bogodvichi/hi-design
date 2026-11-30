@@ -4,15 +4,8 @@ import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 // Folder view for the "/personal/folder/:folderId" route. Mirrors
 // TeamSpaceView's FolderView + FoldersPanel but operates on the local
 // SQLite folders table via `/api/folders` instead of the HDW proxy.
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { WorkspaceCollabContext, WorkspaceDirectoryItem } from '@open-design/contracts';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 import { navigate } from '../router';
 import { Modal } from './Modal';
 import { Icon } from './Icon';
@@ -278,7 +271,7 @@ const {
 const [renameFolderTarget, setRenameFolderTarget] = useState<PersonalFolderItem | null>(null);
 const [renameFolderInput, setRenameFolderInput] = useState('');
 const [renamingFolder, setRenamingFolder] = useState(false);
-const renameFolderTitleId = useId();
+
 
  const [controlsEl, setControlsEl] = useState<HTMLDivElement | null>(null);
 
@@ -754,48 +747,25 @@ const renameFolderTitleId = useId();
         />
       ) : null}
       {renameFolderTarget ? (
-        <Dialog
-          as="form"
-          className="modal-rename"
-          onClose={cancelFolderRename}
-          closeOnEscape
-          ariaLabelledBy={renameFolderTitleId}
-          onSubmit={(e) => {
-            e.preventDefault();
-            void commitFolderRename();
-          }}
+        <Modal
+          title={t('teamSpace.renameFolderTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          busy={renamingFolder}
+          confirmDisabled={!renameFolderInput.trim() || renameFolderInput.trim() === renameFolderTarget.folderName}
+          onCancel={cancelFolderRename}
+          onConfirm={commitFolderRename}
         >
-          <DialogHeader>
-            <DialogTitle id={renameFolderTitleId}>{t('designs.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <label data-dialog-field="">
-              {t('designs.renamePrompt', { name: renameFolderTarget.folderName })}
-              <input
-                type="text"
-                value={renameFolderInput}
-                autoFocus
-                onChange={(e) => setRenameFolderInput(e.target.value)}
-              />
-            </label>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={cancelFolderRename}>
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={
-                !renameFolderInput.trim() ||
-                renameFolderInput.trim() === renameFolderTarget.folderName ||
-                renamingFolder
-              }
-            >
-              {t('designs.renameSave')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          <label data-dialog-field="">
+            {t('teamSpace.newFolderNameLabel')}
+            <input
+              type="text"
+              value={renameFolderInput}
+              disabled={renamingFolder}
+              onChange={(event) => setRenameFolderInput(event.target.value)}
+            />
+          </label>
+        </Modal>
       ) : null}
       {moveFeedback}
       {projectDropFeedback}

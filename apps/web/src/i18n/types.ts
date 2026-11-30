@@ -190,6 +190,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'personPicker.placeholder': string;
   // Common
   'common.cancel': string;
+  'common.confirm': string;
+  'common.back': string;
   'chat.selectFromLibrary': string;
   'chat.importFigma': string;
   'chat.plus.group.files': string;
@@ -1667,6 +1669,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'teamSpace.subFolderCount': string;
  'teamSpace.newSubFolder': string;
  'teamSpace.newFolderNameLabel': string;
+ 'teamSpace.renameFolderTitle': string;
  'teamSpace.newFolderNamePlaceholder': string;
  'teamSpace.createFolderBtn': string;
  'teamSpace.deleteFolder': string;
@@ -5832,6 +5835,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
   'workspaceOverview.revokeShare': string;
+  'workspaceOverview.revokeShareAction': string;
   'workspaceOverview.revokeShareHint': string;
   'workspaceOverview.shareRevoked': string;
   'workspaceOverview.shareRevokeFailed': string;

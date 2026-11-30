@@ -446,9 +446,9 @@ describe('project library frontend', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Brief.md' }).closest('tr')?.dataset.depth).toBe('1'));
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select Research' }));
     fireEvent.click(within(screen.getByRole('toolbar', { name: '1 selected' })).getByRole('button', { name: 'Delete' }));
-    expect(screen.getByRole('dialog').textContent).toContain('Permanently delete');
-    expect(screen.getByRole('dialog').textContent).not.toContain('recycle bin');
-    fireEvent.click(dialog().getByRole('button', { name: 'Delete' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('Permanently delete');
+    expect(screen.getByRole('alertdialog').textContent).not.toContain('recycle bin');
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Research' })).toBeNull());
     expect(screen.queryByRole('button', { name: 'Brief.md' })).toBeNull();
     expect(readLibrarySession(JSON.stringify(['Ada', workspaceId]))).toEqual([]);

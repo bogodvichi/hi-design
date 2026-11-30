@@ -11,7 +11,6 @@
 // when a create/delete dispatches the `hdw:folders-updated` event.
 
 import { useState, useRef, useEffect, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { Button } from '@open-design/components';
 import type { WorkspaceDirectoryItem } from '@open-design/contracts';
 import { navigate } from '../router';
@@ -598,26 +597,16 @@ function TeamNode({
         </div>
       ) : null}
       {confirmDelete ? (
-        createPortal(
-          <div className={styles.confirmOverlay}>
-            <div className={styles.confirmDialog} onClick={(e) => e.stopPropagation()}>
-              <button type="button" className={styles.confirmClose} onClick={() => setConfirmDelete(false)} aria-label={t('common.close')}>
-                <Icon name="close" size={14} />
-              </button>
-              <h3 className={styles.confirmTitle}>{t('teamSpace.deleteConfirmTitle')}</h3>
-              <p className={styles.confirmMsg}>{t('teamSpace.deleteConfirmMsg')}</p>
-              <div className={styles.confirmActions}>
-                <button type="button" className={styles.confirmCancel} onClick={() => setConfirmDelete(false)}>
-                  {t('teamSpace.removeCancelBtn')}
-                </button>
-                <button type="button" className={styles.confirmOk} onClick={confirmDeleteTeam} disabled={deleting}>
-                  {t('teamSpace.removeConfirmBtn')}
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )
+        <Modal
+          alert
+          title={t('teamSpace.deleteConfirmTitle')}
+          description={t('teamSpace.deleteConfirmMsg')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          busy={deleting}
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={confirmDeleteTeam}
+        />
       ) : null}
       {confirmDeleteFolder ? (
         <Modal

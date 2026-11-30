@@ -445,7 +445,7 @@ describe('project overview frontend', () => {
     render(view());
     menu('Module 1 · Product design', 'Delete');
     expect(screen.getByRole('heading', { name: 'Delete' })).toBeTruthy();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     expect(screen.queryByRole('treeitem', { name: 'Module 1 · Product design' })).toBeNull();
     expect(screen.getByText('2 deliverable references')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
@@ -656,7 +656,7 @@ describe('project overview frontend', () => {
     expect(screen.getByRole('heading', { name: 'design-guidelines.md' })).toBeTruthy();
     menu('Project workspace', 'Remove reference');
     expect(screen.getByText(/source deliverable is preserved/i)).toBeTruthy();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Delete' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }));
     expect(screen.queryByRole('treeitem', { name: 'Project workspace' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'New reference' }));
     expect(fileChoices().getAllByRole('checkbox')).toHaveLength(10);

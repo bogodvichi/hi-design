@@ -90,7 +90,6 @@
 .sourceDetails { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .sourceDetails strong { color: var(--text); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
 .sourceDetails small { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
-.confirmText { margin: 0; font-size: 13px; line-height: 1.8; }
 .error { margin: 0; color: var(--red, #d74a49); font-size: 12px; }
 @media (hover: none) { .tree .more { opacity: 1; } }
 @media (max-width: 900px) { .workspace { grid-template-columns: 220px minmax(0, 1fr); } .previewHeader { padding-left: 16px; } .document { padding: 26px; } }

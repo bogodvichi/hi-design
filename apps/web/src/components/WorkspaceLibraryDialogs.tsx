@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, Input, Select, Textarea } from '@open-design/components';
@@ -357,12 +358,41 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
 
   const saveDisabled = busy || generating || (action.kind === 'upload' && (creatingFolder || (!files.length && !url.trim() && !pendingFolders.length))) || (action.kind === 'rename' && !name.trim()) || (action.kind === 'revision' && (!content.trim() || content.length > WORKSPACE_LIBRARY_REVISION_MAX_CHARS));
   if (action.kind === 'preview') return <LibraryMaterialPreview item={action.item} onClose={onClose} />;
+  if (action.kind === 'rename' || action.kind === 'delete') {
+    const deleting = action.kind === 'delete';
+    return (
+      <Modal
+        alert={deleting}
+        title={titleFor(action.kind, t)}
+        description={deleting ? t('workspaceLibrary.deleteHint', { count: selected.length }) : undefined}
+        cancelLabel={t('workspaceLibrary.cancel')}
+        confirmLabel={t(deleting ? 'workspaceLibrary.delete' : 'workspaceLibrary.save')}
+        busy={busy}
+        confirmDisabled={saveDisabled}
+        onCancel={onClose}
+        onConfirm={submit}
+      >
+        {action.kind === 'rename' ? (
+          <label className={styles.field}>
+            {t('workspaceLibrary.nameLabel')}
+            <Input
+              value={name}
+              disabled={busy}
+              maxLength={200 - workspaceLibraryFilenameParts(action.item).extension.length}
+              onChange={event => setName(event.target.value)}
+            />
+          </label>
+        ) : null}
+        {error ? <p className={styles.error} role="alert">{error}</p> : null}
+      </Modal>
+    );
+  }
   return <LibraryModal title={titleFor(action.kind, t)} onClose={busy ? () => {} : onClose} footer={<>
     <Button onClick={onClose} disabled={busy}>{t('workspaceLibrary.cancel')}</Button>
-    {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.addToTask')}</Button> : <Button variant="primary" disabled={saveDisabled} className={action.kind === 'delete' ? styles.danger : undefined} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'delete' ? 'workspaceLibrary.delete' : action.kind === 'upload' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
+    {action.kind === 'task' ? <Button variant="primary" disabled={busy || targetLoading || !taskId} onClick={() => void submit()}>{t('workspaceLibrary.addToTask')}</Button> : <Button variant="primary" disabled={saveDisabled} onClick={() => void submit()}>{busy ? <Icon name="spinner" size={16} /> : null}{t(action.kind === 'upload' ? 'workspaceLibrary.add' : 'workspaceLibrary.save')}</Button>}
   </>}>
     <div className={styles.form}>
-      {action.kind === 'rename' ? <label className={styles.field}>{t('workspaceLibrary.nameLabel')}<Input value={name} maxLength={200 - workspaceLibraryFilenameParts(action.item).extension.length} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !saveDisabled) { event.preventDefault(); void submit(); } }} /></label> : null}
+
       {action.kind === 'revision' ? <div className={styles.field}>
         <div className={styles.revisionTools}>
           <label htmlFor={revisionContentId}>{t('workspaceLibrary.revisionContent')}</label>
@@ -372,7 +402,7 @@ export function WorkspaceLibraryDialog({ action, items, ownerId, displayName, wo
         <span className={styles.revisionCount} aria-live="polite">{content.length} / {WORKSPACE_LIBRARY_REVISION_MAX_CHARS}</span>
       </div> : null}
       {action.kind === 'move' ? <label className={styles.field}>{t('workspaceLibrary.uploadLocation')}<Select value={destination} onChange={event => setDestination(event.target.value)}><option value="">{t('workspaceLibrary.root')}</option><FolderOptions items={items} excluded={excluded} /></Select></label> : null}
-      {action.kind === 'delete' ? <p className={styles.hint}>{t('workspaceLibrary.deleteHint', { count: selected.length })}</p> : null}
+
       {action.kind === 'upload' ? <>
         <WorkspaceLibraryLocationPicker items={folderItems} value={destination} disabled={busy} onChange={setDestination} onCreate={createFolder} onEditingChange={setCreatingFolder} />
         <fieldset disabled={busy} className={styles.uploadFields}>
