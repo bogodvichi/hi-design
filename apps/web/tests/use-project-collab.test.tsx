@@ -350,4 +350,53 @@ describe('useProjectCollab', () => {
     expect(result.current.viewerOnly).toBe(true);
     expect(calls.some((call) => call.method === 'POST' && call.pathname.endsWith('/collab/pull'))).toBe(false);
   });
+
+  it('runs one owner open-sync for an already materialized shared project', async () => {
+    let pullCalls = 0;
+    const owner = makeContext({ role: 'member', workspaceMemberId: 'wm-owner' });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const pathname = new URL(String(input), 'http://d.local').pathname;
+      const jsonResponse = (body: unknown) =>
+        ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
+      if (pathname.endsWith('/workspace/context')) return jsonResponse({ context: owner });
+      if (pathname.endsWith('/presence/heartbeat')) {
+        return jsonResponse({ present: [{ memberId: 'wm-owner' }] });
+      }
+      if (pathname.endsWith('/collab/pull')) {
+        pullCalls += 1;
+        return jsonResponse({ ok: true, version: 2 });
+      }
+      if (pathname.endsWith('/collab/status')) {
+        return jsonResponse({
+          publishedVersion: 2,
+          materializedVersion: 2,
+          syncState: 'synced',
+          ownerMemberId: 'wm-owner',
+        });
+      }
+      return jsonResponse({ ok: true });
+    }) as typeof fetch;
+    const { result } = renderHook(() =>
+      useProjectCollab('p1', {
+        fetch: fetchImpl,
+        statusPollMs: 1_000,
+        workspaceContext: owner,
+        repositoryProject: true,
+      }),
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.isOwner).toBe(true);
+    expect(result.current.viewerOnly).toBe(false);
+    expect(pullCalls).toBe(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(pullCalls).toBe(1);
+  });
 });

@@ -714,9 +714,7 @@ describe('server.ts wiring (source boundary)', () => {
     expect(probeBody).toContain(
       'proactiveTeamProjectMaterializedVersion(target)',
     );
-    expect(probeBody).toContain('fs.promises.lstat(projectDir)');
-    expect(probeBody).toContain('entry.isDirectory()');
-    expect(probeBody).toContain('!entry.isSymbolicLink()');
+    expect(probeBody).toContain('hasProjectContent(projectDir).catch(() => false)');
     expect(probeBody).not.toContain('readProjectManifest');
   });
 });

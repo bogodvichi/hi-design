@@ -46,6 +46,7 @@ export type WorkspaceResourceMutationCapability =
   | 'duplicate'
   | 'duplicateProject'
   | 'writeFiles'
+  | 'updateConversation'
   | 'comment';
 
 export type WorkspaceRequestAuthorityResult =

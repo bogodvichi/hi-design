@@ -45,6 +45,7 @@ import {
   promoteAuthorizedTeamProjectStage,
   type PromoteAuthorizedTeamProjectStageInput,
 } from '../collab/team-mirror-promotion.js';
+import { hasProjectContent } from '../collab/project-content-probe.js';
 import { isUnmaterializedSharedPlaceholder } from '../collab/shared-project-placeholder.js';
 import {
   isRetractedHubResourceError,
@@ -1030,7 +1031,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
  }
 
   interface PreparedPulledProjectRegistration {
-    existing: { name?: string | null } | null;
+    existing: { name?: string | null; metadata?: unknown } | null;
     fallbackName: string;
     manifest: PulledProjectManifest | null;
     runtime: ReturnType<typeof validateTaskRuntimeArchiveDeclaration> | null;
@@ -1073,6 +1074,48 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     };
   }
 
+  function pulledGitBranchSelection(
+    metadata?: ProjectMetadata | null,
+  ): { repositoryUrl: string; branch: string } | null {
+    const selection = metadata?.defaultGitBranch;
+    const repositoryUrl = selection?.repositoryUrl?.trim() ?? '';
+    const branch = selection?.branch?.trim() ?? '';
+    return repositoryUrl && branch ? { repositoryUrl, branch } : null;
+  }
+
+  function preservePulledProjectGitBranch(
+    previousMetadata: ProjectMetadata | undefined,
+    pulledMetadata: ProjectMetadata,
+  ): ProjectMetadata {
+    const previousSelection = pulledGitBranchSelection(previousMetadata);
+    if (!previousSelection) return pulledMetadata;
+    // The bound task branch is immutable after Git workspace activation. A
+    // catalog payload can lag that local binding, especially after a fresh
+    // daemon has no matching repository option yet.
+    return { ...pulledMetadata, defaultGitBranch: previousSelection };
+  }
+
+  function preserveGitBranchOnly(
+    metadata: ProjectMetadata | undefined,
+  ): ProjectMetadata | undefined {
+    const selection = pulledGitBranchSelection(metadata);
+    if (!selection) return undefined;
+    return { defaultGitBranch: selection } as ProjectMetadata;
+  }
+
+  /**
+   * Only the task owner owns the Git worktree baseline. Other members pull
+   * HDW content as-is; rebuilding their local task directory from Git would
+   * clobber the cloud-authoritative artifacts.
+   */
+  async function settlePulledProjectGitForOwner(
+    projectId: string,
+    scope: TeamMirrorPullScope | null,
+  ): Promise<void> {
+    if (!scope || scope.ownerMemberId !== scope.viewerMemberId) return;
+    await deps.settlePulledProjectGitWorktree?.(projectId);
+  }
+
   /**
    * Register/refresh the local project record for a just-pulled shared
    * project. This function is deliberately synchronous: a scoped caller does
@@ -1088,19 +1131,23 @@ const readManifest = deps.readManifest ?? readProjectManifest;
   ): boolean {
     if (!prepared || !projectStore) return false;
     const { existing, fallbackName, manifest, runtime, now, projectId } = prepared;
+    const previousMetadata = existing?.metadata as ProjectMetadata | undefined;
     const metadata = runtime ? {
       ...teamProject?.metadata,
       kind: teamProject?.metadata?.kind ?? 'prototype',
       runtimeDependencies: runtime.dependencies,
       ...(runtime.applicationPreviewVersion === 1 ? { applicationPreviewVersion: 1 as const } : {}),
     } : teamProject?.metadata;
+    const preservedMetadata = metadata
+      ? preservePulledProjectGitBranch(previousMetadata, metadata)
+      : preserveGitBranchOnly(previousMetadata);
    const input = {
      id: projectId,
      ...(teamProject?.resourceId ? { resourceHubResourceId: teamProject.resourceId } : {}),
      name: cleanPulledProjectName(teamProject?.name) ?? fallbackName,
      skillId: teamProject?.skillId ?? manifest?.skillId ?? null,
      designSystemId: teamProject?.designSystemId ?? manifest?.designSystemId ?? null,
-     ...(metadata ? { metadata } : {}),
+     ...(preservedMetadata ? { metadata: preservedMetadata } : {}),
      createdAt: typeof teamProject?.createdAt === 'number'
        ? teamProject.createdAt
        : typeof manifest?.createdAt === 'number'
@@ -1188,6 +1235,36 @@ const readManifest = deps.readManifest ?? readProjectManifest;
       updatedAt: now,
     }, scope);
     return true;
+  }
+
+  /**
+   * Reopen heal: a local row can survive an interrupted or manually deleted
+   * content pull. Treat a contentless managed mirror as unmaterialized again
+   * so opening it starts the same foreground pull as a fresh placeholder.
+   */
+  async function ensureReopenableSharedProjectPlaceholder(
+    projectId: string,
+  ): Promise<void> {
+    if (!projectStore?.get || !projectStore.has(projectId)) return;
+    const project = projectStore.get(projectId);
+    if (!project || isUnmaterializedSharedPlaceholder(project)) return;
+    if (!resolveProjectDir) return;
+
+    let hasContent: boolean;
+    try {
+      hasContent = await hasProjectContent(await resolveProjectDir(projectId));
+    } catch (error) {
+      // Unknown local state must fail closed: do not invent a placeholder or
+      // trigger a pull that could overwrite a directory we cannot inspect.
+      console.warn('[od] failed to inspect project content before reopen pull:', {
+        projectId,
+        ...errorLogFields(error),
+      });
+      return;
+    }
+    if (hasContent) return;
+
+    markSharedProjectPlaceholder?.(projectId, true);
   }
 
   /**
@@ -1878,7 +1955,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
             });
             reportAuthorizedPullTiming('promotion-done', 'pulled');
             localRecordChanged = result.localRecordChanged;
-            await deps.settlePulledProjectGitWorktree?.(projectId);
+            await settlePulledProjectGitForOwner(projectId, scope);
           } catch (error) {
             if (promotionStarted) {
               reportAuthorizedPullTiming('promotion-done', 'failed');
@@ -2156,9 +2233,10 @@ const readManifest = deps.readManifest ?? readProjectManifest;
         }
       }
       try {
-        await deps.settlePulledProjectGitWorktree?.(projectId);
+        await settlePulledProjectGitForOwner(projectId, scope);
       } catch (error) {
         console.warn('[od] failed to settle pulled project git worktree:', error);
+        return complete({ status: 'register_failed' });
       }
       // The pull already materialized new bytes on disk at this point —
       // notify now rather than relying on the project's chokidar watcher,
@@ -2381,6 +2459,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     }
     let awaitingFirstMaterialization: boolean;
     try {
+      await ensureReopenableSharedProjectPlaceholder(projectId);
       awaitingFirstMaterialization = ensureTeamBoundSharedProjectPlaceholder(
         projectId,
         scope,
@@ -2519,6 +2598,7 @@ const readManifest = deps.readManifest ?? readProjectManifest;
     // polls /collab/status on open, so this fires before the conversations/events
     // retry storm builds up.
     if (ownerMemberId) {
+      await ensureReopenableSharedProjectPlaceholder(projectId);
       ensureSharedProjectPlaceholder(projectId);
     }
     // Whether this daemon's only local record for the project is still an

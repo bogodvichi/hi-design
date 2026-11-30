@@ -599,12 +599,14 @@ import {
   createBatchArchiveStream,
   createProjectFolder,
   decodeMultipartFilename,
+  activatePendingProjectGitWorktree,
   deleteProjectFile,
   assertSandboxProjectRootAvailable,
   deleteProjectFolder,
   detectEntryFile,
   ensureProject,
   ensureProjectSubdir,
+  hasGitWorktreeMetadata,
   isRunTouchedProjectFile,
   isSafeId,
   listFiles,
@@ -915,6 +917,7 @@ import {
 } from './collab/shared-project-placeholder.js';
 import { recoverPersistedTeamShareOwnership } from './collab/persisted-team-share.js';
 import { resolveProjectShareDir } from './collab/project-share-dir.js';
+import { hasProjectContent } from './collab/project-content-probe.js';
 import { createTeamProjectsLister } from './collab/team-projects.js';
 import {
   createTeamResourceShareService,
@@ -5053,13 +5056,26 @@ export async function startServer({
     resolvePullDir: (projectId) => resolveProjectDir(PROJECTS_DIR, projectId),
     settlePulledProjectGitWorktree: async (projectId) => {
       const project = getProject(db, projectId);
-      if (!project || !usesProjectGitWorktree(project.metadata)) return;
+      if (!project || !hasGitWorktreeMetadata(project.metadata)) return;
+      // A pull must rebuild `.git` even while a fresh branch selection is
+      // still pending. Persist the activated state only after preparation
+      // succeeds so a failed attachment keeps the pull marked failed.
+      const settledMetadata = activatePendingProjectGitWorktree(
+        project.metadata,
+      );
       await settlePulledProjectGitWorktree({
-        metadata: project.metadata,
+        metadata: settledMetadata,
         projectId,
         projectsRoot: PROJECTS_DIR,
         dataDir: RUNTIME_DATA_DIR,
       });
+      if (settledMetadata !== project.metadata) {
+        // Activation is part of the pull sync, not a user content change.
+        updateProject(db, projectId, {
+          metadata: settledMetadata,
+          updatedAt: SYNC_KEEPS_UPDATED_AT,
+        });
+      }
     },
     readMaterializedVersion: (projectId, scope) => {
       const authorized = getTeamProjectMaterialization(
@@ -5362,12 +5378,7 @@ export async function startServer({
         project,
         resolveProjectDir,
       );
-      const entry = await fs.promises.lstat(projectDir).catch(() => null);
-      return Boolean(
-        entry &&
-        entry.isDirectory() &&
-        !entry.isSymbolicLink(),
-      );
+      return await hasProjectContent(projectDir).catch(() => false);
     },
     materializedVersion: proactiveTeamProjectMaterializedVersion,
     // The resource is owner-scoped; the same captured team/owner principal is

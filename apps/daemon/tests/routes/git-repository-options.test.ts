@@ -11,9 +11,14 @@ vi.mock('../../src/http/hdw.js', () => ({
   fetchSharedSpaceInfo: vi.fn(async () => null),
 }));
 
-import { closeDatabase, openDatabase } from '../../src/db.js';
+import {
+  closeDatabase,
+  openDatabase,
+} from '../../src/db.js';
 import { getSharedSpaceTeamId } from '../../src/ids.js';
-import { registerSharedGitRepositoryRoutes } from '../../src/routes/git-repository-options.js';
+import {
+  registerSharedGitRepositoryRoutes,
+} from '../../src/routes/git-repository-options.js';
 
 function makeApp(dataDir: string, db: ReturnType<typeof openDatabase>) {
   const app = express();

@@ -2327,6 +2327,7 @@ export function ProjectView({
     workspaceContext: projectRunWorkspaceContext,
     workspaceContextLoading: projectWorkspaceScopeState.loading,
     initialMaterializationPending,
+    repositoryProject: Boolean(project?.metadata?.defaultGitBranch),
     presenceFilePath: project?.metadata?.entryFile ?? null,
   });
   // A Team-bound placeholder is safe to render and comment around, but its
