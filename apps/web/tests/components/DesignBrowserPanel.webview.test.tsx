@@ -115,6 +115,10 @@ describe('DesignBrowserPanel <webview> navigation', () => {
     expect(screen.queryByRole('button', { name: 'Edit live DOM' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Mark' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Comment' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'AI edit' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'In-place editing' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Inspiration' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Save Page Brief' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Screenshot' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Browser menu' }));
@@ -125,6 +129,58 @@ describe('DesignBrowserPanel <webview> navigation', () => {
     expect(screen.queryByRole('menuitem', { name: 'Mark' })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: 'Comment' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'Copy Screenshot' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Inspiration' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Save Page Brief' })).toBeTruthy();
+  });
+
+  it('sends a selected development-preview element with the author’s instruction', async () => {
+    const url = 'http://127.0.0.1:5173/orders';
+    const target = {
+      elementId: 'approve', selector: '#approve', label: 'button', text: 'Approve',
+      position: { x: 10, y: 10, width: 100, height: 30 }, htmlHint: '<button>',
+    };
+    const canEditPage = vi.fn(async () => true);
+    const send = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const { container } = render(
+      <DesignBrowserPanel projectId="ai-edit" initialUrl={url} developmentPreviewEditing={{ disabled: false, canEditPage, send }}
+        onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+    );
+    const webview = container.querySelector('webview')!;
+    Object.assign(webview, {
+      getURL: () => url,
+      executeJavaScript: vi.fn(async (script: string) => script.includes('const expectedPageUrl') ? target : []),
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'AI edit' }));
+    const prompt = await screen.findByRole('textbox', { name: 'What should change about this element?' });
+    expect(canEditPage).toHaveBeenCalledWith(url);
+    expect(screen.getByRole('button', { name: /^Send$/ })).toBeDisabled();
+    fireEvent.change(prompt, { target: { value: 'Rename it to Submit for approval' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not send');
+    expect(prompt).toHaveValue('Rename it to Submit for approval');
+    expect(send).toHaveBeenCalledWith(url, expect.objectContaining(target), 'Rename it to Submit for approval');
+
+    fireEvent.click(screen.getByRole('button', { name: /^Send$/ }));
+    expect(await screen.findByText('Edit request sent to this chat.')).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: 'What should change about this element?' })).toBeNull();
+  });
+
+  it('does not pick elements after a development-preview tab navigates to an unregistered page', async () => {
+    const url = 'https://example.com';
+    const canEditPage = vi.fn(async () => false);
+    const send = vi.fn();
+    const { container } = render(
+      <DesignBrowserPanel projectId="ai-edit-unregistered" initialUrl={url} developmentPreviewEditing={{ disabled: false, canEditPage, send }}
+        onOpenFile={() => {}} onRefreshFiles={() => {}} />,
+    );
+    const executeJavaScript = vi.fn();
+    Object.assign(container.querySelector('webview')!, { getURL: () => url, executeJavaScript });
+    fireEvent.click(screen.getByRole('button', { name: 'AI edit' }));
+    expect(await screen.findByText(/AI editing is available on the running development preview/)).toBeVisible();
+    expect(canEditPage).toHaveBeenCalledWith(url);
+    expect(executeJavaScript.mock.calls.some(([script]) => script.includes('const expectedPageUrl'))).toBe(false);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('opens the browser menu and highlights Download Page for attention requests', async () => {
@@ -490,7 +546,8 @@ describe('DesignBrowserPanel <webview> navigation', () => {
       </I18nProvider>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '灵感' }));
+    fireEvent.click(screen.getByRole('button', { name: '浏览器菜单' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '灵感' }));
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索灵感' }), {
       target: { value: '字体' },
     });

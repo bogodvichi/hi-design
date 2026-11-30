@@ -348,6 +348,66 @@ describe('selection bridge — empty annotation surface (#890)', () => {
     }
   });
 
+  it('hides comments in an unmounted tab panel and restores that panel from its tab', async () => {
+    const { win, parentPostMessage } = setupBridgeDom(
+      '<main data-od-page-id="detail" data-od-page-active><div role="tablist">'
+      + '<button type="button" role="tab" id="guide-tab" aria-controls="guide-panel">Guide</button>'
+      + '<button type="button" role="tab" id="api-tab" aria-controls="api-panel">API</button>'
+      + '</div></main>',
+      'comment',
+    );
+    try {
+      const page = win.document.querySelector('main')!;
+      const bridgeMessages = (type: string) => postedMessages(parentPostMessage, type);
+      const fromHost = (data: object) => win.dispatchEvent(new win.MessageEvent('message', { data, source: win.parent }));
+      function renderPanel(id: string, heading: string) {
+        page.querySelector('[role="tabpanel"]')?.remove();
+        const panel = win.document.createElement('section');
+        panel.id = id;
+        panel.setAttribute('role', 'tabpanel');
+        panel.innerHTML = '<h2 data-od-id="section-heading"></h2>';
+        const title = panel.querySelector('h2')!;
+        title.textContent = heading;
+        page.append(panel);
+        markVisible(win, '#' + id + ' h2');
+        panel.getClientRects = () => title.getClientRects();
+        title.getClientRects = () => Object.assign([title.getBoundingClientRect()], { item: (index: number) => index === 0 ? title.getBoundingClientRect() : null });
+      }
+      const guide = win.document.querySelector<HTMLButtonElement>('#guide-tab')!;
+      const api = win.document.querySelector<HTMLButtonElement>('#api-tab')!;
+      guide.addEventListener('click', () => renderPanel('guide-panel', 'Guide content'));
+      const openApi = vi.fn(() => win.queueMicrotask(() => renderPanel('api-panel', 'API content')));
+      api.addEventListener('click', openApi);
+      renderPanel('api-panel', 'API content');
+      win.document.querySelector('h2')!.dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
+      const [picked] = bridgeMessages('od:comment-target');
+      const steps = (picked?.position as { interactionSteps?: unknown[] } | undefined)?.interactionSteps;
+      expect(steps).toEqual([{ kind: 'tab', selector: '#api-panel', trigger: '#api-tab' }]);
+      const comment = {
+        id: 'api-comment', pageId: 'detail', elementId: picked!.elementId,
+        selector: picked!.selector, interactionSteps: steps,
+      };
+      fromHost({ type: 'od:comment-watch-anchors', comments: [comment] });
+
+      guide.click();
+      await vi.waitFor(() => expect(bridgeMessages('od:comment-targets').at(-1)).toMatchObject({
+        pageId: 'detail', hiddenCommentIds: ['api-comment'],
+      }));
+      expect(win.document.getElementById('api-panel')).toBeNull();
+
+      fromHost({ type: 'od:comment-focus', requestId: 'restore-api', ...comment });
+      await vi.waitFor(() => expect(bridgeMessages('od:comment-focus-result').at(-1)).toMatchObject({
+        requestId: 'restore-api', hidden: false, text: 'API content', position: { pageId: 'detail' },
+      }));
+      expect(openApi).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(bridgeMessages('od:comment-targets').at(-1)).toMatchObject({
+        pageId: 'detail', hiddenCommentIds: [],
+      }));
+    } finally {
+      win.close();
+    }
+  });
+
   it('reopens a prototype screen through its page link when there is no navigation hook', async () => {
     const { win, parentPostMessage } = setupBridgeDom(
       '<button type="button" data-od-page-link data-page="detail">Detail</button>'

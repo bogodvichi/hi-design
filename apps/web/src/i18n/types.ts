@@ -190,6 +190,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'personPicker.placeholder': string;
   // Common
   'common.cancel': string;
+  'common.confirm': string;
+  'common.back': string;
   'chat.selectFromLibrary': string;
   'chat.importFigma': string;
   'chat.plus.group.files': string;
@@ -1551,6 +1553,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'squareScope.publishConfirmTitle': string;
   'squareScope.publishConfirmDesc': string;
   'squareScope.unpublishConfirmTitle': string;
+  'squareScope.unpublishConfirmAction': string;
+  'squareScope.unpublishConfirmBack': string;
   'squareScope.unpublishConfirmDesc': string;
   'squareScope.unpublishResourceConfirmDesc': string;
   'squareScope.deleteConfirmTitle': string;
@@ -1665,6 +1669,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 'teamSpace.subFolderCount': string;
  'teamSpace.newSubFolder': string;
  'teamSpace.newFolderNameLabel': string;
+ 'teamSpace.renameFolderTitle': string;
  'teamSpace.newFolderNamePlaceholder': string;
  'teamSpace.createFolderBtn': string;
  'teamSpace.deleteFolder': string;
@@ -1949,6 +1954,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeWorkingDir.recentEmpty': string;
   'homeWorkingDir.clear': string;
   'homeWorkingDir.stopProject': string;
+  'homeWorkingDir.switchProjectTitle': string;
+  'homeWorkingDir.switchProjectDescription': string;
+  'homeWorkingDir.switchProjectConfirm': string;
   'homeWorkingDir.searchProjects': string;
   'homeWorkingDir.newProject': string;
   'homeWorkingDir.spacesLoading': string;
@@ -3569,6 +3577,10 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'chat.runError.title.partialDelivery': string;
   'chat.runRecovery.requestSizeRecovered': string;
   'chat.runRecovery.contextSizeRecovered': string;
+  'chat.execution.noUpdate': string;
+  'chat.execution.toolLoop.consecutive': string;
+  'chat.execution.toolLoop.repeated': string;
+  'chat.execution.toolLoop.stopped': string;
   'chat.runError.title.modelUnavailable': string;
   'chat.runError.title.upstreamUnavailable': string;
   'chat.runError.title.toolLoop': string;
@@ -3811,6 +3823,17 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'browserUse.added': string;
   // Design Browser
   'designBrowser.aria': string;
+  'designBrowser.aiEdit.title': string;
+  'designBrowser.aiEdit.pick': string;
+  'designBrowser.aiEdit.prompt': string;
+  'designBrowser.aiEdit.unavailable': string;
+  'designBrowser.aiEdit.sendFailed': string;
+  'designBrowser.aiEdit.sent': string;
+  'designBrowser.aiEdit.agentInstruction': string;
+  'designBrowser.pageEdit.entry': string;
+  'designBrowser.pageEdit.unavailable': string;
+  'designBrowser.pageEdit.unmapped': string;
+  'designBrowser.pageEdit.rebuildRequired': string;
   'designBrowser.goBack': string;
   'designBrowser.goForward': string;
   'designBrowser.reload': string;
@@ -5830,6 +5853,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'workspaceOverview.shareHint': string;
   'workspaceOverview.shareLoadFailed': string;
   'workspaceOverview.revokeShare': string;
+  'workspaceOverview.revokeShareAction': string;
   'workspaceOverview.revokeShareHint': string;
   'workspaceOverview.shareRevoked': string;
   'workspaceOverview.shareRevokeFailed': string;

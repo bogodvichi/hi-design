@@ -136,6 +136,7 @@ import {
   type BrowserPageSnapshotToastEvent,
   type BrowserPageInfo,
 } from './DesignBrowserPanel';
+import { DEVELOPMENT_PREVIEW_TAB_ID, type DevelopmentPreviewEditing } from './design-browser-tools';
 import type { PluginFolderAgentAction } from './design-files/pluginFolderActions';
 import { designSystemGithubEvidenceState, repoConnectCopy } from './design-system-github-evidence';
 import { APP_CHROME_FILE_ACTIONS_ID } from './AppChromeHeader';
@@ -284,6 +285,7 @@ interface Props {
   onSendBoardCommentAttachments?: (attachments: ChatCommentAttachment[]) => Promise<CommentSendResult> | CommentSendResult;
   onBrandExtractionStopRequest?: () => void;
   onRequestBrowserUsePrompt?: (prompt: string) => void;
+  developmentPreviewEditing?: DevelopmentPreviewEditing;
   onPluginFolderAgentAction?: (
     relativePath: string,
     action: PluginFolderAgentAction,
@@ -1359,6 +1361,7 @@ export function FileWorkspace({
   onSendBoardCommentAttachments,
   onBrandExtractionStopRequest,
   onRequestBrowserUsePrompt,
+  developmentPreviewEditing,
   onPluginFolderAgentAction,
   activePluginActionPaths,
   hiddenPluginActionPaths,
@@ -1997,7 +2000,9 @@ export function FileWorkspace({
     });
   }
 
-  function closeBrowserTab(tabId: string) {
+  async function closeBrowserTab(tabId: string) {
+    if (manualEditExitHandlersRef.current.has(tabId) && !await settleManualEdit(tabId)) return false;
+    if (activeProjectIdRef.current !== projectId) return false;
     const current = tabsStateRef.current;
     const browsers = browserTabsFromState(current.browserTabs);
     const closing = browsers.find(tab => tab.id === tabId);
@@ -2009,6 +2014,7 @@ export function FileWorkspace({
     setActiveTab(nextActive);
     commitTabsState(workspaceTabsState(current.tabs, nextActive, nextTabs));
     restoreClosedTabFocus(tabId);
+    return true;
   }
 
   const updateBrowserTabInfo = useCallback((tabId: string, info: BrowserPageInfo) => {
@@ -2461,8 +2467,7 @@ export function FileWorkspace({
     const task = projectId;
     for (const id of ids) {
       if (activeProjectIdRef.current !== task) return;
-      if (isBrowserTabId(id)) closeBrowserTab(id);
-      else if (!(await closeTab(id))) break;
+      if (!await (isBrowserTabId(id) ? closeBrowserTab(id) : closeTab(id))) break;
     }
   }
 
@@ -4509,6 +4514,12 @@ export function FileWorkspace({
               onRemovePreviewComment={onRemovePreviewComment}
               onSendBoardCommentAttachments={onSendBoardCommentAttachments}
               onRequestBrowserUsePrompt={onRequestBrowserUsePrompt}
+              browserActive={activeTab === browserTab.id}
+              developmentPreviewEditing={browserTab.id === DEVELOPMENT_PREVIEW_TAB_ID
+                ? developmentPreviewEditing : undefined}
+              projectFilePaths={browserTab.id === DEVELOPMENT_PREVIEW_TAB_ID ? sideChatFileNames : undefined}
+              onPageEditExitHandlerChange={handleManualEditExitHandlerChange}
+              onPageEditActivityChange={handleHtmlViewerRetainActivityChange}
               onPageSnapshotToast={handleBrowserPageSnapshotToast}
               onRefreshFiles={refreshFilesWithoutResult}
               onOpenDesignFiles={() => setPersistedActive(DESIGN_FILES_TAB)}

@@ -33,6 +33,7 @@ import type { ChatSessionMode } from '../api/chat.js';
 import type { ProjectMetadata, ProjectTemplate } from '../api/projects.js';
 import { OFFICIAL_DESIGNER_PROMPT, renderOfficialDesignerPrompt } from './official-system.js';
 import { DISCOVERY_AND_PHILOSOPHY } from './discovery.js';
+import { STRUCTURED_CLARIFICATION_PROMPT } from './clarification.js';
 import { DECK_FRAMEWORK_DIRECTIVE } from './deck-framework.js';
 import { MEDIA_GENERATION_CONTRACT } from './media-contract.js';
 import {
@@ -366,12 +367,9 @@ export function composeSystemPrompt({
   // Clarification on any turn reuses the same `<question-form>` flow so the
   // host keeps ONE unified questions surface: the form renders inline in the
   // originating assistant message, and answers return as the next user message.
-  // Mirrors the daemon-side composer's structured clarification section
-  // in apps/daemon/src/prompts/system.ts — keep both in sync so a daemon chat
-  // and a BYOK/API chat route follow-up choices through the same surface
-  // instead of drifting back to plain markdown option lists.
+  // Shared with native, classic and slim daemon prompts.
   parts.push(
-    "\n\n---\n\n## Structured clarification on any turn\n\nWhen clarification is materially necessary and the answer benefits from structured input, emit a `<question-form>` block instead of writing a bulleted list of options in markdown. The host renders it inline in the originating assistant message; a markdown list renders as plain text and forces the user to type a reply. Use the richest appropriate web form controls (`radio`, `checkbox`, `select`, `text`, `textarea`, `number`, `range`, `date`, `time`, `datetime-local`, `color`, `url`, `email`, `tel`, `file`, `switch`, or `direction-cards`). When the clarification needs reference images, source docs, screenshots, or other user files, combine a `type: \"file\"` question with the text/options in the same form; selected files are uploaded into Design Files and submitted as attached/context files on the answer turn. For every finite-choice question, keep user control by leaving `allowCustom` unset or setting it to `true`, and add localized `customLabel` / `customPlaceholder` when useful. Use free-form prose questions only when a form would add no structure. Do NOT also duplicate the form's questions as markdown text alongside it.\n\n`<question-form>` is assistant text for the HiDesign UI, not a native tool call. If you need to clarify direction, emit the complete `<question-form>...</question-form>` block directly in the assistant message before any TodoWrite, file write/edit, Bash, or other native tool call. Do not stop after an introductory sentence such as \"先确认一下方向：\"; the same message must include the full form.",
+    '\n\n---\n\n', STRUCTURED_CLARIFICATION_PROMPT,
   );
 
   // Mirrors the daemon-side composer in apps/daemon/src/prompts/system.ts —

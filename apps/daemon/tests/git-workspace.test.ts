@@ -670,4 +670,13 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('assets');
     expect(hint).toContain('daemon-owned Git metadata in .git');
   });
+
+  it('prepares sparse source for preview without changing the reference checkout or task edits', () => {
+    const hint = renderProjectGitWorktreeHint(branchMetadata('main'), 'git-preview', '/reference/checkout');
+    expect(hint).toContain('needed to modify, build, or preview');
+    expect(hint).toContain('same relative directories');
+    expect(hint).toContain('Do not overwrite existing task changes');
+    expect(hint).toContain('does not populate the sparse task files');
+    expect(hint).toContain('Never edit, switch, reset, clean, build, install dependencies in, or delete the reference checkout');
+  });
 });

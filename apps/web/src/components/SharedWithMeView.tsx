@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { PageEmptyState } from './PageEmptyState';
 import { ModuleBreadcrumb } from './ModuleBreadcrumb';
@@ -9,14 +10,6 @@ import { ModuleBreadcrumb } from './ModuleBreadcrumb';
 // route — subfolder navigation within the shared space, with folder
 // cards and project lists identical to the team folder view.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 import { navigate } from '../router';
 import type { SharedWithMeProject, WorkspaceDirectoryItem } from '@open-design/contracts';
 import type { ProjectTitleHint } from './EntryShell';
@@ -110,32 +103,23 @@ function RemoveSharedProjectDialog({
   const t = useT();
   if (!target) return null;
   return (
-    <Dialog
-      onClose={onClose}
-      closeOnEscape={!busy}
-      ariaLabel={t('sharedSpace.removeFromSharedWithMeTitle')}
+    <Modal
+      alert
+      title={t('sharedSpace.removeFromSharedWithMeTitle')}
+      description={<>
+        {t('folderName' in target ? 'feedback.shareFolderImpact' : 'feedback.shareProjectImpact')}{' '}
+        {t('feedback.shareQuestionBefore')}{' '}
+        <strong>{'folderName' in target ? target.folderName : target.displayName}</strong>{' '}
+        {t('feedback.shareQuestionAfter')}
+      </>}
+      cancelLabel={t('common.cancel')}
+      confirmLabel={t('sharedSpace.removeFromSharedWithMeConfirm')}
+      busy={busy}
+      onCancel={onClose}
+      onConfirm={onConfirm}
     >
-      <DialogHeader>
-        <DialogTitle>{t('sharedSpace.removeFromSharedWithMeTitle')}</DialogTitle>
-      </DialogHeader>
-      <DialogBody>
-        <DialogDescription>
-          {t('folderName' in target ? 'feedback.shareFolderImpact' : 'feedback.shareProjectImpact')}{' '}
-          {t('feedback.shareQuestionBefore')}{' '}
-          <strong>{'folderName' in target ? target.folderName : target.displayName}</strong>{' '}
-          {t('feedback.shareQuestionAfter')}
-        </DialogDescription>
-        {error ? <p role="alert">{error}</p> : null}
-      </DialogBody>
-      <DialogFooter className="row">
-        <button type="button" onClick={onClose} disabled={busy}>
-          {t('sharedSpace.shareDialogCancel')}
-        </button>
-        <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
-          {t('sharedSpace.removeFromSharedWithMeConfirm')}
-        </button>
-      </DialogFooter>
-    </Dialog>
+      {error ? <p className="modal-confirm-error" role="alert">{error}</p> : null}
+    </Modal>
   );
 }
 

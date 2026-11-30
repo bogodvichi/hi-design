@@ -6,6 +6,7 @@ import {
   ProjectView,
   computeProducedFiles,
   computeTraceObjectFiles,
+  excludeGitInputs,
   extractTouchedFilePathsFromEvents,
   findSameTurnHtmlWriteForRecoveredArtifact,
   mergeRecoveredArtifact,
@@ -187,6 +188,16 @@ function renderProjectView(options?: { resolvedDir?: string | null }) {
 }
 
 describe('computeProducedFiles', () => {
+  it('excludes verified Git inputs from both produced files and turn trace', () => {
+    const files = ['source/index.html', 'source/App.vue', 'preview.html'].map((name) => ({
+      name, path: name, mtime: 0, size: 0, kind: 'binary' as const, mime: 'application/octet-stream',
+    }));
+    const after = excludeGitInputs(files, ['source/index.html']);
+    expect(computeProducedFiles([], after, ['preview.html'])?.map((file) => file.name))
+      .toEqual(['source/App.vue', 'preview.html']);
+    expect(computeTraceObjectFiles([], after, ['source/index.html'])?.map((file) => file.name))
+      .toEqual(['source/App.vue', 'preview.html']);
+  });
   it('returns files not present in the before-set', () => {
     const before = ['existing.html'];
     const next = [
@@ -727,10 +738,11 @@ describe('ProjectView daemon reattach restore', () => {
     ]);
     fetchPreviewComments.mockResolvedValue([]);
     loadTabs.mockResolvedValue({ tabs: [], activeTabId: null });
-    const beforeFiles = [{ name: 'existing.html', path: '/p/existing.html', size: 1, updatedAt: 0 }];
+    const beforeFiles = [{ name: 'existing.html', path: '/p/existing.html', size: 1, mtime: 0, kind: 'html', mime: 'text/html' }];
     const afterFiles = [
       ...beforeFiles,
-      { name: 'new.pptx', path: '/p/new.pptx', size: 2, updatedAt: 0 },
+      { name: 'new.pptx', path: '/p/new.pptx', size: 2, mtime: 0, kind: 'presentation', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+      { name: 'source/index.html', path: 'source/index.html', size: 3, mtime: 0, kind: 'html', mime: 'text/html' },
     ];
     fetchProjectFiles.mockResolvedValueOnce(beforeFiles).mockResolvedValue(afterFiles);
     fetchLiveArtifacts.mockResolvedValue([]);
@@ -753,8 +765,9 @@ describe('ProjectView daemon reattach restore', () => {
       onDone: () => void;
     } | null = null;
     reattachDaemonRun.mockImplementation(
-      async (options: { handlers: { onDelta: any; onAgentEvent: any; onDone: any } }) => {
+      async (options: { handlers: { onDelta: any; onAgentEvent: any; onDone: any }; onArtifactPaths: (paths: string[], inputs?: string[]) => void }) => {
         capturedHandlers = options.handlers;
+        options.onArtifactPaths([], ['source/index.html']);
         return new Promise<void>(() => {});
       },
     );
@@ -779,6 +792,7 @@ describe('ProjectView daemon reattach restore', () => {
         .filter((m) => m?.id === 'msg-reattach' && Array.isArray(m.producedFiles))
         .at(-1);
       expect(lastWithProduced?.producedFiles?.map((f) => f.name)).toEqual(['new.pptx']);
+      expect(lastWithProduced?.traceObjectFiles?.map((f) => f.name)).toEqual(['new.pptx']);
       expect(lastWithProduced?.runStatus).toBe('succeeded');
     });
   });

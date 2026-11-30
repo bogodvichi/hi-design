@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { notifyToast } from './toast-context';
 import { PageEmptyState } from './PageEmptyState';
 // Horizontal "Recent projects" rail for the Home view.
@@ -19,14 +20,6 @@ import {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 
 import { useT } from '../i18n';
 import { avatarColorForDisplayName } from '../utils/avatarColor';
@@ -943,9 +936,7 @@ const isShared = isSharedProject ?? NOTHING_SHARED;
     return () => window.cancelAnimationFrame(frame);
   }, [isActive, visibleProjectIdsKey]);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const renameTitleId = useId();
-  const confirmTitleId = useId();
-  const bulkDeleteTitleId = useId();
+
  // When set, the tree selector is open for a single-project move to team.
 const [moveToTeamTarget, setMoveToTeamTarget] = useState<Project | null>(null);
 // Tree dialog mode for the current move: 'tabbed' in team space, 'personal-folders'
@@ -2914,83 +2905,31 @@ function requestDelete(project: Project) {
         />
       ) : null}
       {renameTarget ? (
-        <Dialog
-          as="form"
-          className="modal-rename"
-          onClose={cancelRename}
-          closeOnEscape
-          ariaLabelledBy={renameTitleId}
-          onSubmit={(event) => {
-            event.preventDefault();
-            commitRename();
-          }}
+        <Modal
+          title={t('designs.renameTitle')}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.save')}
+          confirmDisabled={!renameInput.trim() || renameInput.trim() === renameTarget.original}
+          onCancel={cancelRename}
+          onConfirm={commitRename}
         >
-          <DialogHeader>
-            <DialogTitle id={renameTitleId}>{t('designs.renameTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <label data-dialog-field="">
-              {t('designs.renamePrompt', { name: renameTarget.original })}
-              <input
-                type="text"
-                value={renameInput}
-                autoFocus
-                onChange={(event) => setRenameInput(event.target.value)}
-              />
-            </label>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={cancelRename}>
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="submit"
-              className="primary"
-              disabled={!renameInput.trim() || renameInput.trim() === renameTarget.original}
-            >
-              {t('designs.renameSave')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          <label data-dialog-field="">
+            {t('newproj.namePlaceholder')}
+            <input type="text" value={renameInput} onChange={(event) => setRenameInput(event.target.value)} />
+          </label>
+        </Modal>
       ) : null}
       {confirmTarget ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={() => {
-            if (deletePending) return;
-            setConfirmTarget(null);
-          }}
-          ariaLabelledBy={confirmTitleId}
-        >
-          <DialogHeader>
-            <DialogTitle id={confirmTitleId}>{t('designs.deleteTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription>
-              {t('designs.deleteConfirm', { name: confirmTarget.name })}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button
-              type="button"
-              disabled={deletePending}
-              onClick={() => {
-                setConfirmTarget(null);
-              }}
-            >
-              {t('designs.renameCancel')}
-            </button>
-            <button
-              type="button"
-              className="primary danger"
-              disabled={deletePending}
-              onClick={() => void commitDelete()}
-            >
-              {t('designs.menuDelete')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+        <Modal
+          alert
+          title={t('designs.deleteTitle')}
+          description={t('designs.deleteConfirm', { name: confirmTarget.name })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          busy={deletePending}
+          onCancel={() => setConfirmTarget(null)}
+          onConfirm={commitDelete}
+        />
       ) : null}
    {moveToTeamTarget ? (
      <MoveToTeamTreeDialog
@@ -3035,31 +2974,15 @@ function requestDelete(project: Project) {
      />
    ) : null}
      {bulkDeleteOpen ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={() => setBulkDeleteOpen(false)}
-          closeOnEscape
-          ariaLabelledBy={bulkDeleteTitleId}
-        >
-          <DialogHeader>
-            <DialogTitle id={bulkDeleteTitleId}>{t('designs.deleteTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription>
-              {selectionExtension?.deleteConfirmDescription ??
-                t('designs.deleteSelectedConfirm', { n: selectedCount })}
-            </DialogDescription>
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={() => setBulkDeleteOpen(false)}>
-              {t('designs.renameCancel')}
-            </button>
-            <button type="button" className="primary danger" onClick={() => void commitBulkDelete()}>
-              {t('designs.deleteSelected')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+        <Modal
+          alert
+          title={t('designs.deleteTitle')}
+          description={selectionExtension?.deleteConfirmDescription ?? t('designs.deleteSelectedConfirm', { n: selectedCount })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          onCancel={() => setBulkDeleteOpen(false)}
+          onConfirm={commitBulkDelete}
+        />
       ) : null}
       <InviteDialog
         open={inviteOpen}

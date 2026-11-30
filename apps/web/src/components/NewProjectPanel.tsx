@@ -1,12 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  DialogHeader,
-  DialogBody,
-  Dialog,
-  DialogDescription,
-  DialogFooter,
-  DialogTitle,
-} from '@open-design/components';
 import { createTabToTracking } from '@open-design/contracts/analytics';
 import { isOpenDesignHostAvailable, pickHostWorkingDir } from '@open-design/host';
 import { useAnalytics } from '../analytics/provider';
@@ -53,6 +45,7 @@ import {
   useAIHubMixVideoModels,
   useAIHubMixAudioModels,
 } from '../media/aihubmix-image-models';
+import { Modal } from './Modal';
 import { Icon } from './Icon';
 import { Spinner } from './Loading';
 import { Toast } from './Toast';
@@ -1454,7 +1447,7 @@ function TemplatePicker({
   onDelete?: (id: string) => Promise<boolean>;
 }) {
   const t = useT();
-  const deleteTemplateTitleId = useId();
+
   const [confirmDelete, setConfirmDelete] = useState<
     { id: string; name: string } | null
   >(null);
@@ -1520,40 +1513,18 @@ function TemplatePicker({
         </div>
       )}
       {confirmDelete ? (
-        <Dialog
-          className="modal-confirm"
-          role="alertdialog"
-          onClose={deleting ? undefined : closeConfirm}
-          ariaLabelledBy={deleteTemplateTitleId}
+        <Modal
+          alert
+          title={t('newproj.deleteTemplateTitle')}
+          description={t('newproj.deleteTemplateConfirm', { name: confirmDelete.name })}
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('common.delete')}
+          busy={deleting}
+          onCancel={closeConfirm}
+          onConfirm={runDelete}
         >
-          <DialogHeader>
-            <DialogTitle id={deleteTemplateTitleId}>{t('newproj.deleteTemplateTitle')}</DialogTitle>
-          </DialogHeader>
-          <DialogBody>
-            <DialogDescription className="modal-confirm-message">
-              {t('newproj.deleteTemplateConfirm', { name: confirmDelete.name })}
-            </DialogDescription>
-            {deleteError ? (
-              <p className="modal-confirm-error" role="alert">
-                {t('newproj.deleteTemplateError')}
-              </p>
-            ) : null}
-          </DialogBody>
-          <DialogFooter className="row">
-            <button type="button" onClick={closeConfirm} disabled={deleting}>
-              {t('common.cancel')}
-            </button>
-            <button
-              type="button"
-              className="primary danger"
-              autoFocus
-              disabled={deleting}
-              onClick={runDelete}
-            >
-              {t('newproj.deleteTemplateConfirmCta')}
-            </button>
-          </DialogFooter>
-        </Dialog>
+          {deleteError ? <p className="modal-confirm-error" role="alert">{t('newproj.deleteTemplateError')}</p> : null}
+        </Modal>
       ) : null}
     </div>
   );

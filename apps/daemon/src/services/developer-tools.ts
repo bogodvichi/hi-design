@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, stopProcesses } from '@open-design/platform';
-import type { DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
+import type { DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
 import { beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, failCompiledArtifact, readCompiledArtifact } from '../artifacts/compiled-artifact.js';
 
 type Entry = {
@@ -143,6 +143,22 @@ export function createDeveloperToolsService() {
     }
   }
   return {
+    async isCurrentPreviewReady(key: string, root: string, expected: Extract<DevelopmentResult, { kind: 'preview' }>) {
+      const entry = entryFor(key, root);
+      const matches = () => {
+        const preview = entry.status.preview;
+        return preview.state === 'running' && preview.url === expected.url
+          && preview.generation === expected.generation && preview.instanceId === expected.instanceId;
+      };
+      if (!matches()) return false;
+      try {
+        const response = await fetch(expected.url, { redirect: 'manual', signal: AbortSignal.timeout(1500) });
+        await response.body?.cancel();
+        return response.status >= 200 && response.status < 400 && matches();
+      } catch {
+        return false;
+      }
+    },
     async status(key: string, root: string) {
       const entry = entryFor(key, root);
       entry.status.build = await readCompiledArtifact(root, key);

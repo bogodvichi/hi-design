@@ -332,7 +332,7 @@ export default function ArtifactBrowserPreview() {
     <main className={styles.preview}>
       <PreviewHeader title={title} navigation={showPageMenu && (
         <PreviewHeaderButton
-          icon={expanded ? 'chevron-left' : 'panel-left'}
+          icon={expanded ? 'sidebar-fold' : 'panel-left'}
           label={t(expanded ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
           aria-expanded={expanded}
           aria-controls={navigationExpanded === null ? 'browser-preview-page-list' : undefined}
@@ -343,7 +343,7 @@ export default function ArtifactBrowserPreview() {
         />
       )}>
         {commentDocument ? <FileViewerCommentButton
-          className={`${headerStyles.icon} ${headerStyles.comment}`}
+          className={headerStyles.icon}
           active={comments.open}
           count={comments.count}
           title={t(comments.open ? 'fileViewer.closeComments' : 'fileViewer.openComments')}

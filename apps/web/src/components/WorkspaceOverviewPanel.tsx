@@ -1,3 +1,4 @@
+import { Modal } from './Modal';
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle, FieldGroup, FilterChip, FilterChipCount, Input, Select, TreeView, installNativeScrollbars } from '@open-design/components';
@@ -648,6 +649,19 @@ function OverviewActionDialog({ action, session, loadCatalog, workspaceId, works
     }
     onSave({ ...session, items, sources: pickedSources }, action.kind === 'remove' ? undefined : item?.id);
   }
+  if (action.kind === 'remove') {
+    return (
+      <Modal
+        alert
+        title={title}
+        description={t(item?.kind === 'folder' ? 'workspaceOverview.removeFolderHint' : 'workspaceOverview.removeReferenceHint', { name: item?.name ?? '', n: excluded.size - 1 })}
+        cancelLabel={t('common.cancel')}
+        confirmLabel={t('common.delete')}
+        onCancel={onClose}
+        onConfirm={save}
+      />
+    );
+  }
   return <div ref={root} onKeyDown={event => {
     if (event.key !== 'Tab') return;
     const nodes = Array.from(root.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input, select, [role="treeitem"][tabindex="0"]') ?? []);
@@ -660,10 +674,10 @@ function OverviewActionDialog({ action, session, loadCatalog, workspaceId, works
       {sourceSelection && (catalog === null ? <p role={catalogError ? 'alert' : 'status'}>{t(catalogError ? 'workspaceOverview.loadFailed' : 'common.loading')}</p> : <OverviewSourcePicker session={{ ...session, sources: pickedSources, sourceNodes: catalog }} loadCatalog={loadCatalog} onFiles={files => setPickedSources(current => [...new Map([...current, ...files].map(file => [file.id, file])).values()])} workspaceId={workspaceId} workspaceName={workspaceName} workspaceKind={workspaceKind} sourceIds={sourceIds} multiple={multiple} onChange={values => {
         setSourceIds(values); setError('');
       }} />)}
-      {action.kind === 'remove' && <p className={styles.confirmText}>{t(item?.kind === 'folder' ? 'workspaceOverview.removeFolderHint' : 'workspaceOverview.removeReferenceHint', { name: item?.name ?? '', n: excluded.size - 1 })}</p>}
+
       {error && <p className={styles.error} role="alert">{error}</p>}
     </div></DialogBody>
-    <DialogFooter><Button onClick={onClose}>{t('common.cancel')}</Button><Button type="submit" variant="primary" disabled={sourceSelection && (!sourceIds.length || catalog === null)}>{t(action.kind === 'remove' ? 'common.delete' : 'common.save')}</Button></DialogFooter>
+    <DialogFooter><Button onClick={onClose}>{t('common.cancel')}</Button><Button type="submit" variant="primary" disabled={sourceSelection && (!sourceIds.length || catalog === null)}>{t('common.save')}</Button></DialogFooter>
   </Dialog></div>;
 }
 

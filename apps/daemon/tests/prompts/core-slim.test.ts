@@ -343,6 +343,25 @@ describe('composeSystemPrompt — promptCoreVariant switch', () => {
 });
 
 describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
+  it.each([undefined, 'json-event-stream', 'plain'] as const)(
+    'provides the host question-form protocol for mid-skill decisions (stream=%s)',
+    (streamFormat) => {
+      const out = composeSystemPrompt({
+        promptCoreVariant: resolvePromptCoreVariant(undefined),
+        agentId: 'byok-opencode',
+        streamFormat,
+        skillBody: 'Inspect the knowledge pack, then ask the user to choose S01 or S04 before generating pages.',
+      });
+      expect(out).toContain('## Structured clarification on any turn');
+      expect(out).toContain('Body must be valid JSON');
+      expect(out).toContain('including when a Skill requires a decision after exploration or tool use');
+      expect(out).toContain('stop the turn and wait for the user');
+      expect(out).toContain('answers return as the next user message');
+      expect(out).toContain('"type":"radio"');
+      expect(out).toContain('choose S01 or S04');
+    },
+  );
+
   it('includes the comment page contract on HTML prototype runs', () => {
     const native = composeSystemPrompt({ promptCoreVariant: 'native', htmlPrototypePages: true });
     const slim = composeSystemPrompt({ promptCoreVariant: 'slim', executionProfile: 'filesystem' });
@@ -351,6 +370,8 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
       expect(prompt).toContain('data-od-page-id="detail"');
       expect(prompt).toContain('od:preview-page-change');
       expect(prompt).toContain('window.odShowPage(pageId)');
+      expect(prompt).toContain('framework applications such as Vue and React');
+      expect(prompt).toContain('aria-controls pointing to the stable ID of its role="tabpanel"');
     }
   });
 
@@ -361,8 +382,8 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
     expect(resolvePromptCoreVariant('slim')).toBe('slim');
   });
 
-  it('adds no daemon workflow prompt when no skill is selected', () => {
-    expect(composeSystemPrompt({
+  it('retains host interactions without injecting a daemon workflow when no skill is selected', () => {
+    const out = composeSystemPrompt({
       promptCoreVariant: 'native',
       metadata: { kind: 'prototype' },
       designSystemBody: '# Brand system',
@@ -370,7 +391,11 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
       craftBody: 'Run the craft self-check.',
       pluginBlock: 'Run the plugin pipeline.',
       activeStageBlocks: ['Run the critique stage.'],
-    })).toBe('');
+    });
+    expect(out).toContain('## Structured clarification on any turn');
+    for (const omitted of ['# Brand system', 'Always add a task brief.', 'Run the craft self-check.', 'Run the plugin pipeline.', 'Run the critique stage.']) {
+      expect(out).not.toContain(omitted);
+    }
   });
 
   it('carries a reply-language preference in native mode even without a skill', () => {
@@ -401,7 +426,9 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
       locale: 'zh-CN',
       skillBody: '# Edit the existing prototype',
     });
-    expect(out).toContain('Share a brief progress update only for a decision, milestone, or blocker that matters to the user.');
+    expect(out).toContain('send one short user-facing update before starting tools');
+    expect(out).toContain('change phases, verify a meaningful milestone, or hit a blocker that can affect delivery');
+    expect(out).toContain('Simple requests can go straight to the answer.');
     expect(out).toContain('Do not narrate routine reads, edits, commands, or checks step by step.');
     expect(out).toContain('Keep the final reply focused on the result, relevant verification, and any remaining issues.');
     expect(out).toContain('interface locale (zh-CN, Simplified Chinese)');
@@ -418,7 +445,7 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
     expect(out).not.toContain('## User-facing updates');
   });
 
-  it('injects only the selected skill body', () => {
+  it('injects only the selected skill body alongside host interactions', () => {
     const out = composeSystemPrompt({
       promptCoreVariant: 'native',
       skillName: 'landing-page',
@@ -430,7 +457,7 @@ describe('composeSystemPrompt \u2014 native CLI + skill delegation', () => {
       activeStageBlocks: ['Run the critique stage.'],
     });
 
-    expect(out).toBe(
+    expect(out).toContain(
       '## Active skill \u2014 landing-page\n\n'
       + 'Follow this skill for the current request.\n\n'
       + '# Landing page skill\n\nBuild the requested page.',

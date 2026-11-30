@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode,
 import { createPortal } from 'react-dom';
 import { ActionMenu, type ActionMenuEntry } from '@open-design/components';
 import { useT } from '../i18n';
+import { Icon } from './Icon';
 import { RemixIcon } from './RemixIcon';
 import { FileViewerCommentButton } from './FileViewerCommentButton';
 import styles from './FileViewerToolbar.module.css';
@@ -88,13 +89,7 @@ export function FileViewerActionBar({ inPlaceEdit, edit, present, comments, shar
         if (event.key !== 'ArrowDown') return;
         event.preventDefault(); onOpenChange(true);
         requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-action-menu-id]')?.focus());
-      }}><svg width={16} height={16} viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
-        <path d="M24 44C35.0457 44 44 35.0457 44 24C44 12.9543 35.0457 4 24 4C12.9543 4 4 12.9543 4 24C4 35.0457 12.9543 44 24 44Z"
-          stroke="currentColor" strokeWidth={4} strokeLinejoin="round" />
-        <circle cx={14} cy={24} r={3} fill="currentColor" />
-        <circle cx={24} cy={24} r={3} fill="currentColor" />
-        <circle cx={34} cy={24} r={3} fill="currentColor" />
-      </svg></button>
+      }}><Icon name="more-circle" size={16} /></button>
     {share ? <div className="share-menu" ref={share.ref}><button type="button" className={`viewer-action ${styles.primary}`} aria-label={share.label}
       disabled={share.disabled} title={share.title}
       onClick={event => { close(); share.onClick(event.currentTarget); }}>

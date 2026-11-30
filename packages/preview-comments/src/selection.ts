@@ -502,6 +502,13 @@ function meaningfulDomFallbackTarget(el) {
     }
     return null;
   }
+  function unmountedCommentTabControl(step, page){
+    // A mounted tab can still identify its panel while the framework has unmounted it.
+    var control = queryCommentElement(step.trigger);
+    var panelId = control?.getAttribute('aria-controls')?.trim();
+    if (!panelId || step.selector !== '#' + esc(panelId) || !control.matches('[role="tab"]')) return null;
+    return (!page || page.contains(control)) && safeCommentControl(control) ? control : null;
+  }
   var initialDialogContent = new WeakMap();
   var changingDialogs = new WeakSet();
   function dialogContentKey(dialog){
@@ -849,6 +856,14 @@ function meaningfulDomFallbackTarget(el) {
         var step = steps[i];
         if (!step || typeof step !== 'object') continue;
         var el = queryCommentElement(step.selector);
+        if (!el && step.kind === 'tab') {
+          var tab = unmountedCommentTabControl(step, page);
+          if (tab && !attempted.has(tab)) {
+            attempted.add(tab);
+            tab.click();
+            el = queryCommentElement(step.selector);
+          }
+        }
         if (!el || commentStateKind(el) !== step.kind) { retry(); return; }
         if (commentStateMatches(el, step)) continue;
         if (step.contentKey && dialogContentKey(el) !== step.contentKey) { finish(null); return; }
@@ -856,8 +871,12 @@ function meaningfulDomFallbackTarget(el) {
           attempted.add(el);
           var trigger = queryCommentElement(step.trigger) || findCommentControl(el);
           if (step.kind === 'details') el.open = true;
-          else if (safeCommentControl(trigger) && linkedCommentControl(trigger, el)) trigger.click();
-          else {
+          else if (safeCommentControl(trigger) && linkedCommentControl(trigger, el)) {
+            if (!attempted.has(trigger)) {
+              attempted.add(trigger);
+              trigger.click();
+            }
+          } else {
             if (step.kind === 'dialog' && dialogAwaitingContent(el)) { finish(null, false, true); return; }
             try {
               if (step.kind === 'dialog' && el.tagName === 'DIALOG') el.showModal();

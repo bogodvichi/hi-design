@@ -608,6 +608,9 @@ importers:
       '@open-design/release':
         specifier: workspace:*
         version: link:../release
+      htmlparser2:
+        specifier: 10.1.0
+        version: 10.1.0
       zod:
         specifier: 3.25.76
         version: 3.25.76

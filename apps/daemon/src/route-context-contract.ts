@@ -25,6 +25,7 @@ import type { RegisterRunRoutesDeps } from './routes/runs.js';
 import type { RegisterSocialShareRoutesDeps } from './routes/social-share.js';
 import type { RegisterStaticResourceRoutesDeps } from './routes/static-resource.js';
 import type { RegisterVelaRoutesDeps } from './routes/vela.js';
+import type { RegisterTaskProcessRoutesDeps } from './routes/task-process.js';
 import type { RegisterXaiRoutesDeps } from './routes/xai.js';
 
 type AllRegisteredRouteDeps =
@@ -59,6 +60,7 @@ type AllRegisteredRouteDeps =
   & RegisterRunRoutesDeps
   & RegisterSocialShareRoutesDeps
   & RegisterStaticResourceRoutesDeps
+  & Omit<RegisterTaskProcessRoutesDeps, 'findActiveScope'>
   & RegisterVelaRoutesDeps
   & RegisterXaiRoutesDeps;
 

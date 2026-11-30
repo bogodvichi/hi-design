@@ -172,8 +172,11 @@ import {
   BROWSER_PAGE_ARCHIVE_INDEX_FILE,
   BROWSER_SERIALIZE_HTML_SCRIPT,
   BROWSER_SERIALIZE_STYLES_SCRIPT,
+  DEVELOPMENT_PREVIEW_TAB_ID,
   isBrowserPageArchiveManifest,
+  type BrowserElementSnapshot,
 } from './design-browser-tools';
+import { requestDeveloperTools } from '../providers/developer-tools';
 import type { BrandBrowserAssistConfirm, BrandBrowserAssistResult } from './OdCard';
 import {
   buildBrandEnrichmentPrompt,
@@ -4273,7 +4276,7 @@ export function ProjectView({
 
   const requestOpenDevelopmentPreview = useCallback((url: string) => {
     setCollapsedDesignFilesProjectId(null);
-    setBrowserOpenRequest({ tabId: '__browser__:dev-preview', url, nonce: Date.now() });
+    setBrowserOpenRequest({ tabId: DEVELOPMENT_PREVIEW_TAB_ID, url, nonce: Date.now() });
   }, []);
   const requestOpenFile = useCallback((name: string) => {
     if (!name) return;
@@ -6124,7 +6127,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               { telemetryFinalized: true },
             );
 
-            let nextFiles = await refreshProjectFiles();
+            let nextFiles = excludeGitInputs(await refreshProjectFiles(), status.gitInputPaths);
             const beforeFileNames = new Set(
               message.preTurnFileNames ?? nextFiles.map((f) => f.name),
             );
@@ -6163,7 +6166,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 );
                 if (persistence.ok) artifactPersistenceSucceeded = true;
                 else artifactPersistenceError = persistence.error;
-                nextFiles = await refreshProjectFiles();
+                nextFiles = excludeGitInputs(await refreshProjectFiles(), status.gitInputPaths);
               }
             }
             const diff = computeProducedFiles(
@@ -6366,6 +6369,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
         let daemonArtifactCount = status.artifactCount;
         let latestReattachRunStatus: ChatMessage['runStatus'] = status.status;
         let authoritativeReattachArtifactPaths = status.artifactPaths;
+        let reattachGitInputPaths = status.gitInputPaths;
         const applyContentDelta = (delta: string) => {
           for (const ev of parser.feed(delta)) {
             if (ev.type === 'artifact:start') {
@@ -6437,8 +6441,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
           initialLastEventId:
             needsFullReplay || taskRunAdvanced ? null : message.lastRunEventId ?? null,
           publishRunFinishedEvent: shouldPublishRunFinishedEvent,
-          onArtifactPaths: (paths) => {
+          onArtifactPaths: (paths, inputs) => {
             authoritativeReattachArtifactPaths = paths;
+            reattachGitInputPaths = inputs;
           },
           onStrategyTaskSettled: (strategyTask) => {
             const settledFields = strategySettledMessageFields(strategyTask);
@@ -6563,7 +6568,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               if (latestReattachRunStatus === 'canceled') return;
               void (async () => {
                 const preTurn = message.preTurnFileNames;
-                let nextFiles = await refreshProjectFiles();
+                let nextFiles = excludeGitInputs(await refreshProjectFiles(), reattachGitInputPaths);
                 let artifactPersistenceSucceeded = false;
                 let artifactPersistenceError: string | undefined;
                 // Use the turn-start snapshot when available so reload
@@ -6603,7 +6608,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                     );
                     if (persistence.ok) artifactPersistenceSucceeded = true;
                     else artifactPersistenceError = persistence.error;
-                    nextFiles = await refreshProjectFiles();
+                    nextFiles = excludeGitInputs(await refreshProjectFiles(), reattachGitInputPaths);
                   }
                 }
                 const diff = computeProducedFiles(
@@ -6720,7 +6725,8 @@ const coalescedCoverRefresh = useCoalescedCallback(
                       ? parsedArtifact
                       : artifactFromStandaloneHtml(replayedContent);
                     if (!artifactToPersist?.html) return;
-                    let nextFiles = await refreshProjectFiles();
+                    const gitInputs = latestRunStatus?.gitInputPaths ?? reattachGitInputPaths;
+                    let nextFiles = excludeGitInputs(await refreshProjectFiles(), gitInputs);
                     const beforeFileNames = new Set(
                       message.preTurnFileNames ?? nextFiles.map((f) => f.name),
                     );
@@ -6750,7 +6756,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                         replayedContent,
                         { pointerMinMtime: runStartedAt },
                       );
-                      nextFiles = await refreshProjectFiles();
+                      nextFiles = excludeGitInputs(await refreshProjectFiles(), gitInputs);
                       recoveredExistingArtifact = findExistingArtifactProjectFile(
                         artifactToPersist,
                         nextFiles,
@@ -7132,7 +7138,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             runId,
             projectRunWorkspaceContext,
           ).catch(() => null);
-          let nextFiles = await refreshProjectFiles();
+          let nextFiles = excludeGitInputs(await refreshProjectFiles(), latestRunStatus?.gitInputPaths);
           if (cancelled) return;
           const beforeFileNames = new Set(
             message.preTurnFileNames ?? nextFiles.map((f) => f.name),
@@ -7163,7 +7169,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               sourceText,
               { pointerMinMtime: runStartedAt },
             );
-            nextFiles = await refreshProjectFiles();
+            nextFiles = excludeGitInputs(await refreshProjectFiles(), latestRunStatus?.gitInputPaths);
             recoveredExistingArtifact = findExistingArtifactProjectFile(
               artifactToPersist,
               nextFiles,
@@ -8167,6 +8173,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
       const controller = new AbortController();
       const cancelController = new AbortController();
       let authoritativeArtifactPaths: string[] | undefined;
+      let gitInputPaths: string[] | undefined;
       abortRef.current = controller;
       cancelRef.current = cancelController;
       const handlers = {
@@ -8316,7 +8323,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               // otherwise win the race with the file-change invalidation and
               // make this turn persist an empty producedFiles list. Completion
               // attribution needs a fresh post-run snapshot.
-              let nextFiles = await refreshProjectFiles({ fresh: true });
+              let nextFiles = excludeGitInputs(await refreshProjectFiles({ fresh: true }), gitInputPaths);
               let artifactPersistenceSucceeded = false;
               let artifactPersistenceError: string | undefined;
               const finalText = streamedText || fullText;
@@ -8352,7 +8359,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                   const persistence = await persistArtifact(artifactToPersist, nextFiles, finalText);
                   if (persistence.ok) artifactPersistenceSucceeded = true;
                   else artifactPersistenceError = persistence.error;
-                  nextFiles = await refreshProjectFiles({ fresh: true });
+                  nextFiles = excludeGitInputs(await refreshProjectFiles({ fresh: true }), gitInputPaths);
                 }
               }
               const produced = computeProducedFiles(
@@ -8410,7 +8417,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               });
               const producedArtifactToOpen = selectAutoOpenProducedArtifact(
                 [
-                  ...provenTraceTouchedFiles(),
+                  ...excludeGitInputs(provenTraceTouchedFiles(), gitInputPaths),
                   ...(turnArtifactToOpen
                     ? [
                         nextFiles.find((file) => file.name === turnArtifactToOpen)
@@ -8573,6 +8580,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
                 ).catch(() => null);
                 if (latestRunStatus?.artifactPaths) {
                   authoritativeArtifactPaths = latestRunStatus.artifactPaths;
+                  gitInputPaths = latestRunStatus.gitInputPaths;
                 }
                 if (!latestRunStatus || isActiveRunStatus(latestRunStatus.status)) {
                 } else if (latestRunStatus.status === 'succeeded') {
@@ -8689,7 +8697,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
             ...(authoritativeArtifactPaths ?? []),
           ];
           void (async () => {
-            const nextFiles = await refreshProjectFiles({ fresh: true });
+            const nextFiles = excludeGitInputs(await refreshProjectFiles({ fresh: true }), gitInputPaths);
             if (authoritativeArtifactPaths === undefined) return;
             const produced = computeProducedFiles(
               beforeFileNames,
@@ -8911,8 +8919,9 @@ const coalescedCoverRefresh = useCoalescedCallback(
               lastRunEventId: undefined,
             }));
           },
-          onArtifactPaths: (paths) => {
+          onArtifactPaths: (paths, inputs) => {
             authoritativeArtifactPaths = paths;
+            gitInputPaths = inputs;
           },
           onRunStatus: (runStatus) => {
             const endedAt = isTerminalRunStatus(runStatus) ? Date.now() : undefined;
@@ -9592,6 +9601,47 @@ const coalescedCoverRefresh = useCoalescedCallback(
   ]);
 
   const commentQueueOnSend = currentConversationBusy && !currentConversationQueueDisabled;
+
+  const canEditDevelopmentPreviewPage = useCallback(async (url: string) => {
+    if (!activeConversationId || currentConversationQueueDisabled) return false;
+    const target = new URL(url);
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) return false;
+    const { status } = await requestDeveloperTools(project.id, activeConversationId, projectRunWorkspaceContext);
+    return activeConversationIdRef.current === activeConversationId
+      && status.preview.state === 'running'
+      && !!status.preview.url
+      && new URL(status.preview.url).origin === target.origin;
+  }, [activeConversationId, currentConversationQueueDisabled, project.id, projectRunWorkspaceContext]);
+
+  const sendDevelopmentPreviewEdit = useCallback(async (
+    url: string,
+    target: BrowserElementSnapshot,
+    instruction: string,
+  ) => {
+    if (!instruction.trim() || !await canEditDevelopmentPreviewPage(url)) return false;
+    const page = new URL(url);
+    // Preserve routes, including hash routers, without recording query parameters.
+    const pageContext = `${page.origin}${page.pathname}${page.hash.split('?')[0]}`;
+    const attachment: ChatCommentAttachment = {
+      id: randomUUID(),
+      order: 1,
+      filePath: `browser:${pageContext}`,
+      elementId: target.elementId.slice(0, 400),
+      selector: target.selector.slice(0, 700),
+      label: target.label.slice(0, 160),
+      currentText: target.text.slice(0, 240),
+      pagePosition: target.position,
+      htmlHint: target.htmlHint.slice(0, 160),
+      ...(target.style ? { style: target.style } : {}),
+      selectionKind: 'element',
+      comment: '',
+      commentContext: 'query',
+      source: 'board-batch',
+    };
+    const sent = await handleSend(`${instruction.trim()}\n\n${t('designBrowser.aiEdit.agentInstruction')}`, [], [attachment], { queueOnly: true });
+    if (sent) setWorkspaceFocused(false);
+    return sent;
+  }, [canEditDevelopmentPreviewPage, handleSend, t]);
 
   const handleContinueRemainingTasks = useCallback(
     async (_assistantMessage: ChatMessage, todos: TodoItem[]) => {
@@ -12192,6 +12242,11 @@ const coalescedCoverRefresh = useCoalescedCallback(
           }
           onBrandExtractionStopRequest={projectIsProgrammaticBrandExtraction ? handleStop : undefined}
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
+          developmentPreviewEditing={{
+            disabled: currentConversationQueueDisabled,
+            canEditPage: canEditDevelopmentPreviewPage,
+            send: sendDevelopmentPreviewEdit,
+          }}
           onPluginFolderAgentAction={handlePluginFolderAgentAction}
           activePluginActionPaths={activePluginActionPaths}
           focusMode={workspaceFocused}
@@ -12984,6 +13039,12 @@ function applyDesignDeliveryOutcome(
     detail,
     'ARTIFACT_NOT_FOUND',
   );
+}
+
+export function excludeGitInputs<File extends { name: string }>(files: File[], gitInputPaths?: readonly string[]): File[] {
+  if (!gitInputPaths?.length) return files;
+  const inputs = new Set(gitInputPaths);
+  return files.filter((file) => !inputs.has(file.name));
 }
 
 export function computeProducedFiles(

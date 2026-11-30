@@ -10,7 +10,7 @@ import {
   type SetStateAction,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Dialog } from '@open-design/components';
+import { Modal } from './Modal';
 import {
   PLUGIN_SHARE_ACTION_PLUGIN_IDS,
   resolveLocalizedText,
@@ -184,18 +184,14 @@ const PLUGINS_TABS: ReadonlyArray<{
 ];
 
 const PLUGIN_SHARE_DETAILS: Record<PluginShareAction, {
-  eyebrow: string;
   fallbackTitle: string;
   fallbackDescription: string;
-  confirmLabel: string;
   steps: string[];
 }> = {
   'publish-github': {
-    eyebrow: 'GitHub repository',
     fallbackTitle: 'Publish Plugin to GitHub',
     fallbackDescription:
       'Creates a public GitHub repository for this local HiDesign plugin.',
-    confirmLabel: 'Start publishing',
     steps: [
       'Create a new HiDesign project for the publish workflow.',
       'Copy this plugin into that project as isolated source context.',
@@ -203,11 +199,9 @@ const PLUGIN_SHARE_DETAILS: Record<PluginShareAction, {
     ],
   },
   'contribute-open-design': {
-    eyebrow: 'HiDesign pull request',
     fallbackTitle: 'Contribute Plugin to HiDesign',
     fallbackDescription:
       'Opens a pull request that adds this plugin to the HiDesign community catalog.',
-    confirmLabel: 'Start contribution',
     steps: [
       'Create a new HiDesign project for the contribution workflow.',
       'Copy this plugin into that project as isolated source context.',
@@ -215,11 +209,9 @@ const PLUGIN_SHARE_DETAILS: Record<PluginShareAction, {
     ],
   },
   'publish-hdw': {
-    eyebrow: 'HDW community',
     fallbackTitle: 'Share Plugin to Community',
     fallbackDescription:
       'Packs this plugin and uploads it to the HDW community marketplace for others to discover, reference, and remix.',
-    confirmLabel: 'Start sharing',
     steps: [
       'Create a new HiDesign project for the share-to-community workflow.',
       'Copy this plugin into that project as isolated source context.',
@@ -2793,121 +2785,36 @@ function PluginShareConfirmModal({
   const stagedPath = `plugin-source/${pluginShareSlug(sourceRecord.id)}`;
 
   return (
-    <Dialog
-      backdropClassName="plugin-details-modal-backdrop plugin-share-confirm"
-      className="plugin-details-modal plugin-share-confirm__panel"
-      includeChromeClassName={false}
-      ariaLabel={`${actionTitle} for ${sourceRecord.title}`}
-      onClose={pending ? undefined : onClose}
-      data-testid="plugin-share-confirm-modal"
+    <Modal
+      title={`${actionTitle} for ${sourceRecord.title}`}
+      description={actionDescription}
+      cancelLabel={t('common.cancel')}
+      confirmLabel={t('common.confirm')}
+      busy={pending}
+      onCancel={onClose}
+      onConfirm={onConfirm}
+      testId="plugin-share-confirm-modal"
+      confirmTestId="plugin-share-confirm-start"
     >
-      <header data-dialog-part="header" className="plugin-details-modal__head">
-        <div className="plugin-details-modal__head-titles">
-          <div className="plugin-details-modal__head-row">
-            <h2 data-dialog-part="title" className="plugin-details-modal__title">
-              {actionTitle}
-            </h2>
-            <TrustBadge trust="official" label={t('pluginsView.shareActionBadge')} />
-          </div>
-          <div className="plugin-details-modal__meta">
-            <span>{details.eyebrow}</span>
-            <span>· for {sourceRecord.title}</span>
-            {actionRecord ? <span>· v{actionRecord.version}</span> : null}
-          </div>
-        </div>
-        <button
-          data-dialog-part="close"
-          type="button"
-          className="plugin-details-modal__close"
-          onClick={onClose}
-          disabled={pending}
-          aria-label={t('pluginsView.shareCloseAria')}
-          title={t('common.close')}
-        >
-          <Icon name="close" size={18} />
-        </button>
-      </header>
-
-      <div data-dialog-part="body" className="plugin-details-modal__body">
-        <section className="plugin-details-modal__section">
-          <div className="plugin-details-modal__section-head">
-            <h3 className="plugin-details-modal__section-title">
-              {t('pluginsView.shareWhatStarts')}
-            </h3>
-          </div>
-          <p className="plugin-details-modal__description">{actionDescription}</p>
-          <ol className="plugin-share-confirm__steps">
-            {details.steps.map((step) => (
-              <li key={step}>{step}</li>
-            ))}
-          </ol>
-        </section>
-
-        <section className="plugin-details-modal__section">
-          <div className="plugin-details-modal__section-head">
-            <h3 className="plugin-details-modal__section-title">
-              {t('pluginsView.shareSourcePlugin')}
-            </h3>
-          </div>
-          <dl className="plugin-share-confirm__facts">
-            <div>
-              <dt>{t('pluginsView.shareFactPlugin')}</dt>
-              <dd>{sourceRecord.title}</dd>
-            </div>
-            <div>
-              <dt>{t('pluginsView.shareFactId')}</dt>
-              <dd>
-                <code>{sourceRecord.id}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsView.shareFactCopiedTo')}</dt>
-              <dd>
-                <code>{stagedPath}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>{t('pluginsView.shareFactTrust')}</dt>
-              <dd>
-                <TrustBadge trust={sourceRecord.trust} />
-              </dd>
-            </div>
-          </dl>
-        </section>
-
+      <details className="plugin-share-confirm__details">
+        <summary>{t('pluginsView.shareWhatStarts')}</summary>
+        <ol className="plugin-share-confirm__steps">
+          {details.steps.map((step) => <li key={step}>{step}</li>)}
+        </ol>
+        <dl className="plugin-share-confirm__facts">
+          <div><dt>{t('pluginsView.shareFactPlugin')}</dt><dd>{sourceRecord.title}</dd></div>
+          <div><dt>{t('pluginsView.shareFactId')}</dt><dd><code>{sourceRecord.id}</code></dd></div>
+          <div><dt>{t('pluginsView.shareFactCopiedTo')}</dt><dd><code>{stagedPath}</code></dd></div>
+          <div><dt>{t('pluginsView.shareFactTrust')}</dt><dd><TrustBadge trust={sourceRecord.trust} /></dd></div>
+        </dl>
         {actionQuery ? (
-          <section className="plugin-details-modal__section">
-            <div className="plugin-details-modal__section-head">
-              <h3 className="plugin-details-modal__section-title">
-                {t('pluginsView.shareActionPrompt')}
-              </h3>
-            </div>
+          <section>
+            <h3>{t('pluginsView.shareActionPrompt')}</h3>
             <pre className="plugin-details-modal__query">{actionQuery}</pre>
           </section>
         ) : null}
-      </div>
-
-      <footer data-dialog-part="footer" className="plugin-details-modal__foot">
-        <button
-          type="button"
-          className="plugin-details-modal__secondary"
-          onClick={onClose}
-          disabled={pending}
-        >
-          {t('common.cancel')}
-        </button>
-        <button
-          type="button"
-          className="primary plugin-details-modal__primary"
-          onClick={onConfirm}
-          disabled={pending}
-          aria-busy={pending ? 'true' : undefined}
-          data-testid="plugin-share-confirm-start"
-        >
-          {pending ? t('pluginsView.shareStarting') : details.confirmLabel}
-        </button>
-      </footer>
-    </Dialog>
+      </details>
+    </Modal>
   );
 }
 

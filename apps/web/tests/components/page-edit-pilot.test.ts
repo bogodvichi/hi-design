@@ -8,6 +8,17 @@ import { controlStateSelector, controlStyleAnchor, controlStyleMarker, previewSt
 
 describe('page editing pilot source', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it('edits the original markup inside Vue runtime templates without treating executable scripts as markup', () => {
+    const template = '<script type="text/x-template" id="controls"><div><button>Search</button></div></script>';
+    const runtime = '<script>const sample = "<button>Runtime string</button>";</script>';
+    const model = createPilotSource(template + runtime);
+    const buttons = [...model.nodes.values()].filter(node => node.tag === 'button');
+    expect(buttons.map(node => node.texts[0]?.value)).toEqual(['Search']);
+    const [button] = buttons;
+    const draft = { ...emptyDraft, elements: { [button!.id]: { texts: { [button!.texts[0]!.key]: 'Find' } } } };
+    expect(renderPilotSource(model, draft)).toBe(template.replace('>Search<', '>Find<') + runtime);
+    expect(renderPilotSource(model, emptyDraft, true)).toContain(`<button ${marker}="${button!.id}">Search</button>`);
+  });
   it('applies the prototype sizing limits and accepts unitless pixel input', () => {
     expect(normalizeStyleValue('font-size', '24')).toBe('24px');
     expect(normalizeStyleValue('font-size', '120px')).toBeUndefined();
@@ -19,7 +30,7 @@ describe('page editing pilot source', () => {
   it('writes independent control states with a stable anchor and keeps the authored stylesheet intact', () => {
     vi.stubGlobal('CSS', { supports: () => true });
     const html = '<html><head><style>.action:hover{color:blue}</style></head><body>'
-      + '<button class="action">Edit</button><button class="action">Other</button><p>Copy</p></body></html>';
+      + '<button class="action" style="font-size: 16px">Edit</button><button class="action">Other</button><p>Copy</p></body></html>';
     const initial = createPilotSource(html);
     const button = [...initial.nodes.values()].find(node => node.tag === 'button')!;
     expect(editableInteractionStates(button)).toEqual(['hover', 'focus', 'focus-visible', 'active', 'disabled']);
@@ -28,16 +39,21 @@ describe('page editing pilot source', () => {
       [button.id]: { stateStyles: { hover: { color: 'var(--brand)' }, active: { color: 'green' } } },
     } });
     expect(updated).toContain('<style>.action:hover{color:blue}</style>');
-    expect(updated).toContain(`<button class="action" ${controlStyleAnchor}="${button.id}">Edit</button>`);
+    expect(updated).toContain(`<button class="action" style="font-size: 16px" ${controlStyleAnchor}="${button.id}">Edit</button>`);
     expect(updated).toContain('<button class="action">Other</button>');
     const anchor = `[${controlStyleAnchor}="${button.id}"]`;
     expect(updated).toContain(controlStateSelector(anchor, 'hover') + ' {color:var(--brand)!important}');
     const reopened = createPilotSource(updated);
     const reopenedButton = [...reopened.nodes.values()].find(node => node.tag === 'button')!;
     const merged = renderPilotSource(reopened, { ...emptyDraft, elements: {
-      [reopenedButton.id]: { stateStyles: { hover: { 'background-color': 'yellow' }, focus: { color: 'gray' } } },
+      [reopenedButton.id]: {
+        styles: { color: 'purple' },
+        stateStyles: { hover: { 'background-color': 'yellow' }, focus: { color: 'gray' } },
+      },
     } });
     expect(merged.split(controlStyleMarker)).toHaveLength(2);
+    expect(merged).toContain(controlStateSelector(anchor, 'normal') + ' {color:purple!important}');
+    expect(merged).toContain('style="font-size: 16px"');
     expect(merged).toContain(controlStateSelector(anchor, 'hover') + ' {color:var(--brand)!important;background-color:yellow!important}');
     expect(merged).toContain(controlStateSelector(anchor, 'focus') + ' {color:gray!important}');
     expect(merged.indexOf(controlStateSelector(anchor, 'focus'))).toBeLessThan(merged.indexOf(controlStateSelector(anchor, 'active')));

@@ -429,7 +429,7 @@ describe('composeSystemPrompt', () => {
       expect(prompt).toContain('## Structured clarification on any turn');
       expect(prompt).toContain('`<question-form>` is assistant text for the HiDesign UI, not a native tool call');
       expect(prompt).toContain(
-        'emit the complete `<question-form>...</question-form>` block directly in the assistant message before any TodoWrite, file write/edit, Bash, or other native tool call',
+        'Once a decision is needed, stop further work that depends on it, emit the form, then stop the turn and wait for the user',
       );
       expect(prompt).toContain('Do not stop after an introductory sentence such as "先确认一下方向："');
     });

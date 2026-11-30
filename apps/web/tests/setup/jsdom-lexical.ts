@@ -9,6 +9,13 @@ import '@testing-library/jest-dom/vitest';
 
 import { resetPluginsCache } from '../../src/state/projects';
 
+// jsdom models the dialog element without the browser's modal methods.
+// Chromium integration tests cover the top layer and native focus handling.
+if (typeof HTMLDialogElement !== 'undefined' && !HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
+}
+
 // jsdom omits SubtleCrypto; incremental saves use the browser's real SHA-256 API.
 if (!globalThis.crypto.subtle) {
   Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: webcrypto.subtle });
