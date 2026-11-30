@@ -252,7 +252,7 @@ test('[P1] team navigation fits the window and long team pages scroll as a whole
   }
 });
 
-test('[P1] project name toggles folders and row actions show tooltips', async ({ page }) => {
+test('[P1] project rows show press feedback, toggle folders and expose action tooltips', async ({ page }) => {
   await wireWorkspaceMocks(page, TEAM_OWNER, [PERSONAL, TEAM_OWNER]);
   await pinWindowWorkspace(page, TEAM_OWNER);
   await page.route('**/api/hdw/api/folder/list?**', route => route.fulfill({
@@ -266,8 +266,12 @@ test('[P1] project name toggles folders and row actions show tooltips', async ({
   const label = tree.getByRole('button', { name: TEAM_OWNER.workspaceName, exact: true });
   const folder = tree.getByText('Atlas folder', { exact: true });
   await expect(label).toHaveAttribute('aria-expanded', 'false');
-  await project.click();
+  await project.hover();
+  await page.mouse.down();
+  await expect(label.locator('..')).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
   await expect(page).toHaveURL(new RegExp(`/team/${TEAM_OWNER.workspaceId}/?$`));
+  await expect(label.locator('..')).toHaveCSS('transform', 'none');
   await expect(folder).toBeVisible();
   await project.click();
   await expect(label).toHaveAttribute('aria-expanded', 'false');
@@ -279,6 +283,20 @@ test('[P1] project name toggles folders and row actions show tooltips', async ({
   await expect(page.getByRole('tooltip')).toHaveText('New folder');
   await tree.getByRole('button', { name: 'Delete', exact: true }).hover();
   await expect(page.getByRole('tooltip')).toHaveText('Delete');
+
+  await folder.hover();
+  await page.mouse.down();
+  await expect(folder.locator('..')).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page).toHaveURL(new RegExp(`/team/${TEAM_OWNER.workspaceId}/folder/atlas-folder/?$`));
+  await expect(folder.locator('..')).toHaveCSS('transform', 'none');
+
+  const createProject = page.getByTestId('team-tree-section').getByRole('button', { name: 'Create project', exact: true });
+  await createProject.hover();
+  await page.mouse.down();
+  await expect(createProject).toHaveCSS('transform', 'matrix(0.97, 0, 0, 0.97, 0, 0)');
+  await page.mouse.up();
+  await expect(page.getByRole('dialog', { name: 'Create project' })).toBeVisible();
 });
 
 test('[P1] short team lists do not overflow when the last row is hovered or selected', async ({ page }, testInfo) => {
