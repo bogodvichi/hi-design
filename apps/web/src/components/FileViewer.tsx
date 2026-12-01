@@ -13325,7 +13325,7 @@ const shareRef = useRef<HTMLDivElement | null>(null);
         })();
       };
       manualEditTextFinishRef.current = settle;
-      win.postMessage({ type: 'od-edit-text-finish', commit }, '*');
+      win.postMessage({ type: 'od-edit-text-finish', id: sessionId, commit }, '*');
       // Backstop a detached iframe so teardown can never hang; the ack path
       // clears this timer when it wins.
       timer = setTimeout(() => settle(false), 1500);

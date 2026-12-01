@@ -4,11 +4,13 @@ import { projectFileWriteContent } from '../helpers/project-file-write';
 import { readFileSync } from 'node:fs';
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   FileViewer,
   cancelManualEditPendingStyleSnapshot,
 } from '../../src/components/FileViewer';
+import { buildManualEditBridge } from '../../src/edit-mode/bridge';
 import { emptyManualEditStyles, type ManualEditTarget } from '../../src/edit-mode/types';
 import type { ProjectFile } from '../../src/types';
 
@@ -588,6 +590,49 @@ describe('FileViewer manual edit regressions', () => {
     }
     expect(writes).toHaveLength(1);
     expect(writes[0]).toContain('18px');
+  });
+
+  it('closes the inspector after the preview document loses an already saved inline session', async () => {
+    const source = '<!doctype html><html><body><main data-od-id="hero">Hero</main></body></html>';
+    let persisted = source;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).includes('/files') && init?.method === 'POST') {
+        persisted = projectFileWriteContent(init.body, persisted);
+        return Response.json({ file: htmlPreviewFile() });
+      }
+      return new Response(persisted);
+    }));
+    render(<FileViewer projectId="project-1" projectKind="prototype" file={htmlPreviewFile()} liveHtml={source} />);
+    await enterManualEditMode();
+    await selectManualEditTarget();
+    const frameWindow = (await previewFrame()).contentWindow!;
+    const receiveFromPreview = (data: unknown) => {
+      window.dispatchEvent(new MessageEvent('message', { data, source: frameWindow }));
+    };
+    act(() => {
+      receiveFromPreview({ type: 'od-edit-text-session', id: 'hero', active: true });
+      receiveFromPreview({ type: 'od-edit-text-draft', id: 'hero', value: 'Saved text' });
+    });
+    await screen.findByText('All changes saved');
+    expect(persisted).toContain('<main data-od-id="hero">Saved text</main>');
+
+    // The browsing context survives a document refresh, but its new bridge has no inline session.
+    const refreshedPreview = new JSDOM(persisted + buildManualEditBridge(true), { runScripts: 'dangerously' });
+    try {
+      vi.spyOn(refreshedPreview.window.parent, 'postMessage').mockImplementation((data) => {
+        if (data.type === 'od-edit-text-session') queueMicrotask(() => receiveFromPreview(data));
+      });
+      vi.spyOn(frameWindow, 'postMessage').mockImplementation((data) => {
+        if (data.type === 'od-edit-text-finish') {
+          refreshedPreview.window.dispatchEvent(new refreshedPreview.window.MessageEvent('message', { data }));
+        }
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Close edit panel' }));
+      await waitFor(() => expect(document.querySelector('.manual-edit-right')).toBeNull());
+      expect(screen.getByTestId('manual-edit-mode-toggle').getAttribute('aria-pressed')).toBe('false');
+    } finally {
+      refreshedPreview.window.close();
+    }
   });
 
   it('keeps the inspector open after automatic saving', async () => {

@@ -3731,7 +3731,7 @@ describe('FileViewer SVG artifacts', () => {
     // session is acknowledged (the prior fix tore down here and lost the edit).
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
 
@@ -3867,7 +3867,7 @@ describe('FileViewer SVG artifacts', () => {
 
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
