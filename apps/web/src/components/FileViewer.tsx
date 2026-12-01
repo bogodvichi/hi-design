@@ -14829,12 +14829,12 @@ const shareRef = useRef<HTMLDivElement | null>(null);
       closeInTabPresentation();
     };
     const onMessage = (ev: MessageEvent) => {
-      const data = ev.data as { type?: string; expanded?: boolean } | null;
+      const data = ev.data as { type?: string; available?: boolean; expanded?: boolean } | null;
       if (!data) return;
       const frame = presentIframeRef.current;
       if (!frame?.contentWindow || ev.source !== frame.contentWindow) return;
       if (data.type === 'od:preview-navigation-state' && typeof data.expanded === 'boolean') {
-        setPresentNavigationExpanded(data.expanded);
+        setPresentNavigationExpanded(data.available === false ? null : data.expanded);
       } else if (data.type === 'od:present-escape') {
         closeInTabPresentation();
       }

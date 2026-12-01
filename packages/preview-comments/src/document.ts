@@ -1886,7 +1886,7 @@ export function buildPreviewCommentDocument(
         clearFilteredComment();
         sortMenuOpen = false;
         render();
-      });
+      }, CONFIG.sharePreview && !normalizedMemberId(CONFIG.currentMemberId));
     }
     function renderLabels() {
       var unresolved = unresolvedCount();
@@ -2171,10 +2171,16 @@ export function buildPreviewCommentDocument(
         shareOverlayPicking = data.overlayPicking === true;
         shareMultipleFiles = data.multipleFiles === true;
         if (!shareMultipleFiles) onlyCurrentPage = true;
-        CONFIG.currentMemberId = data.memberId || null;
+        var memberId = data.memberId || null;
+        var memberChanged = CONFIG.currentMemberId !== memberId;
+        CONFIG.currentMemberId = memberId;
+        if (!normalizedMemberId(memberId)) filterRelatedToMe = false;
         CONFIG.currentAuthor = data.author || {};
         if (data.open && !commentMode) setCommentsOpen(true);
-        else if (anchorBridgeChanged && shareAnchorBridge) sendCommentMode();
+        else {
+          if (anchorBridgeChanged && shareAnchorBridge) sendCommentMode();
+          if (memberChanged) render();
+        }
         return;
       }
       if (CONFIG.sharePreview && data.type === "share-anchor-focus") {

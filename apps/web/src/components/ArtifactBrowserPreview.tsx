@@ -130,7 +130,7 @@ export default function ArtifactBrowserPreview() {
       if (!frameRef.current?.contentWindow || event.source !== frameRef.current.contentWindow) return;
       const data = event.data;
       if (data?.type === 'od:preview-navigation-state' && typeof data.expanded === 'boolean') {
-        setNavigationExpanded(data.expanded);
+        setNavigationExpanded(data.available === false ? null : data.expanded);
       } else if (data?.type === 'od:preview-comments-state' && event.origin === window.origin
         && typeof data.open === 'boolean' && Number.isSafeInteger(data.count) && data.count >= 0) {
         setComments({ open: data.open, count: data.count });
@@ -326,7 +326,8 @@ export default function ArtifactBrowserPreview() {
     };
   }, [srcDoc, taskId, file, withComments, conversationId, workspaceId, commentToken, t]);
 
-  const showPageMenu = navigationExpanded !== null || pageFiles.length > 1;
+  const hasPageList = file && pageFiles.length > 1 && pageFiles.some(page => page.name === file);
+  const showPageMenu = navigationExpanded !== null || hasPageList;
   const expanded = navigationExpanded ?? pageMenuOpen;
   return (
     <main className={styles.preview}>
@@ -364,7 +365,7 @@ export default function ArtifactBrowserPreview() {
         {t(shareFeedback === 'copied' ? 'preview.shareCopied' : 'useEverywhere.copyFailed')}
       </div> : null}
       <div className={styles.content}>
-        {navigationExpanded === null && pageFiles.length > 1 && file ? <PreviewPageSidebar
+        {navigationExpanded === null && hasPageList ? <PreviewPageSidebar
           id="browser-preview-page-list" files={pageFiles} activeName={file} expanded={pageMenuOpen}
           comments={pageComments} onNavigate={navigatePage} /> : null}
         {srcDoc == null && !liveUrl ? (

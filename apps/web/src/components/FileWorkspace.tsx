@@ -3213,7 +3213,10 @@ export function FileWorkspace({
       void document.exitFullscreen().catch(() => undefined);
     }
   }, [presentationHost, presentedFile, presentedName]);
-  const presentationFiles = useMemo(() => visibleFiles.filter((file) => file.kind === 'html'), [visibleFiles]);
+  const presentationFiles = useMemo(
+    () => visibleFiles.filter((file) => file.kind === 'html' && file.type !== 'dir'),
+    [visibleFiles],
+  );
   const htmlViewerFileSnapshotsRef = useRef<{
     projectId: string;
     files: Map<string, ProjectFile>;
@@ -3554,10 +3557,11 @@ export function FileWorkspace({
         files: presentationFiles,
         onChange: (open) => setPresentedFile(open ? { projectId, name: file.name, pageMenuOpen: false } : null),
         pageMenuOpen: presentedName === file.name && presentedFile?.pageMenuOpen === true,
-        onTogglePageMenu: () => setPresentedFile((current) => current && {
-          ...current,
-          pageMenuOpen: !current.pageMenuOpen,
-        }),
+        onTogglePageMenu: () => setPresentedFile((current) => ({
+          projectId,
+          name: file.name,
+          pageMenuOpen: !(current?.projectId === projectId && current.name === file.name && current.pageMenuOpen),
+        })),
         onNavigate: (name) => {
           if (name !== file.name && presentationFiles.some((candidate) => candidate.name === name)) {
             openFileReplacing(name, file.name, true);
