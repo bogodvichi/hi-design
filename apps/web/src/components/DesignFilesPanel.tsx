@@ -119,10 +119,10 @@ interface ActionNotice {
   url?: string;
 }
 
-// Display-only refinement of ProjectFileKind. The contract `kind` lumps all
-// source under `code`; the Design Files surface splits CSS/SCSS/etc. into a
-// dedicated "Stylesheets" section to mirror Claude Design. Everything else
-// maps 1:1 to its kind.
+// Display-only refinement of ProjectFileKind. The Design Files surface splits
+// stylesheets and Vue components into dedicated sections; the latter gives the
+// df-body preview enough context to open a Vue SFC as source text. Everything
+// else maps 1:1 to its kind.
 type FileCategory = ProjectFileKind | 'stylesheet';
 
 // Section render order. Empty categories are skipped; the FOLDERS section is
@@ -131,6 +131,7 @@ const SECTION_ORDER: FileCategory[] = [
   'html',
   'stylesheet',
   'code',
+  'vue',
   'document',
   'text',
   'image',
@@ -2134,6 +2135,8 @@ function sectionLabel(category: FileCategory, t: TranslateFn): string {
       return t('designFiles.sectionStylesheets');
     case 'code':
       return t('designFiles.sectionScripts');
+    case 'vue':
+      return t('designFiles.sectionVue');
     case 'document':
       return t('designFiles.sectionDocuments');
     case 'image':
@@ -2261,6 +2264,7 @@ function kindGlyph(kind: ProjectFileKind): string {
   if (kind === 'sketch') return '✎';
   if (kind === 'text') return '¶';
   if (kind === 'code') return '{}';
+  if (kind === 'vue') return 'V';
   if (kind === 'pdf') return 'PDF';
   if (kind === 'document') return 'DOC';
   if (kind === 'presentation') return 'PPT';
@@ -2274,6 +2278,7 @@ function kindLabel(kind: ProjectFileKind, t: TranslateFn): string {
   if (kind === 'sketch') return t('designFiles.kindSketch');
   if (kind === 'text') return t('designFiles.kindText');
   if (kind === 'code') return t('designFiles.kindCode');
+  if (kind === 'vue') return t('designFiles.kindVue');
   if (kind === 'pdf') return t('designFiles.kindPdf');
   if (kind === 'document') return t('designFiles.kindDocument');
   if (kind === 'presentation') return t('designFiles.kindPresentation');

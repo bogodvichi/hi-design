@@ -2114,7 +2114,7 @@ function FileViewerContent({
     }
     return <ImageViewer projectId={projectId} file={file} />;
   }
-  if (file.kind === 'text' || file.kind === 'code') {
+  if (file.kind === 'text' || file.kind === 'code' || file.kind === 'vue') {
     return <TextViewer projectId={projectId} file={file} />;
   }
   if (

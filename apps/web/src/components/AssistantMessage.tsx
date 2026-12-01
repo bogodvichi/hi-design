@@ -2372,7 +2372,7 @@ function kindIconName(
   if (kind === "html") return "file-code";
   if (kind === "image") return "image";
   if (kind === "sketch") return "pencil";
-  if (kind === "code") return "file-code";
+  if (kind === "code" || kind === "vue") return "file-code";
   return "file";
 }
 

@@ -2578,7 +2578,7 @@ function roleForExportManifestFile(
   if (refs.artifactNames.has(file.name)) return 'artifact';
   if (refs.supportingNames.has(file.name)) return 'supporting';
   if (file.kind === 'image' || file.kind === 'video' || file.kind === 'audio') return 'asset';
-  if (file.kind === 'code' || file.kind === 'text') return 'source';
+  if (file.kind === 'vue' || file.kind === 'code' || file.kind === 'text') return 'source';
   return 'other';
 }
 

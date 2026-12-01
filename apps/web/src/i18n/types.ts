@@ -4455,6 +4455,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.collapseGroup': string;
   'designFiles.sectionPages': string;
   'designFiles.sectionScripts': string;
+  'designFiles.sectionVue': string;
   'designFiles.sectionImages': string;
   'designFiles.sectionSketches': string;
   'designFiles.sectionLiveArtifacts': string;
@@ -4470,6 +4471,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designFiles.kindSketch': string;
   'designFiles.kindText': string;
   'designFiles.kindCode': string;
+  'designFiles.kindVue': string;
   'designFiles.kindPdf': string;
   'designFiles.kindDocument': string;
   'designFiles.kindPresentation': string;

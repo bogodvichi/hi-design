@@ -40,6 +40,7 @@ export function applyProjectFileTextEdits(source: string, edits: ProjectFileText
 
 export type ProjectFileKind =
   | 'html'
+  | 'vue'
   | 'image'
   | 'video'
   | 'audio'

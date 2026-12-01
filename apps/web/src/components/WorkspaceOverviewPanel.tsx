@@ -30,6 +30,7 @@ const FILE_TYPES: Record<OverviewFileKind, { label: keyof Dict; icon: IconName }
   html: { label: 'designFiles.sectionPages', icon: 'layout' },
   stylesheet: { label: 'designFiles.sectionStylesheets', icon: 'file-code' },
   code: { label: 'designFiles.sectionScripts', icon: 'file-code' },
+  vue: { label: 'designFiles.sectionVue', icon: 'file-code' },
   text: { label: 'designFiles.kindText', icon: 'file-text' },
   image: { label: 'designFiles.sectionImages', icon: 'image' },
   sketch: { label: 'designFiles.sectionSketches', icon: 'draw' },

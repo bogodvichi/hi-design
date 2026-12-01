@@ -2099,6 +2099,7 @@ export function isSafeId(id) {
 const EXT_MIME = {
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',
+  '.vue': 'text/x-vue; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -2236,6 +2237,7 @@ export function kindFor(name) {
   if (name.endsWith('.sketch.json')) return 'sketch';
   const ext = path.extname(name).toLowerCase();
   if (ext === '.html' || ext === '.htm') return 'html';
+  if (ext === '.vue') return 'vue';
   if (ext === '.svg') return 'sketch';
   if (['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif'].includes(ext)) {
     if (name.startsWith('sketch-')) return 'sketch';

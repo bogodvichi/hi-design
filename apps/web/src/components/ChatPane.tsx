@@ -495,7 +495,7 @@ function ChatArtifactFallback({ kind }: { kind: ProjectFile['kind'] }) {
 }
 
 function chatArtifactIcon(kind: ProjectFile['kind']): IconName {
-  if (kind === 'html' || kind === 'code') return 'file-code';
+  if (kind === 'html' || kind === 'code' || kind === 'vue') return 'file-code';
   if (kind === 'image' || kind === 'sketch') return 'image';
   if (kind === 'video' || kind === 'audio') return 'play';
   if (kind === 'presentation') return 'present';
@@ -515,6 +515,7 @@ function chatArtifactShortKind(kind: ProjectFile['kind']): string {
 
 function chatArtifactKindLabel(kind: ProjectFile['kind'], t: TranslateFn): string {
   if (kind === 'html') return t('designFiles.kindHtml');
+  if (kind === 'vue') return t('designFiles.kindVue');
   if (kind === 'image') return t('designFiles.kindImage');
   if (kind === 'sketch') return t('designFiles.kindSketch');
   if (kind === 'video') return 'Video';
