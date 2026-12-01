@@ -1918,7 +1918,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
                 });
                 fileInputRef.current?.click();
               }}
-              onAttachLibraryFiles={taskDraft && libraryWorkspaceId && onAddLibraryFiles
+              onAttachLibraryFiles={libraryWorkspaceId && onAddLibraryFiles
                 ? () => setLibraryPickerWorkspace(libraryWorkspaceId)
                 : undefined}
               onReferenceProject={() => {

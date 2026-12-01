@@ -996,6 +996,63 @@ describe('EntryShell defers blank-task creation until the first message', () => 
     })));
   });
 
+  it('attaches materials from the selected project when sending from Home', async () => {
+    const baseFetch = globalThis.fetch;
+    const destination = teamContext({ workspaceId: 'ws-2', workspaceMemberId: 'wm-2', workspaceName: 'Design project' });
+    const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input).endsWith('/workspace/directory')) {
+        return jsonResponse(workspaceDirectoryFixture([teamContext(), destination]));
+      }
+      if (String(input) === '/api/hdw/api/workspaces/ws-2/library?q=') return jsonResponse({ items: [material] });
+      return baseFetch(input, init);
+    });
+    const props = renderAt('/');
+    const plus = await screen.findByTestId('home-hero-plus-trigger');
+    fireEvent.click(plus);
+    expect(screen.queryByTestId('composer-plus-library')).toBeNull();
+    fireEvent.click(plus);
+    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: destination.workspaceName }));
+
+    fireEvent.click(plus);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: material.name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(props.onCreateProject).not.toHaveBeenCalled();
+
+    setHomeHeroPrompt('Use the project brief');
+    fireEvent.click(screen.getByTestId('home-hero-submit'));
+    await waitFor(() => expect(props.onCreateProject).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetWorkspaceId: destination.workspaceId,
+      pendingLibraryFiles: { workspaceId: destination.workspaceId, items: [material] },
+    })));
+  });
+
+  it('removes the project materials entry and staged materials when the draft project is cleared', async () => {
+    const baseFetch = globalThis.fetch;
+    const material = { id: 'brief', name: 'Brief.md', kind: 'document', parentId: null, permissions: { reference: true } };
+    globalThis.fetch = vi.fn(async (input, init) => {
+      if (String(input) === '/api/hdw/api/workspaces/ws-1/library?q=') return jsonResponse({ items: [material] });
+      return baseFetch(input, init);
+    });
+    renderAt('/new-task/' + encodeURIComponent('/team/ws-1'));
+    const plus = await screen.findByTestId('home-hero-plus-trigger');
+    fireEvent.click(plus);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Attach project materials' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: material.name }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByTestId('home-hero-outside-contexts')).toHaveTextContent(material.name);
+
+    fireEvent.click(screen.getByTestId('working-dir-trigger'));
+    fireEvent.click(screen.getByTestId('working-dir-stop-project'));
+
+    fireEvent.click(plus);
+    expect(screen.getByRole('menuitem', { name: 'Attach local files' })).toBeInTheDocument();
+    expect(screen.queryByTestId('composer-plus-library')).toBeNull();
+    expect(screen.queryByText(material.name)).toBeNull();
+  });
+
   it('stages attachments without creating a task until a message is sent', async () => {
     const props = renderAt('/drafts');
     fireEvent.click(await screen.findByRole('button', { name: 'New task' }));

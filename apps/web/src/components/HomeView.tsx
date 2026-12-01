@@ -825,7 +825,7 @@ export function HomeView({
     () => restoredTransientDraft?.contextWorkspaceItems ?? [],
   );
   const [pendingLibraryFiles, setPendingLibraryFiles] = useState<PendingLibraryFiles | null>(null);
-  const [libraryWorkspaceId, setLibraryWorkspaceId] = useState(taskDraft ? taskDraftWorkspaceId : null);
+  const [libraryWorkspaceId, setLibraryWorkspaceId] = useState<string | null>(null);
   const [stagedFiles, setStagedFiles] = useState<File[]>(
     () => restoredTransientDraft?.stagedFiles ?? [],
   );
@@ -1341,14 +1341,15 @@ export function HomeView({
   ]);
 
   useEffect(() => {
-    if (!taskDraft || !taskDraftWorkspaceId) return;
     function syncLibraryWorkspace() {
-      let workspaceId = taskDraftWorkspaceId;
+      // The draft's initial target is seeded above. An empty selection here
+      // means the composer has no project library to attach from.
+      let workspaceId: string | null = null;
       try {
         const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
-        const destination = raw ? JSON.parse(raw) as { workspaceId?: string; folderId?: string | null } : null;
-        workspaceId = destination?.workspaceId ?? (destination?.folderId ? null : taskDraftWorkspaceId);
-      } catch { /* use the project that opened the task draft */ }
+        const destination = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
+        workspaceId = destination?.workspaceId ?? null;
+      } catch { /* no project selected */ }
       setLibraryWorkspaceId(workspaceId);
       setPendingLibraryFiles(current => current?.workspaceId === workspaceId ? current : null);
     }
@@ -1359,7 +1360,7 @@ export function HomeView({
       window.removeEventListener('od:folder-context-changed', syncLibraryWorkspace);
       window.removeEventListener('storage', syncLibraryWorkspace);
     };
-  }, [taskDraft, taskDraftWorkspaceId]);
+  }, []);
 
  // Cloud-derived skill ID sets -- fetched the same way `/personal-all`
  // (owner_member_id filter) and `/team/xx` (mode=square, no owner filter)
@@ -3085,6 +3086,7 @@ const handleMcpOpen = useCallback(() => {
         const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
         if (!detail?.workspaceId || parsed?.workspaceId !== detail.workspaceId) return;
         localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+        window.dispatchEvent(new Event('od:folder-context-changed'));
       } catch { /* ignore */ }
       setWorkingDir(null);
       setWorkingDirToken(null);
