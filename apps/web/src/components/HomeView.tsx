@@ -3652,11 +3652,21 @@ const handleMcpOpen = useCallback(() => {
       accountGeneration: currentWorkspaceAccountGeneration(),
     });
     if (bootstrap.kind !== 'found') return false;
+    const { scope } = bootstrap;
+    const isProjectVisible = scope.kind === 'team' && scope.visibility === 'team';
+    let isInPersonalCollection = false;
+    if (isProjectVisible && bootstrap.project.createdByWorkspaceMemberId) {
+      // Sharing can change visibility while the owner's task stays in Personal.
+      const directory = await readWorkspaceDirectoryForCurrentGeneration().catch(() => null);
+      const personal = directory?.items.find((item) => item.isDefaultTeam === true);
+      isInPersonalCollection = personal?.workspaceId === scope.workspaceId
+        && personal.workspaceMemberId === bootstrap.project.createdByWorkspaceMemberId;
+    }
     markProjectLocationTarget(projectId);
-    if (bootstrap.scope.kind === 'team' && bootstrap.scope.visibility === 'team') {
+    if (isProjectVisible && !isInPersonalCollection) {
       navigate(bootstrap.folderId
-        ? { kind: 'home', view: 'team-folder', teamId: bootstrap.scope.workspaceId, folderId: bootstrap.folderId }
-        : { kind: 'home', view: 'team-space', teamId: bootstrap.scope.workspaceId });
+        ? { kind: 'home', view: 'team-folder', teamId: scope.workspaceId, folderId: bootstrap.folderId }
+        : { kind: 'home', view: 'team-space', teamId: scope.workspaceId });
     } else {
       navigate(bootstrap.folderId
         ? { kind: 'home', view: 'personal-folder', folderId: bootstrap.folderId }
