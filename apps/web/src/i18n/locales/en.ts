@@ -5753,6 +5753,8 @@ export const en: Dict = {
   "workspaceOverview.demo.specContent": "Design guidelines · v1.0\n\n1. Layout\nUse an 8px spacing system and clear content hierarchy.\n\n2. Color\nUse neutral colors for structure and brand colors for selection.\n\n3. Components\nReuse shared controls and retain keyboard focus states.\n\n4. Delivery\nReference conversation deliverables without changing source files.",
 
   'workspaceLibrary.saveToLibrary': 'Add to project library',
+  'workspaceLibrary.taskFileReference': 'Design file reference',
+  'workspaceLibrary.taskFileUnavailable': 'The source file is unavailable. Try again after the design task syncs.',
   'workspaceLibrary.upload': "Upload materials",
   'workspaceLibrary.revision': "Create revision record",
   'workspaceLibrary.revisionSaved': 'Revision record saved to the project library',

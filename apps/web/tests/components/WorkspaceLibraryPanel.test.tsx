@@ -15,6 +15,7 @@ import * as projects from '../../src/state/projects';
 import * as router from '../../src/router';
 import { takeLibraryAttachments } from '../../src/components/workspace-library-handoff';
 import { OPERATION_TOAST_EVENT } from '../../src/components/toast-context';
+import overviewStyles from '../../src/components/WorkspaceOverviewPanel.module.css';
 
 vi.mock('../../src/components/workspace-library-api', async original => ({
   ...await original<typeof import('../../src/components/workspace-library-api')>(),
@@ -82,6 +83,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('project library frontend', () => {
+  it('refreshes a referenced file and displays the source update time in the overview badge style', async () => {
+    const source = { taskId: 'task', path: 'screens/design.html' };
+    seed([item('design', 'design.html', { kind: 'website', taskFile: source }), item('upload', 'upload.md')]);
+    render(<I18nProvider initial="zh-CN"><WorkspaceLibraryPanel workspaceId={workspaceId} context={context()} /></I18nProvider>);
+    const reference = row('design.html');
+    expect(reference.getByRole('img', { name: '设计文件引用' })).toBeTruthy();
+    expect(reference.queryByText('已更新')).toBeNull();
+    await waitFor(() => expect(loadWorkspaceLibrary).toHaveBeenCalled());
+    vi.mocked(loadWorkspaceLibrary).mockResolvedValueOnce([
+      item('design', 'design.html', { kind: 'website', taskFile: { ...source, updatedAt: Date.parse('2026-12-01T07:34:30Z') } }),
+      item('upload', 'upload.md'),
+    ]);
+    fireEvent.focus(window);
+    const time = await reference.findByText('：2026/12/01 15:34:30');
+    expect(time.parentElement?.textContent).toBe('已更新：2026/12/01 15:34:30');
+    expect(time.parentElement?.className).toBe(overviewStyles.updated);
+    expect(time.getAttribute('datetime')).toBe('2026-12-01T07:34:30.000Z');
+    expect(row('upload.md').queryByText('已更新')).toBeNull();
+  });
+
   it('hides file extensions in the list and rename input while preserving the stored file format', async () => {
     seed([item('one', 'Brief.md')]);
     render(panel());

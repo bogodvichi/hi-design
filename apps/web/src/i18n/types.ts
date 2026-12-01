@@ -5889,6 +5889,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
 
   // Project-level material library (frontend preview).
   'workspaceLibrary.saveToLibrary': string;
+  'workspaceLibrary.taskFileReference': string;
+  'workspaceLibrary.taskFileUnavailable': string;
   'workspaceLibrary.upload': string;
   'workspaceLibrary.revision': string;
   'workspaceLibrary.revisionSaved': string;

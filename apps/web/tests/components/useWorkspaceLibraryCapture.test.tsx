@@ -135,7 +135,7 @@ describe('project library capture shortcuts', () => {
     expect(screen.queryByRole('button', { name: 'Capture files' })).toBeNull();
   });
 
-  it('uploads the original task bytes on confirmation and loads the saved material from the library', async () => {
+  it('adds a task file reference in the selected folder without uploading bytes', async () => {
     const context = workspace();
     const libraryUrl = workspaceLibraryUrl(context.workspaceId);
     const folder: WorkspaceLibraryMaterial = {
@@ -146,8 +146,8 @@ describe('project library capture shortcuts', () => {
     const stored = [folder];
     const upload = vi.fn((form: FormData) => {
       const [operation] = batchOperations(form);
-      if (operation?.action !== 'create') throw new Error('Expected a create operation');
-      stored.push({ ...folder, id: operation.id, parentId: operation.parentId, name: operation.name, kind: 'image', size: 11 });
+      if (operation?.action !== 'create' || operation.kind !== 'reference') throw new Error('Expected a reference');
+      stored.push({ ...folder, id: operation.id, parentId: operation.parentId, name: operation.name, kind: 'image', size: 11, taskFile: operation.taskFile });
       return Response.json({ items: stored, results: [{ id: operation.id, ok: true }] });
     });
     vi.mocked(fetch).mockImplementation(async (url, options) => {
@@ -159,24 +159,15 @@ describe('project library capture shortcuts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(dialog.getByText('design.png')).toBeTruthy();
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/projects/task-1/raw/design.png'),
-      expect.objectContaining({ headers: expect.objectContaining({ 'x-od-workspace-id': context.workspaceId, 'x-od-workspace-member-id': 'member-1' }) }));
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(upload).not.toHaveBeenCalled();
     fireEvent.click(dialog.getByRole('combobox', { name: 'Save to' }));
     fireEvent.click(within(dialog.getByRole('treeitem', { name: 'Review' })).getByText('Review'));
     await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Add' })));
     expect(upload).toHaveBeenCalledTimes(1);
     const form = upload.mock.calls[0]![0];
-    expect(batchOperations(form)).toEqual([{ action: 'create', id: stored[1]!.id, name: 'design.png', parentId: 'review', kind: 'file', fileKey: stored[1]!.id }]);
-    const uploaded = form.get(stored[1]!.id) as File;
-    expect(uploaded.type).toBe('image/png');
-    const bytes = await new Promise<string | ArrayBuffer | null>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsText(uploaded);
-    });
-    expect(bytes).toBe('image-bytes');
+    expect(batchOperations(form)).toEqual([{ action: 'create', id: stored[1]!.id, name: 'design.png', parentId: 'review', kind: 'reference', taskFile: { taskId: 'task-1', path: 'design.png' } }]);
+    expect([...form.keys()]).toEqual(['operations']);
     expect(screen.queryByRole('dialog')).toBeNull();
 
     writeLibrarySession(JSON.stringify([identity.account, context.workspaceId]), []);
@@ -184,43 +175,25 @@ describe('project library capture shortcuts', () => {
     expect((await screen.findByRole('button', { name: 'design.png' })).closest('tr')?.dataset.depth).toBe('1');
   });
 
-  it('saves a standalone HTML snapshot with the task runtime assets', async () => {
+  it('preserves the source folder path when capturing an HTML file', async () => {
     const context = workspace();
     const libraryUrl = workspaceLibraryUrl(context.workspaceId);
     const entry = 'screens/index.html';
-    const snapshot = '<style>h1{color:green}</style><h1>{{ title }}</h1><script>window.Vue = {};</script>';
-    let uploaded: File | undefined;
-    vi.mocked(fetch).mockImplementation(async (url, options) => {
-      if (url === `${libraryUrl}?q=`) return Response.json({ items: [] });
-      if (url === `${libraryUrl}/batch?q=`) {
-        const form = options?.body as FormData;
-        const [operation] = batchOperations(form);
-        if (operation?.action !== 'create') throw new Error('Expected a create operation');
-        uploaded = form.get(operation.fileKey!) as File;
-        return Response.json({ items: [], results: [{ id: operation.id, ok: true }] });
-      }
-      const html = String(url).endsWith('/export/html') ? snapshot : '<script src="../.od-resources/hui/vue.min.js"></script>';
-      return new Response(html, { headers: { 'content-type': 'text/html' } });
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ items: [] }));
+    vi.mocked(fetch).mockImplementationOnce(async (url, options) => {
+      expect(url).toBe(`${libraryUrl}/batch?q=`);
+      const form = options?.body as FormData;
+      const [operation] = batchOperations(form);
+      expect(operation).toMatchObject({ action: 'create', kind: 'reference', name: 'index.html', taskFile: { taskId: 'task-1', path: entry } });
+      expect([...form.keys()]).toEqual(['operations']);
+      return Response.json({ items: [], results: [{ id: operation?.id, ok: true }] });
     });
-
     render(view(context, [entry]));
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
     const dialog = within(await screen.findByRole('dialog'));
     fireEvent.click(dialog.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(uploaded?.name).toBe('index.html');
-    const content = await new Promise<string | ArrayBuffer | null>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => reject(reader.error);
-      reader.readAsText(uploaded!);
-    });
-    expect(content).toBe(snapshot);
-    expect(fetch).toHaveBeenCalledWith('/api/projects/task-1/export/html', expect.objectContaining({
-      method: 'POST',
-      headers: expect.objectContaining({ 'x-od-workspace-id': context.workspaceId }),
-      body: JSON.stringify({ fileName: entry }),
-    }));
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('keeps files after a failed request and retries only the failed items after a partial save', async () => {
@@ -287,7 +260,7 @@ describe('project library capture shortcuts', () => {
     render(view(workspace(), Array.from({ length: 25 }, (_, i) => `${i}.png`)));
     fireEvent.click(screen.getByRole('button', { name: 'Capture files' }));
     const dialog = within(await screen.findByRole('dialog'));
-    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/raw/'))).toHaveLength(25);
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(dialog.getByText('25 files ready')).toBeTruthy();
   });
 });

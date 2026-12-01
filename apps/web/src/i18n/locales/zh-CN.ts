@@ -6187,6 +6187,8 @@ export const zhCN: Dict = {
   "workspaceOverview.demo.specContent": "设计规范 · v1.0\n\n一、布局\n采用 8px 间距体系，保持内容区域层级清晰。\n\n二、颜色\n中性色用于正文与结构，品牌色用于选中状态与主要操作。\n\n三、组件\n按钮、表单和弹窗复用项目公共控件，保留键盘操作和焦点状态。\n\n四、交付\n成果物按会话关联，目录仅管理引用，不改变源文件。",
 
   'workspaceLibrary.saveToLibrary': '添加到资料库',
+  'workspaceLibrary.taskFileReference': '设计文件引用',
+  'workspaceLibrary.taskFileUnavailable': '源文件暂不可用，请在设计任务同步后重试。',
   'workspaceLibrary.upload': "上传资料",
   'workspaceLibrary.revision': "生成修改记录",
   'workspaceLibrary.revisionSaved': '修改记录已同步到资料库',

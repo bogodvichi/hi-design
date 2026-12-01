@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import type { Knex } from 'knex';
 import { createWorkspaceLibraryService, initializeWorkspaceLibrary, type LibraryActor } from '../../../../app/utils/workspace-library.ts';
 import { WORKSPACE_LIBRARY_MAX_BYTES, WORKSPACE_LIBRARY_REVISION_MAX_CHARS, formatWorkspaceLibraryRevisionTime } from '../../../../../packages/contracts/src/api/workspace-library.ts';
+import { workspaceOverviewPreparedHtmlPath, type WorkspaceOverviewFileMove } from '../../../../../packages/contracts/src/api/workspace-overview.ts';
 
 // A transactional database double: no network or shared development database is used.
 function database() {
-  const tables: Record<string, Record<string, unknown>[]> = { resources: [], blobs: [], workspace_blob_refs: [] };
+  const tables: Record<string, Record<string, unknown>[]> = { resources: [], blobs: [], workspace_blob_refs: [], 'team_projects as t': [], 'resource_refs as ref': [], resource_versions: [] };
   function query(table: string) {
     const filters: Array<(row: Record<string, unknown>) => boolean> = [];
     let inserted: Record<string, unknown> | undefined;
@@ -19,6 +21,9 @@ function database() {
       where(values: Record<string, unknown>) { filters.push(row => Object.entries(values).every(([key, value]) => row[key] === value)); return builder; },
       whereNull(key: string) { filters.push(row => row[key] == null); return builder; },
       whereIn(key: string, values: unknown[]) { filters.push(row => values.includes(row[key])); return builder; },
+      whereBetween(key: string, [min, max]: [number, number]) { filters.push(row => Number(row[key]) >= min && Number(row[key]) <= max); return builder; },
+      join() { return builder; },
+      orderBy() { return builder; },
       select() { return builder; },
       first: async () => execute()[0],
       insert(value: Record<string, unknown>) { inserted = value; return builder; },
@@ -53,8 +58,60 @@ function setup() {
     writeBlob: async (digest: string, data: Buffer) => { bytes.set(digest, data); },
     readBlob: async (digest: string) => { const file = bytes.get(digest); if (!file) throw new Error('missing'); return file; },
   });
-  return { k, tables, service };
+  return { k, tables, service, bytes };
 }
+
+test('task file references resolve synced changes, follow renames, and never store a second copy', async () => {
+  const { service, tables, bytes } = setup();
+  const firstPath = 'screens/index.html';
+  const nextPath = 'screens/renamed.html';
+  const source = { taskId: 'task-1', path: firstPath };
+  const original = '<h1>Original page</h1>';
+  const edited = '<h1>Updated page</h1>';
+  const prepared = `<style>h1{color:green}</style>${edited}`;
+  function entry(path: string, data: string) {
+    const buffer = Buffer.from(data);
+    const digest = createHash('sha256').update(buffer).digest('hex');
+    bytes.set(digest, buffer);
+    return { path, digest, size: buffer.length };
+  }
+  function publish(version: number, time: string, entries: ReturnType<typeof entry>[], overviewFileMoves: WorkspaceOverviewFileMove[] = []) {
+    const manifest = entry('', JSON.stringify({ entries, overviewFileMoves }));
+    const record = { resource_id: 'task-resource', version, manifest_digest: manifest.digest, created_at: new Date(time) };
+    tables.resource_versions.push(record);
+    tables['resource_refs as ref'] = [{ ...record, 'ref.resource_id': record.resource_id, 'ref.ref': 'published' }];
+  }
+  tables['team_projects as t'].push({ 't.workspace_id': 'team', 't.project_id': 'task-1', 'r.kind': 'project', project_id: 'task-1', resource_id: 'task-resource' });
+  publish(1, '2026-12-01T07:30:00Z', [entry(firstPath, original)]);
+  const operation = { action: 'create', id: 'reference', parentId: null, name: 'index.html', kind: 'reference', taskFile: source } as const;
+  const outside = await service.batch('other-team', alice, [operation]);
+  assert.deepEqual(outside.results, [{ id: 'reference', ok: false, error: 'SOURCE_UNAVAILABLE' }]);
+  const added = await service.batch('team', alice, [operation]);
+  assert.deepEqual(added.results, [{ id: 'reference', ok: true }]);
+  assert.equal(added.items[0].taskFile?.updatedAt, undefined);
+  const stored = JSON.parse(String(tables.resources[0].metadata));
+  assert.deepEqual(stored.taskFile, { ...source, resourceId: 'task-resource', version: 1 });
+  assert.equal(stored.digest, undefined);
+  assert.equal(tables.blobs.length, 0);
+  assert.equal((await service.content('team', 'reference', guest, false)).bytes.toString(), original);
+  await assert.rejects(service.content('team', 'reference', guest, true), { code: 'FORBIDDEN' });
+
+  const move = { id: 'rename', from: firstPath, to: nextPath };
+  publish(2, '2026-12-01T07:34:25Z', [entry(nextPath, original)], [move]);
+  assert.equal((await service.list('team', alice))[0].taskFile?.updatedAt, undefined);
+  publish(3, '2026-12-01T07:34:30Z', [entry(nextPath, edited), entry(workspaceOverviewPreparedHtmlPath(nextPath), prepared)], [move]);
+  const [updated] = await service.list('team', alice, 'updated page');
+  assert.deepEqual(updated.taskFile, { taskId: 'task-1', path: nextPath, updatedAt: Date.parse('2026-12-01T07:34:30Z') });
+  assert.equal(updated.matchesQuery, true);
+  assert.equal((await service.content('team', 'reference', alice, true)).bytes.toString(), prepared);
+  assert.equal((await service.batch('team', alice, [operation])).results[0].ok, true);
+
+  publish(4, '2026-12-01T07:35:00Z', [entry(nextPath, '<p>Different file</p>')], [move, { id: 'delete', from: nextPath, to: null }]);
+  const [missing] = await service.list('team', alice);
+  assert.equal(missing.taskFile?.unavailable, true);
+  assert.equal(missing.permissions.reference, false);
+  await assert.rejects(service.content('team', 'reference', alice, true), { code: 'SOURCE_UNAVAILABLE' });
+});
 
 test('project creation initializes exactly one pinned change log with time, person and matter', async () => {
   const { k, service } = setup();
