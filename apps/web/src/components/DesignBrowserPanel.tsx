@@ -1506,7 +1506,7 @@ export function DesignBrowserPanel({
   const isBlank = loadUrl === EMPTY_URL;
   const browserFilePath = isBlank ? browserCommentFilePath(EMPTY_URL) : browserCommentFilePath(currentUrl, resolvedDir);
   const canUseAiEdit = Boolean(browserActive && !pageEditing && developmentPreviewEditing && !developmentPreviewEditing.disabled && webviewNode && !isBlank && !isLoading);
-  const canOpenPageEditor = Boolean(browserActive && developmentPreviewEditing && !developmentPreviewEditing.disabled && projectFilePaths && !isBlank && !isLoading && !sendDisabled);
+  const canOpenPageEditor = Boolean(browserActive && developmentPreviewEditing?.conversationId && !developmentPreviewEditing.disabled && !isBlank && !isLoading && !sendDisabled);
   const aiEditTargetUrlRef = useRef<string | null>(null);
   const editableProjectHtml = !isBlank && isProjectHtmlBrowserUrl(currentUrl, resolvedDir);
   const browserUseContext = useMemo<BrowserUsePromptContext>(() => ({
@@ -2601,7 +2601,7 @@ export function DesignBrowserPanel({
           ) : null}
         </form>
         <div className="db-actions">
-          {developmentPreviewEditing && projectFilePaths ? (
+          {developmentPreviewEditing?.conversationId ? (
             <IconTooltipButton label={t('pagePilot.title')} aria-pressed={pageEditing}
               className={pageEditing ? 'is-active' : ''} disabled={!pageEditing && !canOpenPageEditor} onClick={togglePageEditor}>
               <RemixIcon name="layout-line" size={16} />
@@ -2799,8 +2799,9 @@ export function DesignBrowserPanel({
             </div>
           ) : null}
         </PreviewDrawOverlay>
-        {pageEditUrl && developmentPreviewEditing && projectFilePaths ? <Suspense fallback={<div className="db-status" role="status">{t('fileViewer.loading')}</div>}>
-          <DevelopmentPageEditor projectId={projectId} workspaceContext={workspaceContext} pageUrl={pageEditUrl}
+        {pageEditUrl && developmentPreviewEditing?.conversationId ? <Suspense fallback={<div className="db-status" role="status">{t('fileViewer.loading')}</div>}>
+          <DevelopmentPageEditor key={developmentPreviewEditing.conversationId + ':' + pageEditUrl} projectId={projectId} workspaceContext={workspaceContext} pageUrl={pageEditUrl}
+            conversationId={developmentPreviewEditing.conversationId}
             filePaths={projectFilePaths} disabled={sendDisabled || developmentPreviewEditing.disabled || !browserActive}
             canEditPage={developmentPreviewEditing.canEditPage} onExitHandlerChange={registerPageEditExit}
             onClose={(saved, requiresBuild) => {

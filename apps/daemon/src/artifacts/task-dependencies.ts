@@ -7,6 +7,9 @@ import { stageActiveSkill } from '../cwd-aliases.js';
 const MAX_FILES = 10_000;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+const INVENTORY_CONCURRENCY = 4;
+const INVENTORY_BATCH_BYTES = 8 * 1024 * 1024;
+const MAX_RETAINED_SOURCE_BYTES = 16 * 1024 * 1024;
 const DEPENDENCY_AUTHORITY_CONCURRENCY = 4;
 const HASH = /^[a-f0-9]{64}$/;
 const taskLocks = new Map<string, Promise<void>>();
@@ -108,9 +111,27 @@ async function assertRealDirectory(root: string): Promise<void> {
   }
 }
 
+interface SkillVerification {
+  retainedBytes: number;
+  files: Map<string, { bytes: Buffer; sha256: string }>;
+}
+
+/** Both directories can be edited outside the daemon. Reuse a source SHA only after comparing actual bytes. */
+function hashSkillFile(file: string, bytes: Buffer, verification: SkillVerification | undefined, isSource: boolean): string {
+  const source = verification?.files.get(file);
+  if (source && bytes.equals(source.bytes)) return source.sha256;
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  if (isSource && verification && bytes.length >= 64 * 1024 && verification.retainedBytes + bytes.length <= MAX_RETAINED_SOURCE_BYTES) {
+    verification.files.set(file, { bytes, sha256 });
+    verification.retainedBytes += bytes.length;
+  }
+  return sha256;
+}
+
 /** Hash regular staged files only. Hidden control files and links are never published. */
-async function inventory(root: string, followSourceLinks = false): Promise<TaskDependencyFile[]> {
+async function inventory(root: string, followSourceLinks = false, verification?: SkillVerification): Promise<TaskDependencyFile[]> {
   await assertRealDirectory(root);
+  const concurrency = verification ? INVENTORY_CONCURRENCY : 1;
   const files: TaskDependencyFile[] = [];
   let total = 0;
   const ancestors = new Set<string>();
@@ -118,22 +139,43 @@ async function inventory(root: string, followSourceLinks = false): Promise<TaskD
     const canonical = await realpath(dir);
     if (ancestors.has(canonical)) throw new TaskDependencyError('DEPENDENCY_SYMLINK', 'Cyclic Skill links are not supported');
     ancestors.add(canonical);
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      if (entry.name.startsWith('.')) continue;
-      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-      safePath(relative);
-      const full = path.join(dir, entry.name);
-      const info = followSourceLinks ? await stat(full) : await lstat(full);
-      if (info.isSymbolicLink()) throw new TaskDependencyError('DEPENDENCY_SYMLINK', 'Dependency links are not supported');
-      if (info.isDirectory()) { await walk(full, relative); continue; }
-      if (!info.isFile()) throw new TaskDependencyError('INVALID_DEPENDENCY_FILE', 'Dependency must contain regular files');
-      total += info.size;
-      if (files.length >= MAX_FILES || info.size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) {
-        throw new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'Dependency exceeds snapshot limits');
+    const names = (await readdir(dir)).filter(name => !name.startsWith('.'));
+    for (let i = 0; i < names.length; i += concurrency) {
+      const entries = await Promise.all(names.slice(i, i + concurrency).map(async name => {
+        const relative = safePath(prefix ? `${prefix}/${name}` : name);
+        const full = path.join(dir, name);
+        const info = followSourceLinks ? await stat(full) : await lstat(full);
+        return { relative, full, info };
+      }));
+      const regular: TaskDependencyFile[] = [];
+      for (const { relative, info } of entries) {
+        if (info.isSymbolicLink()) throw new TaskDependencyError('DEPENDENCY_SYMLINK', 'Dependency links are not supported');
+        if (info.isDirectory()) continue;
+        if (!info.isFile()) throw new TaskDependencyError('INVALID_DEPENDENCY_FILE', 'Dependency must contain regular files');
+        total += info.size;
+        if (files.length >= MAX_FILES || info.size > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES) {
+          throw new TaskDependencyError('DEPENDENCY_TOO_LARGE', 'Dependency exceeds snapshot limits');
+        }
+        const file = { path: relative, size: info.size, sha256: '' };
+        files.push(file);
+        regular.push(file);
       }
-      const bytes = await readFile(full);
-      if (bytes.length !== info.size) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Dependency changed while binding');
-      files.push({ path: relative, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+      // At most four reads or 8 MiB at once. A larger allowed file is read on its own.
+      for (let cursor = 0; cursor < regular.length;) {
+        const first = cursor++;
+        let batchBytes = regular[first]!.size;
+        while (cursor < regular.length && batchBytes + regular[cursor]!.size <= INVENTORY_BATCH_BYTES) {
+          batchBytes += regular[cursor++]!.size;
+        }
+        await Promise.all(regular.slice(first, cursor).map(async file => {
+          const bytes = await readFile(path.join(root, file.path));
+          if (bytes.length !== file.size) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Dependency changed while binding');
+          file.sha256 = hashSkillFile(file.path, bytes, verification, followSourceLinks);
+        }));
+      }
+      for (const { relative, full, info } of entries) {
+        if (info.isDirectory()) await walk(full, relative);
+      }
     }
     ancestors.delete(canonical);
   }
@@ -146,10 +188,14 @@ function digestFiles(files: TaskDependencyFile[]): string {
 }
 
 export async function bindStagedTaskDependency(cwd: string, root: string, sourceKey?: string): Promise<TaskDependencyBinding> {
+  return inspectStagedSkill(cwd, root, sourceKey);
+}
+
+async function inspectStagedSkill(cwd: string, root: string, sourceKey?: string, verification?: SkillVerification): Promise<TaskDependencyBinding> {
   validateDependencyRoot(root);
   if (!root.startsWith('.od-skills/')) throw new TaskDependencyError('INVALID_DEPENDENCY_ROOT', 'A Skill root is required');
   await assertRealDirectory(path.join(cwd, '.od-skills'));
-  const files = await inventory(path.join(cwd, root));
+  const files = await inventory(path.join(cwd, root), false, verification);
   if (!files.some((file) => file.path === 'SKILL.md')) {
     throw new TaskDependencyError('INVALID_DEPENDENCY_ROOT', 'The staged directory has no SKILL.md');
   }
@@ -273,26 +319,35 @@ export async function stageTaskSkillDependency(input: {
   folderName: string;
   dependencies: readonly TaskDependencyBinding[];
 }): Promise<TaskDependencyBinding> {
-  const sourceFiles = await inventory(await realpath(input.sourceDir), true);
+  // On the first staging the recursive copy dominates. Avoid retaining source buffers across that copy.
+  const verification: SkillVerification | undefined = input.dependencies.some(binding => binding.sourceKey === input.folderName)
+    ? { retainedBytes: 0, files: new Map() } : undefined;
+  const sourceFiles = await inventory(await realpath(input.sourceDir), true, verification);
+  const inspect = (root: string) => inspectStagedSkill(input.cwd, root, input.folderName, verification);
   const digest = digestFiles(sourceFiles);
   const prior = input.dependencies.find((binding) => binding.sourceKey === input.folderName && binding.digest === digest);
   if (prior) {
-    const actual = await bindStagedTaskDependency(input.cwd, prior.root, input.folderName);
+    const actual = await inspect(prior.root);
     if (actual.digest !== prior.digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Pinned Skill bytes were modified');
     return prior;
   }
   const originalRoot = `.od-skills/${input.folderName}`;
   let segment = input.folderName;
-  try {
-    const staged = await bindStagedTaskDependency(input.cwd, originalRoot, input.folderName);
-    if (staged.digest === digest) return staged;
+  if (input.dependencies.some(binding => binding.root === originalRoot && binding.digest !== digest)) {
+    // An older binding owns this alias, even when its task copy was removed.
     segment = `${input.folderName}-${digest.slice(0, 12)}`;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  } else {
+    try {
+      const staged = await inspect(originalRoot);
+      if (staged.digest === digest) return staged;
+      segment = `${input.folderName}-${digest.slice(0, 12)}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
   if (segment !== input.folderName) {
     try {
-      const staged = await bindStagedTaskDependency(input.cwd, `.od-skills/${segment}`, input.folderName);
+      const staged = await inspect(`.od-skills/${segment}`);
       if (staged.digest !== digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Versioned Skill bytes were modified');
       return staged;
     } catch (error) {
@@ -301,7 +356,7 @@ export async function stageTaskSkillDependency(input: {
   }
   const result = await stageActiveSkill(input.cwd, segment, input.sourceDir);
   if (!result.staged) throw new TaskDependencyError('DEPENDENCY_STAGE_FAILED', result.reason ?? 'Cannot stage Skill');
-  const binding = await bindStagedTaskDependency(input.cwd, `.od-skills/${segment}`, input.folderName);
+  const binding = await inspect(`.od-skills/${segment}`);
   if (binding.digest !== digest) throw new TaskDependencyError('DEPENDENCY_CHANGED', 'Skill changed during staging');
   return binding;
 }

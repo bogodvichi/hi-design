@@ -317,6 +317,7 @@ import { effectiveMaxTokens } from '../state/maxTokens';
 import { TaskPreviewTabContext } from './TaskPreviewTabContext';
 import { takeOverviewCommentSend } from './overview-comment-send';
 import { effectiveAgentModelChoice, effectiveAgentModelId } from './agentModelSelection';
+import { projectSkillForTurn } from '../runtime/project-skill-selection';
 import { mediaExecutionPolicyForProjectMetadata } from '../media/execution-policy';
 import { mediaModelProviderId } from '../media/models';
 import { configForExecution, selectionForConfig, useModelConnections } from '../state/model-connections';
@@ -7655,6 +7656,10 @@ const coalescedCoverRefresh = useCoalescedCallback(
               effectiveSelectedAgentChoice?.model,
             )
           : configuredApiModelLabel(config);
+      const projectSkill = projectSkillForTurn({
+        skillId: project.skillId, mode: runSessionMode, isRetry: Boolean(retryTarget),
+        history: historyBase, agentId: assistantAgentId, agentName: assistantAgentName,
+      });
       const preTurnFileNames = [...new Set([
         ...projectFiles.map((file) => file.name),
         ...runAttachments.map((attachment) => attachment.path),
@@ -8745,7 +8750,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           developmentAction: userMsg.developmentAction,
           assistantMessageId: assistantId,
           clientRequestId,
-          skillId: project.skillId ?? null,
+          ...projectSkill,
           skillIds: Array.isArray(meta?.skillIds) ? meta.skillIds : [],
           context: runContext,
           designSystemId: null,
@@ -8964,7 +8969,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           userMessageId: userMsg.id,
           assistantMessageId: assistantId,
           clientRequestId,
-          skillId: project.skillId ?? null,
+          ...projectSkill,
           skillIds: Array.isArray(meta?.skillIds) ? meta.skillIds : [],
           context: runContext,
           designSystemId: null,
@@ -12174,6 +12179,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
           onRequestBrowserUsePrompt={handleBrowserUsePrompt}
           developmentPreviewEditing={{
             disabled: currentConversationQueueDisabled,
+            conversationId: activeConversationId,
             canEditPage: canEditDevelopmentPreviewPage,
             send: sendDevelopmentPreviewEdit,
           }}

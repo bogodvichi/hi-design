@@ -26,3 +26,23 @@ export type PagePilotVuePreview = {
 };
 
 export type PagePilotVueBuildRequest = { file: string };
+
+export type PagePilotPreparationRequest =
+  | { kind: 'file'; file: string }
+  | { kind: 'preview'; conversationId: string; url: string; entryFile?: string };
+
+export type PagePilotDocument = {
+  fileName: string;
+  assetFile: string;
+  source: string;
+  writableFiles: string[];
+  requiresBuild: boolean;
+  initialHash?: string;
+  vue?: PagePilotVuePreview;
+  embeddedHtml?: string;
+};
+
+export type PagePilotPreparationResponse =
+  | { kind: 'ready'; document: PagePilotDocument }
+  | { kind: 'choose-entry'; entries: string[] }
+  | { kind: 'unmapped' };

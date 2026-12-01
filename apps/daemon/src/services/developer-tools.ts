@@ -187,6 +187,10 @@ export function createDeveloperToolsService(db?: SqliteDb) {
         return false;
       }
     },
+    pageEditingPreview(key: string, root: string) {
+      const entry = entryFor(key, root);
+      return { preview: { ...entry.status.preview }, cwd: entry.config?.cwd };
+    },
     async status(key: string, root: string) {
       const entry = entryFor(key, root);
       entry.status.build = await readCompiledArtifact(root, key);

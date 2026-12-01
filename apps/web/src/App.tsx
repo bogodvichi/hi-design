@@ -4920,6 +4920,13 @@ if (fetchedProject) {
     identityScopeKey === null || nextTabScopeAccountId === UNSET_ACCOUNT_BUCKET
       ? null
       : `${nextTabScopeAccountId}::global`;
+  const loadWorkspaceTabProjectName = useCallback(async (projectId: string) => {
+    const accountGeneration = currentWorkspaceAccountGeneration();
+    const result = await bootstrapProjectRoute(projectId, { accountGeneration });
+    return result.kind === 'found' && currentWorkspaceAccountGeneration() === accountGeneration
+      ? result.project.name?.trim() || null
+      : null;
+  }, []);
   const activeAuthoritativeProjectName =
     route.kind === 'project'
       ? authoritativeProjectNames[
@@ -5799,6 +5806,7 @@ if (fetchedProject) {
           }
           onboardingCompleted={config.onboardingCompleted === true}
           identityScopeKey={workspaceTabsIdentityScopeKey}
+          loadProjectName={daemonLive ? loadWorkspaceTabProjectName : undefined}
           onActivateProjectTab={restoreProjectTab}
         />
         {/* Avatar + credits keep their home-view spot (the fixed top-right

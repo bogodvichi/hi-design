@@ -51,6 +51,7 @@ function runPilot(
   let updateLayers = true;
   let inspectionDirty = true;
   let pendingFrame = 0;
+  let pendingTimer = 0;
   let report = '';
   let lastLayers = '';
   let expanded = new Set<string>();
@@ -532,7 +533,10 @@ function runPilot(
   }
 
   function render() {
+    cancelAnimationFrame(pendingFrame);
+    window.clearTimeout(pendingTimer);
     pendingFrame = 0;
+    pendingTimer = 0;
     if (!config || !document.body) return;
     const indexedAgain = refreshIndex();
     if (indexedAgain || reapply || previous !== draft) {
@@ -573,7 +577,10 @@ function runPilot(
   }
 
   function schedule() {
-    if (!pendingFrame) pendingFrame = requestAnimationFrame(render);
+    if (pendingFrame || pendingTimer) return;
+    pendingFrame = requestAnimationFrame(render);
+    // Electron can withhold frame callbacks from an occluded editor canvas.
+    pendingTimer = window.setTimeout(render, 120);
   }
 
   function select(id: string, scroll = false) {

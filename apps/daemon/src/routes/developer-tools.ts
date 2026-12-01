@@ -6,6 +6,7 @@ import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
 import { previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.js';
 
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations'> {
   developerTools: DeveloperToolsService;
@@ -13,6 +14,7 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http
 }
 
 export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps): void {
+  registerPagePilotPreparationRoute(app, ctx);
   const route = '/api/projects/:id/conversations/:conversationId/developer-tools';
   for (const method of ['get', 'post'] as const) app[method](route, async (req, res) => {
     const project = ctx.projectStore.getProject(ctx.db, req.params.id);

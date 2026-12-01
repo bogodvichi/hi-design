@@ -3674,6 +3674,27 @@ export function countMessages(db: SqliteDb, conversationId: string): number {
   return Number(row?.count ?? 0);
 }
 
+// Read only the immediately preceding turn. Tool transcripts can be megabytes.
+export function previousTurnReference(db: SqliteDb, conversationId: string, boundaryMessageId: string) {
+  const prior = db.prepare(`SELECT prior.run_id AS runId, prior.position
+    FROM messages boundary JOIN messages prior ON prior.conversation_id = boundary.conversation_id
+    WHERE boundary.conversation_id = ? AND boundary.id = ?
+      AND prior.position < (SELECT MAX(u.position) FROM messages u
+        WHERE u.conversation_id = boundary.conversation_id AND u.role = 'user' AND u.position <= boundary.position)
+      AND prior.role = 'assistant' AND prior.run_id IS NOT NULL AND prior.run_id != ''
+    ORDER BY prior.position DESC LIMIT 1`).get(conversationId, boundaryMessageId) as DbRow | undefined;
+  if (typeof prior?.runId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(prior.runId)) return null;
+  const user = db.prepare(`SELECT attachments_json AS attachmentsJson, content FROM messages
+    WHERE conversation_id = ? AND role = 'user' AND position < ?
+    ORDER BY position DESC LIMIT 1`).get(conversationId, prior.position) as DbRow | undefined;
+  const attachments = parseJsonOrUndef(user?.attachmentsJson);
+  const paths = Array.isArray(attachments)
+    ? attachments.map(item => typeof item === 'string' ? item : item?.path)
+      .filter((value): value is string => typeof value === 'string')
+    : [];
+  return { runId: prior.runId, prompt: typeof user?.content === 'string' ? user.content : '', attachments: paths };
+}
+
 export function listMessages(db: SqliteDb, conversationId: string) {
   const messages = db
     .prepare(
