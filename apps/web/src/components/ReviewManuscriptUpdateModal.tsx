@@ -7,6 +7,7 @@ import styles from './ReviewManuscriptUpdateModal.module.css';
 import { exportProjectAsAxureZip } from '../runtime/axure-export';
 import { exportProjectAsHtmlReviewZip } from '../runtime/uedro-html-review-export';
 import { getProject } from '../state/projects';
+import { useProjectCollabContext } from '../collab/collab-context';
 import { HTML_REVIEW_TYPE } from './reviewMeta';
 import { DEFAULT_HTML_REVIEW_H5_SIZE, HTML_REVIEW_H5_SIZES, appendHtmlReviewUploadFields, type HtmlReviewCarrierType } from './uedroHtmlUpload';
 
@@ -66,7 +67,7 @@ export function ReviewManuscriptUpdateModal({
   category: string;
   /** 评审名称，仅用于标题展示。 */
   reviewName?: string;
-  /** 当前 open-design 项目 ID（"来自当前项目"时用于导出 Axure 包）。 */
+  /** 当前任务 ID（"来自当前项目"时用于导出评审包）。 */
   projectId?: string;
   /** 当前评审稿的已有稿件 ID（reUpload 必填字段）。 */
   manuscriptId: string;
@@ -74,16 +75,17 @@ export function ReviewManuscriptUpdateModal({
   initialH5Size?: string;
 }) {
   const t = useT();
+  const { workspaceContext } = useProjectCollabContext();
   const [reUploadInfo, setReUploadInfo] = useState<ReUploadInfo | null>(null);
   const [carrierType, setCarrierType] = useState<HtmlReviewCarrierType>('web');
   const [h5Size, setH5Size] = useState(DEFAULT_HTML_REVIEW_H5_SIZE);
   const [uploading, setUploading] = useState(false);
   const [description, setDescription] = useState('');
-  // 评审稿来源：'upload' 手动上传 / 'project' 来自当前项目（导出 Axure 包）
+  // 评审稿来源：'upload' 手动上传 / 'project' 来自当前项目
   const [manuscriptSource, setManuscriptSource] = useState<'upload' | 'project'>('upload');
   // 当前 open-design 项目名称（用于"来自当前项目"时显示 zip 文件名）
   const [odProjectName, setOdProjectName] = useState('');
-  // 从当前项目生成 Axure 包并上传中
+  // 从当前任务生成评审包并上传中
   const [exporting, setExporting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -228,7 +230,7 @@ export function ReviewManuscriptUpdateModal({
 
     // 第一步：拿到 middleManuscriptId。
     // - "上传"模式：直接用已有 reUploadInfo。
-    // - "来自当前项目"模式：HTML 评审生成可预览的 HTML ZIP，其它类型保留 Axure ZIP。
+    // - "来自当前项目"模式：根据子类型导出任务 ZIP。
     setSubmitting(true);
     let middleManuscriptId = reUploadInfo?.middleManuscriptId ?? '';
     let finalManuscriptId = manuscriptId;
@@ -243,7 +245,10 @@ export function ReviewManuscriptUpdateModal({
       try {
         const result = String(category) === HTML_REVIEW_TYPE
           ? await exportProjectAsHtmlReviewZip({ projectId, projectName: odProjectName })
-          : await exportProjectAsAxureZip({ projectId, projectName: odProjectName, returnBlob: true });
+          : await exportProjectAsAxureZip({
+            projectId, projectName: odProjectName, returnBlob: true,
+            ...(String(category) === '1' ? { interactionReview: { workspaceContext } } : {}),
+          });
         if (!result.ok) {
           notifyToast({ message: userFacingError(result.error, t, 'feedback.uploadReviewFailed'), tone: 'error' });
           setFieldErrors({ upload: userFacingError(result.error, t, 'feedback.uploadReviewFailed') });

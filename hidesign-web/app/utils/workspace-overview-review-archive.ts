@@ -6,7 +6,7 @@ import { posix } from 'node:path';
 import postcss from 'postcss';
 import { validOverviewPath, type WorkspaceOverviewItem } from '../../../packages/contracts/src/api/workspace-overview.ts';
 import { overviewSharePath } from './workspace-overview-share.ts';
-import { loadOverviewReviewNavigation, type OverviewReviewNavigation } from './workspace-overview-review-navigation.ts';
+import { loadOverviewReviewNavigation } from './workspace-overview-review-navigation.ts';
 import { readOverviewReviewExternal } from './workspace-overview-review-external.ts';
 
 export interface ReviewArchiveFile { path: string; digest: string; size: number }
@@ -36,8 +36,10 @@ export async function buildOverviewReviewArchive(input: {
   references: ReviewArchiveReference[];
   readBlob: (digest: string) => Promise<Buffer>;
   readExternal?: typeof readOverviewReviewExternal;
-}, addAxureRuntime?: (zip: JSZip, navigation: OverviewReviewNavigation,
-  archivePath: (taskId: string, path: string) => string) => Promise<void>) {
+}, interaction?: {
+  player: string;
+  addMetadata: (zip: JSZip, archivePath: (taskId: string, path: string) => string) => void;
+}) {
   const { workspaceId, revision, items, tasks, references, readBlob, readExternal = readOverviewReviewExternal } = input;
   const pages = references.filter(reference => htmlFile.test(reference.path));
   if (!pages.length) throw new ReviewArchiveError('成果总览中没有可评审的 HTML 文件');
@@ -52,18 +54,26 @@ export async function buildOverviewReviewArchive(input: {
   const externalContent = new Map<string, Awaited<ReturnType<typeof readExternal>>>();
   const deadline = AbortSignal.timeout(120000);
   const scripts = new Map<string, string>();
+  const playerNames = new Set(['index', 'start']);
+  const pageTargets = new Map<string, string>();
   function archivePath(taskId: string, path: string) {
-    if (addAxureRuntime && /(?:^|\/)(?:index|start)\.html?$/i.test(path)) {
-      // 羽点按文件名识别播放器入口，任务页面不能再使用同名文件。
-      const dir = posix.dirname(path);
-      const extension = posix.extname(path);
-      let name = posix.basename(path, extension);
-      do {
-        name = `${name}-review`;
-        path = posix.join(dir, name + extension);
-      } while (byTask.get(taskId)?.byPath.has(path));
+    const original = `tasks/${taskId}/${path}`;
+    if (!interaction || !htmlFile.test(path)) return original;
+    const assigned = pageTargets.get(original);
+    if (assigned) return assigned;
+    // 羽点通过文件名识别入口，并用页面文件名作为定位批注的键。
+    const dir = posix.dirname(path);
+    const extension = posix.extname(path);
+    let name = posix.basename(path, extension);
+    let target = path;
+    while (playerNames.has(name.toLowerCase()) || (target !== path && byTask.get(taskId)?.byPath.has(target))) {
+      name += '-review';
+      target = posix.join(dir, name + extension);
     }
-    return `tasks/${taskId}/${path}`;
+    playerNames.add(name.toLowerCase());
+    const archiveTarget = `tasks/${taskId}/${target}`;
+    pageTargets.set(original, archiveTarget);
+    return archiveTarget;
   }
   function missing(taskId: string, path: string): never {
     throw new ReviewArchiveError(`缺少评审文件：${taskId}/${path}`);
@@ -79,7 +89,10 @@ export async function buildOverviewReviewArchive(input: {
       pending.push({ taskId, file, document });
     }
   }
-  for (const page of pages) enqueue(page.taskId, page.path);
+  for (const page of pages) {
+    archivePath(page.taskId, page.path);
+    enqueue(page.taskId, page.path);
+  }
 
   let bytes = 0;
   for (let cursor = 0; cursor < pending.length; cursor++) {
@@ -234,13 +247,16 @@ export async function buildOverviewReviewArchive(input: {
 
   const navigation = await loadOverviewReviewNavigation(items, pages.map(page => ({
     ...page, archivePath: archivePath(page.taskId, page.path),
-  })));
-  zip.file('index.html', navigation.html);
+  })), interaction?.player);
+  zip.file('index.html', navigation);
+  if (interaction) {
+    zip.file('start.html', navigation);
+    interaction.addMetadata(zip, archivePath);
+  }
   zip.file('overview.json', JSON.stringify({
     revision, items, pages,
     versions: tasks.filter(task => usedTasks.has(task.taskId)).map(({ taskId, version, manifest }) => ({ taskId, version, manifest })),
   }));
-  await addAxureRuntime?.(zip, navigation, archivePath);
   const result = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   if (result.length >= MAX_BYTES) throw new ReviewArchiveError('评审稿 ZIP 必须小于 500 MB');
   return result;

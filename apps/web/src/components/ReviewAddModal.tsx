@@ -208,12 +208,17 @@ export function ReviewAddModal({
   const rawEndtimeRef = useRef('');
   // 是否正在探测项目绑定的评审单（探测期间禁用模式切换）。
   const [probing, setProbing] = useState(false);
-  const isIrdmsOverview = overviewWorkspaceId !== undefined
-    && workspaceContext?.workspaceId === overviewWorkspaceId
-    && workspaceContext.workspaceKind === 'irdms';
-  const irdmsProjectNumber = isIrdmsOverview ? workspaceContext.irdmsProjectId?.trim() : undefined;
-  const defaultReviewModel = isIrdmsOverview ? 1 : 2;
-  const [reviewModel, setReviewModel] = useState<1 | 2>(defaultReviewModel);
+  const taskWorkspaceId = projectId && !overviewWorkspaceId && workspaceContext?.workspaceType === 'team'
+    ? workspaceContext.workspaceId : undefined;
+  const hasIrdmsContext = workspaceContext?.workspaceKind === 'irdms'
+    && workspaceContext.workspaceId === (overviewWorkspaceId ?? taskWorkspaceId);
+  const contextProjectNumber = hasIrdmsContext ? workspaceContext.irdmsProjectId?.trim() : undefined;
+  const [taskIrdmsBinding, setTaskIrdmsBinding] = useState<{ workspaceId: string; projectNumber: string } | null>(null);
+  const taskProjectNumber = taskIrdmsBinding?.workspaceId === taskWorkspaceId ? taskIrdmsBinding?.projectNumber : undefined;
+  const irdmsProjectNumber = contextProjectNumber || taskProjectNumber;
+  const isIrdmsReview = hasIrdmsContext || Boolean(irdmsProjectNumber);
+  const [chosenReviewModel, setChosenReviewModel] = useState<1 | 2>();
+  const reviewModel = chosenReviewModel ?? (isIrdmsReview ? 1 : 2);
   const usesReviewTemplate = reviewModel === 1;
   const [linkedProject, setLinkedProject] = useState<Project | null>(null);
   // null 表示用户清空了项目，undefined 表示可使用关联项目。
@@ -237,7 +242,7 @@ export function ReviewAddModal({
   // 评审稿
   const [uploadInfo, setUploadInfo] = useState<UploadInfo | null>(null);
   const [uploading, setUploading] = useState(false);
-  // 评审稿来源：'project' 根据类型导出项目 ZIP（HTML 或 Axure） / 'upload' 手动上传
+  // 评审稿来源：'project' 根据子类型生成任务 ZIP / 'upload' 手动上传
   const [manuscriptSource, setManuscriptSource] = useState<'project' | 'upload'>('project');
   const overviewReviewType = overviewWorkspaceId && isWorkspaceOverviewReviewType(subtype) ? subtype : undefined;
   const needsOverviewFile = Boolean(overviewReviewType && overviewReviewUsesSingleFile(overviewReviewType));
@@ -292,6 +297,21 @@ export function ReviewAddModal({
 
   const aliveRef = useRef(true);
   const overviewSubmitting = useRef(false);
+
+  useEffect(() => {
+    if (!open || !taskWorkspaceId || contextProjectNumber || workspaceContext?.workspaceKind === 'normal') return;
+    const request = new AbortController();
+    void fetch(`/api/hdw/api/team/${encodeURIComponent(taskWorkspaceId)}`, { cache: 'no-store', signal: request.signal })
+      .then(async response => {
+        const body = response.ok ? await response.json() : null;
+        const value = body?.data?.irdms_project_id;
+        if (!request.signal.aborted && body?.code === 0 && typeof value === 'string' && value.trim()) {
+          setTaskIrdmsBinding({ workspaceId: taskWorkspaceId, projectNumber: value.trim() });
+        }
+      })
+      .catch(() => {});
+    return () => request.abort();
+  }, [open, taskWorkspaceId, contextProjectNumber, workspaceContext?.workspaceKind]);
 
   useEffect(() => {
     if (!open || !overviewWorkspaceId || !needsOverviewFile) return;
@@ -550,7 +570,8 @@ export function ReviewAddModal({
       setReUploadInfo(null);
       rawEndtimeRef.current = '';
       setProbing(false);
-      setReviewModel(defaultReviewModel);
+      setChosenReviewModel(undefined);
+      setTaskIrdmsBinding(null);
       setChosenProject(undefined);
       setLinkedProject(null);
       setReviewTemplates([]);
@@ -577,7 +598,7 @@ export function ReviewAddModal({
 
       setFieldErrors({});
     }
-  }, [open, overviewWorkspaceId, defaultReviewModel]);
+  }, [open, overviewWorkspaceId]);
 
   // Esc 关闭。
   useEffect(() => {
@@ -648,7 +669,7 @@ export function ReviewAddModal({
         const templates: unknown = typeof j.data === 'string' ? JSON.parse(j.data) : j.data;
         const valid = Array.isArray(templates) ? templates.filter(x => x && typeof x === 'object') : [];
         setReviewTemplates(valid);
-        if (!isIrdmsOverview) setSelectedTemplate(valid[0] ?? null);
+        if (!isIrdmsReview) setSelectedTemplate(valid[0] ?? null);
         if (!valid.length) setError('该项目没有可用的评审名称模板');
       } catch (err: unknown) {
         if (request.signal.aborted) return;
@@ -657,12 +678,13 @@ export function ReviewAddModal({
     }
     void loadReviewTemplates();
     return () => request.abort();
-  }, [templateProjectNumber, isIrdmsOverview, t]);
+  }, [templateProjectNumber, isIrdmsReview, t]);
 
   /** 上传评审稿：multipart/form-data，字段 file + excelJson（固定空串）。 */
-  /** 当前项目 ZIP 文件名：按选中类型生成 HTML 资源包或 Axure 交互稿。 */
+  /** 当前任务生成的 ZIP 文件名。 */
   const projectZipName = useMemo(() => {
-    const raw = odProjectName.trim() || (effectiveSubtype === HTML_REVIEW_TYPE ? 'html-review' : 'axure-prototype');
+    const raw = odProjectName.trim() || (effectiveSubtype === HTML_REVIEW_TYPE ? 'html-review'
+      : effectiveSubtype === '1' ? '交互评审稿' : 'axure-prototype');
     const name = raw
       .replace(/[/\\:*?"<>|]/g, '')
       .replace(/\s+/g, ' ')
@@ -921,7 +943,10 @@ export function ReviewAddModal({
           setExporting(true);
           const result = effectiveSubtype === HTML_REVIEW_TYPE
             ? await exportProjectAsHtmlReviewZip({ projectId, projectName: odProjectName, entryFile, workspaceContext })
-            : await exportProjectAsAxureZip({ projectId, projectName: odProjectName, returnBlob: true });
+            : await exportProjectAsAxureZip({
+              projectId, projectName: odProjectName, returnBlob: true,
+              ...(effectiveSubtype === '1' ? { interactionReview: { entryFile, workspaceContext } } : {}),
+            });
           if (!result.ok) {
             const msg = userFacingError(result.error, t, 'feedback.uploadReviewFailed');
             notifyToast({ message: msg, tone: 'error' });
@@ -1082,7 +1107,7 @@ export function ReviewAddModal({
 
     // 解析最终 manuscriptId：
     // - "上传"模式：直接用已有 uploadInfo。
-    // - "来自当前项目"模式：HTML 评审导出 HTML 资源 ZIP，其它类型保留 Axure 导出。
+    // - "来自当前项目"模式：根据子类型导出任务 ZIP。
     setSubmitting(true);
     let manuscriptId = uploadInfo?.manuscriptId ?? '';
     if (manuscriptSource === 'project') {
@@ -1095,7 +1120,10 @@ export function ReviewAddModal({
       try {
         const result = subtype === HTML_REVIEW_TYPE
           ? await exportProjectAsHtmlReviewZip({ projectId, projectName: odProjectName, entryFile, workspaceContext })
-          : await exportProjectAsAxureZip({ projectId, projectName: odProjectName, returnBlob: true });
+          : await exportProjectAsAxureZip({
+            projectId, projectName: odProjectName, returnBlob: true,
+            ...(subtype === '1' ? { interactionReview: { entryFile, workspaceContext } } : {}),
+          });
         if (!result.ok) {
           notifyToast({ message: userFacingError(result.error, t, 'feedback.uploadReviewFailed'), tone: 'error' });
           setFieldErrors({ upload: userFacingError(result.error, t, 'feedback.uploadReviewFailed') });
@@ -1225,7 +1253,7 @@ export function ReviewAddModal({
 
   /** 切换评审类型时重置项目相关状态。 */
   function switchModel(m: 1 | 2) {
-    setReviewModel(m);
+    setChosenReviewModel(m);
     setChosenProject(undefined);
     setReviewTemplates([]);
     setSelectedTemplate(null);

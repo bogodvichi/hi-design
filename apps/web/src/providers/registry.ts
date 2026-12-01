@@ -2573,9 +2573,9 @@ export async function fetchProjectFileText(
 export async function fetchProjectFileBase64(
   projectId: string,
   name: string,
-  options?: { cache?: RequestCache; cacheBustKey?: string | number },
+  options?: { cache?: RequestCache; cacheBustKey?: string | number; workspaceContext?: WorkspaceCollabContext | null },
 ): Promise<string | null> {
-  const url = projectFileUrl(projectId, name);
+  const url = projectFileUrl(projectId, name, options?.workspaceContext);
   const cacheBustKey = options?.cacheBustKey;
   const requestUrl =
     cacheBustKey == null
@@ -2583,6 +2583,7 @@ export async function fetchProjectFileBase64(
       : `${url}${url.includes('?') ? '&' : '?'}cacheBust=${encodeURIComponent(String(cacheBustKey))}`;
   const init: RequestInit = {};
   if (options?.cache) init.cache = options.cache;
+  if (options?.workspaceContext) init.headers = workspaceProjectHeaders(options.workspaceContext);
 
   try {
     const resp = await fetch(requestUrl, init);

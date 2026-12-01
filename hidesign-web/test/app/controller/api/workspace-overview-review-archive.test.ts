@@ -47,6 +47,7 @@ test('packages the overview tree and transitive dependencies from distinct publi
   const index = await read('index.html');
   assert.match(index, /id="sidebarList"/);
   assert.match(index, /id="mainFrame"/);
+  assert.match(index, /\[data-preview-page-sidebar\] \{[^}]*background: #000/);
   const navigation = JSON.parse(index.match(/var data = (\{[^\n]+\});/)![1]!);
   assert.deepEqual(navigation.overview.directory, [
     { id: 'folder', parentId: null, name: '<方案>', kind: 'folder' },
@@ -69,7 +70,7 @@ test('packages the overview tree and transitive dependencies from distinct publi
   assert.deepEqual(snapshot.versions.map((task: { version: number }) => task.version), [3, 4]);
 });
 
-test('generates an Axure interaction manuscript with the overview tree and original page dependencies', async () => {
+test('generates an interaction manuscript with only the overview navigation and original page dependencies', async () => {
   const { input } = fixture();
   const manuscript = await buildOverviewReviewManuscript({ ...input, items: [...input.items] }, '1');
   const zip = await JSZip.loadAsync(manuscript.bytes);
@@ -79,16 +80,30 @@ test('generates an Axure interaction manuscript with the overview tree and origi
     const player = await get(path);
     assert.match(player, /id="sidebarList"/);
     assert.match(player, /id="mainFrame"/);
-    assert.match(player, /window\.\$axure\.page\.navigate\(file\.url, true\)/);
-    assert.match(player, /resources\/scripts\/player\/init\.js/);
+    assert.match(player, /\[data-preview-page-sidebar\] \{[^}]*background: #000/);
+    assert.match(player, /window\.reviewPlayer\.navigate\(file\.url\)/);
+    assert.doesNotMatch(player, /resources\/scripts\/player|overflowMenu|axureLogo/);
   }
   assert.match(await get('data/document.js'), /方案.*首页.*tasks\/a\/pages\/main\.html.*结果页/);
-  assert.match(await get('files/first/data.js'), /\$axure\.loadCurrentPage\(.*tasks\/a\/pages\/main\.html/);
   const page = await get('tasks/a/pages/main.html');
-  assert.match(page, /\.\.\/\.\.\/\.\.\/files\/first\/data\.js/);
+  assert.doesNotMatch(page, /resources\/scripts|files\/first\/data\.js|id="base"/);
   assert.match(page, /\.\.\/styles\/theme\.css/);
   assert.match(page, /\.\.\/\.\.\/b\/pages\/result\.html#details/);
   assert.equal(await get('tasks/a/fonts/font.woff2'), 'font');
+  assert.equal(zip.file('resources/scripts/player/init.js'), null);
+});
+
+test('omits the navigation when a single artifact is selected for interaction review', async () => {
+  const { input, content } = fixture();
+  content['a/pages/main.html'] = '<button id="local">Try it</button>';
+  const manuscript = await buildOverviewReviewManuscript({
+    ...input, items: [...input.items], references: input.references.slice(0, 1),
+  }, '1');
+  const zip = await JSZip.loadAsync(manuscript.bytes);
+  const index = await zip.file('index.html')!.async('string');
+  assert.doesNotMatch(index, /id="sidebarList"|id="fabBtn"/);
+  assert.match(index, /id="mainFrame"/);
+  assert.match(index, /var paths = \["tasks\/a\/pages\/main.html"\]/);
 });
 
 test('reserves the Axure player entry names when task pages use index or start filenames', async () => {
@@ -111,7 +126,6 @@ test('reserves the Axure player entry names when task pages use index or start f
     ['index.html', 'start.html']);
   assert.match(await read('index.html'), /"url":"tasks\/a\/pages\/index-review-review\.html","interactive":true,"home":true/);
   assert.match(await read('data/document.js'), /tasks\/a\/pages\/index-review-review\.html/);
-  assert.match(await read('files/first/data.js'), /tasks\/a\/pages\/index-review-review\.html/);
   assert.match(await read('tasks/a/pages/index-review-review.html'), /href="\.\/start-review\.html#details"/);
   assert.match(await read('tasks/a/pages/index-review-review.html'), /href="\.\.\/styles\/theme\.css"/);
   assert.match(await read('tasks/a/pages/start-review.html'), /href="\.\/index-review-review\.html"/);
