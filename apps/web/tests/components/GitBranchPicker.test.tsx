@@ -100,7 +100,6 @@ describe('GitBranchPicker', () => {
     const onPull = vi.fn();
     const onOpenCommit = vi.fn();
     const onPush = vi.fn();
-    const onOpenMergeRequest = vi.fn();
     const onStartLocalService = vi.fn();
     const onChange = vi.fn();
     const fetchMock = vi.fn(async () => Response.json({
@@ -127,7 +126,6 @@ describe('GitBranchPicker', () => {
           onPull={onPull}
           onOpenCommit={onOpenCommit}
           onPush={onPush}
-          onOpenMergeRequest={onOpenMergeRequest}
           onStartLocalService={onStartLocalService}
           onChange={onChange}
         />
@@ -142,25 +140,22 @@ describe('GitBranchPicker', () => {
     expect(Array.from(actionsPanel.querySelectorAll('[role="menuitem"]')).map((item) => (
       item.getAttribute('data-testid')
     ))).toEqual([
-      'git-branch-commit',
       'git-branch-pull',
+      'git-branch-commit',
       'git-branch-push',
-      'git-branch-merge-request',
       'git-branch-start-service',
     ]);
     expect(screen.getByTestId('git-branch-pull')).toBeTruthy();
     expect(screen.getByTestId('git-branch-commit')).toBeTruthy();
     expect(screen.getByTestId('git-branch-push')).toBeTruthy();
-    expect(screen.getByTestId('git-branch-merge-request')).toBeTruthy();
     expect(screen.getByTestId('git-branch-start-service')).toBeTruthy();
     expect(screen.getByText('拉取更新 (pull)')).toBeTruthy();
 
     const hints = [
-      ['git-branch-pull-hint', '仅拉取关联基线分支的最新代码作为上下文'],
-      ['git-branch-commit-hint', '仅提交任务成果物，不推送也不创建 MR'],
-      ['git-branch-push-hint', '仅推送已提交的任务分支，不创建 MR'],
-      ['git-branch-merge-request-hint', '确保任务分支已推送后创建 MR'],
-      ['git-branch-start-service-hint', '在任务服务运行目录启动本地开发服务进行调试'],
+      ['git-branch-pull-hint', '仅刷新关联分支引用和共享上下文，不覆盖任务文件'],
+      ['git-branch-commit-hint', '提交前检查并整合关联分支更新，再提交任务成果物'],
+      ['git-branch-push-hint', '先整合关联分支更新，再将当前 HEAD 非强制推送到关联分支'],
+      ['git-branch-start-service-hint', '在本任务独占的 runner 中启动本地开发服务'],
     ] as const;
     for (const [testId, hint] of hints) {
       const help = screen.getByTestId(testId);
@@ -175,10 +170,6 @@ describe('GitBranchPicker', () => {
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-push'));
     expect(onPush).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByTestId('git-branch-trigger'));
-    fireEvent.click(screen.getByTestId('git-branch-merge-request'));
-    expect(onOpenMergeRequest).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByTestId('git-branch-trigger'));
     fireEvent.click(screen.getByTestId('git-branch-start-service'));
@@ -258,10 +249,9 @@ describe('GitBranchPicker', () => {
     rerender(renderPicker(true));
 
     const actionIds = [
-      'git-branch-commit',
       'git-branch-pull',
+      'git-branch-commit',
       'git-branch-push',
-      'git-branch-merge-request',
       'git-branch-start-service',
     ] as const;
     for (const testId of actionIds) {

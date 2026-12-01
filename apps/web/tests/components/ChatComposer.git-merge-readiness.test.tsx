@@ -142,7 +142,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(await screen.findByTestId('git-branch-pull'));
   await waitFor(() => expect(onSend).toHaveBeenCalledWith(
-    expect.stringContaining('请在当前任务仓库执行 Git 操作'),
+    expect.stringContaining('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main'),
     [],
     [],
     undefined,
@@ -151,7 +151,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(screen.getByTestId('git-branch-commit'));
   const commitDescription = await screen.findByLabelText('提交描述');
-  expect(commitDescription.getAttribute('placeholder')).toBe('不填则由 AI 自动生成');
+  expect(commitDescription.getAttribute('placeholder')).toBe('可留空，由代理根据变更生成');
   expect(screen.queryByRole('button', { name: 'AI 生成' })).toBeNull();
   fireEvent.change(commitDescription, {
     target: { value: '  Update the task outputs  ' },
@@ -164,55 +164,29 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(screen.getByTestId('git-branch-push'));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
-  expect(onSend.mock.calls[2]?.[0]).toContain('请将当前任务分支 feature/hd_project-1 推送到远程');
+  expect(onSend.mock.calls[2]?.[0]).toContain('git push origin HEAD:refs/heads/main');
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(await screen.findByTestId('git-branch-start-service'));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(4));
-  expect(onSend.mock.calls[3]?.[0]).toContain('data/runners/project-1');
-  expect(onSend.mock.calls[3]?.[0]).toContain('预览就绪后，界面会自动在预览区域的浏览器页签打开');
+  expect(onSend.mock.calls[3]?.[0]).toContain('runners/project-1');
+  expect(onSend.mock.calls[3]?.[0]).toContain('保持与 daemon/web 的端口和进程隔离');
 });
 
-it('sends a merge-request prompt from the retained dialog', async () => {
+it('asks the agent to derive an empty commit description from the linked-branch changes', async () => {
   setWorkspace();
-  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
-  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
   const onSend = vi.fn();
 
   renderComposer(onSend);
   await flushMounts();
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
-  fireEvent.click(await screen.findByTestId('git-branch-merge-request'));
-
-  const description = await screen.findByLabelText('MR 描述');
-  expect(description.getAttribute('placeholder')).toBe('不填则由 AI 自动生成');
-  expect(screen.queryByRole('button', { name: 'AI 生成' })).toBeNull();
-
-  fireEvent.click(screen.getByRole('button', { name: '创建合并请求' }));
-  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-  expect(onSend.mock.calls[0]?.[0]).toContain('MR 描述由你根据变更内容生成');
-  expect(onSend.mock.calls[0]?.[0]).toContain('feature/hd_project-1');
-  expect(onSend.mock.calls[0]?.[0]).toContain('main');
-});
-
-it('includes an explicit MR description in the sent prompt', async () => {
-  setWorkspace();
-  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
-  vi.stubGlobal('fetch', fetcher);
-  const onSend = vi.fn();
-
-  renderComposer(onSend);
-  await flushMounts();
-
-  fireEvent.click(screen.getByTestId('git-branch-trigger'));
-  fireEvent.click(await screen.findByTestId('git-branch-merge-request'));
-  fireEvent.change(await screen.findByLabelText('MR 描述'), {
-    target: { value: '  Update the landing hero  ' },
-  });
-  fireEvent.click(screen.getByRole('button', { name: '创建合并请求' }));
+  expect(screen.queryByTestId('git-branch-merge-request')).toBeNull();
+  fireEvent.click(await screen.findByTestId('git-branch-commit'));
+  fireEvent.click(await screen.findByRole('button', { name: '提交更改' }));
 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-  expect(onSend.mock.calls[0]?.[0]).toContain('Update the landing hero');
-  expect(fetcher.mock.calls.some(([input]) => String(input).endsWith('/git/mr'))).toBe(false);
+  expect(onSend.mock.calls[0]?.[0]).toContain('提交描述由你根据变更内容生成');
+  expect(onSend.mock.calls[0]?.[0]).toContain('refs/remotes/origin/main');
 });
