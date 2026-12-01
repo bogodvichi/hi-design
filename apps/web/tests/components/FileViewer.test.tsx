@@ -7600,6 +7600,8 @@ describe('FileViewer tweaks toolbar', () => {
       'chat.comments.emptySaved': 'No saved comments.',
       'chat.comments.targetText': 'Text',
       'chat.comments.targetLink': 'Link',
+      'chat.comments.batchActions': 'Multi-select',
+      'chat.comments.exitBatch': 'Exit multi-select',
       'chat.comments.selectAll': 'Select all',
       'common.close': 'Close',
       'common.delete': 'Delete',
@@ -11952,6 +11954,9 @@ describe('FileViewer tweaks toolbar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'chat.comments.sortAndFilter' }));
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'chat.comments.filterResolved' }));
     expect(screen.getByTestId('comment-side-item')).toHaveTextContent(resolved.note);
+    expect(screen.queryByRole('checkbox', { name: 'Select' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
+    expect(screen.queryByRole('button', { name: 'Send to chat' })).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select all' }));
     expect(selectAll).toHaveBeenCalledWith([resolved.id]);
     fireEvent.click(screen.getByTestId('comment-side-send-claude'));
@@ -12164,6 +12169,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     render(<Harness />);
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
     const selectButtons = screen.getAllByRole('checkbox', { name: 'Select' });
     expect(selectButtons).toHaveLength(2);
     for (const button of selectButtons) fireEvent.click(button);
@@ -12232,6 +12238,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     expect(screen.getByTestId('comment-side-panel')).toBeTruthy();
     expect(screen.getByText('不要github，换成微信')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
     expect(screen.getByRole('checkbox', { name: 'Select all' })).toBeChecked();
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
     fireEvent.click(screen.getByText('不要github，换成微信').closest('[data-testid="comment-side-item"]')!);
@@ -12595,8 +12602,12 @@ describe('FileViewer tweaks toolbar', () => {
     );
 
     const card = screen.getByTestId('comment-side-item');
-    expect(within(card).getByText('· Text')).toBeTruthy();
-    expect(within(card).queryByText('· Link')).toBeNull();
+    expect(within(card).queryByText('· Text')).toBeNull();
+    const search = screen.getByRole('textbox');
+    fireEvent.change(search, { target: { value: 'preview.html · Text' } });
+    expect(screen.getByTestId('comment-side-item')).toHaveTextContent(comment.note);
+    fireEvent.change(search, { target: { value: 'preview.html · Link' } });
+    expect(screen.queryByTestId('comment-side-item')).toBeNull();
   });
 
   it('deselects comments without deleting them', async () => {
@@ -12645,6 +12656,7 @@ describe('FileViewer tweaks toolbar', () => {
           file={htmlPreviewFile()}
           liveHtml='<html><body><main data-od-id="hero">Hero</main></body></html>'
           previewComments={comments}
+          onSendBoardCommentAttachments={async () => ({ status: 'rejected', commentIds: [] })}
           onRemovePreviewComment={async (commentId) => {
             removed.push(commentId);
             setComments((current) => current.filter((comment) => comment.id !== commentId));
@@ -12656,6 +12668,7 @@ describe('FileViewer tweaks toolbar', () => {
 
     render(<Harness />);
     fireEvent.click(screen.getByTestId('chrome-comment-panel-toggle'));
+    fireEvent.click(screen.getByRole('button', { name: 'Multi-select' }));
     const [firstSelectButton] = screen.getAllByRole('checkbox', { name: 'Select' });
     fireEvent.click(firstSelectButton!);
     fireEvent.click(screen.getByRole('button', { name: 'Deselect' }));

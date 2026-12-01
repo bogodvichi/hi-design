@@ -4542,12 +4542,13 @@ function commentMatchesSearch(
   comment: PreviewComment,
   query: string,
   resolveAuthor: (memberId: string | null | undefined) => CollabCloudMemberDirectoryEntry | null,
+  location: string,
 ): boolean {
   if (!query) return true;
   const authorDisplayName = comment.authorDisplayName?.trim()
     || resolveAuthor(comment.authorMemberId)?.displayName
     || '';
-  return [comment.note, authorDisplayName].some((value) => value?.toLowerCase().includes(query));
+  return [comment.note, authorDisplayName, location].some((value) => value?.toLowerCase().includes(query));
 }
 
 function commentAuthorRoleLabel(role: CollabMemberRole): string {
@@ -4688,6 +4689,8 @@ export function CommentSidePanel({
   const [resolvedOnly, setResolvedOnly] = useState(false);
   const [filterRelatedToMe, setFilterRelatedToMe] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const selectingComments = allowSendToChat && batchMode;
   const [replyEditorId, setReplyEditorId] = useState<string | null>(null);
   const [replyDraftById, setReplyDraftById] = useState<Record<string, string>>({});
   const [localRepliesById, setLocalRepliesById] = useState<Record<string, Array<{
@@ -4736,7 +4739,15 @@ export function CommentSidePanel({
     const currentMemberId = currentUser?.memberId?.trim().toLowerCase();
     let list = scopedComments;
     if (q) {
-      list = list.filter((c) => commentMatchesSearch(c, q, resolveCommentAuthor));
+      list = list.filter((comment) => {
+        const number = commentNumbers.get(comment.id);
+        const location = [
+          number === undefined ? undefined : `#${number}`,
+          comment.filePath,
+          commentDisplayLabel(comment, t),
+        ].filter(Boolean).join(' · ');
+        return commentMatchesSearch(comment, q, resolveCommentAuthor, location);
+      });
     }
     list = list.filter((comment) => (comment.status === 'resolved') === resolvedOnly);
     // "Related to me": author is the current user, or the current user has
@@ -4762,6 +4773,8 @@ export function CommentSidePanel({
    return sortedList;
   }, [
     scopedComments,
+    commentNumbers,
+    t,
     searchQuery,
     resolvedOnly,
     filterRelatedToMe,
@@ -5048,10 +5061,21 @@ export function CommentSidePanel({
         </span>
       </div>
       <div className="comment-selection-toolbar">
-        {allowSendToChat ? <label>
+        {allowSendToChat ? (
+          <Button
+            variant="ghost"
+            aria-pressed={selectingComments}
+            onClick={() => {
+              if (batchMode) onClearSelection();
+              setBatchMode(!batchMode);
+            }}
+          >
+            {t(batchMode ? 'chat.comments.exitBatch' : 'chat.comments.batchActions')}
+          </Button>
+        ) : null}
+        {selectingComments ? <label>
           <input
             type="checkbox"
-            data-comment-checkbox=""
             aria-label={t('chat.comments.selectAll')}
             checked={allSelected}
             disabled={sendableIds.length === 0}
@@ -5075,7 +5099,7 @@ export function CommentSidePanel({
             {t('chat.comments.emptySaved')}
           </div>
         ) : filteredComments.map((comment) => {
-         const selected = visibleSelectedIds.has(comment.id);
+         const selected = selectingComments && visibleSelectedIds.has(comment.id);
          const active = comment.id === activeCommentId;
          const sendable = canSend(comment);
          const author = resolveCommentAuthor(comment.authorMemberId);
@@ -5110,8 +5134,6 @@ export function CommentSidePanel({
             isDragging ? 'dragging' : '',
             dropClass.trim(),
           ].filter(Boolean).join(' ');
-          const anchorLabel = commentDisplayLabel(comment, t);
-          const num = commentNumbers.get(comment.id);
           return (
             <article
               key={comment.id}
@@ -5156,47 +5178,65 @@ export function CommentSidePanel({
                     </time>
                   </span>
                 </span>
-                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions="">
-                  {deleteComment ? (
-                    <button
+                <span className="comment-card-header-actions" data-comment-card-actions="" data-comment-hover-actions={selectingComments ? undefined : ''}>
+                  {selectingComments ? (
+                    <label className="comment-card-selection" onClick={(event) => event.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        aria-label={t('chat.comments.select')}
+                        title={t('chat.comments.select')}
+                        checked={selected}
+                        disabled={!sendable}
+                        onChange={() => onToggleSelect(comment.id)}
+                      />
+                    </label>
+                  ) : <>
+                    {deleteComment ? (
+                      <button
+                        type="button"
+                        data-comment-action=""
+                        aria-label={t('chat.comments.deleteComment')}
+                        title={t('chat.comments.deleteComment')}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void deleteComment(comment.id);
+                        }}
+                      >
+                        <Icon name="trash" size={14} />
+                      </button>
+                    ) : null}
+                    {changeStatus || isResolved ? (
+                      <button
+                        type="button"
+                        data-comment-action=""
+                        data-comment-resolved={isResolved ? '' : undefined}
+                        disabled={!changeStatus}
+                        aria-label={statusLabel}
+                        title={statusLabel}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
+                        }}
+                      >
+                        <RemixIcon name="checkbox-circle-line" size={14} />
+                      </button>
+                    ) : null}
+                    {allowSendToChat ? <button
                       type="button"
                       data-comment-action=""
-                      aria-label={t('chat.comments.deleteComment')}
-                      title={t('chat.comments.deleteComment')}
+                      data-comment-always-visible=""
+                      aria-label={t('chat.comments.sendToChat')}
+                      title={sendDisabledReason || t('chat.comments.sendToChat')}
+                      disabled={sending || sendDisabled || !sendable}
                       onClick={(event) => {
                         event.stopPropagation();
-                        void deleteComment(comment.id);
+                        if (onSendComment) void onSendComment(comment);
+                        else onReply(comment);
                       }}
                     >
-                      <Icon name="trash" size={14} />
-                    </button>
-                  ) : null}
-                  {changeStatus || isResolved ? (
-                    <button
-                      type="button"
-                      data-comment-action=""
-                      data-comment-resolved={isResolved ? '' : undefined}
-                      disabled={!changeStatus}
-                      aria-label={statusLabel}
-                      title={statusLabel}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void changeStatus?.(comment.id, isResolved ? 'open' : 'resolved');
-                      }}
-                    >
-                      <RemixIcon name="checkbox-circle-line" size={14} />
-                    </button>
-                  ) : null}
-                  {sendable ? (
-                    <input
-                      type="checkbox"
-                      aria-label={t('chat.comments.select')}
-                      title={t('chat.comments.select')}
-                      checked={selected}
-                      onClick={(event) => event.stopPropagation()}
-                      onChange={() => onToggleSelect(comment.id)}
-                    />
-                  ) : null}
+                      <RemixIcon name="chat-ai-line" size={16} />
+                    </button> : null}
+                  </>}
                 </span>
               </header>
               <p className="comment-card-copy">{comment.note}</p>
@@ -5325,39 +5365,19 @@ export function CommentSidePanel({
                   })}
                 </div>
               ) : null}
-              <footer className="comment-card-footer-row">
-                <span className="comment-anchor" data-comment-meta="" title={`${comment.filePath} · ${anchorLabel}`}>
-                  <Icon name="mouse-pointer" size={12} />
-                  {num === undefined ? null : <span className="comment-card-pin">{`#${num} ·`}</span>}
-                  <span className="comment-card-file">{comment.filePath}</span>
-                  <span className="comment-card-target">{`· ${anchorLabel}`}</span>
-                </span>
-                {replyCount > 0 ? (
+              {replyCount > 0 ? (
+                <footer className="comment-card-footer-row">
                   <span className="comment-card-user-inline" data-comment-meta="">
                     <RemixIcon name="question-answer-line" size={12} />
                     <span>{t('chat.comments.nReplies', { n: replyCount })}</span>
                   </span>
-                ) : null}
-                {allowSendToChat ? <button
-                  type="button"
-                  data-comment-action=""
-                  aria-label={t('chat.comments.sendToChat')}
-                  title={sendDisabledReason || t('chat.comments.sendToChat')}
-                  disabled={!allowSendToChat || sending || sendDisabled || !canSend(comment)}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    if (onSendComment) void onSendComment(comment);
-                    else onReply(comment);
-                  }}
-                >
-                  <RemixIcon name="chat-ai-line" size={16} />
-                </button> : null}
-              </footer>
+                </footer>
+              ) : null}
             </article>
           );
         })}
       </div>
-      {selectedCount > 0 ? (
+      {selectingComments && selectedCount > 0 ? (
         <div className="comment-side-selectbar" data-testid="comment-side-selectbar">
           <div className="comment-side-selection-controls">
             <span data-comment-selection-count="">{t('chat.comments.nSelected', { n: selectedCount })}</span>

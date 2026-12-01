@@ -2926,6 +2926,8 @@ export const en: Dict = {
   'chat.comments.sentToast': 'Sent successfully',
   'chat.comments.edit': 'Edit',
   'chat.comments.select': 'Select',
+  'chat.comments.batchActions': 'Multi-select',
+  'chat.comments.exitBatch': 'Exit multi-select',
   'chat.comments.selectAll': 'Select all',
   'chat.comments.deselect': 'Deselect',
   'chat.comments.nSelected': '{n} selected',
