@@ -1706,8 +1706,6 @@ button.comment-saved-pin:hover:not(:disabled) {
   display: grid;
   gap: 12px;
   margin-block-start: 8px;
-  padding-inline-start: 12px;
-  border-inline-start: 2px solid var(--border-soft);
 }
 .comment-popover-reply-item {
   min-width: 0;
@@ -1756,7 +1754,6 @@ button.comment-saved-pin:hover:not(:disabled) {
 .comment-popover-reply-note {
   min-width: 0;
   margin-block-start: 2px;
-  padding-inline-start: 32px;
   color: var(--text);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
