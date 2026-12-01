@@ -1838,6 +1838,8 @@ export const en: Dict = {
   'designSystemPicker.previewFrameTitle': '{title} preview',
   'designSystemPicker.fullscreenFrameTitle': '{title} full-screen preview',
   'recentProjects.title': 'Recent tasks',
+  'recentProjects.loadUnavailable': 'The task list is temporarily unavailable.',
+  'recentProjects.retryLoad': 'Retry loading tasks',
   'recentProjects.viewAll': 'View all',
   'recentProjects.empty': 'No tasks yet — type a prompt to start one.',
   'recentProjects.ownerAll': 'All',

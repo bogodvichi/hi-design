@@ -1851,6 +1851,8 @@ export const zhCN: Dict = {
   "designSystemPicker.previewFrameTitle": "{title} 预览",
   "designSystemPicker.fullscreenFrameTitle": "{title} 全屏预览",
   "recentProjects.title": "最近任务",
+  "recentProjects.loadUnavailable": "暂时无法加载任务列表",
+  "recentProjects.retryLoad": "重试加载任务",
   "recentProjects.viewAll": "查看全部",
   "recentProjects.empty": "还没有任务 — 输入 Prompt 即可开始。",
   "recentProjects.ownerAll": "所有",

@@ -2124,6 +2124,8 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'designSystemPicker.previewFrameTitle': string;
   'designSystemPicker.fullscreenFrameTitle': string;
   'recentProjects.title': string;
+  'recentProjects.loadUnavailable': string;
+  'recentProjects.retryLoad': string;
   'recentProjects.viewAll': string;
   'recentProjects.empty': string;
   'recentProjects.ownerAll': string;
