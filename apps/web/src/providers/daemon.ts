@@ -327,6 +327,7 @@ export interface DaemonStreamOptions {
   assistantMessageId?: string | null;
   clientRequestId?: string | null;
   skillId?: string | null;
+  skillIdSource?: ChatRequest['skillIdSource'];
   // Per-turn skill ids picked via the composer's @-mention popover. These
   // are layered onto the system prompt for this run only and do not
   // change the project's persistent `skillId`.
@@ -733,6 +734,7 @@ export async function streamViaDaemon({
   assistantMessageId,
   clientRequestId,
   skillId,
+  skillIdSource,
   skillIds,
   designSystemId,
   attachments,
@@ -781,6 +783,7 @@ export async function streamViaDaemon({
     assistantMessageId: assistantMessageId ?? null,
     clientRequestId: clientRequestId ?? null,
     skillId: skillId ?? null,
+    ...(skillIdSource === 'project' ? { skillIdSource } : {}),
     skillIds: Array.isArray(skillIds) ? skillIds : [],
     designSystemId: designSystemId ?? null,
     attachments: attachments ?? [],

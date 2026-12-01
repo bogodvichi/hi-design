@@ -17,7 +17,6 @@ import type { PublishToolSelection } from './PublishDialog';
 import type { PublishMcpSelection } from './PublishDialog';
 import type { PublishSkillSelection } from './PublishDialog';
 import { CloudSkillList } from './CloudSkillList';
-import { CommunityResourceMigration } from './CommunityResourceMigration';
 import { CloudMcpList } from './CloudMcpList';
 import { CloudToolList } from './CloudToolList';
 import { CommunityResourceStats } from './CommunityResourceStats';
@@ -1060,7 +1059,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
   }, []);
 
   return (
-    <section className={styles.view} aria-labelledby="square-title" data-testid="square-view">
+    <section className={isMyPublishes ? styles.view : `${styles.view} ${styles.scrollView}`} aria-labelledby="square-title" data-testid="square-view">
       {isMyPublishes ? (
         <ModuleBreadcrumb items={[{
           key: 'square',
@@ -1068,6 +1067,7 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           onNavigate: () => navigate({ kind: 'home', view: 'square' }),
         }]} />
       ) : null}
+      <div className={isMyPublishes ? styles.headerGroup : styles.scrollHeader}>
       <header className={`${styles.header} ${isMyPublishes ? styles.secondaryHeader : ''}`}>
         <div className={styles.titleBlock}>
           <h1 id="square-title" className={styles.title}>{title}</h1>
@@ -1274,8 +1274,8 @@ export function SquareView({ mode = 'community', tab, projectItems }: {
           </div>
       </div>
 
-      {(activeTab === 'skill' || activeTab === 'mcp') && <CommunityResourceMigration />}
-      <div className={styles.content} role="tabpanel">
+      </div>
+      <div key={isMyPublishes ? undefined : activeTab} className={styles.content} role="tabpanel" data-entry-scroll-content={isMyPublishes ? undefined : ''} tabIndex={isMyPublishes ? undefined : 0}>
       {activeTab === 'projects' ? (
         <ProjectsPanel
           isMyPublishes={isMyPublishes}

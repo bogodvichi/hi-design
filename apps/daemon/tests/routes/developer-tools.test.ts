@@ -36,8 +36,9 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     const begin = await post({ action: 'begin-build', file: 'review.html', sourceFile: 'source.html', runId: 'run' });
     expect(begin.ok).toBe(true);
     const { status } = await read(begin);
-    const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html', runId: 'run' });
-    expect(complete.ok).toBe(true);
+    const recipe = { cwd: '.', buildCommand: 'pnpm export:html', verifyCommand: 'pnpm test:offline', configFiles: [] };
+    const complete = await post({ action: 'build-complete', buildId: status.build!.id, file: 'review.html', sourceFile: 'source.html', runId: 'run', recipe });
+    expect(complete.ok, await complete.text()).toBe(true);
     expect(listMessages(db, 'conversation')[0]!.developmentResults[0].build.outputFile).toBe('review.html');
     expect((await post({ action: 'use-build', runId: 'reuse' })).ok).toBe(true);
     const reused = await fetch(`${url}?runId=reuse`).then(read);
@@ -45,13 +46,51 @@ it('registers and reuses a Skill-produced HTML on the originating Run and invali
     const prompt = await post({ action: 'prompt-build' }).then(read);
     expect(prompt.status.build?.id).toBe(status.build!.id);
     expect(prompt.prompt).toContain('use-build');
+    expect(prompt.prompt).toContain(recipe.verifyCommand);
+    expect(prompt.prompt).not.toContain('稀疏 Git');
     expect((await post({ action: 'use-build', runId: 'foreign' })).status).toBe(400);
     await writeFile(path.join(root, 'source.html'), 'changed');
     expect((await fetch(`${url}?runId=run`).then(read)).status.build?.status).toBe('stale');
     expect((await post({ action: 'use-build', runId: 'reuse' })).status).toBe(400);
+    const rebuild = await post({ action: 'prompt-build' }).then(read);
+    expect(rebuild.prompt).toContain(recipe.buildCommand);
+    expect(rebuild.prompt).toContain(`begin-build --build-id ${rebuild.status.build!.id} --file 'review.html' --source-file 'source.html'`);
+    expect(rebuild.prompt).not.toContain('依赖清单已变化');
+    await post({ action: 'build-failed', buildId: rebuild.status.build!.id, error: 'export script missing' });
+    await writeFile(path.join(root, 'package.json'), '{}');
+    const repair = await post({ action: 'prompt-build' }).then(read);
+    expect(repair.prompt).toContain('export script missing');
+    expect(repair.prompt).toContain('依赖清单已变化');
+    expect(repair.prompt).toContain(recipe.verifyCommand);
   } finally {
     await service.shutdown(); await new Promise<void>(resolve => server.close(() => resolve()));
     closeDatabase(); await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('starts the last successful managed launch after service recreation and retains it through a failed launch', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'repeat-preview-'));
+  const db = openDatabase(root, { dataDir: path.join(root, '.database') }), now = Date.now();
+  insertProject(db, { id: 'task', name: 'T', createdAt: now, updatedAt: now });
+  insertConversation(db, { id: 'conversation', projectId: 'task', title: 'C', createdAt: now, updatedAt: now });
+  let service = createDeveloperToolsService(db);
+  try {
+    const config = { command: 'node', args: ['server.ts', '{port}'] };
+    await writeFile(path.join(root, 'server.ts'), "import {createServer} from 'node:http';createServer((_req,res)=>res.end('ready')).listen(Number(process.argv[2]),'127.0.0.1');");
+    expect((await service.start('conversation', root, config)).preview.state).toBe('running');
+    await service.stop('conversation', root);
+    expect((await service.start('conversation', root, { ...config, args: ['missing.ts', '{port}'] })).preview.state).toBe('failed');
+    const failure = await service.preparePreview('conversation', root);
+    expect(failure.status.preview.output).toContain('missing.ts');
+    await service.shutdown();
+    service = createDeveloperToolsService(db);
+    expect((await service.status('conversation', root)).preview.canRestart).toBe(true);
+    const restored = await service.preparePreview('conversation', root);
+    expect(await fetch(restored.status.preview.url!).then(r => r.text())).toBe('ready');
+    expect((await service.preparePreview('conversation', root)).status.preview.pid).toBe(restored.status.preview.pid);
+    expect((await service.status('other', root)).preview.canRestart).toBe(false);
+  } finally {
+    await service.shutdown(); closeDatabase(); await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -80,5 +119,11 @@ it('checks task/conversation ownership and write authority before invoking devel
     authorize.mockImplementationOnce(async (_req, res) => { res.sendStatus(403); return false; });
     expect((await fetch(`${url}/valid/developer-tools`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'start', config: {} }) })).status).toBe(403);
     expect(start).not.toHaveBeenCalled();
+    const prepare = (body: unknown) => fetch(`http://127.0.0.1:${address.port}/api/projects/task/page-pilot/prepare`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    expect((await prepare({ kind: 'preview', conversationId: 'foreign', url: 'http://127.0.0.1:5144/' })).status).toBe(404);
+    expect((await prepare({ kind: 'file', file: '../other/index.html' })).status).toBe(400);
+    expect((await prepare({ kind: 'preview', conversationId: 'valid', url: 'http://127.0.0.1:5144/' })).status).toBe(400);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await service.shutdown(); }
 });

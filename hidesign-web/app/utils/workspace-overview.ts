@@ -11,19 +11,22 @@ import {
   overviewReviewMatchesFile,
   overviewReviewUsesSingleFile,
   validOverviewPath,
-  workspaceOverviewPreparedHtmlPath,
   type WorkspaceOverviewFileKind,
-  type WorkspaceOverviewFileMove,
   type WorkspaceOverviewItem,
   type WorkspaceOverviewResponse,
+  type WorkspaceOverviewReviewBinding,
+  type WorkspaceOverviewReviewBindingWrite,
   type WorkspaceOverviewSource,
   type WorkspaceOverviewSourceNode,
 } from '../../../packages/contracts/src/api/workspace-overview.ts';
 import { validWorkspaceLibraryName, workspaceLibraryNameKey } from '../../../packages/contracts/src/api/workspace-library.ts';
 import type { LibraryActor } from './workspace-library.ts';
+import { WorkspaceTaskFileUnavailableError, workspaceTaskFileCatalog, type Entry, type TaskRow, type WorkspaceTaskFileBinding as Binding } from './workspace-task-files.ts';
 import { injectOverviewReviewBridge, overviewAssetKey, overviewPreviewData, rewriteOverviewShareAssets, validOverviewAssetKey } from './workspace-overview-share.ts';
 import { ReviewArchiveError, type ReviewArchiveReference } from './workspace-overview-review-archive.ts';
 import { buildOverviewReviewManuscript } from './workspace-overview-review-manuscript.ts';
+
+export { followOverviewEntry } from './workspace-task-files.ts';
 
 const require = createRequire(import.meta.url);
 const { createKnex } = require('./knex.js');
@@ -31,11 +34,7 @@ const blobs = require('./blob-store.js');
 const KIND = 'workspace_overview';
 const isId = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(value);
 type OverviewActor = LibraryActor & { canEdit: boolean };
-interface TaskRow { project_id: string; resource_id: string; display_name: string | null; folder_id: string | null; owner_member_id: string }
-interface Version { resource_id: string; version: number; manifest_digest: string; created_at: Date }
-interface Entry { path: string; digest: string; size: number }
-interface Saved { revision: number; folderSequence: number; items: WorkspaceOverviewItem[]; requestId?: string; requestDigest?: string }
-interface Binding { resourceId: string; version: number; path: string }
+interface Saved { revision: number; folderSequence: number; items: WorkspaceOverviewItem[]; requestId?: string; requestDigest?: string; reviewBinding?: WorkspaceOverviewReviewBindingWrite }
 
 class OverviewError extends Error {
   readonly status: number;
@@ -88,27 +87,6 @@ export function validateOverviewTree(input: unknown): WorkspaceOverviewItem[] {
   return [...nodes.values()];
 }
 
-export function followOverviewEntry(
-  previous: readonly Entry[],
-  next: readonly Entry[],
-  path: string,
-  moves: readonly WorkspaceOverviewFileMove[] = [],
-): Entry | undefined {
-  let destination: string | null = path;
-  for (const move of moves) {
-    if (destination === null) break;
-    if (move.from === destination) destination = move.to;
-  }
-  if (destination !== path) return next.find(entry => entry.path === destination);
-  const samePath = next.find(entry => entry.path === path);
-  if (samePath) return samePath;
-  const old = previous.find(entry => entry.path === path);
-  if (!old || previous.filter(entry => entry.digest === old.digest).length !== 1) return;
-  const matches = next.filter(entry => entry.digest === old.digest);
-  if (matches.length !== 1 || previous.some(entry => entry.path === matches[0]!.path)) return;
-  return matches[0];
-}
-
 function describeFile(path: string): Pick<WorkspaceOverviewSource, 'fileKind' | 'preview'> {
   const extension = posix.extname(path).slice(1).toLowerCase();
   const kinds: Array<[WorkspaceOverviewFileKind, WorkspaceOverviewSource['preview'], string[]]> = [
@@ -139,83 +117,13 @@ function overviewStore(db: Knex, workspaceId: string) {
   }
   async function save(value: Saved, actor: OverviewActor) {
     const metadata = JSON.stringify(value);
-    if (value.revision === 1) {
-      await db('resources').insert({ id, workspace_id: workspaceId, kind: KIND, owner_member_id: actor.workspace_member_id, metadata });
-    } else {
+    if (await row().first('id')) {
       await row().update({ metadata, updated_at: new Date() });
+    } else {
+      await db('resources').insert({ id, workspace_id: workspaceId, kind: KIND, owner_member_id: actor.workspace_member_id, metadata });
     }
   }
   return { load, save };
-}
-
-function overviewCatalog(db: Knex, workspaceId: string) {
-  const tasks = db('team_projects as t').join('resources as r', function () {
-    this.on('r.id', '=', 't.resource_id').andOn('r.workspace_id', '=', 't.workspace_id');
-  }).where({ 't.workspace_id': workspaceId, 'r.kind': 'project' }).whereNull('r.deleted_at')
-    .select<TaskRow[]>('t.project_id', 't.resource_id', 't.display_name', 't.folder_id', 'r.owner_member_id');
-  const versions = (resourceId: string) => db<Version>('resource_versions').where({ resource_id: resourceId });
-  const manifests = new Map<string, Promise<{ files: Entry[]; preparedHtml: Map<string, Entry>; moves: WorkspaceOverviewFileMove[] }>>();
-  function manifestFor(version: Version) {
-    const digest = version.manifest_digest;
-    if (!/^[a-f0-9]{64}$/.test(digest)) fail(503, 'SOURCE_UNAVAILABLE');
-    let manifest = manifests.get(digest);
-    if (!manifest) {
-      manifest = blobs.readBlob(digest).then((bytes: Buffer) => {
-        const payload = JSON.parse(bytes.toString('utf8'));
-        if (!Array.isArray(payload.entries)) fail(503, 'SOURCE_UNAVAILABLE');
-        const entries = (payload.entries as Entry[]).filter(entry => entry && typeof entry.path === 'string' && /^[a-f0-9]{64}$/.test(entry.digest));
-        const files = entries.filter(entry => validOverviewPath(entry.path));
-        const preparedHtml = new Map(entries.filter(entry => entry.path.startsWith(workspaceOverviewPreparedHtmlPath('')))
-          .map(entry => [entry.path, entry]));
-        const moves = Array.isArray(payload.overviewFileMoves)
-          ? (payload.overviewFileMoves as WorkspaceOverviewFileMove[]).filter(move => move && isId(move.id)
-            && validOverviewPath(move.from) && (move.to === null || validOverviewPath(move.to))) : [];
-        return { files, preparedHtml, moves };
-      });
-      manifests.set(digest, manifest!);
-    }
-    return manifest!;
-  }
-  const entries = async (version: Version) => (await manifestFor(version)).files;
-  async function head(task: TaskRow): Promise<Version | undefined> {
-    return db('resource_refs as ref').join('resource_versions as version', function () {
-      this.on('version.id', '=', 'ref.version_id').andOn('version.resource_id', '=', 'ref.resource_id');
-    }).where({ 'ref.resource_id': task.resource_id, 'ref.ref': 'published' })
-      .first('version.version', 'version.manifest_digest', 'version.created_at');
-  }
-
-  async function resolve(task: TaskRow, binding: Binding, latest: Version) {
-    const history = binding.version === latest.version ? [latest]
-      : binding.version < latest.version
-        ? await versions(task.resource_id).whereBetween('version', [binding.version, latest.version]).orderBy('version')
-        : [];
-    if (history[0]?.version !== binding.version || history.at(-1)?.version !== latest.version) return;
-    let previous = await manifestFor(history[0]!);
-    let file = previous.files.find(entry => entry.path === binding.path);
-    if (!file) return;
-    let updated = false;
-    let updatedAt = new Date(history[0]!.created_at).getTime();
-    for (const version of history.slice(1)) {
-      const next = await manifestFor(version);
-      const known = new Set(previous.moves.map(move => move.id));
-      const successor = followOverviewEntry(previous.files, next.files, file.path, next.moves.filter(move => !known.has(move.id)));
-      if (!successor) return;
-      if (file.digest !== successor.digest) {
-        updated = true;
-        updatedAt = new Date(version.created_at).getTime();
-      }
-      previous = next;
-      file = successor;
-    }
-    return { file, files: previous.files, updated, updatedAt,
-      preparedHtml: previous.preparedHtml.get(workspaceOverviewPreparedHtmlPath(file.path)) };
-  }
-  async function reviewEntries(version: Version) {
-    const { files, preparedHtml } = await manifestFor(version);
-    return files.map(file => preparedHtml.has(workspaceOverviewPreparedHtmlPath(file.path))
-      ? { ...preparedHtml.get(workspaceOverviewPreparedHtmlPath(file.path))!, path: file.path } : file);
-  }
-  return { tasks, head, entries, reviewEntries, resolve };
 }
 
 function describeSource(task: TaskRow, id: string, file: Entry, updatedAt: number, updated: boolean): WorkspaceOverviewSource {
@@ -224,7 +132,7 @@ function describeSource(task: TaskRow, id: string, file: Entry, updatedAt: numbe
 }
 
 async function sourcesFor(db: Knex, workspaceId: string, items: WorkspaceOverviewItem[]) {
-  const catalog = overviewCatalog(db, workspaceId);
+  const catalog = workspaceTaskFileCatalog(db, workspaceId, blobs.readBlob);
   const refs = [...new Set(items.flatMap(item => item.kind === 'reference' ? [item.sourceId] : []))];
   const tasks = refs.length ? await catalog.tasks : [];
   const heads = new Map<string, ReturnType<typeof catalog.head>>();
@@ -257,7 +165,7 @@ async function resolveReference(db: Knex, workspaceId: string, itemId: string) {
   if (item?.kind !== 'reference') fail(404, 'NOT_FOUND');
   const binding = decodeSource(item.sourceId);
   if (!binding) fail(404, 'NOT_FOUND');
-  const catalog = overviewCatalog(db, workspaceId);
+  const catalog = workspaceTaskFileCatalog(db, workspaceId, blobs.readBlob);
   const task = (await catalog.tasks.where('t.resource_id', binding.resourceId))[0];
   const head = task && await catalog.head(task);
   const result = head && await catalog.resolve(task!, binding, head);
@@ -327,7 +235,7 @@ function publicShareRead(handler: () => Promise<void>, ctx: Context) {
   return handler().catch(error => {
     const missing = error.code === 'ENOENT';
     ctx.status = error instanceof OverviewError ? error.status : missing ? 404 : 503;
-    ctx.body = { error: error instanceof OverviewError ? error.message : missing ? 'NOT_FOUND' : 'SHARE_UNAVAILABLE' };
+    ctx.body = { error: error instanceof OverviewError || error instanceof WorkspaceTaskFileUnavailableError ? error.message : missing ? 'NOT_FOUND' : 'SHARE_UNAVAILABLE' };
     if (ctx.status === 503) ctx.logger.warn('[workspace-overview] public share read failed', error);
   });
 }
@@ -386,11 +294,27 @@ export function registerWorkspaceOverviewRoutes(
     catch (error) {
       ctx.status = error instanceof OverviewError ? error.status : 503;
       ctx.body = { error: error instanceof OverviewError ? error.message : 'SOURCE_UNAVAILABLE' };
-      if (!(error instanceof OverviewError)) ctx.logger.warn('[workspace-overview] request failed', error);
+      if (!(error instanceof OverviewError || error instanceof WorkspaceTaskFileUnavailableError)) ctx.logger.warn('[workspace-overview] request failed', error);
     }
   };
   app.router.get(prefix, access('workspaceOverview', 'read'), handle(async (ctx, db, workspaceId, actor) => {
     ctx.body = await responseFor(db, workspaceId, actor, await overviewStore(db, workspaceId).load());
+  }));
+  app.router.get(`${prefix}/review-binding`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
+    const { reviewBinding } = await overviewStore(db, workspaceId).load();
+    ctx.body = { uedroReviewId: reviewBinding?.uedroReviewId ?? null } satisfies WorkspaceOverviewReviewBinding;
+  }));
+  app.router.put(`${prefix}/review-binding`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId, actor) => {
+    const { uedroReviewId, submittedAt } = ctx.request.body ?? {};
+    if (!isId(uedroReviewId) || !Number.isSafeInteger(submittedAt) || submittedAt <= 0) fail(400, 'INVALID_REQUEST');
+    await db.transaction(async trx => {
+      await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`workspace-overview:${workspaceId}`]);
+      const store = overviewStore(trx, workspaceId);
+      const prior = await store.load();
+      if (prior.reviewBinding && prior.reviewBinding.submittedAt >= submittedAt) return;
+      await store.save({ ...prior, reviewBinding: { uedroReviewId, submittedAt } }, actor);
+    });
+    ctx.status = 204;
   }));
   app.router.get(`${prefix}/review-archive`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
     if (ctx.query?.access === '1') {
@@ -405,7 +329,7 @@ export function registerWorkspaceOverviewRoutes(
     }
     const snapshot = await db.transaction(async trx => {
       const { revision, items } = await overviewStore(trx, workspaceId).load();
-      const catalog = overviewCatalog(trx, workspaceId);
+      const catalog = workspaceTaskFileCatalog(trx, workspaceId, blobs.readBlob);
       const tasks = await catalog.tasks;
       const heads = new Map(await Promise.all(tasks.map(async task => [task.resource_id, await catalog.head(task)] as const)));
       const references: ReviewArchiveReference[] = [];
@@ -456,7 +380,7 @@ export function registerWorkspaceOverviewRoutes(
       }
       if (prior.revision !== revision || folderSequence < prior.folderSequence) fail(409, 'REVISION_CONFLICT');
       const existing = new Map(prior.items.map(item => [item.id, item]));
-      const catalog = overviewCatalog(trx, workspaceId);
+      const catalog = workspaceTaskFileCatalog(trx, workspaceId, blobs.readBlob);
       const tasks = nodes.some(item => item.kind === 'reference' && existing.get(item.id)?.sourceId !== item.sourceId) ? await catalog.tasks : [];
       for (const node of nodes) {
         if (node.kind !== 'reference') continue;
@@ -473,7 +397,7 @@ export function registerWorkspaceOverviewRoutes(
         node.sourceId = sourceId({ resourceId: binding.resourceId, version: latest!.version, path: result.file.path });
         node.linkedAt = Date.now();
       }
-      const next = { revision: prior.revision + 1, folderSequence, items: nodes, requestId, requestDigest };
+      const next = { ...prior, revision: prior.revision + 1, folderSequence, items: nodes, requestId, requestDigest };
       await store.save(next, actor);
       return next;
     });
@@ -482,7 +406,7 @@ export function registerWorkspaceOverviewRoutes(
   app.router.get(`${prefix}/sources`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
     const folders = await db('folders').where({ workspace_id: workspaceId }).select('folder_id', 'folder_pid', 'folder_name');
     const folderIds = new Set(folders.map(folder => folder.folder_id));
-    const tasks = await overviewCatalog(db, workspaceId).tasks;
+    const tasks = await workspaceTaskFileCatalog(db, workspaceId, blobs.readBlob).tasks;
     const nodes: WorkspaceOverviewSourceNode[] = [
       ...folders.map(folder => ({ id: `folder:${folder.folder_id}`, name: folder.folder_name,
         parentId: folderIds.has(folder.folder_pid) ? `folder:${folder.folder_pid}` : null, kind: 'folder' as const })),
@@ -492,7 +416,7 @@ export function registerWorkspaceOverviewRoutes(
     ctx.body = { nodes };
   }));
   app.router.get(`${prefix}/sources/:taskId`, access('workspaceOverview', 'manage'), handle(async (ctx, db, workspaceId) => {
-    const catalog = overviewCatalog(db, workspaceId);
+    const catalog = workspaceTaskFileCatalog(db, workspaceId, blobs.readBlob);
     const task = (await catalog.tasks.where('t.project_id', ctx.params.taskId))[0];
     if (!task) fail(404, 'NOT_FOUND');
     const head = await catalog.head(task);

@@ -162,6 +162,16 @@ describe("DesignFilesPanel sections", () => {
     expect(screen.getByText('app/main.js')).toBeTruthy();
   });
 
+  it("groups Vue components in a dedicated Vue category", () => {
+    renderPanel([
+      file({ name: 'src/App.vue', kind: 'vue', mime: 'text/x-vue; charset=utf-8' }),
+    ]);
+
+    expect(tabLabels().join(' ')).toContain('Vue');
+    clickTab('cat:vue');
+    expect(screen.getByText('src/App.vue')).toBeTruthy();
+  });
+
   it("does not show grouping, sort, filter, or pagination chrome", () => {
     renderPanel(generateFiles(60));
 

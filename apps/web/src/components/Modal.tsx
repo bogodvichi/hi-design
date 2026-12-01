@@ -10,8 +10,9 @@ interface ModalProps {
   children?: ReactNode;
   size?: 'small' | 'medium' | 'large';
   alert?: boolean;
+  focusCancel?: boolean;
   cancelLabel: string;
-  confirmLabel: string;
+  confirmLabel?: string;
   busy?: boolean;
   busyLabel?: string;
   confirmDisabled?: boolean;
@@ -19,7 +20,7 @@ interface ModalProps {
   cancelTestId?: string;
   confirmTestId?: string;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm?: () => void;
 }
 
 export function Modal({
@@ -28,6 +29,7 @@ export function Modal({
   children,
   size = 'small',
   alert = false,
+  focusCancel = alert,
   cancelLabel,
   confirmLabel,
   busy = false,
@@ -40,15 +42,28 @@ export function Modal({
   onConfirm,
 }: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const descriptionId = useId();
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    const previousFocus = document.activeElement;
     dialog.showModal();
-    return () => dialog.close();
+    return () => {
+      const focused = document.activeElement;
+      dialog.close();
+      if ((focused === document.body || dialog.contains(focused))
+        && previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
   }, []);
+
+  useLayoutEffect(() => {
+    if (focusCancel && !busy) cancelRef.current?.focus();
+  }, [focusCancel, busy]);
 
   if (typeof document === 'undefined') return null;
 
@@ -75,7 +90,7 @@ export function Modal({
       <form className={styles.form} onSubmit={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (!busy && !confirmDisabled) onConfirm();
+        if (!busy && !confirmDisabled) onConfirm?.();
       }}>
         <h2 id={titleId} className={styles.title}>{title}</h2>
         <div className={styles.body}>
@@ -83,11 +98,11 @@ export function Modal({
           {children}
         </div>
         <div className={styles.actions}>
-          <Button type="button" onClick={onCancel} disabled={busy} data-testid={cancelTestId}>{cancelLabel}</Button>
-          <Button type="submit" variant="primary" disabled={busy || confirmDisabled} aria-busy={busy} data-testid={confirmTestId}>
+          <Button ref={cancelRef} type="button" onClick={onCancel} disabled={busy} data-testid={cancelTestId}>{cancelLabel}</Button>
+          {confirmLabel ? <Button type="submit" variant="primary" disabled={busy || confirmDisabled} aria-busy={busy} data-testid={confirmTestId}>
             {busy ? <Icon name="spinner" size={16} aria-hidden /> : null}
             {busy && busyLabel ? busyLabel : confirmLabel}
-          </Button>
+          </Button> : null}
         </div>
       </form>
     </dialog>,

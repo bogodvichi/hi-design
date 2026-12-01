@@ -51,6 +51,7 @@ function runPilot(
   let updateLayers = true;
   let inspectionDirty = true;
   let pendingFrame = 0;
+  let pendingTimer = 0;
   let report = '';
   let lastLayers = '';
   let expanded = new Set<string>();
@@ -210,7 +211,7 @@ function runPilot(
     if (candidate instanceof Text && candidate.data.trim() === original.trim()) return candidate;
     const sameText = (node: Node): node is Text => node instanceof Text && node.data.trim() === original.trim();
     const matches = [...el.childNodes].filter(sameText);
-    if (matches.length === 0 && tag === 'el-button') {
+    if (matches.length === 0 && (tag === 'el-button' || tag === 'h-button')) {
       // HUI renders a plain Vue button label inside an unmarked slot span.
       // Never search through a separately mapped child or pick an ambiguous match.
       for (const span of el.children) {
@@ -532,7 +533,10 @@ function runPilot(
   }
 
   function render() {
+    cancelAnimationFrame(pendingFrame);
+    window.clearTimeout(pendingTimer);
     pendingFrame = 0;
+    pendingTimer = 0;
     if (!config || !document.body) return;
     const indexedAgain = refreshIndex();
     if (indexedAgain || reapply || previous !== draft) {
@@ -573,7 +577,10 @@ function runPilot(
   }
 
   function schedule() {
-    if (!pendingFrame) pendingFrame = requestAnimationFrame(render);
+    if (pendingFrame || pendingTimer) return;
+    pendingFrame = requestAnimationFrame(render);
+    // Electron can withhold frame callbacks from an occluded editor canvas.
+    pendingTimer = window.setTimeout(render, 120);
   }
 
   function select(id: string, scroll = false) {

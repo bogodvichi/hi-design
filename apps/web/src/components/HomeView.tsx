@@ -33,38 +33,12 @@ import {
 import { projectKindFromMetadataToTracking } from '@open-design/contracts/analytics';
 import { useAnalytics } from '../analytics/provider';
 import { useDesktopTray } from '../hooks/useDesktopTray';
-import {
-  trackCommunityGalleryClick,
-  trackHomeChatComposerClick,
-  trackPageView,
-  trackPluginDetailModalClick,
-  trackPluginDetailModalSharePopoverClick,
-  trackPluginDetailModalSurfaceView,
-  trackPluginReplacementModalClick,
-  trackPluginReplacementModalSurfaceView,
-  trackPluginReplacementResult,
-  trackRecentProjectsClick,
-} from '../analytics/events';
-import {
-  applyPlugin,
-  bootstrapProjectRoute,
-  createProject,
-  duplicatePluginAsProject,
-  listPlugins,
-  listPluginsFresh,
-  pluginCatalogCacheKey,
-  readCachedVisiblePlugins,
-  patchProject,
-  resolvedWorkspaceContextForWrite,
-  ProjectCreateError,
-  renderPluginBriefTemplate,
-  resolvePluginQueryFallback,
-} from '../state/projects';
-import { FigmaImportModal } from './FigmaImportModal';
+import { trackCommunityGalleryClick, trackHomeChatComposerClick, trackPageView, trackPluginDetailModalClick, trackPluginReplacementModalClick, trackPluginReplacementModalSurfaceView, trackPluginReplacementResult, trackRecentProjectsClick } from '../analytics/events';
+import { applyPlugin, bootstrapProjectRoute, createProject, duplicatePluginAsProject, listPlugins, listPluginsFresh, pluginCatalogCacheKey, readCachedVisiblePlugins, resolvedWorkspaceContextForWrite, ProjectCreateError, renderPluginBriefTemplate, resolvePluginQueryFallback } from '../state/projects';
 import { fetchMcpServers } from '../state/mcp';
 import { pullProjectGitBranch } from '../state/project-git';
-import { takeHomeComposerAssetSeed } from '../state/libraryHandoff';
 import { useI18n, useT } from '../i18n';
+import { notifyTeamProjectsChanged } from '../collab/useWorkspaceContext';
 import {
   formatModelWindowRetryAt,
   modelWindowLimitCopy,
@@ -142,14 +116,12 @@ import {
   PLUGIN_AUTHORING_PROMPT_TEMPLATE,
   type HomePromptHandoff,
 } from './home-hero/plugin-authoring';
-import { PluginDetailsModal } from './PluginDetailsModal';
 import {
   buildCommunityTemplates,
   copyTemplatePrompt,
   isPromptArtifact,
   TemplatePreviewModal,
 } from './CommunityTemplatePreview';
-import { SkillDetailsModal } from './SkillDetailsModal';
 import type { PluginLoopSubmit } from './PluginLoopHome';
 import type { PendingLibraryFiles } from './workspace-library-model';
 import { localizePluginTitle } from './plugins-home/localization';
@@ -168,8 +140,6 @@ import type { ProjectTitleHint } from './EntryShell';
 import type { Recommendation } from '../onboarding/recommendation';
 import type { OnboardingEntry } from '../onboarding/onboarding-entry';
 import { AnimatePresence } from 'motion/react';
-import { DeepSeekV4FlashCampaign } from './DeepSeekV4FlashCampaign';
-import type { DeepSeekV4FlashCampaignAudience } from '../campaigns/deepseek-v4-flash';
 
 export interface ActivePlugin {
   record: InstalledPluginRecord;
@@ -310,6 +280,7 @@ interface Props {
     payload: PluginLoopSubmit,
   ) => Promise<boolean | 'blocked' | void> | boolean | 'blocked' | void;
   onOpenProject: (id: string, fileName?: string, projectTitleHint?: ProjectTitleHint) => Promise<boolean | void> | boolean | void;
+  onProjectsRefresh?: () => Promise<void> | void;
   onViewAllProjects: () => void;
   onDuplicateProject?: (
     id: string,
@@ -327,7 +298,6 @@ interface Props {
   // Stage B: optional callbacks the rail's migration chips need.
   // HomeView itself never imports them; EntryShell threads them
   // through so the dispatcher can stay declarative.
-  onOpenNewProject?: (tab: 'template') => void;
   onOpenNewTeam?: () => void;
   onStartBlankProject?: () => Promise<void> | void;
   promptHandoff?: HomePromptHandoff | null;
@@ -361,16 +331,11 @@ interface Props {
   }) => boolean | void | Promise<boolean | void>;
   onRecommendationDismiss?: () => void;
   executionSwitcher?: ReactNode;
-  artifactUpgradeSlot?: ReactNode;
-  deepSeekV4FlashCampaignAudience?: DeepSeekV4FlashCampaignAudience;
   /** Real model switch for the campaign modal's paid 立即使用 CTA (D5).
    *  EntryShell owns the agent/model persistence callbacks; HomeView only
    *  threads them through, like the audience above. */
-  onDeepSeekV4FlashCampaignUseNow?: (agentId: string, modelId: string) => void;
   /** Telemetry opt-in + install id for the modal's consent-gated AMR
    *  attribution — EntryShell reads them off config, HomeView threads. */
-  deepSeekV4FlashCampaignMetricsConsent?: boolean;
-  deepSeekV4FlashCampaignInstallationId?: string | null;
 }
 
 const EMPTY_DESIGN_SYSTEMS: DesignSystemSummary[] = [];
@@ -669,6 +634,7 @@ export function HomeView({
   taskDraftWorkspaceName = null,
   taskDraftFolder = null,
   onOpenProject,
+  onProjectsRefresh,
   onViewAllProjects,
   onDuplicateProject,
   onCopySharedProject,
@@ -676,7 +642,6 @@ export function HomeView({
   onBrowseRegistry,
   onOpenIntegrations,
   onOpenMcp,
-  onOpenNewProject,
   onOpenNewTeam,
   onStartBlankProject,
   promptHandoff,
@@ -695,11 +660,6 @@ export function HomeView({
  onRecommendationStart,
  onRecommendationDismiss,
  executionSwitcher,
-  artifactUpgradeSlot,
-  deepSeekV4FlashCampaignAudience = 'unknown',
-  onDeepSeekV4FlashCampaignUseNow,
-  deepSeekV4FlashCampaignMetricsConsent = false,
-  deepSeekV4FlashCampaignInstallationId = null,
 }: Props) {
   const { locale, t } = useI18n();
   const analytics = useAnalytics();
@@ -865,7 +825,7 @@ export function HomeView({
     () => restoredTransientDraft?.contextWorkspaceItems ?? [],
   );
   const [pendingLibraryFiles, setPendingLibraryFiles] = useState<PendingLibraryFiles | null>(null);
-  const [libraryWorkspaceId, setLibraryWorkspaceId] = useState(taskDraft ? taskDraftWorkspaceId : null);
+  const [libraryWorkspaceId, setLibraryWorkspaceId] = useState<string | null>(null);
   const [stagedFiles, setStagedFiles] = useState<File[]>(
     () => restoredTransientDraft?.stagedFiles ?? [],
   );
@@ -1028,7 +988,6 @@ export function HomeView({
     window.addEventListener(HOME_COMPOSER_SEED_EVENT, onSeed);
     return () => window.removeEventListener(HOME_COMPOSER_SEED_EVENT, onSeed);
   }, [taskDraft]);
-  const [figmaModalOpen, setFigmaModalOpen] = useState(false);
   const examplePromptInfoRef = useRef<ExamplePromptInfo | null>(null);
   const handleExamplePromptStatusChange = useCallback((info: ExamplePromptInfo | null) => {
     examplePromptInfoRef.current = info;
@@ -1058,6 +1017,7 @@ export function HomeView({
   // Composer in-flight guard: disables the send button, shows Sending…, and
   // swallows repeat clicks across the whole async create tail.
   const [sending, setSending] = useState(false);
+  const [pullBranchBusy, setPullBranchBusy] = useState(false);
   const [elevenLabsVoices, setElevenLabsVoices] = useState<AudioVoiceOption[]>([]);
   const [elevenLabsVoicesLoading, setElevenLabsVoicesLoading] = useState(false);
   // Live AIHubMix image catalogue merged into the home media composer's model
@@ -1090,7 +1050,6 @@ export function HomeView({
   // state flag is not enough (see CommunityView's remixingIdRef note).
   const templateRemixInFlightRef = useRef(false);
   const [templateRemixBusy, setTemplateRemixBusy] = useState(false);
-  const [detailsSkill, setDetailsSkill] = useState<SkillSummary | null>(null);
   const [pendingReplacement, setPendingReplacement] = useState<PendingReplacement | null>(null);
   // Surface_view fires when the replacement modal becomes visible. Tied
   // to the {before, after} pair so reopening with the same pair after a
@@ -1115,27 +1074,6 @@ export function HomeView({
   // real example page is its own ui_click so "go to the finished thing"
   // stays distinct from "open the detail modal". plugin_id / plugin_type
   // mirror PluginsView so the two surfaces join on the same keys.
-  const handleCommunityOpenDetails = useCallback(
-    (record: InstalledPluginRecord) => {
-      const pluginId = record.sourceMarketplaceEntryName ?? record.id;
-      const pluginType = record.marketplaceTrust ?? 'official';
-      trackCommunityGalleryClick(analytics.track, {
-        page_name: 'home',
-        area: 'community_gallery',
-        element: 'card',
-        plugin_id: pluginId,
-        plugin_type: pluginType,
-      });
-      trackPluginDetailModalSurfaceView(analytics.track, {
-        page_name: 'home',
-        area: 'plugin_detail_modal',
-        plugin_id: pluginId,
-        plugin_type: pluginType,
-      });
-      setDetailsRecord(record);
-    },
-    [analytics.track],
-  );
   const inputRef = useRef<HomeHeroHandle | null>(null);
   const homeViewRef = useRef<HTMLDivElement | null>(null);
   const consumedHandoffIdRef = useRef<number | null>(null);
@@ -1403,14 +1341,15 @@ export function HomeView({
   ]);
 
   useEffect(() => {
-    if (!taskDraft || !taskDraftWorkspaceId) return;
     function syncLibraryWorkspace() {
-      let workspaceId = taskDraftWorkspaceId;
+      // The draft's initial target is seeded above. An empty selection here
+      // means the composer has no project library to attach from.
+      let workspaceId: string | null = null;
       try {
         const raw = localStorage.getItem(HOME_FOLDER_CONTEXT_KEY);
-        const destination = raw ? JSON.parse(raw) as { workspaceId?: string; folderId?: string | null } : null;
-        workspaceId = destination?.workspaceId ?? (destination?.folderId ? null : taskDraftWorkspaceId);
-      } catch { /* use the project that opened the task draft */ }
+        const destination = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
+        workspaceId = destination?.workspaceId ?? null;
+      } catch { /* no project selected */ }
       setLibraryWorkspaceId(workspaceId);
       setPendingLibraryFiles(current => current?.workspaceId === workspaceId ? current : null);
     }
@@ -1421,7 +1360,7 @@ export function HomeView({
       window.removeEventListener('od:folder-context-changed', syncLibraryWorkspace);
       window.removeEventListener('storage', syncLibraryWorkspace);
     };
-  }, [taskDraft, taskDraftWorkspaceId]);
+  }, []);
 
  // Cloud-derived skill ID sets -- fetched the same way `/personal-all`
  // (owner_member_id filter) and `/team/xx` (mode=square, no owner filter)
@@ -1598,17 +1537,6 @@ const handleMcpOpen = useCallback(() => {
     scrollHomeToTop();
   }, [promptHandoff, scrollHomeToTop]);
 
-  // "Chat to design" hand-off from the Library multi-select bar: the chosen
-  // assets are parked as File objects in a single-shot store, then we navigate
-  // here. When this view becomes active, drain the seed and stage the files so
-  // they ride the normal upload-on-Run path into the new project. The store is
-  // single-shot, so later activations with no pending seed are no-ops.
-  useEffect(() => {
-    if (!isActive) return;
-    const seed = takeHomeComposerAssetSeed();
-    if (seed && seed.files.length > 0) stageFiles(seed.files);
-  }, [isActive]);
-
   const activeContextItemCount = useMemo(
     () =>
       active
@@ -1756,10 +1684,6 @@ const handleMcpOpen = useCallback(() => {
         next.length > 0 ? localCatalogScopeFromWorkspaceContext(workspaceContext) : null,
       );
       return changed ? next : current;
-    });
-    setDetailsSkill((current) => {
-      if (!current) return current;
-      return selectableSkills.find((skill) => skill.id === current.id) ?? null;
     });
   }, [selectableSkills, skillsLoading, workspaceContext]);
 
@@ -3116,12 +3040,7 @@ const handleMcpOpen = useCallback(() => {
         return;
       }
       case 'open-template-picker': {
-        if (!onOpenNewProject) {
-          setError('Template picker is not available in this shell.');
-          return;
-        }
-        onOpenNewProject('template');
-        return;
+        onBrowseRegistry?.();
       }
     }
   }
@@ -3167,6 +3086,7 @@ const handleMcpOpen = useCallback(() => {
         const parsed = raw ? JSON.parse(raw) as { workspaceId?: string } : null;
         if (!detail?.workspaceId || parsed?.workspaceId !== detail.workspaceId) return;
         localStorage.removeItem(HOME_FOLDER_CONTEXT_KEY);
+        window.dispatchEvent(new Event('od:folder-context-changed'));
       } catch { /* ignore */ }
       setWorkingDir(null);
       setWorkingDirToken(null);
@@ -3262,6 +3182,7 @@ const handleMcpOpen = useCallback(() => {
     if (!branch || sending) return;
     setError(null);
     setSending(true);
+    setPullBranchBusy(true);
     try {
       const { project } = await createProject({
         name: taskNameForGitBranch(branch),
@@ -3278,12 +3199,22 @@ const handleMcpOpen = useCallback(() => {
               { unavailablePolicy: 'unscoped' },
             ),
       });
+      // The Git-pull path calls the project API directly, so it must reconcile
+      // App-level list state before the potentially slow worktree fetch.
+      await onProjectsRefresh?.();
       await pullProjectGitBranch(project.id, workspaceContext);
       setDefaultGitBranch(null);
+      await onProjectsRefresh?.();
+      notifyTeamProjectsChanged({ kind: 'catalog', projectId: project.id });
       onOpenProject(project.id);
     } catch {
+      // The daemon rolls back a failed pending worktree initialization and may
+      // have deleted the task record; reconcile before showing the error.
+      await Promise.resolve(onProjectsRefresh?.()).catch(() => undefined);
       setError(t('homeGitBranch.pullFailed'));
       setSending(false);
+    } finally {
+      setPullBranchBusy(false);
     }
   }
 
@@ -3715,16 +3646,6 @@ const handleMcpOpen = useCallback(() => {
       data-testid="home-view"
       ref={homeViewRef}
     >
-      {/* `active` gates the portal-escaping campaign dialog to the ACTIVE home
-          view: EntryShell only hides inactive views with display:none, which a
-          document.body portal ignores. */}
-      <DeepSeekV4FlashCampaign
-        audience={deepSeekV4FlashCampaignAudience}
-        active={isActive && !taskDraft}
-        onUseCampaignModel={onDeepSeekV4FlashCampaignUseNow}
-        metricsConsent={deepSeekV4FlashCampaignMetricsConsent}
-        installationId={deepSeekV4FlashCampaignInstallationId}
-      />
       {isActive && !taskDraft ? <AppWashKineticGrid clipBottomTo=".home-hero" /> : null}
       <HomeHero
         taskDraft={taskDraft}
@@ -3741,6 +3662,8 @@ const handleMcpOpen = useCallback(() => {
         onSubmit={submit}
         onSubmitScenario={submitScenario}
         submitting={sending}
+        inputDisabled={pullBranchBusy}
+        statusMessage={pullBranchBusy ? t('homeGitBranch.pullingBranch') : undefined}
         activePluginTitle={activeBadgeTitle}
         activePluginIsExplicit={activePluginIsExplicit}
         activePluginRecord={active?.record ?? null}
@@ -3775,8 +3698,13 @@ const handleMcpOpen = useCallback(() => {
         onAddPlugin={onBrowseRegistry}
         onAddConnector={onOpenIntegrations}
         onAddMcp={onOpenMcp}
-        onOpenPluginDetails={setDetailsRecord}
-        onOpenSkillDetails={setDetailsSkill}
+        onOpenPluginDetails={(record) => {
+          if (buildCommunityTemplates(plugins, locale, t, workspaceContext).some(template => template.id === record.id)) {
+            setDetailsRecord(record);
+          } else {
+            navigate({ kind: 'marketplace-detail', pluginId: record.id });
+          }
+        }}
         pluginInputFields={(active?.inputFields ?? []).filter(
           (field) => !ARTIFACT_FOOTER_FIELD_NAMES.has(field.name),
         )}
@@ -3809,7 +3737,6 @@ const handleMcpOpen = useCallback(() => {
             ...current, items: current.items.filter(item => item.id !== id),
           });
         }}
-        onImportFigma={() => setFigmaModalOpen(true)}
         pluginOptions={plugins}
         pluginsLoading={
           pluginsLoading
@@ -3885,7 +3812,6 @@ const handleMcpOpen = useCallback(() => {
         // third way to say the same thing, wedged between the two. The
         // recommendation engine and `RecommendedStartRegion` are left intact;
         // only this mount point is gone.
-        recommendationSlot={artifactUpgradeSlot}
       />
 
       {!taskDraft ? <RecentProjectsStrip
@@ -3967,102 +3893,6 @@ const handleMcpOpen = useCallback(() => {
               });
             }}
             busy={templateRemixBusy}
-          />
-        ) : detailsRecord ? (
-          <PluginDetailsModal
-            record={detailsRecord}
-            workspaceContext={workspaceContext}
-            onClose={() => {
-              // Covers the close button, Esc and the backdrop — every
-              // variant funnels dismissal through this single onClose.
-              trackPluginDetailModalClick(analytics.track, {
-                page_name: 'home',
-                area: 'plugin_detail_modal',
-                element: 'close',
-                plugin_id: detailsRecord.sourceMarketplaceEntryName ?? detailsRecord.id,
-                plugin_type: detailsRecord.marketplaceTrust ?? 'official',
-              });
-              setDetailsRecord(null);
-            }}
-            onUse={(record, action) => {
-              // Track here (not inside routePluginUse) so the gallery's
-              // own onUse keeps its community_gallery attribution; the
-              // kebab 'use-with-query' action maps to the dropdown face.
-              trackPluginDetailModalClick(analytics.track, {
-                page_name: 'home',
-                area: 'plugin_detail_modal',
-                element: action === 'use-with-query' ? 'use_plugin_dropdown' : 'use_plugin',
-                plugin_id: record.sourceMarketplaceEntryName ?? record.id,
-                plugin_type: record.marketplaceTrust ?? 'official',
-              });
-              void routePluginUse(record, action);
-            }}
-            onDuplicate={(record) => {
-              setDetailsRecord(null);
-              void duplicateExamplePlugin(record);
-            }}
-            isApplying={pendingApplyId === detailsRecord.id}
-            onSharePopoverItemClick={(item) =>
-              trackPluginDetailModalSharePopoverClick(analytics.track, {
-                page_name: 'home',
-                area: 'plugin_detail_share_popover',
-                element: item,
-                plugin_id: detailsRecord.sourceMarketplaceEntryName ?? detailsRecord.id,
-                plugin_type: detailsRecord.marketplaceTrust ?? 'official',
-              })}
-          />
-        ) : null}
-        {detailsSkill ? (
-          <SkillDetailsModal
-            skillId={detailsSkill.id}
-            summary={detailsSkill}
-            onClose={() => setDetailsSkill(null)}
-          />
-        ) : null}
-        {figmaModalOpen ? (
-          <FigmaImportModal
-            onClose={() => setFigmaModalOpen(false)}
-            workspaceContext={workspaceContext}
-            resolveProjectId={async () => {
-              // The homepage has no project yet; create a bare one to decode
-              // the Figma file into, then navigate into it.
-              try {
-                const { project } = await createProject({
-                  name: 'Imported from Figma',
-                  skillId: null,
-                  designSystemId: null,
-                  workspaceContext: resolvedWorkspaceContextForWrite(workspaceContextState),
-                });
-                return project.id;
-              } catch {
-                return null;
-              }
-            }}
-            onImported={(result, projectId) => {
-              void (async () => {
-                await patchProject(projectId, { pendingPrompt: result.suggestedPrompt }, workspaceContext);
-                setFigmaModalOpen(false);
-                onOpenProject(projectId);
-              })();
-            }}
-            onFigmaUrl={(url, notes) => {
-              void (async () => {
-                const reshapePrompt = `Migrate the Figma file at ${url} into a responsive webpage using its design system.${notes ? ` ${notes}` : ''}`;
-                try {
-                  const { project } = await createProject({
-                    name: 'Imported from Figma',
-                    skillId: null,
-                    designSystemId: null,
-                    pendingPrompt: reshapePrompt,
-                    workspaceContext: resolvedWorkspaceContextForWrite(workspaceContextState),
-                  });
-                  setFigmaModalOpen(false);
-                  onOpenProject(project.id);
-                } catch {
-                  setFigmaModalOpen(false);
-                }
-              })();
-            }}
           />
         ) : null}
       </AnimatePresence>

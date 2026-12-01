@@ -5,7 +5,8 @@ import type { AuthorizeProjectRequest } from '../collab/project-request-authorit
 import type { DeveloperToolsService } from '../services/developer-tools.js';
 import { developerToolsPrompt } from '../prompts/developer-tools.js';
 import { developmentResultMessage, recordDevelopmentResult } from '../storage/development-results.js';
-import { verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { previousBuildRecipe, verifyCompiledArtifact } from '../artifacts/compiled-artifact.js';
+import { registerPagePilotPreparationRoute } from './project/page-pilot-prepare.js';
 
 export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'projectFiles' | 'conversations'> {
   developerTools: DeveloperToolsService;
@@ -13,6 +14,7 @@ export interface RegisterDeveloperToolsRoutesDeps extends RouteDeps<'db' | 'http
 }
 
 export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDeveloperToolsRoutesDeps): void {
+  registerPagePilotPreparationRoute(app, ctx);
   const route = '/api/projects/:id/conversations/:conversationId/developer-tools';
   for (const method of ['get', 'post'] as const) app[method](route, async (req, res) => {
     const project = ctx.projectStore.getProject(ctx.db, req.params.id);
@@ -60,13 +62,25 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
       switch (body?.action) {
         case 'prompt-preview': case 'prompt-build': {
           let status = await ctx.developerTools.status(key, root);
-          if (body.action === 'prompt-build' && status.build?.status !== 'ready') status = await ctx.developerTools.beginBuild(key, root);
+          const previousBuild = status.build;
+          let previewConfig;
+          let lastRecipe;
+          if (body.action === 'prompt-preview') {
+            const prepared = await ctx.developerTools.preparePreview(key, root);
+            status = prepared.status;
+            previewConfig = prepared.config;
+            if (status.preview.state === 'running') return finish(status, 'preview');
+          } else {
+            lastRecipe = await previousBuildRecipe(root, key);
+            if (previousBuild?.status !== 'ready') status = await ctx.developerTools.beginBuild(key, root);
+          }
           return res.json({ status, prompt: developerToolsPrompt({
             action: body.action, taskId: project.id, conversationId: conversation.id, cwd: root,
             daemonUrl: `http://127.0.0.1:${ctx.http.resolvedPortRef.current}`,
             workspaceId: req.get('x-od-workspace-id'), memberId: req.get('x-od-workspace-member-id'),
             workspaceType: req.get('x-od-workspace-type'),
             buildId: status.build?.id,
+            previousBuild, lastRecipe, previewConfig, preview: status.preview,
             existingBuildFile: status.build?.status === 'ready' ? status.build.outputFile : undefined,
           }) });
         }
@@ -87,7 +101,7 @@ export function registerDeveloperToolsRoutes(app: Express, ctx: RegisterDevelope
         case 'restart': return finish(await ctx.developerTools.restart(key, root, body.instanceId), 'preview');
         case 'build-complete':
           if (typeof body.file !== 'string' || typeof body.buildId !== 'string') throw new Error('file and buildId are required');
-          return finish(await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile), 'build');
+          return finish(await ctx.developerTools.completeBuild(key, root, body.file, body.buildId, body.sourceFile, body.recipe), 'build');
         case 'build-failed':
           if (typeof body.buildId !== 'string' || typeof body.error !== 'string') throw new Error('buildId and error are required');
           return finish(await ctx.developerTools.failBuild(key, root, body.buildId, body.error), 'build');

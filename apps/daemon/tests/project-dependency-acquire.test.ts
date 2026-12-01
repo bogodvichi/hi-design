@@ -291,7 +291,8 @@ it('prepares a fixed source through the real API, reuses and recovers it, and re
   expect(restored.status).toBe(200);
   expect((await restored.json() as AcquireTaskDependencyResponse).dependency.digest).toBe(dependency.digest);
   expect(state.rawReads).toBe(before + 2);
-  const zipResponse = await fetch(`${baseUrl}/api/projects/${id}/archive`);
+  const interactionArchive = `${baseUrl}/api/projects/${id}/archive?format=interaction-review&entryFile=index.html`;
+  const zipResponse = await fetch(interactionArchive);
   expect(zipResponse.status).toBe(200);
   const zip = await JSZip.loadAsync(await zipResponse.arrayBuffer());
   expect(await zip.file('index.html')!.async('string')).toBe(business);
@@ -304,6 +305,7 @@ it('prepares a fixed source through the real API, reuses and recovers it, and re
     expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({ error: { code: 'DEPENDENCY_ACCESS_DENIED' } });
     expect((await fetch(`${baseUrl}/api/projects/${id}/archive`)).status).toBe(403);
+    expect((await fetch(interactionArchive)).status).toBe(403);
     expect((await fetch(`${baseUrl}/api/projects/${id}/files/index.html`)).status).toBe(200);
   } finally { state.repositoryReadable = true; }
   state.public = false;

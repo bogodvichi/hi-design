@@ -3,3 +3,27 @@
   width: 100%;
   min-width: 0;
 }
+
+@media (max-width: 760px) {
+  .headerRow:global(.ds-modal-header-top) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  .headerRow > :global(.ds-modal-close) {
+    grid-area: 1 / 2;
+  }
+
+  .headerRow > :global(.ds-modal-tabs),
+  .headerRow > :global(.ds-modal-actions) {
+    grid-column: 1 / -1;
+    justify-self: start;
+    margin-left: 0;
+    flex-wrap: wrap;
+  }
+
+  .headerRow > :global(.ds-modal-actions:empty) {
+    display: none;
+  }
+}

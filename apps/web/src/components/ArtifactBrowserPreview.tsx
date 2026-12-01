@@ -47,6 +47,22 @@ export default function ArtifactBrowserPreview() {
   const [commentActionsTarget, setCommentActionsTarget] = useState<HTMLSpanElement | null>(null);
   const [pageMenuOpen, setPageMenuOpen] = useState(false);
   const activationNonce = useRef(0);
+  const liveFrameRef = useRef<HTMLIFrameElement>(null);
+  const [liveNavigationExpanded, setLiveNavigationExpanded] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!liveId) return;
+    setLiveNavigationExpanded(null);
+    const onMessage = (event: MessageEvent) => {
+      if (!liveFrameRef.current?.contentWindow || event.source !== liveFrameRef.current.contentWindow) return;
+      const data = event.data;
+      if (data?.type === 'od:preview-navigation-state' && typeof data.expanded === 'boolean') {
+        setLiveNavigationExpanded(data.available === false ? null : data.expanded);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [liveId]);
 
   useEffect(() => {
     const pop = () => setSearch(window.location.search);
@@ -92,9 +108,10 @@ export default function ArtifactBrowserPreview() {
   }, [taskId, workspaceId, requestedConversation, liveId]);
 
   const file = resources?.files.find(candidate => candidate.name === fileName && candidate.type !== 'dir');
-  const pageFiles = resources?.files.filter(entry => entry.kind === 'html' && entry.type !== 'dir'
+  const pageFiles = resources?.files.filter(entry => entry.type !== 'dir' && /\.html?$/i.test(entry.name)
     && !entry.name.startsWith('.live-artifacts/')) ?? [];
-  const showPageMenu = Boolean(file && pageFiles.length > 1);
+  const showPageMenu = Boolean(file && pageFiles.length > 1 && pageFiles.some(page => page.name === file.name));
+  const navigationExpanded = liveId ? liveNavigationExpanded : pageMenuOpen;
   function openFile(name: string, commentId?: string) {
     if (commentId) setActivation({ commentId, nonce: ++activationNonce.current });
     if (name === fileName) return;
@@ -108,11 +125,14 @@ export default function ArtifactBrowserPreview() {
 
   return (
     <main className={styles.preview}>
-      <PreviewHeader title={title} navigation={showPageMenu && (
-        <PreviewHeaderButton icon={pageMenuOpen ? 'sidebar-fold' : 'panel-left'}
-          label={t(pageMenuOpen ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
-          aria-expanded={pageMenuOpen} aria-controls="browser-preview-page-list"
-          onClick={() => setPageMenuOpen(open => !open)} />
+      <PreviewHeader title={title} navigation={(showPageMenu || (liveId && liveNavigationExpanded !== null)) && (
+        <PreviewHeaderButton icon={navigationExpanded ? 'sidebar-fold' : 'panel-left'}
+          label={t(navigationExpanded ? 'fileViewer.collapsePageMenu' : 'fileViewer.expandPageMenu')}
+          aria-expanded={navigationExpanded ?? false} aria-controls={liveId ? undefined : "browser-preview-page-list"}
+          onClick={() => {
+            if (liveId) liveFrameRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-toggle' }, '*');
+            else setPageMenuOpen(open => !open);
+          }} />
       )}>
         {file?.kind === 'html' && <span ref={setCommentActionsTarget} />}
         {taskId && resources && (file || liveId) && <PreviewHeaderButton icon="share"
@@ -140,9 +160,13 @@ export default function ArtifactBrowserPreview() {
       ) : (
         <>
           {taskId && liveId && resources ? (
-            <iframe className={styles.frame} title={title}
+            <iframe key={liveId} ref={liveFrameRef} data-testid="artifact-browser-frame" className={styles.frame} title={title}
               src={liveArtifactPreviewUrl(taskId, liveId, 'rendered', resources.context)}
-              sandbox="allow-scripts allow-popups allow-downloads" referrerPolicy="no-referrer" />
+              sandbox="allow-scripts allow-popups allow-downloads" referrerPolicy="no-referrer"
+              onLoad={() => {
+                setLiveNavigationExpanded(null);
+                liveFrameRef.current?.contentWindow?.postMessage({ type: 'od:preview-navigation-connect' }, '*');
+              }} />
           ) : (
             <div className={styles.status} role="status">
               {t(resources === undefined ? 'common.loading' : 'fileViewer.previewUnavailable')}

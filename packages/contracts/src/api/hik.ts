@@ -7,6 +7,14 @@ export interface UedroUserListRequest {
   expectedUsername?: string;
 }
 
+export const UEDRO_CREATE_REVIEW_API_PATH = '/api/hik/uedro/reviewAddition';
+export const UEDRO_REPLACE_MANUSCRIPT_API_PATH = '/api/hik/uedro/reUploadConfirm';
+
+/** The common review write endpoints can prepare a manuscript from a workspace overview on the daemon. */
+export interface UedroOverviewReviewSource {
+  overviewWorkspaceId: string;
+}
+
 export interface HiMindDirectorySearchRequest {
   type: 'himind:directory-search:v1';
   requestId: string;

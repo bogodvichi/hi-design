@@ -42,6 +42,7 @@ function setWorkspace() {
 function renderComposer(onSend = vi.fn(), options: {
   conversationStarted?: boolean;
   worktreeState?: 'pending' | 'active';
+  inputDisabled?: boolean;
 } = {}) {
   return render(
     <I18nProvider initial="zh-CN">
@@ -54,6 +55,7 @@ function renderComposer(onSend = vi.fn(), options: {
         onStop={vi.fn()}
         skills={[]}
         conversationStarted={options.conversationStarted}
+        inputDisabled={options.inputDisabled}
         projectMetadata={{
           kind: 'prototype',
           defaultGitBranch: {
@@ -69,7 +71,18 @@ function renderComposer(onSend = vi.fn(), options: {
 
 it('initializes the Git workspace before it exists', async () => {
   setWorkspace();
-  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
+  let resolvePull: (response: Response) => void = () => undefined;
+  const pullResponse = new Promise<Response>((resolve) => {
+    resolvePull = resolve;
+  });
+  const fetcher = vi.fn((
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ) => (
+    String(input).endsWith('/api/projects/project-1/git/pull') && init?.method === 'POST'
+      ? pullResponse
+      : Promise.resolve(Response.json({}))
+  ));
   vi.stubGlobal('fetch', fetcher);
   const onSend = vi.fn((prompt: string) => undefined);
 
@@ -82,9 +95,37 @@ it('initializes the Git workspace before it exists', async () => {
   fireEvent.click(screen.getByTestId('git-branch-more'));
   fireEvent.click(await screen.findByTestId('git-branch-pull-branch'));
 
+  await waitFor(() => expect(screen.getByTestId('chat-composer-input').getAttribute('aria-placeholder'))
+    .toBe('正在拉取分支…'));
+  const editorWrapper = screen.getByTestId('chat-composer-input').closest('.composer-input-editor');
+  expect(editorWrapper?.classList.contains('composer-input--busy'))
+    .toBe(true);
+  expect(document.querySelector('.composer-input-placeholder.composer-input-busy')?.textContent)
+    .toBe('正在拉取分支…');
   await waitFor(() => expect(fetcher.mock.calls.some(([input, init]) => (
     String(input).endsWith('/api/projects/project-1/git/pull') && init?.method === 'POST'
   ))).toBe(true));
+  expect(onSend).not.toHaveBeenCalled();
+
+  resolvePull(Response.json({}));
+  await waitFor(() => expect(editorWrapper?.classList.contains('composer-input--busy'))
+    .toBe(false));
+});
+
+it('locks the editor and send path while input is disabled', async () => {
+  setWorkspace();
+  const onSend = vi.fn();
+
+  renderComposer(onSend, { inputDisabled: true });
+  await flushMounts();
+
+  const composer = screen.getByTestId('chat-composer');
+  expect(composer.classList.contains('composer-readonly')).toBe(true);
+  const editor = document.querySelector('.composer-input-editor');
+  expect(editor?.classList.contains('composer-input--readonly')).toBe(true);
+  expect(editor?.getAttribute('aria-disabled')).toBe('true');
+  expect(screen.getByRole('button', { name: '发送' }).hasAttribute('disabled'))
+    .toBe(true);
   expect(onSend).not.toHaveBeenCalled();
 });
 
@@ -101,7 +142,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(await screen.findByTestId('git-branch-pull'));
   await waitFor(() => expect(onSend).toHaveBeenCalledWith(
-    expect.stringContaining('请在当前任务仓库执行 Git 操作'),
+    expect.stringContaining('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main'),
     [],
     [],
     undefined,
@@ -110,7 +151,7 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(screen.getByTestId('git-branch-commit'));
   const commitDescription = await screen.findByLabelText('提交描述');
-  expect(commitDescription.getAttribute('placeholder')).toBe('不填则由 AI 自动生成');
+  expect(commitDescription.getAttribute('placeholder')).toBe('可留空，由代理根据变更生成');
   expect(screen.queryByRole('button', { name: 'AI 生成' })).toBeNull();
   fireEvent.change(commitDescription, {
     target: { value: '  Update the task outputs  ' },
@@ -123,49 +164,29 @@ it('sends prompt-only Git operations when the workspace is active', async () => 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
   fireEvent.click(screen.getByTestId('git-branch-push'));
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(3));
-  expect(onSend.mock.calls[2]?.[0]).toContain('请将当前任务分支 feature/hd_project-1 推送到远程');
+  expect(onSend.mock.calls[2]?.[0]).toContain('git push origin HEAD:refs/heads/main');
+
+  fireEvent.click(screen.getByTestId('git-branch-trigger'));
+  fireEvent.click(await screen.findByTestId('git-branch-start-service'));
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(4));
+  expect(onSend.mock.calls[3]?.[0]).toContain('runners/project-1');
+  expect(onSend.mock.calls[3]?.[0]).toContain('保持与 daemon/web 的端口和进程隔离');
 });
 
-it('sends a merge-request prompt from the retained dialog', async () => {
+it('asks the agent to derive an empty commit description from the linked-branch changes', async () => {
   setWorkspace();
-  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
-  vi.stubGlobal('fetch', fetcher);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
   const onSend = vi.fn();
 
   renderComposer(onSend);
   await flushMounts();
 
   fireEvent.click(screen.getByTestId('git-branch-trigger'));
-  fireEvent.click(await screen.findByTestId('git-branch-merge-request'));
-
-  const description = await screen.findByLabelText('MR 描述');
-  expect(description.getAttribute('placeholder')).toBe('不填则由 AI 自动生成');
-  expect(screen.queryByRole('button', { name: 'AI 生成' })).toBeNull();
-
-  fireEvent.click(screen.getByRole('button', { name: '创建合并请求' }));
-  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-  expect(onSend.mock.calls[0]?.[0]).toContain('MR 描述由你根据变更内容生成');
-  expect(onSend.mock.calls[0]?.[0]).toContain('feature/hd_project-1');
-  expect(onSend.mock.calls[0]?.[0]).toContain('main');
-});
-
-it('includes an explicit MR description in the sent prompt', async () => {
-  setWorkspace();
-  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => Response.json({}));
-  vi.stubGlobal('fetch', fetcher);
-  const onSend = vi.fn();
-
-  renderComposer(onSend);
-  await flushMounts();
-
-  fireEvent.click(screen.getByTestId('git-branch-trigger'));
-  fireEvent.click(await screen.findByTestId('git-branch-merge-request'));
-  fireEvent.change(await screen.findByLabelText('MR 描述'), {
-    target: { value: '  Update the landing hero  ' },
-  });
-  fireEvent.click(screen.getByRole('button', { name: '创建合并请求' }));
+  expect(screen.queryByTestId('git-branch-merge-request')).toBeNull();
+  fireEvent.click(await screen.findByTestId('git-branch-commit'));
+  fireEvent.click(await screen.findByRole('button', { name: '提交更改' }));
 
   await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
-  expect(onSend.mock.calls[0]?.[0]).toContain('Update the landing hero');
-  expect(fetcher.mock.calls.some(([input]) => String(input).endsWith('/git/mr'))).toBe(false);
+  expect(onSend.mock.calls[0]?.[0]).toContain('提交描述由你根据变更内容生成');
+  expect(onSend.mock.calls[0]?.[0]).toContain('refs/remotes/origin/main');
 });

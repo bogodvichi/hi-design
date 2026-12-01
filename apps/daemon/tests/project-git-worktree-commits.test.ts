@@ -10,8 +10,7 @@ import type { ProjectMetadata } from '@open-design/contracts';
 import {
   createProjectGitCommit,
   prepareProjectGitWorktree,
-  PROJECT_GIT_TASK_BRANCH_PREFIX,
-  pushProjectGitTaskBranch,
+  pushProjectGitBranch,
 } from '../src/git-workspace.js';
 import {
   deleteProjectFile,
@@ -102,7 +101,7 @@ async function currentBranch(dir: string): Promise<string> {
 }
 
 describe('project file persistence and git worktrees', () => {
-  it('auto-stages deliverable writes, renames, and deletions on the task branch', async () => {
+  it('auto-stages deliverable writes, renames, and deletions on the detached worktree', async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -128,7 +127,7 @@ describe('project file persistence and git worktrees', () => {
       {},
       metadata,
     );
-    expect(await currentBranch(worktreeRoot)).toBe(`${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`);
+    expect(await currentBranch(worktreeRoot)).toBe('HEAD');
     expect(await gitStatus(worktreeRoot)).toBe(`A  index.html`);
     expect(await stagedPaths(worktreeRoot)).toEqual([
       'index.html',
@@ -193,7 +192,7 @@ describe('project file persistence and git worktrees', () => {
 
     await stageProjectGitWorktreeOutput(projectsRoot, projectId, metadata);
 
-    expect(await currentBranch(worktreeRoot)).toBe(`${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`);
+    expect(await currentBranch(worktreeRoot)).toBe('HEAD');
     expect(await gitStatus(worktreeRoot))
       .toBe(`A  assets/shell-created.svg`);
     expect(await stagedPaths(worktreeRoot)).toEqual([
@@ -210,7 +209,7 @@ describe('project file persistence and git worktrees', () => {
     });
   });
 
-  it('pushes only the committed task branch without changing the workspace', async () => {
+  it('pushes the committed HEAD to the linked branch without changing the workspace', async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
@@ -247,7 +246,7 @@ describe('project file persistence and git worktrees', () => {
     });
     const statusBeforePush = await gitStatus(prepared!.worktreeRoot);
 
-    const pushed = await pushProjectGitTaskBranch({
+    const pushed = await pushProjectGitBranch({
       projectId,
       metadata: {
         ...metadata,
@@ -261,7 +260,7 @@ describe('project file persistence and git worktrees', () => {
 
     expect(pushed).toMatchObject({
       projectId,
-      branch: `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`,
+      branch: 'feature/push',
       selectedBranch: 'feature/push',
       commit: committed.commit,
       pushed: true,
@@ -271,7 +270,7 @@ describe('project file persistence and git worktrees', () => {
       '--git-dir',
       remoteDir,
       'rev-parse',
-      `refs/heads/${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`,
+      'refs/heads/feature/push',
     ], root)).toBe(committed.commit);
   }, 120_000);
 

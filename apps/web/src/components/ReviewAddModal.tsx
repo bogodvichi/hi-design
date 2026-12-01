@@ -14,14 +14,17 @@ import { openExternalUrl } from '../providers/registry';
 import { HTML_REVIEW_TYPE, buildHtmlReviewUrl, buildManuscriptPreviewUrl } from './reviewMeta';
 import { resolveUedroLaunchUrl } from './uedroLaunch';
 import {
-  isWorkspaceOverviewReviewType, overviewReviewMatchesFile, overviewReviewUsesSingleFile, workspaceOverviewReviewApiPath,
-  type WorkspaceCollabContext, type WorkspaceOverviewResponse, type WorkspaceOverviewReviewRequest,
+  isWorkspaceOverviewReviewType, overviewReviewUsesSingleFile,
+  workspaceOverviewReviewApiPath,
+  UEDRO_CREATE_REVIEW_API_PATH, UEDRO_REPLACE_MANUSCRIPT_API_PATH, type UedroOverviewReviewSource,
+  type WorkspaceCollabContext, type WorkspaceOverviewResponse, type WorkspaceOverviewReviewBinding, type WorkspaceOverviewReviewRequest,
+  type WorkspaceOverviewReviewUpdateRequest,
 } from '@open-design/contracts';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
 import { projectWorkspaceContext } from '../collab/useProjectWorkspaceScope';
 import { PersonPicker, type Person } from './PersonPicker';
 import { DEFAULT_HTML_REVIEW_H5_SIZE, HTML_REVIEW_H5_SIZES, appendHtmlReviewUploadFields, type HtmlReviewCarrierType } from './uedroHtmlUpload';
-import { loadOverview } from './workspace-overview-api';
+import { loadOverview, overviewReviewFileOptions } from './workspace-overview-api';
 
 /**
  * 发起评审 Modal：在羽点（uedro）上发起一条真实评审。
@@ -49,14 +52,13 @@ import { loadOverview } from './workspace-overview-api';
  *
  * 评审模式（radio，默认"新建评审"）：
  *   - 新建评审：走 uploadManuscript → reviewAddition；成功后调项目
- *     PUT /api/projects/:id/uedro-review 保存 manuscriptId，只有 PUT 成功
- *     后才关闭 Modal、清空上传状态。
+ *     PUT /api/projects/:id/uedro-review 在云端保存评审 ID，成功后关闭 Modal。
  *   - 更新评审稿：只换稿件，不动人员信息 —— reUploadManuscript（上传阶段，
  *     带当前 manuscriptId）→ reUploadConfirm。人员/抄送区域整体隐藏。
  *   - 更新评审信息：只改核心评委 / 团队评委 / 评审备注 / 抄送人员，其余字段
  *     全部禁用；提交走 POST /api/hik/uedro/reviewEdit，不碰稿件。
- *   两个更新模式都要求项目已绑定且评审单真实存在：Modal 打开且有 projectId 时
- *   探测（GET /api/projects/:id/uedro-review → GET /api/hik/uedro/reviewOne，
+ *   两个更新模式都要求当前任务或成果总览已绑定且评审单真实存在：打开时先读绑定，
+ *   再查询 GET /api/hik/uedro/reviewOne（
  *   上游 oneByReviewId），data === null / ok:false 视为不存在 → 默认新建评审并
  *   禁用两个更新模式的单选。存在时自动切"更新评审信息"并用 reviewRepeat 回填；
  *   repeat 取不到人员时只能"更新评审稿"（避免用空数组覆盖远端评委）。
@@ -151,17 +153,40 @@ interface ReUploadInfo {
   [k: string]: any;
 }
 
-/** 从 subProcess 的稿件列表里取版本号最大的 manuscriptId。 */
-function pickLatestManuscriptId(list: any[]): string {
-  let best: { id: string; version: number } | null = null;
-  for (const item of list) {
-    const id = typeof item?.manuscriptId === 'string' ? item.manuscriptId : '';
-    if (!id) continue;
-    const version = Number(item?.version);
-    const v = Number.isFinite(version) ? version : 0;
-    if (!best || v >= best.version) best = { id, version: v };
+interface ReviewManuscriptVersion {
+  manuscriptId: string;
+  version?: number;
+  carrierType?: string;
+  h5Size?: string;
+}
+
+async function loadLatestReviewManuscript(reviewId: string): Promise<ReviewManuscriptVersion | undefined> {
+  const response = await fetch('/api/hik/uedro/subProcess', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reviewId, pageNo: 1, pageSize: 10000 }),
+    cache: 'no-store',
+  });
+  const payload = await response.json();
+  if (!response.ok || !payload?.ok || !Array.isArray(payload.data?.list)) return;
+  let latest: ReviewManuscriptVersion | undefined;
+  for (const item of payload.data.list) {
+    if (typeof item?.manuscriptId !== 'string' || !item.manuscriptId) continue;
+    const value = Number(item.version);
+    const version = Number.isFinite(value) ? value : undefined;
+    if (!latest || (version ?? 0) >= (latest.version ?? 0)) {
+      latest = { manuscriptId: item.manuscriptId, version, carrierType: item.carrierType, h5Size: item.h5Size };
+    }
   }
-  return best?.id ?? '';
+  return latest;
+}
+
+interface ReviewFormProps {
+  open: boolean;
+  onClose: () => void;
+  projectId?: string;
+  entryFile?: string | null;
+  workspaceContext?: WorkspaceCollabContext | null;
+  overviewWorkspaceId?: string;
 }
 
 export function ReviewAddModal({
@@ -171,18 +196,7 @@ export function ReviewAddModal({
   entryFile,
   workspaceContext,
   overviewWorkspaceId,
-}: {
-  open: boolean;
-  onClose: () => void;
-  projectId?: string;
-  entryFile?: string | null;
-  workspaceContext?: WorkspaceCollabContext | null;
-  overviewWorkspaceId?: string;
-}) {
-  // ── 表单状态 ──
-  // 评审模式：新建评审 / 更新评审稿 / 更新评审信息。
-  // 只有探测到项目已绑定且存在的评审单时才能选择两个"更新"模式；
-  // 否则默认新建，并禁用更新模式的单选。
+}: ReviewFormProps) {
   const [mode, setMode] = useState<ReviewMode>('create');
   // 是否存在可更新的评审单（oneByReviewId 的 data !== null）。
   const [hasExistingReview, setHasExistingReview] = useState(false);
@@ -191,10 +205,11 @@ export function ReviewAddModal({
   // 是否取到了完整的可编辑信息（reviewRepeat 的 data）。取不到时只能"更新评审稿"，
   // 否则 reviewEdit 会用空数组覆盖远端评委。
   const [hasReviewInfo, setHasReviewInfo] = useState(false);
-  // 项目当前绑定的 uedroReviewId（探测结果），更新模式提交用。
+  // 更新模式所选评审单的 ID。
   const [boundReviewId, setBoundReviewId] = useState<string | null>(null);
   // 当前评审稿 ID（更新评审稿时 reUpload 的必填字段）。
-  const [currentManuscriptId, setCurrentManuscriptId] = useState('');
+  const [currentManuscript, setCurrentManuscript] = useState<ReviewManuscriptVersion>();
+  const currentManuscriptId = currentManuscript?.manuscriptId ?? '';
   // 已有评审的评审类型（更新模式不改类型，上传提示按它选）。
   const [existingReviewType, setExistingReviewType] = useState('1');
   // 已有评审的类型归属（oneByReviewId.data.reviewModel：1 项目 / 2 部门）。
@@ -208,12 +223,18 @@ export function ReviewAddModal({
   const rawEndtimeRef = useRef('');
   // 是否正在探测项目绑定的评审单（探测期间禁用模式切换）。
   const [probing, setProbing] = useState(false);
-  const isIrdmsOverview = overviewWorkspaceId !== undefined
-    && workspaceContext?.workspaceId === overviewWorkspaceId
-    && workspaceContext.workspaceKind === 'irdms';
-  const irdmsProjectNumber = isIrdmsOverview ? workspaceContext.irdmsProjectId?.trim() : undefined;
-  const defaultReviewModel = isIrdmsOverview ? 1 : 2;
-  const [reviewModel, setReviewModel] = useState<1 | 2>(defaultReviewModel);
+  const [reviewLookupError, setReviewLookupError] = useState<string | null>(null);
+  const taskWorkspaceId = projectId && !overviewWorkspaceId && workspaceContext?.workspaceType === 'team'
+    ? workspaceContext.workspaceId : undefined;
+  const hasIrdmsContext = workspaceContext?.workspaceKind === 'irdms'
+    && workspaceContext.workspaceId === (overviewWorkspaceId ?? taskWorkspaceId);
+  const contextProjectNumber = hasIrdmsContext ? workspaceContext.irdmsProjectId?.trim() : undefined;
+  const [taskIrdmsBinding, setTaskIrdmsBinding] = useState<{ workspaceId: string; projectNumber: string } | null>(null);
+  const taskProjectNumber = taskIrdmsBinding?.workspaceId === taskWorkspaceId ? taskIrdmsBinding?.projectNumber : undefined;
+  const irdmsProjectNumber = contextProjectNumber || taskProjectNumber;
+  const isIrdmsReview = hasIrdmsContext || Boolean(irdmsProjectNumber);
+  const [chosenReviewModel, setChosenReviewModel] = useState<1 | 2>();
+  const reviewModel = chosenReviewModel ?? (isIrdmsReview ? 1 : 2);
   const usesReviewTemplate = reviewModel === 1;
   const [linkedProject, setLinkedProject] = useState<Project | null>(null);
   // null 表示用户清空了项目，undefined 表示可使用关联项目。
@@ -237,21 +258,17 @@ export function ReviewAddModal({
   // 评审稿
   const [uploadInfo, setUploadInfo] = useState<UploadInfo | null>(null);
   const [uploading, setUploading] = useState(false);
-  // 评审稿来源：'project' 根据类型导出项目 ZIP（HTML 或 Axure） / 'upload' 手动上传
+  // 评审稿来源：'project' 根据子类型生成任务 ZIP / 'upload' 手动上传
   const [manuscriptSource, setManuscriptSource] = useState<'project' | 'upload'>('project');
-  const overviewReviewType = overviewWorkspaceId && isWorkspaceOverviewReviewType(subtype) ? subtype : undefined;
-  const needsOverviewFile = Boolean(overviewReviewType && overviewReviewUsesSingleFile(overviewReviewType));
+  const effectiveSubtype = mode === 'create' ? subtype : existingReviewType;
+  const overviewReviewType = overviewWorkspaceId && isWorkspaceOverviewReviewType(effectiveSubtype) ? effectiveSubtype : undefined;
+  const needsOverviewFile = Boolean(mode !== 'update-info' && overviewReviewType && overviewReviewUsesSingleFile(overviewReviewType));
   const [overviewFiles, setOverviewFiles] = useState<WorkspaceOverviewResponse | null>(null);
   const [selectedOverviewFile, setSelectedOverviewFile] = useState('');
   const [loadingOverviewFiles, setLoadingOverviewFiles] = useState(false);
   const overviewFileOptions = useMemo(() => {
     if (!needsOverviewFile || !overviewReviewType || !overviewFiles) return [];
-    const sources = new Map(overviewFiles.sources.map(source => [source.id, source]));
-    return overviewFiles.items.flatMap(item => {
-      const source = item.kind === 'reference' ? sources.get(item.sourceId) : undefined;
-      return source && overviewReviewMatchesFile(overviewReviewType, source.path)
-        ? [{ id: item.id, name: item.name, path: source.path }] : [];
-    });
+    return overviewReviewFileOptions(overviewFiles, overviewReviewType);
   }, [needsOverviewFile, overviewReviewType, overviewFiles]);
   const overviewReferenceId = overviewFileOptions.length === 1 ? overviewFileOptions[0]?.id : selectedOverviewFile;
   // 当前 open-design 项目名称（用于"来自当前项目"时显示 zip 文件名）
@@ -292,6 +309,23 @@ export function ReviewAddModal({
 
   const aliveRef = useRef(true);
   const overviewSubmitting = useRef(false);
+  const taskUpdating = useRef(false);
+  const pendingTaskReview = useRef<{ projectId: string; reviewId: string; manuscriptId: string; subtype: string } | null>(null);
+
+  useEffect(() => {
+    if (!open || !taskWorkspaceId || contextProjectNumber || workspaceContext?.workspaceKind === 'normal') return;
+    const request = new AbortController();
+    void fetch(`/api/hdw/api/team/${encodeURIComponent(taskWorkspaceId)}`, { cache: 'no-store', signal: request.signal })
+      .then(async response => {
+        const body = response.ok ? await response.json() : null;
+        const value = body?.data?.irdms_project_id;
+        if (!request.signal.aborted && body?.code === 0 && typeof value === 'string' && value.trim()) {
+          setTaskIrdmsBinding({ workspaceId: taskWorkspaceId, projectNumber: value.trim() });
+        }
+      })
+      .catch(() => {});
+    return () => request.abort();
+  }, [open, taskWorkspaceId, contextProjectNumber, workspaceContext?.workspaceKind]);
 
   useEffect(() => {
     if (!open || !overviewWorkspaceId || !needsOverviewFile) return;
@@ -345,44 +379,53 @@ export function ReviewAddModal({
     };
  }, [open, projectId]);
 
-  // 打开且存在 projectId 时探测项目绑定的评审单：
-  //   1. GET /api/projects/:id/uedro-review 拿 uedroReviewId。
-  //   2. 有 ID 则调 GET /api/hik/uedro/reviewRepeat?reviewId=...。
-  // 打开且存在 projectId 时探测项目绑定的评审单：
-  //   1. GET /api/projects/:id/uedro-review 拿 uedroReviewId（评审 id）。
+  // 读取当前任务或成果总览绑定的评审单：
+  //   1. 按入口查询绑定的 uedroReviewId。
   //   2. GET /api/hik/uedro/reviewOne?reviewId=…（上游 oneByReviewId）判断评审
-  //      是否存在：data === null / ok:false 一律视为不存在。评审稿 id 在这里
+  //      是否存在：data === null 表示不存在。评审稿 id 在这里
   //      必然查不到，所以不能用它当评审 id。
   //   3. 存在时再取 GET /api/hik/uedro/reviewRepeat 回填可编辑字段（人员/备注）。
   //      repeat 只对带评审流程的评审单可用，失败不影响存在性判断，但此时
   //      不能"更新评审信息"（否则会用空数组覆盖远端评委）。
-  //   4. 更新评审稿需要当前稿件 id：优先 repeat.manuscriptId，缺失时用
-  //      POST /api/hik/uedro/subProcess 里版本号最大的稿件。
+  //   4. 更新评审稿优先使用 subProcess 的最新稿件，旧评审查询不到版本时兼容 repeat。
   useEffect(() => {
-    if (!open || !projectId) return;
+    const bindingPath = overviewWorkspaceId
+      ? workspaceOverviewReviewApiPath(overviewWorkspaceId)
+      : projectId && `/api/projects/${encodeURIComponent(projectId)}/uedro-review`;
+    if (!open || !bindingPath) return;
     let cancelled = false;
     const alive = () => !cancelled && aliveRef.current;
     setProbing(true);
+    setReviewLookupError(null);
     (async () => {
       try {
-        const bindingResp = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/uedro-review`,
-        );
-        const bindingJson = await bindingResp.json().catch(() => null);
+        const bindingResp = await fetch(bindingPath, {
+          cache: 'no-store',
+          ...(!overviewWorkspaceId && workspaceContext ? { headers: workspaceProjectHeaders(workspaceContext) } : {}),
+        });
+        const binding = await bindingResp.json().catch(() => null) as WorkspaceOverviewReviewBinding | null;
         if (!alive()) return;
-        const reviewId: string | null =
-          typeof bindingJson?.uedroReviewId === 'string' && bindingJson.uedroReviewId
-            ? bindingJson.uedroReviewId
-            : null;
-        setBoundReviewId(reviewId);
+        if (!overviewWorkspaceId && bindingResp.status === 409) {
+          setReviewLookupError('请将当前任务同步到云端后再发起评审');
+          return;
+        }
+        if (!bindingResp.ok || !binding || (binding.uedroReviewId !== null && typeof binding.uedroReviewId !== 'string')) {
+          throw new Error('Review binding unavailable');
+        }
+        const reviewId = binding.uedroReviewId;
+        setBoundReviewId(reviewId || null);
         if (!reviewId) return;
 
         const oneResp = await fetch(
           `/api/hik/uedro/reviewOne?reviewId=${encodeURIComponent(reviewId)}`,
+          { cache: 'no-store' },
         );
         const oneJson = await oneResp.json().catch(() => null);
         if (!alive()) return;
-        if (!oneResp.ok || !oneJson?.ok || oneJson.data == null) {
+        if (!oneResp.ok || (oneJson?.data !== null && (!oneJson?.ok || !oneJson.data))) {
+          throw new Error('Review unavailable');
+        }
+        if (oneJson.data === null) {
           setHasExistingReview(false);
           setHasReviewInfo(false);
           return;
@@ -400,9 +443,7 @@ export function ReviewAddModal({
         setHasExistingReview(true);
         // 主数据能回填的基础字段：名称 / 类型 / 截止时间 / 备注。
         if (typeof one.reviewName === 'string') setReviewNameText(one.reviewName);
-        if (one.reviewType != null && String(one.reviewType)) {
-          setExistingReviewType(String(one.reviewType));
-        }
+        let detectedType = one.reviewType == null ? '' : String(one.reviewType);
         // 评审类型归属（项目评审/部门评审）与项目名称，用于更新模式的只读展示。
         const rmNum = Number(one.reviewModel);
         const model: 1 | 2 = rmNum === 1 || rmNum === 2 ? rmNum : one.projectId ? 1 : 2;
@@ -446,9 +487,7 @@ export function ReviewAddModal({
             infoLoaded = true;
             rawEndtimeRef.current = d.preReviewEndTime ?? rawEndtimeRef.current;
             if (typeof d.reviewName === 'string' && d.reviewName) setReviewNameText(d.reviewName);
-            if (d.reviewType != null && String(d.reviewType)) {
-              setExistingReviewType(String(d.reviewType));
-            }
+            if (!detectedType && d.reviewType != null) detectedType = String(d.reviewType);
             const repEndLocal = toDatetimeLocal(d.preReviewEndTime ?? '');
             if (repEndLocal) setEndtime(repEndLocal);
             // reviewers 的第一个是组长，其余为团队评委；团队评委剔除作者。
@@ -476,27 +515,24 @@ export function ReviewAddModal({
           // repeat 仅用于回填；失败时保留 oneByReviewId 给到的基础字段。
         }
 
-        if (!manuscriptId) {
-          try {
-            const subResp = await fetch('/api/hik/uedro/subProcess', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ reviewId, pageNo: 1, pageSize: 10000 }),
-            });
-            const subJson = await subResp.json().catch(() => null);
-            const list = Array.isArray(subJson?.data?.list) ? subJson.data.list : [];
-            manuscriptId = pickLatestManuscriptId(list);
-          } catch {
-            manuscriptId = '';
-          }
-        }
+        const latest = await loadLatestReviewManuscript(reviewId).catch(() => undefined);
         if (!alive()) return;
-        setCurrentManuscriptId(manuscriptId);
+        if (!latest && !manuscriptId && !infoLoaded) throw new Error('Review manuscript unavailable');
+        const reviewType = detectedType || '1';
+        setExistingReviewType(reviewType);
+        setCurrentManuscript(latest ?? (manuscriptId ? { manuscriptId } : undefined));
+        const existingCarrier = latest?.carrierType ?? one.carrierType;
+        const existingSize = latest?.h5Size ?? one.h5Size;
+        if (existingCarrier === 'web' || existingCarrier === 'h5') setCarrierType(existingCarrier);
+        if (HTML_REVIEW_H5_SIZES.some(option => option.value === existingSize)) setH5Size(existingSize);
         setHasReviewInfo(infoLoaded);
-        // 有完整信息 → 默认"更新评审信息"；只有稿件 id → "更新评审稿"；否则新建。
-        setMode(infoLoaded ? 'update-info' : manuscriptId ? 'update-manuscript' : 'create');
+        const canBuildByDefault = overviewWorkspaceId ? isWorkspaceOverviewReviewType(reviewType)
+          : reviewType === '1' || reviewType === HTML_REVIEW_TYPE;
+        const canReplace = (latest || manuscriptId) && (!overviewWorkspaceId || canBuildByDefault);
+        setMode(canReplace && (canBuildByDefault || !infoLoaded)
+          ? 'update-manuscript' : infoLoaded ? 'update-info' : 'create');
       } catch {
-        // 探测失败保持新建模式（两个更新模式均不可选）。
+        if (alive()) setReviewLookupError('读取原评审失败，请关闭后重试');
       } finally {
         if (alive()) setProbing(false);
       }
@@ -504,7 +540,7 @@ export function ReviewAddModal({
     return () => {
       cancelled = true;
     };
- }, [open, projectId]);
+ }, [open, projectId, workspaceContext, overviewWorkspaceId]);
 
   // 打开时预填"作者"为当前登录用户。
   useEffect(() => {
@@ -542,7 +578,7 @@ export function ReviewAddModal({
       setHasReviewInfo(false);
       setReviewClosed(false);
       setBoundReviewId(null);
-      setCurrentManuscriptId('');
+      setCurrentManuscript(undefined);
       setExistingReviewType('1');
       setExistingReviewModel(2);
       setExistingProjectId('');
@@ -550,7 +586,10 @@ export function ReviewAddModal({
       setReUploadInfo(null);
       rawEndtimeRef.current = '';
       setProbing(false);
-      setReviewModel(defaultReviewModel);
+      setReviewLookupError(null);
+      pendingTaskReview.current = null;
+      setChosenReviewModel(undefined);
+      setTaskIrdmsBinding(null);
       setChosenProject(undefined);
       setLinkedProject(null);
       setReviewTemplates([]);
@@ -577,7 +616,7 @@ export function ReviewAddModal({
 
       setFieldErrors({});
     }
-  }, [open, overviewWorkspaceId, defaultReviewModel]);
+  }, [open, overviewWorkspaceId]);
 
   // Esc 关闭。
   useEffect(() => {
@@ -585,12 +624,12 @@ export function ReviewAddModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (!overviewSubmitting.current) onClose();
+        if (!submitting && !overviewSubmitting.current && !taskUpdating.current) onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, submitting]);
 
   const reviewNameForSubmit = useMemo(() => {
     if (usesReviewTemplate) {
@@ -604,8 +643,6 @@ export function ReviewAddModal({
   const isUpdate = mode !== 'create';
   const isInfoUpdate = mode === 'update-info';
   const isManuscriptUpdate = mode === 'update-manuscript';
-  /** 更新模式沿用已有评审的类型；新建模式用当前选择。 */
-  const effectiveSubtype = isUpdate ? existingReviewType : subtype;
   /** 更新模式沿用已有评审的类型归属；新建模式用当前选择。 */
   const effectiveReviewModel = isUpdate ? existingReviewModel : reviewModel;
   /** 更新模式下项目名称的展示串（对齐 ProjectPicker：`（projNum）projName`）。 */
@@ -648,7 +685,7 @@ export function ReviewAddModal({
         const templates: unknown = typeof j.data === 'string' ? JSON.parse(j.data) : j.data;
         const valid = Array.isArray(templates) ? templates.filter(x => x && typeof x === 'object') : [];
         setReviewTemplates(valid);
-        if (!isIrdmsOverview) setSelectedTemplate(valid[0] ?? null);
+        if (!isIrdmsReview) setSelectedTemplate(valid[0] ?? null);
         if (!valid.length) setError('该项目没有可用的评审名称模板');
       } catch (err: unknown) {
         if (request.signal.aborted) return;
@@ -657,12 +694,13 @@ export function ReviewAddModal({
     }
     void loadReviewTemplates();
     return () => request.abort();
-  }, [templateProjectNumber, isIrdmsOverview, t]);
+  }, [templateProjectNumber, isIrdmsReview, t]);
 
   /** 上传评审稿：multipart/form-data，字段 file + excelJson（固定空串）。 */
-  /** 当前项目 ZIP 文件名：按选中类型生成 HTML 资源包或 Axure 交互稿。 */
+  /** 当前任务生成的 ZIP 文件名。 */
   const projectZipName = useMemo(() => {
-    const raw = odProjectName.trim() || (effectiveSubtype === HTML_REVIEW_TYPE ? 'html-review' : 'axure-prototype');
+    const raw = odProjectName.trim() || (effectiveSubtype === HTML_REVIEW_TYPE ? 'html-review'
+      : effectiveSubtype === '1' ? '交互评审稿' : 'axure-prototype');
     const name = raw
       .replace(/[/\\:*?"<>|]/g, '')
       .replace(/\s+/g, ' ')
@@ -771,60 +809,27 @@ export function ReviewAddModal({
     }
   }
 
-  /**
-   * 把评审 id 写进项目的绑定（本地 SQLite + 团队空间 HDW 云端）。
-   * 返回 ok 表示本地与（团队空间的）云端都写成功；个人空间 remoteSaved 为 null，不算失败。
-   */
-  async function saveReviewBinding(reviewId: string): Promise<{
-    ok: boolean;
-    localSaved: boolean;
-    remoteSaved: boolean | null;
-    message: string;
-  }> {
-    if (!projectId) {
-      return { ok: true, localSaved: false, remoteSaved: null, message: '' };
-    }
+  async function finishTaskReview(review: NonNullable<typeof pendingTaskReview.current>) {
     try {
       const headers = await resolveReviewBindingHeaders();
       const resp = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/uedro-review`,
+        `/api/projects/${encodeURIComponent(review.projectId)}/uedro-review`,
         {
           method: 'PUT',
           headers: { ...headers, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ uedroReviewId: reviewId }),
+          body: JSON.stringify({ uedroReviewId: review.reviewId }),
         },
       );
       const json = await resp.json().catch(() => null);
-      const localSaved = json?.localSaved === true;
-      const remoteSaved = typeof json?.remoteSaved === 'boolean' ? json.remoteSaved : null;
-      // 本地和云端都要写上：remoteSaved === false 表示团队空间的 HDW 同步
-      // 失败，同样不算成功；null 表示个人空间无远端能力，属正常。
-      const ok = resp.ok && localSaved && remoteSaved !== false;
-      if (ok) return { ok, localSaved, remoteSaved, message: '' };
-      if (!resp.ok) {
-        return {
-          ok,
-          localSaved,
-          remoteSaved,
-          message: userFacingError(json?.error ?? json?.msg, t, 'feedback.saveFailed'),
-        };
-      }
-      return {
-        ok,
-        localSaved,
-        remoteSaved,
-        message: localSaved
-          ? '评审单已绑定到本地，但云端同步失败，请重试'
-          : '评审单与任务的绑定保存失败，请重试',
-      };
+      if (!aliveRef.current) return;
+      if (!resp.ok || json?.remoteSaved !== true) throw new Error('Cloud review binding failed');
+      pendingTaskReview.current = null;
+      setUploadInfo(null);
     } catch {
-      return {
-        ok: false,
-        localSaved: false,
-        remoteSaved: null,
-        message: '评审单与任务的绑定保存失败，请重试',
-      };
+      if (aliveRef.current) setError('羽点评审已创建，云端关联保存失败，请重试');
+      return;
     }
+    await finishCreatedReview(review.manuscriptId, review.subtype);
   }
 
   /** 创建成功后：提示、打开羽点评审页、关闭弹窗。 */
@@ -835,16 +840,30 @@ export function ReviewAddModal({
       ? buildHtmlReviewUrl(manuscriptId)
       : buildManuscriptPreviewUrl(reviewSubtype, manuscriptId);
     if (previewUrl && aliveRef.current) {
-      const launchUrl = await resolveUedroLaunchUrl(previewUrl);
-      if (launchUrl) await openExternalUrl(launchUrl);
+      try {
+        const launchUrl = await resolveUedroLaunchUrl(previewUrl);
+        if (launchUrl && aliveRef.current) await openExternalUrl(launchUrl);
+      } catch {
+        // The review and its binding are already saved.
+      }
     }
     if (aliveRef.current) onClose();
   }
 
   /** 提交评审。 */
   async function handleSubmit() {
-    if (overviewSubmitting.current) return;
+    if (probing || reviewLookupError || submitting || overviewSubmitting.current || taskUpdating.current) return;
     setError(null);
+    const pending = pendingTaskReview.current;
+    if (mode === 'create' && pending && pending.projectId === projectId) {
+      setSubmitting(true);
+      try {
+        await finishTaskReview(pending);
+      } finally {
+        if (aliveRef.current) setSubmitting(false);
+      }
+      return;
+    }
 
     // ── 更新评审信息：走 reviewEdit，只改核心评委/团队评委/备注/抄送。──
     // 注意不要与"更新评审稿"的 reUploadManuscript/reUploadConfirm 混用。
@@ -854,7 +873,7 @@ export function ReviewAddModal({
         return;
       }
       // 没有回填到现有评委时不能提交：reviewEdit 会按表单里的空数组覆盖远端。
-      if (!hasReviewInfo) {
+      if (!canUpdateInfo) {
         setError('读取不到该评审的评委信息，请先切换"更新评审稿"或重新打开');
         return;
       }
@@ -901,14 +920,58 @@ export function ReviewAddModal({
         setError('未找到可更新的评审单');
         return;
       }
-      if (!currentManuscriptId) {
+      if (!canUpdateManuscript) {
         setFieldErrors({ upload: '缺少稿件 ID，无法更新评审稿' });
+        return;
+      }
+      if (overviewWorkspaceId && overviewReviewType) {
+        if (needsOverviewFile && !overviewFileOptions.some(file => file.id === overviewReferenceId)) {
+          setFieldErrors({ upload: t(overviewFileOptions.length ? 'workspaceOverview.selectSource' : 'workspaceOverview.reviewSourceEmpty') });
+          return;
+        }
+        overviewSubmitting.current = true;
+        setSubmitting(true);
+        setFieldErrors({});
+        const key = `overview-review-update:${JSON.stringify([getStoredUsername(), overviewWorkspaceId, boundReviewId])}`;
+        try {
+          const requestId = localStorage.getItem(key) ?? randomUUID();
+          localStorage.setItem(key, requestId);
+          const body: WorkspaceOverviewReviewUpdateRequest & UedroOverviewReviewSource = {
+            overviewWorkspaceId, requestId, reviewId: boundReviewId, reviewType: overviewReviewType,
+            ...(overviewReferenceId ? { referenceId: overviewReferenceId } : {}),
+            ...(content ? { description: content } : {}),
+          };
+          const response = await fetch(UEDRO_REPLACE_MANUSCRIPT_API_PATH, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          const result = await response.json().catch(() => null);
+          if (!response.ok || !result?.ok || result.data?.reviewId !== boundReviewId || !result.data?.manuscriptId) {
+            if (response.status === 422 && localStorage.getItem(key) === requestId) localStorage.removeItem(key);
+            if (aliveRef.current) setFieldErrors({ upload: typeof result?.msg === 'string'
+              ? result.msg : userFacingError(result?.error, t, 'feedback.updateReviewFailed') });
+            return;
+          }
+          if (localStorage.getItem(key) === requestId) localStorage.removeItem(key);
+          if (aliveRef.current) {
+            notifyToast({
+              message: t(result.data.latestVersionVerified ? 'workspaceOverview.reviewUpdateSuccess' : 'workspaceOverview.reviewUpdatePending'),
+              tone: 'success',
+            });
+            onClose();
+          }
+        } catch (failure) {
+          if (aliveRef.current) setFieldErrors({ upload: userFacingError(failure, t, 'feedback.updateReviewFailed') });
+        } finally {
+          overviewSubmitting.current = false;
+          if (aliveRef.current) setSubmitting(false);
+        }
         return;
       }
       if (manuscriptSource === 'upload' && !reUploadInfo?.middleManuscriptId) {
         setFieldErrors({ upload: '请上传评审稿' });
         return;
       }
+      taskUpdating.current = true;
       setSubmitting(true);
       try {
         let middleManuscriptId = reUploadInfo?.middleManuscriptId ?? '';
@@ -921,7 +984,10 @@ export function ReviewAddModal({
           setExporting(true);
           const result = effectiveSubtype === HTML_REVIEW_TYPE
             ? await exportProjectAsHtmlReviewZip({ projectId, projectName: odProjectName, entryFile, workspaceContext })
-            : await exportProjectAsAxureZip({ projectId, projectName: odProjectName, returnBlob: true });
+            : await exportProjectAsAxureZip({
+              projectId, projectName: odProjectName, returnBlob: true,
+              ...(effectiveSubtype === '1' ? { interactionReview: { entryFile, workspaceContext } } : {}),
+            });
           if (!result.ok) {
             const msg = userFacingError(result.error, t, 'feedback.uploadReviewFailed');
             notifyToast({ message: msg, tone: 'error' });
@@ -960,7 +1026,7 @@ export function ReviewAddModal({
           setFieldErrors({ upload: t('feedback.reviewUploadResultFailed') });
           return;
         }
-        const resp = await fetch('/api/hik/uedro/reUploadConfirm', {
+        const resp = await fetch(UEDRO_REPLACE_MANUSCRIPT_API_PATH, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -975,13 +1041,33 @@ export function ReviewAddModal({
           notifyToast({ message: userFacingError(j?.error ?? j?.msg, t, 'feedback.saveFailed'), tone: 'error' });
           return;
         }
-        notifyToast({ message: t('feedback.updated'), tone: 'success' });
+        const latest = await loadLatestReviewManuscript(boundReviewId).catch(() => undefined);
+        if (!aliveRef.current) return;
+        const version = currentManuscript?.version;
+        const updated = latest && ((latest.manuscriptId === middleManuscriptId && middleManuscriptId !== currentManuscriptId)
+          || (latest.manuscriptId === finalManuscriptId && finalManuscriptId !== currentManuscriptId)
+          || (version !== undefined && latest.version !== undefined && latest.version > version));
+        notifyToast({ message: t(updated ? 'feedback.updated' : 'workspaceOverview.reviewUpdatePending'), tone: 'success' });
+        if (updated) {
+          const previewUrl = effectiveSubtype === HTML_REVIEW_TYPE
+            ? buildHtmlReviewUrl(latest.manuscriptId)
+            : buildManuscriptPreviewUrl(effectiveSubtype, latest.manuscriptId);
+          if (previewUrl) {
+            try {
+              const launchUrl = await resolveUedroLaunchUrl(previewUrl);
+              if (launchUrl && aliveRef.current) await openExternalUrl(launchUrl);
+            } catch {
+              // 羽点已经确认更新，打开预览失败不应被视为提交失败。
+            }
+          }
+        }
         setReUploadInfo(null);
         if (aliveRef.current) onClose();
       } catch (err: any) {
         if (!aliveRef.current) return;
         notifyToast({ message: userFacingError(err, t, 'feedback.saveFailed'), tone: 'error' });
       } finally {
+        taskUpdating.current = false;
         if (aliveRef.current) {
           setExporting(false);
           setSubmitting(false);
@@ -1040,6 +1126,22 @@ export function ReviewAddModal({
       return;
     }
 
+    const reviewFields = {
+      reviewName: reviewNameForSubmit,
+      description: content,
+      reviewType: subtype,
+      preReviewEndTime: endtimeForSubmit,
+      reviewerMain: mainjudge,
+      author,
+      reviewers: judgelist,
+      coreReviewers,
+      copyPersons: addPersonList,
+      reviewModel,
+      ...(reviewModel === 1 && project ? {
+        projectId: project.projNum, projManager: project.projManager ?? '', projName: project.projName,
+      } : {}),
+    };
+
     if (overviewWorkspaceId && overviewReviewType) {
       overviewSubmitting.current = true;
       setSubmitting(true);
@@ -1050,17 +1152,11 @@ export function ReviewAddModal({
         const key = `overview-review:${JSON.stringify(scope)}`;
         const requestId = localStorage.getItem(key) ?? randomUUID();
         localStorage.setItem(key, requestId);
-        const body: WorkspaceOverviewReviewRequest = {
-          requestId, reviewType: overviewReviewType,
+        const body: WorkspaceOverviewReviewRequest & UedroOverviewReviewSource = {
+          ...reviewFields, overviewWorkspaceId, requestId, reviewType: overviewReviewType, carrierType, h5Size,
           ...(overviewReferenceId ? { referenceId: overviewReferenceId } : {}),
-          reviewName: reviewNameForSubmit, description: content, preReviewEndTime: endtimeForSubmit,
-          reviewerMain: mainjudge, author, reviewers: judgelist, coreReviewers, copyPersons: addPersonList,
-          reviewModel, carrierType, h5Size,
-          ...(reviewModel === 1 && project ? {
-            projectId: project.projNum, projManager: project.projManager ?? '', projName: project.projName,
-          } : {}),
         };
-        const response = await fetch(workspaceOverviewReviewApiPath(overviewWorkspaceId), {
+        const response = await fetch(UEDRO_CREATE_REVIEW_API_PATH, {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
         });
         const result = await response.json().catch(() => null);
@@ -1082,7 +1178,7 @@ export function ReviewAddModal({
 
     // 解析最终 manuscriptId：
     // - "上传"模式：直接用已有 uploadInfo。
-    // - "来自当前项目"模式：HTML 评审导出 HTML 资源 ZIP，其它类型保留 Axure 导出。
+    // - "来自当前项目"模式：根据子类型导出任务 ZIP。
     setSubmitting(true);
     let manuscriptId = uploadInfo?.manuscriptId ?? '';
     if (manuscriptSource === 'project') {
@@ -1095,7 +1191,10 @@ export function ReviewAddModal({
       try {
         const result = subtype === HTML_REVIEW_TYPE
           ? await exportProjectAsHtmlReviewZip({ projectId, projectName: odProjectName, entryFile, workspaceContext })
-          : await exportProjectAsAxureZip({ projectId, projectName: odProjectName, returnBlob: true });
+          : await exportProjectAsAxureZip({
+            projectId, projectName: odProjectName, returnBlob: true,
+            ...(subtype === '1' ? { interactionReview: { entryFile, workspaceContext } } : {}),
+          });
         if (!result.ok) {
           notifyToast({ message: userFacingError(result.error, t, 'feedback.uploadReviewFailed'), tone: 'error' });
           setFieldErrors({ upload: userFacingError(result.error, t, 'feedback.uploadReviewFailed') });
@@ -1152,30 +1251,11 @@ export function ReviewAddModal({
       manuscriptId = uploadInfo.manuscriptId;
     }
 
-    const body: Record<string, any> = {
-      reviewName: reviewNameForSubmit,
-      description: content,
-      reviewType: subtype,
-      preReviewEndTime: endtimeForSubmit,
-      reviewerMain: mainjudge,
-      author,
-      reviewers: judgelist,
-      coreReviewers,
-      copyPersons: addPersonList,
-      manuscriptId,
-      reviewModel,
-    };
-    if (reviewModel === 1 && project) {
-      body.projectId = project.projNum;
-      body.projManager = project.projManager ?? '';
-      body.projName = project.projName;
-    }
-
     try {
-      const resp = await fetch('/api/hik/uedro/reviewAddition', {
+      const resp = await fetch(UEDRO_CREATE_REVIEW_API_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...reviewFields, manuscriptId }),
       });
       const j = await resp.json().catch(() => null);
       if (!aliveRef.current) return;
@@ -1197,19 +1277,15 @@ export function ReviewAddModal({
           message: '评审已创建，但没取到评审 id，未能与任务绑定',
           tone: 'error',
         });
+        return;
       }
-      // 只有本地与云端都写成功后才关闭 Modal、清空上传状态；不能提前关闭。
-      if (projectId && createdReviewId) {
-        const saved = await saveReviewBinding(createdReviewId);
-        if (!aliveRef.current) return;
-        if (!saved.ok) {
-          notifyToast({ message: `评审已创建，${saved.message}`, tone: 'error' });
-          return;
-        }
-        // 绑定成功后再清空上传状态。
-        setUploadInfo(null);
+      if (projectId) {
+        const review = { projectId, reviewId: createdReviewId, manuscriptId, subtype };
+        pendingTaskReview.current = review;
+        await finishTaskReview(review);
+      } else {
+        await finishCreatedReview(manuscriptId, subtype);
       }
-      await finishCreatedReview(manuscriptId, subtype);
     } catch (err: any) {
       if (!aliveRef.current) return;
       notifyToast({ message: userFacingError(err, t, 'feedback.saveFailed'), tone: 'error' });
@@ -1225,7 +1301,7 @@ export function ReviewAddModal({
 
   /** 切换评审类型时重置项目相关状态。 */
   function switchModel(m: 1 | 2) {
-    setReviewModel(m);
+    setChosenReviewModel(m);
     setChosenProject(undefined);
     setReviewTemplates([]);
     setSelectedTemplate(null);
@@ -1233,12 +1309,17 @@ export function ReviewAddModal({
     setError(null);
   }
 
-  /** 切换评审模式。不存在评审单时不允许选更新模式；
-   *  更新评审信息还要求取到完整信息（否则会用空评委覆盖远端）,
-   *  更新评审稿要求已知当前稿件 id。 */
+  const canUpdateManuscript = hasExistingReview && Boolean(currentManuscriptId && (!overviewWorkspaceId || overviewReviewType));
+  const canUpdateInfo = hasExistingReview && hasReviewInfo;
+  const canSubmitMode = mode === 'create' || (mode === 'update-info' ? canUpdateInfo : canUpdateManuscript);
+  const modesBusy = probing || submitting;
+  const manuscriptModeDisabled = modesBusy || !canUpdateManuscript;
+  const infoModeDisabled = modesBusy || !canUpdateInfo;
+
   function switchMode(next: ReviewMode) {
-    if (next === 'update-manuscript' && (!hasExistingReview || !currentManuscriptId)) return;
-    if (next === 'update-info' && (!hasExistingReview || !hasReviewInfo)) return;
+    if (modesBusy) return;
+    if (next === 'update-manuscript' && manuscriptModeDisabled) return;
+    if (next === 'update-info' && infoModeDisabled) return;
     setMode(next);
     setError(null);
     setFieldErrors({});
@@ -1246,12 +1327,10 @@ export function ReviewAddModal({
 
   if (!open || typeof document === 'undefined') return null;
 
-  const preparingOverviewReview = submitting && mode === 'create' && Boolean(overviewReviewType);
-  const loadingLabel = exporting ? '生成评审稿中…' : submitting
-    ? (preparingOverviewReview ? t('workspaceOverview.reviewPreparing') : '提交中…')
-    : '正在校验评审单…';
-  const showReviewDownloadHint = preparingOverviewReview
-    && (overviewReviewType === '1' || overviewReviewType === HTML_REVIEW_TYPE);
+  const preparingReview = exporting || (submitting && mode !== 'update-info' && Boolean(overviewReviewType));
+  const loadingLabel = preparingReview ? t('workspaceOverview.reviewPreparing')
+    : submitting ? '提交中…' : '正在校验评审单…';
+  const showReviewDownloadHint = preparingReview && (effectiveSubtype === '1' || effectiveSubtype === HTML_REVIEW_TYPE);
 
   return createPortal(
     <div data-dialog-backdrop=""
@@ -1270,7 +1349,7 @@ export function ReviewAddModal({
            type="button"
            className={styles.closeBtn}
            onClick={onClose}
-           disabled={Boolean(overviewWorkspaceId && submitting)}
+           disabled={submitting}
            aria-label="关闭"
          >
            ✕
@@ -1280,11 +1359,13 @@ export function ReviewAddModal({
        <div data-dialog-part="body" className={styles.body}>
          <div className={styles.formColumns}>
            <section className={styles.formColumn} aria-label="评审信息">
-             {!overviewWorkspaceId && <div data-dialog-field="" className={styles.item}>
+             <div data-dialog-field="" className={styles.item}>
                <label data-dialog-part="label" className={`${styles.itemLabel} ${styles.modeLabel}`}>
                  评审模式 <span className={styles.req}>*</span>
-                 {!reviewClosed && !hasExistingReview ? (
-                   <span className={styles.itemHint}>当前任务还没有评审单，只能新建评审</span>
+                 {reviewLookupError ? (
+                   <span role="alert" className={styles.itemHint}>{reviewLookupError}</span>
+                 ) : !probing && !reviewClosed && !hasExistingReview ? (
+                   <span className={styles.itemHint}>{overviewWorkspaceId ? t('workspaceOverview.reviewEmpty') : '当前任务还没有评审单，只能新建评审'}</span>
                  ) : null}
                </label>
                <div className={styles.itemControl}>
@@ -1304,7 +1385,7 @@ export function ReviewAddModal({
                        name="review-mode"
                        checked={mode === 'update-manuscript'}
                        onChange={() => switchMode('update-manuscript')}
-                       disabled={probing || !hasExistingReview || !currentManuscriptId}
+                       disabled={manuscriptModeDisabled}
                      />
                      <span>更新评审稿</span>
                    </label>
@@ -1314,7 +1395,7 @@ export function ReviewAddModal({
                        name="review-mode"
                        checked={mode === 'update-info'}
                        onChange={() => switchMode('update-info')}
-                       disabled={probing || !hasExistingReview || !hasReviewInfo}
+                       disabled={infoModeDisabled}
                      />
                      <span>更新评审信息</span>
                    </label>
@@ -1333,7 +1414,7 @@ export function ReviewAddModal({
                    </span>
                  ) : null}
                </div>
-             </div>}
+             </div>
              {isUpdate ? (
                <>
                  {/* 更新模式：评审类型（项目/部门）与项目名称只读，提交时原样保留。 */}
@@ -1838,7 +1919,7 @@ export function ReviewAddModal({
              type="button"
              className={`${styles.btn} ${styles.btnPrimary}`}
              onClick={() => void handleSubmit()}
-             disabled={submitting || uploading || (needsOverviewFile && loadingOverviewFiles)}
+             disabled={probing || Boolean(reviewLookupError) || submitting || uploading || !canSubmitMode || (needsOverviewFile && loadingOverviewFiles)}
            >
              {exporting || submitting ? loadingLabel : '确定'}
            </button>

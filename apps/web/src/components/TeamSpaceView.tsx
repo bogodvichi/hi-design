@@ -144,6 +144,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const libraryHeaderRef = useRef<HTMLDivElement | null>(null);
   const [teamWorkspaceContext, setTeamWorkspaceContext] = useState<WorkspaceCollabContext | null>(null);
   const [reviewWorkspaceId, setReviewWorkspaceId] = useState<string | null>(null);
+  const overviewReviewTrigger = useRef<HTMLButtonElement>(null);
   const [overviewActor, setOverviewActor] = useState<{ teamId: string; role: CollabMemberRole } | null>(null);
   const [workspaceDirectoryItems, setWorkspaceDirectoryItems] = useState<WorkspaceDirectoryItem[]>([]);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -453,6 +454,10 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
   const overviewRole = overviewActor?.teamId === teamId ? overviewActor?.role
     : teamWorkspaceContext?.workspaceId === teamId ? teamWorkspaceContext?.role : undefined;
   const canReviewOverview = overviewRole === 'owner' || overviewRole === 'admin';
+  function closeOverviewReview() {
+    setReviewWorkspaceId(null);
+    requestAnimationFrame(() => overviewReviewTrigger.current?.focus());
+  }
   const deliverablesFullscreenLabel = deliverablesFullscreen
     ? t('common.exitFullscreen')
     : t('common.fullscreen');
@@ -489,9 +494,12 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
     );
   }
 
+  const scrollsBelowHeader = activeTab === 'projects' || activeTab === 'members';
+  const layoutClass = activeTab === 'deliverables' ? styles.overviewView : scrollsBelowHeader ? styles.scrollView : '';
+
   return (
-    <section className={activeTab === 'deliverables' ? `${styles.view} ${styles.overviewView}` : styles.view} aria-labelledby="team-space-title">
-     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : styles.headerGroup}>
+    <section className={`${styles.view} ${layoutClass}`} aria-labelledby="team-space-title">
+     <div ref={libraryHeaderRef} className={activeTab === 'library' ? styles.libraryHeader : scrollsBelowHeader ? styles.scrollHeader : styles.headerGroup}>
      <header className={styles.header}>
        <div className={styles.titleBlock}>
           <h1 id="team-space-title" className={styles.title} title={title}>{title}</h1>
@@ -598,14 +606,14 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
         {activeTab === 'deliverables' ? (
           <div className={styles.typeTabsActions}>
             <div ref={setOverviewCommentActionsEl} />
-            <Button variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
+            <Button ref={overviewReviewTrigger} variant="ghost" size="icon" className="od-tooltip" aria-label={t('fileViewer.startReview')} title={t('fileViewer.startReview')} data-tooltip={t('fileViewer.startReview')} data-tooltip-placement="bottom" aria-disabled={!canReviewOverview}
               onClick={() => {
                 if (canReviewOverview && teamId) setReviewWorkspaceId(teamId);
                 else notifyToast({ message: t('workspaceOverview.adminRequired'), tone: 'error' });
               }}><RemixIcon name="draft-line" size={16} /></Button>
             {teamId && active && reviewWorkspaceId === teamId && <ReviewAddModal
               key={`review-${teamId}`} open overviewWorkspaceId={teamId} workspaceContext={teamWorkspaceContext}
-              onClose={() => setReviewWorkspaceId(null)} />}
+              onClose={closeOverviewReview} />}
             {teamId && active && <WorkspaceOverviewShare key={teamId} workspaceId={teamId} workspaceName={title} role={overviewRole} />}
             <span className={styles.overviewActionDivider} role="separator" aria-orientation="vertical" />
             <Button
@@ -626,7 +634,7 @@ export function TeamSpaceView({ teamId, tab, active = true, onInvite, onCreateTa
       </div>
 
      </div>
-      <div className={styles.content} role="tabpanel">
+      <div key={scrollsBelowHeader ? activeTab : undefined} className={styles.content} role="tabpanel" data-entry-scroll-content={scrollsBelowHeader ? '' : undefined} tabIndex={scrollsBelowHeader ? 0 : undefined}>
         {activeTab === 'projects' ? (
           <ProjectsPanel controlsPortalTarget={typeTabsEl} teamId={teamId} workspaceName={title} workspaceContext={teamWorkspaceContext} operator={operator} showCreateGroup={showCreateGroup} onShowCreateGroupChange={setShowCreateGroup} designSystems={designSystems} onOpenProject={onOpenProject} onDeleteProject={onDeleteProject} onRenameProject={onRenameProject} onDuplicateProject={onDuplicateProject} onCopyProject={onCopyProject} />
         ) : null}

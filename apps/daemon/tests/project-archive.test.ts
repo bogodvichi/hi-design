@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
-import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -130,6 +130,38 @@ describe('buildProjectArchive', () => {
     );
     const zip = await JSZip.loadAsync(await collectStream(stream));
     expect(await zip.file('index.html')?.async('string')).toContain('Root Website');
+  });
+
+  it('exports interaction source pages with their bound runtime, ready for the player to wrap', async () => {
+    const dir = path.join(projectsRoot, projectId);
+    const runtime = '.od-resources/hui';
+    await mkdir(path.join(dir, runtime), { recursive: true });
+    await writeFile(path.join(dir, runtime, 'vue.js'), 'window.Vue = {};');
+    await writeFile(path.join(dir, 'ui-design', 'index.html'), `<script src="../${runtime}/vue.js"></script>`);
+    const binding = await bindTaskDependency(dir, runtime, ['vue.js']);
+
+    const { stream } = await createProjectArchiveStream(projectsRoot, projectId, '',
+      { runtimeDependencies: [binding] }, { format: 'interaction-review', entryFile: 'ui-design/index.html' });
+    const zip = await JSZip.loadAsync(await collectStream(stream));
+
+    expect(await zip.file(`${runtime}/vue.js`)?.async('string')).toBe('window.Vue = {};');
+    expect(await zip.file('ui-design/index.html')?.async('string')).toContain(`../${runtime}/vue.js`);
+    expect(zip.file('index.html')).toBeNull();
+    expect(zip.file(TASK_RUNTIME_ARCHIVE_PATH)).toBeNull();
+  });
+
+  it('omits an HTML page removed from the task when generating the next manuscript', async () => {
+    const root = path.join(projectsRoot, projectId);
+    await writeFile(path.join(root, 'index.html'), '<p>Home</p>');
+    const removed = path.join(root, 'ui-design', 'frames', 'phone.html');
+    const first = await createProjectArchiveStream(projectsRoot, projectId, '', undefined, { format: 'html-review' });
+    expect((await JSZip.loadAsync(await collectStream(first.stream))).file('ui-design/frames/phone.html')).not.toBeNull();
+    await unlink(removed);
+
+    const revised = await createProjectArchiveStream(projectsRoot, projectId, '', undefined, { format: 'html-review' });
+    const zip = await JSZip.loadAsync(await collectStream(revised.stream));
+    expect(zip.file('ui-design/frames/phone.html')).toBeNull();
+    expect(zip.file('index.html')).not.toBeNull();
   });
 
   it('rejects missing or invalid HTML review entry files', async () => {

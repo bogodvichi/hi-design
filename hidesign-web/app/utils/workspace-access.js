@@ -517,30 +517,17 @@ function createWorkspaceAccess(app, dependencies = {}) {
           }
         }
         ctx.state.findReviewActor = async username => {
-          if (username) {
-            const actor = await db()('workspace_members').where({ workspace_id: link.workspace_id, username }).first();
-            if (actor && ['owner', 'admin', 'member', 'guest'].includes(actor.role)) {
-              try {
-                let ownerMemberId = ctx.state.overviewReview?.ownerMemberId;
-                if (!isOverview) {
-                  const task = await project(username, link.workspace_id, link.project_id, false);
-                  if (task.resource_id !== link.resource_id) {
-                    throw denied(403, 'SHARE_ACCESS_DENIED');
-                  }
-                  ownerMemberId = currentResource.owner_member_id;
-                }
-                return {
-                  id: actor.workspace_member_id,
-                  displayName: actor.displayname || username,
-                  username,
-                  canModerate: actor.role !== 'guest' && ownerMemberId === actor.workspace_member_id,
-                };
-              } catch (err) {
-                if (![403, 404].includes(err.status)) throw err;
-              }
-            }
-          }
-          return null;
+          if (!username) return null;
+          // The share authorizes review of the published content. Workspace
+          // membership supplies the existing author ID and ownership details.
+          const member = await db()('workspace_members').where({ workspace_id: link.workspace_id, username }).first();
+          const ownerMemberId = isOverview ? ctx.state.overviewReview.ownerMemberId : currentResource.owner_member_id;
+          return {
+            id: member?.workspace_member_id || getCollaboratorMemberId(username),
+            displayName: member?.displayname || username,
+            username,
+            canModerate: Boolean(member && member.role !== 'guest' && ownerMemberId === member.workspace_member_id),
+          };
         };
         if (action === 'desktop') {
           ctx.state.reviewActor = await ctx.state.findReviewActor(await authenticate(ctx));

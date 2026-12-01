@@ -12,6 +12,7 @@ import {
   insertProject,
   listMessages,
   openDatabase,
+  previousTurnReference,
   upsertMessage,
 } from '../src/db.js';
 
@@ -72,6 +73,26 @@ describe('message event persistence', () => {
       },
     ]);
     expect(listMessages(db, 'conv-1')[0]?.resultDeliveryState).toBe('delivery_failed');
+  });
+
+  it('looks up retained references before the current turn in the same conversation', () => {
+    const db = openDatabase(tempDir, { dataDir: tempDir });
+    const now = Date.now();
+    insertProject(db, { id: 'p', name: 'test', createdAt: now, updatedAt: now });
+    for (const id of ['c', 'other']) {
+      insertConversation(db, { id, projectId: 'p', title: 'test', createdAt: now, updatedAt: now });
+    }
+    upsertMessage(db, 'c', { id: 'request', role: 'user', content: 'use the attached Skill',
+      attachments: [{ name: 'demo.zip', path: 'demo.zip', kind: 'file', order: 0 }] });
+    upsertMessage(db, 'c', { id: 'form', role: 'assistant', runId: 'run-form', content: 'Choose navigation.' });
+    upsertMessage(db, 'c', { id: 'reply', role: 'user', content: 'side navigation' });
+    upsertMessage(db, 'c', { id: 'placeholder', role: 'assistant', content: '' });
+    upsertMessage(db, 'c', { id: 'future', role: 'assistant', runId: 'run-future', content: '' });
+    expect(previousTurnReference(db, 'c', 'reply')).toEqual({
+      runId: 'run-form', prompt: 'use the attached Skill', attachments: ['demo.zip'],
+    });
+    expect(previousTurnReference(db, 'c', 'future')).toEqual(previousTurnReference(db, 'c', 'reply'));
+    expect(previousTurnReference(db, 'other', 'reply')).toBeNull();
   });
 
   it('persists explicit message createdAt values on insert', () => {

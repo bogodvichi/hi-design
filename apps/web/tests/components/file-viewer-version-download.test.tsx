@@ -147,7 +147,8 @@ async function renderVersionDialog(file = htmlFile(), selected: 'current' | 'pri
     />,
   );
 
-  fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
+  fireEvent.click(screen.getByRole('button', { name: 'More' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Version history' }));
   const versionDialog = await screen.findByRole('dialog', { name: 'Versions' });
   if (selected === 'prior') {
     fireEvent.click(within(versionDialog).getByRole('option', { name: /Prior prompt/ }));
@@ -228,7 +229,7 @@ describe('FileViewer version download actions', () => {
     openVersionDownloadMenu(versionDialog);
     fireEvent.click(within(versionDialog).getByRole('menuitem', { name: 'Export as PDF' }));
 
-    expect(await screen.findByText(/version renderer failed/)).toBeTruthy();
+    expect(await screen.findByText('Export failed. Please try again.')).toBeTruthy();
     expect(requestPreviewSnapshotMock).not.toHaveBeenCalled();
     expect(captureHostIframeSnapshotMock).not.toHaveBeenCalled();
     expect(exportSnapshotAsPdfMock).not.toHaveBeenCalled();
@@ -293,7 +294,8 @@ describe('FileViewer version download actions', () => {
       expect(screen.queryByRole('dialog', { name: 'Versions' })).toBeNull();
     });
     const imageDialog = await screen.findByRole('dialog', { name: 'Export as image' });
-    fireEvent.click(within(imageDialog).getByRole('button', { name: 'Save' }));
+    expect(within(imageDialog).queryByText('Format')).toBeNull();
+    fireEvent.click(within(imageDialog).getByRole('button', { name: 'Export' }));
 
     await waitFor(() => {
       expect(exportProjectImageDataUrlMock).toHaveBeenCalledWith(expect.objectContaining({

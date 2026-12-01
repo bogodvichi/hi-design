@@ -85,6 +85,8 @@ export interface RunTelemetryTimestamps {
   startChatRunStartedAt?: number;
   promptBuildStartAt?: number;
   promptBuildEndAt?: number;
+  gitPreparationDurationMs?: number;
+  skillPreparationDurationMs?: number;
   launchPreflightStartAt?: number;
   launchPreflightEndAt?: number;
   processSpawnStartedAt?: number;

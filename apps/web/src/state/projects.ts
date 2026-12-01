@@ -376,7 +376,7 @@ export async function listWorkspaceProjectSummaries(options: {
         `/api/workspaces/${encodeURIComponent(context.workspaceId)}/projects?view=${encodeURIComponent(workspaceView)}`,
         { headers: workspaceProjectHeaders(context) },
       );
-      if (!resp.ok) throw new Error(`projects ${resp.status}`);
+      if (!resp.ok) throw await responseError(resp);
       const json = (await resp.json()) as WorkspaceProjectsResponse;
       return json.projects ?? [];
     });

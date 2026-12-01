@@ -1403,9 +1403,17 @@ describe('FileViewer toolbar layout', () => {
   ])('keeps the in-place editing icon visible for a workspace %s', async (_name, markup, disabledReason) => {
     const file = baseFile({ name: 'editing-toolbar.html', path: 'editing-toolbar.html', kind: 'html', mime: 'text/html' });
     const source = `<!doctype html><html><body>${markup}</body></html>`;
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => String(input).includes(`/raw/${file.name}`)
-      ? new Response(source, { headers: { 'Content-Type': 'text/html' } })
-      : Response.json({ files: [], deployments: [] })));
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/page-pilot/prepare')) {
+        return Response.json({ kind: 'ready', document: {
+          fileName: file.name, assetFile: file.name, source, requiresBuild: false, writableFiles: [file.name],
+        } });
+      }
+      return String(input).includes(`/raw/${file.name}`)
+        ? new Response(source, { headers: { 'Content-Type': 'text/html' } })
+        : Response.json({ files: [], deployments: [] });
+    }));
     render(<FileViewer projectId="editing-toolbar" projectKind="prototype" file={file}
       liveHtml={source} onManualEditExitHandlerChange={() => {}} />);
 
@@ -1421,6 +1429,55 @@ describe('FileViewer toolbar layout', () => {
       fireEvent.click(button);
       await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'));
     }
+  });
+
+  it('opens a registered compiled Vue page through the source editor', async () => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    const fileName = 'preview-dist/index.html';
+    const file = baseFile({ name: fileName, path: fileName, kind: 'html', mime: 'text/html' });
+    const html = '<!doctype html><html><body><div id="app"></div><script>boot()</script></body></html>';
+    const source = '<!doctype html><div id="app"></div>';
+    const build = vi.fn((_method?: string, _body?: RequestInit['body']) => Response.json({
+      kind: 'ready', document: {
+        fileName: 'source/index.html', assetFile: 'source/index.html', source, requiresBuild: true,
+        writableFiles: ['source/index.html', 'source/App.vue'],
+        vue: { html: html.replace('<div id="app"></div>', '<main data-od-page-pilot="vabc-0">Edit me</main>'),
+          entrySource: source, instrumentedHtml: true, components: [], stylesheets: [] },
+      },
+    }));
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/page-pilot/prepare')) return build(init?.method, init?.body);
+      if (String(input).includes(`/raw/${fileName}`)) return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+      return Response.json({ files: [], deployments: [] });
+    }));
+    render(<FileViewer projectId="compiled-toolbar" projectKind="prototype" file={file} liveHtml={html} />);
+
+    const editor = screen.getByRole('button', { name: 'In-place editing' });
+    fireEvent.click(editor);
+    const frame = await screen.findByTestId('page-pilot-runtime-frame');
+    expect(frame.getAttribute('srcdoc')).toContain('data-od-page-pilot="vabc-0"');
+    expect(editor).toHaveAttribute('aria-pressed', 'true');
+    expect(build).toHaveBeenCalledWith('POST', JSON.stringify({ kind: 'file', file: fileName }));
+  });
+
+  it('explains an unmapped compiled shell without opening a root-only editor', async () => {
+    const fileName = 'preview-dist/no-source.html';
+    const html = '<!doctype html><html><body><div id="other-root"></div><script>boot()</script></body></html>';
+    const file = baseFile({ name: fileName, path: fileName, kind: 'html', mime: 'text/html' });
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/page-pilot/prepare')) return Response.json({ kind: 'unmapped' });
+      if (String(input).includes(`/raw/${fileName}`)) return new Response(html, { headers: { 'Content-Type': 'text/html' } });
+      return Response.json({ files: [], deployments: [] });
+    }));
+    render(<FileViewer projectId="unmapped-compiled-toolbar" projectKind="prototype" file={file} liveHtml={html} />);
+    const editor = screen.getByRole('button', { name: 'In-place editing' });
+    fireEvent.click(editor);
+    await screen.findByText(/could not be matched to its source template/i);
+    expect(editor).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('page-pilot-runtime-frame')).toBeNull();
   });
 
   it('keeps workspace HTML actions in place while the file and its comment count arrive', async () => {
@@ -3703,7 +3760,7 @@ describe('FileViewer SVG artifacts', () => {
     // session is acknowledged (the prior fix tore down here and lost the edit).
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
 
@@ -3839,7 +3896,7 @@ describe('FileViewer SVG artifacts', () => {
 
     fireEvent.click(toggle);
     await waitFor(() => {
-      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', commit: true }, '*');
+      expect(postMessage).toHaveBeenCalledWith({ type: 'od-edit-text-finish', id: 'copy', commit: true }, '*');
     });
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {

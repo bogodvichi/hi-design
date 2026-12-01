@@ -253,55 +253,6 @@ export interface ProjectGitPushResponse {
   pushed: boolean;
 }
 
-export interface ProjectGitMergeRequestRequest {
-  /** Description for the merge request. Committing belongs to `/git/commit`. */
-  description: string;
-  /** One-time GitLab personal access token. Never returned by the daemon. */
-  token?: string;
-  /** Persist a successfully validated one-time token for this GitLab host. */
-  saveToken?: boolean;
-}
-
-export interface ProjectGitMergeRequestReadinessRequest {
-  /** Set to false when the selected upstream ref has just been fetched. */
-  fetchRemote?: boolean;
-}
-
-export interface ProjectGitMergeRequestResponse {
-  projectId: string;
-  branch: string;
-  selectedBranch: string;
-  commit: string | null;
-  changedFiles: number;
-  pushed: boolean;
-  mergeRequestCreated: boolean;
-  mergeRequestUrl: string | null;
-}
-
-export type ProjectGitMergeRequestReadinessState = 'ready' | 'already-merged' | 'needs-commit';
-
-export interface ProjectGitMergeRequestReadinessResponse {
-  projectId: string;
-  branch: string;
-  selectedBranch: string;
-  targetCommit: string;
-  state: ProjectGitMergeRequestReadinessState;
-  hasUncommittedChanges: boolean;
-  committedMessage: string | null;
-  aheadCommitCount: number;
-}
-
-export type ProjectGitLabTokenSource = 'stored' | 'environment' | 'git-credential';
-
-export interface ProjectGitLabTokenStatusResponse {
-  configured: boolean;
-  source: ProjectGitLabTokenSource | null;
-}
-
-export interface ProjectGitLabTokenRequest {
-  token: string;
-}
-
 export interface ProjectGitCommitMessageDraftResponse {
   content: string;
 }
@@ -831,12 +782,8 @@ export interface SetUedroReviewRequest {
 }
 
 /** PUT /api/projects/:id/uedro-review response. */
-export interface SetUedroReviewResponse {
-  projectId: string;
-  uedroReviewId: string | null;
-  localSaved: boolean;
-  /** Null means no HDW cloud client is configured for this run. */
-  remoteSaved: boolean | null;
+export interface SetUedroReviewResponse extends GetUedroReviewResponse {
+  remoteSaved: true;
 }
 
 /** ApiError.details when ownership transferred but the folder write failed. */

@@ -35,6 +35,11 @@ export async function saveWorkspaceLibrary(workspaceId: string, previous: Worksp
   for (const item of next) {
     const before = previous.find(candidate => candidate.id === item.id);
     if (!before) {
+      if (item.taskFile) {
+        const { taskId, path } = item.taskFile;
+        operations.push({ action: 'create', id: item.id, parentId: item.parentId, name: item.name, kind: 'reference', taskFile: { taskId, path } });
+        continue;
+      }
       const operation: WorkspaceLibraryOperation = { action: 'create', id: item.id, parentId: item.parentId, name: item.name, kind: item.kind === 'folder' ? 'folder' : item.url ? 'link' : 'file', url: item.url };
       if (operation.kind === 'file') {
         operation.fileKey = item.id;

@@ -26,6 +26,8 @@ describe('chat run service shutdown', () => {
       startChatRunStartedAt: Date.now(),
       firstModelEventAt: Date.now() + 100,
       firstVisibleOutputAt: Date.now() + 250,
+      gitPreparationDurationMs: 0,
+      skillPreparationDurationMs: 45,
     };
     runs.emit(run, 'agent', {
       type: 'diagnostic',
@@ -99,6 +101,8 @@ describe('chat run service shutdown', () => {
       timing: {
         firstModelEventWaitMs: { state: 'available', value: 100 },
         firstVisibleOutputWaitMs: { state: 'available', value: 250 },
+        gitPreparationDurationMs: { state: 'available', value: 0 },
+        skillPreparationDurationMs: { state: 'available', value: 45 },
       },
       tools: {
         total: { state: 'available', value: 0, complete: true },

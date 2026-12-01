@@ -7,7 +7,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useAnalytics } from '../analytics/provider';
 import { trackFileManagerClick } from '../analytics/events';
 import { useT } from '../i18n';
-import { LIBRARY_UI_VISIBLE } from '../features/libraryUi';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
 import type { Dict } from '../i18n/types';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
@@ -97,7 +96,6 @@ interface Props {
   onDuplicateProject?: () => void;
   duplicateProjectBusy?: boolean;
   /** Opens the "Select from library" picker to pull registry assets in. */
-  onSelectFromLibrary?: () => void;
   // Reports the folder the panel is currently viewing so the parent can create
   // new files (upload / paste / new sketch / dropped files) under it instead
   // of the project root. Fires whenever the user navigates folders.
@@ -119,10 +117,10 @@ interface ActionNotice {
   url?: string;
 }
 
-// Display-only refinement of ProjectFileKind. The contract `kind` lumps all
-// source under `code`; the Design Files surface splits CSS/SCSS/etc. into a
-// dedicated "Stylesheets" section to mirror Claude Design. Everything else
-// maps 1:1 to its kind.
+// Display-only refinement of ProjectFileKind. The Design Files surface splits
+// stylesheets and Vue components into dedicated sections; the latter gives the
+// df-body preview enough context to open a Vue SFC as source text. Everything
+// else maps 1:1 to its kind.
 type FileCategory = ProjectFileKind | 'stylesheet';
 
 // Section render order. Empty categories are skipped; the FOLDERS section is
@@ -131,6 +129,7 @@ const SECTION_ORDER: FileCategory[] = [
   'html',
   'stylesheet',
   'code',
+  'vue',
   'document',
   'text',
   'image',
@@ -474,7 +473,6 @@ export function DesignFilesPanel({
   createDesignSystemFromProjectBusy = false,
   onDuplicateProject,
   duplicateProjectBusy = false,
-  onSelectFromLibrary,
   uploadError = null,
   onClearUploadError,
   onCurrentDirChange,
@@ -1318,17 +1316,6 @@ export function DesignFilesPanel({
 
   const fileActions = viewerOnly ? null : (
     <div className="df-actions">
-      {LIBRARY_UI_VISIBLE && onSelectFromLibrary ? (
-        <button
-          type="button"
-          data-testid="design-files-library-trigger"
-          onClick={onSelectFromLibrary}
-          title={t('designFiles.library.title')}
-        >
-          <Icon name="layers-filled" size={14} />
-          <span>{t('designFiles.library.label')}</span>
-        </button>
-      ) : null}
       {onCreateDesignSystemFromProject || onDuplicateProject ? (
         <div className={`${toolbarStyles.toolbar} ${toolbarStyles.inlineActions}`}>
           <FileViewerActionBar moreLabel={t('designFiles.projectMenu')} groups={[[
@@ -2134,6 +2121,8 @@ function sectionLabel(category: FileCategory, t: TranslateFn): string {
       return t('designFiles.sectionStylesheets');
     case 'code':
       return t('designFiles.sectionScripts');
+    case 'vue':
+      return t('designFiles.sectionVue');
     case 'document':
       return t('designFiles.sectionDocuments');
     case 'image':
@@ -2261,6 +2250,7 @@ function kindGlyph(kind: ProjectFileKind): string {
   if (kind === 'sketch') return '✎';
   if (kind === 'text') return '¶';
   if (kind === 'code') return '{}';
+  if (kind === 'vue') return 'V';
   if (kind === 'pdf') return 'PDF';
   if (kind === 'document') return 'DOC';
   if (kind === 'presentation') return 'PPT';
@@ -2274,6 +2264,7 @@ function kindLabel(kind: ProjectFileKind, t: TranslateFn): string {
   if (kind === 'sketch') return t('designFiles.kindSketch');
   if (kind === 'text') return t('designFiles.kindText');
   if (kind === 'code') return t('designFiles.kindCode');
+  if (kind === 'vue') return t('designFiles.kindVue');
   if (kind === 'pdf') return t('designFiles.kindPdf');
   if (kind === 'document') return t('designFiles.kindDocument');
   if (kind === 'presentation') return t('designFiles.kindPresentation');

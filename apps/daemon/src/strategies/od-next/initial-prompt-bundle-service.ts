@@ -32,6 +32,7 @@ import { isTokenExpired, readAllTokens } from '../../mcp-tokens.js';
 import {
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  projectGitRunnerPath,
 } from '../../git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../../projects.js';
 import { getSnapshot } from '../../plugins/snapshots.js';
@@ -297,6 +298,7 @@ export function createOdNextInitialPromptBundleService(
     let projectGitContextCheckoutPath: string | null = null;
     if (project && projectId && usesProjectGitWorktree(project.metadata)) {
       const preparedGitWorktree = await prepareProjectGitWorktree({
+        preferLocalReference: true,
         metadata: project.metadata,
         projectId,
         projectsRoot: deps.projectsDir,
@@ -309,6 +311,7 @@ export function createOdNextInitialPromptBundleService(
         project.metadata,
         projectId,
         projectGitContextCheckoutPath ?? undefined,
+        projectGitRunnerPath(deps.runtimeDataDir, projectId),
       )
       : '';
     const appliedPluginSnapshotId = stringValue(meta.appliedPluginSnapshotId);

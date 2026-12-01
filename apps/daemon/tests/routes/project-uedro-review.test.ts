@@ -4,10 +4,7 @@
 // against the same rows production reads/writes.
 //
 // The behaviour that matters here:
-//   - the local binding is the source of truth and survives a team round-trip;
-//   - a team project pulls a remote-only binding down and persists it locally;
-//   - PUT mirrors to the HDW catalog and reports `remoteSaved` honestly
-//     (`true` when mirrored, `null` when there is no HDW client at all).
+// HDW is authoritative for review bindings and writes require cloud confirmation.
 import express from 'express';
 import type http from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -194,7 +191,7 @@ describe('project uedro review binding endpoints', () => {
     } as unknown as Parameters<typeof registerProjectRoutes>[1];
   }
 
-  function seedTeamProject(projectId: string, uedroReviewId: string | null = null) {
+  function seedTeamProject(projectId: string, uedroReviewId: string | null = null, visibility: 'team' | 'personal' = 'team') {
     insertProject(db, {
       id: projectId,
       name: 'Team project',
@@ -209,7 +206,7 @@ describe('project uedro review binding endpoints', () => {
     ensureWorkspaceProject(db, {
       projectId,
       workspaceId: TEAM_WORKSPACE_ID,
-      visibility: 'team',
+      visibility,
       createdByWorkspaceMemberId: TEAM_MEMBER_ID,
       updatedByWorkspaceMemberId: TEAM_MEMBER_ID,
       resourceHubResourceId: `res-${projectId}`,
@@ -233,23 +230,23 @@ describe('project uedro review binding endpoints', () => {
     }
   }
 
-  it('reads the locally bound review id', async () => {
+  it('does not use a locally bound review when the cloud has no review', async () => {
     seedTeamProject('project-local', 'review-local');
-    await withServer(null, async (baseUrl) => {
+    await withServer({ getTeamProject: async () => ({ resourceId: 'res-project-local', uedroReviewId: null }) }, async (baseUrl) => {
       const response = await fetch(`${baseUrl}/api/projects/project-local/uedro-review`, {
         headers: teamHeaders(),
       });
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
         projectId: 'project-local',
-        uedroReviewId: 'review-local',
+        uedroReviewId: null,
       });
     });
   });
 
-  it('pulls a remote-only binding from the HDW catalog and persists it locally', async () => {
+  it('reads a remote-only binding from the HDW catalog', async () => {
     seedTeamProject('project-remote', null);
-    const getTeamProject = vi.fn(async () => ({ uedroReviewId: 'review-remote' }));
+    const getTeamProject = vi.fn(async () => ({ resourceId: 'res-project-remote', uedroReviewId: 'review-remote' }));
     await withServer({ getTeamProject }, async (baseUrl) => {
       const response = await fetch(`${baseUrl}/api/projects/project-remote/uedro-review`, {
         headers: teamHeaders(),
@@ -260,15 +257,13 @@ describe('project uedro review binding endpoints', () => {
       });
     });
     expect(getTeamProject).toHaveBeenCalledWith(TEAM_WORKSPACE_ID, 'project-remote');
-    // Written back so the next read is daemon-local.
-    expect(getWorkspaceProjectByProjectId(db, 'project-remote')?.uedroReviewId)
-      .toBe('review-remote');
+    expect(getWorkspaceProjectByProjectId(db, 'project-remote')?.uedroReviewId).toBeNull();
   });
 
-  it('writes the binding locally and mirrors it to the HDW catalog', async () => {
-    seedTeamProject('project-write');
-    const upsertTeamProject = vi.fn(async () => ({}));
-    const getTeamProject = vi.fn(async () => null);
+  it.each(['team', 'personal'] as const)('writes the %s task binding only to the HDW catalog', async (visibility) => {
+    seedTeamProject('project-write', null, visibility);
+    const upsertTeamProject = vi.fn(async () => ({ uedroReviewId: 'review-new' }));
+    const getTeamProject = vi.fn(async () => ({ resourceId: 'res-project-write' }));
     await withServer({ getTeamProject, upsertTeamProject }, async (baseUrl) => {
       const response = await fetch(`${baseUrl}/api/projects/project-write/uedro-review`, {
         method: 'PUT',
@@ -279,12 +274,10 @@ describe('project uedro review binding endpoints', () => {
       expect(await response.json()).toEqual({
         projectId: 'project-write',
         uedroReviewId: 'review-new',
-        localSaved: true,
         remoteSaved: true,
       });
     });
-    expect(getWorkspaceProjectByProjectId(db, 'project-write')?.uedroReviewId)
-      .toBe('review-new');
+    expect(getWorkspaceProjectByProjectId(db, 'project-write')?.uedroReviewId).toBeNull();
     expect(upsertTeamProject).toHaveBeenCalledWith(
       TEAM_WORKSPACE_ID,
       'project-write',
@@ -292,7 +285,7 @@ describe('project uedro review binding endpoints', () => {
     );
   });
 
-  it('reports remoteSaved null when the daemon has no HDW client', async () => {
+  it('fails closed when the daemon has no HDW client', async () => {
     seedTeamProject('project-offline');
     await withServer(null, async (baseUrl) => {
       const response = await fetch(`${baseUrl}/api/projects/project-offline/uedro-review`, {
@@ -300,15 +293,23 @@ describe('project uedro review binding endpoints', () => {
         headers: teamHeaders(),
         body: JSON.stringify({ uedroReviewId: 'review-offline' }),
       });
-      expect(await response.json()).toEqual({
-        projectId: 'project-offline',
-        uedroReviewId: 'review-offline',
-        localSaved: true,
-        remoteSaved: null,
-      });
+      expect(response.status).toBe(503);
+      expect((await fetch(`${baseUrl}/api/projects/project-offline/uedro-review`, { headers: teamHeaders() })).status).toBe(503);
     });
-    expect(getWorkspaceProjectByProjectId(db, 'project-offline')?.uedroReviewId)
-      .toBe('review-offline');
+    expect(getWorkspaceProjectByProjectId(db, 'project-offline')?.uedroReviewId).toBeNull();
+  });
+
+  it('leaves a local-only task unbound until its cloud task record exists', async () => {
+    seedTeamProject('project-unsynced');
+    const upsertTeamProject = vi.fn();
+    await withServer({ getTeamProject: async () => null, upsertTeamProject }, async (baseUrl) => {
+      const url = `${baseUrl}/api/projects/project-unsynced/uedro-review`;
+      expect((await fetch(url, { headers: teamHeaders() })).status).toBe(409);
+      expect((await fetch(url, {
+        method: 'PUT', headers: teamHeaders(), body: JSON.stringify({ uedroReviewId: 'review' }),
+      })).status).toBe(409);
+    });
+    expect(upsertTeamProject).not.toHaveBeenCalled();
   });
 
   it('rejects a non-string binding value', async () => {

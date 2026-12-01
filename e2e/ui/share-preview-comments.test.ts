@@ -35,6 +35,12 @@ for (const overview of [false, true]) {
       note: 'Existing thread', createdAt: Date.now(), memberId: 'reviewer', displayName: 'Alice',
       status: 'open', authoredByViewer: true, canChangeStatus: true, parentId: undefined as string | undefined,
     }];
+    if (!overview) {
+      comments.push({
+        ...comments[0]!, id: 'second-thread', filePath: 'detail.html', note: 'Other page comment',
+        createdAt: comments[0]!.createdAt + 1, memberId: 'another-reviewer', authoredByViewer: false,
+      });
+    }
     const html = shellTemplate
       .replace('/*PREVIEW_DIALOG_STYLES*/', () => dialogCss)
       .replace('/*LIVE_REVIEW*/false', 'true')
@@ -45,7 +51,9 @@ for (const overview of [false, true]) {
         name: 'index.html', filePath: 'index.html', url: '/asset', referenceId: 'reference', interactive: overview,
       }, ...(overview ? [{
         name: 'Read-only notes', filePath: 'notes.txt', url: '/notes', referenceId: 'notes', interactive: false,
-      }] : [])]))
+      }] : [{
+        name: 'detail.html', filePath: 'detail.html', url: '/detail',
+      }])]))
       .replace('/*OVERVIEW_DATA*/null', () => scriptJson(overview ? {
         title: 'Fixture', directory: ['reference', 'notes'].map(id => ({ kind: 'reference', id, parentId: null })),
       } : null));
@@ -148,6 +156,11 @@ for (const overview of [false, true]) {
     const popover = surface.locator('#comment-popover');
     const card = panel.locator('[data-comment-card][data-comment-id="thread"]');
     const identity = page.getByRole('dialog');
+    if (overview) {
+      await expect(page.getByRole('button', { name: '收起菜单', exact: true })).toBeVisible();
+    } else {
+      await expect(page.getByRole('button', { name: '展开菜单', exact: true })).toBeVisible();
+    }
     await page.getByRole('button', { name: '打开评论' }).click();
     await expect(page.getByRole('button', { name: '关闭评论' })).toHaveAttribute('aria-expanded', 'true');
     await expect(panel.locator('[data-comment-list]')).toHaveCSS('scrollbar-width', 'thin');
@@ -164,6 +177,32 @@ for (const overview of [false, true]) {
       await expect(identity).toBeHidden();
     } else {
       await expect(page.getByRole('button', { name: 'Alice', exact: true })).toBeVisible();
+    }
+    const sortAndFilter = panel.getByRole('button', { name: '排序与筛选' });
+    await sortAndFilter.click();
+    await expect(panel.getByRole('menuitemradio', { name: '按时间倒序排列' })).toBeChecked();
+    await expect(panel.getByRole('menuitemradio', { name: '按时间正序排列' })).toBeEnabled();
+    const currentPage = panel.getByRole('menuitemcheckbox', { name: '显示当前页面的' });
+    await expect(currentPage).toBeChecked();
+    if (overview) await expect(currentPage).toBeDisabled();
+    else await expect(currentPage).toBeEnabled();
+    const related = panel.getByRole('menuitemcheckbox', { name: '仅显示与我有关的' });
+    if (overview) await expect(related).toBeEnabled();
+    else await expect(related).toBeDisabled();
+    await panel.getByRole('menuitemcheckbox', { name: '仅显示已解决的评论' }).click();
+    await expect(card).toBeHidden();
+    await sortAndFilter.click();
+    await panel.getByRole('menuitemcheckbox', { name: '仅显示已解决的评论' }).click();
+    if (!overview) {
+      const otherPage = panel.getByText('Other page comment');
+      await expect(otherPage).toBeHidden();
+      await sortAndFilter.click();
+      await currentPage.click();
+      await expect(panel.getByText('多页面 · 2 条未解决')).toBeVisible();
+      await expect(otherPage).toBeVisible();
+      await sortAndFilter.click();
+      await currentPage.click();
+      await expect(otherPage).toBeHidden();
     }
     await card.click();
     const artifact = surface.frameLocator('iframe#preview');

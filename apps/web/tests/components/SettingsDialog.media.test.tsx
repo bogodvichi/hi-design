@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SettingsDialog } from '../../src/components/SettingsDialog';
 import { DEFAULT_CONFIG } from '../../src/state/config';
@@ -442,7 +442,6 @@ describe('SettingsDialog media providers', () => {
 
   it('clears saved media keys only through the explicit Clear action', async () => {
     const onPersist = vi.fn();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderDialog(
       {
         ...saveableConfig(),
@@ -464,6 +463,14 @@ describe('SettingsDialog media providers', () => {
     fireEvent.click(screen.getByRole('tab', { name: /OpenAI/ }));
     expect(screen.getByRole('heading', { name: 'OpenAI' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Clear configuration' }));
+    const confirmation = within(screen.getByRole('alertdialog'));
+    expect(confirmation.getByText(/Clear saved OpenAI settings/)).toBeTruthy();
+    fireEvent.click(confirmation.getByRole('button', { name: 'Cancel' }));
+    expect(onPersist).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('OpenAI Base URL')).toHaveProperty('value', 'https://custom.example/v1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear configuration' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /^Clear$/ }));
 
     await waitFor(() => {
       expect(onPersist).toHaveBeenCalledWith(
@@ -472,13 +479,10 @@ describe('SettingsDialog media providers', () => {
       );
     });
 
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    confirmSpy.mockRestore();
   });
 
   it('clears saved marker state and custom model fields together for custom-model providers', async () => {
     const onPersist = vi.fn();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderDialog(
       {
         ...saveableConfig(),
@@ -506,6 +510,7 @@ describe('SettingsDialog media providers', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Clear configuration' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /^Clear$/ }));
 
     await waitFor(() => {
       expect(onPersist).toHaveBeenCalledWith(
@@ -515,8 +520,6 @@ describe('SettingsDialog media providers', () => {
     });
 
     expect((screen.getByLabelText('Nano Banana Model') as HTMLInputElement).value).toBe('');
-    expect(confirmSpy).toHaveBeenCalledTimes(1);
-    confirmSpy.mockRestore();
   });
 });
 

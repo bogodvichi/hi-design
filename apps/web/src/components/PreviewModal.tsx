@@ -1,6 +1,7 @@
 import { userFacingError } from '../utils/userFacingError';
 import { notifyToast } from './toast-context';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Button } from '@open-design/components';
 import { useT } from '../i18n';
 import { copyToClipboard } from '../lib/copy-to-clipboard';
 import {
@@ -14,7 +15,6 @@ import {
 } from '../runtime/exports';
 import { buildSrcdoc } from '../runtime/srcdoc';
 import { Icon } from './Icon';
-import { PreviewHeader, PreviewHeaderButton } from './PreviewHeader';
 import styles from './PreviewModal.module.css';
 
 export interface PreviewView {
@@ -555,13 +555,15 @@ export function PreviewModal({
   }
 
   const showTabs = views.length > 1;
+  const sidebarToggleLabel = sidebar ? t(sidebarOpen ? 'preview.hideSidebar' : 'preview.showSidebar', { label: sidebar.label }) : undefined;
+  const fullscreenToggleLabel = t(fullscreen ? 'common.exitFullscreen' : 'common.fullscreen');
   const showTemplateShareMenu = !isCustomView || Boolean(shareTarget?.url);
   const canOpenTemplateShareMenu = canExportFiles || Boolean(previewShareUrl);
   const shareControl = showTemplateShareMenu ? (
     <div className="share-menu template-share-menu" ref={templateShareRef}>
-      <PreviewHeaderButton
-        icon="share"
-        label={t('preview.shareMenu')}
+      <button
+        type="button"
+        className="ghost template-share-trigger"
         aria-haspopup="menu"
         aria-expanded={templateShareOpen}
         onClick={() => {
@@ -569,7 +571,11 @@ export function PreviewModal({
           setTemplateShareOpen((value) => !value);
         }}
         disabled={!canOpenTemplateShareMenu}
-      />
+      >
+        <Icon name="share" size={14} />
+        <span>{t('preview.shareMenu')}</span>
+        <Icon name="chevron-down" size={14} />
+      </button>
       {templateShareOpen ? (
         <div className="share-menu-popover template-share-popover" role="menu">
           <div className="template-share-summary">
@@ -824,30 +830,12 @@ export function PreviewModal({
         data-dialog-surface={fullscreen ? 'fullscreen' : 'workspace'}
         className={`ds-modal${compact ? ' ds-modal--compact' : ''}${fullscreen ? ' ds-modal-fullscreen' : ''}`}
       >
-        <PreviewHeader title={title} navigation={sidebar ? <PreviewHeaderButton
-          icon={sidebarOpen ? 'sidebar-fold' : 'panel-left'}
-          label={t(sidebarOpen ? 'preview.hideSidebar' : 'preview.showSidebar', { label: sidebar.label })}
-          aria-expanded={sidebarOpen}
-          onClick={() => {
-            onSidebarToggleClick?.(!sidebarOpen);
-            setSidebarOpen(!sidebarOpen);
-          }}
-        /> : null}>
-          {shareControl}
-          {!activeUnavailable && !activeError ? <PreviewHeaderButton
-            icon={fullscreen ? 'minimize' : 'maximize'}
-            label={t(fullscreen ? 'common.exitFullscreen' : 'common.fullscreen')}
-            onClick={() => {
-              onFullscreenClick?.();
-              if (fullscreen) exitFullscreen();
-              else enterFullscreen();
-            }}
-          /> : null}
-          <PreviewHeaderButton icon="close" label={t('common.close')} onClick={onClose} />
-        </PreviewHeader>
-        {subtitle || showTabs || primaryAction || headerExtras ? <div data-dialog-part="header" className="ds-modal-header">
+        <header data-dialog-part="header" className="ds-modal-header">
           <div className={`ds-modal-header-top ${styles.headerRow}`}>
             <div className="ds-modal-title-block">
+              <div data-dialog-part="title" className="ds-modal-title" title={title}>
+                {title}
+              </div>
               {subtitle ? (
                 <div data-dialog-part="description" className="ds-modal-subtitle">
                   {subtitle}
@@ -945,11 +933,43 @@ export function PreviewModal({
                   </button>
                 )
               ) : null}
+              {shareControl}
               {headerExtras}
+              {sidebar ? (
+                <Button variant="ghost" size="icon" aria-label={sidebarToggleLabel} title={sidebarToggleLabel}
+                  aria-expanded={sidebarOpen}
+                  onClick={() => {
+                    onSidebarToggleClick?.(!sidebarOpen);
+                    setSidebarOpen(!sidebarOpen);
+                  }}
+                >
+                  <Icon name={sidebarOpen ? 'sidebar-fold' : 'panel-left'} size={16} />
+                </Button>
+              ) : null}
+              {!activeUnavailable && !activeError ? (
+                <Button variant="ghost" size="icon" aria-label={fullscreenToggleLabel} title={fullscreenToggleLabel}
+                  onClick={() => {
+                    onFullscreenClick?.();
+                    if (fullscreen) exitFullscreen();
+                    else enterFullscreen();
+                  }}
+                >
+                  <Icon name={fullscreen ? 'minimize' : 'maximize'} size={16} />
+                </Button>
+              ) : null}
             </div>
-
+            <button
+              data-dialog-part="close"
+              type="button"
+              className="ds-modal-close"
+              onClick={onClose}
+              title={t('preview.closeTitle')}
+              aria-label={t('common.close')}
+            >
+              <Icon name="close" size={14} />
+            </button>
           </div>
-        </div> : null}
+        </header>
         <div
           data-dialog-part="body"
           className={`ds-modal-stage ${sidebar && sidebarOpen ? 'has-sidebar' : ''}`}

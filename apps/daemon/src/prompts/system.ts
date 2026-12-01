@@ -29,6 +29,7 @@
  * The composed string is what the daemon sees as `systemPrompt` and what
  * the Anthropic path sends as `system`.
  */
+import { skillCwdAliasSegment } from '../cwd-aliases.js';
 import { renderOfficialDesignerPrompt } from './official-system.js';
 import { renderDiscoveryAndPhilosophy, renderSharedFramesBlock } from './discovery.js';
 import {
@@ -673,6 +674,28 @@ function renderDesignSystemImportModeGuidance(
 
 export type PromptCoreVariant = 'classic' | 'slim' | 'native';
 
+/** Only a proven project default may defer its body. An explicit selection can use the same ID. */
+export function selectNativeSkillContext(input: {
+  skillBody?: string | undefined;
+  skillDir?: string | null | undefined;
+  sessionMode?: ChatSessionMode | undefined;
+  projectSkillId?: string | null | undefined;
+  requestedSkillId?: string | null | undefined;
+  skillIdSource?: 'project' | undefined;
+  mentionedSkillIds?: readonly string[] | null | undefined;
+  canStage: boolean;
+  hasSnapshot: boolean;
+}): Pick<ComposeInput, 'skillBody' | 'inheritedSkillEntry'> {
+  const inherited = input.requestedSkillId == null
+    || (input.skillIdSource === 'project' && input.projectSkillId === input.requestedSkillId);
+  if (inherited && input.canStage && !input.hasSnapshot && input.projectSkillId && input.skillDir
+    && !input.mentionedSkillIds?.length
+    && (input.sessionMode === 'chat' || input.sessionMode === 'plan')) {
+    return { inheritedSkillEntry: `.od-skills/${skillCwdAliasSegment(input.skillDir)}/SKILL.md` };
+  }
+  return { skillBody: input.skillBody };
+}
+
 export function resolvePromptCoreVariant(value: string | undefined): PromptCoreVariant {
   if (value === 'classic' || value === 'slim') return value;
   return 'native';
@@ -689,6 +712,7 @@ export interface ComposeInput {
   agentId?: string | null | undefined;
   streamFormat?: string | undefined;
   skillBody?: string | undefined;
+  inheritedSkillEntry?: string | undefined;
   skillName?: string | undefined;
   skillMode?:
     | 'prototype'
@@ -802,8 +826,7 @@ export interface ComposeInput {
   // UI locale selected by the client. User-visible generated form copy
   // must follow this locale even when the user's initial prompt is brief.
   locale?: string | undefined;
-  // Retained only for wire compatibility with older clients and persisted
-  // conversations. Prompt composition deliberately ignores this field.
+  // Native HTML authoring guidance applies in design sessions.
   sessionMode?: ChatSessionMode | undefined;
   // Run-scoped media policy. Defaults to enabled when omitted so existing
   // local OD behavior keeps the same media prompt contract.
@@ -839,6 +862,8 @@ export interface ComposeInput {
 export function composeSystemPrompt({
   odNextStrategyRecipe,
   htmlPrototypePages,
+  sessionMode,
+  inheritedSkillEntry,
   agentId,
   skillBody,
   skillName,
@@ -901,7 +926,7 @@ export function composeSystemPrompt({
   if (promptCoreVariant === 'native') {
     const activeSkillBody = skillBody?.trim();
     const skillPrompt = activeSkillBody
-      ? `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nFollow this skill for the current request.\n\n${activeSkillBody}`
+      ? `## Active skill${skillName ? ` — ${skillName}` : ''}\n\nUse this skill for the requested outcome. On follow-ups, resume from the existing artifact and completed steps. Follow the requirements and checks that apply to the change, including mandatory Skill decisions.\n\n${activeSkillBody}`
       : '';
     const uiLocale = locale?.trim();
     const interfaceLanguage = uiLocale?.toLowerCase() === 'zh-cn'
@@ -915,10 +940,12 @@ export function composeSystemPrompt({
       : '';
     return [
       replyLanguage,
+      'Answer questions and analysis requests directly, using focused read-only inspection when needed. For a requested deliverable, reuse confirmed choices and existing work. If a decision is required, read only what informs it before asking, then wait before dependent work. Verify the requested outcome and finish when its acceptance checks pass.',
       runGuidance,
       STRUCTURED_CLARIFICATION_PROMPT,
-      skillPrompt,
-      htmlPrototypePages ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '',
+      inheritedSkillEntry ? `## Project skill${skillName ? ` — ${skillName}` : ''}\n\nRead ${JSON.stringify(inheritedSkillEntry)} if the answer or plan depends on this skill. For a requested deliverable that uses it, read the entry before acting and follow its requirements.` : skillPrompt,
+      htmlPrototypePages && (sessionMode === undefined || sessionMode === 'design')
+        ? HTML_PROTOTYPE_PAGE_COMMENT_GUIDANCE : '',
     ]
       .filter(Boolean).join('\n\n');
   }

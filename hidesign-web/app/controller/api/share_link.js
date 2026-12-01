@@ -119,6 +119,32 @@ class ShareLinkController extends Controller {
     return this._publicBase(publicBase) + '/hdw/share';
   }
 
+  async _publishedPreviewLocation(token) {
+    // Local development can see published link records without their preview bytes.
+    const { config } = this.app;
+    if (config.env !== 'local') return null;
+    const base = this._normalizePublicBase(config.community?.sharePreviewFallbackBase);
+    if (!base?.startsWith('https://')) return null;
+    const location = new URL(base + '/hdw/share/' + encodeURIComponent(token));
+    if (location.origin === this.ctx.origin) return null;
+    const page = this.ctx.query.page;
+    if (typeof page === 'string' && /^[1-9]\d{0,8}$/.test(page)) {
+      location.searchParams.set('page', page);
+    }
+    try {
+      const response = await fetch(location, {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(3000),
+      });
+      return response.ok && response.headers.get('content-type')?.startsWith('text/html')
+        ? location.href
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   _staticProjectRoot(projectId) {
     if (!SHARE_ID_PATTERN.test(projectId)) {
       throw new Error('Invalid project_id for static preview');
@@ -665,6 +691,13 @@ class ShareLinkController extends Controller {
       }
 
       if (!(await blobStore.exists(row.html_digest))) {
+        ctx.set('Cache-Control', 'no-store');
+        const location = await this._publishedPreviewLocation(token);
+        if (location) {
+          ctx.set('Location', location);
+          ctx.status = 302;
+          return;
+        }
         ctx.status = 404;
         ctx.body = { error: 'not_found', message: 'Share content not found on disk' };
         return;

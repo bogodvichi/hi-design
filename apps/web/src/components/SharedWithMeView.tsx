@@ -488,7 +488,8 @@ export function SharedWithMeView({
   });
 
   return (
-    <section className={styles.view} aria-labelledby="shared-with-me-title">
+    <section className={`${styles.view} ${styles.scrollView}`} aria-labelledby="shared-with-me-title">
+      <div className={styles.scrollHeader}>
       <header className={styles.header}>
         <div className={styles.titleBlock}>
           <h1 id="shared-with-me-title" className={styles.title}>{title}</h1>
@@ -523,7 +524,8 @@ export function SharedWithMeView({
       </div>
       </div>
 
-      <div className={styles.content} role="tabpanel">
+      </div>
+      <div key={activeTab} className={styles.content} role="tabpanel" data-entry-scroll-content="" tabIndex={0}>
         {activeTab === 'projects' ? (
           <div className={styles.projectsWrap}>
             {/* Folder cards (shared to current user) */}

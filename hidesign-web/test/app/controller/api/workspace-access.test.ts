@@ -141,20 +141,31 @@ function reviewController(
   return controller;
 }
 
-test('in-page account login exchanges verified credentials for a scoped review cookie', async () => {
+test('an account outside the workspace can sign in and comment through a scoped share', async () => {
   const controller = reviewController(async (username, password) => {
     assert.equal(username, 'alice');
     assert.equal(password, 'test-password');
     return true;
   });
-  const link = { id: 'link-1', workspace_id: 'team', project_id: 'task', html_digest: 'digest' };
+  const link = { token: 'share', id: 'link-1', workspace_id: 'team', project_id: 'task',
+    resource_id: 'resource', html_digest: 'digest' };
+  const f = fixture({
+    share_links: [link],
+    team_projects: [{ workspace_id: 'team', project_id: 'task', resource_id: 'resource' }],
+    resources: [{ id: 'resource', workspace_id: 'team', owner_member_id: 'owner', kind: 'project' }],
+    workspace_members: [{ workspace_id: 'team', username: 'bob', workspace_member_id: 'owner', role: 'owner' }],
+  });
+  const { invoked, ctx } = await f.call('shareReview', 'write', {
+    method: 'POST', headers: {}, params: { token: link.token }, is: () => true, set() {},
+    get: (header: string) => header === 'sec-fetch-site' ? 'same-origin' : 'https://share.test',
+    request: { body: { action: 'login', username: ' Alice ', password: 'test-password' } },
+  });
+  assert.equal(invoked, true);
+  assert.equal(ctx.state.reviewActor, undefined);
   const cookies = new Map<string, string>();
   let accountCookie = '';
-  controller.ctx = {
-    method: 'POST', params: {}, ip: '127.0.0.1',
-    state: { reviewLink: link, findReviewActor: async (username: string) => username === 'alice' },
-    request: { body: { action: 'login', username: ' Alice ', password: 'test-password' } },
-    get: () => 'https://share.test',
+  controller.ctx = Object.assign(ctx, {
+    ip: '127.0.0.1',
     cookies: { get: (name: string) => cookies.get(name) },
     append: (_name: string, value: string) => {
       const [name, data] = value.split(';')[0].split('=');
@@ -162,13 +173,38 @@ test('in-page account login exchanges verified credentials for a scoped review c
       if (data) cookies.set(name, data);
       else cookies.delete(name);
     },
-  };
+    throw(status: number, message: string) { throw Object.assign(new Error(message), { status }); },
+  });
   await controller.review();
   assert.equal(controller.ctx.body.ok, true);
   assert.equal(controller.ctx.request.body.password, undefined);
   assert.match(accountCookie, /HttpOnly; SameSite=Strict; Secure/);
   assert.equal(controller.reviewAccount(link), 'alice');
   assert.equal(controller.reviewAccount({ id: 'link-2' }), null);
+
+  const reviewerId = ids.getCollaboratorMemberId('alice');
+  ctx.request.body = { action: 'create', filePath: 'index.html', note: 'A review', position: { x: 10, y: 20 } };
+  controller.pushComment = async () => {
+    assert.equal(ctx.request.body.comment.memberId, reviewerId);
+    assert.equal(ctx.request.body.comment.username, 'alice');
+    ctx.body = { seq: 1 };
+  };
+  await controller.review();
+  assert.equal(ctx.body.seq, 1);
+
+  const desktop = await f.call('shareReview', 'desktop', { method: 'POST', params: { token: link.token }, set() {} });
+  assert.equal(desktop.invoked, true);
+  assert.equal(desktop.ctx.state.reviewActor.id, reviewerId);
+  assert.equal(desktop.ctx.state.reviewActor.canModerate, false);
+  const browser = await f.call('shareReview', 'read', { params: { token: link.token }, set() {} });
+  assert.equal(browser.ctx.state.reviewActor.id, reviewerId);
+  const owner = await ctx.state.findReviewActor('bob');
+  assert.equal(owner.id, 'owner');
+  assert.equal(owner.canModerate, true);
+
+  const privateTask = await f.call('teamProject', 'get', { params: { workspaceId: 'team', projectId: 'task' } });
+  assert.equal(privateTask.invoked, false);
+  assert.equal(privateTask.ctx.status, 403);
 });
 
 test('local password login defaults to enabled only for the loopback development origin', async () => {

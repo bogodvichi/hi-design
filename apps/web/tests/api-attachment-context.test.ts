@@ -151,6 +151,30 @@ describe('historyWithApiAttachmentContext', () => {
     expect(history[0]?.content).toContain('team-only content');
   });
 
+  it('reads Vue single-file components as raw text', async () => {
+    mockedFetchProjectFileText.mockResolvedValue('<template><main /></template>');
+
+    const history = await historyWithApiAttachmentContext(
+      [
+        userMessage('msg-1', 'Review this component', [
+          { path: 'src/App.vue', name: 'App.vue', kind: 'file' },
+        ]),
+      ],
+      'msg-1',
+      'project-1',
+      [projectFile('src/App.vue', 'vue')],
+    );
+
+    expect(mockedFetchProjectFileText).toHaveBeenCalledWith(
+      'project-1',
+      'src/App.vue',
+      { cache: 'no-store', cacheBustKey: 123 },
+    );
+    expect(history[0]?.content).toContain('kind: vue');
+    expect(history[0]?.content).toContain('```vue');
+    expect(history[0]?.content).toContain('<template><main /></template>');
+  });
+
   it('reads Team BYOK document previews under the pinned project identity', async () => {
     const workspaceContext = teamContext();
     mockedFetchProjectFilePreview.mockResolvedValue({

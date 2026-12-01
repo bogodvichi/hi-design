@@ -649,3 +649,11 @@ export type {
 };
 
 export type OpenTabsState = ProjectTabsState;
+
+export interface CreateInput {
+  name: string;
+  skillId: string | null;
+  designSystemId: string | null;
+  metadata: ProjectMetadata;
+  userWorkingDirToken?: string;
+}

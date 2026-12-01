@@ -71,6 +71,17 @@ describe('LexicalComposerInput', () => {
     expect(editable.className).toContain('ph-no-capture');
   });
 
+  it('renders a busy status through the composer placeholder', () => {
+    const { getByTestId } = setup({
+      inputDisabled: true,
+      statusMessage: '正在拉取分支…',
+    });
+    const wrapper = getByTestId('chat-composer-input').closest('.composer-input-editor');
+    expect(wrapper?.classList.contains('composer-input--busy')).toBe(true);
+    expect(wrapper?.querySelector('.composer-input-placeholder.composer-input-busy')?.textContent)
+      .toBe('正在拉取分支…');
+  });
+
   it('seeds from the draft prop and renders known @tokens as atomic pills', async () => {
     const { getByTestId } = setup({ draft: 'Use @designs/landing.html now' });
     await waitFor(() => {

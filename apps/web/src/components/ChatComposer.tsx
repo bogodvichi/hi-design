@@ -32,7 +32,6 @@ import {
   trackComposerBarClick,
   trackContextLinkResult,
   trackDesignToolboxClick,
-  trackFigmaHelpModalSurfaceView,
   trackFileUploadResult,
   trackProjectReferenceModalSurfaceView,
 } from '../analytics/events';
@@ -43,12 +42,7 @@ import type {
 import { deriveUploadCohort } from '../analytics/upload-tracking';
 import { notifyCompletionFeedbackGesture } from '../utils/notifications';
 import { deleteProjectFile, projectRawUrl, uploadProjectFiles, openFolderDialog, fetchRecentLinkedDirs, pushRecentLinkedDir, dirExists } from "../providers/registry";
-import {
-  duplicatePluginAsProject,
-  getProjectDetail,
-  patchProject,
-  listPlugins,
-} from "../state/projects";
+import { getProjectDetail, patchProject, listPlugins } from "../state/projects";
 import { navigate } from '../router';
 import { fetchMcpServers } from "../state/mcp";
 import type { AppConfig, ChatAttachment, ChatCommentAttachment, Project, ProjectFile, ProjectMetadata, SkillSummary } from "../types";
@@ -56,8 +50,6 @@ import { buildVisualAnnotationAttachment, commentTargetDisplayName } from '../co
 import { Icon, type IconName } from "./Icon";
 import { ComposerPlusMenu, PLUS_SUBMENU_RESOURCE_KIND, type PlusMenuSubmenu } from './ComposerPlusMenu';
 import { WorkspaceLibraryAttachmentPicker } from './WorkspaceLibraryAttachmentPicker';
-import { FigmaImportModal } from './FigmaImportModal';
-import { FigmaHelpModal } from './FigmaHelpModal';
 import {
   ProjectReferenceModal,
   type ProjectReferenceSelection,
@@ -65,7 +57,6 @@ import {
 import { WorkingDirPicker } from './WorkingDirPicker';
 import { GitBranchPicker } from './GitBranchPicker';
 import { GitCommitDialog } from './GitCommitDialog';
-import { GitMergeRequestDialog } from './GitMergeRequestDialog';
 import {
   DESIGN_TOOLBOX_ACTIONS,
   designToolboxActionBadge,
@@ -80,8 +71,6 @@ import {
 } from '../runtime/design-toolbox';
 import { ComposerPluginPreview } from './ComposerPluginPreview';
 import { computeToolboxDetailPosition } from './composer-detail-position';
-import { PluginDetailsModal } from "./PluginDetailsModal";
-import { SkillDetailsModal } from './SkillDetailsModal';
 import { PluginsSection, type PluginsSectionHandle } from "./PluginsSection";
 import {
   inlineMentionToken,
@@ -90,10 +79,7 @@ import {
 } from '../utils/inlineMentions';
 import { workspaceContextLinkedDir, workspaceContextLinkedDirs } from './workspace-context';
 import { workspaceProjectHeaders } from '../collab/workspace-identity';
-import {
-  projectGitTaskBranch,
-  pullProjectGitBranch,
-} from '../state/project-git';
+import { pullProjectGitBranch } from '../state/project-git';
 import { currentWorkspaceAccountGeneration, useWorkspaceContext } from '../collab/useWorkspaceContext';
 import { useProjectCollabContext } from '../collab/collab-context';
 import {
@@ -697,12 +683,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const attachLibraryPending = Boolean(hasProjectLibrary && !libraryPickerScope
       && writerAuthority !== 'denied' && (workspaceContextLoading || writerAuthority === 'pending'));
     const [openLibraryPickerScope, setOpenLibraryPickerScope] = useState<string | null>(null);
-    const [figmaModalOpen, setFigmaModalOpen] = useState(false);
-    const [figmaHelpOpen, setFigmaHelpOpen] = useState(false);
     const [projectReferenceOpen, setProjectReferenceOpen] = useState(false);
     const [commitDialogOpen, setCommitDialogOpen] = useState(false);
-    const [mergeRequestOpen, setMergeRequestOpen] = useState(false);
     const [pullBranchBusy, setPullBranchBusy] = useState(false);
+    const composerInputDisabled = inputDisabled || pullBranchBusy;
+    const composerSendDisabled = sendDisabled || pullBranchBusy;
     const [stagedVisualComments, setStagedVisualComments] = useState<ChatCommentAttachment[]>(
       () => restoredTransientDraft?.commentAttachments ?? [],
     );
@@ -860,11 +845,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([]);
     // Detail modal — opened from a context chip click (kind === 'plugin')
     // or from the tools-menu "Details" affordance.
-    const [detailsRecord, setDetailsRecord] = useState<InstalledPluginRecord | null>(null);
-    const [detailsSkill, setDetailsSkill] = useState<{
-      id: string;
-      summary?: SkillSummary | null;
-    } | null>(null);
     const [activeAppliedPlugin, setActiveAppliedPlugin] =
       useState<AppliedPluginSnapshot | null>(() => restoredTransientDraft?.activeAppliedPlugin ?? null);
     const pluginsSectionRef = useRef<PluginsSectionHandle | null>(null);
@@ -906,22 +886,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       stagedVisualComments,
       stagedWorkspaceContexts,
     ]);
-    async function duplicateDetailsPlugin(record: InstalledPluginRecord) {
-      try {
-        const result = await duplicatePluginAsProject(record.id, {
-          name: localizePluginTitle(locale, record),
-        }, workspaceContext);
-        setDetailsRecord(null);
-        navigate({
-          kind: 'project',
-          projectId: result.projectId,
-          conversationId: result.conversationId,
-          fileName: result.relPath,
-        });
-      } catch {
-        onShowToast?.(t('pluginCard.duplicateFailed'));
-      }
-    }
     // Consolidated "tools" popover — a single dropdown anchored to the
     // leading sliders icon that hosts project context, MCP, Import actions,
     // and a shortcut to open the full Settings dialog. Replaces the previous
@@ -2484,7 +2448,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
 
     useEffect(() => {
       if (!streamingAnnotationSendPending || !streamingAnnotationSendPendingRef.current) return;
-      if (streaming || sendDisabled) return;
+      if (streaming || composerSendDisabled) return;
       // Read the ref, not the closed-over `draft`: the accumulating annotation
       // handler writes draftRef synchronously, so the ref is authoritative even
       // if this effect's render closure predates the last accumulation.
@@ -2502,7 +2466,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       draft,
       onSend,
       selectedWorkspaceContexts,
-      sendDisabled,
+      composerSendDisabled,
       staged,
       stagedConnectors,
       stagedMcpServers,
@@ -2674,6 +2638,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       );
     }
 
+    function submitStartLocalService() {
+      if (!projectId || !gitActionsAvailable) return;
+      sendComposedTurn(
+        t('homeGitBranch.startServicePrompt', { projectId }),
+        [],
+        [],
+        currentRunContextMeta(),
+      );
+    }
+
     function handleOpenProjectGitCommit() {
       if (!projectId || !gitActionsAvailable) return;
       setCommitDialogOpen(true);
@@ -2682,9 +2656,10 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function submitProjectGitCommit({ description }: { description: string }) {
       if (!projectId || !gitActionsAvailable) return false;
       const trimmedDescription = description.trim();
+      const branch = selectedDefaultGitBranch?.branch ?? '';
       const prompt = trimmedDescription
-        ? t('homeGitBranch.commitPrompt', { description: trimmedDescription })
-        : t('homeGitBranch.commitPromptWithoutDescription');
+        ? t('homeGitBranch.commitPrompt', { branch, description: trimmedDescription })
+        : t('homeGitBranch.commitPromptWithoutDescription', { branch });
       return sendComposedTurn(
         prompt,
         [],
@@ -2696,32 +2671,11 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     function submitPushProjectGitBranch() {
       if (!projectId || !gitActionsAvailable) return;
       sendComposedTurn(
-        t('homeGitBranch.pushPrompt', { branch: projectGitTaskBranch(projectId) }),
+        t('homeGitBranch.pushPrompt', { branch: selectedDefaultGitBranch?.branch ?? '' }),
         [],
         [],
         currentRunContextMeta(),
       );
-    }
-
-    function handleOpenProjectGitMergeRequest() {
-      if (!projectId || !gitActionsAvailable) return;
-      setMergeRequestOpen(true);
-    }
-
-    function submitProjectGitMergeRequest({ description }: { description: string }) {
-      if (!projectId || !gitActionsAvailable) return false;
-      const trimmedDescription = description.trim();
-      const prompt = trimmedDescription
-        ? t('homeGitBranch.mergeRequestPrompt', {
-          sourceBranch: projectGitTaskBranch(projectId),
-          targetBranch: selectedDefaultGitBranch?.branch ?? '',
-          description: trimmedDescription,
-        })
-        : t('homeGitBranch.mergeRequestPromptWithoutDescription', {
-          sourceBranch: projectGitTaskBranch(projectId),
-          targetBranch: selectedDefaultGitBranch?.branch ?? '',
-        });
-      return sendComposedTurn(prompt, [], [], currentRunContextMeta());
     }
 
     // Lexical drives every text change through this callback. `present` is the
@@ -2996,7 +2950,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
 
     async function submit() {
       const prompt = draft.trim();
-      if (sendDisabled) return;
+      if (composerSendDisabled) return;
       if (nativeCompactAvailable && parseCompactCommand(prompt)) {
         beginComposedSend(() => onSend(prompt, staged, currentCommentAttachments()));
         return;
@@ -3091,7 +3045,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const liveCommentAttachments = currentCommentAttachments();
     const placeholderCarouselActive =
       !streaming
-      && !sendDisabled
+      && !composerSendDisabled
       && !activeFileContext
       && placeholderScenarios.length > 0
       && draft.trim().length === 0
@@ -3120,7 +3074,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
         label: localizeSkillName(locale, skill),
         mentionLabels: [skill.name, skill.id],
         title: skill.description || skill.name,
-        onOpen: () => setDetailsSkill({ id: skill.id, summary: skill }),
         onRemove: () => removeStagedSkill(skill.id),
         removeLabel: t('chat.removeAria', { name: skill.name }),
       })),
@@ -3189,7 +3142,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       },
       onPluginDetails: (id: string) => {
         const record = installedPlugins.find((plugin) => plugin.id === id);
-        if (record) setDetailsRecord(record);
+        if (record) navigate({ kind: 'marketplace-detail', pluginId: record.id });
       },
       t,
     };
@@ -3200,17 +3153,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
           'composer',
           dragActive ? 'drag-active' : '',
           activeFileContext ? 'composer-active-file-mode' : '',
-          inputDisabled ? 'composer-readonly' : '',
+          composerInputDisabled ? 'composer-readonly' : '',
         ].filter(Boolean).join(' ')}
         data-testid="chat-composer"
         ref={composerRootRef}
         onDragOver={(e) => {
-          if (inputDisabled) return;
+          if (composerInputDisabled) return;
           e.preventDefault();
           setDragActive(true);
         }}
         onDragLeave={() => setDragActive(false)}
-        onDrop={inputDisabled ? undefined : handleDrop}
+        onDrop={composerInputDisabled ? undefined : handleDrop}
       >
         {designToolboxOpen ? (
           <div className="composer-toolbox-standalone">
@@ -3351,14 +3304,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               onChipDetails={(item: ContextItem) => {
                 if (item.kind === 'plugin') {
                   const record = installedPlugins.find((p) => p.id === item.id);
-                  if (record) setDetailsRecord(record);
+                  if (record) navigate({ kind: 'marketplace-detail', pluginId: record.id });
                   return;
-                }
-                if (item.kind === 'skill') {
-                  setDetailsSkill({
-                    id: item.id,
-                    summary: skills.find((skill) => skill.id === item.id) ?? null,
-                  });
                 }
               }}
             />
@@ -3410,15 +3357,25 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 <LexicalComposerInput
                   ref={editorRef}
                   draft={draft}
-                  inputDisabled={inputDisabled}
+                  inputDisabled={composerInputDisabled}
+                  statusMessage={
+                    pullBranchBusy ? t('homeGitBranch.pullingBranch') : undefined
+                  }
                   placeholder={
                     activeFileDisplayName
                       ? t('chat.activeFilePlaceholder', { file: activeFileDisplayName })
-                      : placeholderCarouselActive
-                        ? ''
-                        : composerPlaceholder ?? t('chat.composerPlaceholder')
+                      : pullBranchBusy
+                        ? t('homeGitBranch.pullingBranch')
+                        : placeholderCarouselActive
+                          ? ''
+                          : composerPlaceholder ?? t('chat.composerPlaceholder')
                   }
-                  title={activeFileDisplayName ?? composerPlaceholder ?? t('chat.composerPlaceholder')}
+                  title={
+                    activeFileDisplayName
+                    ?? (pullBranchBusy
+                      ? t('homeGitBranch.pullingBranch')
+                      : composerPlaceholder ?? t('chat.composerPlaceholder'))
+                  }
                   knownEntities={composerMentionEntities}
                   onChange={handleEditorChange}
                   onTrigger={handleEditorTrigger}
@@ -3598,27 +3555,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 });
                 setOpenLibraryPickerScope(libraryPickerScope);
               } : undefined}
-              onImportFigma={projectId ? () => {
-                trackChatPanelClick(analytics.track, {
-                  page_name: 'chat_panel',
-                  area: 'chat_panel',
-                  element: 'figma_import',
-                });
-                setFigmaModalOpen(true);
-              } : undefined}
-              onShowFigmaHelp={() => {
-                trackChatPanelClick(analytics.track, {
-                  page_name: 'chat_panel',
-                  area: 'chat_panel',
-                  element: 'figma_help',
-                });
-                trackFigmaHelpModalSurfaceView(analytics.track, {
-                  page_name: 'chat_panel',
-                  area: 'figma_help_modal',
-                  ...(projectId ? { project_id: projectId } : {}),
-                });
-                setFigmaHelpOpen(true);
-              }}
             />
             {/* #5517: the design-system picker sits inline in the composer's
                 icon row (palette icon) instead of the staged-context bar. */}
@@ -3652,7 +3588,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                   });
                   void submit();
                 }}
-                disabled={sendDisabled || !hasComposerPayload}
+                disabled={composerSendDisabled || !hasComposerPayload}
                 aria-label={t('chat.send')}
                 title={t('chat.send')}
                 data-tooltip={t('chat.send')}
@@ -3700,44 +3636,13 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               onPull={() => submitPullSelectedGitBranch()}
               onOpenCommit={handleOpenProjectGitCommit}
               onPush={() => submitPushProjectGitBranch()}
-              onOpenMergeRequest={handleOpenProjectGitMergeRequest}
+              onStartLocalService={() => submitStartLocalService()}
               onChange={(value) => void setDefaultGitBranch(value)}
             />
             {workingDirRowAccessory}
           </div>
         </ComposerSurface>
         {uploadError ? <span className="composer-hint">{uploadError}</span> : null}
-        {detailsRecord ? (
-          <PluginDetailsModal
-            record={detailsRecord}
-            workspaceContext={workspaceContext}
-            onClose={() => setDetailsRecord(null)}
-            onUse={async (record) => {
-              inlineBackedPluginRef.current = null;
-              await pluginsSectionRef.current?.applyById(record.id, record);
-              setDetailsRecord(null);
-            }}
-            onDuplicate={(record) => void duplicateDetailsPlugin(record)}
-            hideUseAction
-          />
-        ) : null}
-        {detailsSkill ? (
-          <SkillDetailsModal
-            skillId={detailsSkill.id}
-            summary={detailsSkill.summary}
-            onClose={() => setDetailsSkill(null)}
-          />
-        ) : null}
-        {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && mergeRequestOpen ? (
-          <GitMergeRequestDialog
-            projectId={projectId}
-            repositoryUrl={projectMetadata.defaultGitBranch.repositoryUrl}
-            sourceBranch={projectGitTaskBranch(projectId)}
-            targetBranch={projectMetadata.defaultGitBranch.branch}
-            onClose={() => setMergeRequestOpen(false)}
-            onSubmit={submitProjectGitMergeRequest}
-          />
-        ) : null}
         {gitActionsAvailable && projectId && projectMetadata?.defaultGitBranch && commitDialogOpen ? (
           <GitCommitDialog
             projectId={projectId}
@@ -3760,30 +3665,6 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               appendOrderedStagedAttachments(assignChatAttachmentOrders(attachments, orderStart));
             }}
           />
-        ) : null}
-        {figmaModalOpen && projectId ? (
-          <FigmaImportModal
-            onClose={() => setFigmaModalOpen(false)}
-            resolveProjectId={async () => projectId}
-            workspaceContext={workspaceContext}
-            onImported={(result) => {
-              // Prefill the composer with the reshape prompt; the user reviews
-              // and sends to build the page from the decoded snapshot.
-              setDraft(result.suggestedPrompt);
-              editorRef.current?.setText(result.suggestedPrompt);
-              editorRef.current?.focus();
-            }}
-            onFigmaUrl={(url, notes) => {
-              const prompt = `Migrate the Figma file at ${url} into a responsive webpage using its design system.${notes ? ` ${notes}` : ''}`;
-              setDraft(prompt);
-              editorRef.current?.setText(prompt);
-              editorRef.current?.focus();
-              setFigmaModalOpen(false);
-            }}
-          />
-        ) : null}
-        {figmaHelpOpen ? (
-          <FigmaHelpModal onClose={() => setFigmaHelpOpen(false)} />
         ) : null}
         {projectReferenceOpen ? (
           <ProjectReferenceModal

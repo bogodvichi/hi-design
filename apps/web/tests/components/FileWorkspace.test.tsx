@@ -23,7 +23,6 @@ import {
   settleManualEditFiles,
   settleManualEditExit,
 } from '../../src/components/FileWorkspace';
-import { ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT } from '../../src/components/workspace/tab-launcher';
 import { I18nProvider } from '../../src/i18n';
 import { ToastProvider } from '../../src/components/ToastProvider';
 import { DesignFilesPanel } from '../../src/components/DesignFilesPanel';
@@ -53,6 +52,7 @@ import {
   type CollabContextValue,
 } from '../../src/collab/collab-context';
 import { IframeKeepAliveProvider } from '../../src/components/IframeKeepAlivePool';
+import { TaskPreviewTabContext } from '../../src/components/TaskPreviewTabContext';
 import * as publishedReadonlyPreview from '../../src/components/published-readonly-preview';
 import { navigate } from '../../src/router';
 
@@ -276,7 +276,6 @@ afterEach(() => {
     act(() => root?.unmount());
     root = null;
   }
-  document.body.classList.remove('od-quick-switcher-open');
   document.querySelectorAll('.chat-composer-fixed-layer').forEach((node) => node.remove());
   composerCssStyle?.remove();
   composerCssStyle = null;
@@ -382,30 +381,6 @@ function installComposerIsolationCss() {
     [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-shell', routinesCss],
     [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer.drag-active .composer-shell', routinesCss],
     [':is(.chat-composer-fixed-layer, .chat-composer-slot) .composer-input-wrap', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-shell', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer.drag-active .composer-shell', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-wrap', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-wrap:focus-within', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-editor .composer-editable', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-input-placeholder', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-row', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context-picker--design-system .project-ds-picker-trigger', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-order', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-comment button', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-name', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-comment .staged-name strong', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-comment .staged-name span', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-context .staged-icon', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-icon', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .staged-chip .staged-remove', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .icon-btn', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-row .inline-switcher__chip', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-send', routinesCss],
-    ['body.od-quick-switcher-open .chat-composer-fixed-layer .composer-send:disabled', routinesCss],
   ] as const;
   composerCssStyle = document.createElement('style');
   composerCssStyle.textContent = rules
@@ -504,195 +479,6 @@ function renderDesignFilesPanel(overrides: Partial<React.ComponentProps<typeof D
   return render(<DesignFilesPanel {...props} />);
 }
 
-describe('FileWorkspace quick switcher visual isolation', () => {
-  it('moves focus into quick search and marks the document while the overlay is open', async () => {
-    installComposerIsolationCss();
-
-    const composerLayer = document.createElement('div');
-    composerLayer.className = 'chat-composer-fixed-layer';
-    composerLayer.innerHTML = `
-      <div class="composer drag-active">
-        <div class="composer-shell">
-          <div class="staged-row staged-context-row">
-            <div class="staged-context-picker staged-context-picker--design-system">
-              <button class="project-ds-picker-trigger picked" type="button">Choose design system</button>
-            </div>
-            <div class="staged-chip staged-context staged-context--workspace">
-              <span class="staged-icon">F</span>
-              <span class="staged-name">
-                <span class="staged-context-kind">Current</span>manual-edit.html
-              </span>
-              <button class="staged-remove" type="button">x</button>
-            </div>
-            <div class="staged-chip staged-file">
-              <span class="staged-order">1</span>
-              <span class="staged-icon">F</span>
-              <span class="staged-name">hero.png</span>
-              <button class="staged-remove" type="button">x</button>
-            </div>
-            <div class="staged-chip staged-comment">
-              <span class="staged-name"><strong>Hero</strong><span>Needs tweak</span></span>
-              <button class="staged-remove" type="button">x</button>
-            </div>
-          </div>
-          ${renderToStaticMarkup(<ComposerOutsideContextList viewingFile={{
-            key: 'viewing-manual-edit.html',
-            name: 'manual-edit.html',
-            kind: 'file',
-            onRemove: () => {},
-            removeLabel: 'Dismiss current file',
-            testId: 'composer-active-file',
-          }} />)}
-          <div class="composer-input-wrap">
-            <div class="composer-input-editor">
-              <div class="composer-editable" contenteditable="true" tabindex="0">Mock focused composer control</div>
-              <div class="composer-input-placeholder">Describe what you want to generate...</div>
-            </div>
-          </div>
-          <div class="composer-row">
-            <button class="icon-btn" type="button">+</button>
-            <div class="inline-switcher">
-              <button class="inline-switcher__chip" type="button">Default</button>
-            </div>
-            <button class="composer-send" type="button" disabled>Send</button>
-          </div>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(composerLayer);
-
-    const composer = composerLayer.querySelector<HTMLElement>('.composer');
-    const composerShell = composerLayer.querySelector<HTMLElement>('.composer-shell');
-    const composerInputWrap = composerLayer.querySelector<HTMLElement>('.composer-input-wrap');
-    const composerControl = composerLayer.querySelector<HTMLElement>('.composer-editable');
-    const composerPlaceholder = composerLayer.querySelector<HTMLElement>('.composer-input-placeholder');
-    const designSystemTrigger = composerLayer.querySelector<HTMLElement>('.project-ds-picker-trigger');
-    const stagedContext = composerLayer.querySelector<HTMLElement>('.staged-context');
-    const stagedContextKind = composerLayer.querySelector<HTMLElement>('.staged-context-kind');
-    const stagedIcon = composerLayer.querySelector<HTMLElement>('.staged-context .staged-icon');
-    const stagedRemove = composerLayer.querySelector<HTMLElement>('.staged-context .staged-remove');
-    const stagedFile = composerLayer.querySelector<HTMLElement>('.staged-file');
-    const stagedOrder = composerLayer.querySelector<HTMLElement>('.staged-file .staged-order');
-    const stagedFileIcon = composerLayer.querySelector<HTMLElement>('.staged-file > .staged-icon');
-    const stagedFileRemove = composerLayer.querySelector<HTMLElement>('.staged-file > .staged-remove');
-    const stagedFileName = composerLayer.querySelector<HTMLElement>('.staged-file .staged-name');
-    const stagedComment = composerLayer.querySelector<HTMLElement>('.staged-comment');
-    const stagedCommentButton = composerLayer.querySelector<HTMLElement>('.staged-comment button');
-    const stagedCommentStrong = composerLayer.querySelector<HTMLElement>('.staged-comment .staged-name strong');
-    const stagedCommentSpan = composerLayer.querySelector<HTMLElement>('.staged-comment .staged-name span');
-    const activeFileChip = composerLayer.querySelector<HTMLElement>('[data-testid="composer-active-file"]');
-    const toolbarIcon = composerLayer.querySelector<HTMLElement>('.icon-btn');
-    const toolbarModel = composerLayer.querySelector<HTMLElement>('.inline-switcher__chip');
-    const toolbarSend = composerLayer.querySelector<HTMLElement>('.composer-send');
-    if (!composer) throw new Error('Missing mock composer');
-    if (!composerShell) throw new Error('Missing mock composer shell');
-    if (!composerInputWrap) throw new Error('Missing mock composer input wrapper');
-    if (!composerControl) throw new Error('Missing mock composer control');
-    if (!composerPlaceholder) throw new Error('Missing mock composer placeholder');
-    if (!designSystemTrigger) throw new Error('Missing mock design-system trigger');
-    if (!stagedContext) throw new Error('Missing mock staged context');
-    if (!stagedContextKind) throw new Error('Missing mock staged context kind');
-    if (!stagedIcon) throw new Error('Missing mock staged context icon');
-    if (!stagedRemove) throw new Error('Missing mock staged context remove');
-    if (!stagedFile) throw new Error('Missing mock staged file');
-    if (!stagedOrder) throw new Error('Missing mock staged order');
-    if (!stagedFileIcon) throw new Error('Missing mock staged file icon');
-    if (!stagedFileRemove) throw new Error('Missing mock staged file remove');
-    if (!stagedFileName) throw new Error('Missing mock staged file name');
-    if (!stagedComment) throw new Error('Missing mock staged comment');
-    if (!stagedCommentButton) throw new Error('Missing mock staged comment button');
-    if (!stagedCommentStrong) throw new Error('Missing mock staged comment strong text');
-    if (!stagedCommentSpan) throw new Error('Missing mock staged comment span text');
-    if (!activeFileChip) throw new Error('Missing mock active file chip');
-    if (!toolbarIcon) throw new Error('Missing mock toolbar icon');
-    if (!toolbarModel) throw new Error('Missing mock toolbar model switcher');
-    if (!toolbarSend) throw new Error('Missing mock toolbar send');
-
-    expect(getComputedStyle(composerLayer).pointerEvents).toBe('none');
-    expect(getComputedStyle(composer).pointerEvents).toBe('auto');
-    expect(getComputedStyle(composerControl).pointerEvents).toBe('auto');
-
-    composerControl.focus();
-    expect(document.activeElement).toBe(composerControl);
-
-    render(
-      <FileWorkspace
-        projectId="project-1"
-        projectKind="prototype"
-        files={[workspaceFile('index.html')]}
-        liveArtifacts={[]}
-        onRefreshFiles={vi.fn()}
-        isDeck={false}
-        tabsState={{ tabs: [], active: null }}
-        onTabsStateChange={vi.fn()}
-      />,
-    );
-
-    fireEvent.keyDown(window, { key: 'p', ctrlKey: true });
-
-    await waitFor(() => {
-      expect(document.body.classList.contains('od-quick-switcher-open')).toBe(true);
-    });
-    const quickSearchInput = screen.getByRole('textbox');
-    await waitFor(() => {
-      expect(document.activeElement).toBe(quickSearchInput);
-    });
-    await waitFor(() => {
-      expect(getComputedStyle(composer).pointerEvents).toBe('none');
-    });
-    expect(getComputedStyle(composerLayer).pointerEvents).toBe('none');
-    expect(getComputedStyle(composerLayer).opacity).toBe('0.58');
-    expect(getComputedStyle(composerControl).pointerEvents).toBe('none');
-    expect(getComputedStyle(composerShell).boxShadow).toBe('none');
-    expect(getComputedStyle(composerShell).borderColor).toBe('rgba(0, 0, 0, 0)');
-    expect(getComputedStyle(composerInputWrap).background).toBe('var(--bg-fill-tertiary)');
-    expect(getComputedStyle(composerInputWrap).borderColor).toBe('rgba(0, 0, 0, 0)');
-    expect(getComputedStyle(composerInputWrap).boxShadow).toBe('none');
-    expect(getComputedStyle(composerControl).color).toBe('var(--text-muted)');
-    expect(getComputedStyle(composerControl).caretColor).toBe('rgba(0, 0, 0, 0)');
-    expect(getComputedStyle(composerPlaceholder).color).toBe('color-mix(in srgb, var(--text-muted) 72%, transparent)');
-    for (const toolbarControl of [
-      designSystemTrigger,
-      stagedContext,
-      stagedIcon,
-      stagedRemove,
-      stagedFile,
-      stagedOrder,
-      stagedFileIcon,
-      stagedFileRemove,
-      stagedComment,
-      stagedCommentButton,
-      activeFileChip,
-      toolbarIcon,
-      toolbarModel,
-      toolbarSend,
-    ]) {
-      expect(getComputedStyle(toolbarControl).backgroundColor).toBe('rgba(0, 0, 0, 0)');
-      expect(getComputedStyle(toolbarControl).borderColor).toBe('rgba(0, 0, 0, 0)');
-      expect(getComputedStyle(toolbarControl).boxShadow).toBe('none');
-    }
-    expect(getComputedStyle(stagedContextKind).color).toBe('var(--text-muted)');
-    expect(getComputedStyle(stagedFileName).color).toBe('var(--text-muted)');
-    expect(getComputedStyle(stagedCommentStrong).color).toBe('var(--text-muted)');
-    expect(getComputedStyle(stagedCommentSpan).color).toBe('var(--text-muted)');
-
-    fireEvent.keyDown(window, { key: 'Escape' });
-
-    await waitFor(() => {
-      expect(document.body.classList.contains('od-quick-switcher-open')).toBe(false);
-    });
-    await waitFor(() => {
-      expect(getComputedStyle(composer).pointerEvents).toBe('auto');
-    });
-    expect(getComputedStyle(composerControl).pointerEvents).toBe('auto');
-    expect(getComputedStyle(composerLayer).opacity).not.toBe('0.58');
-    // Once the quick switcher closes, the composer input returns to its resting
-    // background (no longer the dimmed --bg-fill-tertiary isolation wash). The
-    // #5517 restyle makes that resting fill a subtle color-mix tint of
-    // --bg-panel/--bg-subtle, which resolves to white in the test theme.
-    expect(getComputedStyle(composerInputWrap).background).toBe('rgb(255, 255, 255)');
-  });
-});
 
 function unreadableDropDataTransfer(fallbackFiles: File[] = []) {
   return {
@@ -776,217 +562,6 @@ describe('FileWorkspace upload input', () => {
         }),
       ),
     );
-  });
-
-  // PageCreator flows are unreachable while the 新建空白页面 launcher entry
-  // is paused (see ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT); these suites
-  // revive automatically when the switch flips back.
-  it.skipIf(!ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT)('creates slide template pages without default speaker notes', async () => {
-    const onRefreshFiles = vi.fn();
-    const onTabsStateChange = vi.fn();
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === '/api/plugins') {
-        return new Response(JSON.stringify({
-          plugins: [{
-            id: 'clean-deck',
-            title: 'Clean Deck',
-            version: '0.1.0',
-            sourceKind: 'bundled',
-            source: '/tmp',
-            trust: 'bundled',
-            capabilitiesGranted: [],
-            manifest: {
-              name: 'clean-deck',
-              version: '0.1.0',
-              title: 'Clean Deck',
-              od: {
-                kind: 'scenario',
-                mode: 'deck',
-                inputs: [{ name: 'audience', label: 'Audience', default: 'founder teams' }],
-                preview: { type: 'html', entry: './preview.html' },
-                useCase: { query: 'Create a clean launch deck for {{audience}}.' },
-              },
-            },
-            fsPath: '/tmp',
-            installedAt: 0,
-            updatedAt: 0,
-          }],
-        }), { headers: { 'content-type': 'application/json' } });
-      }
-      if (url === '/api/plugins/clean-deck/preview') {
-        return new Response(
-          '<!doctype html><html><body><main>Clean Deck</main><script type="application/json" id="speaker-notes">["Use speaker notes"]</script></body></html>',
-          { headers: { 'content-type': 'text/html' } },
-        );
-      }
-      return new Response('', { status: 404 });
-    }));
-    mockedWriteProjectTextFile.mockImplementation(async (_projectId, name) => workspaceFile(name));
-
-    render(
-      <FileWorkspace
-        projectId="project-1"
-        projectKind="slide_deck"
-        files={[]}
-        liveArtifacts={[]}
-        onRefreshFiles={onRefreshFiles}
-        isDeck={false}
-        tabsState={{ tabs: [], active: null }}
-        onTabsStateChange={onTabsStateChange}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId('workspace-add-tab'));
-    fireEvent.click(screen.getByRole('button', { name: /New blank page/i }));
-    const title = await screen.findByText('Clean Deck');
-    const card = title.closest('article');
-    expect(card).not.toBeNull();
-    fireEvent.click(within(card as HTMLElement).getByRole('button', { name: 'Use' }));
-
-    await waitFor(() => expect(mockedWriteProjectTextFile).toHaveBeenCalledTimes(1));
-    const [projectId, name, content, options] = mockedWriteProjectTextFile.mock.calls[0]!;
-    expect(projectId).toBe('project-1');
-    expect(name).toBe('clean-deck.html');
-    expect(content).not.toContain('id="speaker-notes"');
-    expect(content).not.toContain('Use speaker notes');
-    expect(options).toMatchObject({
-      versionSource: 'manual',
-      versionPrompt: 'Create a clean launch deck for founder teams.',
-    });
-    await waitFor(() => expect(onRefreshFiles).toHaveBeenCalledTimes(1));
-  });
-
-  // PageCreator flows are unreachable while the 新建空白页面 launcher entry
-  // is paused (see ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT); these suites
-  // revive automatically when the switch flips back.
-  it.skipIf(!ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT)('localizes page creator content and saves template query as the first version prompt', async () => {
-    const onRefreshFiles = vi.fn();
-    const onTabsStateChange = vi.fn();
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === '/api/plugins') {
-        return new Response(JSON.stringify({
-          plugins: [{
-            id: 'html-ppt-pitch-deck',
-            title: 'Write a Demo Day Pitch like a Top Accelerator Group Partner',
-            version: '0.1.0',
-            sourceKind: 'bundled',
-            source: '/tmp',
-            trust: 'bundled',
-            capabilitiesGranted: [],
-            manifest: {
-              name: 'html-ppt-pitch-deck',
-              version: '0.1.0',
-              title: 'Write a Demo Day Pitch like a Top Accelerator Group Partner',
-              title_i18n: { 'zh-CN': '像顶级加速器合伙人一样写 Demo Day 路演' },
-              description: 'For fundraising pitch work: turn a startup story into growth, moat, and fundraise narrative that earns another meeting.',
-              description_i18n: { 'zh-CN': '融资/路演场景：围绕 core query「series-a-pitch-deck」把粗糙材料整理成可购买、可复用的专业 Deck。' },
-              tags: ['pitch-deck', 'fundraising-pitch', 'series-a-pitch-deck', 'commercial-slide-agent'],
-              od: {
-                kind: 'scenario',
-                mode: 'deck',
-                preview: { type: 'html', entry: './preview.html' },
-                useCase: {
-                  query: {
-                    en: 'Create "Write a Demo Day Pitch like a Top Accelerator Group Partner" as a Fundraising pitch deck.',
-                    'zh-CN': '像顶级加速器合伙人一样写 Demo Day 路演。先确认受众、决策目标、素材来源、截止时间和必须保留的数据，再输出叙事主线、页面规划、逐页文案、视觉方向和按评审标准自检的版本。',
-                  },
-                },
-              },
-            },
-            fsPath: '/tmp',
-            installedAt: 0,
-            updatedAt: 0,
-          }],
-        }), { headers: { 'content-type': 'application/json' } });
-      }
-      if (url === '/api/plugins/html-ppt-pitch-deck/preview') {
-        return new Response(
-          '<!doctype html><html><body><main>Write a Demo Day Pitch like a Top Accelerator Group Partner</main></body></html>',
-          { headers: { 'content-type': 'text/html' } },
-        );
-      }
-      return new Response('', { status: 404 });
-    }));
-    mockedWriteProjectTextFile.mockImplementation(async (_projectId, name) => workspaceFile(name));
-
-    render(
-      <I18nProvider initial="zh-CN">
-        <FileWorkspace
-          projectId="project-1"
-          projectKind="slide_deck"
-          files={[]}
-          liveArtifacts={[]}
-          onRefreshFiles={onRefreshFiles}
-          isDeck={false}
-          tabsState={{ tabs: [], active: null }}
-          onTabsStateChange={onTabsStateChange}
-        />
-      </I18nProvider>,
-    );
-
-    fireEvent.click(screen.getByTestId('workspace-add-tab'));
-    fireEvent.click(screen.getByRole('button', { name: /新建空白页面/ }));
-
-    const dialog = await screen.findByRole('dialog', { name: '新建页面' });
-    const dialogScope = within(dialog);
-    expect(dialogScope.getByRole('tab', { name: /全部 幻灯片/ })).toBeTruthy();
-    // The deck's commercial scene ("融资路演" / fundraising-pitch) is now the
-    // sub-category tab, resolved from its category tag — the filter row and the
-    // per-card 品类 chip share one taxonomy.
-    expect(await dialogScope.findByRole('tab', { name: /融资路演/ })).toBeTruthy();
-    const title = await dialogScope.findByText('像顶级加速器合伙人一样写 Demo Day 路演');
-    const card = title.closest('article');
-    expect(card).not.toBeNull();
-    expect(within(card as HTMLElement).getByText('融资/路演场景：围绕 core query「series-a-pitch-deck」把粗糙材料整理成可购买、可复用的专业 Deck。')).toBeTruthy();
-    fireEvent.click(within(card as HTMLElement).getByRole('button', { name: '使用' }));
-
-    await waitFor(() => expect(mockedWriteProjectTextFile).toHaveBeenCalledTimes(1));
-    const [projectId, name, , options] = mockedWriteProjectTextFile.mock.calls[0]!;
-    expect(projectId).toBe('project-1');
-    expect(name).toBe('像顶级加速器合伙人一样写-demo-day-路演.html');
-    expect(options).toMatchObject({
-      versionSource: 'manual',
-      versionPrompt: '像顶级加速器合伙人一样写 Demo Day 路演。先确认受众、决策目标、素材来源、截止时间和必须保留的数据，再输出叙事主线、页面规划、逐页文案、视觉方向和按评审标准自检的版本。',
-    });
-    await waitFor(() =>
-      expect(onTabsStateChange).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tabs: ['像顶级加速器合伙人一样写-demo-day-路演.html'],
-          active: '像顶级加速器合伙人一样写-demo-day-路演.html',
-        }),
-      ),
-    );
-    await waitFor(() => expect(onRefreshFiles).toHaveBeenCalledTimes(1));
-  });
-
-  // PageCreator flows are unreachable while the 新建空白页面 launcher entry
-  // is paused (see ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT); these suites
-  // revive automatically when the switch flips back.
-  it.skipIf(!ENABLE_BLANK_PAGE_WORKSPACE_ENTRYPOINT)('hides blank cards and media category entries in the page creator dialog', async () => {
-    render(
-      <FileWorkspace
-        projectId="project-1"
-        projectKind="slide_deck"
-        files={[]}
-        liveArtifacts={[]}
-        onRefreshFiles={vi.fn()}
-        isDeck={false}
-        tabsState={{ tabs: [], active: null }}
-        onTabsStateChange={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId('workspace-add-tab'));
-    fireEvent.click(screen.getByRole('button', { name: /New blank page/i }));
-
-    const dialog = await screen.findByRole('dialog', { name: 'Create page' });
-    const dialogScope = within(dialog);
-    expect(dialogScope.queryByText('New blank page')).toBeNull();
-    expect(dialogScope.queryByRole('button', { name: /^Image\b/i })).toBeNull();
-    expect(dialogScope.queryByRole('button', { name: /^Video\b/i })).toBeNull();
-    expect(dialogScope.queryByRole('button', { name: /^Audio\b/i })).toBeNull();
   });
 
   it('reports an upload failure until dismissed, and opens a file on a single card click', async () => {
@@ -4754,6 +4329,42 @@ describe('FileWorkspace add-module menu', () => {
     expect(onTabsStateChange).toHaveBeenLastCalledWith({
       tabs: [],
       active: '__design_files__',
+    });
+  });
+
+  it('opens the new-tab page list and switches between previewable HTML files', async () => {
+    const projectId = 'project-new-tab-page-list';
+    const files = [
+      workspaceFile('home.html'),
+      workspaceFile('detail.html'),
+      { ...workspaceFile('folder.html'), type: 'dir' as const },
+    ];
+    const preview = { taskId: projectId, initialFile: 'home.html', initialSlide: null, close: vi.fn() };
+    mockedFetchProjectFileText.mockResolvedValue('<html><body>Preview</body></html>');
+    function PreviewWorkspace() {
+      const [tabs, setTabs] = useState<OpenTabsState>({ tabs: ['home.html'], active: 'home.html' });
+      return <FileWorkspace projectId={projectId} projectKind="prototype" files={files} liveArtifacts={[]}
+        onRefreshFiles={vi.fn()} isDeck={false} tabsState={tabs} onTabsStateChange={setTabs} />;
+    }
+    render(
+      <I18nProvider initial="zh-CN">
+        <TaskPreviewTabContext.Provider value={preview}>
+          <PreviewWorkspace />
+        </TaskPreviewTabContext.Provider>
+      </I18nProvider>,
+    );
+
+    const overlay = (await screen.findByTestId('present-exit')).closest<HTMLElement>('[role="dialog"]')!;
+    const presentation = within(overlay);
+    fireEvent.click(await presentation.findByRole('button', { name: '展开菜单' }));
+    const pages = presentation.getByRole('complementary', { name: '页面列表' });
+    expect(within(pages).queryByRole('button', { name: 'folder.html' })).toBeNull();
+    expect(within(pages).getByRole('button', { name: 'home.html' })).toHaveAttribute('aria-current', 'page');
+    fireEvent.click(within(pages).getByRole('button', { name: 'detail.html' }));
+    await waitFor(() => {
+      const currentOverlay = screen.getByTestId('present-exit').closest<HTMLElement>('[role="dialog"]')!;
+      const activePages = within(currentOverlay).getByRole('complementary', { name: '页面列表' });
+      expect(within(activePages).getByRole('button', { name: 'detail.html' })).toHaveAttribute('aria-current', 'page');
     });
   });
 
