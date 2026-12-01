@@ -167,6 +167,115 @@ describe('project git routes', () => {
     expect(removeProjectDir).toHaveBeenCalledWith('/tmp/unused-projects', 'project-git');
   });
 
+  it('publishes a newly activated git worktree and survives team-sync failure', async () => {
+    const updateProject = vi.fn();
+    const syncProjectAfterWorktreeInit = vi.fn(async () => {
+      throw new Error('team catalog unavailable');
+    });
+    let metadata = {
+      kind: 'prototype' as const,
+      defaultGitBranch: {
+        repositoryUrl: 'https://example.com/team/repo.git',
+        branch: 'feature/hd_project-git',
+        worktreeState: 'pending' as const,
+      },
+    };
+    getFetchSelected.mockResolvedValue({
+      projectId: 'project-git',
+      repositoryUrl: metadata.defaultGitBranch.repositoryUrl,
+      selectedBranch: metadata.defaultGitBranch.branch,
+      commit: 'abc123',
+    } as never);
+
+    const app = express();
+    app.use(express.json());
+    registerProjectGitRoutes(app, {
+      db: {},
+      http: { sendApiError: () => undefined },
+      paths: {
+        PROJECTS_DIR: '/tmp/unused-projects',
+        RUNTIME_DATA_DIR: '/tmp/unused-data',
+      },
+      projectStore: {
+        getProject: () => ({ id: 'project-git', metadata }),
+        updateProject: (_db: unknown, projectId: string, patch: { metadata: typeof metadata }) => {
+          metadata = patch.metadata;
+          updateProject(_db, projectId, patch);
+        },
+      },
+      validation: { isSafeId: (id: string) => id === 'project-git' },
+      authorizeProjectRequest: async () => true,
+      syncProjectAfterWorktreeInit,
+    } as never);
+
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const address = server!.address();
+    if (!address || typeof address === 'string') throw new Error('server did not bind');
+
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/projects/project-git/git/pull`,
+      { method: 'POST', headers: { 'x-od-workspace-id': 'team-workspace' } },
+    );
+    expect(response.status).toBe(200);
+    expect(syncProjectAfterWorktreeInit).toHaveBeenCalledTimes(1);
+    expect(syncProjectAfterWorktreeInit).toHaveBeenCalledWith(
+      'project-git',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'x-od-workspace-id': 'team-workspace',
+        }),
+      }),
+    );
+    expect(updateProject).toHaveBeenCalledWith({}, 'project-git', expect.objectContaining({
+      metadata: expect.objectContaining({
+        defaultGitBranch: expect.objectContaining({ worktreeState: 'active' }),
+      }),
+    }));
+  });
+
+  it('does not republish an already-active git worktree', async () => {
+    const syncProjectAfterWorktreeInit = vi.fn();
+    const metadata = {
+      kind: 'prototype' as const,
+      defaultGitBranch: {
+        repositoryUrl: 'https://example.com/team/repo.git',
+        branch: 'feature/hd_project-git',
+        worktreeState: 'active' as const,
+      },
+    };
+    getFetchSelected.mockResolvedValue({} as never);
+
+    const app = express();
+    app.use(express.json());
+    registerProjectGitRoutes(app, {
+      db: {},
+      http: { sendApiError: () => undefined },
+      paths: {
+        PROJECTS_DIR: '/tmp/unused-projects',
+        RUNTIME_DATA_DIR: '/tmp/unused-data',
+      },
+      projectStore: {
+        getProject: () => ({ id: 'project-git', metadata }),
+      },
+      validation: { isSafeId: (id: string) => id === 'project-git' },
+      authorizeProjectRequest: async () => true,
+      syncProjectAfterWorktreeInit,
+    } as never);
+
+    server = http.createServer(app);
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const address = server!.address();
+    if (!address || typeof address === 'string') throw new Error('server did not bind');
+
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/projects/project-git/git/pull`,
+      { method: 'POST' },
+    );
+    expect(response.status).toBe(200);
+    expect(syncProjectAfterWorktreeInit).not.toHaveBeenCalled();
+  });
+
   afterEach(() => {
     vi.clearAllMocks();
   });

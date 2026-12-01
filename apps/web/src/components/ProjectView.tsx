@@ -11848,6 +11848,7 @@ const coalescedCoverRefresh = useCoalescedCallback(
               // changes through chat (comments go through the separate overlay).
               sendDisabled={currentConversationSendDisabled || projectMutationReadOnly}
               viewerOnly={projectViewerOnlyPresentation}
+              inputDisabled={projectCollab.materializationPending}
               composerPlaceholder={
                 readonlyNoticeText
                   ?? (projectCollab.materializationPending ? t('designFiles.syncing') : undefined)

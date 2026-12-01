@@ -107,6 +107,7 @@ import {
   activateProjectGitWorktreeSelection,
   prepareProjectGitWorktree,
   renderProjectGitWorktreeHint,
+  projectGitRunnerPath,
   removeProjectGitWorktree,
 } from './git-workspace.js';
 import {
@@ -9099,7 +9100,28 @@ const openDesignPublicMetadata = createOpenDesignPublicMetadataService();
   });
   registerProjectGitRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
-    validation: validationDeps, authorizeProjectRequest,
+    validation: validationDeps,
+    authorizeProjectRequest,
+    syncProjectAfterWorktreeInit: async (projectId, req) => {
+      // Only the first successful worktree activation reaches this seam. Verify
+      // the caller's explicit workspace again before publishing: the request's
+      // team/member pair is the authoritative share scope, never an ambient or
+      // cached workspace selection.
+      const verification = await verifyWorkspaceRequestAuthority(req);
+      if (!verification.ok) return;
+      const principal = contextToResourceHubPrincipal(verification.context);
+      if (!principal || !verification.context.permissions.canShareProjects) return;
+      const binding = getWorkspaceProjectByProjectId(db, projectId);
+      if (binding && binding.workspaceId !== principal.teamId) return;
+
+      const coverDigest = getProject(db, projectId)?.coverDigest ?? null;
+      await collab.requestTeamShare(projectId, principal, coverDigest);
+      invalidatePresenceReadCache(projectId);
+      emitTeamProjectsChanged(principal.teamId, {
+        projectId,
+        kind: 'metadata',
+      });
+    },
   });
   app.post('/api/projects/:id/figma/import', (req, res) => {
     figmaUpload.single('file')(req, res, async (err) => {
@@ -11623,6 +11645,7 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
           projectRecord.metadata,
           projectRecord.id,
           projectGitContextCheckoutPath,
+          projectGitRunnerPath(RUNTIME_DATA_DIR, projectRecord.id),
         )
       : '';
     const effectiveRunSkillId = resolveSkillId(

@@ -40,6 +40,8 @@ interface Props {
   onPush?: () => void;
   /** Open the merge-request dialog. */
   onOpenMergeRequest?: () => void;
+  /** Submit a prompt to run a local dev service from the runner directory. */
+  onStartLocalService?: () => void;
   /**
    * Panel direction. `'down'` (default) suits the Home composer; `'up'`
    * suits the in-project composer whose trigger sits at the bottom of the
@@ -332,6 +334,7 @@ export function GitBranchPicker({
   onOpenCommit,
   onPush,
   onOpenMergeRequest,
+  onStartLocalService,
   placement = 'down',
   className,
 }: Props) {
@@ -584,6 +587,25 @@ export function GitBranchPicker({
                   <GitActionHint
                     hint={t('homeGitBranch.mergeRequestHint')}
                     testId="git-branch-merge-request-hint"
+                  />
+                </button>
+                <span className={styles.divider} aria-hidden />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.item}
+                  data-testid="git-branch-start-service"
+                  disabled={gitActionsBusy}
+                  onClick={() => {
+                    setActionsOpen(false);
+                    onStartLocalService?.();
+                  }}
+                >
+                  <Icon name="play" size={14} className={styles.itemIcon} />
+                  <span className={styles.itemLabel}>{t('homeGitBranch.startService')}</span>
+                  <GitActionHint
+                    hint={t('homeGitBranch.startServiceHint')}
+                    testId="git-branch-start-service-hint"
                   />
                 </button>
               </>

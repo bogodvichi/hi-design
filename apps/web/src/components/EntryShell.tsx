@@ -1859,6 +1859,7 @@ const entryMainScrollRef = useRef<HTMLElement | null>(null);
      projectsLoading={projectsLoading}
      onSubmit={(payload) => handlePluginLoopSubmit(payload, blankTaskTarget)}
      onOpenProject={onOpenProject}
+     onProjectsRefresh={onProjectsRefresh}
      onViewAllProjects={() => changeView('projects')}
      onDuplicateProject={onDuplicateProject}
      onCopySharedProject={onCopySharedProject}

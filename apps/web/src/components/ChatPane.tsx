@@ -556,6 +556,9 @@ interface Props {
   // hides the empty-state starter cards, since a member cannot start a
   // conversation on someone else's shared project.
   viewerOnly?: boolean;
+  // A transient project-level lock (for example file materialization). Unlike
+  // `sendDisabled`, this also makes the composer editor non-editable.
+  inputDisabled?: boolean;
   queuedItems?: QueuedSendItem[];
   onRemoveQueuedSend?: (id: string) => void;
   onUpdateQueuedSend?: (id: string, update: QueuedSendUpdate) => void;
@@ -959,6 +962,7 @@ export function ChatPane({
   loading = false,
   sendDisabled = false,
   viewerOnly = false,
+  inputDisabled = false,
   queuedItems = [],
   error,
   errorSourceAssistantId,
@@ -2507,7 +2511,7 @@ export function ChatPane({
       onSkillsRefresh={onSkillsRefresh}
      sendDisabled={sendDisabled || compactBusy}
       nativeCompactAvailable={nativeCompactAvailable}
-      inputDisabled={viewerOnly}
+      inputDisabled={viewerOnly || inputDisabled}
       initialDraft={initialDraft}
       composerPlaceholder={composerPlaceholder}
       placeholderScenarios={composerPlaceholderScenarios}

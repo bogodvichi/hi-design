@@ -703,6 +703,8 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const [commitDialogOpen, setCommitDialogOpen] = useState(false);
     const [mergeRequestOpen, setMergeRequestOpen] = useState(false);
     const [pullBranchBusy, setPullBranchBusy] = useState(false);
+    const composerInputDisabled = inputDisabled || pullBranchBusy;
+    const composerSendDisabled = sendDisabled || pullBranchBusy;
     const [stagedVisualComments, setStagedVisualComments] = useState<ChatCommentAttachment[]>(
       () => restoredTransientDraft?.commentAttachments ?? [],
     );
@@ -2484,7 +2486,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
 
     useEffect(() => {
       if (!streamingAnnotationSendPending || !streamingAnnotationSendPendingRef.current) return;
-      if (streaming || sendDisabled) return;
+      if (streaming || composerSendDisabled) return;
       // Read the ref, not the closed-over `draft`: the accumulating annotation
       // handler writes draftRef synchronously, so the ref is authoritative even
       // if this effect's render closure predates the last accumulation.
@@ -2502,7 +2504,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       draft,
       onSend,
       selectedWorkspaceContexts,
-      sendDisabled,
+      composerSendDisabled,
       staged,
       stagedConnectors,
       stagedMcpServers,
@@ -2668,6 +2670,16 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
       if (!projectId || !gitActionsAvailable) return;
       sendComposedTurn(
         t('homeGitBranch.pullPrompt', { branch: selectedDefaultGitBranch?.branch ?? '' }),
+        [],
+        [],
+        currentRunContextMeta(),
+      );
+    }
+
+    function submitStartLocalService() {
+      if (!projectId || !gitActionsAvailable) return;
+      sendComposedTurn(
+        t('homeGitBranch.startServicePrompt', { projectId }),
         [],
         [],
         currentRunContextMeta(),
@@ -2996,7 +3008,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
 
     async function submit() {
       const prompt = draft.trim();
-      if (sendDisabled) return;
+      if (composerSendDisabled) return;
       if (nativeCompactAvailable && parseCompactCommand(prompt)) {
         beginComposedSend(() => onSend(prompt, staged, currentCommentAttachments()));
         return;
@@ -3091,7 +3103,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
     const liveCommentAttachments = currentCommentAttachments();
     const placeholderCarouselActive =
       !streaming
-      && !sendDisabled
+      && !composerSendDisabled
       && !activeFileContext
       && placeholderScenarios.length > 0
       && draft.trim().length === 0
@@ -3200,17 +3212,17 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
           'composer',
           dragActive ? 'drag-active' : '',
           activeFileContext ? 'composer-active-file-mode' : '',
-          inputDisabled ? 'composer-readonly' : '',
+          composerInputDisabled ? 'composer-readonly' : '',
         ].filter(Boolean).join(' ')}
         data-testid="chat-composer"
         ref={composerRootRef}
         onDragOver={(e) => {
-          if (inputDisabled) return;
+          if (composerInputDisabled) return;
           e.preventDefault();
           setDragActive(true);
         }}
         onDragLeave={() => setDragActive(false)}
-        onDrop={inputDisabled ? undefined : handleDrop}
+        onDrop={composerInputDisabled ? undefined : handleDrop}
       >
         {designToolboxOpen ? (
           <div className="composer-toolbox-standalone">
@@ -3410,15 +3422,25 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                 <LexicalComposerInput
                   ref={editorRef}
                   draft={draft}
-                  inputDisabled={inputDisabled}
+                  inputDisabled={composerInputDisabled}
+                  statusMessage={
+                    pullBranchBusy ? t('homeGitBranch.pullingBranch') : undefined
+                  }
                   placeholder={
                     activeFileDisplayName
                       ? t('chat.activeFilePlaceholder', { file: activeFileDisplayName })
-                      : placeholderCarouselActive
-                        ? ''
-                        : composerPlaceholder ?? t('chat.composerPlaceholder')
+                      : pullBranchBusy
+                        ? t('homeGitBranch.pullingBranch')
+                        : placeholderCarouselActive
+                          ? ''
+                          : composerPlaceholder ?? t('chat.composerPlaceholder')
                   }
-                  title={activeFileDisplayName ?? composerPlaceholder ?? t('chat.composerPlaceholder')}
+                  title={
+                    activeFileDisplayName
+                    ?? (pullBranchBusy
+                      ? t('homeGitBranch.pullingBranch')
+                      : composerPlaceholder ?? t('chat.composerPlaceholder'))
+                  }
                   knownEntities={composerMentionEntities}
                   onChange={handleEditorChange}
                   onTrigger={handleEditorTrigger}
@@ -3652,7 +3674,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
                   });
                   void submit();
                 }}
-                disabled={sendDisabled || !hasComposerPayload}
+                disabled={composerSendDisabled || !hasComposerPayload}
                 aria-label={t('chat.send')}
                 title={t('chat.send')}
                 data-tooltip={t('chat.send')}
@@ -3701,6 +3723,7 @@ export const ChatComposer = forwardRef<ChatComposerHandle, Props>(
               onOpenCommit={handleOpenProjectGitCommit}
               onPush={() => submitPushProjectGitBranch()}
               onOpenMergeRequest={handleOpenProjectGitMergeRequest}
+              onStartLocalService={() => submitStartLocalService()}
               onChange={(value) => void setDefaultGitBranch(value)}
             />
             {workingDirRowAccessory}

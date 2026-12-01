@@ -49,6 +49,10 @@ const GIT_NONINTERACTIVE_ENV: NodeJS.ProcessEnv = {
 const execFileAsync = promisify(execFile);
 
 const gitObjectCacheOperations = new Map<string, Promise<unknown>>();
+const projectWorktreePreparations = new Map<
+  string,
+  Promise<PrepareProjectGitWorktreeResult | null>
+>();
 
 export interface PrepareProjectGitWorktreeInput {
   metadata: ProjectMetadata | null | undefined;
@@ -139,6 +143,33 @@ function taskBranchFor(projectId: string): string {
   return `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
 }
 
+function projectWorktreePreparationKey(worktreeRoot: string): string {
+  const resolved = path.resolve(worktreeRoot);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function withProjectWorktreePreparation(
+  worktreeRoot: string,
+  operation: () => Promise<PrepareProjectGitWorktreeResult | null>,
+): Promise<PrepareProjectGitWorktreeResult | null> {
+  const key = projectWorktreePreparationKey(worktreeRoot);
+  const previousOperation = projectWorktreePreparations.get(key)
+    ?? Promise.resolve();
+  const nextOperation = previousOperation.catch(() => undefined).then(operation);
+  projectWorktreePreparations.set(key, nextOperation);
+  nextOperation.catch(() => undefined).finally(() => {
+    if (projectWorktreePreparations.get(key) === nextOperation) {
+      projectWorktreePreparations.delete(key);
+    }
+  });
+  return nextOperation;
+}
+
+/** Daemon-owned checkout used for running a managed project's local service. */
+export function projectGitRunnerPath(dataDir: string, projectId: string): string {
+  return path.join(dataDir, 'runners', projectId);
+}
+
 /**
  * Natural-language Git requests are otherwise free to invent a feature branch.
  * Managed tasks always target their daemon-created task branch, while the
@@ -148,6 +179,7 @@ export function renderProjectGitWorktreeHint(
   metadata: ProjectMetadata | null | undefined,
   projectId: string,
   contextCheckoutPath?: string,
+  runnerPath?: string,
 ): string {
   if (!usesProjectGitWorktree(metadata) || !isSafeId(projectId)) return '';
   const branch = typeof metadata?.defaultGitBranch?.branch === 'string'
@@ -185,6 +217,12 @@ export function renderProjectGitWorktreeHint(
       'Read existing source and business files there when you need repository context; it is read-only daemon-owned context.',
       'Never edit, switch, reset, clean, build, install dependencies in, or delete the reference checkout. Do not copy its dependencies or build output into the task worktree.',
       'Copy only source files you genuinely need to modify into the task worktree before editing them.',
+    ] : []),
+    ...(runnerPath ? [
+      `To start a local development service, materialize the latest linked branch code into the task service runner directory ${JSON.stringify(runnerPath)}.`,
+      'Then copy this task worktree\'s deliverable outputs into that runner directory at their original relative paths before starting the service.',
+      'If required dependencies are missing there, install them before starting the service. Do not run services or install dependencies in the read-only reference checkout.',
+      'Keep the service isolated from the product runtime: run it only from the runner directory, do not reuse or override OD_PORT or OD_WEB_PORT, and never restart, stop, or kill the daemon or web process.',
     ] : []),
     'Do not change remotes, Git config, branches, or repository history.',
   ].join('\n');
@@ -910,6 +948,9 @@ export async function getSharedProjectGitContextCheckout(input: {
       await rm(contextPath, { recursive: true, force: true });
     }
     try {
+      // A stale rebuild removes the checkout directory, but its worktree
+      // registration stays behind; prune it before re-adding the same path.
+      await runGit(['worktree', 'prune'], cachePath);
       await runGit(
         ['worktree', 'add', '--detach', contextPath, `refs/heads/${branch}`],
         cachePath,
@@ -1039,7 +1080,7 @@ async function createSparseTaskWorktree(
  * shared read-only reference checkout. Home creation and the in-project
  * default-branch PATCH share this helper.
  */
-export async function prepareProjectGitWorktree(
+async function prepareProjectGitWorktreeUnlocked(
   input: PrepareProjectGitWorktreeInput,
 ): Promise<PrepareProjectGitWorktreeResult | null> {
   const metadata = input.metadata;
@@ -1207,9 +1248,39 @@ export async function prepareProjectGitWorktree(
 }
 
 /**
- * Fetch only the selected upstream ref. This intentionally never checks out,
- * merges, or resets; the task's current working tree is
- * the authoritative deliverable surface and must remain untouched.
+ * First Git activation and the first run can race while worktree markers are
+ * still being written. Serialize per worktree so the run waits for activation
+ * instead of rejecting a partially initialized (but valid) selection.
+ */
+export async function prepareProjectGitWorktree(
+  input: PrepareProjectGitWorktreeInput,
+): Promise<PrepareProjectGitWorktreeResult | null> {
+  const metadata = input.metadata;
+  const defaultGitBranch = metadata?.defaultGitBranch;
+  const branch = typeof defaultGitBranch?.branch === 'string'
+    ? defaultGitBranch.branch.trim()
+    : '';
+  if (!defaultGitBranch || !branch) return null;
+
+  if (!(await gitSucceeds(['check-ref-format', '--branch', branch], input.dataDir))) {
+    throw new Error(`invalid git branch: ${branch}`);
+  }
+  const worktreeRoot = resolveProjectWorktreeRoot(
+    input.projectsRoot,
+    input.projectId,
+    metadata,
+  );
+  return withProjectWorktreePreparation(
+    worktreeRoot,
+    () => prepareProjectGitWorktreeUnlocked(input),
+  );
+}
+
+/**
+ * Fetch only the selected upstream ref, then refresh the shared read-only
+ * reference checkout to the fetched branch tip. This intentionally never
+ * checks out, merges, or resets the task worktree; the task's current working
+ * tree is the authoritative deliverable surface and must remain untouched.
  */
 export async function fetchSelectedProjectGitBranch(input: {
   projectId: string;
@@ -1253,6 +1324,15 @@ export async function fetchSelectedProjectGitBranch(input: {
     workspace.worktreeRoot,
     GIT_CLONE_TIMEOUT_MS,
   );
+  // Refreshing the shared context checkout fetches the same branch into the
+  // daemon-owned cache and rebuilds the detached checkout when it lags, so
+  // agent context follows the pulled branch tip without touching the task
+  // worktree.
+  await getSharedProjectGitContextCheckout({
+    repositoryUrl: defaultGitBranch.repositoryUrl.trim(),
+    branch: selectedBranch,
+    dataDir: input.dataDir,
+  });
   const upstreamCommit = (await runGit(
     ['rev-parse', '--verify', `refs/remotes/origin/${selectedBranch}^{commit}`],
     workspace.worktreeRoot,

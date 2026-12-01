@@ -172,6 +172,9 @@ export interface LexicalComposerInputProps {
   // visual state, and hard-stops Enter from firing a send (belt-and-suspenders
   // on top of the host's own send gating).
   inputDisabled?: boolean;
+  // Optional in-flight status rendered through the composer placeholder layer.
+  // Used when an operation temporarily locks the editor before a run exists.
+  statusMessage?: string;
   title?: string;
   // Test hook for the contenteditable host. Defaults to the project
   // composer's id; HomeHero overrides it so its own tests/selectors keep
@@ -730,6 +733,7 @@ export const LexicalComposerInput = forwardRef<
     onPopoverKey,
     comboboxAria,
     inputDisabled = false,
+  statusMessage,
     draft,
     title,
     testId = 'chat-composer-input',
@@ -843,33 +847,43 @@ export const LexicalComposerInput = forwardRef<
     <LexicalComposer initialConfig={initialConfig}>
       <div
         className={
-          inputDisabled
-            ? 'composer-input-editor composer-input--readonly'
-            : 'composer-input-editor'
+          [
+            'composer-input-editor',
+            inputDisabled ? 'composer-input--readonly' : '',
+            statusMessage ? 'composer-input--busy' : '',
+          ].filter(Boolean).join(' ')
         }
         aria-disabled={inputDisabled || undefined}
       >
+        {statusMessage ? (
+          <div
+            className="composer-input-placeholder composer-input-busy"
+            aria-live="polite"
+          >
+            {statusMessage}
+          </div>
+        ) : null}
         <PlainTextPlugin
           contentEditable={
             <ContentEditable
               data-testid={testId}
               className="ph-no-capture composer-editable"
-              aria-placeholder={placeholder}
-              title={title ?? placeholder}
+              aria-placeholder={statusMessage ?? placeholder}
+              title={title ?? statusMessage ?? placeholder}
               role="combobox"
               aria-expanded={comboboxAria?.expanded ? 'true' : 'false'}
               aria-controls="mention-listbox"
               {...(comboboxAria?.activeId
                 ? { 'aria-activedescendant': comboboxAria.activeId }
                 : {})}
-              placeholder={
-                <div className="composer-input-placeholder">{placeholder}</div>
-              }
+              placeholder={statusMessage
+                ? null
+                : <div className="composer-input-placeholder">{placeholder}</div>}
             />
           }
-          placeholder={
-            <div className="composer-input-placeholder">{placeholder}</div>
-          }
+          placeholder={statusMessage
+            ? null
+            : <div className="composer-input-placeholder">{placeholder}</div>}
           ErrorBoundary={LexicalErrorBoundary}
         />
       </div>

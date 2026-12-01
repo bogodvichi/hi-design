@@ -260,6 +260,11 @@ interface Props {
   // (#4082). Distinct from `submitDisabled`: it swaps the send button into a
   // visible Sending… state instead of leaving it silently idle.
   submitting?: boolean;
+  // Temporarily locks the editor during a host-owned operation that has not
+  // started a run yet, such as initializing a Git branch.
+  inputDisabled?: boolean;
+  // Status shown through the composer placeholder while the editor is locked.
+  statusMessage?: string;
   onPickPlugin: (record: InstalledPluginRecord, nextPrompt: string | null) => void;
   onStagePlugin?: (record: InstalledPluginRecord) => void;
   onPickExamplePlugin?: (record: InstalledPluginRecord, chipId: string, promptText: string) => void;
@@ -478,6 +483,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     pendingChipId,
     submitDisabled = false,
     submitting = false,
+    inputDisabled = false,
+    statusMessage,
     onPickPlugin,
     onStagePlugin = () => undefined,
     onPickExamplePlugin = () => undefined,
@@ -664,7 +671,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const canSubmit =
     (prompt.trim().length > 0 || stagedFiles.length > 0 || stagedLibraryFiles.length > 0 || hasContextOnlyPayload)
     && !submitDisabled
-    && !submitting;
+    && !submitting
+    && !inputDisabled;
   const resourceContextItems = composerChipsOutsidePrompt([
     ...visibleSkills.map((skill) => ({
       key: `skill-${skill.id}`,
@@ -759,6 +767,8 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
   const carouselActive =
     active &&
     !submitting &&
+    !inputDisabled &&
+    !statusMessage &&
     !submitDisabled &&
     prompt.trim().length === 0 &&
     !mentionActive &&
@@ -778,7 +788,7 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
     carouselScenarios.some((scenario) => scenario.id === carouselScenario.id);
   const sendEnabled = canSubmit || carouselSubmittable;
   function handleSend() {
-    if (submitting || submitDisabled) return;
+    if (submitting || submitDisabled || inputDisabled) return;
     if (canSubmit) {
       notifyCompletionFeedbackGesture();
       onSubmit();
@@ -1483,7 +1493,10 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
 
       {/* #5517 wraps the input card + workdir row into one visible composer
           card so they read as a single surface. */}
-      <ComposerSurface variant="home">
+      <ComposerSurface
+        variant="home"
+        className={inputDisabled ? 'composer-readonly' : undefined}
+      >
       {/* All plus-menu resources share the gray tray above the editor. */}
       {hasOutsideContext ? (
         <ComposerSurfaceOutside data-testid="home-hero-outside-contexts">
@@ -1618,11 +1631,13 @@ export const HomeHero = forwardRef<HomeHeroHandle, Props>(function HomeHero(
               ref={editorRef}
               testId="home-hero-input"
               draft={prompt}
+              inputDisabled={inputDisabled}
+              statusMessage={statusMessage}
               // While the carousel animates, blank the editor's own placeholder
               // so it doesn't double under the overlay; keep the base hint as
               // the accessible/tooltip label.
-              placeholder={carouselActive ? '' : placeholder}
-              title={carouselActive ? t(PLACEHOLDER_BASE_HINT_KEY) : placeholder}
+              placeholder={statusMessage ?? (carouselActive ? '' : placeholder)}
+              title={statusMessage ?? (carouselActive ? t(PLACEHOLDER_BASE_HINT_KEY) : placeholder)}
               knownEntities={promptMentionEntities}
               onChange={(plainText, present) => {
                 // A programmatic seed (host setPrompt → draft prop →

@@ -1983,6 +1983,7 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.more': string;
   'homeGitBranch.pullBranch': string;
   'homeGitBranch.pullBranchHint': string;
+  'homeGitBranch.pullingBranch': string;
   'homeGitBranch.pullBranchPrompt': string;
   'homeGitBranch.pullPrompt': string;
   'homeGitBranch.pull': string;
@@ -2002,6 +2003,9 @@ export interface Dict extends Record<keyof typeof feedbackEn, string> {
   'homeGitBranch.mergeRequestHint': string;
   'homeGitBranch.mergeRequestPrompt': string;
   'homeGitBranch.mergeRequestPromptWithoutDescription': string;
+  'homeGitBranch.startService': string;
+  'homeGitBranch.startServiceHint': string;
+  'homeGitBranch.startServicePrompt': string;
   'homeGitBranch.fetchingRemoteUpdates': string;
   'homeGitBranch.checkingLocalCommitUpdates': string;
   'homeGitBranch.checkingLocalMergeUpdates': string;

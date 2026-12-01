@@ -14,6 +14,7 @@ import {
   getProjectGitMergeRequestReadiness,
   prepareProjectGitWorktree,
   PROJECT_GIT_TASK_BRANCH_PREFIX,
+  projectGitRunnerPath,
   renderProjectGitWorktreeHint,
   settlePulledProjectGitWorktree,
 } from '../src/git-workspace.js';
@@ -179,6 +180,92 @@ describe('prepareProjectGitWorktree', () => {
     expect((await stat(path.join(contextPath, 'README.md'))).isFile()).toBe(true);
     await expect(stat(path.join(worktreeRoot, 'README.md'))).rejects.toThrow();
     expect(await git(['status', '--porcelain'], worktreeRoot)).toBe('');
+  });
+
+  it('refreshes the shared context checkout when pulling the selected branch', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/one');
+    const projectId = 'git-workspace-pull-context';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
+
+    await activateProjectGitWorktreeSelection({
+      metadata: pendingMetadata('feature/one', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+    const contextPath = await getSharedProjectGitContextCheckout({
+      repositoryUrl: remoteDir,
+      branch: 'feature/one',
+      dataDir,
+    });
+    const readContextReadme = async () =>
+      (await readFile(path.join(contextPath, 'README.md'), 'utf8')).replace(/\r\n/gu, '\n');
+    expect(await readContextReadme()).toBe('feature/one\n');
+
+    await writeFile(path.join(seedDir, 'README.md'), 'feature/one updated\n', 'utf8');
+    await git(['add', 'README.md'], seedDir);
+    await git(['commit', '-m', 'update selected branch'], seedDir);
+    await git(['push', 'origin', 'feature/one:refs/heads/feature/one'], seedDir);
+
+    const result = await fetchSelectedProjectGitBranch({
+      metadata: branchMetadata('feature/one', remoteDir),
+      projectId,
+      projectsRoot,
+      dataDir,
+    });
+
+    expect(result.upstreamCommit)
+      .toBe(await git(['rev-parse', 'refs/heads/feature/one'], remoteDir));
+    expect(await readContextReadme()).toBe('feature/one updated\n');
+    expect(await currentBranch(worktreeRoot)).toBe(taskBranch);
+    expect(await git(['status', '--porcelain'], worktreeRoot)).toBe('');
+  });
+
+  it('serializes concurrent preparation for the same workspace', { timeout: 120_000 }, async () => {
+    const root = await makeDataRoot();
+    const dataDir = path.join(root, 'data');
+    const projectsRoot = path.join(dataDir, 'projects');
+    const { seedDir, remoteDir } = await makeBareRemote(dataDir);
+    await pushBranch(seedDir, 'feature/race');
+    const projectId = 'git-workspace-race';
+    const worktreeRoot = path.join(projectsRoot, projectId);
+    const taskBranch = `${PROJECT_GIT_TASK_BRANCH_PREFIX}_${projectId}`;
+
+    const [first, second] = await Promise.all([
+      prepareProjectGitWorktree({
+        metadata: branchMetadata('feature/race', remoteDir),
+        projectId,
+        projectsRoot,
+        dataDir,
+      }),
+      prepareProjectGitWorktree({
+        metadata: branchMetadata('feature/race', remoteDir),
+        projectId,
+        projectsRoot,
+        dataDir,
+      }),
+    ]);
+
+    expect(first).toMatchObject({
+      branch: taskBranch,
+      selectedBranch: 'feature/race',
+      worktreeCreated: true,
+    });
+    expect(second).toMatchObject({
+      branch: taskBranch,
+      selectedBranch: 'feature/race',
+      worktreeCreated: false,
+    });
+    expect(await currentBranch(worktreeRoot)).toBe(taskBranch);
+    expect(await git(['config', '--worktree', 'od.repositoryUrl'], worktreeRoot))
+      .toBe(remoteDir);
+    expect(await git(['config', '--worktree', 'od.selectedBranch'], worktreeRoot))
+      .toBe('feature/race');
   });
 
   it('reuses an active workspace without cloning again', { timeout: 120_000 }, async () => {
@@ -669,5 +756,27 @@ describe('renderProjectGitWorktreeHint', () => {
     expect(hint).toContain('git clean, git reset --hard');
     expect(hint).toContain('assets');
     expect(hint).toContain('daemon-owned Git metadata in .git');
+  });
+
+  it('describes how to prepare the task service runner directory', () => {
+    const projectId = 'git-workspace-service';
+    const dataDir = path.join('data-root', 'data');
+    const hint = renderProjectGitWorktreeHint(
+      branchMetadata('feature/service'),
+      projectId,
+      'data-root/context',
+      projectGitRunnerPath(dataDir, projectId),
+    );
+
+    expect(projectGitRunnerPath(dataDir, projectId))
+      .toBe(path.join(dataDir, 'runners', projectId));
+    expect(hint).toContain(JSON.stringify(path.join(dataDir, 'runners', projectId)));
+    expect(hint).toContain('materialize the latest linked branch code');
+    expect(hint).toContain('copy this task worktree\'s deliverable outputs');
+    expect(hint).toContain('install them before starting the service');
+    expect(hint).toContain('Keep the service isolated from the product runtime');
+    expect(hint).toContain('OD_PORT or OD_WEB_PORT');
+    expect(hint).toContain('never restart, stop, or kill the daemon or web process');
+    expect(hint).toContain('Do not run services or install dependencies in the read-only reference checkout');
   });
 });

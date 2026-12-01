@@ -71,6 +71,7 @@ import { fetchMcpServers } from '../state/mcp';
 import { pullProjectGitBranch } from '../state/project-git';
 import { takeHomeComposerAssetSeed } from '../state/libraryHandoff';
 import { useI18n, useT } from '../i18n';
+import { notifyTeamProjectsChanged } from '../collab/useWorkspaceContext';
 import {
   formatModelWindowRetryAt,
   modelWindowLimitCopy,
@@ -316,6 +317,7 @@ interface Props {
     payload: PluginLoopSubmit,
   ) => Promise<boolean | 'blocked' | void> | boolean | 'blocked' | void;
   onOpenProject: (id: string, fileName?: string, projectTitleHint?: ProjectTitleHint) => Promise<boolean | void> | boolean | void;
+  onProjectsRefresh?: () => Promise<void> | void;
   onViewAllProjects: () => void;
   onDuplicateProject?: (
     id: string,
@@ -675,6 +677,7 @@ export function HomeView({
   taskDraftWorkspaceName = null,
   taskDraftFolder = null,
   onOpenProject,
+  onProjectsRefresh,
   onViewAllProjects,
   onDuplicateProject,
   onCopySharedProject,
@@ -1064,6 +1067,7 @@ export function HomeView({
   // Composer in-flight guard: disables the send button, shows Sending…, and
   // swallows repeat clicks across the whole async create tail.
   const [sending, setSending] = useState(false);
+  const [pullBranchBusy, setPullBranchBusy] = useState(false);
   const [elevenLabsVoices, setElevenLabsVoices] = useState<AudioVoiceOption[]>([]);
   const [elevenLabsVoicesLoading, setElevenLabsVoicesLoading] = useState(false);
   // Live AIHubMix image catalogue merged into the home media composer's model
@@ -3268,6 +3272,7 @@ const handleMcpOpen = useCallback(() => {
     if (!branch || sending) return;
     setError(null);
     setSending(true);
+    setPullBranchBusy(true);
     try {
       const { project } = await createProject({
         name: taskNameForGitBranch(branch),
@@ -3284,12 +3289,22 @@ const handleMcpOpen = useCallback(() => {
               { unavailablePolicy: 'unscoped' },
             ),
       });
+      // The Git-pull path calls the project API directly, so it must reconcile
+      // App-level list state before the potentially slow worktree fetch.
+      await onProjectsRefresh?.();
       await pullProjectGitBranch(project.id, workspaceContext);
       setDefaultGitBranch(null);
+      await onProjectsRefresh?.();
+      notifyTeamProjectsChanged({ kind: 'catalog', projectId: project.id });
       onOpenProject(project.id);
     } catch {
+      // The daemon rolls back a failed pending worktree initialization and may
+      // have deleted the task record; reconcile before showing the error.
+      await Promise.resolve(onProjectsRefresh?.()).catch(() => undefined);
       setError(t('homeGitBranch.pullFailed'));
       setSending(false);
+    } finally {
+      setPullBranchBusy(false);
     }
   }
 
@@ -3736,6 +3751,8 @@ const handleMcpOpen = useCallback(() => {
         onSubmit={submit}
         onSubmitScenario={submitScenario}
         submitting={sending}
+        inputDisabled={pullBranchBusy}
+        statusMessage={pullBranchBusy ? t('homeGitBranch.pullingBranch') : undefined}
         activePluginTitle={activeBadgeTitle}
         activePluginIsExplicit={activePluginIsExplicit}
         activePluginRecord={active?.record ?? null}

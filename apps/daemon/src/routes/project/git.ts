@@ -32,6 +32,7 @@ export interface RegisterProjectGitRoutesDeps extends
   RouteDeps<'db' | 'http' | 'paths' | 'projectStore' | 'validation'> {
   authorizeProjectRequest: AuthorizeProjectRequest;
   generateCommitMessageDraft?: (input: string, signal: AbortSignal) => Promise<string>;
+  syncProjectAfterWorktreeInit?: (projectId: string, req: unknown) => Promise<void>;
 }
 
 export const COMMIT_MESSAGE_DRAFT_SYSTEM = `根据任务输出目录的 Git 变更，生成一条简洁的提交信息。
@@ -126,6 +127,10 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
     const task = await loadTask(req);
     if (!task) return fail(404, 'PROJECT_NOT_FOUND');
     try {
+      const initialActivation = Boolean(
+        task.metadata?.defaultGitBranch
+        && task.metadata.defaultGitBranch.worktreeState !== 'active',
+      );
       const result = await fetchSelectedProjectGitBranch({
         projectId: taskId,
         metadata: task.metadata,
@@ -145,6 +150,16 @@ export function registerProjectGitRoutes(app: Express, ctx: RegisterProjectGitRo
             },
           },
         });
+      }
+      if (initialActivation && ctx.syncProjectAfterWorktreeInit) {
+        try {
+          await ctx.syncProjectAfterWorktreeInit(taskId, req);
+        } catch (syncError) {
+          console.error(
+            `[project-git-worktree] team sync failed for ${taskId}`,
+            syncError,
+          );
+        }
       }
       res.setHeader('Cache-Control', 'no-store');
       return res.json(result);
