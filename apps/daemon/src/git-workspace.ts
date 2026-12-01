@@ -302,6 +302,28 @@ async function isUsableObjectCache(
   }
 }
 
+async function isRemoteObjectCacheBranchMissing(
+  cachePath: string,
+  branch: string,
+): Promise<boolean> {
+  try {
+    await execFileAsync(
+      'git',
+      ['ls-remote', '--exit-code', '--refs', 'origin', `refs/heads/${branch}`],
+      {
+        cwd: cachePath,
+        timeout: GIT_CLONE_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      },
+    );
+    return false;
+  } catch (error) {
+    // Git exits with 2 when the remote was queried successfully but no ref matched.
+    return (error as { code?: unknown }).code === 2;
+  }
+}
+
 async function fetchObjectCacheBranch(
   cachePath: string,
   branch: string,
@@ -318,7 +340,7 @@ async function fetchObjectCacheBranch(
       GIT_CLONE_TIMEOUT_MS,
     );
   } catch (error) {
-    if (/couldn't find remote ref refs\/heads\//iu.test((error as Error).message)) {
+    if (await isRemoteObjectCacheBranchMissing(cachePath, branch)) {
       throw new Error(`selected git branch does not exist: ${branch}`);
     }
     throw error;
@@ -350,9 +372,7 @@ async function fetchOptionalObjectCacheBranch(
       cachePath,
     );
   } catch (error) {
-    if (/couldn't find remote ref refs\/heads\/|selected git branch does not exist/iu.test(
-      (error as Error).message,
-    )) {
+    if (await isRemoteObjectCacheBranchMissing(cachePath, branch)) {
       return false;
     }
     throw error;

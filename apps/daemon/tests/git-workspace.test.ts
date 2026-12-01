@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProjectMetadata } from '@open-design/contracts';
 
 import {
@@ -18,6 +18,27 @@ import {
   settlePulledProjectGitWorktree,
 } from '../src/git-workspace.js';
 import { resolveProjectDir, usesProjectGitWorktree } from '../src/projects.js';
+
+vi.mock(import('node:child_process'), async (importOriginal) => {
+  const original = await importOriginal();
+  const { promisify } = await import('node:util');
+  const runGit = promisify(original.execFile);
+  const branch = 'feature/hd_git-workspace-localized-pull';
+  const refspec = `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+  const execFile = Object.defineProperty(original.execFile.bind(null), promisify.custom, {
+    value: async (...args: Parameters<typeof runGit>) => {
+      try {
+        return await runGit(...args);
+      } catch (error) {
+        if (args[1]?.includes(refspec) && (error as { code?: unknown }).code === 128) {
+          Object.assign(error as Error, { stderr: `致命错误：无法找到远程引用 refs/heads/${branch}` });
+        }
+        throw error;
+      }
+    },
+  });
+  return { ...original, execFile };
+});
 
 const execFileAsync = promisify(execFile);
 const temporaryRoots: string[] = [];
@@ -297,13 +318,13 @@ describe('prepareProjectGitWorktree', () => {
     expect(await currentBranch(worktreeRoot)).toBe('master');
   });
 
-  it('settles cloud-pulled content into the task repository root', { timeout: 120_000 }, async () => {
+  it('settles cloud-pulled content on the selected branch when Git reports a missing task branch in Chinese', { timeout: 120_000 }, async () => {
     const root = await makeDataRoot();
     const dataDir = path.join(root, 'data');
     const projectsRoot = path.join(dataDir, 'projects');
     const { seedDir, remoteDir } = await makeBareRemote(dataDir);
     await pushBranch(seedDir, 'feature/pulled');
-    const projectId = 'git-workspace-pulled';
+    const projectId = 'git-workspace-localized-pull';
     const worktreeRoot = path.join(projectsRoot, projectId);
     await mkdir(worktreeRoot, { recursive: true });
     await writeFile(path.join(worktreeRoot, 'pulled.md'), 'pulled\n', 'utf8');
@@ -323,6 +344,8 @@ describe('prepareProjectGitWorktree', () => {
     });
     await expect(stat(path.join(result!.targetDir, 'README.md'))).rejects.toThrow();
     expect((await stat(path.join(worktreeRoot, 'pulled.md'))).isFile()).toBe(true);
+    expect(await git(['rev-parse', 'HEAD'], worktreeRoot))
+      .toBe(await git(['rev-parse', 'refs/heads/feature/pulled'], seedDir));
     const contextPath = await getSharedProjectGitContextCheckout({
       repositoryUrl: remoteDir,
       branch: 'feature/pulled',
