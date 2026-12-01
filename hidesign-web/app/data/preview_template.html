@@ -486,18 +486,28 @@
       // comment-count:end
 
      // avatar-resolution:start
+     function shareAvatarUrl(value) {
+       if (typeof value !== 'string') return '';
+       var url = value.trim();
+       var digest = url.match(/(?:^|\/)api\/community\/avatar\/([a-f0-9]{64})$/i)?.[1];
+       if (!digest) return url;
+       // Keep the share's HTTPS origin and gateway prefix when serving stored avatars.
+       var sharePage = location.origin + location.pathname.replace(/\/+$/, '');
+       return new URL('../api/community/avatar/' + digest, sharePage).href;
+     }
+
      function commentAvatarUrl(comment) {
        if (!comment) return '';
-       var directUrl = comment.authorAvatarUrl || comment.avatarUrl;
+       var directUrl = (comment.live && comment.avatarUrl) || comment.authorAvatarUrl || comment.avatarUrl;
        if (typeof directUrl === 'string' && directUrl.trim()) {
-         return directUrl.trim();
+         return shareAvatarUrl(directUrl);
        }
        var memberId = comment.authorMemberId || comment.memberId;
        var memberAvatars = typeof MEMBER_AVATARS === 'object' && MEMBER_AVATARS
          ? MEMBER_AVATARS
          : {};
        var mappedUrl = memberId ? memberAvatars[String(memberId)] : '';
-       return typeof mappedUrl === 'string' ? mappedUrl.trim() : '';
+       return shareAvatarUrl(mappedUrl);
      }
      // avatar-resolution:end
 
@@ -1193,7 +1203,7 @@
         if (!response.ok) throw new Error('无法同步评论');
         var data = await response.json();
         if (request !== reviewRequest || reviewEndpoint(true) !== endpoint) return;
-        reviewActor = data.actor;
+        reviewActor = data.actor && { ...data.actor, avatarUrl: shareAvatarUrl(data.actor.avatarUrl) };
         sharedReviewSettings = data;
         previewReviewStatus.hidden = !data.reviewReadOnly;
         if (data.reviewReadOnly) cancelReviewIdentity();

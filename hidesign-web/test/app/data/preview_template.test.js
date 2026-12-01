@@ -124,6 +124,11 @@ describe('test/app/data/preview_template.test.js', () => {
     assert(end > start, 'avatar resolution block should have a stable end marker');
 
     const context = {
+      URL,
+      location: {
+        origin: 'https://share.example',
+        pathname: '/gateway/hdw/share/token/',
+      },
       MEMBER_AVATARS: {
         'member-map': '/avatars/member-map.png',
         'member-author-map': '/avatars/member-author-map.png',
@@ -159,6 +164,14 @@ describe('test/app/data/preview_template.test.js', () => {
       '/avatars/member-author-preferred.png'
     );
     assert.strictEqual(context.commentAvatarUrl({}), '');
+    const digest = 'a'.repeat(64);
+    const expected = 'https://share.example/gateway/hdw/api/community/avatar/' + digest;
+    assert.strictEqual(context.shareAvatarUrl('../api/community/avatar/' + digest), expected);
+    assert.strictEqual(context.commentAvatarUrl({
+      live: true,
+      authorAvatarUrl: '/avatars/from-snapshot.png',
+      avatarUrl: 'http://share.example/hdw/api/community/avatar/' + digest,
+    }), expected);
   });
 
   it('counts top-level comments without including replies', () => {
