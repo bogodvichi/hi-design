@@ -3,6 +3,11 @@ import type { Dict } from '../types';
 
 export const en: Dict = {
   'developerTools.label': 'Developer tools',
+  'fileApproval.title': 'File deletion requested',
+  'fileApproval.description': 'The task is waiting for your decision about this file.',
+  'fileApproval.approve': 'Approve deletion',
+  'fileApproval.deny': 'Keep file',
+  'fileApproval.failed': 'Could not complete this decision. The request may have expired or the file may have changed.',
   'developerTools.disconnect': 'Disconnect preview',
   'developerTools.reconnect': 'Reconnect preview',
   'developerTools.instructions': 'View execution instructions',

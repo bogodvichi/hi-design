@@ -164,8 +164,8 @@ const DESTRUCTIVE_GIT_OPERATIONS: ReadonlyArray<{
 ];
 
 const DESTRUCTIVE_SHELL_DELETION_PATTERN = new RegExp(
-  String.raw`(?:^|\s)(?:rm|del|erase|unlink|Remove-Item|ri|rmdir|rd)(?:\.exe)?(?:\s|$)`,
-  'i',
+  String.raw`(?<![^\s;&|(){}])(["']?)(?:rm|del|erase|unlink|Remove-Item|ri|rmdir|rd)(?:\.exe)?\1(?=$|[\s;&|(){}])`,
+  'iy',
 );
 
 const DESTRUCTIVE_RUNTIME_DELETION_PATTERNS: ReadonlyArray<{
@@ -199,7 +199,9 @@ const DESTRUCTIVE_MOVE_PATTERN = new RegExp(
   'i',
 );
 
-function hasOutputTruncation(command: string, platform: NodeJS.Platform, scriptDepth = 0): boolean {
+function hasShellOperation(
+  command: string, platform: NodeJS.Platform, operation: 'delete' | 'truncate', scriptDepth = 0,
+): boolean {
   // Keep literal text out of operator detection, while inspecting executable
   // substitutions inside double quotes. Use the original shell source here:
   // normalizedShellCommand removes parentheses needed to match substitutions.
@@ -239,7 +241,7 @@ function hasOutputTruncation(command: string, platform: NodeJS.Platform, scriptD
           } else if (platform === 'win32') {
             script = script.replace(/''/g, "'");
           }
-          if (scriptDepth >= 8 || hasOutputTruncation(script, context.scriptPlatform, scriptDepth + 1)) return true;
+          if (scriptDepth >= 8 || hasShellOperation(script, context.scriptPlatform, operation, scriptDepth + 1)) return true;
         }
         contexts.pop();
         i += context.quote.length - 1;
@@ -252,18 +254,24 @@ function hasOutputTruncation(command: string, platform: NodeJS.Platform, scriptD
       continue;
     }
 
+    if (operation === 'delete') {
+      DESTRUCTIVE_SHELL_DELETION_PATTERN.lastIndex = i;
+      const quoted = char === '"' || char === "'";
+      if (DESTRUCTIVE_SHELL_DELETION_PATTERN.test(command)
+        && (!quoted || /(?:^|[\n;&|(){}])\s*$/.test(command.slice(0, i)))) return true;
+    }
     if (context.end === '`' && char === '`') {
       contexts.pop();
     } else if (char === escape) {
       i += 1;
     } else if (char === '"' || char === "'") {
       const shellScript = command.slice(0, i).match(
-        /(?:^|[;&|()])\s*(?:&\s*)?(?:env\s+)?["']?(?:[\w./\\:-]*[/\\])?(bash|sh|zsh|dash|ksh|pwsh|powershell)(?:\.exe)?["']?\s+(?:-\S+\s+)*-(?:[a-z]*c|command)\s*$/i,
+        /(?:^|[\n;&|(){}])\s*(?:&\s*)?(?:env\s+)?["']?(?:[\w./\\:-]*[/\\])?(?:(bash|sh|zsh|dash|ksh|pwsh|powershell)(?:\.exe)?["']?\s+(?:-\S+\s+)*-(?:[a-z]*c|command)|cmd(?:\.exe)?["']?\s+(?:\/\S+\s+)*\/c)\s*$/i,
       );
       contexts.push({
         kind: 'quote', quote: char, start: i + 1,
         ...(shellScript ? {
-          scriptPlatform: /^(?:pwsh|powershell)$/i.test(shellScript[1]!) ? 'win32' : 'linux',
+          scriptPlatform: !shellScript[1] || /^(?:pwsh|powershell)$/i.test(shellScript[1]) ? 'win32' : 'linux',
         } : {}),
       });
     } else if (platform === 'win32' && char === '@' && /["']/.test(command[i + 1] ?? '')
@@ -279,7 +287,7 @@ function hasOutputTruncation(command: string, platform: NodeJS.Platform, scriptD
       context.depth += 1;
     } else if (context.end === ')' && char === ')') {
       if (--context.depth === 0) contexts.pop();
-    } else if (char === '>') {
+    } else if (operation === 'truncate' && char === '>') {
       if (command[i + 1] === '>') {
         i += 1; // Append redirection does not truncate an existing deliverable.
         continue;
@@ -293,8 +301,9 @@ function hasOutputTruncation(command: string, platform: NodeJS.Platform, scriptD
 
 /**
  * Managed workspaces contain only the task's deliverables plus daemon-owned Git
- * metadata. A destructive cleanup cannot be interpreted as a linked-branch operation:
- * it deletes the product. Fail closed before the shell command starts.
+ * metadata. A destructive cleanup can delete the task deliverables, regardless
+ * of any linked-branch operation. Runtimes may report the command after
+ * execution has started. File-deletion approval happens before deletion.
  */
 export function findProjectOutputDestructiveCommandViolation(
   event: unknown,
@@ -313,9 +322,7 @@ export function findProjectOutputDestructiveCommandViolation(
     }
   }
 
-  if (
-    DESTRUCTIVE_SHELL_DELETION_PATTERN.test(command)
-  ) {
+  if (hasShellOperation(requestedCommand, platform, 'delete')) {
     return { requestedCommand, matchedOperation: 'shell deletion inside the managed output directory' };
   }
 
@@ -329,7 +336,7 @@ export function findProjectOutputDestructiveCommandViolation(
     return { requestedCommand, matchedOperation: 'shell move or rename inside the managed output directory' };
   }
 
-  if (hasOutputTruncation(requestedCommand, platform)) {
+  if (hasShellOperation(requestedCommand, platform, 'truncate')) {
     return { requestedCommand, matchedOperation: 'shell output truncation inside the managed output directory' };
   }
 

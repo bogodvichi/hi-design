@@ -58,7 +58,7 @@ type AllRegisteredRouteDeps =
   & RegisterRunRoutesDeps
   & RegisterSocialShareRoutesDeps
   & RegisterStaticResourceRoutesDeps
-  & Omit<RegisterTaskProcessRoutesDeps, 'findActiveScope'>
+  & Omit<RegisterTaskProcessRoutesDeps, 'findActiveScope' | 'authorizeProjectRequest' | 'actorIdentity' | 'deleteFile'>
   & RegisterVelaRoutesDeps
   & RegisterXaiRoutesDeps;
 

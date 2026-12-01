@@ -9239,9 +9239,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         project.id,
         'writeFiles',
       )) return;
-      await deleteProjectFile(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
-      recordOverviewFileMove(projectId, rawSplat, null);
-      await markProjectFileVersionStoreDeleted(PROJECTS_DIR, projectId, rawSplat, project?.metadata);
+      await deleteProjectFileWithHistory(projectId, rawSplat, project.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
       res.json(body);
@@ -9324,6 +9322,27 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
       res.json(body);
     } catch (error) {
       sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
+    }
+  });
+
+  app.post('/api/projects/:id/page-pilot/vue', async (req, res) => {
+    const project = getProject(db, req.params.id);
+    if (!project || project.metadata?.teamMirrorRevokedAt) return sendApiError(res, 404, 'PROJECT_NOT_FOUND', 'project not found');
+    if (!await authorizeProjectRequest(req, res, project.id, { mode: 'write', capability: 'writeFiles' })) return;
+    const { file } = (req.body ?? {}) as Partial<import('@open-design/contracts').PagePilotVueBuildRequest>;
+    if (typeof file !== 'string' || !/\.html?$/i.test(file)) return sendApiError(res, 400, 'BAD_REQUEST', 'An HTML entry is required');
+    const controller = new AbortController();
+    const abort = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', abort);
+    try {
+      const { prepareCompiledPagePilotVue } = await import('./page-pilot-vite.js');
+      const root = resolveProjectDir(PROJECTS_DIR, project.id, project.metadata);
+      const preview = await prepareCompiledPagePilotVue(root, file, controller.signal);
+      if (!controller.signal.aborted) res.set('Cache-Control', 'no-store').json(preview);
+    } catch (error) {
+      if (!controller.signal.aborted) sendApiError(res, 400, 'BAD_REQUEST', error instanceof Error ? error.message : 'Vue preview unavailable');
+    } finally {
+      res.off('close', abort);
     }
   });
 
@@ -9951,6 +9970,12 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     updateProject(db, taskId, { metadata: { ...metadata, overviewFileMoves: [...(metadata.overviewFileMoves ?? []).slice(-255), move] } });
   }
 
+  async function deleteProjectFileWithHistory(taskId: string, file: string, metadata?: ProjectMetadata | null) {
+    await deleteProjectFile(PROJECTS_DIR, taskId, file, metadata);
+    recordOverviewFileMove(taskId, file, null);
+    await markProjectFileVersionStoreDeleted(PROJECTS_DIR, taskId, file, metadata);
+  }
+
   app.post('/api/projects/:id/files/rename', async (req, res) => {
     try {
       const { from, to } = req.body || {};
@@ -10019,9 +10044,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
         delProject.id,
         'writeFiles',
       )) return;
-      await deleteProjectFile(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
-      recordOverviewFileMove(delProject.id, req.params.name, null);
-      await markProjectFileVersionStoreDeleted(PROJECTS_DIR, req.params.id, req.params.name, delProject?.metadata);
+      await deleteProjectFileWithHistory(delProject.id, req.params.name, delProject.metadata);
       /** @type {import('@open-design/contracts').DeleteProjectFileResponse} */
       const body = { ok: true };
       res.json(body);
@@ -10036,6 +10059,7 @@ export function registerProjectFileRoutes(app: Express, ctx: RegisterProjectFile
     }
   });
 
+  return { deleteProjectFileWithHistory };
 }
 
 export interface RegisterProjectUploadRoutesDeps extends RouteDeps<'db' | 'http' | 'uploads' | 'node' | 'paths' | 'projectStore' | 'projectFiles' | 'collabSync'> {

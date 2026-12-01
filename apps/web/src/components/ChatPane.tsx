@@ -53,6 +53,7 @@ import { projectRawUrl } from '../providers/registry';
 import { appendResourceQuery } from '../collab/workspace-identity';
 import { useProjectCollabContext } from '../collab/collab-context';
 import { useWorkspaceLibraryCapture } from './useWorkspaceLibraryCapture';
+import { TaskFileDeleteApproval } from './TaskFileDeleteApproval';
 import { splitOnQuestionForms } from '../artifacts/question-form';
 import { stripArtifact } from '../artifacts/strip';
 import type { TodoItem } from '../runtime/todos';
@@ -3249,6 +3250,10 @@ export function ChatPane({
                 }
               : undefined}
           />
+          {streaming && projectId && activeConversationId && !viewerOnly && (
+            <TaskFileDeleteApproval projectId={projectId} conversationId={activeConversationId}
+              onDeleted={onProjectFilesChange} />
+          )}
           <div
             className="chat-composer-slot"
             ref={composerSlotRef}

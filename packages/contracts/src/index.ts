@@ -95,3 +95,4 @@ export * from './api/native-commands.js';
 export * from './api/workspace-library.js';
 export * from './api/workspace-overview.js';
 export * from './api/developer-tools.js';
+export * from './api/task-file-actions.js';

@@ -9,6 +9,7 @@ const marker = 'data-od-page-pilot';
 const sheetMarker = 'data-od-page-pilot-style';
 const require = createRequire(import.meta.url);
 const editable = new Set('main section article div aside header footer nav ul ol li h1 h2 h3 h4 h5 h6 p span a button img figure figcaption label input textarea select option optgroup summary details dialog blockquote strong small table caption thead tbody tfoot colgroup col tr td th dl dt dd form fieldset legend output progress meter'.split(' '));
+const editableComponents = new Set(['h-button', 'h-input', 'h-select', 'h-table', 'h-date-picker', 'el-button']);
 
 type TemplatePart = {
   type: number; tagType?: number; tag?: string; name?: string;
@@ -28,8 +29,8 @@ function templateSites(template: TemplatePart, prefix: string) {
     const directives = node.props?.filter(prop => prop.type === 7) ?? [];
     repeated ||= directives.some(prop => prop.name === 'for' || prop.name === 'slot');
     conditional ||= repeated || directives.some(prop => ['if', 'else', 'else-if', 'show', 'once', 'memo'].includes(prop.name ?? ''));
-    if (node.type === 1 && node.tagType === 0 && node.tag && editable.has(node.tag)) {
-      const name = node.tag;
+    const name = node.tag?.replace(/\B([A-Z])/g, '-$1').toLowerCase();
+    if (node.type === 1 && node.tag && name && (node.tagType === 0 ? editable.has(name) : editableComponents.has(name))) {
       const span = range(node.loc);
       const tag = /^<(?:[^"'<>]|"[^"]*"|'[^']*')*>/.exec(node.loc.source)?.[0];
       if (tag && !node.props?.some(prop => prop.name === marker)) {
@@ -50,7 +51,7 @@ function templateSites(template: TemplatePart, prefix: string) {
         nodes.push({ id, tag: name, range: span, startTag, ...(endTag ? { endTag } : {}), parentId, attrs, texts, conditional, repeated,
           boundStyle: directives.some(prop => prop.name === 'show' || (prop.name === 'bind' && (!prop.arg || prop.arg.content === 'style'))),
         });
-        insertions.push({ at: span.startOffset + name.length + 1, text: ' ' + marker + '="' + id + '"' });
+        insertions.push({ at: span.startOffset + node.tag.length + 1, text: ' ' + marker + '="' + id + '"' });
         parentId = id;
       }
     }
@@ -58,6 +59,19 @@ function templateSites(template: TemplatePart, prefix: string) {
   }
   visit(template, null, false, false);
   return { nodes, insertions };
+}
+
+export function instrumentPagePilotVue(filePath: string, source: string) {
+  const hash = createHash('sha256').update(filePath).digest('hex').slice(0, 12);
+  const parsed = parse(source, { filename: filePath });
+  const template = parsed.descriptor.template;
+  if (parsed.errors.length || !template?.ast || template.src || template.lang) return null;
+  const { nodes, insertions } = templateSites(template.ast as unknown as TemplatePart, 'v' + hash);
+  let instrumented = source;
+  for (const { at, text } of insertions.reverse()) instrumented = instrumented.slice(0, at) + text + instrumented.slice(at);
+  const globalStyles = parsed.descriptor.styles.flatMap((style, index) => style.scoped || style.lang || style.src || style.module
+    ? [] : [{ sheet: filePath + '#' + index, range: range(style.loc) }]);
+  return { hash, instrumented, component: { filePath, source, nodes, globalStyles } };
 }
 
 function safeProjectPath(value: string) {
@@ -82,13 +96,9 @@ export async function preparePagePilotVue(
   const entryFolder = posix.dirname(entry);
   const virtual = (name: string) => posix.join(entryFolder, name);
   function component(filePath: string, source: string) {
-    const hash = createHash('sha256').update(filePath).digest('hex').slice(0, 12);
-    const first = parse(source, { filename: filePath });
-    const template = first.descriptor.template;
-    if (first.errors.length || !template?.ast || template.src || template.lang) throw new Error('Unsupported template: ' + filePath);
-    const { nodes, insertions } = templateSites(template.ast as unknown as TemplatePart, 'v' + hash);
-    let instrumented = source;
-    for (const { at, text } of insertions.reverse()) instrumented = instrumented.slice(0, at) + text + instrumented.slice(at);
+    const prepared = instrumentPagePilotVue(filePath, source);
+    if (!prepared) throw new Error('Unsupported template: ' + filePath);
+    const { hash, instrumented } = prepared;
     const { descriptor } = parse(instrumented, { filename: filePath });
     const scriptLang = descriptor.scriptSetup?.lang ?? descriptor.script?.lang;
     if (descriptor.script?.src || (scriptLang && !['js', 'ts'].includes(scriptLang))) throw new Error('Unsupported component script: ' + filePath);
@@ -105,16 +115,14 @@ export async function preparePagePilotVue(
       if (rendered.errors.length) throw new Error(String(rendered.errors[0]));
       code += rendered.code + '\n__component.render = render;\n';
     }
-    const globalStyles: PagePilotVuePreview['components'][number]['globalStyles'] = [];
     descriptor.styles.forEach((style, index) => {
       if (style.src || style.lang || style.module) throw new Error('Unsupported component style: ' + filePath);
       const compiled = compileStyle({ source: style.content, filename: filePath, id: scope, scoped: Boolean(style.scoped) });
       if (compiled.errors.length) throw new Error(String(compiled.errors[0]));
       const sheet = filePath + '#' + index;
-      if (!style.scoped) globalStyles.push({ sheet, range: range(first.descriptor.styles[index]!.loc) });
       code += cssAsModule(sheet, compiled.code) + '\n';
     });
-    components.push({ filePath, source, nodes, globalStyles });
+    components.push(prepared.component);
     if (scoped) code += '__component.__scopeId = ' + JSON.stringify(scope) + ';\n';
     return { contents: code + 'export default __component;', loader: (scriptLang === 'ts' ? 'ts' : 'js') as Loader };
   }

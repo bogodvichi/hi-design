@@ -60,6 +60,16 @@ it('sends the build prompt and opens the registered HTML after completion', asyn
   expect(onOpenBuild).toHaveBeenCalledExactlyOnceWith('preview-dist/index.html');
 });
 
+it('opens a restored managed preview from Start without a chat turn', async () => {
+  state.preview.canRestart = true;
+  view(); await settle(); menu();
+  vi.mocked(requestDeveloperTools).mockResolvedValueOnce({ status: { ...state,
+    preview: { ...state.preview, state: 'running', url: 'http://127.0.0.1:5555/', generation: 1 } } });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();
+  expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:5555/');
+  expect(onPrompt).not.toHaveBeenCalled();
+});
+
 it('cancels pending polling on unmount so another conversation cannot receive the result', async () => {
   const mounted = view(); await settle(); menu();
   fireEvent.click(screen.getByRole('menuitem', { name: 'Start preview service' })); await settle();

@@ -3,6 +3,11 @@ import type { Dict } from "../types";
 
 export const zhCN: Dict = {
   'developerTools.label': '开发工具',
+  'fileApproval.title': '请求删除文件',
+  'fileApproval.description': '任务将在你决定是否删除此文件后继续。',
+  'fileApproval.approve': '批准删除',
+  'fileApproval.deny': '保留文件',
+  'fileApproval.failed': '无法完成操作。请求可能已过期，或文件已发生变化。',
   'developerTools.disconnect': '断开预览',
   'developerTools.reconnect': '重新接入预览',
   'developerTools.instructions': '查看执行指令',

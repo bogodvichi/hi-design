@@ -61,3 +61,20 @@ it('persists build status/path/version across daemon restarts and makes HTML rev
     expect(JSON.parse(await readFile(path.join(root, '.od-compiled-artifacts.json'), 'utf8')).builds.conversation.status).toBe('failed');
   } finally { await rm(parent, { recursive: true, force: true }); }
 });
+
+it('invalidates delivery when an explicitly recorded hidden export config changes', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'compiled-config-'));
+  try {
+    await writeFile(path.join(root, 'index.html'), '<main>entry</main>');
+    await writeFile(path.join(root, 'export.html'), '<main>compiled</main>');
+    await writeFile(path.join(root, '.export-config'), 'one');
+    const build = await beginCompiledArtifact(root, 'c', { file: 'export.html', sourceFile: 'index.html' });
+    const recipe = { cwd: '.', buildCommand: 'pnpm export', verifyCommand: 'pnpm verify', configFiles: ['.export-config'] };
+    await expect(completeCompiledArtifact(root, 'c', build.id, 'export.html', 'index.html', { ...recipe, cwd: '..' }))
+      .rejects.toThrow('inside the task');
+    await completeCompiledArtifact(root, 'c', build.id, 'export.html', 'index.html', recipe);
+    expect((await readCompiledArtifact(root, 'c'))?.status).toBe('ready');
+    await writeFile(path.join(root, '.export-config'), 'two');
+    await expect(resolveCompiledDelivery(root, 'export.html')).rejects.toThrow('stale');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

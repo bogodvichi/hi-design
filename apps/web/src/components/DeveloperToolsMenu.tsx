@@ -84,7 +84,7 @@ export function DeveloperToolsMenu(props: DeveloperToolsMenuProps) {
           generation: result.status.preview.generation, buildId: result.status.build?.id };
         const outcome = await props.onPrompt(result.prompt, action.action === 'prompt-build' ? 'build' : 'preview');
         if (outcome === 'restore-draft') pending.current = null;
-      } else if (action.action === 'restart') {
+      } else if (action.action === 'restart' || action.action === 'prompt-preview') {
         if (result.status.preview.state === 'running' && result.status.preview.url) props.onOpenPreview(result.status.preview.url);
         else props.onError(result.status.preview.error || t('developerTools.failed'));
       }

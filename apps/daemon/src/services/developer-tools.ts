@@ -4,11 +4,13 @@ import { createServer } from 'node:net';
 import { stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { collectProcessTreePids, createCommandInvocation, listProcessSnapshots, stopProcesses } from '@open-design/platform';
-import type { DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
+import type { BuildRecipe, DevelopmentResult, DeveloperToolsStatus, PreviewLaunchConfig } from '@open-design/contracts';
+import type { SqliteDb } from '../db.js';
 import { beginCompiledArtifact, compiledArtifactPath, completeCompiledArtifact, failCompiledArtifact, readCompiledArtifact } from '../artifacts/compiled-artifact.js';
 
 type Entry = {
-  root: string; config?: PreviewLaunchConfig; child?: ChildProcess; controller?: AbortController;
+  key: string; root: string; config?: PreviewLaunchConfig; lastLaunch?: PreviewLaunchConfig;
+  child?: ChildProcess; controller?: AbortController;
   childClosed?: Promise<void>;
   status: DeveloperToolsStatus; queue: Promise<unknown>;
 };
@@ -40,12 +42,21 @@ async function allocatePort(): Promise<number> {
   return address.port;
 }
 
-export function createDeveloperToolsService() {
+export function createDeveloperToolsService(db?: SqliteDb) {
   const entries = new Map<string, Entry>();
   let closed = false;
   const entryFor = (key: string, root: string) => {
     let entry = entries.get(key);
-    if (!entry) { entry = { root, status: emptyStatus(), queue: Promise.resolve() }; entries.set(key, entry); }
+    if (!entry) {
+      entry = { key, root, status: emptyStatus(), queue: Promise.resolve() };
+      const row = db?.prepare('SELECT config_json FROM managed_preview_launches WHERE conversation_id = ? AND task_root = ?')
+        .get(key, root) as { config_json: string } | undefined;
+      if (row) {
+        entry.config = entry.lastLaunch = launchConfig(JSON.parse(row.config_json));
+        entry.status.preview.canRestart = true;
+      }
+      entries.set(key, entry);
+    }
     if (entry.root !== root) throw new Error('Task directory changed; stop its previous preview before starting another');
     return entry;
   };
@@ -122,16 +133,21 @@ export function createDeveloperToolsService() {
       const deadline = Date.now() + 60_000;
       while (Date.now() < deadline) {
         controller.signal.throwIfAborted();
+        let ready = false;
         try {
           const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]) });
           await response.body?.cancel();
           // Redirects stay the browser's responsibility; 4xx/5xx do not mean ready.
-          if (response.status >= 200 && response.status < 400) {
-            controller.signal.throwIfAborted();
-            Object.assign(entry.status.preview, { state: 'running', url: url.href });
-            return snapshot(entry);
-          }
+          ready = response.status >= 200 && response.status < 400;
         } catch { controller.signal.throwIfAborted(); }
+        if (ready) {
+          controller.signal.throwIfAborted();
+          db?.prepare('INSERT OR REPLACE INTO managed_preview_launches (conversation_id, task_root, config_json) VALUES (?, ?, ?)')
+            .run(entry.key, entry.root, JSON.stringify(config));
+          entry.lastLaunch = config;
+          Object.assign(entry.status.preview, { state: 'running', url: url.href });
+          return snapshot(entry);
+        }
         await delay(250, undefined, { signal: controller.signal });
       }
       throw new Error('Preview did not become HTTP-ready within 60 seconds');
@@ -143,6 +159,18 @@ export function createDeveloperToolsService() {
     }
   }
   return {
+    preparePreview(key: string, root: string) {
+      const entry = entryFor(key, root);
+      return serial(entry, async () => {
+        if (entry.status.preview.state === 'stopped' && entry.lastLaunch) {
+          try { await startOwned(entry, entry.lastLaunch); }
+          catch (error) {
+            Object.assign(entry.status.preview, { state: 'failed', error: String(error) });
+          }
+        }
+        return { status: snapshot(entry), config: entry.config };
+      });
+    },
     async isCurrentPreviewReady(key: string, root: string, expected: Extract<DevelopmentResult, { kind: 'preview' }>) {
       const entry = entryFor(key, root);
       const matches = () => {
@@ -192,6 +220,8 @@ export function createDeveloperToolsService() {
         if (response.status < 200 || response.status >= 400) throw new Error(`Preview is not HTTP-ready (${response.status})`);
         if (entry.status.preview.ownership === 'external' && entry.status.preview.state === 'running' && entry.status.preview.url === url.href) return snapshot(entry);
         delete entry.config;
+        delete entry.lastLaunch;
+        db?.prepare('DELETE FROM managed_preview_launches WHERE conversation_id = ?').run(key);
         Object.assign(entry.status.preview, { state: 'running', url: url.href, pid: null, error: null, output: '',
           ownership: 'external', canRestart: false, generation: entry.status.preview.generation + 1, instanceId: randomUUID() });
         return snapshot(entry);
@@ -220,9 +250,9 @@ export function createDeveloperToolsService() {
         await stopOwned(entry); return startOwned(entry, entry.config);
       });
     },
-    async completeBuild(key: string, root: string, file: string, buildId: string, sourceFile?: string) {
+    async completeBuild(key: string, root: string, file: string, buildId: string, sourceFile?: string, recipe?: BuildRecipe) {
       const entry = entryFor(key, root);
-      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile);
+      entry.status.build = await completeCompiledArtifact(root, key, buildId, file, sourceFile, recipe);
       return snapshot(entry);
     },
     async failBuild(key: string, root: string, buildId: string, error: string) {

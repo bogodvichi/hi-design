@@ -8639,7 +8639,7 @@ async function runFiles(args) {
   od files unbind-dependency <taskId> <id>     Release a binding; keep its staged bytes.
   od files read   <projectId> <relpath>        Stream file bytes to stdout.
   od files preview <taskId> <relpath>          Resolve an authorized preview URL and application transport.
-  od files preview-vue <projectId> <entry.html>
+  od files preview-vue <projectId> <entry.html> [--build]
                                                Compile a Vue preview. Use --json to include source mappings.
   od files write  <projectId> <relpath> [< stdin]
                                                Write content from stdin.
@@ -8781,11 +8781,15 @@ Common options:
     case 'preview-vue': {
       const [id, entry] = positionalArgs(rest, PROJECT_RESOURCE_STRING_FLAGS);
       if (!id || !entry) {
-        console.error('Usage: od files preview-vue <projectId> <entry.html> [--json]');
+        console.error('Usage: od files preview-vue <projectId> <entry.html> [--build] [--json]');
         process.exit(2);
       }
       const query = new URLSearchParams({ file: entry });
-      const resp = await fetch(`${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue?${query}`, { headers: workspaceHeaders });
+      const url = `${base}/api/projects/${encodeURIComponent(id)}/page-pilot/vue`;
+      const body: import('@open-design/contracts').PagePilotVueBuildRequest = { file: entry };
+      const resp = flags.build
+        ? await fetch(url, { method: 'POST', headers: { ...workspaceHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        : await fetch(`${url}?${query}`, { headers: workspaceHeaders });
       if (!resp.ok) return structuredHttpFailure(resp);
       const data = await resp.json();
       if (flags.json) return process.stdout.write(JSON.stringify(data, null, 2) + '\n');

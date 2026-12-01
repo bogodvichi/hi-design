@@ -99,7 +99,7 @@ export type PilotDraft = {
 };
 export const emptyDraft: PilotDraft = { elements: {}, tokens: {}, orders: {} };
 
-const disabledStateTags = new Set(['button', 'input', 'select', 'textarea', 'el-button']);
+const disabledStateTags = new Set(['button', 'input', 'select', 'textarea', 'el-button', 'h-button']);
 const interactiveRoles = new Set('button link tab menuitem checkbox radio switch option combobox textbox slider'.split(' '));
 
 export function editableInteractionStates(node: PilotNode): readonly PilotInteractionState[] | undefined {

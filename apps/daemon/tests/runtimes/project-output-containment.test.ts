@@ -123,6 +123,25 @@ describe('findProjectOutputContainmentViolation', () => {
 });
 
 describe('findProjectOutputDestructiveCommandViolation', () => {
+  it.each([
+    ['win32', 'Write-Output "Please avoid Remove-Item here"'],
+    ['win32', "Write-Output 'Remove-Item -LiteralPath example'"],
+    ['win32', 'Write-Output "Remove-Item"'],
+    ['linux', "printf '%s' 'please avoid rm here'"],
+  ] as const)('ignores deletion examples in string arguments on %s', (platform, command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('bash', { command }), platform)).toBeNull();
+  });
+
+  it.each([
+    ['win32', 'Write-Output "$(Remove-Item -LiteralPath index.html)"'],
+    ['win32', "pwsh -Command 'Remove-Item -LiteralPath index.html'"],
+    ['win32', '& "Remove-Item" -LiteralPath index.html'],
+    ['linux', "bash -c 'rm index.html'"],
+  ] as const)('still recognizes executable deletion on %s', (platform, command) => {
+    expect(findProjectOutputDestructiveCommandViolation(toolUse('bash', { command }), platform))
+      .toMatchObject({ matchedOperation: 'shell deletion inside the managed output directory' });
+  });
+
   it('blocks destructive Git commands before execution', () => {
     const commands = [
       'git clean -fd',

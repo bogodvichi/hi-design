@@ -6,7 +6,7 @@ import { useT } from '../i18n';
 import { PageEditPilot } from '../page-edit-pilot/PageEditPilot';
 import { fetchPagePilotVue, fetchProjectFileText, writeProjectTextFileDetailed } from '../providers/registry';
 import { createProjectFileTextPatch } from '../runtime/project-file-text-patch';
-import { developmentPageEntries, embeddedTemplateRange } from './development-page-source';
+import { developmentPageEntries, developmentPageHash, embeddedTemplateRange } from './development-page-source';
 import { baseDirFor, inlineRelativeAssets, resolveProjectRelativePath } from './project-preview-assets';
 import styles from './DevelopmentPageEditor.module.css';
 
@@ -57,6 +57,8 @@ export function DevelopmentPageEditor(props: Props) {
   useEffect(() => {
     if (!entry) return;
     let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     const open = async () => {
       try {
         const current = latest.current;
@@ -64,7 +66,9 @@ export function DevelopmentPageEditor(props: Props) {
         if (cancelled) return;
         editorContext.current = current.workspaceContext;
         if (vueEntries.has(entry)) {
-          const bundle = await fetchPagePilotVue(projectId, entry, current.workspaceContext);
+          const lightweight = await fetchPagePilotVue(projectId, entry, current.workspaceContext, { signal }).catch(() => null);
+          if (cancelled) return;
+          const bundle = lightweight ?? await fetchPagePilotVue(projectId, entry, current.workspaceContext, { build: true, signal });
           if (cancelled) return;
           if (!bundle) throw new Error();
           allowedFiles.current = new Set([entry, ...bundle.components.map(file => file.filePath), ...bundle.stylesheets.map(file => file.filePath)]);
@@ -95,7 +99,7 @@ export function DevelopmentPageEditor(props: Props) {
       }
     };
     void open();
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [entry, pageUrl, paths, projectId, vueEntries]);
 
   const requestClose = useCallback((): Promise<boolean> => {
@@ -163,7 +167,9 @@ export function DevelopmentPageEditor(props: Props) {
 
   return <div className={styles.editor}>
     {editor ? <PageEditPilot active={!confirmDiscard && !props.disabled} fileName={editor.fileName} source={editor.source} vue={editor.vue}
-      baseHref={new URL(editor.vue ? '/' : '.', pageUrl).href} preparePreview={preparePreview} loadStylesheets={loadStylesheets} onSave={save}
+      baseHref={new URL(editor.vue ? '/' : '.', pageUrl).href}
+      initialHash={editor.vue?.instrumentedHtml ? developmentPageHash(pageUrl) : undefined}
+      preparePreview={preparePreview} loadStylesheets={loadStylesheets} onSave={save}
       onDirtyChange={value => { dirty.current = value; }} onSavingChange={value => { saving.current = value; }} onClose={() => void requestClose()} />
     : <div className={styles.setup}>
       <strong>{t('pagePilot.title')}</strong>

@@ -9394,7 +9394,7 @@ const projectRouteResult = registerProjectRoutes(app, {
         }
       : {}),
   });
-  const developerTools = createDeveloperToolsService();
+  const developerTools = createDeveloperToolsService(db);
   registerDeveloperToolsRoutes(app, {
     db, http: httpDeps, paths: pathDeps, projectStore: projectStoreDeps,
     projectFiles: projectFileDeps, conversations: conversationDeps, developerTools, authorizeProjectRequest,
@@ -9466,14 +9466,6 @@ const projectRouteResult = registerProjectRoutes(app, {
     authorizeProjectRequest,
     authorizeProjectToolRequest,
   });
-  registerTaskProcessRoutes(app, {
-    auth: authDeps,
-    http: httpDeps,
-    findActiveScope: (runId, projectId) => {
-      const scope = activeChatRunHandles.get(runId)?.processScope;
-      return scope?.projectId === projectId ? scope : undefined;
-    },
-  });
   registerHiMindMcpRoutes(app, {
     auth: authDeps,
     fetchToken: async runId => await fetchHiMindMcpToken(RUNTIME_DATA_DIR, runId),
@@ -9540,7 +9532,7 @@ const projectRouteResult = registerProjectRoutes(app, {
     isApiTokenAuthorization,
     projectPreviewScopes,
   });
-  registerProjectFileRoutes(app, {
+  const { deleteProjectFileWithHistory } = registerProjectFileRoutes(app, {
     applicationPreviews,
     dependencyToolAuth: authDeps,
     dependencyActorIdentity: taskDependencyAccess.identity,
@@ -9569,6 +9561,25 @@ const projectRouteResult = registerProjectRoutes(app, {
   notifyProjectFileChange: (projectId) =>
     collab.scheduler.notifyChanged(projectId, 'file-change'),
 });
+  registerTaskProcessRoutes(app, {
+    auth: authDeps,
+    http: httpDeps,
+    authorizeProjectRequest,
+    actorIdentity: taskDependencyAccess.identity,
+    deleteFile: async (scope, file) => {
+      const project = getProject(db, scope.projectId);
+      if (!project || !scope.isActive()
+        || scope.actorIdentity !== taskDependencyAccess.identity()
+        || resolveProjectDir(PROJECTS_DIR, project.id, project.metadata) !== scope.cwd) {
+        throw new Error('Task directory has changed');
+      }
+      await deleteProjectFileWithHistory(project.id, file, project.metadata);
+    },
+    findActiveScope: (runId, projectId) => {
+      const scope = activeChatRunHandles.get(runId)?.processScope;
+      return scope?.projectId === projectId && scope.isActive() ? scope : undefined;
+    },
+  });
 
 // Drain suspended cover tasks from auto-imported projects now that the
 // project routes (and their cover helpers) are registered. The desktop
@@ -14469,12 +14480,16 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       firstOutputSeen = true;
       clearFirstOutputWatchdog();
     };
-    const activeInactivityTimeoutMs = () =>
-      resolveActiveInactivityTimeoutMs({
+    let pendingFileApprovalExpiresAt: number | null = null;
+    const activeInactivityTimeoutMs = () => {
+      const timeout = resolveActiveInactivityTimeoutMs({
         inactivityTimeoutMs,
         artifactQuietPeriodMs,
         artifactRegistered,
       });
+      if (timeout <= 0 || pendingFileApprovalExpiresAt === null) return timeout;
+      return Math.max(timeout, pendingFileApprovalExpiresAt - Date.now() + 1000);
+    };
     /**
      * The progress clock (`run.lastAgentActivityAt` → `last_progress_age_ms`)
      * stops at the moment the daemon gives up on this attempt.
@@ -14567,6 +14582,8 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       activeChatAgentEventSinks.delete(sinkRunId);
       activeChatRunHandles.delete(sinkRunId);
     };
+    const processScopeIsActive = () => !run.cancelRequested && !design.runs.isTerminal(run.status)
+      && activeChatRunHandles.get(toolTokenGrant?.runId)?.processScope?.isActive === processScopeIsActive;
     if (toolTokenGrant?.runId) {
       activeChatAgentEventSinks.set(toolTokenGrant.runId, (payload) => {
         lastAgentEventPhase = summarizeAgentEventForInactivity(payload);
@@ -14577,7 +14594,17 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       activeChatRunHandles.set(toolTokenGrant.runId, {
         noteArtifactRegistered,
         ...(taskProcessEnabled && cwd ? {
-          processScope: { projectId, cwd, protectedOutputs: Boolean(projectOutputContainmentRoot) },
+          processScope: {
+            projectId, conversationId: run.conversationId ?? conversationId, cwd, actorIdentity: toolActorIdentity,
+            protectedOutputs: Boolean(projectOutputContainmentRoot),
+            isActive: processScopeIsActive,
+            onApprovalWait: (expiresAt: number | null) => {
+              if (!processScopeIsActive()) return;
+              pendingFileApprovalExpiresAt = expiresAt;
+              if (expiresAt !== null) noteFirstOutputEvent({ type: 'tool_use' });
+              noteAgentActivity();
+            },
+          },
         } : {}),
       });
     }
@@ -15493,7 +15520,9 @@ if (projectRouteResult?.coverHelpers?.triggerCoverForProjectEntry) {
       clearFirstOutputWatchdog();
       const recovery = violation.matchedOperation === 'shell output truncation inside the managed output directory'
         ? 'Use the platform dev-tools run-logged command to save diagnostics, or keep them in the tool response with 2>&1.'
-        : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
+        : violation.matchedOperation === 'shell deletion inside the managed output directory'
+          ? 'Use dev-tools scratch-release for a platform-allocated temporary directory, or dev-tools request-file-delete to ask permission to delete a task file.'
+          : 'Use git add, git commit, and git push only; do not clean, discard, or reset task output.';
       send(
         'error',
         createSseErrorPayload(
